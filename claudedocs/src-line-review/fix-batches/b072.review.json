@@ -1,0 +1,14 @@
+{
+  "batch": "b072",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/self_improvement.rs:1860","verdict":"OK","note":"The artifact operation is isolated by a savepoint, so a statement error can be rolled back while the failed apply row and error evidence are updated and committed in the parent transaction."},
+    {"id":"src/company_os/self_improvement.rs:2080","verdict":"OK","note":"The numerator now counts event occurrences beyond the first per class; both counts use the same company and seven-day window."},
+    {"id":"src/company_os/self_improvement.rs:2230","verdict":"OK","note":"The selected apply row is locked through the check and update; `FOR UPDATE OF a` is valid for this non-aggregate query and avoids locking joined rows."},
+    {"id":"src/company_os/sentinel.rs:336","verdict":"OK","note":"The primary event commits before best-effort promotion begins in a separate transaction, and begin/operation/commit failures are logged with company context."},
+    {"id":"src/company_os/sentinel.rs:1030","verdict":"OK","note":"The affected comments now reflect the actual `_tx`-only handlers and the separately defined pool wrapper."},
+    {"id":"src/company_os/snapshot_service.rs:344","verdict":"OK","note":"The replay no longer fabricates success; null accurately represents the absence of a captured terminal outcome."},
+    {"id":"src/company_os/snapshot_service.rs:138","verdict":"OK","note":"The transaction-scoped advisory lock is acquired before reading MAX(version) and is keyed by company/workflow/source, serializing only allocation for the same stream."},
+    {"id":"src/company_os/store_promotion.rs:190","verdict":"OK","note":"Both dedupe lookup errors now propagate, so a database failure cannot be interpreted as a new promotion."}
+  ]
+}

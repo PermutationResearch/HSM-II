@@ -1,0 +1,105 @@
+{
+ "batch": "b007",
+ "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+ "results": [
+  {
+   "id": "src/autocontext/distillation.rs:128",
+   "status": "FIXED",
+   "change": "route_query now checks result.timed_out on both the direct local path and the frontier-fallback-to-local path, returning Err instead of Ok when the local call timed out, so a timeout can no longer be mistaken for a real answer.",
+   "invariant": "OllamaClient::generate's LlmResult.timed_out is the authoritative timeout signal (confirmed in src/ollama_client.rs, e.g. used the same way in harness.rs's own execute_step for LLM steps); route_query has zero callers in the repo today, so changing it from always-Ok to sometimes-Err cannot break an existing caller.",
+   "note": "Verified via grep that route_query/.route_query( has no callers anywhere in src/crates/tests/benches, so this is a safe, self-contained fix."
+  },
+  {
+   "id": "src/autocontext/distillation.rs:278",
+   "status": "DECISION",
+   "change": "No change made. A correct fix needs a way to tell, at export time, which RunArtifact entries came from an attempt that actually passed its step's success criteria versus a superseded failed retry; RunArtifact (defined in src/autocontext/mod.rs, not in this batch) currently carries no such flag.",
+   "invariant": "N/A (no change applied).",
+   "note": "Options: (A) add a bool field (e.g. attempt_succeeded) to RunArtifact in mod.rs, set it in harness.rs when pushing artifacts, and filter on it in export_training_data -- correct but is a schema change to a file outside this batch and touches a struct other consumers (e.g. src/autocontext/agent_loop.rs::generate_feedback) also read for reasons that legitimately want ALL artifacts (debugging/analyst feedback), so the schema addition should be additive/opt-in, not a behavior change to what harness.rs collects. (B) A local-only heuristic (keep only the last artifact per step_index in export_training_data) fixes the common case where a step eventually succeeds after failed retries, but does not fully close the gap for a step that fails all retries yet the overall run's composite_score still clears min_score (harness.execute() returns early on a fully-failed step, but composite_score may still pass a low threshold from completion/speed components). Given the imperfect heuristic and cross-file schema implication, this needs an owner call rather than a partial fix presented as correct."
+  },
+  {
+   "id": "src/autocontext/distillation.rs:159",
+   "status": "FIXED",
+   "change": "Merged the unreachable ModelTier::Auto match arm into the ModelTier::Local arm (both did the exact same thing: call local_llm.generate and return ModelTier::Local) instead of leaving a separately-typed but dead duplicate branch.",
+   "invariant": "select_tier's only two return paths construct ModelTier::Local{model: self.local_model.clone()} or ModelTier::Frontier{...}, so tier passed into route_query's match can never actually be Auto; the enum variant itself is left in place (still publicly re-exported) so no public API is removed, only the redundant/unreachable code path inside route_query.",
+   "note": "Confirmed via grep that ModelTier::Auto is never constructed or matched anywhere outside distillation.rs, so no external caller could be relying on route_query's separate Auto branch producing different output than the Local branch (they were identical already)."
+  },
+  {
+   "id": "src/autocontext/distillation.rs:185",
+   "status": "DECISION",
+   "change": "No change made. Routing call_frontier through the model gateway's budget/spend/redaction machinery (as OllamaClient does) is a cross-cutting integration with src/company_os/model_gateway and/or registry.rs, not a local edit to distillation.rs.",
+   "invariant": "N/A (no change applied).",
+   "note": "Options: (A) wire call_frontier through the same gateway path OllamaClient uses before any production caller is added (real work, outside this batch's files, needs the model_gateway API). (B) Since grep confirms zero production callers today, leave as-is until a real caller exists, and gate FrontierConfig usage behind the gateway at that time. Given medium blast radius and unknown gateway integration contract, this needs an owner decision, not a local patch."
+  },
+  {
+   "id": "src/autocontext/distillation.rs:245",
+   "status": "FIXED",
+   "change": "Replaced .unwrap_or(\"\") with .ok_or_else(...)? for both the anthropic and openai response-text extraction, so a 2xx response whose first content block isn't plain text (or has an unexpected shape) now returns an Err from call_frontier instead of a silent empty-string Ok.",
+   "invariant": "call_frontier's Err return already flows into route_query's existing fallback-to-local path (the calling match's Err(e) arm), so making this specific failure mode explicit doesn't change route_query's control flow shape, only makes a previously-silent failure trigger the fallback that was always intended for frontier failures.",
+   "note": "call_frontier is private with its only caller (route_query) already handling Err by falling back to local generate, so this is a self-contained, root-cause fix."
+  },
+  {
+   "id": "src/autocontext/distillation.rs:272",
+   "status": "FIXED",
+   "change": "export_training_data now includes each run's step descriptions (joined with \" -> \", matching the style already used in harness.rs's ScenarioBuilder prompt) in the training input, matching what the comment always claimed.",
+   "invariant": "run.strategy.steps is already available on the RunRecord passed into export_training_data; no schema change needed. The existing unit test only asserts on examples[0].output, not input, so it is unaffected by input format changes.",
+   "note": "Chose to implement the promised behavior (root cause) rather than only correct the comment, since the missing step descriptions were a real completeness gap in the exported training data and the fix requires no cross-file or schema change."
+  },
+  {
+   "id": "src/autocontext/distillation.rs:313",
+   "status": "FIXED",
+   "change": "Corrected the doc comment on to_json() to state it serializes the config to a JSON value and performs no file I/O, instead of claiming it saves to disk.",
+   "invariant": "N/A (comment-only change, no behavior touched).",
+   "note": "No production callers rely on to_json() writing a file (it never did); this is purely a text-accuracy fix."
+  },
+  {
+   "id": "src/autocontext/harness.rs:24",
+   "status": "DECISION",
+   "change": "No change made. Wiring step_timeout_secs into execute_step (via tokio::time::timeout around the tool-registry call and/or the LLM call) is a real behavior change for a harness with production callers outside this batch (e.g. src/autocontext/agent_loop.rs), and the current default (60s) has never been enforced, so it's unknown whether real playbook steps in use today already routinely exceed it.",
+   "invariant": "N/A (no change applied).",
+   "note": "Options: (A) wrap execute_step's tool_registry.execute(...).await and llm.generate(...).await calls in tokio::time::timeout(Duration::from_secs(self.step_timeout_secs), ...), converting a timeout into the same Err path already used for other step failures (feeds into the existing retry loop) -- straightforward to implement, but risks newly failing legitimate long-running steps (e.g. long bash builds/web crawls) that previously ran unbounded, since the field has never been enforced. (B) At minimum, correct the doc comment to say the field is not yet enforced. Given medium severity is driven by real (if unmeasured) runaway-step risk versus real (if unmeasured) regression risk for slow-but-legitimate steps, this needs an operator call on the rollout/default rather than a blind fix from a state that cannot run the harness to observe real step durations."
+  },
+  {
+   "id": "src/autocontext/harness.rs:65",
+   "status": "FIXED",
+   "change": "max_retries is now taken directly from step.max_retries (including 0) instead of falling back to self.default_max_retries whenever step.max_retries == 0, so a step can genuinely opt out of retries. Also corrected default_max_retries's doc comment, which claimed step.max_retries \"overrides\" it, to state the field is not currently consulted.",
+   "invariant": "Every autocontext::Step in the codebase is constructed via Step::tool_step (max_retries: 2) or Step::llm_step (max_retries: 1) -- confirmed by grep, no direct `Step { .. }` literal or JSON-deserialized Step exists in src/autocontext -- so step.max_retries is always an explicit, meaningful value with no \"unset\" state that default_max_retries needs to fill in. With `for attempt in 0..=max_retries`, max_retries=0 now correctly executes exactly one attempt with no retry.",
+   "note": "test_harness_defaults only asserts h.default_max_retries == 2 and h.step_timeout_secs == 60 (harness-level construction), not the per-step retry-selection logic, so it is unaffected by this change."
+  },
+  {
+   "id": "src/autocontext/harness.rs:153",
+   "status": "DECISION",
+   "change": "No change made. The gating this finding calls for (allowlisting or approval-gating bash/write_file tool calls whose names and parameters were parsed from LLM output) lives in ToolRegistry::execute and its policy gates in src/tools/registry.rs, which is outside this batch's files.",
+   "invariant": "N/A (no change applied).",
+   "note": "Options: (A) require AutoContext's harness to only execute tools inside an active gateway scope (peek_active()) and refuse otherwise, matching the one gate registry.rs already applies conditionally. (B) Add an explicit allowlist of safe tool names for AutoContext-driven execution. (C) Require an approval step before a side-effecting tool call sourced from an LLM-parsed strategy runs. All three require changes to registry.rs/gateway wiring outside this batch and a security-owner decision on the intended default posture (currently allow-by-default outside a gateway scope), so this is flagged for a dedicated security/architecture review rather than patched here."
+  },
+  {
+   "id": "src/autocontext/harness.rs:215",
+   "status": "FIXED",
+   "change": "Deleted the unused `let _content_lower = artifact.content.to_lowercase();` local, which was computed and immediately discarded with no keyword check against content anywhere in the function.",
+   "invariant": "N/A -- the variable had zero readers (confirmed by re-reading the full function body); deleting it changes no behavior, only removes a wasted allocation.",
+   "note": "The two heuristic checks that follow only ever inspected criteria_lower, so removing the dead local does not change check_success_criteria's return value in any case."
+  },
+  {
+   "id": "src/autocontext/harness.rs:238",
+   "status": "FIXED",
+   "change": "Replaced the substring test answer.contains(\"YES\") with a leading-word match: split the uppercased/trimmed answer on non-alphanumeric characters and compare only the first token to \"YES\", so replies like \"NO, not YES\" or \"YESTERDAY...\" no longer count as a pass.",
+   "invariant": "The LLM judge is prompted to respond with only YES or NO as the first thing it says, so checking the first alphanumeric token (rather than the whole string or any substring) matches the intended contract; check_success_criteria's return type and callers are unchanged (still bool).",
+   "note": "No test exercised this exact branch (LLM-judge path) before or after the change, so this was not runtime-verified beyond manual trace of the split/find logic."
+  },
+  {
+   "id": "src/autocontext/harness.rs:259",
+   "status": "FIXED",
+   "change": "Rewrote resolve_params to substitute {{key}} placeholders inside the string leaves of the already-parsed serde_json::Value tree (new private resolve_params_value helper) instead of substituting into a serialized JSON string and re-parsing it, closing both the injection path (a context value containing a quote could add JSON keys) and the silent fall-back-to-unresolved-template path on a broken reparse (which can no longer occur since there is no reparse step).",
+   "invariant": "resolve_params keeps its exact signature (Option<&serde_json::Value>, &HashMap<String,String>) -> serde_json::Value and its only caller (execute_step in the same file) is unaffected; resolve_template (used separately for raw LLM prompt-template strings, where no JSON re-parse occurs) is untouched and still does plain string substitution, which is correct for that use.",
+   "note": "Verified test_resolve_params's expected values ({{query}} -> \"test\", \"src/\" untouched) trace correctly through the new tree-walking substitution by hand; resolve_params is private with its one caller in the same file, so no cross-file signature risk."
+  },
+  {
+   "id": "src/autocontext/harness.rs:282",
+   "status": "NEEDS_CROSS_FILE",
+   "change": "No change made in this batch's files. The described gap -- ScenarioBuilder's prompt asks the LLM for an \"expected\" output per scenario, but nothing ever compares it -- is in validate_staged, which lives in src/autocontext/validation.rs (confirmed by the verifier note: validation.rs:271-317 only reads result.success/steps_completed and never reads an \"expected\" field). That file is not in this batch's owned file list.",
+   "invariant": "N/A (no change applied; the defect's location is outside this batch's scope).",
+   "note": "Whoever owns src/autocontext/validation.rs should either make validate_staged read the built scenario's \"expected\" key and compare it against the run's artifacts, or ScenarioBuilder's prompt in harness.rs should stop asking the LLM for an \"expected\" field it can adjust once the comparison side is implemented (or explicitly document it as reserved for a future check) so the two files stay consistent."
+  }
+ ],
+ "compile_risks": "Could not run cargo/rustc (disk near full, per hard rules) so none of this is compiler-verified; risk assessed by manual type/borrow tracing only. Highest-risk edits: (1) distillation.rs route_query's merged `ModelTier::Local { .. } | ModelTier::Auto` arm plus new `if result.timed_out { return Err(...) }` early-returns inside both the local and frontier-fallback branches -- the function's return type (anyhow::Result<(String, ModelTier)>) and the enclosing match arms' existing patterns support early return, but this is the change most likely to have a borrow-checker or match-arm typo I couldn't compile-check. (2) distillation.rs call_frontier's new `.ok_or_else(|| { anyhow::anyhow!(...) })?` chains (anthropic/openai) -- verified the `?` propagates into call_frontier's `anyhow::Result<String>` return type and that `body` is captured immutably inside the closure without conflicting with the outer `.as_str()` borrow, but not compiler-verified. (3) harness.rs's new `resolve_params_value` recursive function over `serde_json::Value::{String,Array,Object}` -- relies on `serde_json::Map<String, Value>: FromIterator<(String, Value)>` for the `.collect()` into `Value::Object(...)`; this is a standard serde_json capability but not compile-verified here. No new crates, no new files, no signature changes to any function with an external caller (confirmed via grep for route_query, call_frontier, resolve_params, check_success_criteria, and the max_retries field) other than route_query's error-return behavior change, which has zero callers today."
+}

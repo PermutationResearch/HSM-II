@@ -1,0 +1,112 @@
+{
+ "batch": "b010",
+ "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+ "results": [
+  {
+   "id": "src/batch_runner.rs:1121",
+   "status": "DECISION",
+   "change": "No change made. jury_pass_rate is a pure function of tick and skills_level_2_plus is a fixed 0.7x ratio of skills_promoted_total; neither has any real backing signal anywhere in the codebase (no jury/verification subsystem exists, and SkillBank's SkillLevel enum has no numeric 'level 2+' concept). Building the real feature is out of scope, and the only honest local mitigation (marking the fields unavailable/synthetic) requires changing TickSnapshot's schema in src/metrics.rs, which is not in this batch.",
+   "invariant": "TickSnapshot's fields are written unconditionally as real per-tick measurements into CSV (src/metrics.rs:225,241-242) and JSON (350-351); flagging a value as synthetic/unavailable needs a schema change there (Option<T>, sentinel, or a data-quality flag), not just a batch_runner.rs edit.",
+   "note": "Options for the owner: (a) remove these two fields if no real signal exists yet; (b) add a synthetic/data-quality flag to TickSnapshot and its CSV/JSON writers in metrics.rs; (c) implement real jury and skill-level-2+ tracking (new feature) before populating them. Also relevant: src/bin/batch_experiment.rs's 'Generates real data for paper figures' banner is a separate file, out of this batch's scope."
+  },
+  {
+   "id": "src/batch_runner.rs:1217",
+   "status": "FIXED",
+   "change": "In run_agent_bidding's per-action TickContext construction, changed `world: world.clone()` to `world: base.world.clone()` so the replay snapshot matches the tick-start state (like the other base.* fields) instead of the live, partially-mutated world.",
+   "invariant": "replay_decision_score assumes ctx.world is the tick-start snapshot and replays the full recorded bidding_actions list for that tick from index 0 to reconstruct it exactly once.",
+   "note": "This was a straightforward copy-paste bug: every other field already read from `base.*`, only `world` erroneously read from the live, already-mutated `world` variable. Single call site (verified by grep); no signature change."
+  },
+  {
+   "id": "src/batch_runner.rs:2239",
+   "status": "FIXED",
+   "change": "Reworded the 'Real Metric Calculations (not simulated)' section header and the doc comments on calculate_belief_convergence, calculate_mean_reward, and calculate_grpo_entropy to state plainly they are coherence-derived proxies, not independent measurements of beliefs, bid outcomes, or bid-bias distribution.",
+   "invariant": "None; comment-only change, all computed values are byte-identical.",
+   "note": "Did not attempt to build real per-agent belief tracking, bid-outcome reward attribution, or bid-bias entropy measurement, since that is a new feature, not a minimal fix."
+  },
+  {
+   "id": "src/batch_runner.rs:963",
+   "status": "FIXED",
+   "change": "Inverted anti_factor to `(1.0 - anti / PI).clamp(0.0, 1.0)` so it equals 1 at true anti-phase and 0 at in-phase (previously the reverse), matching the variable's name and the 'preserve exploration' comment above it; added an explanatory comment.",
+   "invariant": "`anti = ||phase_diff| - PI|` is the angular distance from the anti-phase point (0 at anti-phase, PI at in-phase); anti_factor must be its complement so the curiosity boost at the bottom of the loop rewards desynchronized agents.",
+   "note": "This changes runtime behavior of the curiosity-drive update (boost now goes to anti-phase agents instead of synchronized ones) -- that behavior change is the fix itself, confirmed against the verify_note's diff=0/diff=PI arithmetic."
+  },
+  {
+   "id": "src/batch_runner.rs:2191",
+   "status": "FIXED",
+   "change": "Named the magic `5` as `ADVERSARIAL_PEER_RUN_COUNT` and added a comment documenting that peer-type assignment is a deterministic function of run_idx (not a random draw), which confounds run_idx with treatment in cross-run aggregate statistics.",
+   "invariant": "Behavior is unchanged (same threshold, same split); this only documents an existing design limitation per the magic-constant fix policy (name + rationale, change the value only if demonstrably wrong).",
+   "note": "Randomizing the adversarial/honest split (e.g., seeding it per run) would change reproducibility of already-generated experiment/paper data, so that redesign is left as an explicit owner decision rather than made here."
+  },
+  {
+   "id": "src/batch_runner.rs:428",
+   "status": "FIXED",
+   "change": "Replaced `Self::load_credit_feedback(output_path).ok().flatten()` with a match that logs a warning (path + error) via eprintln! on Err, still falling back to None so the run proceeds.",
+   "invariant": "None.",
+   "note": "Matches the eprintln!-based warning style already used elsewhere in this file (e.g. run failures, Ollama fallback)."
+  },
+  {
+   "id": "src/batch_runner.rs:468",
+   "status": "FIXED",
+   "change": "Replaced `let _ = Self::write_credit_feedback(output_path, &stats);` with an `if let Err(e)` that logs a warning via eprintln! on failure.",
+   "invariant": "None.",
+   "note": "n/a"
+  },
+  {
+   "id": "src/batch_runner.rs:584",
+   "status": "FIXED",
+   "change": "Changed run_agent_bidding to return `()` instead of the unused `Vec<BiddingAction>` (removing the dead trailing `actions` expression), and updated its single call site from `let _ = Self::run_agent_bidding(...)` to a plain statement.",
+   "invariant": "The Arc-wrapped clone of actions (actions_arc) used for DecisionEvent.bidding_actions is unaffected; only the separate, unused final move/return of the original Vec was removed.",
+   "note": "run_agent_bidding is a private fn; grep confirms exactly one call site in the whole codebase, so this signature change has no cross-file impact."
+  },
+  {
+   "id": "src/batch_runner.rs:880",
+   "status": "FIXED",
+   "change": "Replaced the hand-rolled `|sin(seed*c1 + run_idx*c2 + tick*c3)|` epsilon draw with `Self::base_rng(seed, run_idx, tick, 7).gen::<f64>()`, reusing the same seeded RNG scheme (previously-unused stage 7) already used elsewhere in this file.",
+   "invariant": "base_rng(seed, run_idx, tick, stage) must stay deterministic per (seed, run_idx, tick, stage), and stage numbers used elsewhere in this file (1, 2, 3, 6, and now 8) must not collide with stage 7.",
+   "note": "Fixes both the arcsine-vs-uniform distribution bug (draw is now uniform in [0,1), so P(draw<0.15) is exactly 15%) and brings this draw under --seed-base determinism."
+  },
+  {
+   "id": "src/batch_runner.rs:1430",
+   "status": "FIXED",
+   "change": "Added seed, run_idx, enable_llm_deliberation, and credit_feedback parameters to llm_council_decision; replaced `rand::thread_rng()` with `Self::base_rng(seed, run_idx, tick, 8)` for the pre-await random draws; and replaced the timeout fallback's hardcoded `true`/`None` with the passed-through enable_llm_deliberation/credit_feedback. Updated the single call site in run_single_experiment to pass these through from `config` and the enclosing seed/run_idx.",
+   "invariant": "llm_council_decision has exactly one call site (in run_single_experiment, where seed/run_idx/config are already in scope); base_rng stage 8 was previously unused in this file.",
+   "note": "Grep-verified single call site and no other definitions of this fn, so the signature change is self-contained to this file. Added #[allow(clippy::too_many_arguments)] since the fn now takes 6 params."
+  },
+  {
+   "id": "src/batch_runner.rs:1526",
+   "status": "FIXED",
+   "change": "Reworded the 'trained via softmax regression on historical data' comment on learned_mode_selection_deterministic, and the corresponding 'grid search validated'/'Weights learned via validation' comments on its near-duplicate learned_mode_selection_with_bias, to state plainly these are hand-set weight vectors with no training process, cross-referencing each other.",
+   "invariant": "None; weight arrays and selection logic are byte-identical to before.",
+   "note": "Did not merge the two ~90-line duplicate function bodies (they differ in RNG source: &mut impl Rng vs. a precomputed rand_val f64) -- that structural dedup is a larger refactor I can't verify compiles without cargo, so it is left as a follow-up rather than attempted here."
+  },
+  {
+   "id": "src/batch_runner.rs:1614",
+   "status": "FIXED",
+   "change": "Corrected the per-bucket percentage comments in both duplicated match blocks (llm_council_decision and simulate_council_decision_with_rng) from 35%/15% to ~36%/~14% for the 0..=35 arm and the catch-all arm respectively, with a note on the actual bucket sizes (36/30/20/14 of 100 total).",
+   "invariant": "None; match arm ranges and sampled distributions are unchanged, only the comments describing them are corrected.",
+   "note": "Fixed at both duplicate locations as the verify_note indicated (originally ~1431-1447 and ~1614)."
+  },
+  {
+   "id": "src/batch_runner.rs:1901",
+   "status": "FIXED",
+   "change": "Deleted the dead `_skills_harvested_total` local and its three increment sites in replay_decision_score (compute_composite_score never consumes it), and adjusted the two affected patterns (dropped the unused `use_harvested` local; changed `Some((harvested, promoted))` to `Some((_, promoted))`) so no new unused-binding warnings are introduced.",
+   "invariant": "`*harvested` is still read where it affects use_promoted (`if counterfactual && *harvested { use_promoted = !use_promoted; }`); only the fully-dead counter and the bindings that existed solely to feed it were removed.",
+   "note": "Grep-verified within the function that _skills_harvested_total had no other reads."
+  },
+  {
+   "id": "src/batch_runner.rs:2069",
+   "status": "FIXED",
+   "change": "Deleted the dead `let mut skill_bank = event.context.skill_bank.clone();` and its no-op `let _ = &mut skill_bank; // keep symmetry...` line from replay_decision_score.",
+   "invariant": "None.",
+   "note": "Grep-verified within the function scope that these were the only two references to `skill_bank`."
+  },
+  {
+   "id": "src/batch_runner.rs:2208",
+   "status": "FIXED",
+   "change": "Replaced the inaccurate 'Empirical ranges from federation.csv: 0.665 -> 0.100 over 100 ticks' comment with the correct arithmetic: ~0.42 after 100 ticks (0.7 * 0.95^10) and ~38 updates (~380 ticks) to reach the 0.1 floor.",
+   "invariant": "None; decay/growth formulas unchanged, only the descriptive comment is corrected.",
+   "note": "Matches default_trust=0.7 (TrustGraph::new(0.7, 0.001)) and the tick%10==0 update cadence used elsewhere in this file."
+  }
+ ],
+ "compile_risks": "All changes are localized to src/batch_runner.rs and I traced every call site by grep since I cannot run cargo/rustc. Residual risks, in descending likelihood of mattering: (1) `Self::base_rng(seed, run_idx, tick, 7).gen::<f64>()` / `let epsilon_draw: f64 = Self::base_rng(...).gen();` calls `.gen()` (needs `&mut self`) on an rvalue `StdRng` returned by value -- this is the standard idiom (same pattern as `rand::thread_rng().gen()`) and should compile, but I could not verify with rustc. (2) `llm_council_decision` signature grew from 2 to 6 params; I verified via grep there is exactly one call site (now updated) and the fn is private, so no other file references it. (3) `run_agent_bidding` changed from `-> Vec<BiddingAction>` to `-> ()`; verified single call site (now a plain statement, no more `let _ =`), and `BiddingAction` remains used elsewhere (18 references) so no dead-import risk. (4) Removed `_skills_harvested_total` and `skill_bank` locals from `replay_decision_score`, and rewrote two match patterns (`Some((harvested, promoted))` -> `Some((_, promoted))`, dropped `use_harvested`) -- verified by grep that no other reads of these locals existed in that function, and that `harvested`/`*harvested` remains bound and used where still needed. (5) All other changes (findings 428, 468, 963, 1217, 1526, 1614, 2191, 2208, 2239) are either comment-only or simple match/if-let restructuring with no type or signature changes, so risk is minimal. A rough whole-file brace-balance check (0 delta) and full manual re-read of every edited region support internal consistency, but none of this substitutes for an actual `cargo check`, which was not run per the task's hard rules."
+}

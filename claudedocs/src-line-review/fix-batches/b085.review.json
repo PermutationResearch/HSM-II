@@ -1,0 +1,20 @@
+{
+  "batch": "b085",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/eval/metrics.rs:583","verdict":"OK","note":"The report now prints a real safe percentage from the existing delta and baseline without adding a serialized field or changing ImprovementMetrics' public shape."},
+    {"id":"src/eval/runner.rs:1885","verdict":"OK","note":"The fallback pass now applies and increments the same per-session counter as the first pass, so skipped over-cap beliefs cannot be reintroduced."},
+    {"id":"src/eval/tasks.rs:1","verdict":"OK","note":"Both owned descriptions state 19 tasks. The only remaining stale count is the exact src/eval/mod.rs diagram called out as a cross-file follow-up."},
+    {"id":"src/external_connectors.rs:201","verdict":"OK","note":"The state machine handles commas, escaped quotes, CR/LF record boundaries, and quoted embedded newlines; malformed quoting and row-width mismatches return errors instead of silently shifting values."},
+    {"id":"src/federation/server.rs:120","verdict":"OK","note":"The handler has only aggregate counters today, and merges do not necessarily create a new shared-edge entry. A per-request outcome requires changing the MetaGraph return contract in an unowned file; NEEDS_CROSS_FILE is justified."},
+    {"id":"src/federation/state_sync.rs:129","verdict":"OK","note":"local_digest receives counts and tick only, so it cannot detect equal-cardinality content divergence. Passing canonical content fingerprints requires updating its external call sites; NEEDS_CROSS_FILE is justified."},
+    {"id":"src/federation/trust.rs:145","verdict":"OK","note":"The associated function is public and could be used downstream; retaining it while correcting the false caller description is appropriate."},
+    {"id":"src/fs_atomic.rs:46","verdict":"OK","note":"The non-Unix path no longer deletes the destination before replacement, removing the explicit gap window. No Windows runtime probe was performed."},
+    {"id":"src/gateways/discord.rs:122","verdict":"OK","note":"The outbound function returns a visible error and no longer reports an unsent message as success."},
+    {"id":"src/gateways/telegram.rs:197","verdict":"OK","note":"MarkdownV2 content is escaped before delivery, chunk budget accounts for worst-case doubling, and failures propagate if both formatted and plain sends fail. The outer response fallback now also propagates failure instead of discarding it; repair committed as e21c3be9."},
+    {"id":"src/graph_runtime.rs:139","verdict":"OK","note":"VectorAnn no longer returns results from a fixed unrelated point; its summary explicitly states why query-driven search is unavailable."},
+    {"id":"src/harness/anti_sycophancy.rs:102","verdict":"INCOMPLETE","note":"The initial default was changed to `max_rounds`, altering the returned stop-reason string from the existing `max_rounds_reached` behavior.","repair":"Set the initial default to `max_rounds_reached` and retain it on the final iteration; committed with the Telegram fallback repair as e21c3be9."},
+    {"id":"src/harness/approval.rs:101","verdict":"OK","note":"Current code already acquires an OS lock for evaluate_or_queue, decide, and list_pending across load and save. Unix flock serializes separate service instances/processes; non-Unix fails closed."},
+    {"id":"src/harness/beads_ledger.rs:351","verdict":"OK","note":"The blocker map reverses source-to-target blocks edges and keeps dependent-to-prerequisite depends_on targets, correcting the orientation without changing edge storage."}
+  ]
+}

@@ -1,0 +1,151 @@
+{
+  "batch": "b027",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/coder_assistant/tools.rs:144",
+      "verdict": "OK",
+      "note": "The marker helper checks a preceding character boundary; match_indices guarantees the index is a valid UTF-8 boundary, and empty markers are ignored."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:191",
+      "verdict": "OK",
+      "note": "The check is before dispatch and blocks every write/edit/bash path in Observe mode."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:563",
+      "verdict": "OK",
+      "note": "The bundle reflects no completed work; the gate uses its zero coverage/evidence validation for council-required decisions."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1439",
+      "verdict": "OK",
+      "note": "Both bash streams are combined into the CommandFailed payload, and provider non-2xx responses carry the body in the same variant; both pass through sanitize_error."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1603",
+      "verdict": "OK",
+      "note": "The existing-link precheck handles predictable errors and O_NOFOLLOW closes the final-component race on Unix. Non-Unix metadata/open race is disclosed in the fix record."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1810",
+      "verdict": "OK",
+      "note": "Host extraction is heuristic, but default-deny bash is refused on platforms without the native enforcement and nonempty host allowlists fail closed."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:182",
+      "verdict": "OK",
+      "note": "Docs now match the pre-dispatch policy checks."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:576",
+      "verdict": "OK",
+      "note": "Absent values are treated as unhealthy rather than passing from fabricated defaults."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:668",
+      "verdict": "OK",
+      "note": "The explicit release/publish tokens avoid cargo build --release; this remains a best-effort action classifier."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:936",
+      "verdict": "OK",
+      "note": "The engine and store are local to one call; epoch interruption cannot affect other stores."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:998",
+      "verdict": "OK",
+      "note": "Genuine policy choice retained; decision record states options and the security impact of relaxing default deny."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1152",
+      "verdict": "OK",
+      "note": "All sandbox application failures now fail closed and never retry without the sandbox."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1272",
+      "verdict": "OK",
+      "note": "saturating_add and min(total_lines) keep the slice end in range."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1386",
+      "verdict": "OK",
+      "note": "The fix explicitly disclaims complete shell parsing; this defense in depth is not treated as the actual sandbox boundary."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1458",
+      "verdict": "OK",
+      "note": "Tokio child processes use kill_on_drop and the operator\u2019s millisecond timeout; cancellation stops work without blocking a runtime worker."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1459",
+      "verdict": "OK",
+      "note": "Both rg and grep terminate option parsing before the user pattern."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1460",
+      "verdict": "OK",
+      "note": "Only directories are current_dir values; one-file searches pass the resolved file path explicitly."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1860",
+      "verdict": "OK",
+      "note": "Unsupported host-level sandbox allowlisting returns unavailable instead of permitting a blanket network rule."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1889",
+      "verdict": "OK",
+      "note": "The private exit-code check now only returns a refusal message and no longer gates a fail-open path."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:2055",
+      "verdict": "OK",
+      "note": "The test is no longer gated by the unrelated feature. No tests were run per task constraints."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:341",
+      "verdict": "OK",
+      "note": "The unused local is gone; audit schema is unchanged."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:388",
+      "verdict": "OK",
+      "note": "Audit blocked status and summary are consistent for normal errors and policy denials."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:895",
+      "verdict": "OK",
+      "note": "Genuine unwired capability contract recorded as DECISION; the misleading claim was removed from runtime comments."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1110",
+      "verdict": "OK",
+      "note": "Sequence is calculated while holding the same mutex used for push, avoiding same-second duplicate IDs."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1266",
+      "verdict": "OK",
+      "note": "Both execute_read and execute_edit now preserve SecurityViolation and ValidationError variants. Other unrelated file writes remain outside this finding."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1352",
+      "verdict": "OK",
+      "note": "Empty and multiple-match edits fail before writing; exactly one replacement is performed."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1383",
+      "verdict": "OK",
+      "note": "The strict Duration ceiling covers bash model timeout requests, plus grep/find use the exact configured milliseconds. Zero timeout is immediate, not rounded upward."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1423",
+      "verdict": "OK",
+      "note": "Truncation uses the configured maximum before sanitize_output applies the same policy cap."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1464",
+      "verdict": "OK",
+      "note": "Exit status 1 remains the normal no-match result; invalid regex and other failures propagate as CommandFailed."
+    }
+  ]
+}

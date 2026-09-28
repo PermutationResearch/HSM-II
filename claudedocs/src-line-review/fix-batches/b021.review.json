@@ -1,0 +1,22 @@
+{
+  "batch": "b021",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/bin/ouroboros_gate.rs:36",
+      "verdict": "INCOMPLETE",
+      "note": "The required argument removes the default-pass path, but the manually supplied scalar still is not bound to the calculated council_plan or completed council evidence; the stated source provenance remains unenforced.",
+      "repair": "Reclassified the remaining council-provenance contract to DECISION: the owner must choose between auditable council-result input driving approval and an explicitly human-attested confidence flag. The no-default improvement remains."
+    },
+    {
+      "id": "src/bin/ouroboros_gate.rs:50",
+      "verdict": "OK",
+      "note": "Coherence, stability, and mean-trust now require explicit caller values, eliminating the default SLO pass. Runtime provenance is an operator input contract for this CLI; no fabricated measurements remain."
+    },
+    {
+      "id": "src/bin/ouroboros_gate.rs:60",
+      "verdict": "OK",
+      "note": "Missing evidence now becomes an empty zero-coverage bundle; validation is included in should_approve\u2019s prerequisite, so omission cannot silently pass the evidence gate."
+    }
+  ]
+}

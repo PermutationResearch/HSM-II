@@ -1,0 +1,166 @@
+{
+ "id": "b023",
+ "files": [
+  "src/bin/teamd.rs",
+  "src/cass/context.rs",
+  "src/cass/embedding.rs",
+  "src/cass/mod.rs",
+  "src/cass/semantic_graph.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/bin/teamd.rs:153",
+   "file": "src/bin/teamd.rs",
+   "line": 153,
+   "severity": "high",
+   "category": "security",
+   "code": ".route(\"/api/v1/auth/register\", post(team_api::register_tenant))",
+   "explanation": "Tenant registration is public, and register_tenant takes the plan from the request body. Any unauthenticated caller can create tenants and give themselves `enterprise` with an admin key.",
+   "verify_note": "register_tenant is mounted only on public_routes (no route_layer auth), and req.plan (\"enterprise\" accepted) plus an admin-permission key (Read+Write+Admin) are both attacker-controlled with zero authentication \u2014 a genuine unauthenticated privilege-escalation/tenant-flooding vulnerability, raised from medium to high given it is a complete, exploitable auth bypass.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/teamd.rs:223",
+   "file": "src/bin/teamd.rs",
+   "line": 223,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "axum::serve(listener, app.into_make_service()).await?;",
+   "explanation": "There is no graceful shutdown or final usage flush. Usage/billing data buffered in UsageTracker (flushed only every flush_interval, default 300s) is lost on SIGTERM or Ctrl-C.",
+   "verify_note": "axum::serve(listener, app.into_make_service()).await?; has no .with_graceful_shutdown and teamd.rs registers no ctrl_c/SIGTERM handler at all (unlike personal_agent.rs), so buffered UsageTracker data (flushed only every flush_interval) is lost on process termination.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/teamd.rs:10",
+   "file": "src/bin/teamd.rs",
+   "line": 10,
+   "severity": "low",
+   "category": "misleading",
+   "code": "//!     HSM_ROODB_URL \u2014 Optional MySQL connection for persistent storage",
+   "explanation": "Neither teamd nor TenantRegistry reads HSM_ROODB_URL; tenant storage is file-only. The documented persistence option does not exist on this path.",
+   "verify_note": "grep for HSM_ROODB_URL shows it is read only in main.rs and hypergraphd.rs, never in tenant.rs/TenantRegistry or teamd.rs; TenantRegistry::new() loads only from {base_dir}/auth/tenants.json despite its own doc comment claiming optional RooDB support keyed on this env var.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/teamd.rs:108",
+   "file": "src/bin/teamd.rs",
+   "line": 108,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "usage.start_flush_loop(args.flush_interval);",
+   "explanation": "`--flush-interval 0` is not rejected; tokio::time::interval panics on a zero period inside the spawned task. The panic is invisible and usage is never flushed.",
+   "verify_note": "flush_interval: u64 has no zero-rejection in Args; tokio::time::interval panics on a zero Duration per its documented contract, and this call is inside a bare tokio::spawn with no join/await, so the panic is only visible as a stderr message and the flush loop silently never runs.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/teamd.rs:133",
+   "file": "src/bin/teamd.rs",
+   "line": 133,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = orch.save();",
+   "explanation": "A failure to persist the orchestrator after recording inferred outcomes is discarded silently, together with the `if let Ok` on get_orchestrator.",
+   "verify_note": "Both `if let Ok(orch) = reg.get_orchestrator(...)` and `let _ = orch.save();` discard errors silently exactly as quoted.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/cass/context.rs:107",
+   "file": "src/cass/context.rs",
+   "line": 107,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if skill_id.to_lowercase().contains(&last_goal.to_lowercase()) {",
+   "explanation": "The containment check is backwards: skill ids are short ids like \"gen_001\" and goals are whole user messages, so the goal boost never fires (and an empty goal would always fire). The \"recover\"/\"fix\"/\"optimize\"/\"cache\" substring checks on the same ids at lines 115 and 122 are likewise dead.",
+   "verify_note": "Lines 107/115/122 match; skill ids are generated as \"gen_{:03}\" (skill.rs:613), so skill_id.to_lowercase().contains(&last_goal...) and the \"recover\"/\"fix\"/\"optimize\"/\"cache\" substring checks on those short ids are effectively unreachable, and an empty goal would trivially match via contains(\"\").",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/cass/context.rs:177",
+   "file": "src/cass/context.rs",
+   "line": 177,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub struct RelevanceScorer;",
+   "explanation": "RelevanceScorer::goal_relevance and level_appropriateness have no callers anywhere in src/, crates/ or tests/; the type is only re-exported.",
+   "verify_note": "grep across the snapshot src/, live repo crates/, tests/, benches/ finds RelevanceScorer only in its own definition (context.rs:177) and the two re-export lines (lib.rs, cass/mod.rs); goal_relevance/level_appropriateness have no call sites.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/cass/embedding.rs:153",
+   "file": "src/cass/embedding.rs",
+   "line": 153,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let bit = ((hash >> (d % 64)) & 1) as f32;",
+   "explanation": "Only 64 distinct bits feed the 384 dimensions, so dimensions 64..383 are copies of the first 64. Every component is non-negative, which inflates cosine similarity between unrelated texts, and the 1/(i+1) weighting makes the first word dominate.",
+   "verify_note": "`(hash >> (d % 64)) & 1` repeats every 64 dimensions verbatim (d%64 cycles), all terms are non-negative (bit*weight, bit\u2208{0,1}), and weight 1/(i+1) makes word i=0 dominate \u2014 all three sub-claims verified directly from the formula.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/cass/mod.rs:93",
+   "file": "src/cass/mod.rs",
+   "line": 93,
+   "severity": "low",
+   "category": "misleading",
+   "code": "// Graph proximity (skills related to previously successful ones)",
+   "explanation": "graph_score is PageRank centrality over hash-similarity edges only. Success never influences it, because boost_skill only updates node fields that nothing reads.",
+   "verify_note": "Line 93 comment confirmed; centrality is computed purely from cosine-similarity edges over hash-based embeddings (embedding.rs \"deterministic hash-based embedding\"), and boost_skill (semantic_graph.rs:166) only writes node.success_rate/usage_count, fields with no reader anywhere in the crate (nodes is private, centrality_score only reads .centrality).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/cass/mod.rs:113",
+   "file": "src/cass/mod.rs",
+   "line": 113,
+   "severity": "low",
+   "category": "misleading",
+   "code": "semantic_score: score,",
+   "explanation": "The `semantic_score` field is filled with the combined score (0.6 semantic + 0.3 context + 0.1 centrality), not the semantic similarity.",
+   "verify_note": "Line 113 matches; `score` pushed into `scored` is `semantic_score*0.6 + context_score*0.3 + graph_score*0.1` (line 95-96), and that combined `score` (not the raw semantic_score local) is what gets assigned to the SemanticSkillMatch.semantic_score field.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/cass/mod.rs:218",
+   "file": "src/cass/mod.rs",
+   "line": 218,
+   "severity": "low",
+   "category": "security",
+   "code": "let sql = format!(",
+   "explanation": "CASS persistence builds INSERT statements by string formatting with a hand-rolled escape instead of bound parameters, even though RooDb offers exec_drop with params. Backslash doubling is wrong under NO_BACKSLASH_ESCAPES.",
+   "verify_note": "Line 218 matches; persist() builds INSERT statements via format! with hand-rolled sql_string_literal (doubles ' and \\\\) instead of the parameterized conn.exec_drop(...) pattern already used elsewhere in src/database.rs; doubling backslashes is indeed incorrect under NO_BACKSLASH_ESCAPES SQL mode. Gated behind cfg(feature=\"legacy-roodb\").",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/cass/semantic_graph.rs:238",
+   "file": "src/cass/semantic_graph.rs",
+   "line": 238,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "Some(SkillChain {",
+   "explanation": "find_path walks neighbours but never records them (`path` stays empty) and ignores the goal. It always returns Some with made-up 0.5 confidence and effectiveness, so CASS::find_composition_path claims a composition it never computes.",
+   "verify_note": "Line 238 matches exactly; `let path = Vec::new();` is never mutated (no push) while the loop only updates `current`/`visited`, `_goal_description` is unused, and the function always returns Some(SkillChain{skills: path (empty), total_confidence: 0.5, estimated_effectiveness: 0.5}); find_composition_path (mod.rs:164) forwards this directly.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/cass/semantic_graph.rs:316",
+   "file": "src/cass/semantic_graph.rs",
+   "line": 316,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if edge.target == *id {",
+   "explanation": "Similarity edges are undirected but stored once, with their direction set by HashMap iteration order, and PageRank treats them as directed. Centrality is therefore arbitrary and differs between runs; out_degree is also recomputed inside the inner loop (O(iter\u00b7N\u00b7E\u00b2)) on every add_skill.",
+   "verify_note": "Line 316 matches; build_relationships adds each similarity edge once with source/target order fixed by iterating `self.nodes.keys()` (a HashMap with randomized per-process iteration order), and calculate_centrality treats `edge.target == *id` as directed, so which node accrues rank is arbitrary and can differ between runs; out_degree is recomputed by a full edges scan inside the per-node/per-edge/",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/cass/semantic_graph.rs:166",
+   "file": "src/cass/semantic_graph.rs",
+   "line": 166,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub fn boost_skill(&mut self, skill_id: &str) {",
+   "explanation": "boost_skill updates SkillNode.success_rate and usage_count, which nothing ever reads (nodes is private and has no accessor). The \"boost importance\" has no observable effect.",
+   "verify_note": "Line 166 matches; boost_skill only mutates node.success_rate/usage_count on the private `nodes` map, and no method in SemanticGraph reads those two fields back out, so the \"boost\" has no observable effect on any query result.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

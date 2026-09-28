@@ -1,0 +1,143 @@
+{
+ "id": "b041",
+ "files": [
+  "src/company_os/claim_preparation.rs",
+  "src/company_os/cli_auth.rs",
+  "src/company_os/code_mode_driver.rs",
+  "src/company_os/code_mode_transport.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/claim_preparation.rs:166",
+   "file": "src/company_os/claim_preparation.rs",
+   "line": 166,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": ".filter(|reference| reference.get(\"kind\").and_then(Value::as_str) == Some(\"skill\"))",
+   "explanation": "required_skills ignores the `role` field and matches kind case-sensitively. A skill ref marked optional/advisory/related still refuses the claim with required_skill_unavailable, and a ref with no kind is treated as a skill by capability_integrity but never required of the agent, so the two gates disagree.",
+   "verify_note": "Confirmed: required_skills filters only on kind==\"skill\" case-sensitively and ignores role entirely, while capability_integrity::required_capability_refs skips optional/advisory/related roles, lowercases kind, and defaults missing kind to \"skill\" \u2014 the two gates verifiably disagree on the same capability_refs input.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/claim_preparation.rs:560",
+   "file": "src/company_os/claim_preparation.rs",
+   "line": 560,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "ClaimPreparationError::eligibility_refusal(\"claim_offer_expired\")",
+   "explanation": "The claim_offer_expired refusal raised by bead_outbox is converted to a Conflict without `append_refusal_event_tx`, while the same reason at line 540 is persisted. This breaks the 'every claim refusal must land here' invariant documented at line 187.",
+   "verify_note": "Confirmed: persist_refusal calls append_refusal_event_tx before returning Conflict, but the race-path at line 560 builds the identical reason via eligibility_refusal, a pure constructor with no DB write, so the refusal receipt is inconsistently persisted.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/cli_auth.rs:48",
+   "file": "src/company_os/cli_auth.rs",
+   "line": 48,
+   "severity": "high",
+   "category": "security",
+   "code": "let Some((token_id, principal)) = verify_principal_token_read_only_tx(tx, company_id, token)",
+   "explanation": "The refresh credential is any active principal token of the CLI agent; nothing distinguishes the 1-hour access token from the refresh token, since both are plain company_principal_tokens rows. A leaked access token can call /refresh, which revokes every other token including the legitimate refresh token (logging the user out) and mints a fresh access/refresh pair for the holder.",
+   "verify_note": "migrations/20260709140000__company_principal_tokens.sql and the later ALTER in 20260712170000 add no column distinguishing an access token from a refresh token, and company_authenticate_principal_token() (migrations/20260728010000, line ~269) matches ANY active, unexpired token by hash for the principal with no purpose/kind filter. cli_auth.rs's refresh() (lines 140-223) therefore accepts a leaked",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/code_mode_driver.rs:459",
+   "file": "src/company_os/code_mode_driver.rs",
+   "line": 459,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "if let Err(error) = self.transport.send_line(line).await {",
+   "explanation": "When send_line fails, including a definite HTTP 404/409 rejection that proves the line was never delivered, the durably persisted active_cell=Some(cell_id) is not rolled back and the transport is not failed. Any executor-side session loss (idle reap, prior terminate) therefore turns into a permanent 'requires reconciliation' wedge instead of a retryable error.",
+   "verify_note": "code_mode_driver.rs:452 calls persist_cell(Some(cell_id),...) before the send_line call at 459-464; on Err, the code returns failed(...) without calling fail_host() or persist_cell(None,...), leaving active_cell=Some(cell_id) durably persisted. This is the same permanent-wedge failure mode as findings 0/1 (checkpoint.active_cell.is_some() blocks every later exec and restore_checkpoints), so severi",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/code_mode_driver.rs:539",
+   "file": "src/company_os/code_mode_driver.rs",
+   "line": 539,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "let received = match tokio::time::timeout_at(deadline, self.transport.recv_line()).await",
+   "explanation": "The yield deadline cancels an in-flight HTTP long poll, but the executor's next() keeps waiting up to the fixed wait_ms=5000 and consumes the host line anyway, so a tool_call/done that arrives after the client dropped is written to a closed socket and lost. If `wait` re-polls while the orphaned handler is still pending, both share session.pendingRead and the second hits 'invalid code-mode tool_call frame'. recv_line is not cancel-safe.",
+   "verify_note": "code_mode_driver.rs:539 drops the recv_line() future on deadline elapse with no cancellation signal sent to the server; services/executor/src/server.ts registers no req 'close'/'aborted' handler on the /next route, and code-mode-sessions.ts:278-284 shows session.pendingRead is reused across polls and only cleared when the SAME read resolves, matching the described race where a dropped client still",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/code_mode_driver.rs:1030",
+   "file": "src/company_os/code_mode_driver.rs",
+   "line": 1030,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "drop(self.transport.terminate().await);",
+   "explanation": "fail_host discards a failed or unconfirmed termination and still clears the live cell. The wait(terminate) path treats exactly this condition as 'termination could not be confirmed' and keeps the cell live, so here a still-running sandboxed cell can be orphaned with no error or evidence.",
+   "verify_note": "fail_host() (code_mode_driver.rs:1029-1032) does `drop(self.transport.terminate().await); self.live = None;` unconditionally, while wait()'s terminate branch (lines 494-501) only clears self.live after a successful, confirmed termination and otherwise returns failed() and keeps the cell live. This asymmetry means fail_host() can silently orphan a still-running sandboxed cell with no error surfaced",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/code_mode_driver.rs:1059",
+   "file": "src/company_os/code_mode_driver.rs",
+   "line": 1059,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "optionally led by `// @exec: {\\\"yield_time_ms\\\": \u2026, \\\"max_output_tokens\\\": \u2026}`. \\",
+   "explanation": "The exec tool advertises a max_output_tokens pragma, and parse_exec_source parses it into ParsedExecSource.max_output_tokens, but the driver never reads it. with_status always truncates with the fixed OUTPUT_TOKEN_BUDGET, so the model-facing contract is silently ignored.",
+   "verify_note": "crates/hsm-agent-tools/src/code_mode.rs:335-430 shows ParsedExecSource.max_output_tokens is genuinely parsed from the pragma, but code_mode_driver.rs's exec() (lines 406-477) never reads parsed.max_output_tokens, and with_status() (line 1119-1122) always calls truncate_output_text with the fixed Some(OUTPUT_TOKEN_BUDGET) constant. The advertised pragma field has zero effect on behavior.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/code_mode_driver.rs:338",
+   "file": "src/company_os/code_mode_driver.rs",
+   "line": 338,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "DispatchDecision::Executed { success } => (",
+   "explanation": "No caller passes Executed or TransportFailed to receipt(): both completion receipts go through receipt_with_evidence directly (lines 925 and 1005). The Executed and TransportFailed arms that synthesize outcome/cleanup here are unreachable.",
+   "verify_note": "receipt() is a private (non-pub), file-local method; grepping every `.receipt(` call site in code_mode_driver.rs (lines 700-983) shows only RefusedByPolicy/InvalidArguments/Admitted/UnknownTool/ToolSearch/RefusedNotActivated/RefusedNoTransport decisions are ever passed to it, while both real completion sites (lines 924-925 and 1004-1005) call receipt_with_evidence directly with Executed/TransportF",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/code_mode_driver.rs:1082",
+   "file": "src/company_os/code_mode_driver.rs",
+   "line": 1082,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"max_tokens\": { \"type\": \"number\" },",
+   "explanation": "The wait tool schema advertises max_tokens, and WaitArguments parses it, but wait() only uses cell_id, yield_time_ms and terminate. The parameter has no effect.",
+   "verify_note": "wait_definition()'s schema advertises \"max_tokens\" (line 1082) and WaitArguments (crates/hsm-agent-tools/src/code_mode.rs:437-445) parses a max_tokens field, but wait() (code_mode_driver.rs:480-526) only reads arguments.numeric_cell_id(), arguments.terminate, and arguments.yield_time_ms \u2014 max_tokens is never referenced, so it has no effect.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/code_mode_transport.rs:143",
+   "file": "src/company_os/code_mode_transport.rs",
+   "line": 143,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "let client = reqwest::Client::new();",
+   "explanation": "The client has no request or connect timeout, and send_line and terminate are awaited with no deadline in the driver (only recv_line runs under timeout_at). A stalled executor therefore hangs exec, nested tool-result delivery, wait(terminate) and fail_host indefinitely.",
+   "verify_note": "code_mode_transport.rs:143 builds `reqwest::Client::new()` with no `.timeout()`/`.connect_timeout()`, and none of send_line (226-237), terminate (321-328), or the driver's calls to them (code_mode_driver.rs:459, 495, 1030) are wrapped in any deadline \u2014 only recv_line is under tokio::time::timeout_at (line 539). A stalled executor connection would hang exec/wait(terminate)/fail_host indefinitely as",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/code_mode_transport.rs:253",
+   "file": "src/company_os/code_mode_transport.rs",
+   "line": 253,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if cell_id != self.active_cell {",
+   "explanation": "The tool_result cell-id check (and the execute cell_id check above it) runs only after the POST has already succeeded. A mismatched tool result has already been delivered to the executor when this returns Err, so the guard cannot prevent what it names.",
+   "verify_note": "In send_line() (code_mode_transport.rs:220-268), the POST at lines 226-237 already completes and returns success before the tool_result cell_id check at line 253 runs, so returning Err there cannot undo the already-delivered POST to the executor. Confirmed exactly as coded; it is a local-bookkeeping mismatch, not a real prevention mechanism, matching the low severity given.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/code_mode_transport.rs:316",
+   "file": "src/company_os/code_mode_transport.rs",
+   "line": 316,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "debug_assert!(frame.pending);",
+   "explanation": "A frame with no line, no eof and no pending (e.g. {} or {\"stop\":...}) panics in debug builds but spins silently in release, re-polling until the driver deadline. The malformed reply should be returned as an error.",
+   "verify_note": "NextFrame (lines 77-87) defaults line=None/eof=false/pending=false, and recv_line()'s loop (270-317) falls through both the eof and line checks straight to `debug_assert!(frame.pending)` with no `continue`/return \u2014 a frame like `{}` or `{\"stop\":...}` panics in debug and silently re-loops (spins) in release since debug_assert compiles away. Confirmed as coded; it should return an Err instead.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

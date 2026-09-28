@@ -1,0 +1,157 @@
+{
+ "id": "b082",
+ "files": [
+  "src/council/llm_deliberation.rs",
+  "src/council/mod.rs",
+  "src/council/mode_switcher.rs",
+  "src/council/orchestrate.rs",
+  "src/council/ralph.rs",
+  "src/council/simple.rs",
+  "src/credential_broker.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/council/llm_deliberation.rs:141",
+   "file": "src/council/llm_deliberation.rs",
+   "line": 141,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "hits: 0, // Would need atomic counters for accurate tracking",
+   "explanation": "ArgumentCache::stats(), documented as 'Get cache statistics', unconditionally returns hits=0, misses=0, evictions=0 regardless of actual cache activity, so any caller using it for monitoring is silently fed fake zeros.",
+   "verify_note": "stats() at line 141 unconditionally returns hits=0, misses=0, evictions=0 regardless of get()/put() activity; no atomic counters exist anywhere in the struct or file to back these fields.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/council/llm_deliberation.rs:545",
+   "file": "src/council/llm_deliberation.rs",
+   "line": 545,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "let stance = match target.stance {",
+   "explanation": "The rebuttal's recorded Stance is derived purely from a fixed lookup on the opponent's stance, not from the LLM's actually generated rebuttal text (only content is parsed via extract_argument_text), so the stored Stance can directly contradict what the argument text says.",
+   "verify_note": "generate_rebuttal derives `stance` purely from a match on target.stance (lines ~541-546) while `content` comes from extract_argument_text(&response) (the actual LLM output), so the stored Stance enum can contradict the generated argument text.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/council/llm_deliberation.rs:122",
+   "file": "src/council/llm_deliberation.rs",
+   "line": 122,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "for key in to_evict.iter().take(self.max_entries / 10) {",
+   "explanation": "to_evict is built via min_by_key().map(...).into_iter().collect(), which can only ever contain 0 or 1 entries, so the subsequent .take(self.max_entries / 10) intended to evict up to 10% of the cache in one pass never evicts more than a single entry regardless of max_entries.",
+   "verify_note": "to_evict is built from entries.iter().min_by_key(...).map(...).into_iter().collect() -- min_by_key returns Option, so to_evict has at most 1 element; the subsequent .take(max_entries/10) at line 122 is a no-op ceiling that never matters since there's never more than one candidate to take.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/council/llm_deliberation.rs:315",
+   "file": "src/council/llm_deliberation.rs",
+   "line": 315,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "&self.cache_stats",
+   "explanation": "LLMDebateCouncil::cache_stats field is initialized to CacheStats::default() in every constructor and is never written to anywhere else in the file, so the public cache_stats() accessor always returns the zeroed default no matter how the debate proceeds.",
+   "verify_note": "cache_stats field is set to CacheStats::default() in both constructors (lines 291, 309) and grep shows no other assignment or mutation anywhere in the 1162-line file; cache_stats() always returns the zeroed default.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/council/mod.rs:435",
+   "file": "src/council/mod.rs",
+   "line": 435,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "// Ralph council doesn't have a status method, infer from state",
+   "explanation": "The comment claims the code infers status from state, but it returns a hardcoded InProgress{step:\"ralph_loop\", progress_pct:0.5} every time regardless of actual iteration/verdict, so callers polling status() during a Ralph run always see a stuck 50% progress bar.",
+   "verify_note": "status() for CouncilMode::Ralph hardcodes InProgress{step:\"ralph_loop\", progress_pct:0.5} regardless of real state, even though RalphCouncil exposes pub fn history() that could report actual iteration progress -- the comment's 'infer from state' claim is false.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/council/mode_switcher.rs:146",
+   "file": "src/council/mode_switcher.rs",
+   "line": 146,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "let adjusted_scores = [",
+   "explanation": "select_mode_with_report() builds a 4-element adjusted_scores array (Debate/Orchestrate/Simple/LLMDeliberation) and max_by only enumerates those 4 indices, so CouncilMode::Ralph can never be chosen by automatic mode selection. Yet effectiveness_scores is a [f64;5] and update_effectiveness_scores() (idx 4) faithfully tracks Ralph's learned effectiveness \u2014 work that automatic selection can never act on.",
+   "verify_note": "adjusted_scores is a 4-element array and max_by/enumerate only ever yields indices 0-3 mapped to Debate/Orchestrate/Simple/LLMDeliberation; CouncilMode::Ralph (idx 4) has no path through select_mode/select_mode_with_report. effectiveness_scores is [f64;5] and update_effectiveness_scores writes idx 4 for Ralph outcomes, but that score is never read by selection.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/council/orchestrate.rs:95",
+   "file": "src/council/orchestrate.rs",
+   "line": 95,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "decision: Decision::Approve,",
+   "explanation": "OrchestratorCouncil::evaluate() unconditionally decides Decision::Approve with a hardcoded confidence of 0.85 for every proposal \u2014 there is no path by which orchestrate mode can Reject or Defer, contrary to the module's framing as a council 'evaluation'.",
+   "verify_note": "evaluate() contains exactly two Decision constructions, both Decision::Approve with a hardcoded confidence 0.85 (lines 89, 95); there is no branch anywhere in the function that could produce Reject or Defer.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/council/orchestrate.rs:121",
+   "file": "src/council/orchestrate.rs",
+   "line": 121,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": ".unwrap_or(members[0].agent_id)",
+   "explanation": "If members is empty, both max_by chains resolve to None, but unwrap_or's argument is evaluated eagerly, so members[0] is indexed regardless and panics on an empty council instead of returning a graceful error.",
+   "verify_note": "unwrap_or (not unwrap_or_else) eagerly evaluates members[0].agent_id even when the Option is Some, so an empty members slice panics on indexing; Council::new/OrchestratorCouncil::new perform no non-empty validation on the members Vec they accept, so this is reachable, not just theoretical.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/council/ralph.rs:435",
+   "file": "src/council/ralph.rs",
+   "line": 435,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "let verdict = if response.contains(\"SHIP\") || response.contains(\"Ship\") {",
+   "explanation": "Reviewer verdict parsing uses an unanchored substring check, so REVISE/BLOCKED feedback text that happens to contain the word 'Ship' anywhere (e.g. \"this doesn't Ship yet\") is misclassified as a SHIP verdict, terminating the loop on work that was never approved.",
+   "verify_note": "verdict parsing checks response.contains(\"SHIP\")||contains(\"Ship\") before the BLOCKED/REVISE checks, so REVISE feedback containing the substring 'Ship' anywhere is misclassified as Ship, which writes .ralph-complete and terminates the loop -- a genuine claimed-but-undelivered completion, raised from the reviewer's medium to high given the loop-terminating, work-marked-shipped consequence.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/council/ralph.rs:394",
+   "file": "src/council/ralph.rs",
+   "line": 394,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let claimed_complete = response.contains(\"WORK_COMPLETE\")",
+   "explanation": "claimed_complete is set to true if the worker's free-text response merely mentions the string 'work-complete.txt' anywhere, even in a negative sentence like 'I did not create work-complete.txt because the task isn't finished', causing a false completion signal.",
+   "verify_note": "claimed_complete is set true if response.contains(\"work-complete.txt\") (unanchored substring), so a negative-sentence mention of the filename sets it true; note the actual effect is only to trigger reviewer_phase() one iteration early (the loop's final Ship/Revise/Blocked decision is still gated by reviewer_phase's own verdict), so 'false completion signal' slightly overstates immediate impact but",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/council/simple.rs:192",
+   "file": "src/council/simple.rs",
+   "line": 192,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "let mut _reject_weight = 0.0;",
+   "explanation": "_reject_weight accumulates the total weight of Reject votes across the loop but is never read anywhere afterward \u2014 the underscore prefix silences the compiler warning but the computation itself is fully discarded.",
+   "verify_note": "_reject_weight accumulates Reject vote weight in the loop but tally_votes only ever uses approve_weight/total_weight for approval_ratio, computing the reject side as 1.0-approval_ratio; _reject_weight is written and never read, exactly as described.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/credential_broker.rs:30",
+   "file": "src/credential_broker.rs",
+   "line": 30,
+   "severity": "high",
+   "category": "security",
+   "code": "/// Env var name \u2192 plaintext secret. Cleared on revoke/expiry.",
+   "explanation": "CredentialGrant derives Debug (so {:?}-formatting it, e.g. in a log line, would dump every plaintext secret in env_vars), and 'Cleared on revoke/expiry' overstates the implementation: revoke() just does an ordinary HashMap remove, with no zeroization of the underlying secret memory.",
+   "verify_note": "CredentialGrant derives Debug (line 25) while env_vars holds plaintext secrets (line 30), so any {:?} logging of a grant leaks every secret; revoke() (line 202) is a plain HashMap::remove with no zeroization, contradicting the 'Cleared on revoke/expiry' doc comment -- raised to high given direct plaintext-secret exposure risk.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/credential_broker.rs:78",
+   "file": "src/credential_broker.rs",
+   "line": 78,
+   "severity": "medium",
+   "category": "dead-code",
+   "code": "pub struct CredentialBroker {",
+   "explanation": "credential_broker.rs, credential_vault.rs, and credential_verifier.rs form a complete second implementation of the vault/broker/verifier subsystem that is declared pub in lib.rs but has zero callers anywhere in src/ or crates/; the actual hsm_creds CLI binary uses the parallel creds::broker/vault/verifier modules exclusively, so this whole trio is unused, unmaintained duplicate security-sensitive code.",
+   "verify_note": "lib.rs declares all three modules pub (lines 547-549); grep across the whole snapshot src/ (including bin/ and main.rs) and the live repo's crates/ and tests/ finds zero references to CredentialBroker/CredentialVault/CredentialVerifier or their modules outside their own files, while hsm_creds.rs exclusively imports hyper_stigmergy::creds::{...} instead.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

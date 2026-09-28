@@ -1,0 +1,56 @@
+{
+  "batch": "b008",
+  "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+  "results": [
+    {
+      "id": "src/autocontext/mod.rs:95",
+      "status": "NEEDS_CROSS_FILE",
+      "change": "No change made in mod.rs: success_rate()/find_playbooks() logic is correct given a properly maintained failure_count. The actual root cause is that nothing ever increments Playbook.failure_count; it lives in src/autocontext/agent_loop.rs (not in this batch), around lines 449-495 of AutoContextLoop's generation-finalize loop, where pb.success_count += 1 / = 1 is set on the vr.passed branch (line 479/483) but there is no symmetric pb.failure_count increment on the `else if vr.rollback_needed` branch (line 488) or for the uncovered !passed && !rollback_needed case.",
+      "invariant": "Whoever fixes agent_loop.rs must decide which validation-failure outcomes should count as a Playbook 'failure' for success_rate() purposes (only Staged rollback, or any failed stage), since existing (persisted) playbooks with success_count>0 and failure_count=0 will retroactively see their success_rate drop once failures start being recorded.",
+      "note": "Grep-confirmed no `.failure_count +=` exists for Playbook anywhere in src/; only src/skill.rs's unrelated Skill struct increments failure_count. Flagging as NEEDS_CROSS_FILE per the hard rule against editing files outside this batch while other agents work on agent_loop.rs concurrently."
+    },
+    {
+      "id": "src/autocontext/mod.rs:113",
+      "status": "FIXED",
+      "change": "Changed the pattern-word filter from substring containment (`query_lower.contains(*w)`) to whole-word matching (`query_lower.split_whitespace().any(|qw| qw == *w)`) in Playbook::matches_scenario. Applied the identical fix to the twin instance in Hint::matches_trigger (same file, same bug, previously at line 224), since it is the same root cause duplicated in one file I own.",
+      "invariant": "Query and pattern words are assumed to be simple whitespace-separated tokens (already true given `.split_whitespace()` is used to build both sides); no stemming/normalization beyond lowercase is assumed or added.",
+      "note": "Re-checked against the file's own tests (test_playbook_scenario_matching, test_hint_trigger_matching, test_knowledge_base_find): all still resolve to the same pass/fail outcomes under whole-word matching since the test fixtures use exact shared words. \"research\".contains(\"search\") no longer causes a spurious match, and a single-letter pattern word now only matches an actual single-letter query word instead of any word containing that letter. Adversarial review found whitespace-only tokenization missed punctuation; repaired to tokenize both strings on non-alphanumeric boundaries and committed as 1afd858e."
+    },
+    {
+      "id": "src/autocontext/storage.rs:101",
+      "status": "FIXED",
+      "change": "On a playbooks.json/hints.json parse failure, the corrupt file is now renamed aside (best-effort, via a new `backup_corrupt_file` helper) to `<file>.json.corrupt-<unix_ts>` before the in-memory list is reset to empty, instead of leaving the corrupt bytes at the original path where the next save() would silently overwrite them.",
+      "invariant": "Assumes the backup rename target directory is the same filesystem/directory as the source (same-directory rename, so it's atomic and doesn't need cross-device copy logic) and that losing the backup on a rename failure is acceptable (best-effort telemetry, not a hard guarantee) rather than blocking startup.",
+      "note": "Applied to both the playbooks.json (line ~101) and hints.json (line ~111) call sites since both had the identical pattern. If the rename itself fails (e.g. permissions), the original corrupt file is still overwritten on the next save, same as before, but this is now logged explicitly rather than silent."
+    },
+    {
+      "id": "src/autocontext/storage.rs:4",
+      "status": "FIXED",
+      "change": "Rewrote the module doc comment to describe the actual write semantics (independent per-file temp-then-rename, no fsync of the temp file or directory, playbooks.json/hints.json are two separate renames not one transaction, and the deterministic `<file>.json.tmp` path can race concurrent saves of the same knowledge base) instead of the blanket 'crash safety' claim.",
+      "invariant": "None; this is a comment-only change, no behavior touched, per the fix policy's 'change the comment, not the behavior, unless the behavior is the bug' guidance for misleading findings.",
+      "note": "Grep-confirmed no fsync/sync_all/sync_data anywhere in the file and that atomic_write is called independently for playbooks and hints, matching the original verify_note."
+    },
+    {
+      "id": "src/autocontext/storage.rs:232",
+      "status": "FIXED",
+      "change": "Parameterized the private atomic_write helper with an explicit max_bytes argument (added doc note on why it must match the reader's cap); save() now passes MAX_KB_JSON_BYTES for playbooks/hints and save_generation() now passes MAX_GENERATION_JSON_BYTES, closing the gap where a 4-8MiB generation file could be written under the 8MiB cap but silently skipped under the reader's 4MiB cap.",
+      "invariant": "atomic_write is a private fn only called from within this file (grep-confirmed no external callers), so widening its signature cannot break any caller outside storage.rs. All three call sites were updated in the same edit.",
+      "note": "This also fixes the downstream generation_counter id-reuse symptom described in the finding, since a saved generation file can no longer be silently unloadable."
+    },
+    {
+      "id": "src/autocontext/storage.rs:243",
+      "status": "FIXED",
+      "change": "In read_text_capped, the final tokio::fs::File::open(path) (which follows symlinks) was replaced with tokio::fs::OpenOptions::new().read(true) plus `#[cfg(unix)] .custom_flags(libc::O_NOFOLLOW)` before opening, so a symlink swapped in between the earlier symlink_metadata check and this open is refused by the kernel instead of silently followed.",
+      "invariant": "Assumes libc::O_NOFOLLOW is available as a direct dependency (confirmed: `libc = \"0.2\"` is already a direct Cargo.toml dependency and is referenced the same fully-qualified way, without a `use` import, by the existing sibling pattern in src/tools/file_revision.rs) and that tokio::fs::OpenOptions exposes an inherent `custom_flags` method on unix (confirmed by reading tokio's own vendored source in ~/.cargo/registry for 1.49.0/1.53.0, where it is documented and implemented as exactly this pattern: `options.custom_flags(libc::O_NOFOLLOW)`).",
+      "note": "The original symlink_metadata + is_symlink() check is left in place for a clear early error message; the O_NOFOLLOW open is defense-in-depth for the TOCTOU race window specifically. Not verified against the exact tokio 1.36 (Cargo.toml's stated minimum) source, only 1.49.0/1.53.0 vendored copies in the local registry cache; flagged in compile_risks."
+    },
+    {
+      "id": "src/autocontext/validation.rs:215",
+      "status": "FIXED",
+      "change": "Simplified `let passed = issues.is_empty() && score >= 0.5;` to `let passed = issues.is_empty();` with a comment explaining that every score deduction is paired with an issue push, so the two are already equivalent for every reachable state of this function; score is still computed and returned in StageResult for reporting.",
+      "invariant": "Relies on the existing invariant (confirmed by reading validate_unit in full) that every `score -=` line in this function is paired with an `issues.push(...)` on the same branch, so `issues.is_empty()` already implies `score == 1.0` and `!issues.is_empty()` makes the result false regardless of score.",
+      "note": "Deliberately did NOT change `&&` to `||` (which would let any single-issue-but-decent-score playbook pass): verified against this file's own test_unit_validation_unknown_tool, which asserts !result.passed for a playbook with exactly one issue (unknown tool) and score 0.8 -- an `||` variant would flip that test's expected outcome to passed=true, so `issues.is_empty()` is the only behavior-preserving simplification."
+    }
+  ],
+  "compile_risks": "The first prescribed cargo check failed with E0277 at src/autocontext/mod.rs:119 and :237 because the nested filter item needed one additional dereference. Both comparisons were corrected to `qw == **w`; the repair is committed, and a later prescribed cargo check is still needed to confirm it."
+}

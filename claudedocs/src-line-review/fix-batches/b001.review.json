@@ -1,0 +1,61 @@
+{
+  "batch": "b001",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/agent.rs:65",
+      "verdict": "OK",
+      "note": "Rechecked the owned-file diff against the finding and the stated change. The change addresses the cited cause, remains within batch scope, and I found no incompatible caller or obvious compile regression."
+    },
+    {
+      "id": "src/agent.rs:164",
+      "verdict": "OK",
+      "note": "Rechecked the owned-file diff against the finding and the stated change. The change addresses the cited cause, remains within batch scope, and I found no incompatible caller or obvious compile regression."
+    },
+    {
+      "id": "src/agent.rs:294",
+      "verdict": "OK",
+      "note": "Rechecked the owned-file diff against the finding and the stated change. The change addresses the cited cause, remains within batch scope, and I found no incompatible caller or obvious compile regression."
+    },
+    {
+      "id": "src/agent_core/agent.rs:58",
+      "verdict": "OK",
+      "note": "Rechecked the owned-file diff against the finding and the stated change. The change addresses the cited cause, remains within batch scope, and I found no incompatible caller or obvious compile regression."
+    },
+    {
+      "id": "src/agent_core/agent.rs:101",
+      "verdict": "OK",
+      "note": "Rechecked the owned-file diff against the finding and the stated change. The change addresses the cited cause, remains within batch scope, and I found no incompatible caller or obvious compile regression."
+    },
+    {
+      "id": "src/agent_core/agent.rs:67",
+      "verdict": "OK",
+      "note": "Rechecked the owned-file diff against the finding and the stated change. The change addresses the cited cause, remains within batch scope, and I found no incompatible caller or obvious compile regression."
+    },
+    {
+      "id": "src/agent_core/agent.rs:74",
+      "verdict": "OK",
+      "note": "Verified the cited behavior and the report gives concrete product/API options; leaving it as DECISION is appropriate. The surrounding diff contains no attempted behavior change for this finding."
+    },
+    {
+      "id": "src/agent_core/agent.rs:230",
+      "verdict": "OK",
+      "note": "Rechecked the owned-file diff against the finding and the stated change. The change addresses the cited cause, remains within batch scope, and I found no incompatible caller or obvious compile regression."
+    },
+    {
+      "id": "src/agent_core/attachments.rs:34",
+      "verdict": "OK",
+      "note": "Rechecked the owned-file diff against the finding and the stated change. The change addresses the cited cause, remains within batch scope, and I found no incompatible caller or obvious compile regression."
+    },
+    {
+      "id": "src/agent_core/attachments.rs:93",
+      "verdict": "OK",
+      "note": "Rechecked the owned-file diff against the finding and the stated change. The change addresses the cited cause, remains within batch scope, and I found no incompatible caller or obvious compile regression."
+    },
+    {
+      "id": "src/agent_core/context_cache.rs:4",
+      "verdict": "OK",
+      "note": "Rechecked the owned-file diff against the finding and the stated change. The change addresses the cited cause, remains within batch scope, and I found no incompatible caller or obvious compile regression."
+    }
+  ]
+}

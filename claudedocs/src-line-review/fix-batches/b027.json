@@ -1,0 +1,327 @@
+{
+ "id": "b027",
+ "files": [
+  "src/coder_assistant/tools.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/coder_assistant/tools.rs:144",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 144,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "\"sk-\".into(),",
+   "explanation": "sanitize_output matches suspicious markers by plain substring, and deny_secret_echo defaults to true. So any output containing \"task-\", \"risk-\", \"disk-\" or \"desk-\" (an ls listing, a source file, a log) is rejected as an exfiltration attempt. Benign reads and commands fail with SecurityViolation.",
+   "verify_note": "suspicious_markers matching is plain sanitized.contains(marker) (tools.rs:1030) and deny_secret_echo defaults true (line 106), so marker \"sk-\" (line 144) fires on any \"task-\"/\"risk-\"/\"disk-\"/\"desk-\" substring, rejecting benign output with SecurityViolation.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:191",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 191,
+   "severity": "high",
+   "category": "security",
+   "code": "SandboxMode::Observe",
+   "explanation": "SandboxMode::Observe is documented as read-only for low-trust agents, but nothing enforces it: write, edit and bash are all allowed. Bash also runs without the macOS sandbox because should_use_native_macos_sandbox only matches WorkspaceWrite, so the lowest-trust mode gets the least-confined bash.",
+   "verify_note": "enforce_tool_policy's bash arm special-cases only CapabilityWasm (line 496); write/edit have no sandbox_mode gate anywhere, and should_use_native_macos_sandbox matches only WorkspaceWrite (line 1244-1249), so Observe mode allows unrestricted write/edit/bash with no OS sandbox despite the \"(read-only)\" doc comment at line 184.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:563",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 563,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "evidence_chain_count: 1,",
+   "explanation": "The Ouroboros gate builds a synthetic EvidenceBundle whose counts (1/1/1) and coverage 1.0 exactly equal EvidenceRequirements::default() minimums, so evidence_validation.ok is always true. The evidence contract check in the gate cannot fail.",
+   "verify_note": "The synthetic EvidenceBundle (tools.rs:550-564) sets tool_calls.len()==1, evidence_chain_count/claim_count/evidence_count==1, coverage==1.0, exactly matching EvidenceRequirements::default()'s minimums (phase4_evidence_contract.rs:32-36); validate() only fails on strict '<', so evidence_validation.ok is always true.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:1439",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 1439,
+   "severity": "high",
+   "category": "security",
+   "code": "stderr: truncated,",
+   "explanation": "sanitize_output (marker detection, env-secret redaction, deny_secret_echo) runs only on Ok results; a failing command carries its full stdout/stderr in CommandFailed.stderr, and agent_loop sends `Error: {e}` back to the model unredacted. So `cat secrets; exit 1` bypasses the exfiltration policy, and non-2xx MCP bodies (line 823-826) do too.",
+   "verify_note": "sanitize_output runs only in the Ok(output) branch (tools.rs:344); the Err(err) branch (line 379-390) never sanitizes, so CommandFailed{stderr} (line 1439) and non-2xx MCP bodies (lines 819-825) reach agent_loop.rs:388's format!(\"Error: {}\", e) unredacted.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:1603",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 1603,
+   "severity": "high",
+   "category": "security",
+   "code": "Ok(candidate)",
+   "explanation": "resolve_writable_workspace_path checks only the canonicalized parent and returns the non-canonical candidate, and tokio::fs::write then follows it; if the final component is an existing symlink (for example one committed in a cloned repo) pointing to ~/.ssh/authorized_keys, the write lands outside the workspace. The edit tool canonicalizes and is safe; the write tool is not.",
+   "verify_note": "resolve_writable_workspace_path canonicalizes only candidate.parent() and returns the raw, non-canonical candidate (tools.rs:1601-1603); execute_write hands this straight to tokio::fs::write with no O_NOFOLLOW, whereas execute_edit uses resolve_existing_workspace_path, which canonicalizes the full path including the final component.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:1810",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 1810,
+   "severity": "high",
+   "category": "security",
+   "code": "let without_scheme = trimmed",
+   "explanation": "The bash network boundary only recognizes lowercase http:// or https:// tokens, so `curl example.com`, `wget host/x`, `nc`, `ssh`, `git clone git@...` or `HTTPS://` pass block_network_for_bash. Only the macOS WorkspaceWrite sandbox actually denies network, so on Linux the default-deny egress promise ('Safety baseline: deny network by default') is not delivered.",
+   "verify_note": "parse_host_from_token only strips lowercase \"https://\"/\"http://\" (tools.rs:1808-1811), and enforce_network_boundary returns Ok(()) whenever extract_network_hosts is empty (line 725-726), so `curl example.com`, `HTTPS://`, or `git@host:` bypass the check entirely; only the macOS WorkspaceWrite sandbox (should_use_native_macos_sandbox, line 1244) provides real enforcement, so Linux has none.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:182",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 182,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "/// - High trust (>0.8): CapabilityWasm (default, full capabilities)",
+   "explanation": "CapabilityWasm is the mode that disables bash (line 496), while WorkspaceWrite (documented as 'file system only') is the mode that allows bash. The trust ladder in the doc comment is inverted relative to the actual enforcement.",
+   "verify_note": "The doc comment at tools.rs:182-184 labels CapabilityWasm \"full capabilities\" and WorkspaceWrite \"file system only\", but the bash-disable check at line 496 fires only for CapabilityWasm, so WorkspaceWrite is the mode that actually runs bash \u2014 the trust ladder is inverted exactly as claimed.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:576",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 576,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": ".unwrap_or(0.72);",
+   "explanation": "The runtime snapshot fed to evaluate_runtime_slos uses hardcoded defaults (coherence 0.72, stability 0.30, trust 0.70, confidence 0.70), each just above the RuntimeThresholds minimums (0.70/0.28/0.65/0.65). The SLO health check always passes unless someone sets env overrides, so it reports fabricated metrics as a live gate.",
+   "verify_note": "Hardcoded env-fallback defaults (0.72/0.30/0.70/0.70, tools.rs:571-587) each exceed RuntimeThresholds::default()'s minimums (0.70/0.28/0.65/0.65, phase5_ops_memory.rs:21-24), so evaluate_runtime_slos always reports healthy absent operator env overrides.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:668",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 668,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "|| cmd.contains(\"release\")",
+   "explanation": "Any bash command containing the substring \"release\" (such as `cargo build --release` or reading RELEASE_NOTES) is classified as OuroActionKind::SelfModification. That escalates routine builds to the self-modification risk path.",
+   "verify_note": "cmd.contains(\"release\") at tools.rs:668 substring-matches any lowercased command containing \"release\" (e.g. `cargo build --release`), escalating it to OuroActionKind::SelfModification alongside genuine git-commit/tag/push commands.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:936",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 936,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "engine.increment_epoch();",
+   "explanation": "The wasmtime Engine is process-wide and every store uses set_epoch_deadline(1). So one tool's timeout increments the shared epoch and traps every other wasm tool executing concurrently, not just the timed-out one.",
+   "verify_note": "WASM_ENGINE is one process-wide static OnceLock (tools.rs:848), every Store sets epoch_deadline(1) (line 871), and engine.increment_epoch() on one tool's timeout (line 936) advances the shared epoch counter that all concurrently-executing stores' deadline was set relative to, tripping their epoch trap too.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:998",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 998,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "if boundary.block_network_for_bash {",
+   "explanation": "The flag named block_network_for_bash also blocks every MCP/HTTP tool provider endpoint. Because it defaults to true, and main.rs and AgentLoop use the default policy, plugin-registered MCP tools always fail with 'network egress is disabled for tool providers'.",
+   "verify_note": "enforce_endpoint_allowed (tools.rs:992-998) gates MCP/HTTP provider calls on block_network_for_bash, which defaults true (NetworkBoundary::default, line 122) and is exactly the policy main.rs:5215 constructs via ToolExecutionPolicy::default(), so provider tool calls fail by default despite the misleadingly bash-scoped flag name.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:1152",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 1152,
+   "severity": "medium",
+   "category": "security",
+   "code": "if is_nested_sandbox_rejection(&output) {",
+   "explanation": "When sandbox-exec cannot apply its profile, the command is re-run with no sandbox at all (fail-open), on the unverified assumption that an outer sandbox exists. WorkspaceWrite bash then gets unrestricted writes and network, and this is only noted in the audit's native_enforcement string.",
+   "verify_note": "is_nested_sandbox_rejection (exit code 71 + stderr substring, tools.rs:1889) at line 1152 triggers execute_bash_unsandboxed as a fallback with no verification that an outer sandbox actually exists; only the audit's native_enforcement string records this, so WorkspaceWrite bash silently loses its sandbox on nested-rejection.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:1272",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 1272,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let end_idx = (start_idx + limit).min(total_lines);",
+   "explanation": "limit is an unbounded model-supplied u64. `start_idx + limit` overflows for a huge limit with offset > 1, panicking in debug or wrapping in release, where end_idx < start_idx and the slice at line 1274 panics.",
+   "verify_note": "limit is a full u64\u2192usize with no cap (tools.rs:1259); start_idx + limit (line 1272) overflows for a large model-supplied limit \u2014 panics in debug or wraps in release, producing end_idx < start_idx which panics again at the lines[start_idx..end_idx] slice (line 1274). Upgraded from low to medium since this is a reliably model-triggerable crash, not merely cosmetic.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:1386",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 1386,
+   "severity": "medium",
+   "category": "security",
+   "code": "let blocked = [",
+   "explanation": "The substring blocklist blocks legitimate commands (`rm -rf /tmp/build` contains \"rm -rf /\"), while trivial variants (`rm -fr /`, `rm -rf /`, `rm -r -f ~`) pass. It is security theater that can mislead reviewers into thinking destructive commands are filtered.",
+   "verify_note": "The blocklist (tools.rs:1386-1392) is a plain substring check; `rm -rf /tmp/build` contains \"rm -rf /\" and is wrongly blocked, while `rm -fr /` or `rm -rf /` (double space) match none of the five listed strings and pass through untouched.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:1458",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 1458,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "let output = Command::new(\"rg\")",
+   "explanation": "grep (and find at line 1490) run blocking std::process::Command::output() inside async fns with no timeout. A large search blocks a tokio worker thread indefinitely, ignoring ToolContext.timeout_ms.",
+   "verify_note": "execute_grep/execute_find call std::process::Command::new(...).output() (imported line 27, used at 1458/1489) directly inside async fns with no spawn_blocking and no timeout wrapper, unlike execute_bash_unsandboxed which wraps tokio::process in timeout(...).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:1459",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 1459,
+   "severity": "medium",
+   "category": "security",
+   "code": ".args([\"-n\", \"--max-count\", \"100\", pattern])",
+   "explanation": "The model-supplied pattern is passed as a positional argument with no `--` or `-e`, so a pattern beginning with '-' is parsed as an rg/grep option (for example `-f/etc/passwd` reads a file outside the workspace confinement, or `--files`). Legitimate searches for text like \"-foo\" also break.",
+   "verify_note": ".args([\"-n\", \"--max-count\", \"100\", pattern]) at tools.rs:1459 places the model-supplied pattern as a bare positional with no `--` separator, so a pattern like \"-f/etc/passwd\" or \"--files\" is parsed as an rg/grep flag instead of a search string.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:1460",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 1460,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": ".current_dir(&full_path)",
+   "explanation": "The schema says path may be a 'Directory or file', but a file path is used as current_dir, so spawning fails. That spawn Err is treated as 'rg not installed' and falls back to grep, which fails the same way, so searching a single file never works and the error is misattributed.",
+   "verify_note": ".current_dir(&full_path) (tools.rs:1460) requires a directory; schemas.rs:472 documents the grep path as \"Directory or file\", so a file path makes both the rg spawn and its grep fallback fail identically via chdir/ENOTDIR, surfacing as an opaque IoError rather than the real cause.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:1860",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 1860,
+   "severity": "medium",
+   "category": "security",
+   "code": "if network_boundary.block_network_for_bash || network_boundary.allowed_hosts.is_empty() {",
+   "explanation": "When an allowlist is configured, the sandbox profile emits `(allow network*)` for every host, so the allowlist is enforced only by the URL-token heuristic, which is trivially bypassed. The semantics also disagree: enforce_network_boundary treats an empty allowlist as allow-all, while the sandbox treats it as deny-all.",
+   "verify_note": "build_macos_sandbox_profile emits a blanket \"(allow network*)\" whenever allowed_hosts is non-empty and block_network_for_bash is false (tools.rs:1860), so per-host filtering exists only in the bypassable token heuristic; separately, enforce_network_boundary treats an empty allowlist as allow-all (line 736) while the sandbox profile treats the same case as deny-all (line 1860) \u2014 a genuine semantic ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:1889",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 1889,
+   "severity": "medium",
+   "category": "can1357-style",
+   "code": "output.status.code() == Some(71)",
+   "explanation": "This sniffs sandbox-exec's undocumented exit code 71 (EX_OSERR) plus an stderr substring to decide to re-run the command unsandboxed, with no comment or guard. It is a brittle heuristic over a deprecated private macOS tool that gates a fail-open path.",
+   "verify_note": "output.status.code() == Some(71) (line 1889) plus an stderr substring match gates the fail-open unsandboxed fallback with no comment anywhere explaining the magic exit code, confirming the reviewer's \"unjustified\" call.",
+   "can1357_verdict": "unjustified"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:2055",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 2055,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "#[cfg(feature = \"wasm-tools\")]",
+   "explanation": "blocks_secret_echo_and_records_audit tests the bash secret boundary and has nothing to do with wasm, yet it is gated on the wasm-tools feature. It does not run in default builds.",
+   "verify_note": "#[cfg(feature = \"wasm-tools\")] (line 2054) gates blocks_secret_echo_and_records_audit, a pure bash-secret-boundary test unrelated to wasm; wasm-tools is not part of the repo's default = [\"full\"] feature set (Cargo.toml:208-224/259), so this security-relevant test does not run in a default `cargo test`. Upgraded from low: silently skipping coverage of a security control by default is more than a co",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:341",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 341,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "let _execution_time_ms = start_time.elapsed().as_millis() as u64;",
+   "explanation": "The elapsed time is computed and discarded; the audit only records second-granularity started_at/completed_at.",
+   "verify_note": "_execution_time_ms (line 341, underscore-prefixed) is computed then discarded; ToolExecutionAudit (lines 202-218) has only second-resolution started_at/completed_at fields, no millisecond field to store it in.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:388",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 388,
+   "severity": "low",
+   "category": "misleading",
+   "code": "summary: format!(\"blocked(policy): {}\", err),",
+   "explanation": "Every execution error (IO failure, non-zero exit, timeout) is recorded in the audit as 'blocked(policy)', even when blocked=false. This makes ordinary failures look like policy denials.",
+   "verify_note": "The catch-all Err(err) branch at line 388 always sets summary: format!(\"blocked(policy): {}\", err) while blocked is only true for SecurityViolation (line 380's matches! check), so ordinary IoError/Timeout/CommandFailed failures get blocked=false alongside a summary claiming a policy block.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:895",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 895,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"capabilities\": capabilities.iter().map(wasm_capability_label).collect::<Vec<_>>(),",
+   "explanation": "WasmCapability::ReadWorkspace and WriteWorkspace are only passed to the guest as JSON labels. The module is instantiated with no imports, so the capabilities grant nothing and a WriteWorkspace plugin cannot write.",
+   "verify_note": "Instance::new(&mut store, &module, &[]) (line 875) supplies zero host imports; \"capabilities\" (line 895) is purely a JSON label passed inside the guest's own request payload, so WasmCapability::WriteWorkspace grants no actual host-mediated filesystem access.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:1110",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 1110,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "id: format!(\"tool-audit-{}-{}\", tool_name, unix_now()),",
+   "explanation": "Audit ids combine the tool name with seconds-resolution time, so two calls to the same tool within one second produce duplicate audit ids.",
+   "verify_note": "unix_now() returns .as_secs() (whole-second resolution); the audit id at line 1110 combines tool_name with that second-granular timestamp, so two calls to the same tool within one second produce identical audit ids.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:1266",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 1266,
+   "severity": "low",
+   "category": "misleading",
+   "code": ".map_err(|e| ToolError::IoError(format!(\"Cannot read file: {}\", e)))?;",
+   "explanation": "read_text_file_capped's SecurityViolation (symlink refusal) and ValidationError (oversize, non-UTF-8) are flattened into IoError, so audits record blocked=false for security refusals. The test at line 2261 asserts IoError only because of this flattening.",
+   "verify_note": "execute_read's .map_err(|e| ToolError::IoError(format!(\"Cannot read file: {}\", e))) (line 1266) re-wraps read_text_file_capped's already-typed SecurityViolation (symlink refusal, line 1654) and ValidationError (oversize/non-UTF8, lines 1666/1678/1685) into IoError \u2014 exactly why the test at line 2261 asserts Err(ToolError::IoError(_)) for an oversized file.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:1352",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 1352,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "let new_content = content.replacen(old_text, new_text, 1);",
+   "explanation": "Edit silently replaces the first of multiple matches with no uniqueness check, so ambiguous oldText edits the wrong location. An empty oldText passes `contains` and prepends newText to the file.",
+   "verify_note": "content.contains(old_text) is true for old_text==\"\" since every string contains the empty string, and replacen(old_text, new_text, 1) (line 1352) with an empty pattern matches at index 0, prepending new_text; no uniqueness check exists for a legitimately repeated non-empty oldText either.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:1383",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 1383,
+   "severity": "low",
+   "category": "logic-error",
+   "code": ".unwrap_or(self.context.timeout_ms / 1000);",
+   "explanation": "A model-supplied `timeout` overrides the operator's timeout_ms with no cap, so the agent can run a command for arbitrarily long. Separately, a configured timeout_ms under 1000 truncates to a 0-second timeout.",
+   "verify_note": ".unwrap_or(self.context.timeout_ms / 1000) (tools.rs:1383) never caps a model-supplied timeout value, and integer division truncates any operator timeout_ms under 1000 to a 0-second Duration.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:1423",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 1423,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "let truncated = if result.chars().count() > 10000 {",
+   "explanation": "Bash output is truncated at a hardcoded 10000 chars, independent of exfiltration_policy.max_output_chars, so raising the policy limit has no effect on bash.",
+   "verify_note": "execute_bash truncates to a hardcoded 10000 at line 1423, independent of policy.max_output_chars (used only inside sanitize_output at line 1016, on the already-capped string), so raising the exfiltration policy's limit above 10000 has no effect on bash output.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/tools.rs:1464",
+   "file": "src/coder_assistant/tools.rs",
+   "line": 1464,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "Ok(output) => String::from_utf8_lossy(&output.stdout).to_string(),",
+   "explanation": "rg's exit status and stderr are ignored, so an invalid regex (exit 2) produces empty stdout and is reported to the model as \"No matches found\".",
+   "verify_note": "Line 1464 discards output.status and stderr entirely; an invalid regex (rg exit 2, empty stdout) still hits the Ok(output) arm, so execute_grep's `if result.is_empty()` reports the generic \"No matches found\" instead of the actual regex error.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

@@ -1,0 +1,157 @@
+{
+ "id": "b086",
+ "files": [
+  "src/harness/beads_viewer.rs",
+  "src/harness/calendar.rs",
+  "src/harness/canary_detection.rs",
+  "src/harness/cc_orchestrator.rs",
+  "src/harness/communication_drafting.rs",
+  "src/harness/correction_detection.rs",
+  "src/harness/data_comparison.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/harness/beads_viewer.rs:81",
+   "file": "src/harness/beads_viewer.rs",
+   "line": 81,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "/// Get robot-mode triage recommendations (sorted by priority).",
+   "explanation": "triage() maps over work_queue()'s list (sorted by a different, simpler readiness_score) and computes a new `score` per item via score_bead() that adds a blocking_boost of up to 0.5, but never re-sorts the output by that new score, so the returned Vec is not actually sorted by the score it reports; next_action() then blindly takes the first positive-score item, which can be the wrong recommendation whenever blocking_boost reorders the true ranking.",
+   "verify_note": "beads_viewer.rs:83-113 triage() maps ledger.work_queue()'s output (sorted by readiness_score = priority_score+evidence_score, beads_ledger.rs:376-407) through score_bead() which adds up to +0.5 blocking_boost (beads_viewer.rs:301) but never re-sorts the resulting Vec, so the doc comment's 'sorted by priority' claim (line 81) is false whenever blocking_boost would reorder it; next_action() (line 11",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/beads_viewer.rs:180",
+   "file": "src/harness/beads_viewer.rs",
+   "line": 180,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if edge.edge_type == \"blocks\" || edge.edge_type == \"depends_on\" {",
+   "explanation": "For a \"depends_on\" edge (from=X depends_on to=Y) crediting `edge.to` as the bottleneck is correct (Y blocks X), but the same formula is applied to \"blocks\" edges (from=X blocks to=Y), where conventionally X is the blocker and Y is blocked \u2014 so for \"blocks\" edges the code reports Y as the bottleneck and X as blocked, inverting the actual relationship.",
+   "verify_note": "beads_viewer.rs:180-184 credits edge.to as the bottleneck and edge.from as blocked for both edge types; for depends_on that's correct (from depends_on to \u2192 to blocks from), but for blocks (from='X blocks Y' per flat_intake.rs:239's own usage, i.e. from is the blocker) it inverts blocker/blocked.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/beads_viewer.rs:266",
+   "file": "src/harness/beads_viewer.rs",
+   "line": 266,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "connected.insert(edge.target_id.clone());",
+   "explanation": "graph_insight() inserts every edge's raw target_id into the `connected` set even when that id does not correspond to any bead actually present in `beads` (e.g. a depends_on edge to a not-yet-hydrated bead); this can inflate connected.len() past the true number of connected real beads, causing `beads.len().saturating_sub(connected.len())` to under-report (even zero out) orphan_count while real orphan beads exist.",
+   "verify_note": "beads_viewer.rs:266 `connected.insert(edge.target_id.clone())` inserts raw target ids with no membership check against `beads`, so dangling/not-yet-hydrated targets (e.g. the 'ready_work_queue' pseudo-target seen in flat_intake.rs:239) inflate connected.len(), and `beads.len().saturating_sub(connected.len())` at line 279 can under-report or zero out orphan_count.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/calendar.rs:114",
+   "file": "src/harness/calendar.rs",
+   "line": 114,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "_ => vec![],",
+   "explanation": "list_events collapses every failure mode (HTTP error status, network error, JSON parse failure) into the same empty Vec that a legitimate \"no upcoming events\" response would produce, so callers cannot distinguish an auth/network failure from an actually-empty calendar.",
+   "verify_note": "calendar.rs:114 list_events' match arm `_ => vec![]` fires on both HTTP error status and transport error, identical to the shape returned for a genuinely empty calendar \u2014 callers cannot distinguish the two.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/calendar.rs:277",
+   "file": "src/harness/calendar.rs",
+   "line": 277,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "_ => vec![],",
+   "explanation": "search_events has the identical error-swallowing pattern as list_events: any transport error or non-2xx response is silently converted to an empty result list indistinguishable from a true no-match search.",
+   "verify_note": "calendar.rs:277 search_events has the exact same `_ => vec![]` catch-all as list_events, collapsing transport/HTTP errors into an indistinguishable empty result list.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/calendar.rs:338",
+   "file": "src/harness/calendar.rs",
+   "line": 338,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "reminders: vec![],",
+   "explanation": "parse_event maps every other Google Calendar field from the API response but hardcodes reminders to empty instead of reading `item[\"reminders\"]`, so events fetched via list_events/search_events always report no reminders even though create_event/event_to_json fully support writing them.",
+   "verify_note": "calendar.rs parse_event (lines 318-360) maps id/summary/description/attendees/location/status/recurrence/conference_url from `item[...]` but hardcodes `reminders: vec![]` at line 338, even though create_reminder (line 304) and event_to_json fully populate reminders on write.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/canary_detection.rs:94",
+   "file": "src/harness/canary_detection.rs",
+   "line": 94,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "self.update_baseline(&run);",
+   "explanation": "The baseline is folded to include the current run's own score before the deviation check on the next line reads it, so the very score being evaluated for regression contaminates the mean/std_dev it's compared against \u2014 most damaging with small sample counts, exactly when a canary should be most sensitive.",
+   "verify_note": "canary_detection.rs:94 `self.update_baseline(&run)` runs before the deviation check at line 97 reads `self.baselines.get(&run.task_id)`, so the score being evaluated is already folded into the mean/std_dev it's compared against \u2014 verified by direct read of record_and_check's statement order.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/canary_detection.rs:140",
+   "file": "src/harness/canary_detection.rs",
+   "line": 140,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "let n = entry.sample_count as f64;",
+   "explanation": "or_insert() seeds a brand-new task's Baseline with sample_count:1 using the current run's own score, then this line unconditionally re-applies the incremental-update formula and increments sample_count to 2 at the end of the same call, so the very first observation is folded into the running mean/variance twice. This permanently double-weights each task's first score relative to every later one and reports sample_count as one higher than the number of real observations, biasing the baseline for the life of the process.",
+   "verify_note": "or_insert seeds sample_count:1 with the run's own score, then update_baseline (canary_detection.rs:132-154) unconditionally re-applies the incremental formula and increments to 2, and this repeats every subsequent call so sample_count is permanently one higher than real observations. Simulated 3 real scores: buggy code reports mean=0.8150/n=4 vs the mathematically correct mean=0.8200/n=3, confirmi",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/cc_orchestrator.rs:266",
+   "file": "src/harness/cc_orchestrator.rs",
+   "line": 266,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let pairs = review_pairs(cfg.review_mode, cfg.agents.len());",
+   "explanation": "review_pairs generates index pairs sized against cfg.agents.len(), but the second index (si) is then used to index into `drafts`, which is a compacted subsequence that omits any agent whose draft errored. When at least one draft fails while >=2 succeed, reviewers end up paired with the wrong subject drafts instead of the intended round-robin/full-mesh neighbor.",
+   "verify_note": "Line 266 sizes pairs against cfg.agents.len(), then `drafts.get(si)` (line 271) indexes into `drafts`, a compacted Vec that omits any agent whose draft errored (built at line 244-253); when a draft fails while >=2 succeed, `si` no longer corresponds to the intended agent's slot, misaligning reviewer-subject pairs.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/communication_drafting.rs:96",
+   "file": "src/harness/communication_drafting.rs",
+   "line": 96,
+   "severity": "medium",
+   "category": "dead-code",
+   "code": "pub struct CommunicationDrafter;",
+   "explanation": "CommunicationDrafter and every type in this file are never constructed or referenced anywhere in the repo (src/, crates/, tests/, benches/) outside this file's own unit tests, despite the module doc claiming it 'produces structured communications across channels'.",
+   "verify_note": "CommunicationDrafter (line 96) and the rest of communication_drafting.rs have zero references anywhere in src/, crates/, tests/, or benches/ of the live repo beyond the module's own unit tests and its `pub mod` declaration in harness/mod.rs; the module doc's \"produces structured communications across channels\" claim is unbacked by any caller.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/correction_detection.rs:123",
+   "file": "src/harness/correction_detection.rs",
+   "line": 123,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "_ => {",
+   "explanation": "Several patterns explicitly grouped under named categories in CORRECTION_PATTERNS (\"the experiment gate\", \"the experiment name\", \"use the\", \"it's actually\", \"it is actually\", \"you need to\", \"no, \") have no corresponding arm in classify_correction, so a correction matched on any of them silently falls through to the generic ContextProvided type instead of the specificity their grouping implies.",
+   "verify_note": "classify_correction's wildcard arm (line 123) has no explicit match for \"the experiment gate\", \"the experiment name\", \"use the\", \"it's actually\", \"it is actually\", \"you need to\", or \"no, \" \u2014 none of these strings appear in any of the five named-type match arms \u2014 so they fall through to the generic ContextProvided default.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/data_comparison.rs:140",
+   "file": "src/harness/data_comparison.rs",
+   "line": 140,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "missing_rows: 0, // Would need set comparison for exact count",
+   "explanation": "RowComparison.missing_rows/extra_rows are hardcoded to 0 regardless of the actual expected/actual row-count difference, so any consumer reading these specific fields (as opposed to the separate expected_rows/actual_rows) will always see zero missing/extra rows even when row counts differ substantially.",
+   "verify_note": "compare_rows (line 140) hardcodes missing_rows and extra_rows to 0 regardless of the actual row_count difference between expected and actual.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/data_comparison.rs:197",
+   "file": "src/harness/data_comparison.rs",
+   "line": 197,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "1.0 - (cols.missing_columns.len() + cols.extra_columns.len()) as f64",
+   "explanation": "Unlike row_score, which clamps its ratio with `.min(1.0)`, col_score has no such clamp, so when missing+extra columns exceed expected_columns.len() (e.g. a mostly-different schema), col_score goes negative and can pull the documented '0.0-1.0' similarity_score below 0.",
+   "verify_note": "col_score (line 197) subtracts an unclamped ratio from 1.0, unlike row_score three lines below which applies `.min(1.0)` to its diff ratio before subtracting; when missing+extra columns exceed expected_columns.len(), col_score goes negative, breaking the documented 0.0-1.0 similarity_score contract.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

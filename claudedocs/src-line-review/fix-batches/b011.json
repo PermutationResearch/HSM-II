@@ -1,0 +1,165 @@
+{
+ "id": "b011",
+ "files": [
+  "src/bench/mod.rs",
+  "src/bg_event.rs",
+  "src/bin/batch_experiment.rs",
+  "src/bin/conductord.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/bench/mod.rs:476",
+   "file": "src/bench/mod.rs",
+   "line": 476,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// Tally benchmark votes using the same weighted algorithm as SimpleCouncil.",
+   "explanation": "SimpleCouncil::tally_votes uses 0.66/0.33 thresholds with a Defer outcome and finite-weight sanitization, while this copy uses a bare >0.5 majority. The 'council/tally_*' benchmark times a divergent reimplementation, not production code.",
+   "verify_note": "SimpleCouncil::tally_votes (council/simple.rs:190-228) uses finite_weight_or-sanitized weights with 0.66/0.33 thresholds and a Defer branch, while the bench copy at line 477-503 uses raw weights and a bare `>0.5` majority \u2014 the 'same weighted algorithm' comment at line 476 is false.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bg_event.rs:23",
+   "file": "src/bg_event.rs",
+   "line": 23,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "QueryResult {",
+   "explanation": "BgEvent::QueryResult is matched in main.rs:6444 but never constructed anywhere in src/, so that handler arm is unreachable.",
+   "verify_note": "Grep across the entire snapshot src/ tree finds exactly one occurrence of `BgEvent::QueryResult` \u2014 the match arm at main.rs:6444 \u2014 and zero constructions anywhere, including the live repo's crates/tests/benches, confirming the arm is unreachable.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/batch_experiment.rs:154",
+   "file": "src/bin/batch_experiment.rs",
+   "line": 154,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "seed_base = args[i + 1].parse().ok();",
+   "explanation": "A mistyped --seed-base value silently becomes None, so the run falls back to a time-based seed and the requested reproducibility is lost. Every numeric flag in this parser behaves the same way.",
+   "verify_note": "`seed_base = args[i+1].parse().ok()` (line 154) silently becomes None on a malformed value, and run_batch then falls back to a SystemTime-based seed, silently losing the reproducibility the flag promises; the same `.parse().ok()` pattern recurs for every other numeric flag in this parser.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/batch_experiment.rs:313",
+   "file": "src/bin/batch_experiment.rs",
+   "line": 313,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if arg.starts_with(\"--\") {",
+   "explanation": "An unknown flag is skipped without consuming its value, so for example `--agents 5` turns '5' into the RUNS positional without any warning.",
+   "verify_note": "The catch-all arm (lines 312-319) consumes only the flag token itself when it starts with '--', not its value, so an unrecognized `--flag value` leaves `value` to be pushed into positional_args, shifting num_runs/ticks_per_run/output_dir.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/batch_experiment.rs:560",
+   "file": "src/bin/batch_experiment.rs",
+   "line": 560,
+   "severity": "low",
+   "category": "logic-error",
+   "code": ".nth(3)",
+   "explanation": "The 'Next steps' hint assumes the output dir is argv[3], but options are interleaved with positionals (e.g. `--kuramoto 20 1000 out` puts '1000' at index 3), so it prints the wrong path. config.output_dir holds the correct value.",
+   "verify_note": "`std::env::args().nth(3)` (line 560) reads raw argv position 3, but config.output_dir is actually computed from flag-aware positional_args.get(2) (lines 333-336); any preceding flag (e.g. `--kuramoto 20 1000 out`) makes these diverge and the printed hint wrong.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/conductord.rs:158",
+   "file": "src/bin/conductord.rs",
+   "line": 158,
+   "severity": "high",
+   "category": "security",
+   "code": "bids.push(bid);",
+   "explanation": "/submit_bid is unauthenticated, accepts any agent_id, and appends to an unbounded Vec that decide_internal later scans with an O(n\u00b2) Pareto pass. Any caller that can reach --bind can forge bids that are applied to the hypergraph, or exhaust memory.",
+   "verify_note": "submit_bid (156-160) has no authentication and pushes every bid into an unbounded Vec that decide_internal's pareto_frontier (316-334) later scans O(n\u00b2); any caller reaching --bind can forge bids applied to the hypergraph or exhaust memory \u2014 a real, unmitigated gap on a state-mutating endpoint.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/conductord.rs:192",
+   "file": "src/bin/conductord.rs",
+   "line": 192,
+   "severity": "high",
+   "category": "swallowed-error",
+   "code": "let _ = tick_world(state).await;",
+   "explanation": "The tick result is discarded, and the response still reports `ticked: true`. The same happens at line 221/229, so clients are told the world advanced when the /tick call failed.",
+   "verify_note": "tick_world's Result is dropped at line 192 (still returns `ticked: true` at line 196) and at line 221 (still returns `ticked: tick_after` at line 229 regardless of outcome), so callers are durably told the world advanced when the underlying tick call actually failed.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/conductord.rs:282",
+   "file": "src/bin/conductord.rs",
+   "line": 282,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "let reward = finite_unit(o.coherence, 0.0) * 0.5",
+   "explanation": "The GRPO reward is computed only from each bidder's self-reported objectives and is sent for every bid, chosen or not. Agents are rewarded for what they claim rather than for any observed outcome.",
+   "verify_note": "reward_from_bid (280-286) scores purely from bid.objectives \u2014 the bidder's own self-reported values \u2014 for every bid regardless of whether it was chosen (261-267), with no reference anywhere to apply_action's actual result, so the GRPO signal rewards claims rather than observed outcomes.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/conductord.rs:217",
+   "file": "src/bin/conductord.rs",
+   "line": 217,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "Err(_) => None,",
+   "explanation": "If /apply_action fails, the error is dropped, yet the response still reports the bid as `chosen` and GRPO rewards are still sent. The bids were already drained with mem::take, so the failed decision is lost without any trace.",
+   "verify_note": "apply_action's Err is mapped to None at line 217, yet decide_internal still reports `chosen: Some(best)` (line 227) and unconditionally sends GRPO rewards (line 224); since bids were already drained via mem::take (line 187), the failed decision leaves no trace.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/conductord.rs:91",
+   "file": "src/bin/conductord.rs",
+   "line": 91,
+   "severity": "low",
+   "category": "misleading",
+   "code": "Ok(m) if !m.is_empty() && m != \"auto\" => m,",
+   "explanation": "The comment says OLLAMA_MODEL overrides only the CLI defaults, but it overrides explicitly passed --llm-scorer-model and --optimize-model values too.",
+   "verify_note": "The `resolve` closure (88-94) is applied uniformly to args.llm_scorer_model and args.optimize_model regardless of whether the user explicitly passed the flag, so OLLAMA_MODEL overrides explicit `--llm-scorer-model`/`--optimize-model` values too, not only unset defaults as the comment implies.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/conductord.rs:103",
+   "file": "src/bin/conductord.rs",
+   "line": 103,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "softmax_temperature: finite_unit(args.softmax_temperature, 0.7).max(0.001),",
+   "explanation": "Clamping the temperature to [0.001, 1.0] silently caps any --softmax-temperature above 1. It also makes the greedy `temperature <= 0.0` branch and the non-finite fallback in sample_softmax unreachable.",
+   "verify_note": "finite_unit(...).max(0.001) at line 103 clamps softmax_temperature to [0.001,1.0], which by construction makes sample_softmax's `temperature <= 0.0` greedy branch (line 359) and its is_finite() fallback (354-358) unreachable from this call path.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/conductord.rs:136",
+   "file": "src/bin/conductord.rs",
+   "line": 136,
+   "severity": "low",
+   "category": "concurrency",
+   "code": "let mut ticker = tokio::time::interval(Duration::from_millis(interval_ms));",
+   "explanation": "tokio::time::interval panics on a zero period, and this runs inside a detached tokio::spawn whose JoinHandle is dropped. `--auto-interval-ms 0` (or --optimize-interval-ms 0) silently kills the loop while the server keeps running.",
+   "verify_note": "tokio::time::interval (lines 136 and 146) panics on a zero Duration per its documented contract; `--auto-interval-ms 0` or `--optimize-interval-ms 0` would panic inside the detached tokio::spawn task, silently ending that loop while the server keeps serving.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/conductord.rs:224",
+   "file": "src/bin/conductord.rs",
+   "line": 224,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = apply_grpo_update(state, &bids).await;",
+   "explanation": "A failed GRPO update is discarded, and those rewards are lost for good because the bids were already drained.",
+   "verify_note": "apply_grpo_update's Result is discarded at line 224, and since bids were already drained via mem::take (line 187) before this call, a failed GRPO push cannot be retried and those rewards are permanently lost.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/conductord.rs:413",
+   "file": "src/bin/conductord.rs",
+   "line": 413,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": ".unwrap_or(0.5);",
+   "explanation": "An LLM judge failure silently scores the bid 0.5. If the judge is down, selection degrades to uniform-random while still running as the 'LLM scorer'.",
+   "verify_note": "score_with_llm's `.unwrap_or(0.5)` at line 413 gives every candidate the identical fallback score when the judge errors, so sample_softmax then selects uniformly at random while the system still reports itself as running the 'LLM scorer.'",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

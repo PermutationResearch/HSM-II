@@ -1,0 +1,19 @@
+{
+  "batch": "b086",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/harness/beads_viewer.rs:81","verdict":"OK","note":"triage now sorts after computing the final reported scores, so next_action sees the highest final score first."},
+    {"id":"src/harness/beads_viewer.rs:180","verdict":"OK","note":"The code now follows the established edge directions: depends_on target is blocker, blocks source is blocker."},
+    {"id":"src/harness/beads_viewer.rs:266","verdict":"OK","note":"Dangling target IDs cannot inflate connected counts; real source beads with an edge are still considered connected."},
+    {"id":"src/harness/calendar.rs:114","verdict":"OK","note":"Network, non-success status, and JSON decode failures are distinct Err values; empty results only represent a successful response with no item array/items. No local callers needed migration."},
+    {"id":"src/harness/calendar.rs:277","verdict":"OK","note":"Search now surfaces the same three failure classes instead of returning an indistinguishable empty vector."},
+    {"id":"src/harness/calendar.rs:338","verdict":"OK","note":"Supported reminder overrides are mapped and out-of-range minutes are discarded with checked conversion, avoiding integer wrap."},
+    {"id":"src/harness/canary_detection.rs:94","verdict":"OK","note":"Regression is computed from the preexisting baseline and only then is the current observation added for subsequent runs."},
+    {"id":"src/harness/canary_detection.rs:140","verdict":"OK","note":"The Welford-style update starts with n=0, so first observation sets mean/min/max and sample_count to exactly one."},
+    {"id":"src/harness/cc_orchestrator.rs:266","verdict":"OK","note":"Subject drafts are resolved by their agent IDs, so omitted failed drafts do not shift pair indices. This assumes configured agent IDs are unique."},
+    {"id":"src/harness/communication_drafting.rs:96","verdict":"OK","note":"DECISION is justified because the module and drafter are public API; no in-repo caller is not sufficient evidence to delete downstream API."},
+    {"id":"src/harness/correction_detection.rs:123","verdict":"OK","note":"The listed known phrases now map to explicit categories, and the generic `you need to` case maps to approach correction rather than context-only."},
+    {"id":"src/harness/data_comparison.rs:140","verdict":"OK","note":"missing/extra values now report count differences and their public fields document that they are lower bounds, not exact row identity diffs."},
+    {"id":"src/harness/data_comparison.rs:197","verdict":"OK","note":"The column mismatch ratio is capped at one before subtraction, preserving the 0.0-1.0 similarity contract."}
+  ]
+}

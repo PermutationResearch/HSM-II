@@ -1,0 +1,66 @@
+{
+  "batch": "b044",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/compaction_guidelines.rs:344",
+      "verdict": "OK",
+      "note": "The lifecycle gap is genuine and requires an authenticated route/schema decision across self_improvement.rs; this batch correctly leaves the public helpers intact and removes the production-adoption claim."
+    },
+    {
+      "id": "src/company_os/compaction_guidelines.rs:145",
+      "verdict": "OK",
+      "note": "The replay now filters per trimmed line and truncates each marker from that line's start, matching the documented inventory semantics."
+    },
+    {
+      "id": "src/company_os/compaction_guidelines.rs:237",
+      "verdict": "OK",
+      "note": "Transcript fields use the entropy-aware redactor and are capped. Keyword arrays and task IDs are now redacted/capped too; derive_rule refuses a candidate that would be redacted, so the persisted rule does not reintroduce a secret."
+    },
+    {
+      "id": "src/company_os/compaction_guidelines.rs:333",
+      "verdict": "OK",
+      "note": "An authenticated verifier cannot be supplied by the currently disconnected helper. DECISION avoids falsely claiming that a required string parameter alone authenticates the approver."
+    },
+    {
+      "id": "src/company_os/compaction_guidelines.rs:415",
+      "verdict": "OK",
+      "note": "The misleading effectiveness claim was removed. A useful baseline/failure class requires a product and likely schema decision, and no scoring behavior was invented."
+    },
+    {
+      "id": "src/company_os/compaction_guidelines.rs:490",
+      "verdict": "OK",
+      "note": "Deactivation marks duplicate applied proposals rolled_back by their persisted guideline_id, scoped to the same company and compaction surface. The owning proposal is updated by the preceding statement."
+    },
+    {
+      "id": "src/company_os/compaction_guidelines.rs:230",
+      "verdict": "OK",
+      "note": "Persisted needed evidence retains a bounded window around the derived pattern on its matching line, so replay can find a keyword beyond the old prefix cap."
+    },
+    {
+      "id": "src/company_os/compaction_guidelines.rs:242",
+      "verdict": "OK",
+      "note": "All identified free-text, keyword, and task-id fields are redacted and bounded. The edited assertion now uses an unprefixed high-entropy secret and checks the cap; tests were not run."
+    },
+    {
+      "id": "src/company_os/compaction_guidelines.rs:337",
+      "verdict": "OK",
+      "note": "Post-commit refresh errors are returned with explicit committed state and proposal/guideline identity, warning callers not to retry as if the transaction rolled back."
+    },
+    {
+      "id": "src/company_os/compaction_guidelines.rs:504",
+      "verdict": "OK",
+      "note": "This public helper is unwired and its behavior belongs to the undecided effectiveness/rollback contract; retaining it with DECISION follows the handoff rule."
+    },
+    {
+      "id": "src/company_os/compaction_guidelines.rs:1048",
+      "verdict": "OK",
+      "note": "The fixture is no longer a redaction identity case and also verifies the response length cap."
+    },
+    {
+      "id": "src/company_os/company_capacity.rs:16",
+      "verdict": "OK",
+      "note": "admission_refusal now enforces the same daily budget used by other canonical writers, and lock_company_capacity_tx only queries spend when a budget is configured. The calculation matches claim_preparation/eligibility.rs."
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "batch": "b080",
+  "fixer": "codex",
+  "results": [
+    {"id":"src/company_os/workspace_catalog.rs:4067","status":"FIXED","change":"Validated the supplied spec URL with the public-internet policy, used the pinned vetted-address client with redirects disabled, and rejected redirect responses.","invariant":"Caller-controlled OpenAPI imports cannot fetch private/link-local targets or follow a redirect to them.","note":"The import fails before parsing if the URL is blocked."},
+    {"id":"src/company_os/workspace_catalog.rs:1993","status":"FIXED","change":"Used the repository UTF-8-safe byte-prefix helper to truncate skill bodies within the remaining byte budget.","invariant":"Emitted bytes do not exceed max_body_bytes, including multi-byte text.","note":"The emitted byte counter still uses actual string byte length."},
+    {"id":"src/company_os/workspace_catalog.rs:3600","status":"FIXED","change":"Replaced eager unwrap_or with a match so inferred profile queries run only when no stored profile exists.","invariant":"A stored profile is returned even if inference-only fallback queries would fail.","note":"The same change was applied to the inbox endpoint."},
+    {"id":"src/company_os/workspace_catalog.rs:4515","status":"FIXED","change":"Made inferred profile loading lazy in get_operator_inbox using an explicit match.","invariant":"Fallback inference runs only when the stored profile lookup returns None.","note":"Errors from the fallback still propagate when it is actually needed."},
+    {"id":"src/company_os/workspace_catalog.rs:3257","status":"FIXED","change":"Propagated active-agent count query errors with contextual db_err instead of inferring a zero-agent tier.","invariant":"Database failure cannot bias the inferred company size tier toward solo.","note":"A successful zero count still selects solo."},
+    {"id":"src/company_os/workspace_effect.rs:941","status":"FIXED","change":"Reported the actual bytes read for both UTF-8 and base64 responses, not an earlier metadata size.","invariant":"The byte count matches the content returned even if the file changes between metadata and read.","note":"The initial metadata remains only as a regular-file validation."},
+    {"id":"src/company_os/workspace_effect.rs:1275","status":"FIXED","change":"Reused the pre-rename digest as the post-rename digest because rename does not alter file bytes.","invariant":"Both receipt digests describe the same unchanged content without duplicate hashing.","note":"No filesystem behavior changed."}
+  ],
+  "compile_risks":"Added use of the existing public-internet pinned client helper and UTF-8 byte-boundary helper. No tests were run."
+}

@@ -1,0 +1,74 @@
+{
+  "batch": "b019",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/bin/hsm_vcs_broker_probe.rs:445",
+      "verdict": "OK",
+      "note": "The read error branch attempts kill and wait before returning; ignored errors are appropriate if the child already exited. The normal response path still waits once."
+    },
+    {
+      "id": "src/bin/hsm_vcs_broker_probe.rs:483",
+      "verdict": "INCOMPLETE",
+      "note": "Shape validation and moving workspace reads after ledger equality close traversal and pre-ledger read issues, but repository_slot is not bound to the ledger and a valid unrelated slot can still be probed.",
+      "repair": "Reclassified the remaining repository-slot binding to NEEDS_CROSS_FILE with the exact query-contract and comparison change; retained local shape validation and ledger-before-read ordering."
+    },
+    {
+      "id": "src/bin/hsm_vcs_broker_supervisor.rs:71",
+      "verdict": "OK",
+      "note": "The parsed JSON value is consumed into the custom-owned capability wrapper, so the hash has no separate parsed Value copy. The wrapper zeroes its allocation on drop; the RAII request-buffer guard zeroes encoded bytes on success and early errors.",
+      "repair": "Added Drop-based volatile scrubbing for the owned capability wrapper and a request-buffer Drop guard; re-reviewed Value ownership and the request's early-return paths."
+    },
+    {
+      "id": "src/bin/hypergraphd.rs:408",
+      "verdict": "OK",
+      "note": "Serialization and writes run in spawn_blocking, persistence uses the existing atomic write helper, and both serialization/write and export errors are logged with context."
+    },
+    {
+      "id": "src/bin/hypergraphd.rs:252",
+      "verdict": "OK",
+      "note": "No auth behavior is invented; the non-loopback warning is a limited mitigation and the unresolved bind-vs-auth choice is explicitly recorded as DECISION."
+    },
+    {
+      "id": "src/bin/hypergraphd.rs:406",
+      "verdict": "INCOMPLETE",
+      "note": "The read guard now covers a full clone of HyperStigmergicMorphogenesis. Clone cost scales with the full world and has no demonstrated bound, so the claimed short/cheap critical section is not established.",
+      "repair": "Reclassified the remaining full-world clone under lock to NEEDS_CROSS_FILE, specifying a bounded snapshot or revisioned writer queue as the follow-up; the edit still removes serialization and blocking I/O from the lock."
+    },
+    {
+      "id": "src/bin/hypergraphd.rs:514",
+      "verdict": "OK",
+      "note": "Detached persistence remains best-effort as before, but insert failures now log tick and agent identifiers; no lock or await behavior changed."
+    },
+    {
+      "id": "src/bin/hypergraphd.rs:538",
+      "verdict": "OK",
+      "note": "The handler proxies to the real context when configured and reports unavailable on fallback instead of implying an empty real context. Router is the only caller."
+    },
+    {
+      "id": "src/bin/hypergraphd.rs:709",
+      "verdict": "OK",
+      "note": "Both named DB query failures now produce ok:false with the error and log; the response retains the existing envelope and does not claim empty success."
+    },
+    {
+      "id": "src/bin/hypergraphd.rs:816",
+      "verdict": "OK",
+      "note": "read_dir errors now propagate and the GET-side create_dir_all was removed; individual entry errors remain best-effort skips."
+    },
+    {
+      "id": "src/bin/hypergraphd.rs:888",
+      "verdict": "OK",
+      "note": "The allowlist runs on decoded path values for both GET and DELETE, blocking separators and URL delimiters before proxy URL interpolation."
+    },
+    {
+      "id": "src/bin/hypergraphd.rs:972",
+      "verdict": "OK",
+      "note": "The boolean reflects the fewer-than-two-agent early return; chat, council, and websocket local messages only claim capture on true. No other call sites exist."
+    },
+    {
+      "id": "src/bin/hypergraphd.rs:1428",
+      "verdict": "OK",
+      "note": "/api/state now derives skills from the same world.skill_bank used by components_skills. All other defaulted snapshot fields, including chat_context, are explicitly left for owner decision rather than fabricated."
+    }
+  ]
+}

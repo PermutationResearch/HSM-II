@@ -1,0 +1,91 @@
+{
+  "batch": "b045",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/company_memory.rs:1151",
+      "status": "FIXED",
+      "change": "DELETE now refuses verified memory and requires an attested human assertion before archiving/deleting any entry; an unauthenticated delegated mutation records a refusal receipt and returns FORBIDDEN.",
+      "invariant": "A principal with ordinary mutation authority cannot hard-delete memory without the same attested-human gate used by direct memory edits.",
+      "note": "Refusal audit failures in the separate post-rollback path are logged with company and memory ids."
+    },
+    {
+      "id": "src/company_os/company_memory.rs:1077",
+      "status": "FIXED",
+      "change": "When title/body changes without either summary being supplied, patch_memory loads the current row, derives both summaries from effective post-patch title/body, and persists them with the patch.",
+      "invariant": "Omitted summaries follow create_memory's derive-on-omission rule and must describe the effective row content.",
+      "note": "Explicitly supplied summaries are preserved."
+    },
+    {
+      "id": "src/company_os/company_memory.rs:1446",
+      "status": "FIXED",
+      "change": "A supersedes edge now refuses when its target is verified memory.",
+      "invariant": "A supersedes edge must not hide reviewed memory from latest-only retrieval without the review path.",
+      "note": "The check occurs within the same tenant-scoped transaction as edge creation."
+    },
+    {
+      "id": "src/company_os/company_memory.rs:1726",
+      "status": "FIXED",
+      "change": "Agent-memory context retrieval now filters to latest rows within the valid_from/valid_to window.",
+      "invariant": "Only current, non-superseded agent memories may be injected into task context.",
+      "note": "Matches the shared-memory retrieval validity semantics."
+    },
+    {
+      "id": "src/company_os/company_memory.rs:268",
+      "status": "FIXED",
+      "change": "fetch_memory_rows_ordered now requires and filters by company_id in addition to the hybrid result ids.",
+      "invariant": "Tenant isolation is enforced at the final row-loading query, independent of upstream search behavior.",
+      "note": "The single caller passes the route's company_id; id order remains preserved."
+    },
+    {
+      "id": "src/company_os/company_memory.rs:348",
+      "status": "FIXED",
+      "change": "The search length guard now counts Unicode scalar values, matching its 512-character truncation.",
+      "invariant": "The guard and truncation must measure the same unit.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_memory.rs:356",
+      "status": "FIXED",
+      "change": "LIKE escaping now escapes backslashes before percent and underscore wildcards.",
+      "invariant": "User search text is interpreted literally under `ILIKE ... ESCAPE '\\'`.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_memory.rs:743",
+      "status": "FIXED",
+      "change": "Creation rejects broadcast kind for every scope except shared; patching broadcast kind loads the existing scope and rejects non-shared entries.",
+      "invariant": "Broadcast is valid only for shared-scope memory, regardless of create or patch path.",
+      "note": "Scope itself remains immutable in patch_memory."
+    },
+    {
+      "id": "src/company_os/company_memory.rs:749",
+      "status": "FIXED",
+      "change": "Company-agent and project existence checks moved inside the mutation transaction and run only after principal authentication.",
+      "invariant": "Unauthenticated callers cannot distinguish valid and invalid company-local identifiers.",
+      "note": "Each query remains company-scoped and uses bound parameters."
+    },
+    {
+      "id": "src/company_os/company_memory.rs:1021",
+      "status": "FIXED",
+      "change": "Both refused-patch receipt inserts now log failures with contextual identifiers instead of discarding their errors silently.",
+      "invariant": "A failed governance receipt insert must remain observable after the mutation transaction is rolled back.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_memory.rs:1292",
+      "status": "FIXED",
+      "change": "The entry-limit documentation and shared-memory header now describe broadcast-first ordering followed by recency.",
+      "invariant": "Operator-facing context labels must match the query's ordering and default limit.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_memory.rs:1646",
+      "status": "DECISION",
+      "change": "Retained the public graph expansion function; the referenced adaptive retrieval lane has no production caller.",
+      "invariant": "A public staged API should not be deleted solely from an in-repository zero-caller search.",
+      "note": "Owner options: wire this function into the adaptive retrieval lane under its own review, or deprecate/remove it after confirming the public API contract."
+    }
+  ],
+  "compile_risks": "Not compiled per-batch. Review SQLx executor types after moving checks into the transaction, summary derivation Option tuple types, and routing response types. Tests were not run."
+}

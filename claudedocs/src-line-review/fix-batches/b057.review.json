@@ -1,0 +1,67 @@
+{
+  "batch": "b057",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/extension_platform.rs:284",
+      "verdict": "OK",
+      "note": "Lowercasing plus the added secret, API-key, and client-secret spellings closes all named redaction gaps; recursive traversal remains unchanged."
+    },
+    {
+      "id": "src/company_os/extension_platform.rs:391",
+      "verdict": "INCOMPLETE",
+      "note": "The range now checks its lower bound and 0.x upper bounds, but the one-component caret constraint ^0 was incorrectly bounded below 0.1.0 instead of 1.0.0.",
+      "repair": "Commit 18fcaada changes the ^0 upper bound to 1.0.0; remaining 0.x precision cases retain the 0.minor or patch-level limits."
+    },
+    {
+      "id": "src/company_os/extension_platform.rs:1374",
+      "verdict": "OK",
+      "note": "The health flag is false for disabled and unconfigured states and true only when enabled with configuration or a root. That matches the finding's operational distinction."
+    },
+    {
+      "id": "src/company_os/extension_transport.rs:1478",
+      "verdict": "OK",
+      "note": "Errors and successful cancellation now preserve an Uncertain tombstone. It is excluded from event/finalize/resume state checks and the invocation map is bounded at 1024 per negotiated session; a new negotiation replaces the session."
+    },
+    {
+      "id": "src/company_os/extension_trust.rs:376",
+      "verdict": "OK",
+      "note": "The transaction registration path rejects non-string identity values before the existing extraction and persistence."
+    },
+    {
+      "id": "src/company_os/extension_trust.rs:464",
+      "verdict": "OK",
+      "note": "The legacy registration path now applies the same fail-closed string validation."
+    },
+    {
+      "id": "src/company_os/extension_trust.rs:693",
+      "verdict": "OK",
+      "note": "DECISION is justified for removal of a public API with no in-repository production caller; the handoff directs public API removal to owner decision."
+    },
+    {
+      "id": "src/company_os/fleet_telemetry.rs:125",
+      "verdict": "OK",
+      "note": "The transaction-scoped advisory lock is acquired before the count and held through insert/commit; the bounded lock is keyed by install id."
+    },
+    {
+      "id": "src/company_os/flywheel_calibration.rs:627",
+      "verdict": "OK",
+      "note": "The value is explicitly unavailable as null and the report explains no rank pairs are computed; it no longer presents an empty result as observed data."
+    },
+    {
+      "id": "src/company_os/flywheel_context.rs:315",
+      "verdict": "OK",
+      "note": "The aggregate reports mixed only for a strict subset of stale items and stale when every nonempty item is stale; empty item sets use the timestamp-based fallback."
+    },
+    {
+      "id": "src/company_os/flywheel_dynamics.rs:275",
+      "verdict": "OK",
+      "note": "The renamed field describes the eligible denominator. Repository search found no source consumer of the prior key; external API consumers are outside this checkout."
+    },
+    {
+      "id": "src/company_os/flywheel_dynamics/outcome_attribution.rs:31",
+      "verdict": "OK",
+      "note": "Both the outcome evaluation and lower window bound use transaction-stable now(), consistent with the sibling query's as-of convention."
+    }
+  ]
+}

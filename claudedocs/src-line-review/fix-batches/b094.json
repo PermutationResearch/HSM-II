@@ -1,0 +1,155 @@
+{
+ "id": "b094",
+ "files": [
+  "src/meta_graph.rs",
+  "src/metrics_dks_ext.rs",
+  "src/mirofish.rs",
+  "src/navigation/indexer.rs",
+  "src/ollama_client.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/meta_graph.rs:189",
+   "file": "src/meta_graph.rs",
+   "line": 189,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "if !conflicts.is_empty() {",
+   "explanation": "The `continue` statements at line 215 (PreferA) and line 232 (Merge) only exit the inner `for (a_idx, b_idx) in &conflicts` loop, not the outer `for req in requests` loop, so execution falls through to the unconditional `self.shared_edges.push(shared_edge)` at line 246. A PreferA-rejected edge is pushed anyway and counted as both rejected and imported, and a Merge-resolved edge is pushed as a duplicate on top of the merge, double-counting `result.imported`.",
+   "verify_note": "No loop label exists on `for req in requests` (grep confirms zero labels), so `continue` at lines 215/233 only exits the inner conflicts loop; control falls through to the unconditional push+imported+=1 at 246/247 for both PreferA-rejected and Merge-resolved edges.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/metrics_dks_ext.rs:283",
+   "file": "src/metrics_dks_ext.rs",
+   "line": 283,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "base_width + (population_factor * max_additional)",
+   "explanation": "multifractal_width() claims to measure the entities' \"multifractal spectral width (compositionality diversity)\" but is actually a fixed linear function of population size alone (0.12 to 0.38), unrelated to any real diversity computation. This fabricated value is recorded verbatim as `dks_multifractal_width` in real experiment CSV/summary output used for empirical evaluation.",
+   "verify_note": "multifractal_width() is `base_width + population_factor*max_additional`, a pure function of stats.size (0.12-0.38); confirmed it is written verbatim as dks_multifractal_width in metrics.rs's real CSV/summary output via batch_runner.rs:1153-1156.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/metrics_dks_ext.rs:257",
+   "file": "src/metrics_dks_ext.rs",
+   "line": 257,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "stats.average_persistence",
+   "explanation": "The doc comment above claims mean_stability() computes \"the DKS formula: r / (d + \u03b5) - 1\", but the function simply returns average_persistence unmodified, never implementing that formula. This value is fed into real decision-credit weighting in batch_runner.rs (`config.weights.dks_mean_stability * stability`), so the mismatch affects more than cosmetics.",
+   "verify_note": "mean_stability() returns stats.average_persistence unmodified and does not implement the stated formula; confirmed it feeds `config.weights.dks_mean_stability * stability` at batch_runner.rs:2092. Downgraded from high: the implementation comment itself discloses 'For now, use the average persistence as a proxy' right below the formula line, so it is not hidden, only unimplemented.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/metrics_dks_ext.rs:293",
+   "file": "src/metrics_dks_ext.rs",
+   "line": 293,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "let avg_edges_per_entity = 2.5; // Saturation point",
+   "explanation": "The comment directly above states \"Each entity deposits ~0.25 edges per tick\" but the constant actually used is 2.5, a 10x mismatch. The whole function is also a fabricated estimate (`size * avg_edges_per_entity * saturation`) rather than a real count of stigmergic edges deposited, yet it is recorded as `dks_stigmergic_edges`.",
+   "verify_note": "Comment says '~0.25 edges per tick' but `avg_edges_per_entity = 2.5` (10x mismatch); confirmed the whole function is a fabricated `size * avg_edges_per_entity * saturation` estimate recorded as dks_stigmergic_edges via batch_runner.rs:1159-1162.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/metrics_dks_ext.rs:323",
+   "file": "src/metrics_dks_ext.rs",
+   "line": 323,
+   "severity": "medium",
+   "category": "dead-code",
+   "code": "let _ = fitness_modulator;",
+   "explanation": "Despite its name and being called every tick from batch_runner.rs, update_stigmergic_edges() never updates any edge: the feedback-loop fitness_modulator it computes (lines 315-319) is discarded immediately, so the function's only real effect is recording an observation for adaptive-coupling learning.",
+   "verify_note": "fitness_modulator is computed then discarded via `let _ = fitness_modulator;`; confirmed update_stigmergic_edges is called every tick from batch_runner.rs (lines 636 and 1941 call update_stigmergic_entities), and its only real effect is the adaptive_coupling.observe() call above.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/mirofish.rs:1534",
+   "file": "src/mirofish.rs",
+   "line": 1534,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let _ = self.save();",
+   "explanation": "Disk-write failures when persisting prediction history are silently discarded; the identical pattern repeats at store_analysis (1552), record_outcome (1562), and bootstrap_synthetic (1647). A failing save is treated as success in-memory, so backtesting/calibration history can be silently lost with no error surfaced to the caller.",
+   "verify_note": "All four `let _ = self.save();` sites (1534, 1552, 1562, 1647) confirmed exactly as cited; grep shows these are the only 4 call sites of save() in the file and none surfaces the Result to any caller, so a disk-write failure is silently lost with no documentation explaining the choice.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/mirofish.rs:1645",
+   "file": "src/mirofish.rs",
+   "line": 1645,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "self.records.push(record);",
+   "explanation": "bootstrap_synthetic() permanently mixes fabricated prediction records (fixed 0.62 base accuracy, hash-derived confidence) into the same `records` vec that compute_calibration() reads, with no field distinguishing synthetic from real outcomes. Real confidence recalibration is therefore computed against made-up data whenever real outcomes are scarce, and the synthetic rows are never excluded or removed.",
+   "verify_note": "bootstrap_synthetic only runs once when store.records.is_empty() (mirofish.rs:1732-1762), but its 20 fabricated records permanently join the same `records` Vec that compute_calibration filters purely by `was_correct.is_some()` \u2014 PredictionRecord has no synthetic-vs-real field and none is ever removed.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/mirofish.rs:1842",
+   "file": "src/mirofish.rs",
+   "line": 1842,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let prediction_id = format!(\"pred_{}\", now);",
+   "explanation": "Prediction IDs are derived only from a whole-second Unix timestamp, so two calls to analyze_with_template within the same second produce the same ID. record_outcome() later resolves by `r.id == prediction_id` via `.find()`, so a collision would silently attach the outcome to the wrong (first-matching) prediction record.",
+   "verify_note": "`now` comes from `.as_secs()` (whole-second) at analyze_with_template:1842, and record_outcome resolves via `self.records.iter_mut().find(|r| r.id == prediction_id)`, which returns the first (earliest-pushed) match on a same-second ID collision, exactly as described.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/mirofish.rs:3111",
+   "file": "src/mirofish.rs",
+   "line": 3111,
+   "severity": "low",
+   "category": "slop",
+   "code": "fn _takes_backend(_b: Box<dyn LlmBackend>) {}",
+   "explanation": "test_llm_backend_trait_object_size defines an unused inner function and asserts nothing at runtime, so it can never fail. The compile-time dyn-safety check it performs would hold identically as a plain (non-#[test]) function anywhere in the module.",
+   "verify_note": "Line 3111 matches exactly; `_takes_backend` is defined and never called inside a #[test] with no assertions, so it is purely a compile-time object-safety check that would fail the whole crate build (not this test) if it ever broke.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/navigation/indexer.rs:239",
+   "file": "src/navigation/indexer.rs",
+   "line": 239,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if self.num_topics == 0 || embeddings.len() < self.num_topics {",
+   "explanation": "When there are fewer parseable units than requested topics, fit() returns early leaving `centroids` empty, but find_closest_centroid's default `best_idx = 0` still causes assign_topic() to label every unit topic 0 in build_topics(). The resulting `self.topics` list stays empty (topic_count() == 0) while units_by_topic/unit.topic claim membership in a topic that does not exist.",
+   "verify_note": "fit() (line 239) returns early leaving `centroids` empty when embeddings.len() < num_topics; find_closest_centroid's loop over an empty `centroids` never updates `best_idx`, so it returns the initialized 0, and topic_count() (`self.topics.len()`, populated from `centroids`) is 0 while units_by_topic/unit.topic claim topic 0 membership \u2014 confirmed, and the existing test at line 447 only covers the ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/navigation/indexer.rs:420",
+   "file": "src/navigation/indexer.rs",
+   "line": 420,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "vec![\"topic\".to_string()]",
+   "explanation": "extract_keywords_from_centroid returns the single hardcoded literal \"topic\" for every centroid regardless of content, so get_topic_keywords()/topic browsing can never actually distinguish one discovered topic from another despite being wired into the real indexing pipeline via build_topics().",
+   "verify_note": "Line 420 matches exactly (`vec![\"topic\".to_string()]`, `_centroid` parameter unused); confirmed it is called from TopicModel::topics(), which is called from CodeIndex::build_topics(), the real indexing pipeline.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/navigation/indexer.rs:296",
+   "file": "src/navigation/indexer.rs",
+   "line": 296,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "#[allow(dead_code)]",
+   "explanation": "TopicModel::compute_centroid has no callers anywhere in the repo (grep confirms zero call sites); fit() calls the free function compute_centroid() directly instead, so the #[allow(dead_code)] is masking genuinely unreachable code rather than a false positive.",
+   "verify_note": "grep for `.compute_centroid(` across the snapshot's src/, and the live repo's crates/ and tests/ (no benches/ dir exists) finds zero callers of the `&self` method; fit() (line 259) calls the free function `compute_centroid(cluster)` directly, so #[allow(dead_code)] masks genuinely unreachable code.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/ollama_client.rs:1081",
+   "file": "src/ollama_client.rs",
+   "line": 1081,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "provider_finished: true,",
+   "explanation": "generate()'s local-Ollama success path hardcodes provider_finished: true with no check of any completion marker from the response, whereas the parallel chat() path (line 1217) explicitly derives provider_finished from response.final_data.is_some(). Given the LlmResult doc comment states provider_finished is 'True only when the provider returned its explicit terminal marker' and a Company OS host binding fails closed on this flag, generate() cannot distinguish a genuinely complete response from a truncated one the way chat() does.",
+   "verify_note": "ollama_client.rs:1081 hardcodes provider_finished:true with no check of a completion marker on the local-generate response, while the chat() path (line 1217) explicitly sets provider_finished = response.final_data.is_some(); provider_finished gates `success` in persist_provider_spend (line 805) which feeds a Company OS completion event, so generate() cannot fail closed the way chat() can, matching",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

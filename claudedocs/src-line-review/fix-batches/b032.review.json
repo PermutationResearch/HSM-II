@@ -1,0 +1,71 @@
+{
+  "batch": "b032",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/agent_chat_completion.rs:189",
+      "verdict": "OK",
+      "note": "The orphan reconciliation loop now logs per-company errors and continues, so failures do not abort later tenants or the continuations loop."
+    },
+    {
+      "id": "src/company_os/agent_chat_completion.rs:211",
+      "verdict": "OK",
+      "note": "prepare errors are logged and skipped within the bounded discovery batch, preserving processing of other candidates in this tick; failed candidates remain eligible for a later retry."
+    },
+    {
+      "id": "src/company_os/agent_chat_continuation.rs:210",
+      "verdict": "OK",
+      "note": "The caller acquires the company authority advisory lock before the source run row lock; revalidation reacquires the same transaction-scoped lock, so the lock order now matches handlers."
+    },
+    {
+      "id": "src/company_os/agent_chat_skill_routing.rs:491",
+      "verdict": "OK",
+      "note": "Episode option now uses selected_skills, falling back to __none__ for abstention; a raw judge_choice cannot be recorded as the applied recommendation when filtered out."
+    },
+    {
+      "id": "src/company_os/agent_chat_skill_routing.rs:243",
+      "verdict": "OK",
+      "note": "Feature-disabled branches now return without warning/status when recommendation is None; actual recommendations retain the unavailable telemetry."
+    },
+    {
+      "id": "src/company_os/agent_chat_skill_routing.rs:556",
+      "verdict": "OK",
+      "note": "DECISION is justified: 1ms is a declared minimum sentinel, but choosing a real maturation horizon would require owner semantics and later reevaluation infrastructure. Options are in the fix record."
+    },
+    {
+      "id": "src/company_os/agent_chat_skill_routing.rs:586",
+      "verdict": "OK",
+      "note": "DECISION is justified because the public DecisionMode enum has no advisory mode and skipping resolution violates the state machine; options are documented."
+    },
+    {
+      "id": "src/company_os/agent_definitions.rs:86",
+      "verdict": "OK",
+      "note": "Public parser types are unwired despite docs claiming a live path; DECISION correctly offers wiring a runtime loader or correcting the claims instead of deleting public API."
+    },
+    {
+      "id": "src/company_os/agent_definitions.rs:152",
+      "verdict": "OK",
+      "note": "The line scan accepts exact delimiter lines including empty YAML and EOF without a final newline, handles CRLF by stripping one trailing CR, and slices only at newline-derived UTF-8 boundaries."
+    },
+    {
+      "id": "src/company_os/agent_file_leases.rs:522",
+      "verdict": "OK",
+      "note": "renew reads immutable path_key, takes its advisory lock, then performs the active-row FOR UPDATE read, matching acquire order; if the row changes/expires meanwhile, the second read safely refuses."
+    },
+    {
+      "id": "src/company_os/agent_file_leases.rs:5",
+      "verdict": "OK",
+      "note": "Documentation now distinguishes the lock order and expiry receipt behavior of acquire/acquire_rename/renew from release."
+    },
+    {
+      "id": "src/company_os/agent_file_leases.rs:34",
+      "verdict": "OK",
+      "note": "The live workspace_files/http_api and workspace_hashline/vcs_broker use is reflected accurately."
+    },
+    {
+      "id": "src/company_os/agent_file_leases.rs:297",
+      "verdict": "OK",
+      "note": "Expiry is computed with Postgres now() at insert/update and returned from the same statement, matching DB-clock liveness checks for acquire, rename, and renew."
+    }
+  ]
+}

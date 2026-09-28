@@ -1,0 +1,182 @@
+{
+  "batch": "b022",
+  "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+  "results": [
+    {
+      "id": "src/bin/personal_agent.rs:554",
+      "status": "NEEDS_CROSS_FILE",
+      "change": "Database round trips now run outside the agent/intelligence locks. The heartbeat still holds the agent mutex through `sync_world(...).await` and `EnhancedPersonalAgent::save().await`, which performs synchronous world persistence plus async metrics/config/AutoContext saves. Fully releasing that lock requires a snapshot-based save API in the owner module.",
+      "invariant": "Each Postgres round trip and goal mutation is self-contained and keyed by GoalId/company id, so interleaving from other lock holders (the gateway handler task, console handlers) between the now-shorter critical sections is safe; final world sync/save re-reads the freshest agent state via a fresh lock rather than relying on a stale snapshot.",
+      "note": "Proposed cross-file change: add a state snapshot/persistence API that copies the data needed for save under a bounded critical section, then performs all disk writes without retaining the shared agent mutex."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:957",
+      "status": "FIXED",
+      "change": "`ConfigAction::Set` now returns an error stating config-set is not implemented and that nothing was saved, instead of printing \"Setting k = v\" and silently doing nothing.",
+      "invariant": "No caller of `cmd_config` matches on the old success text; only `main()` calls it and propagates the Result.",
+      "note": "Verified only call site is main()."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:2051",
+      "status": "NEEDS_CROSS_FILE",
+      "change": "Local Ollama-backed selections now update the live adapter. The Anthropic, Moonshot, and OpenAI choices now report unsupported and leave the active model unchanged; Ctrl+M cycles only catalog entries marked `ollama`. Real switching among external providers needs provider-aware routing and credential validation outside this batch.",
+      "invariant": "OllamaClient::set_model(&mut self, impl Into<String>) exists and mutates config.model, which model() reads; handle_slash_command is a private fn with exactly two call sites in this file (both updated).",
+      "note": "Proposed cross-file change: expose a provider-aware model-switch API that validates credentials/admission and changes both provider and model atomically; do not treat OllamaClient::set_model as changing providers."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:400",
+      "status": "FIXED",
+      "change": "Corrected the three \"parity with hsm_console\" doc/inline comments (lines ~192, ~282, ~418) to say route *registration* matches but only automation/TTSR/execution-controller workers actually run, naming the hsm_console workers that are NOT started here.",
+      "invariant": "Comment-only change; no behavior altered.",
+      "note": "n/a"
+    },
+    {
+      "id": "src/bin/personal_agent.rs:463",
+      "status": "FIXED",
+      "change": "Added discord_active/telegram_active tracking based on whether DISCORD_TOKEN/TELEGRAM_TOKEN were actually present, warn! when a requested gateway has no token, and made the \"Gateway(s) started\"/daemon-banner \"bot: active\" lines conditional on that instead of on the CLI flag alone.",
+      "invariant": "gateway::Config's discord_token/telegram_token being None means Gateway::start no-ops for that platform (confirmed via existing `if let Some(token) = ...` pattern), so gating the print on token presence matches actual runtime behavior.",
+      "note": "n/a"
+    },
+    {
+      "id": "src/bin/personal_agent.rs:492",
+      "status": "FIXED",
+      "change": "Replaced `let _ = ag.save().await;` with `if let Err(e) = ag.save().await { warn!(...) }` at all three sites (gateway handler, intelligence heartbeat, KAIROS idle maintenance) so persistence failures are logged with context instead of silently discarded.",
+      "invariant": "ag.save() -> Result<()>; these are detached background loops with no caller to propagate `?` to, so warn!-with-context is the correct \"best-effort but not silent\" treatment per the fix policy.",
+      "note": "n/a"
+    },
+    {
+      "id": "src/bin/personal_agent.rs:514",
+      "status": "FIXED",
+      "change": "The primary-company fallback (used when HSM_PRIMARY_COMPANY_ID is unset) now queries up to 2 companies: auto-selects only when exactly one company row exists (unambiguous, preserves single-tenant behavior), logs and skips (returns None) when 2+ companies exist rather than arbitrarily picking the oldest, and logs on query/parse failure instead of swallowing via `.ok()`/`.ok().flatten()`.",
+      "invariant": "On a single-tenant DB (the common case) behavior is unchanged; on a genuine multi-tenant DB the heartbeat now fails closed (skips that tick's company-scoped work) instead of silently writing into an arbitrarily chosen tenant's data.",
+      "note": "Uses sqlx::query_scalar::<_, Uuid>(...).fetch_all(pool) \u2014 same query-builder API already used elsewhere in this exact function with .fetch_optional(), just a different terminal method."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:582",
+      "status": "FIXED",
+      "change": "Converted `if let Ok(ref pd) = policy { ... }` (no Err arm) into an exhaustive `match policy { Ok(ref pd) => {...as before...}, Err(ref e) => {mark goal requires_human, log warn} }` so a policy-evaluation failure escalates to human review instead of letting the goal sync to Postgres as if policy had approved it.",
+      "invariant": "PolicyDecision/evaluate_policy signature unchanged (Result<PolicyDecision, sqlx::Error>); goal.metadata is a HashMap<String, Value> already mutated the same way in the sibling requires_human branch.",
+      "note": "n/a"
+    },
+    {
+      "id": "src/bin/personal_agent.rs:862",
+      "status": "FIXED",
+      "change": "`cmd_chat`'s empty interactive-mode branch now returns an explicit \"not implemented\" error (suggesting `--message` or `start --tui`) instead of silently doing nothing and exiting 0.",
+      "invariant": "Only caller is main(), which already propagates cmd_chat's Result via `?`.",
+      "note": "n/a"
+    },
+    {
+      "id": "src/bin/personal_agent.rs:1066",
+      "status": "NEEDS_CROSS_FILE",
+      "change": "No change made.",
+      "invariant": "N/A",
+      "note": "Root cause is in src/embedded_graph_store.rs (outside my batch): EMBEDDED_GRAPH_STORE_FILE and all fs::read/write/exists calls use a bare relative filename with no home/base-dir parameter, so `--profile`/home resolution never reaches this module. A real fix requires changing that module's public API (exists()/load_world()/save_world()) to take a base path and updating every caller across the codebase \u2014 broader than this file. Personal_agent.rs itself only calls EmbeddedGraphStore::exists(); I did not attempt a personal_agent-only workaround (e.g. changing process cwd) since that would be a risky, broad behavioral change for a single call site."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:1314",
+      "status": "FIXED",
+      "change": "Outcome parsing now takes the first token as prediction ID, the final token as verdict, and the middle text as the possibly multi-word actual result. Verdicts are case-insensitive, allow a trailing period, and reject values other than correct/wrong.",
+      "invariant": "record_outcome(prediction_id: &str, actual_outcome: &str, was_correct: bool) signature unchanged; pred_id/actual remain &str.",
+      "note": "Verified PredictionStore::record_outcome signature in src/mirofish.rs to confirm the &str/&str/bool call still matches."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:1317",
+      "status": "NEEDS_CROSS_FILE",
+      "change": "Unknown prediction IDs are rejected before the caller prints success, but PredictionStore::record_outcome still returns no persistence result and swallows save failures in src/mirofish.rs.",
+      "invariant": "PredictionStore.records is a public Vec<PredictionRecord> with a public String id field, already read directly elsewhere in this same function (synthetic_count computation) before my change, confirming field visibility.",
+      "note": "Proposed cross-file change: make record_outcome return a Result, propagate persistence failures here, and print success only after durable save succeeds."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:2074",
+      "status": "FIXED",
+      "change": "Fixed the copy-pasted model id: the qwen3.5-35b-a3b arm now sets state.model (and calls llm.set_model) to \"qwen3.5-35b-a3b\" instead of \"qwen3.5-9b-q4km\", matching both the announced text and the AVAILABLE_MODELS catalog entry.",
+      "invariant": "\"qwen3.5-35b-a3b\" is the exact name used in the AVAILABLE_MODELS const entry for this model.",
+      "note": "n/a"
+    },
+    {
+      "id": "src/bin/personal_agent.rs:330",
+      "status": "FIXED",
+      "change": "\"LadybugDB: \u2713 active\" is now conditional on whether EmbeddedGraphStore::exists() actually found a store (vs. only config.json), and cmd_bootstrap's CASS/Council/DKS/JouleWork lines now read agent.config.enable_cass/enable_council/enable_dks/track_joulework instead of always printing enabled/on, matching the pattern already used by cmd_start's Council/CASS lines.",
+      "invariant": "agent.config fields (enable_cass, enable_council, enable_dks, track_joulework) exist and are already read the same way elsewhere in cmd_start/cmd_config.",
+      "note": "\"Honcho inference: \u2713 enabled\" was left unconditional \u2014 HybridMemory is constructed unconditionally in EnhancedPersonalAgent::initialize with no config toggle found, so the print is not actually inaccurate for that one line."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:389",
+      "status": "FIXED",
+      "change": "Moved the TcpListener::bind for the REST API out of the spawned task and awaited it directly before printing anything, so \"REST API: http://...\" is only printed on a successful bind; a bind failure now prints an explicit \"failed to bind ... \u2014 not running\" line in addition to the existing warn!.",
+      "invariant": "Binding a local TCP listener is fast/non-blocking in practice; serializing it before the println! does not meaningfully delay startup.",
+      "note": "n/a"
+    },
+    {
+      "id": "src/bin/personal_agent.rs:415",
+      "status": "FIXED",
+      "change": "The Option<JoinHandle> values are matched and Some(worker) handles are awaited by monitor tasks that warn if the worker panics or is cancelled; None logs disabled instead of started.",
+      "invariant": "Both functions return Option<JoinHandle<()>> per their signatures in src/company_os/http_ops.rs and src/company_os/ttsr_runtime/worker.rs.",
+      "note": "Monitor-task join handles are intentionally detached; the awaited worker handle ensures post-start failure is observable through a contextual warning."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:449",
+      "status": "FIXED",
+      "change": "sync_world's closure now returns the write future directly (`async move { shared.write().await.world = Some(world); }`) instead of wrapping it in a detached `tokio::spawn`; all 5 call sites (gateway handler, heartbeat, KAIROS loop, and both interactive-mode call sites) were updated to `.await` it.",
+      "invariant": "The write is a cheap in-memory RwLock update with no I/O, so awaiting it inline adds negligible latency; each caller's own sequencing (e.g. sync then save) is now guaranteed in-order instead of racing a detached task.",
+      "note": "Cross-task ordering between genuinely concurrent producers (gateway handler vs heartbeat vs kairos) is still last-writer-wins, which is inherent to having independent producers, not a bug; the fix removes the specific in-task out-of-order-completion race the finding described."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:994",
+      "status": "FIXED",
+      "change": "Relabeled the memory-search output from \"# Vector search for: {query}\" to \"# Keyword search for: {query}\" since get_relevant_beliefs does exact lowercase word-membership matching, not embeddings.",
+      "invariant": "Text-only change.",
+      "note": "n/a"
+    },
+    {
+      "id": "src/bin/personal_agent.rs:1002",
+      "status": "DECISION",
+      "change": "No change made.",
+      "invariant": "N/A",
+      "note": "`Belief` (defined outside this file) has no category/tag field at all, so there is nowhere to route the `--category` CLI value without a schema change (and a migration question for already-saved beliefs). Options: (a) add `category: Option<String>` to Belief and wire it through, or (b) remove the `--category` flag from MemoryAction::Add. Both require editing files outside this batch and/or a data-format decision, so left as DECISION rather than guessing (e.g. stuffing it into supporting_evidence would repurpose an unrelated field)."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:1656",
+      "status": "FIXED",
+      "change": "EnterAlternateScreen and Terminal::new failures now explicitly call disable_raw_mode() (and LeaveAlternateScreen, if already entered) before returning the error, instead of using `?` and leaving the terminal stuck in raw/alt-screen mode.",
+      "invariant": "ExecutableCommand/LeaveAlternateScreen/disable_raw_mode were already imported at the top of the file.",
+      "note": "n/a"
+    },
+    {
+      "id": "src/bin/personal_agent.rs:1827",
+      "status": "FIXED",
+      "change": "Ctrl+M cycles through catalog entries supported by the Ollama adapter and updates the live model plus display, rather than writing compact/full into the model field.",
+      "invariant": "Matches the sibling implementation in src/bin/tui_codex_demo.rs, which also treats ChangeModel as \"cycle the actual model\", confirming this is the intended semantics of the event.",
+      "note": "Same edit also resolves the /model wiring finding at 2051 for this specific code path."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:1874",
+      "status": "FIXED",
+      "change": "Fixed the \"QwEncoder\" typo to \"Qwen3 Coder\" (catalog entry and the /model success message) and added a one-line doc comment above AVAILABLE_MODELS stating it is a static, unverified snapshot that will drift from real provider pricing/specs.",
+      "invariant": "Did not change any price/context-window values since I have no way to verify a \"correct\" current figure; only the demonstrably-wrong spelling was corrected.",
+      "note": "n/a"
+    },
+    {
+      "id": "src/bin/personal_agent.rs:1942",
+      "status": "FIXED",
+      "change": "Model lookup now compares exact case-insensitive catalog IDs against the supplied model and its final path segment. It no longer uses a broad substring match that could label a different model as a catalog entry.",
+      "invariant": "Only caller is format_current_model_info in this same file, already passing the full current_model string.",
+      "note": "n/a"
+    },
+    {
+      "id": "src/bin/personal_agent.rs:2149",
+      "status": "FIXED",
+      "change": "handle_slash_command now returns a bool (\"should the TUI exit\"); the /exit arm sets it true, and both call sites check the return value and `break Ok(())` the event loop when true, so /exit actually exits instead of only printing a hint.",
+      "invariant": "The enclosing `loop { ... }` in cmd_start_tui already uses `break Ok(())` for CodexEvent::Quit, so breaking from inside the Submit/AutocompleteSelect match arms targets the same loop correctly.",
+      "note": "n/a"
+    },
+    {
+      "id": "src/bin/personal_agent.rs:2212",
+      "status": "DECISION",
+      "change": "No change made.",
+      "invariant": "N/A",
+      "note": "Ctrl+M is the only producer of CodexEvent::ChangeModel in the whole codebase (also unreachable identically in src/bin/tui_codex_demo.rs, which I don't own), and it's unreachable by default because crossterm reports Ctrl+M as a bare Enter without keyboard-enhancement-flags (confirmed absent anywhere in this codebase). Options: (a) delete the dead match arm (and the now-unreachable ChangeModel handler) as vestigial, or (b) enable crossterm's PushKeyboardEnhancementFlags/KEYBOARD_DISAMBIGUATE_ESCAPE_CODES when entering raw mode (a terminal-behavior change affecting key handling more broadly, and needing the same treatment in tui_codex_demo.rs for consistency). Left as DECISION rather than picking one, since it spans a file outside this batch."
+    }
+  ],
+  "compile_risks": "Could not run cargo/rustc per the hard rules, so all of the below are based on manual signature/type verification only:\n1. Heartbeat restructuring (line ~527-833 region): the biggest change by far \u2014 lock scoping was reshuffled extensively across ~250 lines. I verified every type (Signal, CompositionResult, PolicyDecision, Goal, IntelligenceLayer::{scan_world,tick,goals,list_goals,dri_registry}, evaluate_policy/check_direction_alignment/query_dri_memory_context/build_snapshot/persist_signals signatures) by reading their source, but this is the highest-risk region for a subtle borrow/type mistake since I could not compile it.\n2. `sync_world`'s closure return type changed from `()` (spawns internally) to an inline async block; this requires the closure to be callable as `Fn(...) -> impl Future<Output=()>` at every one of its 5 `.clone()`d call sites, all of which I updated to `.await`. I'm confident this is a standard, valid Rust pattern, but it touches every world-sync call site in the file.\n3. `agent.lock().await.llm.set_model(x)` and similar chains call a `&mut self` method through a temporary `MutexGuard` with no intermediate `let mut` binding, in ~8 new call sites. This is standard Rust (temporaries are mutable for the duration of the statement), but is a pattern not previously used in this file (the file previously only chained `&self` methods this way), so it's worth a second look during `cargo check`.\n4. `sqlx::query_scalar::<_, Uuid>(...).fetch_all(pool)` (finding 514) uses `.fetch_all()` instead of the previously-used `.fetch_optional()` on the same query builder type \u2014 standard sqlx API, low risk but unverified against this sqlx version's trait bounds.\n5. `handle_slash_command`'s new `bool` return and `Arc<Mutex<EnhancedPersonalAgent>>` parameter, and the `break Ok(())` added inside two nested `if` blocks within a `match` arm inside a `loop` \u2014 verified the same `break Ok(())` pattern is already used at the top of that same match for `CodexEvent::Quit`, so nesting through `if`s should not change what `break` targets, but this is the second-highest-risk region after the heartbeat rewrite.\nNone of these were verified with `cargo check`/`rustc` per the task's hard rule against running any build/test/formatter command."
+}

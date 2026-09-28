@@ -1,0 +1,14 @@
+{
+  "batch": "b042",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/coding_primitives.rs:51","verdict":"OK","note":"The route parameter is percent-encoded; run IDs also reject separators and dot segments before interpolation. Only task/bead and run are marked accepted because those pages consume the identifier."},
+    {"id":"src/company_os/coding_primitives.rs:101","verdict":"OK","note":"The descriptor now reports only start/status/stop as supported, marks other actions unavailable, and retracts the claim that diagnostics can be cited. The tool result represents preparing a descriptor and its metadata explicitly reports that the requested unsupported action did not run."},
+    {"id":"src/company_os/coding_primitives.rs:113","verdict":"OK","note":"The DAP descriptor marks only process lifecycle actions available and explicitly labels other protocol actions unavailable; it no longer claims runtime inspection happened."},
+    {"id":"src/company_os/coding_primitives.rs:143","verdict":"OK","note":"The descriptor validates recognized action names and carries status=unavailable plus executed=false, so a successful descriptor construction cannot be mistaken for a completed memory operation."},
+    {"id":"src/company_os/coding_primitives.rs:37","verdict":"OK","note":"Path separators and exact dot segments are refused; all accepted route values are percent-encoded, preventing path/query structure injection."},
+    {"id":"src/company_os/coding_worker_adapter.rs:26","verdict":"OK","note":"The module comment now attributes worker spawn and bridge re-entry to the runtime module that implements them."},
+    {"id":"src/company_os/coding_worker_adapter.rs:426","verdict":"OK","note":"The expected sequence and counters advance immediately after orchestrator acceptance, so every later new frame remains bound-accounted even after a Bounds error."},
+    {"id":"src/company_os/coding_worker_adapter.rs:1080","verdict":"OK","note":"The revised arithmetic matches frame_cost and the test: 37 fits; cumulative 77 exceeds 40 on the second frame."}
+  ]
+}

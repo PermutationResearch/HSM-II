@@ -1,0 +1,16 @@
+{
+  "batch": "b062",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/http_tasks.rs:2727",
+      "verdict": "OK",
+      "note": "The normalized bound is used consistently in SQL and the receipt; it matches create_task_tx's [-1000,1000] contract."
+    },
+    {
+      "id": "src/company_os/http_tasks.rs:5292",
+      "verdict": "OK",
+      "note": "The helper follows RFC 2104 with the SHA-256 64-byte block size, hashes overlong keys, and signs the same payload-plus-decision message the verifier reconstructs. The change is scoped to the signer and no external dependency was added."
+    }
+  ]
+}

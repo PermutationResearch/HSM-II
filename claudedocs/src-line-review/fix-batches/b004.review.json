@@ -1,0 +1,36 @@
+{
+  "batch": "b004",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/api/openai_v1.rs:101",
+      "verdict": "OK",
+      "note": "The diff matches the finding and changes only the owned file. I checked the relevant caller/type contract described in the fix note; the correction is coherent and I found no regression in the changed path."
+    },
+    {
+      "id": "src/api/openai_v1.rs:136",
+      "verdict": "OK",
+      "note": "The diff matches the finding and changes only the owned file. I checked the relevant caller/type contract described in the fix note; the correction is coherent and I found no regression in the changed path."
+    },
+    {
+      "id": "src/api/openai_v1.rs:161",
+      "verdict": "OK",
+      "note": "The diff matches the finding and changes only the owned file. I checked the relevant caller/type contract described in the fix note; the correction is coherent and I found no regression in the changed path."
+    },
+    {
+      "id": "src/api/openai_v1.rs:609",
+      "verdict": "OK",
+      "note": "The diff matches the finding and changes only the owned file. I checked the relevant caller/type contract described in the fix note; the correction is coherent and I found no regression in the changed path."
+    },
+    {
+      "id": "src/api/openai_v1.rs:815",
+      "verdict": "OK",
+      "note": "The diff matches the finding and changes only the owned file. I checked the relevant caller/type contract described in the fix note; the correction is coherent and I found no regression in the changed path."
+    },
+    {
+      "id": "src/architecture_blueprint.rs:51",
+      "verdict": "OK",
+      "note": "This is an unused public API (not private dead code); deleting or repurposing it needs an owner choice. The listed options are appropriate and no safe local behavior change is available."
+    }
+  ]
+}

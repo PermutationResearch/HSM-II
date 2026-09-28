@@ -1,0 +1,135 @@
+{
+  "batch": "b022",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/bin/personal_agent.rs:554",
+      "verdict": "INCOMPLETE",
+      "note": "The long Postgres chain is now outside both shared mutexes, but the final heartbeat still holds the agent mutex while sync_world awaits and while save performs synchronous world persistence and several async saves.",
+      "repair": "Reclassified the remaining mutex-held persistence to NEEDS_CROSS_FILE and specified a snapshot-based save API; the database chain remains outside the lock."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:957",
+      "verdict": "OK",
+      "note": "config set now returns an explicit not-implemented error stating the value was not saved; it no longer prints a false success."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:2051",
+      "verdict": "INCOMPLETE",
+      "note": "The setter correctly updates Ollama-backed model IDs, but the Anthropic/Moonshot/OpenAI list entries cannot be routed by this Ollama/OpenRouter adapter. The patch originally set bare names that do not establish those providers.",
+      "repair": "Made the unsupported provider choices report no change, restricted Ctrl+M to Ollama adapter entries, and reclassified full provider switching to NEEDS_CROSS_FILE with a provider-aware routing requirement."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:400",
+      "verdict": "OK",
+      "note": "The parity wording now says route registration matches and names the background workers that are not started here; it no longer implies full worker parity."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:463",
+      "verdict": "OK",
+      "note": "Gateway banners now depend on token presence and missing requested tokens produce warnings; the inactive state is explicit."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:492",
+      "verdict": "OK",
+      "note": "All three background save results are logged with operation-specific context. The periodic Auto-save banner describes the scheduled behavior, while failures are now visible."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:514",
+      "verdict": "OK",
+      "note": "Default company selection is unambiguous-only: zero rows skips, exactly one selects, multiple warn and skip. Invalid configured UUIDs and query failures are surfaced."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:582",
+      "verdict": "OK",
+      "note": "Policy evaluation errors mark the goal requires_human with the error reason before goal sync; the failed policy no longer falls through as approved."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:862",
+      "verdict": "OK",
+      "note": "chat without --message now returns an explicit error and points to the implemented alternatives."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:1066",
+      "verdict": "OK",
+      "note": "The `--profile` path issue is correctly left NEEDS_CROSS_FILE: all EmbeddedGraphStore callers and the path-owning API need a shared base-path contract."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:1314",
+      "verdict": "OK",
+      "note": "The first/last-token parse preserves a multi-word actual result, recognizes case and trailing period, and now rejects unknown verdict text instead of silently recording it as wrong."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:1317",
+      "verdict": "INCOMPLETE",
+      "note": "The new existence check prevents false success for unknown IDs, but the store method still swallows its save result, so the CLI can claim a recorded outcome when persistence failed.",
+      "repair": "Reclassified persistence confirmation to NEEDS_CROSS_FILE with the required Result-returning store API and success-after-save contract."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:2074",
+      "verdict": "OK",
+      "note": "The qwen3.5 model id now matches the announced model and the catalog entry, and the live adapter setter is updated on that supported choice."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:330",
+      "verdict": "OK",
+      "note": "LadybugDB is reported based on EmbeddedGraphStore::exists; CASS/Council/DKS/JouleWork banners are based on the corresponding config flags. Honcho remains enabled unconditionally per its unconditional construction."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:389",
+      "verdict": "OK",
+      "note": "The listener bind is awaited before the REST URL is reported as live; failure logs and prints not running rather than a false URL."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:415",
+      "verdict": "INCOMPLETE",
+      "note": "The initial fix matched Option and corrected disabled/start messages but discarded Some JoinHandles, leaving worker panics unobserved.",
+      "repair": "Added monitor tasks that await each worker JoinHandle and log unexpected termination."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:449",
+      "verdict": "OK",
+      "note": "sync_world now returns and awaits the write future at every call site, removing the detached per-call race; the agent lock ordering around callers is unchanged and there is no inverse shared-state-to-agent lock path in this binary."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:994",
+      "verdict": "OK",
+      "note": "The output is now labeled keyword search, matching the exact lowercase word-membership implementation."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:1002",
+      "verdict": "OK",
+      "note": "Adding or removing the category field requires a Belief serialization/schema decision, so DECISION is appropriate and does not silently repurpose another field."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:1656",
+      "verdict": "OK",
+      "note": "Both terminal setup failure points attempt alternate-screen/raw-mode restoration before returning the original error."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:1827",
+      "verdict": "OK",
+      "note": "Ctrl+M now cycles a nonempty subset of Ollama-adapter models, changes the live client model, and keeps the display tied to the live selection; unsupported provider catalog rows are skipped."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:1874",
+      "verdict": "OK",
+      "note": "The typo is corrected and the catalog is explicitly described as an unverified static snapshot; changing price/spec values without source evidence would invent current data."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:1942",
+      "verdict": "OK",
+      "note": "Exact catalog ID matching plus final path-segment matching handles full model paths without false-positive substring matches."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:2149",
+      "verdict": "OK",
+      "note": "The slash handler returns an exit signal and both call sites break the event loop; terminal restoration still runs after the loop result."
+    },
+    {
+      "id": "src/bin/personal_agent.rs:2212",
+      "verdict": "OK",
+      "note": "The dead Ctrl+M key mapping is correctly recorded as DECISION because the consistent terminal protocol change also owns tui_codex_demo.rs, outside this batch."
+    }
+  ]
+}

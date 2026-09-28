@@ -1,0 +1,75 @@
+{
+ "id": "b004",
+ "files": [
+  "src/api/openai_v1.rs",
+  "src/architecture_blueprint.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/api/openai_v1.rs:101",
+   "file": "src/api/openai_v1.rs",
+   "line": 101,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// supported and any non-string content collapses to an empty string.",
+   "explanation": "content_to_string does handle array (multi-part) content by joining the parts' text fields, so the doc contradicts the code.",
+   "verify_note": "content_to_string (openai_v1.rs:104-113) explicitly handles Some(Value::Array(parts)) by joining each part's \"text\" field, directly contradicting the doc comment at line 101 that says multi-part content 'collapses to an empty string.'",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/api/openai_v1.rs:136",
+   "file": "src/api/openai_v1.rs",
+   "line": 136,
+   "severity": "low",
+   "category": "can1357-style",
+   "code": "(epoch_secs().wrapping_mul(2_654_435_761)) ^ ptr ^ 0x9e3779b97f4a7c15",
+   "explanation": "The completion and session id mixes second-resolution time with the address of a stack local, which is identical for same-depth calls on the same worker thread, so concurrent requests within one second get the same id. The rationale about avoiding 'a heavy RNG dependency' is false: uuid is imported in this same file.",
+   "verify_note": "rand_u64 (openai_v1.rs:127-137) mixes second-granularity epoch_secs() with the stack address of a local Instant, which is highly likely to repeat across concurrent same-depth calls on one worker thread within the same second; `uuid::Uuid` is imported and used in this exact file (openai_v1.rs:46,68), contradicting the comment's stated reason for avoiding it.",
+   "can1357_verdict": "unjustified"
+  },
+  {
+   "id": "src/api/openai_v1.rs:161",
+   "file": "src/api/openai_v1.rs",
+   "line": 161,
+   "severity": "low",
+   "category": "misleading",
+   "code": "///    for trusted internal networks only; logged as a warning on startup.",
+   "explanation": "Nothing in src/, crates/, or scripts/ logs a warning for HSM_OPENAI_PASSTHROUGH_OPEN; the only reference is check_auth's silent early return.",
+   "verify_note": "grep across the whole repo (src, worktrees, live tree) shows HSM_OPENAI_PASSTHROUGH_OPEN referenced only in the doc comment (openai_v1.rs:161) and the silent check_auth branch (openai_v1.rs:172); no warn!/tracing call logs anything about it anywhere.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/api/openai_v1.rs:609",
+   "file": "src/api/openai_v1.rs",
+   "line": 609,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// Execute a chat completion whose authority has already been established.",
+   "explanation": "The doc paragraph for chat_completions_authorized_for_company is attached to shared_llm_client, which does not execute anything. The real function at line 630 is left undocumented.",
+   "verify_note": "The doc block starting 'Execute a chat completion whose authority has already been established' (openai_v1.rs:609-613) sits directly above shared_llm_client's own doc/fn (lines 614-626), not above chat_completions_authorized_for_company at line 630, which is left undocumented.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/api/openai_v1.rs:815",
+   "file": "src/api/openai_v1.rs",
+   "line": 815,
+   "severity": "low",
+   "category": "concurrency",
+   "code": "tokio::spawn(async move {",
+   "explanation": "The streaming turn runs on a detached task that is never joined or cancelled. When the SSE client disconnects, sends fail silently and the provider call keeps running and spending tokens to completion.",
+   "verify_note": "stream_response's tokio::spawn (openai_v1.rs:815) is detached with no cancellation hook; its event callback (openai_v1.rs:886) does `drop(event_sender.send(...))`, discarding send failures, so when the SSE receiver drops on client disconnect the spawned run_turn keeps executing to completion regardless.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/architecture_blueprint.rs:51",
+   "file": "src/architecture_blueprint.rs",
+   "line": 51,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub fn default_blueprint_path() -> std::path::PathBuf {",
+   "explanation": "It has no callers anywhere, and it would bake the build machine's CARGO_MANIFEST_DIR into the binary as a runtime path.",
+   "verify_note": "Exact match at architecture_blueprint.rs:51; grepped default_blueprint_path across src/, crates/, and tests/ with zero callers found, and it does use env!(\"CARGO_MANIFEST_DIR\"), a compile-time constant baked into the binary as claimed.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

@@ -1,0 +1,9 @@
+{
+  "batch": "b105",
+  "fixer": "codex",
+  "results": [
+    {"id":"src/tools/registry.rs:570","status":"FIXED","change":"Document the synthetic ToolProgram execution as bookkeeping only, explicitly state its step executor always succeeds, and identify the earlier real policy gates.","invariant":"No independent ToolPro decision is inferred from this result; live-call enforcement remains in the actual permission, approval, deontic, and purity checks.","note":"The metadata computation still supplies program ID, effect, and rollback information."},
+    {"id":"src/tools/registry.rs:4025","status":"FIXED","change":"Remove the unused UUID allocation from the auth-pause status path.","invariant":"Auth-pause reporting continues to mark the current tool name and call ID; no caller consumed the discarded UUID.","note":""}
+  ],
+  "compile_risks":"Comments and a dead local allocation only; compile checkpoint pending."
+}

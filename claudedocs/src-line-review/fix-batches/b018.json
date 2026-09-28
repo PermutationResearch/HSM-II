@@ -1,0 +1,167 @@
+{
+ "id": "b018",
+ "files": [
+  "src/bin/hsm_meta_harness.rs",
+  "src/bin/hsm_native_eval.rs",
+  "src/bin/hsm_otel_ledger_backfill.rs",
+  "src/bin/hsm_outer_loop.rs",
+  "src/bin/hsm_transcript_indexer.rs",
+  "src/bin/hsm_vcs_broker.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/bin/hsm_meta_harness.rs:85",
+   "file": "src/bin/hsm_meta_harness.rs",
+   "line": 85,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "/// Repeat each candidate this many times (different deterministic seeds) for confidence.",
+   "explanation": "No seed is varied: `rep` only gates the rep==0 artifact writes, each repetition reruns the same config, and the baseline runs once. The reported stddev/ci95 therefore measures only LLM sampling noise on the HSM side, not a bootstrap.",
+   "verify_note": "cli.seed only seeds candidate *sampling* once before the candidate loop; inside `for rep in 0..reps` no field of `cfg` varies per rep, rep==0 only gates artifact writes (lines 500/504), and baseline_by_name is built once before the candidate loop and reused across every candidate/rep.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_meta_harness.rs:95",
+   "file": "src/bin/hsm_meta_harness.rs",
+   "line": 95,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "#[arg(long, default_value_t = true)]",
+   "explanation": "In clap 4, a `bool` field defaults to `ArgAction::SetTrue`, so with `default_value_t = true` the flag is always true and `--require-positive-ci=false` is rejected. The same applies to `write_runs_index` (line 69) and `include_default` (line 74), so none of the three can be turned off.",
+   "verify_note": "clap_derive 4.5.55's default_action() assigns ArgAction::SetTrue to any bare bool field regardless of default_value_t (confirmed in vendored clap_derive/clap_builder source); SetTrue takes 0 args, so parse_long_arg's takes_value_set()==false-with-attached-value branch rejects `--require-positive-ci=false` as UnneededAttachedValue. Same applies to write_runs_index and include_default.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_meta_harness.rs:682",
+   "file": "src/bin/hsm_meta_harness.rs",
+   "line": 682,
+   "severity": "low",
+   "category": "misleading",
+   "code": "println!(\"\\nTop candidates by objective score:\");",
+   "explanation": "`results` is sorted by `objective_ci95_lower` first and objective second (line 625), so the list is not ordered by objective score.",
+   "verify_note": "results.sort_by (line ~624) orders primarily by objective_ci95_lower with objective_score only as a tiebreaker, while the printed header at line 682 says \"objective score\".",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_meta_harness.rs:716",
+   "file": "src/bin/hsm_meta_harness.rs",
+   "line": 716,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"warning: no candidate cleared confidence gate; best_config.json not written (use --require-positive-ci=false to force)\"",
+   "explanation": "The suggested flag is rejected by clap because a SetTrue bool takes no value. docs/EVAL_AND_META_HARNESS.md:159 repeats the same advice.",
+   "verify_note": "The suggested `--require-positive-ci=false` is rejected by the same SetTrue mechanism as finding 7; docs/EVAL_AND_META_HARNESS.md:159 repeats the identical broken invocation.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_native_eval.rs:137",
+   "file": "src/bin/hsm_native_eval.rs",
+   "line": 137,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let (response, _ctx, _pt, _ct, _err) = runner",
+   "explanation": "An HSM-variant LLM failure is dropped and scored as a wrong answer, while a baseline failure aborts the run via `?` (line 119). The asymmetry silently biases the baseline-vs-HSM comparison against HSM.",
+   "verify_note": "call_baseline's `client.chat(request).await?` (line 119) propagates via `?` at the call site (line 199), while call_hsm's identical `(response, _ctx, _pt, _ct, _err)` destructuring at line 137 discards `_err` and always returns Ok \u2014 the same asymmetric-error pattern as finding 3.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_otel_ledger_backfill.rs:94",
+   "file": "src/bin/hsm_otel_ledger_backfill.rs",
+   "line": 94,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if run.projection_updated_at > watermark {",
+   "explanation": "Keyset pagination advances on a non-unique timestamp and the query uses strict `> $1` with no id tiebreaker. Runs that share `projection_updated_at` with the 200th row of a page (for example, rows finished in one `now()` bulk update) are silently skipped.",
+   "verify_note": "list_finished_runs_since (otel_projection.rs:865) filters strictly `> $1` ordered by (projection_updated_at ASC, r.id ASC) with no id in the WHERE clause, and main.rs's watermark is advanced only from projection_updated_at, so rows sharing the last page's boundary timestamp are permanently skipped.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_otel_ledger_backfill.rs:104",
+   "file": "src/bin/hsm_otel_ledger_backfill.rs",
+   "line": 104,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "exporter.flush();",
+   "explanation": "`flush()` only logs a warning on failure, and the binary then prints \"exported N run(s)\" whether or not any span reached the collector.",
+   "verify_note": "LedgerSpanExporter::flush() only tracing::warn!s on force_flush() failure and returns (); the unconditional println! immediately after in main runs regardless of flush outcome.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_outer_loop.rs:42",
+   "file": "src/bin/hsm_outer_loop.rs",
+   "line": 42,
+   "severity": "low",
+   "category": "misleading",
+   "code": "#[arg(long, default_value = \".\", alias = \"manifest-path\")]",
+   "explanation": "The value is used as `current_dir` for `cargo check`. A user following cargo's `--manifest-path Cargo.toml` convention gets a \"Not a directory\" spawn failure.",
+   "verify_note": "`.current_dir(&workspace)` at line 151 treats the value as a directory; passing cargo's own `--manifest-path Cargo.toml` convention via the declared alias would attempt to chdir into a file.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_outer_loop.rs:166",
+   "file": "src/bin/hsm_outer_loop.rs",
+   "line": 166,
+   "severity": "low",
+   "category": "security",
+   "code": "PathBuf::from(format!(\"runs/external_{}_{}.json\", b.name, stamp()))",
+   "explanation": "The spec's `name` is interpolated into the output path unsanitized, so a name containing `/../` writes the result file outside `runs/`.",
+   "verify_note": "`b.name` comes straight from the untrusted parsed ExternalBenchmarkSpec JSON and is interpolated unsanitized into the output path at line 166, which is then create_dir_all'd and written; a \"../\"-laden name escapes runs/.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_outer_loop.rs:253",
+   "file": "src/bin/hsm_outer_loop.rs",
+   "line": 253,
+   "severity": "low",
+   "category": "misleading",
+   "code": "let rows = if let Some(ref q) = fts {",
+   "explanation": "The query filters are an exclusive if/else chain, so `--harness` combined with `--min-objective` or `--run-dir-contains` silently ignores all but the first filter present.",
+   "verify_note": "Lines 253-259 form an exclusive if/else-if chain (fts > run_dir_contains > min_objective > harness > recent); combining --harness with --min-objective silently drops --harness since min_objective is checked first.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_transcript_indexer.rs:153",
+   "file": "src/bin/hsm_transcript_indexer.rs",
+   "line": 153,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "delegations.retain(|d| d.created_unix >= since);",
+   "explanation": "The documented incremental mode filters on creation time, so a delegation created before `--since` and closed after the previous run is dropped and its `task_delegated_to_agent` fact keeps an open valid range forever. The SQLite write is an upsert, so later runs never correct it.",
+   "verify_note": "close_map is populated from every *_close.json file before the --since filter (line 153) is applied to `delegations`; a delegation excluded by that filter is never revisited, so its task_delegated_to_agent fact (written open-ended by an earlier run) never gets a valid_to, and upsert_bipartite_graph never corrects the stale row.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_transcript_indexer.rs:135",
+   "file": "src/bin/hsm_transcript_indexer.rs",
+   "line": 135,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "} else if fname.ends_with(\"_status.jsonl\") {",
+   "explanation": "Line 119 already `continue`s for any name not ending in \".json\", and \"*_status.jsonl\" does not end in \".json\", so this branch is unreachable.",
+   "verify_note": "Line 119's `if !fname.ends_with(\".json\") { continue; }` runs before line 135; \"_status.jsonl\"'s last 5 chars are \"jsonl\" not \".json\", so it is filtered out at line 119 before the line-135 branch can ever match it.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_transcript_indexer.rs:374",
+   "file": "src/bin/hsm_transcript_indexer.rs",
+   "line": 374,
+   "severity": "low",
+   "category": "misleading",
+   "code": "close_map.len(),",
+   "explanation": "The \"(N closed)\" summary counts every close record on disk, including those for delegations excluded by `--since` or missing entirely, not closed delegations among those indexed.",
+   "verify_note": "close_map is built from all *_close.json files in the directory unconditionally, including for delegations later dropped by --since or missing entirely, and the summary at line 374 prints close_map.len() as \"(N closed)\" uncorrelated with the indexed `delegations`.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_vcs_broker.rs:86",
+   "file": "src/bin/hsm_vcs_broker.rs",
+   "line": 86,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "if let Err(error) = shutdown_signal().await {",
+   "explanation": "If SIGTERM/SIGINT handler installation fails, the shutdown future resolves immediately after a single eprintln. The broker stops serving right after startup and the process still exits 0.",
+   "verify_note": "shutdown_signal()'s two `?`s return immediately on signal-install failure, and serve_until_with_admission_hook's `tokio::select! { _ = &mut shutdown => break, ... }` treats that resolved future as an immediate shutdown; main then still prints the stop summary and returns Ok(()) (exit 0).",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

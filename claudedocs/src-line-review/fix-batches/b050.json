@@ -1,0 +1,165 @@
+{
+ "id": "b050",
+ "files": [
+  "src/company_os/company_search.rs",
+  "src/company_os/company_search/supplemental.rs",
+  "src/company_os/company_skills.rs",
+  "src/company_os/company_skills/expression_pack.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/company_search.rs:59",
+   "file": "src/company_os/company_search.rs",
+   "line": 59,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "const PER_KIND_CANDIDATES: i64 = 50;",
+   "explanation": "The doc comment says this depth is \"deliberately larger than MAX_LIMIT\", but MAX_LIMIT is 100. A single-kind search with limit=100 can never return more than 50 rows.",
+   "verify_note": "PER_KIND_CANDIDATES=50 (line 59) and MAX_LIMIT=100 (line 55) are both defined in the same file; 50 is smaller than 100, contradicting the doc comment, and a single-kind search with limit=100 is capped at 50 rows by the LIMIT bind in search_one_kind \u2014 confirmed both textually and functionally.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_search.rs:166",
+   "file": "src/company_os/company_search.rs",
+   "line": 166,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "\"to_tsvector('english', coalesce(title, '') || ' ' || coalesce(body, '') || ' ' \\",
+   "explanation": "Migration 20260411100000 dropped idx_company_memory_fts and recreated it with `|| coalesce(entity_type,'') || coalesce(entity_id,'')` appended, so this 4-column expression no longer matches any index. Memory search is a sequential scan, which is exactly what the doc comment on SearchKind says this constant exists to prevent.",
+   "verify_note": "Migration 20260411100000 (lines 147-159) drops and recreates idx_company_memory_fts with entity_type/entity_id appended, but company_search.rs:164-167's Memory tsvector_expr still concatenates only the original 4 columns; migration 20260807130000's comment (which claims the query and index still match) predates awareness of that later change, so the query expression no longer matches the live inde",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_search.rs:451",
+   "file": "src/company_os/company_search.rs",
+   "line": 451,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "\"truncated\": total_candidates > results.len(),",
+   "explanation": "Each kind is capped at 50 candidates, so a kind with 500 matches still contributes 50. With one kind requested and limit >= 50, `truncated` is false while matches remain unseen, which is the \"capped list looks like the whole answer\" failure the comment says this flag prevents.",
+   "verify_note": "search_one_kind binds PER_KIND_CANDIDATES=50 as the SQL LIMIT, so a kind with 500 matches contributes only 50 rows to total_candidates; with one kind requested and limit>=50, total_candidates==results.len() so `truncated` reports false while hundreds of matches are invisible \u2014 verified directly in the code at line 451.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_search.rs:233",
+   "file": "src/company_os/company_search.rs",
+   "line": 233,
+   "severity": "low",
+   "category": "security",
+   "code": "\"body\",",
+   "explanation": "The Memory snippet projects raw `body` even for rows with contains_pii=true, whose redacted_body column exists to replace it. The Document source in the same search deliberately redacts, and a test asserts that, so unified search is inconsistent about PII (list_memory also returns the raw body).",
+   "verify_note": "SearchKind::Memory's projection (line 233) uses the raw \"body\" column with no contains_pii/redacted_body branching, unlike the Document supplemental query in the same module which explicitly substitutes redacted_text when contains_pii is true \u2014 confirmed by direct comparison of the two query builders.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_search.rs:416",
+   "file": "src/company_os/company_search.rs",
+   "line": 416,
+   "severity": "low",
+   "category": "misleading",
+   "code": "// Sequential on purpose. Six concurrent queries would each take a pool",
+   "explanation": "There are now 11 kinds (6 indexed plus 5 supplemental), so the stale count understates the per-request query fan-out this comment is reasoning about.",
+   "verify_note": "SearchKind::ALL is declared with 11 members (line 113: 6 indexed + 5 supplemental), but the comment at line 416 still says \"Six concurrent queries,\" understating the current per-request fan-out by nearly half.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_search.rs:686",
+   "file": "src/company_os/company_search.rs",
+   "line": 686,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "include_str!(\"../../migrations/20260407100000__memory_fts_kind_context_notes.sql\");",
+   "explanation": "The drift test checks the Memory expression against a superseded migration whose index was dropped and replaced in 20260411100000. Its trim-trailing-')' plus `contains` check also passes whenever the index expression merely extends the query's, so it cannot catch the mismatch it was written to catch.",
+   "verify_note": "The drift test at line 686 only include_str!s the superseded 20260407100000 migration, never 20260411100000, so it validates Memory's expression against a stale index definition; its substring `haystack.contains(inner)` check would also pass if the index merely appended more columns after the query's expression, so it structurally cannot catch the drift it exists to catch.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_search/supplemental.rs:45",
+   "file": "src/company_os/company_search/supplemental.rs",
+   "line": 45,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "ELSE 0.5",
+   "explanation": "Supplemental kinds return fixed scores (1.0/0.8/0.5). merge_ranked normalises each kind to its best hit (so all-0.5 kinds become 1.0) and then breaks ties on raw score, where 0.5 beats typical ts_rank_cd values of about 0.1. As a result, every substring hit from activity, comments, documents and connectors sorts above the best task, agent or memory match.",
+   "verify_note": "merge_ranked normalizes each kind by hit.score/best; supplemental kinds where every hit scores the flat 0.5 fallback get best=0.5, so ALL such hits (not just the top one) normalize to 1.0 and tie-break on raw_score=0.5, which beats typical ts_rank_cd values (~0.1) for FTS kinds whose top hit also normalizes to 1.0 \u2014 so ordinary substring hits do outrank the best task/agent/memory match.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_search/supplemental.rs:102",
+   "file": "src/company_os/company_search/supplemental.rs",
+   "line": 102,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "task_id::text AS href_ref",
+   "explanation": "SearchKind::href ignores href_ref for Activity (and for Document and Connector), so this projected task_id (and the source_uri and connector_key refs) is fetched and discarded. Activity hits link to `?event=` rather than the task.",
+   "verify_note": "SearchKind::href ignores href_ref for Activity, Document, and Connector (only WorkspaceFile and Comment use it), yet the ACTIVITY (line 102), DOCUMENTS, and CONNECTORS queries all select a href_ref column that is fetched and discarded for those three kinds; Activity links resolve to ?event={id} rather than the task.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_search/supplemental.rs:106",
+   "file": "src/company_os/company_search/supplemental.rs",
+   "line": 106,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "AND strpos(lower(concat_ws(' ', event_type, actor, payload::text)), lower($2)) > 0",
+   "explanation": "Matching runs against the serialized JSON, including key names, so common words such as \"status\", \"task\" or \"id\" match nearly every event. Combined with the flat 0.5 score, activity rows flood the merged results.",
+   "verify_note": "The ACTIVITY query's strpos match (line 106, supplemental.rs) runs against concat_ws of event_type/actor/payload::text \u2014 matching inside the raw serialized JSON including key names means common words match nearly every row, compounding the flat-0.5-score flooding already confirmed in finding 6.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_skills.rs:550",
+   "file": "src/company_os/company_skills.rs",
+   "line": 550,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let encoded = serde_json::to_vec(self)?;",
+   "explanation": "The \"immutable content\" hash serializes the whole contract, including lifecycle-mutable fields (enabled, trust_state, reload_generation) and the `signature` field itself. A signer has to sign a digest that covers its own signature slot and the trust flags, and re-PUTting an identical body with a different `enabled` value returns 409 \"content and version are immutable\".",
+   "verify_note": "content_sha256() serializes the whole CompanySkillContract (enabled, trust_state, reload_generation, signature included), and put_company_skill's idempotency check compares this hash byte-for-byte \u2014 re-PUTting identical body/version with a different `enabled` value genuinely produces a different hash and trips the \"content and version are immutable\" 409, confirmed directly from the code path.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_skills.rs:811",
+   "file": "src/company_os/company_skills.rs",
+   "line": 811,
+   "severity": "medium",
+   "category": "security",
+   "code": "\"trust_state\": contract.trust_state,",
+   "explanation": "put_company_skill stores the client-supplied `trust_state` (Trusted is allowed by validate()), `enabled` and `signature` without running verify_skill_signature. A PUT can create a row that is already `trusted`, and the `enable` lifecycle action then passes because it checks only the stored trust_state, skipping the signature gate that the `trust` action enforces.",
+   "verify_note": "put_company_skill (line 811) stores contract.trust_state verbatim; validate() only rejects Quarantined+enabled, so Trusted is accepted. The \"enable\" match arm in post_skill_lifecycle only reads the stored trust_state and never calls verify_skill_signature, so a directly-PUT trust_state=Trusted row can be enabled without ever going through the signature-gated \"trust\" action.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_skills.rs:493",
+   "file": "src/company_os/company_skills.rs",
+   "line": 493,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if dependency.slug == self.slug {",
+   "explanation": "The self-dependency check is case-sensitive while duplicate-dependency detection lowercases, so `Release-Audit` depending on `release-audit` passes validation.",
+   "verify_note": "company_skills.rs:493's self-dependency check (`dependency.slug == self.slug`) is case-sensitive while the very next line's duplicate check lowercases both sides \u2014 confirmed directly; a skill can declare a same-slug-different-case self-dependency and pass validation.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_skills/expression_pack.rs:376",
+   "file": "src/company_os/company_skills/expression_pack.rs",
+   "line": 376,
+   "severity": "low",
+   "category": "security",
+   "code": "\"SELECT company_id, capability_refs FROM tasks WHERE id=$1\",",
+   "explanation": "The task is loaded by bare id across all companies before the read-principal check. An unauthenticated caller gets 404 for a nonexistent task and 401 for an existing one, which reveals whether any company's task id exists.",
+   "verify_note": "resolve_task_pack (line 376) loads the task by bare id across all companies before calling require_company_read_principal, which returns 401 UNAUTHORIZED on missing/invalid token (http_ops.rs:216-230) versus 404 when no task row exists at all \u2014 confirmed status-code oracle for task-id existence across company boundaries.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_skills/expression_pack.rs:550",
+   "file": "src/company_os/company_skills/expression_pack.rs",
+   "line": 550,
+   "severity": "low",
+   "category": "slop",
+   "code": "projection_digest(&json!({\"body\": markdown})),",
+   "explanation": "The assertion compares projection_digest of the same literal value with itself, so it cannot fail and does not test stability of the real projection digest.",
+   "verify_note": "Line 550-551 computes projection_digest of the identical literal `json!({\"body\": markdown})` twice and asserts equality \u2014 this can only fail on genuine non-determinism, not on any correctness regression of the real projection digest; a slop/weak-test finding as claimed.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

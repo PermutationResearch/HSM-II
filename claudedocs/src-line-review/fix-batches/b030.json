@@ -1,0 +1,163 @@
+{
+ "id": "b030",
+ "files": [
+  "src/company_os/admission_control.rs",
+  "src/company_os/adoption_packets.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/admission_control.rs:385",
+   "file": "src/company_os/admission_control.rs",
+   "line": 385,
+   "severity": "medium",
+   "category": "magic-constant",
+   "code": ".unwrap_or(\"codex\");",
+   "explanation": "If agent_ref is omitted, everything is evaluated against a hard-coded agent named \"codex\". In a company without that agent, rank_ready_tasks returns nothing and every task reads as blocked/not_currently_recommended.",
+   "verify_note": "No seed/migration creates a company agent literally named 'codex' (this is the only occurrence of that literal in company_os), and rank_ready_tasks_with_total returns an empty recommendation list whenever resolve_active_agent finds no match for the given name, so any company without that exact agent silently reports every eligible task as blocked/not_currently_recommended by default; upgraded from",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/admission_control.rs:389",
+   "file": "src/company_os/admission_control.rs",
+   "line": 389,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let recommendations = rank_ready_tasks(pool, company_id, Some(agent_ref), 50)",
+   "explanation": "Recommendations are capped at 50 (MAX_RECOMMENDATIONS), but the task list defaults to 100 rows (the console's default) and allows up to 200. Any open task ranked below 50th falls through to (\"blocked\",\"not_currently_recommended\") even when it is fully ready.",
+   "verify_note": "rank_ready_tasks is called with a literal 50 (== flywheel_selector::MAX_RECOMMENDATIONS) while AdmissionQuery.limit defaults to 100 (clamped up to MAX_DECISIONS=200) in the same priority DESC/created_at ASC order, so any eligible task ranked 51st+ has no matching recommendation and reads as blocked/not_currently_recommended.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/admission_control.rs:516",
+   "file": "src/company_os/admission_control.rs",
+   "line": 516,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "\"executableNow\": counts.get(\"ready\").copied().unwrap_or(0),",
+   "explanation": "executableNow is the raw count of \"ready\" rows and is not capped by policy.executable_slots(). With max_concurrent_runs=2 and ten ready tasks it reports 10, while policy_preview defines the same field as min(slots, claimable).",
+   "verify_note": "The 'ready' state only requires policy.blocking_reason() to be None (a boolean gate on total capacity), never capped by remaining slots; executable_slots() (line 179) computes max_concurrent_runs-active_company_runs but counts['ready'] ignores it, so 10 ready tasks with 2 free slots reports executableNow=10 versus policy_preview's min(2,10)=2.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/admission_control.rs:558",
+   "file": "src/company_os/admission_control.rs",
+   "line": 558,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "let before = load_policy_snapshot(pool, company_id, body.agent_ref.trim())",
+   "explanation": "The \"before\" snapshot and the impact preview are read on the pool before the transaction takes the authority lock. Two concurrent confirmations can then both record the policy that existed before the first one as \"before\" in their governance receipts, so the receipt can misstate what was replaced.",
+   "verify_note": "confirm_policy reads `before` and builds `impact` from the plain `pool` before `pool.begin()`/lock_mutation_authority_tx take the authority lock (lines ~557-580), so a second concurrent confirmation's governance receipt can record a 'before' snapshot that predates the first confirmation's already-committed change.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/admission_control.rs:657",
+   "file": "src/company_os/admission_control.rs",
+   "line": 657,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "let origin = if auth.is_some() { \"system\" } else { \"external\" };",
+   "explanation": "resolve_admin_principal_tx always returns Some(auth) (principal_token or root_transport_recovery), so the \"external\" branch can never run. Even unauthenticated recovery actions based on a claimed name are stamped origin='system', a value that other ledger lookups treat as trusted. The same line is copied at 1351 and 1489.",
+   "verify_note": "All three sites (657, 1351, 1489) get `auth` only from require_company_admin -> resolve_admin_principal_tx, whose two branches both return `Some(...)` (root_transport_recovery or principal_token), so `auth.is_some()` is always true; the unauthenticated claimed-name fallback is stamped origin='system' and 'external' is dead code.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/admission_control.rs:1124",
+   "file": "src/company_os/admission_control.rs",
+   "line": 1124,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "/// *resolved* principal, never a claimed name.",
+   "explanation": "When no token header is sent and no admin tokens exist, resolve_admin_principal_tx returns the caller's own claimed actor string, redacted, with auth_mode root_transport_recovery. In that regime the admin check runs against a claimed name, which contradicts this comment.",
+   "verify_note": "resolve_admin_principal_tx's no-header/no-admin-token branch (work_package_governance.rs:1038-1071) returns `redact_text(claimed)` as the actor with auth_mode `root_transport_recovery` \u2014 a caller-claimed name, not a DB-resolved principal \u2014 directly contradicting require_company_admin's comment at line 1124.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/admission_control.rs:283",
+   "file": "src/company_os/admission_control.rs",
+   "line": 283,
+   "severity": "low",
+   "category": "logic-error",
+   "code": ".and_then(|agent| agent.budget_monthly_cents.map(i64::from)),",
+   "explanation": "A budget_monthly_cents of 0 becomes Some(0) and blocks the task as agent_monthly_budget_exhausted. flywheel_selector filters `budget_monthly_cents > 0`, so it treats 0 as not configured, and the read model can mark blocked a task that the selector recommends.",
+   "verify_note": "load_policy_snapshot keeps a 0 budget_monthly_cents as Some(0) (line 283), which blocking_reason() then treats as exhausted, while flywheel_selector's SQL filters `budget_monthly_cents > 0`, treating 0 identically to unset \u2014 the two paths disagree on what '0' means.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/admission_control.rs:357",
+   "file": "src/company_os/admission_control.rs",
+   "line": 357,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "\"needs_setup\" if reason == \"capacity_policy_missing\" => {",
+   "explanation": "The handler maps autonomy_disabled to state needs_setup (line 458), but next_action only handles capacity_policy_missing and bead_evidence_not_current for that state. An autonomy-disabled setup gap therefore gets the fallback \"Inspect blockers\" action instead of configure_policy.",
+   "verify_note": "next_action's 'needs_setup' guards only match capacity_policy_missing and bead_evidence_not_current (lines 357-362), but autonomy_disabled also produces state needs_setup (line 458-461) with no matching guard, so it falls through to the wildcard 'Inspect blockers' instead of configure_policy.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/admission_control.rs:1177",
+   "file": "src/company_os/admission_control.rs",
+   "line": 1177,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// Task ids currently withheld by an operator hold, for the admission read",
+   "explanation": "held_task_ids is compiled only under #[cfg(test)]; the admission read model uses effective_override_rows. The comment describes a production role this function does not have.",
+   "verify_note": "held_task_ids is `#[cfg(test)]`-only; the real admission read model derives held state from effective_override_rows/override_by_task, so the comment's claim that this function serves 'the admission read model' overstates a test-only helper's role.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/admission_control.rs:1753",
+   "file": "src/company_os/admission_control.rs",
+   "line": 1753,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "assert!(ADMISSION_TASK_SQL.contains(\"(NOT $3::boolean OR bead.bead_id IS NOT NULL)\"));",
+   "explanation": "The test is named for excluding uncorrelated tasks before the limit, but it only searches the SQL text and positions of substrings and never runs the query. It checks the wording of the SQL, not its behaviour.",
+   "verify_note": "This is a plain `#[test]` (no sqlx runtime) doing only ADMISSION_TASK_SQL.contains/.find string checks at line 1753, so it verifies wording and clause ordering in the constant, never executes the query.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/admission_control.rs:1814",
+   "file": "src/company_os/admission_control.rs",
+   "line": 1814,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "let active: Vec<(String, String)> = sqlx::query_as(",
+   "explanation": "The lease test says it covers \"the projection's two queries\", but it runs its own copies of the SQL instead of calling admission_lease_conflicts or a shared row function. The handler's queries can change or break without this test failing.",
+   "verify_note": "The production admission_lease_conflicts handler (line 693) selects extra columns (mode, expires_at/created_at), and applies ORDER BY/LIMIT that the test's inline copies at line 1814 and its conflicts COUNT(*) omit entirely, so the test exercises a hand-rolled simplification, not the handler's real SQL.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/adoption_packets.rs:444",
+   "file": "src/company_os/adoption_packets.rs",
+   "line": 444,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "assert!(error.to_string().contains(\"checks\"));",
+   "explanation": "PacketError::EmptyChecks displays \"packet must contain at least one check\", which does not contain \"checks\". This assertion therefore fails, and the test is red whenever it runs.",
+   "verify_note": "PacketError::EmptyChecks Display text is 'packet must contain at least one check' (singular, line 30), which does not contain the substring 'checks'; this plain `#[test]` with no `#[ignore]` therefore panics deterministically whenever it runs, so it is a currently-broken test, not a hypothetical one.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/adoption_packets.rs:136",
+   "file": "src/company_os/adoption_packets.rs",
+   "line": 136,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "/// decisions, never raw credentials or an instruction authority claim.",
+   "explanation": "Neither validate nor render_markdown redacts or rejects credentials, and next_prompt is copied into the output verbatim as an instruction. The guarantee in this comment is not enforced anywhere.",
+   "verify_note": "valid_text (line 39) only checks non-empty/length/control-chars, and render_markdown interpolates self.next_prompt verbatim into the output with no redaction anywhere in this type, so the doc's promise of 'never raw credentials or an instruction authority claim' is an unenforced comment, not a guarantee \u2014 upgraded from low since it is a false security-relevant assurance a reviewer could rely on.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/adoption_packets.rs:460",
+   "file": "src/company_os/adoption_packets.rs",
+   "line": 460,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "assert!(payload.get(\"allow\").is_none());",
+   "explanation": "event_payload builds a literal object with only the schema, packet, packet_digest and governance keys, so \"allow\" can never be present. The assertion cannot fail and proves nothing about \"no runtime authority\".",
+   "verify_note": "event_payload only ever emits {schema, packet, packet_digest, governance} (lines 177-182), and the test's own governance argument (`{\"actor_scope\":...}`) has no 'allow' key either, so `payload.get(\"allow\").is_none()` is a tautology that cannot fail and tests nothing about runtime authority.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

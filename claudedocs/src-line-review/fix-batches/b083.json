@@ -1,0 +1,158 @@
+{
+ "id": "b083",
+ "files": [
+  "src/creds/broker.rs",
+  "src/creds/scanner.rs",
+  "src/creds/skill_gen.rs",
+  "src/creds/vault.rs",
+  "src/cypher_parser.rs",
+  "src/database.rs",
+  "src/dks/mod.rs",
+  "src/dks/multifractal.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/creds/broker.rs:96",
+   "file": "src/creds/broker.rs",
+   "line": 96,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "env_vars.insert(var_name, value);",
+   "explanation": "to_env_var_name() maps any non-alphanumeric character to '_', so distinct credential names like 'openai.key' and 'openai_key' collide on the same env var name; inject() then silently lets the later credential's value overwrite the earlier one in the returned map with no error or warning.",
+   "verify_note": "to_env_var_name maps every non-alphanumeric char to '_' and uppercases, so 'openai.key' and 'openai_key' both become 'OPENAI_KEY'; inject()'s loop does env_vars.insert(var_name, value) with no collision check, so the later cred_names entry silently overwrites the earlier one in the returned map.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/creds/broker.rs:257",
+   "file": "src/creds/broker.rs",
+   "line": 257,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": ".unwrap_or_else(|_| Utc::now());",
+   "explanation": "If the persisted expires_at (or created_at) string fails to parse as RFC3339 \u2014 e.g. DB corruption \u2014 the code silently substitutes the current time instead of surfacing an error, masking corruption of a field that directly drives session/TTL security decisions.",
+   "verify_note": "Line 257 (and 260) do fall back to Utc::now() on RFC3339 parse failure with no error surfaced, matching the swallowed-error claim; however is_valid() checks expires_at > Utc::now(), so a corrupted expires_at actually fails CLOSED (session reads as already-expired) rather than granting an open-ended session, which tempers the 'directly drives...security decisions' framing to a masked-corruption iss",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/creds/scanner.rs:349",
+   "file": "src/creds/scanner.rs",
+   "line": 349,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "self.text_exts.contains(&ext.as_str())",
+   "explanation": "should_scan() only treats a dotfile as scannable when it has NO extension (e.g. plain '.env'); files like '.env.local', '.env.production', or '.env.staging' get a real extension ('local'/'production') that is absent from text_exts, so this secret scanner silently skips exactly the dotenv-with-suffix files that most commonly hold plaintext credentials in real projects.",
+   "verify_note": "Rust's Path::extension() returns Some(\"local\") for '.env.local' (only bare dotfiles with no further '.' get None), and text_exts (line ~182) contains no 'local'/'production'/'staging' entries, so should_scan falls through to the extension check and returns false for suffixed dotenv files.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/creds/scanner.rs:241",
+   "file": "src/creds/scanner.rs",
+   "line": 241,
+   "severity": "low",
+   "category": "misleading",
+   "code": "if mode & 0o044 != 0 {",
+   "explanation": "The module doc (line 5) describes insecure-permission findings as being about 'world-readable files that contain secrets', but the code flags every scanned file with group/other-read bits set regardless of whether any secret pattern was actually found in it.",
+   "verify_note": "The InsecurePerm finding (lines 238-246) is pushed purely from `mode & 0o044 != 0`, entirely before and independent of the pattern-matching loop that follows; it fires on every scannable file with group/other-read bits set whether or not any secret pattern later matches, contradicting the module doc's 'world-readable files that contain secrets' framing.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/creds/skill_gen.rs:251",
+   "file": "src/creds/skill_gen.rs",
+   "line": 251,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if current.len() + word.len() + 1 > width && current.trim_start() != word {",
+   "explanation": "When the very first word of a wrapped segment already exceeds width, current.trim_start() (empty) never equals word, so the condition pushes the still-empty current buffer as a spurious blank line before starting the new line with that word.",
+   "verify_note": "When indent is empty/whitespace-only and the very first word exceeds width, current (== indent) is empty so current.trim_start() != word is true and current.len()+word.len()+1>width is true, so the branch pushes current.trim_end() (an empty string) as a spurious blank line before starting the new line with that word.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/creds/vault.rs:272",
+   "file": "src/creds/vault.rs",
+   "line": 272,
+   "severity": "high",
+   "category": "misleading",
+   "code": "SET id=?1, ciphertext=?2, nonce=?3, tags=?4, agent_scope=?5,",
+   "explanation": "The doc comment at line 236 states 'is_backup: always sets created_at to now and regenerates the ID', but the UPDATE statement used for existing entries during import never touches created_at (only updated_at), so a backup restore of a pre-existing credential silently keeps its original created_at despite the documented contract.",
+   "verify_note": "Doc at line 236 says is_backup 'always sets created_at to now and regenerates the ID', but the UPDATE branch (existing entry) at lines 268-278 only sets updated_at=?6, never created_at; only INSERT (new entry) sets created_at. Restore of a pre-existing credential silently keeps its original created_at.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/creds/vault.rs:245",
+   "file": "src/creds/vault.rs",
+   "line": 245,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "let _ = redact_source; // callers act on this; we just track the intent",
+   "explanation": "The doc comment at lines 237-238 claims redact_source 'is recorded in the stats for audit purposes', but ImportStats has no field for it and the value is simply discarded, so no audit trail of the redaction intent actually exists.",
+   "verify_note": "Doc at lines 237-238 claims redact_source 'is recorded in the stats for audit purposes', but line 245 discards it (`let _ = redact_source;`) and ImportStats (lines 61-66) has only inserted/updated/skipped fields, no redaction-intent field -- no audit trail exists.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/creds/vault.rs:65",
+   "file": "src/creds/vault.rs",
+   "line": 65,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub skipped: usize,",
+   "explanation": "ImportStats::skipped is never incremented anywhere in import() \u2014 every entry is classified as either inserted or updated \u2014 so this field always reports 0 even though its presence implies some imports can be skipped.",
+   "verify_note": "import() only ever increments stats.updated or stats.inserted; grep for '.skipped' shows no increment site in vault.rs, and hsm_creds.rs only reads/prints stats.skipped, so the field is permanently 0.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/cypher_parser.rs:174",
+   "file": "src/cypher_parser.rs",
+   "line": 174,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "Some(if variable.starts_with('r') {",
+   "explanation": "parse_return classifies the RETURN target as a Relationship purely because its variable name starts with the letter 'r', so any node variable named e.g. \"root\", \"result\", or \"r2\" is misclassified as a relationship even though the MATCH clause identified it as a node pattern.",
+   "verify_note": "Confirmed: parse_return classifies solely via `variable.starts_with('r')`, ignoring the already-parsed match_clause type available in the same CypherParser::parse function; e.g. \"MATCH (root:Agent) RETURN root\" yields (Node, Relationship), which matches no arm in query_engine.rs::execute_parsed and silently falls through to QueryResultSet::default() instead of returning the matched node.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/database.rs:1115",
+   "file": "src/database.rs",
+   "line": 1115,
+   "severity": "high",
+   "category": "security",
+   "code": "WHERE status = '{}' \\",
+   "explanation": "query_code_agent_sessions builds SQL with format! and splices the caller-supplied `status` string directly into the query text instead of using a bind parameter (every other query in this file uses `?`/`:name` placeholders). A status value containing a quote (e.g. `x' OR '1'='1`) breaks out of the string literal; grep across src/, crates/, tests/, and benches/ found no current caller, so it is latent rather than exploited today, but the pub fn is exported and any future caller passing an untrusted status inherits the injection.",
+   "verify_note": "Confirmed: format! splices status directly into WHERE status = '{}' \u2014 the quoted text is actually at line 1115, not 1114. Grepping the snapshot src plus the live repo's crates/, tests/, benches/ (and the whole live tree) turns up zero call sites of query_code_agent_sessions, matching the 'latent, exported, unguarded' claim exactly.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/database.rs:484",
+   "file": "src/database.rs",
+   "line": 484,
+   "severity": "low",
+   "category": "misleading",
+   "code": "// Skill hires \u2014 delegation tree records for recursive orchestration",
+   "explanation": "This comment introduces a CREATE TABLE for dspy_traces, not skill_hires \u2014 the real skill_hires table is created later (line ~545) \u2014 indicating the comment was left behind when the DSPy tables were inserted above the skill_hires block, which will mislead anyone editing this schema block.",
+   "verify_note": "Confirmed at the exact line: the 'Skill hires \u2014 delegation tree records...' comment sits directly above the dspy_traces CREATE TABLE (line 487), while the actual skill_hires table is created later at line 545, exactly as described.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/dks/mod.rs:141",
+   "file": "src/dks/mod.rs",
+   "line": 141,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "decayed_entities: 0, // Tracked internally",
+   "explanation": "The comment claims decay counts are \"tracked internally\", but Population::decay() returns () and never records how many entities it removed, so this field is hardcoded to 0 on every tick regardless of how many entities actually decayed that generation \u2014 callers reading DKSTickResult.decayed_entities get a permanently wrong value.",
+   "verify_note": "Confirmed: Population::decay() (src/dks/population.rs:113) returns () and never counts removals, so decayed_entities: 0 at mod.rs:141 is permanently hardcoded despite the 'Tracked internally' comment; src/bin/deep_test.rs:175 actually prints this field, so the wrong value reaches a real consumer.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/dks/multifractal.rs:67",
+   "file": "src/dks/multifractal.rs",
+   "line": 67,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let d_q = tau_q / (1.0 - q);",
+   "explanation": "q_values includes q = 1.0 exactly ((-20..=20).map(|q| q/4.0) hits q=4/4=1.0), making this a division by zero; finite_score() silently converts the resulting NaN to 0.0, so the generalized/information dimension D(1) point in the multifractal spectrum is always reported as 0 instead of a meaningful value, with no error surfaced.",
+   "verify_note": "Confirmed and traced precisely: q_values hits q=1.0, where calculate_partition's special-cased branch returns a non-positive Shannon-entropy sum that never passes the caller's `partition > 0.0` gate, leaving tau_q at exactly 0.0, so d_q = 0.0/(1.0-1.0) = 0.0/0.0 = NaN, silently zeroed by finite_score \u2014 D(1) is always exactly 0.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

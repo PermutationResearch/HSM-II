@@ -1,0 +1,105 @@
+{
+ "batch": "b018",
+ "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+ "results": [
+  {
+   "id": "src/bin/hsm_meta_harness.rs:85",
+   "status": "FIXED",
+   "change": "Rewrote the `bootstrap_runs` doc comment to state accurately that reps re-run the identical candidate config (no seed or field varies per repetition), so stddev/CI95 reflect only LLM sampling noise rather than a bootstrap over inputs.",
+   "invariant": "Text-only fix per the misleading-comment policy; behavior (the `for rep in 0..reps` loop cloning `cfg` unchanged) was left as-is since the finding did not flag it as a logic bug.",
+   "note": "Verified via re-read of the rep loop (lines ~405-440) that `cfg` is cloned unmodified per rep and `cli.seed` only seeds candidate sampling once, confirming the old comment's claim of 'different deterministic seeds' was false."
+  },
+  {
+   "id": "src/bin/hsm_meta_harness.rs:95",
+   "status": "FIXED",
+   "change": "Converted the three unusable clap bool flags (`write_runs_index`, `include_default`, `require_positive_ci`, all `default_value_t = true`) into negated opt-out flags (`no_write_runs_index`, `no_include_default`, `no_require_positive_ci`, all default `false`), matching the exact sibling pattern already used in `src/bin/hsm_eval.rs` (`no_write_runs_index`) for the identical clap `ArgAction::SetTrue` limitation. Updated the three call sites (`if !cli.no_include_default`, `if !cli.no_require_positive_ci`, `if !cli.no_write_runs_index`).",
+   "invariant": "No script, doc automation, or other Rust caller invokes these flags by their old names (grepped repo-wide, only `docs/EVAL_AND_META_HARNESS.md` mentions `--require-positive-ci=false`, itself already broken and unusable before this fix).",
+   "note": "docs/EVAL_AND_META_HARNESS.md:159 still shows the old flag name/spelling and is now further stale (the flag no longer exists under that name). That file is not in this batch, so it was not edited — flagging as a documentation follow-up, not a code defect."
+  },
+  {
+   "id": "src/bin/hsm_meta_harness.rs:682",
+   "status": "FIXED",
+   "change": "Changed the println header from \"Top candidates by objective score:\" to \"Top candidates by CI95 lower bound (tiebreak: objective score):\" to match the actual sort key at `results.sort_by` (primary `objective_ci95_lower`, tiebreak `objective_score`).",
+   "invariant": "Text-only fix; sort logic itself was left unchanged since the finding only flagged the mismatched label.",
+   "note": "No other code or tooling parses this println text (it's a human-facing summary line)."
+  },
+  {
+   "id": "src/bin/hsm_meta_harness.rs:716",
+   "status": "FIXED",
+   "change": "Updated the warning message's suggested override from the broken `--require-positive-ci=false` to the new working `--no-require-positive-ci`, now that finding hsm_meta_harness.rs:95 made that flag a real, functioning opt-out.",
+   "invariant": "Depends on the finding-95 fix landing in the same file/commit; the two are coupled.",
+   "note": "docs/EVAL_AND_META_HARNESS.md:159 repeats the old broken advice and is out of this batch's file list, so it still needs a follow-up doc edit to reference `--no-require-positive-ci`."
+  },
+  {
+   "id": "src/bin/hsm_native_eval.rs:137",
+   "status": "FIXED",
+   "change": "Captured the previously-discarded `_err` from `answer_query` as `err`, and added `if let Some(err) = err { anyhow::bail!(\"hsm answer_query failed: {err}\"); }` right after the call, so an HSM-side LLM failure now aborts the run via `?` at the single call site (`call_hsm(...).await?` in `run_variant`), the same way `call_baseline`'s `client.chat(request).await?` already does.",
+   "invariant": "Assumes `answer_query`'s `Option<String>` error slot is `Some` only on genuine call failure (confirmed via `EvalRuntime::call`/`failed_with_events`, which sets `error: Some(message)` and `response: \"[ERROR: {message}]\"` together) and that `call_hsm`'s only caller already propagates via `?` (verified: single call site in `run_variant`).",
+   "note": "No cargo check run (disk-full constraint); change is a small, self-contained control-flow addition with no signature or import changes."
+  },
+  {
+   "id": "src/bin/hsm_otel_ledger_backfill.rs:94",
+   "status": "NEEDS_CROSS_FILE",
+   "change": "No edit made. A correct fix requires an id-based tiebreak in the keyset-pagination query `list_finished_runs_since` (src/company_os/otel_projection.rs:865, ordered by `projection_updated_at ASC, r.id ASC` but filtered only by `projection_updated_at > $1` with no id in the WHERE clause). That file is not in this batch's file list, so it cannot be edited here.",
+   "invariant": "n/a — no change made.",
+   "note": "Confirmed no purely-caller-side fix exists: since the query has no last-seen-id parameter, any watermark value the caller (hsm_otel_ledger_backfill.rs) advances to either (a) keeps the current strict-`>` skip bug for ties at a page boundary, or (b) if lowered by an epsilon to re-include the tied group, causes the exact same page to be re-fetched forever when a tied group exceeds the 200-row page size (no forward progress possible without an id cursor). The real fix is to add `(projection_updated_at, id) > ($1, $2)` semantics to `list_finished_runs_since` and have main.rs track `last_id` alongside the timestamp watermark."
+  },
+  {
+   "id": "src/bin/hsm_otel_ledger_backfill.rs:104",
+   "status": "NEEDS_CROSS_FILE",
+   "change": "No edit made. `LedgerSpanExporter::flush()` (src/company_os/otel_projection.rs:1056) has return type `()` and only `tracing::warn!`s internally on failure, so main.rs has no signal to react to. A real fix requires changing `flush()`'s signature (e.g. to return `Result<(), ...>` or `bool`) so the caller can branch the final println/exit code on it; that struct/method is not in this batch's file list.",
+   "invariant": "n/a — no change made.",
+   "note": "Considered a caller-only wording softening (e.g. \"exported N run(s) (see warnings above for any flush failures)\") but this only masks the same swallowed-error root cause rather than fixing it, and the FIX POLICY calls for propagating/surfacing the failure per the function's contract, which requires the signature change in the owning file. Flagging as DECISION-adjacent: recommend `flush()` return `bool`/`Result` in a follow-up touching otel_projection.rs."
+  },
+  {
+   "id": "src/bin/hsm_outer_loop.rs:42",
+   "status": "FIXED",
+   "change": "`CompileCheck` now resolves `workspace` to its parent directory when it is a file (the case a `--manifest-path Cargo.toml`-style invocation via the existing alias would produce), before passing it to `.current_dir(...)` for `cargo check`. Directory input is unchanged.",
+   "invariant": "Assumes the alias is meant to accept either a workspace directory or a `Cargo.toml`-like file path; no script or doc in the repo currently invokes `hsm_outer_loop compile-check --manifest-path ...` (grepped), so this only adds new valid input handling without breaking any existing caller.",
+   "note": "Kept the alias rather than removing it, since making the file-path spelling actually work is a strict improvement over either removing the alias or leaving it broken."
+  },
+  {
+   "id": "src/bin/hsm_outer_loop.rs:166",
+   "status": "FIXED",
+   "change": "Added a `sanitize_bench_name` helper (mirrors the existing `sanitize_filename` pattern in `src/harness/store.rs` / `src/coder_assistant/plugin_lifecycle.rs`: keep ASCII alphanumerics/`-`/`_`, replace everything else with `_`, cap length, fall back to \"unknown\" if empty) and applied it to `b.name` before it is interpolated into the output path `runs/external_{name}_{stamp}.json`.",
+   "invariant": "Assumes callers only care about the output file's existence/content, not the exact untrusted `name` appearing verbatim in the filename; `result.name` (used only in the printed summary line, not the path) is left unsanitized since it's display-only, not a path component.",
+   "note": "This directly closes the `/../` traversal since `/` is not in the allow-list and gets replaced with `_`."
+  },
+  {
+   "id": "src/bin/hsm_outer_loop.rs:253",
+   "status": "NEEDS_CROSS_FILE",
+   "change": "Replaced the exclusive if/else-if filter chain with: fetch a wide candidate set (`fetch_limit = limit*20, min 500`) using the most selective structured filter as before, then apply every other requested filter (`run_dir_contains`, `min_objective`, `harness`) as an in-memory AND via `.retain(...)` using `RunRow`'s existing public fields, then `.truncate(limit)`. `--fts` still takes exclusive priority over the others (unchanged from before), since composing a Rust-side FTS-equivalent filter was out of scope and not what the finding described.",
+   "invariant": "Assumes the local `runs.sqlite` run-history DB is small enough that over-fetching `limit*20` (capped at a floor of 500) rows before filtering is cheap; this is a local dev-tool query, not a hot/multi-tenant path. Also assumes callers read the final JSON array as-is (order and count semantics changed only in that combined filters no longer silently drop each other; single-filter invocations are unaffected).",
+   "note": "Did not touch `src/eval/run_store.rs` (owns `query_by_harness` etc.), which is not in this batch; the AND-composition is done entirely in the caller using fields already exposed on `RunRow` (`run_dir`, `objective_score`, `harness`). Review found two remaining gaps: FTS results now correctly receive every structured filter in this file, but candidates are still truncated to a fixed over-fetch window before AND filtering. A match beyond that window can be omitted. The query helpers need a coordinated filtered/paginated query interface (or an unbounded, safely paginated scan); they are in src/eval/run_store.rs, outside this batch."
+  },
+  {
+   "id": "src/bin/hsm_transcript_indexer.rs:153",
+   "status": "FIXED",
+   "change": "Changed the `--since` retain predicate from `d.created_unix >= since` to also keep a delegation whose close record's `closed_unix >= since`, even if `created_unix < since`. Updated the module-level `--since` doc comment to describe the corrected semantics.",
+   "invariant": "Assumes `upsert_bipartite_graph`'s upsert is idempotent/keyed on delegation id (per the finding's own note) so re-indexing an older delegation that closed recently safely corrects its `task_delegated_to_agent` fact's `valid_to` rather than duplicating it.",
+   "note": "close_map is already built from every `*_close.json` file before this filter runs (unconditionally), so `close_map.get(&d.delegation_id)` is available regardless of the `--since` cutoff."
+  },
+  {
+   "id": "src/bin/hsm_transcript_indexer.rs:135",
+   "status": "FIXED",
+   "change": "Deleted the `else if fname.ends_with(\"_status.jsonl\")` branch, confirmed unreachable because line 119's `if !fname.ends_with(\".json\") { continue; }` already filters out any `_status.jsonl` file (its last 5 characters are `jsonl`, not `.json`) before this branch could ever match it.",
+   "invariant": "No behavior change: the branch never executed, so removing it is a pure dead-code deletion.",
+   "note": "Verified no other reference to `_status.jsonl`/status logs remains in this file after removal."
+  },
+  {
+   "id": "src/bin/hsm_transcript_indexer.rs:374",
+   "status": "FIXED",
+   "change": "Replaced `close_map.len()` in the \"(N closed)\" summary with `indexed_closed_count`, computed as the count of delegations in the final (post-`--since`) `delegations` vec that have a matching entry in `close_map`, so the number reflects closed delegations among those actually indexed this run.",
+   "invariant": "Assumes the intent of \"(N closed)\" is to describe the delegations set being reported on this line (`delegations.len()`), which is what the rest of the same println already does.",
+   "note": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_vcs_broker.rs:86",
+   "status": "FIXED",
+   "change": "Added `ensure_signal_handling_available()`, which installs and immediately drops SIGTERM/SIGINT listeners to validate they can be registered, and calls it in `main` right after `config_path()?` and before any pool/runtime setup. If installation fails there, `main` returns `Err` (via `?`), giving a non-zero exit and a clear error instead of silently starting the daemon, having its shutdown-signal future resolve immediately inside `serve_until`, and exiting 0 as if it had served normally and received a real shutdown signal.",
+   "invariant": "Assumes the realistic failure mode (signal handler registration failing) is an environment/permissions condition present at process startup, not one that appears only after this preflight succeeds; `shutdown_signal()` itself (used inside the `serve_until` future) is left unchanged since it cannot propagate a `Result` there (`serve_until` requires a `Future<Output = ()>`, and that function/type lives outside this batch's files).",
+   "note": "This does not eliminate a theoretical TOCTOU window between the preflight and the later `serve_until` call, but that is an inherent limit of not being able to change `serve_until`'s shutdown-future contract from this file."
+  }
+ ],
+ "compile_risks": "Low overall; no cargo/rustc was run per the hard rules (disk nearly full), so nothing below was verified by compiling. Specific points checked instead by re-reading code and grepping for callers: (1) hsm_meta_harness.rs field renames (write_runs_index/include_default/require_positive_ci -> no_* variants) - grepped the whole repo, no other file references the old field or flag names, and all in-file call sites were updated (`!cli.no_include_default`, `!cli.no_require_positive_ci`, `!cli.no_write_runs_index`). (2) hsm_native_eval.rs - `anyhow::bail!` used path-qualified without an explicit `use`, matching an existing pattern already used elsewhere in this crate (agentd.rs, conductord.rs, hsm_a2a_adapter.rs); `err: Option<String>` type matches `answer_query`'s documented return tuple. (3) hsm_outer_loop.rs - `Path::to_path_buf` used as a function-item argument to `Option::map` on `Option<&Path>` (from `.parent()`), a standard idiom; `Path` was already imported. The QueryDb block's `.retain()` closures use only `RunRow`'s existing public fields (`run_dir: Option<String>`, `objective_score: Option<f64>`, `harness: Option<String>`) with `Option::is_some_and` (stable since Rust 1.70, already used elsewhere in this crate; crate rust-version = 1.84). (4) hsm_transcript_indexer.rs - `close_map.get(&d.delegation_id)` mirrors an identical existing call a few lines below in the same file; `.and_then(|c| c.closed_unix)` on `Option<&CloseRecord>` relies on `closed_unix: Option<u64>` being Copy, which it is. (5) hsm_vcs_broker.rs - the new `ensure_signal_handling_available` fn duplicates the exact `tokio::signal::unix::signal(...).context(...)?` calls already present and compiling in `shutdown_signal()` in the same file, just without retaining the returned guards. No new imports were required for any file. src/bin/hsm_otel_ledger_backfill.rs was left completely unedited (both findings there are NEEDS_CROSS_FILE), so it carries no risk from this batch."
+}

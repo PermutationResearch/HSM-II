@@ -1,0 +1,71 @@
+{
+  "batch": "b038",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/bead_outbox.rs:4",
+      "verdict": "OK",
+      "note": "The module contract now includes refused, which is represented in both the durable status and Rust settlement path."
+    },
+    {
+      "id": "src/company_os/bead_outbox.rs:425",
+      "verdict": "OK",
+      "note": "The kill-control short-circuit now reports no claim recheck or breach receipt, and transaction commit errors are named accurately."
+    },
+    {
+      "id": "src/company_os/blob_artifacts.rs:117",
+      "verdict": "OK",
+      "note": "The route requires the pool, commits a preflight authority revalidation before S3, then revalidates/indexes/receipts afterward. Pre-commit failures attempt object cleanup; ambiguous commit retains it for reconciliation."
+    },
+    {
+      "id": "src/company_os/blob_artifacts.rs:135",
+      "verdict": "OK",
+      "note": "The no-database path returns before S3 and cannot return ok:true with a null artifact id."
+    },
+    {
+      "id": "src/company_os/blob_artifacts.rs:153",
+      "verdict": "OK",
+      "note": "The pure unchanged company equality check is removed from the second transaction."
+    },
+    {
+      "id": "src/company_os/blob_artifacts.rs:332",
+      "verdict": "OK",
+      "note": "The doc now names the explicit company_id predicate and accurately says the table lacks RLS."
+    },
+    {
+      "id": "src/company_os/blob_artifacts.rs:392",
+      "verdict": "OK",
+      "note": "The read-only transaction commits after the trusted bucket/key/size/digest lookup and before S3 get_object."
+    },
+    {
+      "id": "src/company_os/board.rs:308",
+      "verdict": "OK",
+      "note": "Unknown nonterminal stored states are added to the backlog column alongside open tasks; recognized states remain in their own columns."
+    },
+    {
+      "id": "src/company_os/bundle.rs:386",
+      "verdict": "OK",
+      "note": "The base-slug advisory lock and in-transaction suffix loop recheck each unique candidate until available."
+    },
+    {
+      "id": "src/company_os/bundle.rs:552",
+      "verdict": "OK",
+      "note": "Both skip branches append structured records to the returned skipped_memories governance field."
+    },
+    {
+      "id": "src/company_os/bundle.rs:619",
+      "verdict": "OK",
+      "note": "Both database and serialization errors now propagate with context; no aborted transaction is reused."
+    },
+    {
+      "id": "src/company_os/bundle.rs:257",
+      "verdict": "OK",
+      "note": "Version 5 is constant across exports regardless of data presence; the code comment states the current-format invariant."
+    },
+    {
+      "id": "src/company_os/bundle.rs:426",
+      "verdict": "OK",
+      "note": "Each loop has an insert-or-return bound, so the removed 3x guards were redundant."
+    }
+  ]
+}

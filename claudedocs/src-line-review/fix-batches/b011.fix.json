@@ -1,0 +1,105 @@
+{
+  "batch": "b011",
+  "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+  "results": [
+    {
+      "id": "src/bench/mod.rs:476",
+      "status": "FIXED",
+      "change": "Rewrote the doc comment on the benchmark's local tally_votes to say it uses a simplified bare-majority (>0.5) rule that only isolates weight-aggregation cost, and explicitly notes it does not match SimpleCouncil::tally_votes's sanitized weights, 0.66/0.33 thresholds, and Defer outcome.",
+      "invariant": "Comment-only change; no behavior or benchmark timing affected.",
+      "note": "Verified via council/simple.rs:190-228 that SimpleCouncil::tally_votes indeed differs exactly as described (finite_weight_or sanitization, 0.66/0.33 thresholds, Defer branch)."
+    },
+    {
+      "id": "src/bg_event.rs:23",
+      "status": "NEEDS_CROSS_FILE",
+      "change": "No change made. Removing the unreachable BgEvent::QueryResult variant (never constructed anywhere in src/) requires also removing its match arm in src/main.rs:6450, which is not in this batch and may be owned by another concurrent agent right now.",
+      "invariant": "BgEvent is matched exhaustively (or near-exhaustively) in main.rs; deleting a variant without updating every match site would not compile.",
+      "note": "Confirmed via repo-wide grep: exactly one construction site (none) and one match site, src/main.rs:6450 (`BgEvent::QueryResult { sql, rows, headers } =>`). Needs a coordinated edit across bg_event.rs and main.rs."
+    },
+    {
+      "id": "src/bin/batch_experiment.rs:154",
+      "status": "FIXED",
+      "change": "Replaced the silent `args[i+1].parse().ok()` for --seed-base with an explicit match: on success set seed_base, on failure print an eprintln warning naming the bad value and stating that reproducibility (time-based seed fallback) is lost. Behavior (fallback to time-based seed) is unchanged; only the silence is fixed.",
+      "invariant": "seed_base remains Option<u64> with the same downstream consumer (BatchConfig.seed_base); no signature change.",
+      "note": "Scoped to the cited --seed-base flag per the finding; the same `.parse().ok()` pattern recurs on the other ~20 kuramoto/credit numeric flags in this parser but those are not individually cited findings in this batch, so left untouched to keep the change minimal."
+    },
+    {
+      "id": "src/bin/batch_experiment.rs:313",
+      "status": "FIXED",
+      "change": "Unknown `--flag` arguments now print an error naming the unrecognized flag and exit(1) instead of being silently skipped (which previously let the flag's intended value fall into positional_args and shift num_runs/ticks_per_run/output_dir). Verified no in-repo caller (docs, EXPERIMENTS.md examples, kuramoto_structural_tune.py) passes an unrecognized flag, so this cannot break existing usage.",
+      "invariant": "All current callers only ever pass flags this parser already recognizes; an unrecognized flag was never a supported/intentional no-op.",
+      "note": "Because an unknown flag's arity can't be known, silently skipping it can never be made correct within this parser; failing loudly is the safe root-cause fix (matches the 'fail honestly' policy) rather than guessing how many tokens to consume."
+    },
+    {
+      "id": "src/bin/batch_experiment.rs:560",
+      "status": "FIXED",
+      "change": "Replaced `std::env::args().nth(3)` in the 'Next steps' hint with the actual config.output_dir value (captured into output_dir_for_hint before BatchRunner::run_batch(config) consumes config by value, since BatchConfig is moved, not borrowed, into run_batch).",
+      "invariant": "BatchConfig is Clone (derive present), and run_batch takes it by value; capturing output_dir before the move avoids a use-after-move compile error.",
+      "note": "Double-checked run_batch's signature (`pub async fn run_batch(config: BatchConfig)`) to confirm config is moved at that call site, which is why a plain `config.output_dir` reference after the call would not have compiled."
+    },
+    {
+      "id": "src/bin/conductord.rs:158",
+      "status": "DECISION",
+      "change": "No change made to submit_bid. Closing this hole needs an owner call: (1) add real request authentication (e.g. a shared-secret bearer header checked in axum middleware) — a new auth contract and provisioning story; (2) restrict --bind to loopback only as defense-in-depth without full auth; (3) bound the bids Vec (cap size, reject/evict on overflow) to remove the unbounded-memory vector independent of auth. None of these can be done as a small local patch without deciding the operational contract.",
+      "invariant": "conductord defaults to binding 127.0.0.1:9001 (loopback), which is the existing mitigating factor for this specific deployment default.",
+      "note": "This exact gap was already reviewed previously per docs/bugs/audit.md (2026-06-15 entry): \"conductord mutation auth was reviewed but not promoted in this pass because the default bind is loopback and a non-loopback auth contract needs a separate compatibility decision.\" No sibling in-file auth pattern exists to mirror; the only auth pattern found in sibling binaries (hsm_daemon.rs) is an outbound bearer for calling the Company API, not inbound server auth, so it isn't directly reusable here."
+    },
+    {
+      "id": "src/bin/conductord.rs:192",
+      "status": "FIXED",
+      "change": "Both tick_world call sites in decide_internal (the tick_if_empty branch and the tick_after branch) now capture tick_world's actual Result, log the error with eprintln when it fails, and set the response's `ticked` field to the real success/failure outcome instead of always true / always tick_after.",
+      "invariant": "DecisionResult's ticked field type (bool) is unchanged; only the computed value now reflects reality. No external consumer of the /decide JSON response was found (grepped scripts/docs) that depends on the old (always-affirmative) value.",
+      "note": "Covers both the line-192 tick_if_empty case and the line-221/229 tick_after case cited together in this finding's explanation."
+    },
+    {
+      "id": "src/bin/conductord.rs:282",
+      "status": "DECISION",
+      "change": "No change made to reward_from_bid/apply_grpo_update. Making the GRPO reward outcome-based instead of purely self-reported would require designing what 'observed outcome' means here -- e.g. diffing ApplyActionResponse.snapshot / WorldSnapshot before and after the action, or getting a reward signal from the hypergraph service -- which is new feature/algorithm design, not a local bug fix, and the policy explicitly says not to build the missing feature or invent data.",
+      "invariant": "reward_from_bid is called uniformly for every bid in decide_internal's drained batch, chosen or not; changing its inputs would change the RL training signal for the whole system and needs an owner/ML-design decision.",
+      "note": "Options for the owner: (1) compute reward from apply_action's response/snapshot diff instead of bid.objectives; (2) zero or penalize reward specifically when apply_action failed for the chosen bid (partial mitigation, still self-reported for objectives); (3) explicitly document this as a self-reported proxy reward pending outcome-based redesign."
+    },
+    {
+      "id": "src/bin/conductord.rs:217",
+      "status": "FIXED",
+      "change": "On apply_action failure, decide_internal now returns chosen: None (previously always Some(best), which falsely implied the action was applied) and logs the error with the agent id via eprintln instead of silently dropping it via Err(_) => None.",
+      "invariant": "DecisionResult.chosen is Option<BidSubmission> with no schema change; collapsing a failed application to None (the same value used for 'no bid this cycle') is the most honest signal available within the existing two-state field, since there is no third state to represent 'selected but failed to apply' without a schema change in src/real/api.rs (not in this batch).",
+      "note": "GRPO rewards are still sent for the failed bid because reward_from_bid is outcome-blind for every bid in the batch -- that is the same underlying architecture gap already reported as DECISION on src/bin/conductord.rs:282, not duplicated here."
+    },
+    {
+      "id": "src/bin/conductord.rs:91",
+      "status": "FIXED",
+      "change": "Corrected the comment above the `resolve` closure to state that OLLAMA_MODEL overrides the effective --llm-scorer-model/--optimize-model value including explicitly-passed CLI values, not only their unset defaults.",
+      "invariant": "Comment-only change; resolve's logic and behavior are untouched.",
+      "note": "Re-read the closure body to confirm it is applied unconditionally to args.llm_scorer_model and args.optimize_model regardless of whether clap left them at their default_value or the user passed them explicitly."
+    },
+    {
+      "id": "src/bin/conductord.rs:103",
+      "status": "FIXED",
+      "change": "Replaced `finite_unit(args.softmax_temperature, 0.7).max(0.001)` (which silently clamped any temperature above 1.0 down to 1.0, since finite_unit clamps to [0,1]) with an inline check that only guards against non-finite input (falls back to 0.7) and floors at 0.001 to avoid a degenerate/zero temperature, without capping the upper bound.",
+      "invariant": "softmax_temperature's only real constraint is being finite and > 0 (it divides scores in sample_softmax's exp((s-max)/temperature)); finite_unit was the wrong sanitizer since it's meant for 0..1 unit-interval quantities like coherence/novelty/safety scores, not an unbounded temperature.",
+      "note": "sample_softmax's `temperature <= 0.0` greedy branch and its own is_finite fallback remain unreachable from this specific call site (temperature is guaranteed finite and >=0.001 by construction here), same as before this fix; that dead-code aspect was not what this finding asked to change and sample_softmax itself is defensive/reusable code that may be called elsewhere with a raw temperature."
+    },
+    {
+      "id": "src/bin/conductord.rs:136",
+      "status": "FIXED",
+      "change": "Both background loops clamp configured intervals to MIN_BACKGROUND_INTERVAL_MS (1,000 ms), preventing a zero-period panic and a one-millisecond tight loop.",
+      "invariant": "Both auto-decision and role-optimizer loops use the same one-second lower bound; the normal optimizer default remains 300 seconds.",
+      "note": "Fixed at both call sites (line 136 in spawn_auto_loop and line ~146 in spawn_role_optimizer) since the finding's explanation cites both --auto-interval-ms 0 and --optimize-interval-ms 0 as triggers of the same bug."
+    },
+    {
+      "id": "src/bin/conductord.rs:224",
+      "status": "FIXED",
+      "change": "apply_grpo_update's Result is no longer discarded with `let _ =`; a failure is now logged via eprintln noting the rewards for that cycle are permanently lost (bids were already drained via mem::take, so there is nothing to retry).",
+      "invariant": "apply_grpo_update's return type and decide_internal's overall control flow (it still proceeds to return DecisionResult regardless of this call's outcome) are unchanged; this is a logging-only fix since propagating the error would require decide_internal to return a Result, which is a public handler signature not asked to change.",
+      "note": "This surfaces the failure for operators without altering the response contract."
+    },
+    {
+      "id": "src/bin/conductord.rs:413",
+      "status": "FIXED",
+      "change": "score_with_llm's evaluator.evaluate(...).unwrap_or(0.5) is now a match that keeps the same 0.5 fallback on error but logs it via eprintln with the agent id and the underlying error, so an LLM-judge outage is visible instead of silently degrading selection to uniform-random while the system still reports itself as running the 'LLM scorer.'",
+      "invariant": "The fallback score (0.5, i.e. neutral/uniform) is preserved as the best-effort degradation behavior; only the silence is fixed, per the policy to keep genuinely best-effort telemetry best-effort but log it with context.",
+      "note": "Did not change the fallback value or add retry/circuit-breaker logic, since redesigning judge-failure handling would be a larger behavioral change beyond this finding's scope."
+    }
+  ],
+  "compile_risks": "Cannot compile (disk-full constraint, no cargo/rustc run). Areas of residual risk in src/bin/conductord.rs: (1) decide_internal now shadows `chosen` from `Option<BidSubmission>` (select_bid's result) to a second `Option<BidSubmission>` built from the apply_action match -- types match and the first binding is already consumed by `.unwrap_or_else()` before the shadow, so this should be valid shadowing, but it is the highest-risk edit in this batch and worth a close look in review. (2) `best.clone()` requires BidSubmission: Clone, which I confirmed via its derive in src/real/api.rs. (3) output_dir_for_hint clone in batch_experiment.rs assumes BatchConfig: Clone, confirmed via its derive in src/batch_runner.rs, and is captured before BatchRunner::run_batch(config) moves config by value. (4) All new eprintln! calls interpolate `err` (anyhow::Error, confirmed Display via existing same-file precedent) and use Rust 2021 captured-identifier format-string syntax, which this crate already uses elsewhere in the same file. Everything else (comment-only changes, .max(1)/.max(0.001) numeric floors, match instead of .ok()/.unwrap_or) is low-risk and locally self-contained."
+}

@@ -1,0 +1,105 @@
+{
+ "batch": "b012",
+ "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+ "results": [
+  {
+   "id": "src/bin/deep_test.rs:246",
+   "status": "FIXED",
+   "change": "Captured the id actually returned by add_curated_skill (custom_skill.id) instead of discarding it (let _custom = ...), and used that real id everywhere the literal \"custom_web_search\" was previously used: find_composition_path (line 234) and both record_usage calls (lines 246-247).",
+   "invariant": "add_curated_skill's returned Skill.id (format!(\"curated_{:03}\", ...)) is the canonical key CASS indexes skills by (context_manager.skill_context_history, semantic_graph), so any later lookup by id must use the value it actually returned, not a guessed name.",
+   "note": "Fixed the sibling call at line 234 too since it shares the identical root cause (same discarded id) and would otherwise still resolve to no skill even after fixing 246-247 alone."
+  },
+  {
+   "id": "src/bin/deep_test.rs:365",
+   "status": "FIXED",
+   "change": "Removed the extra `!` so the failure message prints cant_share directly instead of double-negating it back into the can-share value.",
+   "invariant": "cant_share is already defined as !social.can_share(A,C,Confidential); the diagnostic must echo that variable's own value, not re-invert it.",
+   "note": "Message-only fix; the pass/fail decision at line 360 (can_share && cant_share) was already correct and is unchanged."
+  },
+  {
+   "id": "src/bin/deep_test.rs:422",
+   "status": "FIXED",
+   "change": "Reworded the pass-branch message to say the order parameter stayed within a 20% tolerance instead of claiming synchronization was \"maintained/improved\", which was false whenever it degraded by up to 20%.",
+   "invariant": "The 0.8 threshold and the fail-branch degradation message are unchanged; only the pass-branch wording needed to match what the >= comparison actually permits.",
+   "note": "Left the 0.8 constant itself alone since the finding flagged the misleading message, not the threshold value."
+  },
+  {
+   "id": "src/bin/deep_test.rs:881",
+   "status": "FIXED",
+   "change": "Changed the else branch from t.info to t.fail, naming both the wrongly-selected agent and the expected one, so the \"Correct: most reliable agent selected\" check can actually register a failure.",
+   "invariant": "The surrounding setup deterministically makes agents[0]=10 the best candidate on every scoring dimension recommend_delegate uses (highest JW input score 0.8 vs 0.65/0.5, an all-successful high-quality delivery record, and the highest federation trust), so any other selection is a genuine regression rather than legitimate weighting variance.",
+   "note": "Did not touch the similarly-shaped info-only branches near lines 568/582 that the explanation mentions as analogous, since only line 881 is a finding id in this batch."
+  },
+  {
+   "id": "src/bin/deep_test.rs:902",
+   "status": "FIXED",
+   "change": "Hoisted Test 1's LlmClient into an Option<LlmClient> (llm_client_for_metrics), cloning it right after successful construction, and reused that clone for the final metrics printout instead of constructing a brand-new LlmClient::new() whose Arc<LlmMetrics> always starts at zero.",
+   "invariant": "LlmClient derives Clone and its metrics field is Arc<LlmMetrics> (shared by reference), so a clone taken at the start of Test 1 still observes any request-count increments made through the original client used for the chat() call later in that same test.",
+   "note": "If Test 1's LlmClient::new() fails (no provider configured), llm_client_for_metrics stays None and the summary block is skipped, matching prior behavior for that failure case."
+  },
+  {
+   "id": "src/bin/hsm_a2a_adapter.rs:455",
+   "status": "FIXED",
+   "change": "Added a tracing::warn! in delegate_task when params carry constraints/acceptance_criteria, and added an explicit \"constraints_enforced\": false field to delegate_task's JSON response (which heartbeat_tick's delegation_result echoes straight back to the caller), rather than silently dropping the ticket's deadline/budget/tool-allowlist.",
+   "invariant": "Real enforcement (parsing a token budget, honoring a deadline, restricting Hermes to an allowed-tools list) would be a new feature, which this fix must not invent; the minimal honest fix is to make the caller-visible contract state, not imply, that nothing beyond `objective` is enforced.",
+   "note": "The underlying gap (no enforcement mechanism at all) remains and needs an owner decision on whether to build it, given the file is DEPRECATED with no production caller per its own module doc."
+  },
+  {
+   "id": "src/bin/hsm_a2a_adapter.rs:199",
+   "status": "FIXED",
+   "change": "Replaced .unwrap_or_default() with a match that logs a tracing::error! (with the file path and the underlying error) before falling back to an empty ResumeSessionMap, so a corrupt/unreadable resume file is no longer silently swallowed.",
+   "invariant": "ResumeSessionMap::load only returns Err on a genuine read/parse failure (resume.rs:16-18 already returns Ok(default) for a simply-missing file), so every Err branch reached here is a real anomaly worth surfacing, not the normal first-run case.",
+   "note": "Startup still proceeds with an empty map afterward (unchanged control flow); only the previous silence before an unrecoverable overwrite-on-save is fixed."
+  },
+  {
+   "id": "src/bin/hsm_a2a_adapter.rs:213",
+   "status": "DECISION",
+   "change": "No change made.",
+   "invariant": "n/a",
+   "note": "Adding authentication to /rpc is a security-relevant behavioral change needing an owner call on the mechanism: a shared-secret header, binding to loopback only, or retiring the route outright (the file's own module doc already marks it DEPRECATED with deletion pending operator ratification). No established sibling pattern for inbound HTTP auth on a local axum service was found in this codebase to copy minimally, and building a new one is out of scope for this fix pass."
+  },
+  {
+   "id": "src/bin/hsm_a2a_adapter.rs:358",
+   "status": "FIXED",
+   "change": "Removed the `.or_else(|| Some(task_id.to_string()))` fallback so task_to_resume is only updated when exec.resume_id is genuinely Some, instead of fabricating task_id as a fake Hermes session id on every call.",
+   "invariant": "HermesExec.resume_id (run_hermes_single_query, lines ~628-633) is never populated from real Hermes output \u2014 it only echoes the input resume_id \u2014 so treating the fallback's synthesized task_id as a session id was inventing data Hermes never issued.",
+   "note": "Net effect: task_to_resume will now stay empty in practice, since there is currently no real source for a Hermes-issued resume id; that is the honest behavior instead of poisoning the next call's `--resume <task_id>` to Hermes."
+  },
+  {
+   "id": "src/bin/hsm_a2a_adapter.rs:208",
+   "status": "DECISION",
+   "change": "No change made.",
+   "invariant": "n/a",
+   "note": "spawn_interval's closure type is FnMut() + Send + 'static with no access to `state` or an async context, so making it update state.health (behind a tokio::sync::Mutex) would need a signature change or a nested spawned task, beyond this fix batch's scope. Options for the operator: delete the interval entirely, or wire it to an atomic liveness counter/timestamp readable from /health."
+  },
+  {
+   "id": "src/bin/hsm_a2a_adapter.rs:251",
+   "status": "FIXED",
+   "change": "Simplified handle_rpc's return type from Result<Json<Value>, (StatusCode, Json<Value>)> to plain Json<Value> (dropping the wrapping Ok(...) on both match arms), since the Err half was never constructed and every case already returned its own JSON-RPC-style error envelope inside an HTTP 200.",
+   "invariant": "No caller in this codebase depends on handle_rpc's Rust-level return type (grep found only its axum `post(handle_rpc)` registration); the sibling health_endpoint in this same file already returns a bare Json<Value> registered the same way, confirming the pattern is valid for this router.",
+   "note": "Wire behavior is unchanged (still HTTP 200 with a {\"code\":1003,...} envelope on error); only the misleading, never-constructed Err type parameter was removed. Also removed the now-unused `use axum::http::StatusCode;` import."
+  },
+  {
+   "id": "src/bin/hsm_a2a_adapter.rs:390",
+   "status": "FIXED",
+   "change": "Changed the hardcoded \"eta_seconds\": 30 to \"eta_seconds\": 0, since run_hermes_single_query is awaited to full completion earlier in delegate_task, so there is no genuine remaining wait by the time this response is built.",
+   "invariant": "delegate_task is synchronous with respect to the Hermes CLI call; `exec` (with its exit_code) is already in scope from the completed run at this point, so \"already finished\" always holds here.",
+   "note": "Grep found no caller in this repo that parses eta_seconds, so this is a pure honesty fix with no downstream contract to preserve."
+  },
+  {
+   "id": "src/bin/hsm_a2a_adapter.rs:508",
+   "status": "FIXED",
+   "change": "Wrapped the OpenOptions::open call with .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC) via std::os::unix::fs::OpenOptionsExt, matching the identical pattern already used in src/company_os/vcs_broker.rs and src/tools/file_revision.rs, so the open itself refuses to follow a symlink swapped in after the preceding symlink_metadata check.",
+   "invariant": "This crate already assumes a Unix target elsewhere without cfg gating (e.g. vcs_broker.rs uses std::os::unix::fs::MetadataExt unconditionally) and libc is an unconditional dependency in Cargo.toml, so adding this unix-only custom_flags call is consistent with existing sibling code, not a new platform assumption.",
+   "note": "Kept the preceding symlink_metadata/is_file/size checks in place \u2014 they still give an earlier, clearer bail! message when the path is already a symlink \u2014 while O_NOFOLLOW closes the TOCTOU race window the finding flagged. Did not touch the other unguarded fs::write call sites (354-356, 385, 546, 569) mentioned only as context in the explanation, since they are not this finding's id."
+  },
+  {
+   "id": "src/bin/hsm_a2a_adapter.rs:539",
+   "status": "FIXED",
+   "change": "Removed the unused state.artifacts: Arc<Mutex<HashMap<String, Value>>> field, its initialization, and the insert call inside handoff_artifact, plus the now-unused std::collections::HashMap import.",
+   "invariant": "grep confirms zero reads of `.artifacts` anywhere in this file (AppState is a private struct with no external references), so the in-memory cache had no consumer; the durable on-disk fs::write a few lines below handoff_artifact's removed block is untouched and remains the real persistence path.",
+   "note": "None."
+  }
+ ],
+ "compile_risks": "None of these edits were compiled or type-checked in this session (cargo/rustc were withheld per the hard rules); all were verified by reading the surrounding code and grepping for callers. Specific risk points: (1) tracing::warn!/error! field-shorthand syntax (`delegation_id,`, `%error`, `path = %...`) is assumed compatible with this crate's tracing 0.1 usage elsewhere in the same file, but not independently compiled. (2) custom_skill.id relies on Skill.id being `pub String` (confirmed via grep of src/skill.rs) and on CASS::initialize/record_usage/find_composition_path all taking &str \u2014 signatures were read directly, not compiled. (3) handle_rpc's return-type simplification (Json<Value> instead of Result<Json<Value>, (StatusCode, Json<Value>)>) is modeled on the sibling health_endpoint in the same file, which already compiles with that exact pattern, but this specific change was not run through rustc. (4) .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC) combined with .create(true).append(true) mirrors sibling create/open call sites in vcs_broker.rs and file_revision.rs, but no existing sibling combines it with .append(true) specifically, so the exact flag-set interaction with append mode was reasoned about, not compiled. (5) Removing the artifacts field and HashMap import assumes no other file in the workspace references AppState (it is a private struct in a bin target) or expects HashMap from this file \u2014 confirmed by grep only."
+}

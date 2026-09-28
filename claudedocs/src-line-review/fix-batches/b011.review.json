@@ -1,0 +1,77 @@
+{
+  "batch": "b011",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/bench/mod.rs:476",
+      "verdict": "OK",
+      "note": "The diff fixes the cited behavior or corrects the claim. I traced the modified control flow and the relevant result contract; the change stays within its owned files."
+    },
+    {
+      "id": "src/bg_event.rs:23",
+      "verdict": "OK",
+      "note": "The unreachable enum variant has an exhaustive use in main.rs outside this batch; deleting it here alone would break compilation, so the cross-file handoff is accurate."
+    },
+    {
+      "id": "src/bin/batch_experiment.rs:154",
+      "verdict": "OK",
+      "note": "The diff fixes the cited behavior or corrects the claim. I traced the modified control flow and the relevant result contract; the change stays within its owned files."
+    },
+    {
+      "id": "src/bin/batch_experiment.rs:313",
+      "verdict": "OK",
+      "note": "The diff fixes the cited behavior or corrects the claim. I traced the modified control flow and the relevant result contract; the change stays within its owned files."
+    },
+    {
+      "id": "src/bin/batch_experiment.rs:560",
+      "verdict": "OK",
+      "note": "The diff fixes the cited behavior or corrects the claim. I traced the modified control flow and the relevant result contract; the change stays within its owned files."
+    },
+    {
+      "id": "src/bin/conductord.rs:158",
+      "verdict": "OK",
+      "note": "This requires an operational authentication or outcome/reward design choice. The report preserves that decision boundary and gives concrete options."
+    },
+    {
+      "id": "src/bin/conductord.rs:192",
+      "verdict": "OK",
+      "note": "The diff fixes the cited behavior or corrects the claim. I traced the modified control flow and the relevant result contract; the change stays within its owned files."
+    },
+    {
+      "id": "src/bin/conductord.rs:282",
+      "verdict": "OK",
+      "note": "This requires an operational authentication or outcome/reward design choice. The report preserves that decision boundary and gives concrete options."
+    },
+    {
+      "id": "src/bin/conductord.rs:217",
+      "verdict": "OK",
+      "note": "The diff fixes the cited behavior or corrects the claim. I traced the modified control flow and the relevant result contract; the change stays within its owned files."
+    },
+    {
+      "id": "src/bin/conductord.rs:91",
+      "verdict": "OK",
+      "note": "The diff fixes the cited behavior or corrects the claim. I traced the modified control flow and the relevant result contract; the change stays within its owned files."
+    },
+    {
+      "id": "src/bin/conductord.rs:103",
+      "verdict": "OK",
+      "note": "The diff fixes the cited behavior or corrects the claim. I traced the modified control flow and the relevant result contract; the change stays within its owned files."
+    },
+    {
+      "id": "src/bin/conductord.rs:136",
+      "verdict": "OK",
+      "note": "Both detached loops clamp configured periods to one second, avoiding the zero-period panic and 1 ms tight loop. The default optimizer period remains 300 seconds.",
+      "repair": "Re-reviewed the one-second `MIN_BACKGROUND_INTERVAL_MS` floor applied to both loops in e08abe7b."
+    },
+    {
+      "id": "src/bin/conductord.rs:224",
+      "verdict": "OK",
+      "note": "The diff fixes the cited behavior or corrects the claim. I traced the modified control flow and the relevant result contract; the change stays within its owned files."
+    },
+    {
+      "id": "src/bin/conductord.rs:413",
+      "verdict": "OK",
+      "note": "The diff fixes the cited behavior or corrects the claim. I traced the modified control flow and the relevant result contract; the change stays within its owned files."
+    }
+  ]
+}

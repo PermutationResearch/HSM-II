@@ -1,0 +1,23 @@
+{
+  "batch": "b090",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/investigation_tools.rs:632","verdict":"OK","note":"ReadFileHandler now returns an ExecutionError rather than content-shaped success; its required path and optional pagination values remain unchanged."},
+    {"id":"src/investigation_tools.rs:651","verdict":"OK","note":"WriteFileHandler reports that no bytes were written, preserving argument validation and its existing ToolError contract."},
+    {"id":"src/investigation_tools.rs:662","verdict":"OK","note":"EditFileHandler validates the schema's old_string and new_string fields and reports the unavailable operation instead of success."},
+    {"id":"src/investigation_tools.rs:673","verdict":"OK","note":"ApplyPatchHandler now reports that it did not apply the supplied patch; it does not imply successful parsing or mutation."},
+    {"id":"src/investigation_tools.rs:686","verdict":"OK","note":"RunShellHandler says the command was not executed and retains timeout parsing. It does not claim to provide process output."},
+    {"id":"src/investigation_tools.rs:703","verdict":"OK","note":"RunShellBgHandler says the job was not started and preserves required command/job_id validation."},
+    {"id":"src/investigation_tools.rs:741","verdict":"OK","note":"WebSearchHandler now states no request was made rather than presenting the requested result count as actual results."},
+    {"id":"src/investigation_tools.rs:755","verdict":"OK","note":"FetchUrlHandler reports that the URL was not fetched and preserves required URL validation."},
+    {"id":"src/investigation_tools.rs:810","verdict":"OK","note":"LoadDatasetHandler reports that no dataset was loaded while preserving the name and path arguments."},
+    {"id":"src/investigation_tools.rs:821","verdict":"OK","note":"InspectDatasetHandler reports that inspection did not occur and retains required name validation."},
+    {"id":"src/investigation_tools.rs:559","verdict":"OK","note":"ListFilesHandler now returns an unavailable error instead of its constant success string."},
+    {"id":"src/investigation_tools.rs:609","verdict":"OK","note":"SearchFilesHandler reports that no search occurred; the required pattern is still validated."},
+    {"id":"src/investigation_tools.rs:617","verdict":"OK","note":"RepoMapHandler reports that it generated no map. The requested depth remains only diagnostic context."},
+    {"id":"src/investigation_tools.rs:714","verdict":"OK","note":"CheckShellBgHandler reports that no job tracker exists rather than claiming to have checked a job."},
+    {"id":"src/investigation_tools.rs:725","verdict":"OK","note":"KillShellBgHandler reports that no job tracker exists rather than claiming a process was killed."},
+    {"id":"src/investigation_tools.rs:784","verdict":"OK","note":"ListArtifactsHandler reports the missing artifact store instead of claiming a listing succeeded."},
+    {"id":"src/investigation_tools.rs:795","verdict":"OK","note":"ReadArtifactHandler reports the missing artifact store instead of treating an echoed id as artifact content."}
+  ]
+}

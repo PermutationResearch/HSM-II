@@ -1,0 +1,47 @@
+{
+  "batch": "b063",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/http_worker.rs:106",
+      "verdict": "OK",
+      "note": "The machine code remains stable and the HTTP message now accurately describes each known refusal cause; unknown codes receive a generic refusal."
+    },
+    {
+      "id": "src/company_os/http_worker.rs:1616",
+      "verdict": "OK",
+      "note": "DECISION is justified: reliable distinction between SQL business refusals and infrastructure errors needs the SQL function to emit stable structured error codes in a migration. String matching remains fail-closed in the meantime."
+    },
+    {
+      "id": "src/company_os/http_worker.rs:2701",
+      "verdict": "OK",
+      "note": "Only the explicitly supported v1 compatibility envelope may omit host_model_binding; present bindings still undergo validation."
+    },
+    {
+      "id": "src/company_os/http_worker.rs:2735",
+      "verdict": "OK",
+      "note": "Negative token totals are excluded and do not set known flags; valid zero remains a known value, matching cost validation."
+    },
+    {
+      "id": "src/company_os/http_worker.rs:5383",
+      "verdict": "INCOMPLETE",
+      "note": "The initial fix overwrote freshly resolved workflow refs with the envelope only after first resolving against the live catalog, so a changed catalog could still refuse a resume before the snapshot was used.",
+      "repair": "Commit 3887a858 loads the resume envelope first and skips live workflow-definition resolution for resumed execution; fresh admissions continue to resolve against the catalog."
+    },
+    {
+      "id": "src/company_os/http_worker.rs:4030",
+      "verdict": "OK",
+      "note": "Trimmed case-insensitive false/0/no/off values disable the block and unset env keeps its documented enabled default."
+    },
+    {
+      "id": "src/company_os/http_worker.rs:7846",
+      "verdict": "OK",
+      "note": "Checked conversion saturates the persisted i32 latency instead of wrapping for long runs."
+    },
+    {
+      "id": "src/company_os/http_worker.rs:8045",
+      "verdict": "OK",
+      "note": "The cited task-completion governance event and adjacent worker terminal/refusal writes now log failures with task/run context; these asynchronous projections remain best-effort."
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+ "id": "b021",
+ "files": [
+  "src/bin/ouroboros_gate.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/bin/ouroboros_gate.rs:36",
+   "file": "src/bin/ouroboros_gate.rs",
+   "line": 36,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "#[arg(long, default_value_t = 0.70)]",
+   "explanation": "The \"simulated council confidence\" is a CLI argument whose default of 0.70 already clears the 0.65 approval threshold. The computed council_plan is never consulted, so no council takes part in `approved`.",
+   "verify_note": "should_approve() takes council_confidence (CLI default 0.70) directly, never council_plan; CouncilBridgeConfig::default().min_confidence_for_approval is 0.65, so the default CLI invocation clears the bar with no real council input.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/ouroboros_gate.rs:50",
+   "file": "src/bin/ouroboros_gate.rs",
+   "line": 50,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "#[arg(long, default_value_t = 0.72)]",
+   "explanation": "The runtime SLO snapshot (coherence 0.72, stability 0.30, mean_trust 0.70) comes from CLI defaults set just above the RuntimeThresholds minimums (0.70/0.28/0.65). The SLO gate passes without measuring any runtime.",
+   "verify_note": "RuntimeThresholds::default() = {0.70, 0.28, 0.65}; CLI defaults are coherence 0.72, stability 0.30, mean_trust 0.70 -- each just above its minimum, so evaluate_runtime_slos passes by default without any measured runtime.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/ouroboros_gate.rs:60",
+   "file": "src/bin/ouroboros_gate.rs",
+   "line": 60,
+   "severity": "low",
+   "category": "misleading",
+   "code": "investigation_session_id: Some(\"bootstrap-session\".to_string()),",
+   "explanation": "When no evidence is given, the gate invents a bundle with a fake session id and coverage 1.0, and feeds that coverage into the SLO report and should_approve. It fails validation only because tool_calls is empty.",
+   "verify_note": "default_evidence() (line 60) yields a bundle that fails EvidenceContract::validate only on min_tool_calls (0<1); investigation_session_id \"bootstrap-session\" and coverage 1.0 pass, and that coverage feeds evaluate_runtime_slos and should_approve.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

@@ -1,0 +1,140 @@
+{
+ "id": "b045",
+ "files": [
+  "src/company_os/company_memory.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/company_memory.rs:1151",
+   "file": "src/company_os/company_memory.rs",
+   "line": 1151,
+   "severity": "high",
+   "category": "security",
+   "code": "memory_review::archive_committed(&mut tx,company_id,memory_id,&actor).await?;",
+   "explanation": "Patching refuses verified memory and turns any non-attested principal's edit into a review candidate, and agent creates become candidates. DELETE does no attested_human_assertion check, so any delegated agent principal can hard-delete an entry, including a verified one, after an archive event is appended.",
+   "verify_note": "delete_memory (company_memory.rs:1140-1163) calls only memory_mutation_guard_tx then memory_review::archive_committed before an unconditional DELETE; archive_committed (memory_review.rs:548-572) merely appends an 'Archived' revision event if a memory_revs row exists and never calls attested_human_assertion or refuses anything. patch_memory by contrast refuses any patch to a verified memory outrigh",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory.rs:1077",
+   "file": "src/company_os/company_memory.rs",
+   "line": 1077,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "summary_l1 = COALESCE($7, summary_l1),",
+   "explanation": "create_memory derives summary_l0/l1 from title+body when none are supplied, but a PATCH that changes title or body without summaries keeps the old derived summaries. fetch_shared_memory_addon, fetch_agent_memory_addon and the markdown export prefer summary_l1 over body, and the default l0_l1 search surface ignores body, so agents keep seeing and finding the pre-patch content.",
+   "verify_note": "patch_memory's UPDATE (company_memory.rs:1071-1082) does `summary_l0 = COALESCE($6, summary_l0), summary_l1 = COALESCE($7, summary_l1)` so a title/body-only patch leaves stale summaries in place (create_memory only derives them when both are absent, lines 818-822). The default (non-'full') search surface SQL (lines 465-510) indexes/ranks only title+summary_l1+summary_l0 (no body), and fetch_shared",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory.rs:1446",
+   "file": "src/company_os/company_memory.rs",
+   "line": 1446,
+   "severity": "medium",
+   "category": "security",
+   "code": "if body.relation_type == \"supersedes\" {",
+   "explanation": "Any mutation-authorized principal (no human attestation) can post a 'supersedes' edge that sets is_latest=false on any entry, including verified memory, because the immutability trigger exempts is_latest. That hides reviewed knowledge from latest-only retrieval and shared-context injection without going through review.",
+   "verify_note": "create_memory_edge (company_memory.rs:1400-1416) is gated only by memory_mutation_guard_tx, not attested_human_assertion, yet a `relation_type == \"supersedes\"` body sets `is_latest = false` on body.to_memory_id (lines 1446-1455) for any target including a verified one. The DB trigger memory_verified_content_immutable (migrations/20260922020000__memory_evidence_review.sql:78-90) explicitly excludes",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory.rs:1726",
+   "file": "src/company_os/company_memory.rs",
+   "line": 1726,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "WHERE company_id = $1 AND scope = 'agent' AND company_agent_id = $2",
+   "explanation": "Unlike fetch_shared_memory_addon, which filters is_latest = true and the valid_from/valid_to window (and has a test saying superseded or expired rows 'must not be injected'), the agent-memory addon has no such filters. Superseded and expired agent memories are injected into task LLM context.",
+   "verify_note": "fetch_agent_memory_addon's query (company_memory.rs:1724-1727) is `WHERE company_id=$1 AND scope='agent' AND company_agent_id=$2 ORDER BY updated_at DESC` with no is_latest or valid_from/valid_to filter, unlike fetch_shared_memory_addon (lines 1274-1281) which adds `is_latest = true AND (valid_from...) AND (valid_to...)` and is covered by a dedicated test (fallback_excludes_superseded_and_temporal",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory.rs:268",
+   "file": "src/company_os/company_memory.rs",
+   "line": 268,
+   "severity": "low",
+   "category": "security",
+   "code": "JOIN unnest($1::uuid[]) WITH ORDINALITY AS u(id, ord) ON e.id = u.id",
+   "explanation": "fetch_memory_rows_ordered loads full rows (title and body) by id with no company_id predicate, so tenant isolation for the hybrid-search result depends entirely on hybrid_search_memory_debug never returning a foreign id. Every other read in this file also filters on company_id.",
+   "verify_note": "fetch_memory_rows_ordered's query (company_memory.rs:264-269) is `... JOIN unnest($1::uuid[]) ... ON e.id = u.id` with no `company_id` predicate at all, unlike every other read in this file (list_memory's fallback SQL, fetch_shared/agent_memory_addon, etc.) which all filter on company_id \u2014 tenant isolation for this path relies entirely on hybrid_search_memory_debug never handing it a foreign-compa",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory.rs:348",
+   "file": "src/company_os/company_memory.rs",
+   "line": 348,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "let q_search = if q_raw.len() > 512 {",
+   "explanation": "The guard compares BYTE length and then keeps 512 CHARACTERS, so a multibyte query can still be up to about 2 KiB. The two units do not match.",
+   "verify_note": "`q_raw.len()` on a Rust &str is a byte count, but the branch at company_memory.rs:348-352 truncates with `.chars().take(512)` (a character count) when that byte length exceeds 512 \u2014 for 4-byte UTF-8 characters the retained string can be up to ~2048 bytes, so the two units genuinely don't match as claimed.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory.rs:356",
+   "file": "src/company_os/company_memory.rs",
+   "line": 356,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "format!(\"%{}%\", q_search.replace('%', \"\\\\%\").replace('_', \"\\\\_\"))",
+   "explanation": "The pattern is used with ESCAPE '\\\\' but a literal backslash in the query is never escaped. A search for `foo\\` becomes `%foo\\%`, which matches a literal '%', and `a\\b` matches 'ab', so the fallback ILIKE search silently misreads user input.",
+   "verify_note": "like_pat (company_memory.rs:356) escapes only `%`\u2192`\\%` and `_`\u2192`\\_`, never a literal backslash, but the pattern is bound into `ILIKE $3 ESCAPE '\\'` (lines 446-449, 494-496). A literal backslash from user input combines with the following character as an escape sequence in the pattern (e.g. `\\%` reads as a literal `%`, `\\b` reads as literal `b`), so queries containing backslashes are silently misin",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory.rs:743",
+   "file": "src/company_os/company_memory.rs",
+   "line": 743,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if scope == \"agent\" && kind == \"broadcast\" {",
+   "explanation": "The error says broadcast is 'only valid for shared scope', but only agent scope is rejected, so project-scoped broadcast rows are accepted. patch_memory can also set kind=broadcast on an agent-scoped entry with no scope check, and the DB has no pairing constraint.",
+   "verify_note": "create_memory's only broadcast/scope guard is `if scope == \"agent\" && kind == \"broadcast\"` (company_memory.rs:743-748), which never checks scope==\"project\"; the error text claims broadcast is 'only valid for shared scope' but project-scoped broadcast rows pass unrejected, and patch_memory's kind update (line 1002-1009, 1078) re-validates only the kind string's shape via normalize_memory_kind with ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory.rs:749",
+   "file": "src/company_os/company_memory.rs",
+   "line": 749,
+   "severity": "low",
+   "category": "security",
+   "code": "if let Some(aid) = body.company_agent_id {",
+   "explanation": "The agent and project existence checks run on the bare pool before memory_mutation_guard_tx authenticates the caller. An unauthenticated request can tell 'company_agent_id not in company' / 'project_id not in company' (400) apart from an auth refusal, which makes these checks an id-existence oracle.",
+   "verify_note": "In create_memory, the company_agent_id and project_id existence checks (company_memory.rs:749-769, 770-790) run on the bare `pool` before `pool.begin()`/`memory_mutation_guard_tx` (lines 856-863) performs principal resolution and delegation enforcement. A caller that fails that later authentication step but supplies a bad id gets a distinguishable 400 ('company_agent_id not in company' / 'project_",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory.rs:1021",
+   "file": "src/company_os/company_memory.rs",
+   "line": 1021,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = sqlx::query(",
+   "explanation": "The comment says 'The refusal receipt must survive the refused mutation transaction', but the receipt INSERT result is discarded with `let _ =`, so a failed audit write disappears silently. The same pattern repeats at line 1034 for memory_patch_candidate_refused.",
+   "verify_note": "Both refusal-receipt inserts in patch_memory (company_memory.rs:1021-1026 for memory_committed_patch_refused and 1034-1038 for memory_patch_candidate_refused) are `let _ = sqlx::query(...).execute(pool).await;` with no tracing/log on Err, so a failed audit insert vanishes silently with no signal, despite the adjacent comment stressing the receipt 'must survive the refused mutation transaction'.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory.rs:1292",
+   "file": "src/company_os/company_memory.rs",
+   "line": 1292,
+   "severity": "low",
+   "category": "misleading",
+   "code": "let mut out = String::from(\"## Company shared memory (injected: newest only; size-capped)\\n\\n\");",
+   "explanation": "The query orders broadcast rows first, then by updated_at, so with the default limit of 1 the injected row is the newest broadcast, not the newest entry. Both this header and the entry-limit doc ('single most recent entry only') describe the wrong row.",
+   "verify_note": "fetch_shared_memory_addon's ORDER BY (company_memory.rs:1280) is `CASE WHEN kind='broadcast' THEN 0 ELSE 1 END, updated_at DESC`, and company_memory_llm_context_entry_limit() defaults to 1 (line 1262), so whenever any broadcast row exists it is returned ahead of a more-recently-updated non-broadcast row. Both the injected header text ('newest only', line 1292) and the entry-limit doc comment ('sin",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory.rs:1646",
+   "file": "src/company_os/company_memory.rs",
+   "line": 1646,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "#[allow(dead_code)] // staged surface: consumed by the in-flight hybrid/adaptive retrieval lane (hsm-adaptive-retrieval-49z2); drop this allow when wired",
+   "explanation": "expand_via_graph has no callers in src/, crates/ or tests/. It is about 70 lines of recursive-CTE graph scoring kept alive by an allow(dead_code) that points at a lane that never wired it.",
+   "verify_note": "grep across the snapshot's src/ and the live repo's crates/tests/benches finds no caller of expand_via_graph anywhere, and hybrid.rs (the actual hybrid-retrieval module) never references it or the hsm-adaptive-retrieval-49z2 bead; the identical #[allow(dead_code)] marker recurs verbatim in memory_communities.rs and memory_retrieval.rs, suggesting a whole staged initiative that was never wired in.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

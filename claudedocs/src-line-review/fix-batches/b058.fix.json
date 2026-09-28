@@ -1,0 +1,49 @@
+{
+  "batch": "b058",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/flywheel_selector.rs:824",
+      "status": "FIXED",
+      "change": "Removed the always-true SQL predicate and its returned_limit bind; shifted explicit_agent_id references from $3 to $2.",
+      "invariant": "returned_limit still bounds the Rust-ranked result via truncate, while explicit_agent_id is the only second SQL parameter.",
+      "note": "Reviewed the entire query for positional parameter references; all former $3 owner filters now use $2."
+    },
+    {
+      "id": "src/company_os/flywheel_selector/canary_tests.rs:516",
+      "status": "FIXED",
+      "change": "Documented that HumanGated and Held exercise the upstream selector filter, not canary pair_is_low_risk checks.",
+      "invariant": "The two candidates removed by the base selector never reach canary pair evaluation.",
+      "note": "The existing assertion still checks no canary assignment occurs; no test was added."
+    },
+    {
+      "id": "src/company_os/flywheel_selector/exploration.rs:122",
+      "status": "FIXED",
+      "change": "Replaced the digest's empty-array fallback with an expect documenting the infallible string/integer serialization shape.",
+      "invariant": "ScoreComponent serialization cannot fail for its current plain string and integer fields.",
+      "note": "A serialization failure now fails loudly instead of creating a misleading alternate digest."
+    },
+    {
+      "id": "src/company_os/gateway.rs:929",
+      "status": "FIXED",
+      "change": "Removed the discarded transition result before the SQL claim update.",
+      "invariant": "The guarded SQL UPDATE is the actual queued-to-claimed state transition and returns no value from the helper call.",
+      "note": "The transition check's result was unused; no runtime behavior depended on it."
+    },
+    {
+      "id": "src/company_os/goal_graph.rs:349",
+      "status": "FIXED",
+      "change": "Incremented edge_count by rows_affected from INSERT ... ON CONFLICT DO NOTHING.",
+      "invariant": "The receipt edge count reports persisted dependency rows rather than duplicate input entries.",
+      "note": "Task-plan size bounds the returned affected-row count to the i64 range."
+    },
+    {
+      "id": "src/company_os/governed_analytics.rs:408",
+      "status": "FIXED",
+      "change": "Added a distinct diagnostic for a present but negative freshness.max_age_seconds value.",
+      "invariant": "Freshness max age must be nonnegative; missing fields retain the missing-policy diagnostic.",
+      "note": "The failure now identifies the invalid numeric value."
+    }
+  ],
+  "compile_risks": "No compile run in this batch. SQL placeholder/bind count was inspected; the goal-graph affected-row count is cast to i64. No tests were run."
+}

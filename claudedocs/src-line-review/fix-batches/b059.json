@@ -1,0 +1,141 @@
+{
+ "id": "b059",
+ "files": [
+  "src/company_os/hitl_scheduler.rs",
+  "src/company_os/http_companies.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/hitl_scheduler.rs:835",
+   "file": "src/company_os/hitl_scheduler.rs",
+   "line": 835,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": ".bind(body.risk_threshold)",
+   "explanation": "`update_preference` (PUT /api/company/hitl/preferences/:id) writes `body.risk_threshold` straight into the DB with no `.clamp(0.0, 1.0)`, unlike `set_preference` (POST, line 703) which clamps it; the column has no CHECK constraint. Since `should_pause`/`decide` always clamps `risk_score` into [0,1], a caller with only company_os:policy delegation can set risk_threshold above 1.0 via this endpoint to make mode=\"ask\" never pause (or below 0 to always pause), silently defeating the risk-threshold gate the sibling endpoint deliberately bounds.",
+   "verify_note": "hitl_scheduler.rs:835 binds body.risk_threshold with no clamp in update_preference, while set_preference (line 703) does `.clamp(0.0, 1.0)`; the DB column is `risk_threshold FLOAT NOT NULL DEFAULT 0.5` with no CHECK constraint (migrations/20260508000000__context_engineering.sql:124). decide() (line 919) compares an always-[0,1]-clamped risk_score against the unclamped pref.risk_threshold, so a com",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/hitl_scheduler.rs:99",
+   "file": "src/company_os/hitl_scheduler.rs",
+   "line": 99,
+   "severity": "low",
+   "category": "misleading",
+   "code": "#[allow(dead_code)]",
+   "explanation": "The struct-level `#[allow(dead_code)]` plus trailing comment claim `context` is kept only \"for forward-compatibility,\" but `should_pause` (line 325) actively reads `body.context` to compute `decision_shape`, which gates `shape_bound` and therefore all learned-autonomy behavior \u2014 the comment is stale and misleadingly downplays a load-bearing field.",
+   "verify_note": "should_pause (hitl_scheduler.rs:325) and record_override (line 403) both pass &body.context into decision_shape(), which derives resource/scope/value_band/policy_version and computes `bound` (lines 261-268) \u2014 this becomes shape_bound, the very first gate decide() checks (line 908, 'decision shape is unseen or unbound: surface to human'). So context is genuinely load-bearing for should_pause, contr",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_companies.rs:1098",
+   "file": "src/company_os/http_companies.rs",
+   "line": 1098,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let _ = sqlx::query(",
+   "explanation": "The paperclip_dris_synced governance-event insert error is discarded, so a failed audit write after a successful DRI sync leaves no ledger trace and gives the caller no indication the receipt did not persist, unlike record_http_companies_receipt_tx elsewhere in this file which propagates such errors with `?`.",
+   "verify_note": "Confirmed the discard at line 1098; since this INSERT shares `&mut tx` with the preceding DRI sync, a genuine failure here aborts the transaction, and Postgres treats a COMMIT on an already-aborted transaction as a no-error ROLLBACK, so tx.commit() at line 1108 would likely still return Ok, silently discarding the whole sync while the handler still returns 200 \"ok: true\" \u2014 worse than the stated \"n",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_companies.rs:2610",
+   "file": "src/company_os/http_companies.rs",
+   "line": 2610,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": ".unwrap_or(0);",
+   "explanation": "Any real error from bootstrap_company_skills during company creation (e.g. a filesystem read failure while walking the skills tree) is collapsed to \"0 imported\" in the create_company response, making a failed bootstrap indistinguishable from a legitimate no-op.",
+   "verify_note": "The swallow at line 2610 is real, but the cited example is wrong: a filesystem read failure while walking the skills tree is already silently absorbed inside bootstrap_company_skills itself (collect_skill_markdowns's `let Ok(rd)=... else return` at line 2649 and the per-file `let Ok(raw)=... else continue` at line 2889) and never becomes an Err. The only errors that can actually reach this unwrap_",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_companies.rs:3757",
+   "file": "src/company_os/http_companies.rs",
+   "line": 3757,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": ".unwrap_or(0);",
+   "explanation": "A failed COUNT(DISTINCT task_id) query against spend_events is silently treated as \"0 distinct tasks with spend,\" so cost_per_task_usd in this spend-visibility endpoint reports $0.00 on a query failure instead of surfacing the error, misrepresenting real spend-per-task economics.",
+   "verify_note": "Confirmed at lines 3750-3757: this is the only query in the handler using `.unwrap_or(0)` instead of the `.map_err(db_err_json)?` used by every sibling query in the same function, so a query failure silently yields distinct_tasks_with_spend=0 and cost_per_task_usd=0.0.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_companies.rs:3762",
+   "file": "src/company_os/http_companies.rs",
+   "line": 3762,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let projected_monthly = if last_7d > 0.0 {",
+   "explanation": "When there has been no spend in the trailing 7 days, projected_monthly_usd falls back to `total`, the entire all-time spend, instead of any monthly estimate \u2014 for a company with a long spend history this can report a number many times larger than any real monthly run rate, precisely in the idle-week case the fallback is supposed to handle gracefully.",
+   "verify_note": "Confirmed at lines 3722-3766: `total` sums spend_events with no date filter (all-time), so when last_7d<=0 the fallback returns the entire lifetime spend as \"projected_monthly_usd\" \u2014 exactly the idle-week blowup described.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_companies.rs:4012",
+   "file": "src/company_os/http_companies.rs",
+   "line": 4012,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let cost_per_resolved_operation = if tasks_closed_14d <= 0 {",
+   "explanation": "spend_total_usd is month-to-date spend but tasks_closed_14d is a fixed 14-day window, so dividing one by the other mixes two non-comparable time ranges; the tasks_closed_14d<=0 branch compounds this by returning the raw month-to-date dollar total as if it were a \"per operation\" cost.",
+   "verify_note": "Confirmed: spend_total_usd is filtered to `created_at >= date_trunc('month', now())` (line 3863) while tasks_closed_14d is a rolling 14-day window (lines 3961-3966); dividing across the mismatched windows, and returning raw month-to-date spend when tasks_closed_14d<=0, is exactly as described.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_companies.rs:2924",
+   "file": "src/company_os/http_companies.rs",
+   "line": 2924,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = sqlx::query(",
+   "explanation": "The bootstrap_company_skills governance-event insert error is discarded, so a failed audit write for the skills-bootstrap action is invisible even though the function's own return value (imported count) implies the operation fully succeeded.",
+   "verify_note": "Confirmed at line 2924: this INSERT runs against `pool` directly (not a shared tx, unlike finding 5), as the last statement in bootstrap_company_skills, so a failure here is isolated but still invisible \u2014 the function unconditionally returns Ok(imported) regardless of this insert's outcome.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_companies.rs:3480",
+   "file": "src/company_os/http_companies.rs",
+   "line": 3480,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = sqlx::query(",
+   "explanation": "Each per-label INSERT inside this transaction discards its error; if one fails for a reason other than the handled duplicate key, Postgres aborts the transaction and every later iteration silently no-ops until the trailing SELECT surfaces a generic \"transaction aborted\" error, hiding which label actually caused the failure.",
+   "verify_note": "Confirmed at lines 3479-3491: ON CONFLICT DO NOTHING absorbs duplicate-key errors, but any other per-label failure aborts the tx; the trailing SELECT at line 3492 does propagate via `?` (so the caller isn't left with a false success), it just surfaces a generic aborted-transaction error that doesn't identify which label failed, exactly as described.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_companies.rs:4010",
+   "file": "src/company_os/http_companies.rs",
+   "line": 4010,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "(connected_connectors as f64 / 6.0).min(1.0)",
+   "explanation": "The divisor 6 (presumably an expected number of connector types) has no name, comment, or constant explaining its origin, so a future change to how many connector types exist would silently skew this setup_completion_rate percentage.",
+   "verify_note": "Confirmed at line 4010: no named constant, comment, or connector-type enum anywhere in this file or the console's TS types (`web/company-console/app/lib/hsm-api-types.ts`) explains the divisor 6, so it is an undocumented magic number as claimed.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_companies.rs:5060",
+   "file": "src/company_os/http_companies.rs",
+   "line": 5060,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": ".unwrap_or_default();",
+   "explanation": "A failed fetch of the prior 20 thread messages is silently treated as \"no history,\" so an existing conversation thread loses its context for the model on a transient DB error with no signal returned to the caller or logged as a failure.",
+   "verify_note": "Confirmed at lines 5051-5060: a plain `pool` query (no shared transaction at risk here), and `.unwrap_or_default()` turns a fetch failure into silent empty history with no signal anywhere, matching the description.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_companies.rs:5188",
+   "file": "src/company_os/http_companies.rs",
+   "line": 5188,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = sqlx::query(",
+   "explanation": "The typed-controller diagnostic system message insert into chat_thread_messages discards its error, so a failed write silently drops that log entry from the thread transcript with no signal anywhere.",
+   "verify_note": "Confirmed at lines 5188-5198: a standalone `.execute(pool)` diagnostic insert outside any transaction, so the discard's only effect is a missing transcript line with no other blast radius, exactly as described.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

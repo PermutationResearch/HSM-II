@@ -1,0 +1,167 @@
+{
+ "id": "b106",
+ "files": [
+  "src/tools/schema_catalog_tools.rs",
+  "src/tools/secret_scanner.rs",
+  "src/tools/security.rs",
+  "src/tools/system_tools.rs",
+  "src/tools/text_tools.rs",
+  "src/tools/web_run_transport.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/tools/schema_catalog_tools.rs:76",
+   "file": "src/tools/schema_catalog_tools.rs",
+   "line": 76,
+   "severity": "high",
+   "category": "security",
+   "code": "\"{}/api/company/companies/{company_id}/schema-catalog/sources\",",
+   "explanation": "company_id comes straight from the tool-call parameters (schema declares it as an unconstrained string, resolved by resolve_company_id_param in company_tool_http.rs with only whitespace-trimming, no UUID/format validation) and is interpolated into the URL path unescaped, unlike every other string parameter in this same file (q, source_id, table_schema, table_name are all passed through urlencoding::encode). An agent-supplied company_id containing '/', '..', '?' or '#' can redirect the request to a different path or company scope on the Company OS API host, a tenant-isolation gap. The identical unescaped-company_id pattern repeats at lines 144, 223, 364, and 431 in the same file.",
+   "verify_note": "Verified at src/tools/schema_catalog_tools.rs:76 exactly as quoted; company_id comes from agent tool-call params (company_id_from_params -> resolve_company_id_param in company_tool_http.rs:47, which only trims whitespace, no format/UUID check) and inject_company_tool_defaults only fills it in when the caller omitted it, so an agent-supplied value wins and flows unescaped into the URL path while q/",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/secret_scanner.rs:212",
+   "file": "src/tools/secret_scanner.rs",
+   "line": 212,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "let fp = fingerprint(pat_name, loc);",
+   "explanation": "The doc comment promises duplicate secrets are found by 'hashing the matched line's normalized content', but `fingerprint` is called on `loc` (the file:line location string), not the matched text, so the key already includes the unique file path and can only collide if the exact same file is scanned twice. Cross-file duplicate detection \u2014 the stated purpose of `scan_files` \u2014 therefore never actually fires.",
+   "verify_note": "Confirmed at exact line 212: `fingerprint(pat_name, loc)` hashes `loc` (the `path:line` string), which is unique per file, so `seen.get(&(pat_name, fp))` can only hit if the identical file+line is scanned twice; the doc comment's claim of cross-file duplicate detection is false.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/secret_scanner.rs:127",
+   "file": "src/tools/secret_scanner.rs",
+   "line": 127,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "is_db_url && l.contains('@') && !l.contains(\":@\")",
+   "explanation": "The comment says this excludes only the empty-password form `user:@host`, but a URL with no password field at all, e.g. `postgres://myuser@dbhost/mydb`, also contains `@` and no `:@`, so it is wrongly flagged as a 'database_url_with_credentials' critical secret even though no credential is present. This is a false-positive gap not covered by the existing `db_url_without_password_skipped` test (which only covers the `user:@host` form).",
+   "verify_note": "Confirmed exact line; `postgres://myuser@dbhost/mydb` lowercases to contain `postgres://` and `@` with no `:@` substring, so it matches `is_db_url && l.contains('@') && !l.contains(\":@\")` and is wrongly flagged as a credentialed DB URL even though the URI has no password field at all, a case the existing `db_url_without_password_skipped` test does not cover.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/security.rs:562",
+   "file": "src/tools/security.rs",
+   "line": 562,
+   "severity": "high",
+   "category": "security",
+   "code": "let canon = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());",
+   "explanation": "When `p` does not yet exist (the common case for creating a new file), `canonicalize()` fails and `canon` falls back to the raw, possibly relative path; `canon.strip_prefix(&home)` then simply cannot match an absolute `home`, so the function silently returns `Ok(())` (allowed) instead of detecting the path is under a blocked home directory. A relative target such as `.ssh/new_key` (resolved against a CWD under `$HOME`) bypasses this guard entirely, unlike the same absolute/existing path which is correctly blocked.",
+   "verify_note": "Confirmed at exact line 562; traced the only caller (thread_workspace.rs:224-225, the no-active-workspace branch) and a relative target like `.ssh/new_key` from `expand_user_path_hint` stays relative, so `canon.strip_prefix(&home)` errors and the function returns `Ok(())`, bypassing every subsequent check that an absolute equivalent would hit.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/system_tools.rs:126",
+   "file": "src/tools/system_tools.rs",
+   "line": 126,
+   "severity": "high",
+   "category": "security",
+   "code": "let vars: std::collections::HashMap<String, String> = std::env::vars().collect();",
+   "explanation": "`env` with `list: true` dumps the entire process environment verbatim to the caller with no redaction, undoing the elaborate 'never inherit secrets' hardening built in subprocess_env.rs (HSM_* flags, DB URLs, API keys). The registry classifies this branch as plain `read_only`/`safe` with no approval gate (registry.rs/mod.rs only special-case the `set` branch), so it requires no authorization to exfiltrate secrets from the process environment.",
+   "verify_note": "Confirmed exact line and confirmed via mod.rs's `canonical_tool_effect`/`ToolAnnotations::for_tool`: `env` is classified `read_only`/`safe`/approval `none` unless the params carry `set` as an object, so `list: true` gets no approval gate and dumps the full unredacted `std::env::vars()`.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/system_tools.rs:711",
+   "file": "src/tools/system_tools.rs",
+   "line": 711,
+   "severity": "high",
+   "category": "security",
+   "code": "for entry in paths.flatten() {",
+   "explanation": "Unlike `ListDirectoryTool` and `FindTool` in this same file/module, `search_files`'s glob loop never calls `deny_untrusted_workspace_path` on the matched entries, so a recursive `name_pattern` (glob supports `**`) can read and return the contents of `.env`, `.git-credentials`, or `.ssh/*` files sitting inside the (otherwise workspace-confined) search root. `content_pattern` then happily surfaces matching lines from those files back to the caller.",
+   "verify_note": "Confirmed exact line; `ListDirectoryTool`'s two branches (lines 462, 493) both call `deny_untrusted_workspace_path` on each glob/dir entry but `SearchFilesTool`'s loop at 711 has no such call anywhere in the function, so `.env`/`.git-credentials`/`.ssh/*` entries under the search root are read and their matching lines returned.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/system_tools.rs:987",
+   "file": "src/tools/system_tools.rs",
+   "line": 987,
+   "severity": "high",
+   "category": "security",
+   "code": "let output = params.get(\"output\").and_then(|v| v.as_str()).unwrap_or(\"\");",
+   "explanation": "`archive_create`'s `output` and `files` parameters are passed straight to `zip`/`tar` without ever going through `crate::harness::resolve_tool_fs_path` (which `archive_extract` does use for both its paths), so this tool has no workspace confinement and no `deny_sensitive_tool_path`/`deny_untrusted_workspace_path` check. An agent can archive arbitrary absolute paths (e.g. `~/.ssh`) into an output file written to any absolute path outside the sandbox.",
+   "verify_note": "Confirmed exact line; `ArchiveCreateTool::execute` takes `output`/`files` straight from params and passes them to `zip`/`tar` with zero calls to `resolve_tool_fs_path`/`deny_sensitive_tool_path`/`deny_untrusted_workspace_path`, unlike `ArchiveExtractTool` which resolves both `archive` and `destination` through `resolve_tool_fs_path` a few dozen lines above.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/system_tools.rs:117",
+   "file": "src/tools/system_tools.rs",
+   "line": 117,
+   "severity": "medium",
+   "category": "security",
+   "code": "std::env::set_var(key, val_str);",
+   "explanation": "`env` with `set` writes arbitrary key/value pairs into the process-global environment with no allowlist or denylist of key names, so once authorized it can flip exactly the security-critical flags this review chunk relies on (e.g. `HSM_ALLOW_PRIVATE_EGRESS`, `HSM_UNSAFE_HOST_BASH`, `HSM_BASH_ARGV_ONLY`, `HSM_DOCKER_BASH`) to disable SSRF/sandbox protections elsewhere. Severity is tempered because registry.rs gates this specific branch behind a process-global mutation-authorization lock, but no such key-based validation exists in this file itself.",
+   "verify_note": "Confirmed exact line; `env`'s `set` branch loops over caller-supplied keys with `std::env::set_var(key, val_str)` with no name allowlist/denylist in this file \u2014 severity is correctly tempered because registry.rs (line ~3345) requires the `ENV_MUTATION_EXECUTION` lock plus `approval: required` classification (mod.rs) specifically for the `set` shape.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/system_tools.rs:263",
+   "file": "src/tools/system_tools.rs",
+   "line": 263,
+   "severity": "medium",
+   "category": "copy-paste",
+   "code": "let output = tokio::process::Command::new(\"df\")",
+   "explanation": "This spawns `df` via a raw `tokio::process::Command` without `apply_minimal_env_tokio`, unlike the `du` fallback four lines below in the same function (and every other subprocess spawn in this file), so `df` inherits the full, unsanitized process environment. This is inconsistent with the codebase-wide 'minimal subprocess env' posture documented in subprocess_env.rs.",
+   "verify_note": "Confirmed exact line; grepped the file for every `tokio::process::Command::new`/`tokio_tool_cmd` call and `df` (line 263) is the only raw spawn that skips the `tokio_tool_cmd` wrapper (which calls `apply_minimal_env_tokio`) \u2014 every other subprocess in system_tools.rs, including `du` four lines later, goes through it.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/system_tools.rs:830",
+   "file": "src/tools/system_tools.rs",
+   "line": 830,
+   "severity": "medium",
+   "category": "security",
+   "code": "for entry in members.lines() {",
+   "explanation": "`validate_archive_member_path` only rejects member names that are absolute or contain `..`; it never inspects entry types, so a crafted archive containing a symlink member (e.g. `link -> /tmp`) followed by a same-named nested file (`link/pwned`) still passes preflight and can write outside the extraction destination through the symlink during the real `unzip`/`tar` extraction. This is the classic 'Zip Slip via symlink' bypass of an otherwise-named 'Archive traversal guard'.",
+   "verify_note": "Confirmed exact line; `validate_archive_member_path` (security.rs) only rejects absolute paths and `..` components and never inspects entry type, so a symlink member followed by a nested path through it (`link` then `link/pwned`) passes preflight \u2014 this is the standard Zip-Slip-via-symlink bypass of a traversal guard that only checks path syntax.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/text_tools.rs:56",
+   "file": "src/tools/text_tools.rs",
+   "line": 56,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "text.split(&search).collect::<Vec<_>>().join(replace)",
+   "explanation": "`text_replace`'s description promises 'supports regex if regex=true', but this file never imports or uses a regex engine at all \u2014 the `use_regex` branch does a plain literal `split`/`join`, byte-for-byte identical in behavior to the non-regex path. A caller passing an actual regex pattern (e.g. `\\d+`) gets a literal, near-always-failing string search instead of pattern matching, with no error or warning that regex was not applied.",
+   "verify_note": "Confirmed exact line; grepped the whole file for `regex` and found no `regex` crate import or use anywhere in text_tools.rs \u2014 the `use_regex` branch is byte-for-byte the same `split`/`join` as the literal path, silently ignoring the documented regex feature.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/text_tools.rs:66",
+   "file": "src/tools/text_tools.rs",
+   "line": 66,
+   "severity": "low",
+   "category": "misleading",
+   "code": "let count = text.matches(search).count();",
+   "explanation": "This unconditionally counts every occurrence of `search` in `text` and reports it as `replacements`, but when `all=false` only one replacement is actually performed (`text.replacen(search, replace, 1)`), so the returned metadata overstates how many replacements happened.",
+   "verify_note": "Confirmed exact line; `count` is always `text.matches(search).count()` regardless of the `all` flag, while the actual replacement text only replaces one occurrence via `replacen` when `all=false`, so the `replacements` metadata overstates the true count in that mode.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/text_tools.rs:557",
+   "file": "src/tools/text_tools.rs",
+   "line": 557,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "(\"context\", \"Number of context lines (default: 3)\", false),",
+   "explanation": "The `text_diff` schema advertises a `context` parameter controlling how many context lines are shown, but `execute`/`compute_diff` never read `params.get(\"context\")` anywhere \u2014 the parameter has no effect at all.",
+   "verify_note": "Confirmed exact line; `context` appears exactly once in the whole file (the schema declaration itself) and `TextDiffTool::execute` only reads `params.get(\"old\")`/`\"new\"`, so the advertised parameter has no code path that consumes it.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/web_run_transport.rs:112",
+   "file": "src/tools/web_run_transport.rs",
+   "line": 112,
+   "severity": "low",
+   "category": "security",
+   "code": "client: reqwest::Client::builder()",
+   "explanation": "Despite the module doc calling this 'hardened HTTP transport', `WebRunClient::new` never runs `endpoint` through `crate::tools::security::validate_endpoint`/`governed_outbound_client` and never sets `.redirect(Policy::none())`, so (unlike essentially every other outbound HTTP client in this codebase) it follows redirects by default and performs no SSRF/host vetting. Impact is limited because the endpoint is operator-configured rather than directly attacker-controlled, but it is inconsistent with the module's own stated hardening contract.",
+   "verify_note": "Confirmed exact line; `WebRunClient::new`'s builder has no `.redirect(Policy::none())` and grepping the whole web_run pipeline (web_run_transport.rs, web_run_governed.rs, web_run_api.rs) for `validate_outbound_url`/`validate_endpoint`/`governed_outbound_client` returns nothing \u2014 and confirmed the endpoint does come only from the operator env var `HSM_WEB_RUN_ENDPOINT`, matching the finding's own i",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

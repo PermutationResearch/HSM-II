@@ -1,0 +1,129 @@
+{
+ "id": "b006",
+ "files": [
+  "src/autocontext/agent_loop.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/autocontext/agent_loop.rs:504",
+   "file": "src/autocontext/agent_loop.rs",
+   "line": 504,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "self.knowledge_base.upsert_hint(hint);",
+   "explanation": "Each run creates a Hint with a fresh UUID, and hints are never deduplicated or pruned, so hints.json grows every tick. Once it passes MAX_KB_JSON_BYTES, atomic_write bails and every subsequent tick's save() returns Err.",
+   "verify_note": "agent_loop.rs:504 confirmed; only prune_playbooks() exists (agent_loop.rs:770), hints are never pruned or deduped, and storage.rs's atomic_write bails with Err once JSON exceeds MAX_KB_JSON_BYTES (8MiB, storage.rs:232-233) for either file, which propagates through save()'s `?` and permanently fails every subsequent tick() once hints.json crosses that size.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/agent_loop.rs:45",
+   "file": "src/autocontext/agent_loop.rs",
+   "line": 45,
+   "severity": "medium",
+   "category": "dead-code",
+   "code": "pub enable_distillation: bool,",
+   "explanation": "enable_distillation is never read, and the `distillation` field set by with_distillation is never used in tick or any phase, since all calls go straight to `llm`. DistillationRouter has no production callers at all; setting the flag silently does nothing.",
+   "verify_note": "agent_loop.rs:45 confirmed; grep across the whole src tree shows `enable_distillation` is only ever set/defaulted, never read, and `with_distillation`/`self.distillation` (agent_loop.rs:102,125-126) have zero production callers -- DistillationRouter is only instantiated in distillation.rs's own tests.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/agent_loop.rs:251",
+   "file": "src/autocontext/agent_loop.rs",
+   "line": 251,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "generation.improved = best_score > self.config.success_threshold;",
+   "explanation": "Generation.improved is documented as 'improved on the previous' generation, but it only compares against a static threshold. A regression that stays above 0.65 is still recorded as improved.",
+   "verify_note": "agent_loop.rs:251 confirmed; tick() never reads any prior generation's best_score anywhere -- `generation.improved` is set purely from `best_score > self.config.success_threshold`, matching the Generation doc comment's actual (misleading) implementation at mod.rs's field definition.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/agent_loop.rs:712",
+   "file": "src/autocontext/agent_loop.rs",
+   "line": 712,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "0.3 + composite_score * 0.3",
+   "explanation": "With the default success_threshold 0.65, failure-branch confidence peaks at 0.495, below the default hint_confidence_threshold 0.5. The 'even failures have lessons' path at line 498 therefore never persists a hint.",
+   "verify_note": "agent_loop.rs:712 confirmed; failure-branch confidence = 0.3 + composite_score*0.3 maxes at 0.3+0.65*0.3=0.495 when composite_score approaches the default success_threshold (0.65), which is below the default hint_confidence_threshold (0.5) gate applied at curator_phase (~line 499), so failure-derived hints are computed but never persisted under default config.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/agent_loop.rs:753",
+   "file": "src/autocontext/agent_loop.rs",
+   "line": 753,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "serde_json::json!({\"query\": desc}),",
+   "explanation": "Every LLM-parsed tool step gets `{\"query\": desc}` regardless of tool, but grep needs pattern/path, bash needs command and read_file needs path. As a result, generated tool steps fail or run with defaults (grep with pattern \"\" over \".\").",
+   "verify_note": "agent_loop.rs:753 confirmed; every LLM-parsed tool step gets `{\"query\": desc}` regardless of tool name. shell_tools.rs:593/600 shows grep actually reads `pattern`/`path` (errors 'Pattern parameter is required' when pattern is empty rather than silently defaulting, a minor wording nuance, but the core param-shape mismatch is real).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/agent_loop.rs:108",
+   "file": "src/autocontext/agent_loop.rs",
+   "line": 108,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "let validation = if config.success_threshold > 0.7 {",
+   "explanation": "Whether Staged validation runs is silently coupled to an unrelated scoring threshold via an unexplained 0.7. The default 0.65 never enables it.",
+   "verify_note": "agent_loop.rs:108 confirmed; validation.rs shows default_pipeline() omits Staged while full_pipeline() includes it, and the choice is gated purely on `success_threshold > 0.7` with no comment tying the two together -- the shipped default of 0.65 (agent_loop.rs:56) never triggers Staged validation.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/agent_loop.rs:312",
+   "file": "src/autocontext/agent_loop.rs",
+   "line": 312,
+   "severity": "low",
+   "category": "slop",
+   "code": "strategies.push(self.fresh_proposal(scenario));",
+   "explanation": "Padding to strategies_per_gen pushes identical copies of the same template strategy. Each copy is then fully executed and scored with extra LLM calls, adding no diversity.",
+   "verify_note": "agent_loop.rs:312 confirmed; fresh_proposal(scenario) (line 628) is a pure function of `scenario` alone with two fixed LLM-step templates, so padding calls produce strategies with identical description/step text (only the UUID id differs), each still independently executed and scored.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/agent_loop.rs:494",
+   "file": "src/autocontext/agent_loop.rs",
+   "line": 494,
+   "severity": "low",
+   "category": "misleading",
+   "code": "// (nothing else needed \u2014 playbook was never persisted)",
+   "explanation": "The branch logs 'rolling back' and says 'Mark as failed in generation', but it marks nothing and rolls back nothing. The pipeline's advertised rollback is a no-op.",
+   "verify_note": "agent_loop.rs:494 confirmed verbatim; the rollback branch only warn!()s and executes the comment's own admission that nothing is undone -- harmless since nothing was persisted, but the warn! wording ('rolling back') overstates what happens.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/agent_loop.rs:537",
+   "file": "src/autocontext/agent_loop.rs",
+   "line": 537,
+   "severity": "low",
+   "category": "misleading",
+   "code": "steps.swap(0, i);",
+   "explanation": "The comment promises 'swap two steps, or modify parameters', but mutation is a deterministic swap(0, len/2) that leaves Step.index stale and never touches parameters. Mutating the same playbook always yields the same strategy.",
+   "verify_note": "agent_loop.rs:537 confirmed; mutate_playbook's only mutation is the deterministic `steps.swap(0, steps.len()/2)` -- no parameter mutation exists despite the surrounding comment ('swap two steps, or modify parameters'), so mutating the same playbook always yields the same swapped result.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/agent_loop.rs:541",
+   "file": "src/autocontext/agent_loop.rs",
+   "line": 541,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "format!(\"Mutated: {}\", playbook.name),",
+   "explanation": "The strategy description becomes the next playbook's name, so names nest each generation (\"Mutated: Coached: Mutated: X\"). The name-based upsert at line 474 therefore rarely matches, and near-duplicates accumulate until pruned.",
+   "verify_note": "agent_loop.rs:541 confirmed; mutate_playbook names every mutation `format!(\"Mutated: {}\", playbook.name)`, so repeated mutation nests prefixes and the name-based lookup at line 474 (`p.name == pb.name`) will rarely match a nested name against the original.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/agent_loop.rs:598",
+   "file": "src/autocontext/agent_loop.rs",
+   "line": 598,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "Available tools: web_search, grep, read_file, write_file, bash, list_directory\\n\\n\\",
+   "explanation": "The tool list offered to the LLM is hardcoded rather than taken from the registry, so it can name tools that are not registered or omit ones that are.",
+   "verify_note": "agent_loop.rs:598 confirmed verbatim; the tool list in the LLM prompt is a hardcoded string literal, independent of whatever tools are actually registered in ToolRegistry, so it can drift from the real tool set in either direction.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

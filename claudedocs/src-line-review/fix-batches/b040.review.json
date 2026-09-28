@@ -1,0 +1,19 @@
+{
+  "batch": "b040",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/canonical_promotion.rs:256","verdict":"OK","note":"No automatic stale-lock unlink or rename remains, so two waiters cannot remove a newly acquired lock. Age is not treated as proof of owner death; stale locks fail visibly and require confirmed operator cleanup."},
+    {"id":"src/company_os/canonical_promotion.rs:703","verdict":"OK","note":"Both async call sites move owned inputs into spawn_blocking. The HTTP route records a join panic as a promotion failure; the compound path logs it. No async transaction is held across the blocking work."},
+    {"id":"src/company_os/canonical_promotion.rs:752","verdict":"OK","note":"A zero-row claim completion now records the already-committed path in a high-severity governance event and returns a reconciliation hint instead of losing the git artifact."},
+    {"id":"src/company_os/canonical_promotion.rs:1366","verdict":"OK","note":"Both title and body pass through the same redact_secret_text helper used by the HTTP promotion route before git write."},
+    {"id":"src/company_os/canonical_promotion.rs:149","verdict":"OK","note":"Invalid kinds now produce Err and the existing explicit unwrap_or(Decision) fallback preserves the established caller default."},
+    {"id":"src/company_os/canonical_promotion.rs:274","verdict":"OK","note":"The revised doc accurately describes date and entry IDs in the filename and the empty-diff no-commit path."},
+    {"id":"src/company_os/canonical_promotion.rs:417","verdict":"OK","note":"After staged_after verifies exactly the generated path, commit failure is surfaced directly; no locale-sensitive stderr exception masks it."},
+    {"id":"src/company_os/canonical_promotion.rs:853","verdict":"OK","note":"The listing requires a read-only principal token verified against the requested company before querying by company_id."},
+    {"id":"src/company_os/canonical_promotion.rs:1284","verdict":"OK","note":"The test comment now matches the handler's resolve_principal_tx path and accurately says the extension actor is not compared."},
+    {"id":"src/company_os/canonical_promotion.rs:1389","verdict":"OK","note":"The best-effort stamp still does not change compound-call completion semantics, but failures now include proposal and path context in a warning."},
+    {"id":"src/company_os/capability_integrity.rs:67","verdict":"OK","note":"Only ticket, mode, and label are excluded as known non-capability refs; malformed kinds remain required and reach the fail-closed resolver."},
+    {"id":"src/company_os/capability_integrity.rs:137","verdict":"OK","note":"Unknown kinds now resolve false, preventing future filter changes from creating a fail-open capability."},
+    {"id":"src/company_os/ccir_registry.rs:237","verdict":"OK","note":"The list route now requires a verified company read principal before its tenant-filtered query."}
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "batch": "b073",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/tool_catalog.rs:2116","verdict":"OK","note":"The guarded UPSERT now detects a zero-row conflict and returns a clear 409 with remediation guidance; unrelated seed errors remain 500."},
+    {"id":"src/company_os/tool_catalog/reconciliation.rs:212","verdict":"OK","note":"A non-object reconciliation descriptor is rejected before IndexMut; null still follows the intentional base_url fallback and then normal descriptor validation."},
+    {"id":"src/company_os/trace2skill_bridge.rs:133","verdict":"OK","note":"An npm error prefix alone no longer implies a missing script; the explicit missing term is required."},
+    {"id":"src/company_os/trace2skill_bridge.rs:78","verdict":"OK","note":"The scan examines every numeric exit-code occurrence, so an earlier zero cannot hide a later non-zero result."},
+    {"id":"src/company_os/trace2skill_bridge.rs:152","verdict":"OK","note":"Timeout classification now precedes the weak bare-endpoint fallback, while explicit stale/connection indicators remain stronger."},
+    {"id":"src/company_os/trace_derivation_reconciler.rs:350","verdict":"OK","note":"Exponent 9 allows the power-of-two sequence to exceed 300, making the explicit 300-second cap effective while keeping the shift bounded."},
+    {"id":"src/company_os/trace_router.rs:1146","verdict":"OK","note":"Stdout and stderr are drained concurrently and excess bytes are discarded while draining, preventing pipe-buffer deadlock and unbounded capture. Existing timeout still kills and waits for the child."},
+    {"id":"src/company_os/trace_router.rs:588","verdict":"OK","note":"No active policy remains a normal empty fallback; database errors now log the company and error before fallback."},
+    {"id":"src/company_os/trace_router.rs:969","verdict":"OK","note":"Flush failures now return an error before export success/receipt recording."},
+    {"id":"src/company_os/trace_router.rs:1157","verdict":"OK","note":"The synchronous poll loop now runs under spawn_blocking and its configured timeout remains inside that task."},
+    {"id":"src/company_os/trace_router.rs:1974","verdict":"OK","note":"Company/scope authority is checked before sensitive file creation, and subsequent revalidation/receipt/commit failures trigger file cleanup with cleanup errors logged."},
+    {"id":"src/company_os/trace_router.rs:778","verdict":"OK","note":"The formerly unreachable generic label arm is gone; successful zero-tool traces still reuse a prior decision when present, otherwise default to thin_local."},
+    {"id":"src/company_os/trace_router.rs:1734","verdict":"OK","note":"Equal evaluation/canary IDs are now rejected before either kind-specific evaluation lookup, making the distinct-run error reachable."}
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "batch": "b071",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/run_fork_execution.rs:987","verdict":"OK","note":"The tautological comparison was removed; every remaining identity field is compared against independently recomputed fork context."},
+    {"id":"src/company_os/runtime_console.rs:307","verdict":"OK","note":"All four health queries now propagate contextual database errors, so failed reads cannot render as an empty healthy dashboard."},
+    {"id":"src/company_os/runtime_mesh.rs:145","verdict":"OK","note":"The three mesh freshness checks use one named threshold; the comment accurately records that the existing daemon constant is private and the value must remain synchronized."},
+    {"id":"src/company_os/runtime_mesh.rs:229","verdict":"OK","note":"The unreferenced dispatcher and false test-coverage comment are removed; the remaining daemon picker is still referenced by tests."},
+    {"id":"src/company_os/runtime_policy_activation.rs:691","verdict":"OK","note":"The approved review receipt must contain an authenticated reviewer; activation rejects reviewer=proposer or reviewer=verifier, and rejects activator=proposer, verifier, or reviewer. The activator principal is resolved from an active company agent and receipt identities come from immutable system events.","repair":"Commit c9dc2239 added pairwise distinctness checks for reviewer, proposer, verifier, and activator."},
+    {"id":"src/company_os/runtime_policy_apply.rs:140","verdict":"OK","note":"Optional integer policy keys now default only when absent and reject present non-integer values; numeric bounds are unchanged."},
+    {"id":"src/company_os/scenario_lab.rs:1006","verdict":"OK","note":"A failed savepoint rollback now exits with contextual database error instead of continuing with a possibly aborted outer transaction."},
+    {"id":"src/company_os/scenario_lab/economics_conversation.rs:543","verdict":"OK","note":"Parsed sensitivity axis values are persisted in the same canonical decimal representation as overrides."}
+  ]
+}

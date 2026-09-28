@@ -1,0 +1,124 @@
+{
+ "id": "b068",
+ "files": [
+  "src/company_os/operator_utilities.rs",
+  "src/company_os/otel_projection.rs",
+  "src/company_os/pack_registry.rs",
+  "src/company_os/paperclip_parity.rs",
+  "src/company_os/patch_registry.rs",
+  "src/company_os/reading_generation/tests.rs",
+  "src/company_os/region_runtime.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/operator_utilities.rs:498",
+   "file": "src/company_os/operator_utilities.rs",
+   "line": 498,
+   "severity": "low",
+   "category": "slop",
+   "code": "fn utility_vocabulary_is_explicit() {",
+   "explanation": "The test iterates the exact same literal list it then matches against via `matches!`, so it is a tautology that passes no matter what the real router match arm (in get_operator_utility) looks like; it can never catch a regression where the router's whitelist and this list diverge.",
+   "verify_note": "The test (operator_utilities.rs:498) builds its own literal array and asserts it against an identical `matches!` literal pattern, never touching the real router whitelist at get_operator_utility's `matches!` (lines ~71-74) or its `match utility.as_str()` dispatch (lines ~83-93); if that real list drifts, this test still passes.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/otel_projection.rs:550",
+   "file": "src/company_os/otel_projection.rs",
+   "line": 550,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "pending_tools.insert(",
+   "explanation": "tool_key falls back to the row's tool_name when call_id is absent, so two concurrent tool_start events for the same tool without call_ids collide on the same pending_tools HashMap key and the second insert silently overwrites the first entry's start time/seq. Whichever tool_complete/tool_error arrives first then pairs with the wrong (overwritten) start time, and the other call either gets a mismatched span or is later reported as a false 'tool_start without tool_complete' error even though it did complete.",
+   "verify_note": "`tool_key` (line 218-223) falls back to `row.tool_name` when `call_id` is absent, and `pending_tools.insert` at line 550 uses plain `HashMap::insert`, which silently replaces any existing entry for that key with no check. Tracing all valid interleavings of two same-key tool_start/tool_complete pairs shows the completion that arrives first always pairs with the wrong (overwritten) start time/seq, p",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/pack_registry.rs:729",
+   "file": "src/company_os/pack_registry.rs",
+   "line": 729,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": ".map(|character| match character {",
+   "explanation": "normalized_words only folds lowercase accented letters (\u00e0, \u00e9, \u00e7, ...) to their ASCII base; an uppercase accented character (\u00c9, \u00c0, \u00c7, ...) hits the `other` arm, then fails is_ascii_alphanumeric in the next step and is dropped as a space instead of being folded. This silently degrades task_domain_words/task_context_words/infer_task_identifier matching for capitalized French text (titles, proper nouns), which this same module explicitly targets (facture, syndicat, rencontre).",
+   "verify_note": "The match arms at lines 730-737 list only lowercase accented letters (\u00e0,\u00e2,\u00e4,\u00e1,\u00e3 / \u00e7 / \u00e8,\u00e9,\u00ea,\u00eb / etc.); an uppercase accented character like '\u00c9' hits `other => other`, then fails `is_ascii_alphanumeric()` in the next `.map()` and is replaced with a space, splitting the word instead of folding it to 'e'. This measurably degrades `normalized_words`/`task_domain_words`/`infer_task_identifier` for capi",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/paperclip_parity.rs:517",
+   "file": "src/company_os/paperclip_parity.rs",
+   "line": 517,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": ".ok();",
+   "explanation": "The UPDATE that links `company_external_adapter_installs.migrated_agent_id` back to the migrated agent inside the same transaction discards its Result with `.ok()`; a failure here is never surfaced, silently losing the install\u2194agent linkage that verify_adapter later reads to decide `migrated_agent_id`/`registered`, instead of propagating the error like every other statement in this handler does.",
+   "verify_note": "Code matches exactly at paperclip_parity.rs:517 inside `migrate_agent` (fn starts line 417), where every other fallible statement in the same transaction uses `.map_err(...)?`/`?` except this UPDATE linking `migrated_agent_id`, whose Result is discarded via `.ok()`. Upgraded from low to medium because this exact column is what `verify_adapter` (same file, ~line 602) reads back to compute `migrated",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/paperclip_parity.rs:607",
+   "file": "src/company_os/paperclip_parity.rs",
+   "line": 607,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "\"registered\": true,",
+   "explanation": "verify_adapter hardcodes `registered: true` unconditionally, even when `migrated_agent_id` is `None` (adapter never migrated to an agent, e.g. because migrate_agent was never called or its linkage update at line 517 silently failed), so the endpoint whose whole purpose (RECEIPT_INSTALL_VERIFY) is to confirm install\u2192register\u2192migrate\u2192verify reports registration success regardless of actual state.",
+   "verify_note": "Code matches exactly at paperclip_parity.rs:607; `\"registered\": true` is a literal, not conditioned on the `Option<Uuid>` `migrated_agent_id` fetched two lines above, so verify_adapter reports registration success even when migration never linked an agent. Kept at medium (not high) because no downstream code in src/, crates/, or the console UI was found gating further behavior on this specific fie",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/patch_registry.rs:163",
+   "file": "src/company_os/patch_registry.rs",
+   "line": 163,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "let requires_human = REQUIRES_HUMAN.contains(&scope.as_str());",
+   "explanation": "The preceding comment (\"Enforce REQUIRES_HUMAN policy ... we enforce the list but allow the call through with a warning\") and the module doc header both claim prompt_prefix/tool_description patches require explicit human approval before canary, but `requires_human` is only echoed into the response/receipt and never blocks `start_canary`, so a patch to those scopes proceeds into canary without any human gate.",
+   "verify_note": "Code matches exactly at patch_registry.rs:163; the preceding comment admits 'we enforce the list but allow the call through with a warning,' and `requires_human` is only echoed into the receipt/response JSON, never checked before the unconditional UPDATE that sets promotion_state='canary'. `StartCanaryBody` has no human-approval field at all, and repo-wide grep shows `REQUIRES_HUMAN` is read nowhe",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/patch_registry.rs:29",
+   "file": "src/company_os/patch_registry.rs",
+   "line": 29,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub const NEVER_AUTO_APPLY: &[&str] = &[\"system_policy\", \"access_control\"];",
+   "explanation": "Documented as the policy list of scopes that must never be applied without human review, but it is never referenced anywhere in the codebase (only `#[allow(dead_code)]` suppresses the warning), so nothing actually prevents `system_policy`/`access_control` patches from following the same unenforced canary path as everything else.",
+   "verify_note": "Code matches exactly at patch_registry.rs:29 (with `#[allow(dead_code)]` on line 28); grepping `NEVER_AUTO_APPLY` across the frozen snapshot's src/, and the live repo's crates/, tests/, and benches/ finds it only in its own declaration and the line-6 doc comment, confirming it is truly unused. Kept at low rather than raised alongside finding 1 because no production code path inserting `si_patch_ve",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/reading_generation/tests.rs:224",
+   "file": "src/company_os/reading_generation/tests.rs",
+   "line": 224,
+   "severity": "low",
+   "category": "misleading",
+   "code": "fn runtime_requires_bounded_deadline_and_exact_projection_model() {",
+   "explanation": "The test name promises coverage of the 'exact projection model' check (generate_reading_with_runtime's `executor.model != context.projection.model_id` guard, reading_generation.rs ~line 197), but the body only exercises ReadingPlanRuntimeExecutor::new's deadline bounds; that mismatch branch is never invoked anywhere in this test file.",
+   "verify_note": "Line 224 matches exactly and the test body only calls ReadingPlanRuntimeExecutor::new with varying durations; `generate_reading_with_runtime` (reading_generation.rs:193-199, containing the model-mismatch guard at line 197) is never called anywhere in this test file, in crates/, or in tests/ in the live repo.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/region_runtime.rs:517",
+   "file": "src/company_os/region_runtime.rs",
+   "line": 517,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let _ = self.retire_current_region();",
+   "explanation": "The Drop impl's own comment claims this retires the supervision task 'so dropping a test/caller cannot leave an upstream worker thread behind', but the Result of retire_current_region (which can fail, e.g. on a drain timeout) is discarded, so a failed drain silently leaves the guarantee unmet with no log or signal.",
+   "verify_note": "AsupersyncWorkerRegion::drain (crates/hsm-asupersync-runtime-adapter/src/lib.rs:485) returns Err on recv_timeout or non-quiescence, and its own Drop impl only stops the deadline-monitor thread, not the runtime itself, so a failed drain really can strand the runtime; region_runtime.rs has zero tracing/log calls in the whole file, so discarding the Result at line 517 leaves that failure completely s",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/region_runtime.rs:648",
+   "file": "src/company_os/region_runtime.rs",
+   "line": 648,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": ".bind(i64::try_from(identity.event_seq).unwrap_or(i64::MAX))",
+   "explanation": "On event_seq overflowing i64, this silently clamps to the sentinel i64::MAX and persists it, whereas the sibling snapshot_region_replay (a few lines later, line ~723) correctly returns a protocol error for the identical overflow condition \u2014 an inconsistent, silently-lossy fallback instead of failing closed like the rest of this file.",
+   "verify_note": "snapshot_region_replay (line 719) fails closed with a Protocol error on the identical i64::try_from(identity.event_seq) overflow, while persist_region_identity at line 648 silently clamps to i64::MAX instead \u2014 a real, verified inconsistency, though only reachable once event_seq exceeds i64::MAX (~9.2 quintillion events), which keeps it low severity as labeled.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

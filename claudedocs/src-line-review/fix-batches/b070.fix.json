@@ -1,0 +1,12 @@
+{
+  "batch": "b070",
+  "fixer": "codex",
+  "results": [
+    {"id":"src/company_os/review_calibration_store.rs:1046","status":"FIXED","change":"Added a transaction helper that checks proposal/task/run/revision binding without loading chunk bodies, and replaced both discarded chunk-vector reads with the bound-only check.","invariant":"Search endpoints must prove the revision is in scope before querying it, but need not load every chunk to do so.","note":"The chunk-loading helper remains for the indexing path that consumes chunk contents."},
+    {"id":"src/company_os/rlm_repl.rs:1276","status":"DECISION","change":"No behavior change. The executor's waiting_for_interaction state is explicitly rejected because durable same-run resume is not enabled; surfacing `waiting` requires an owner decision on resume ownership and replay semantics.","invariant":"A run is only persisted as waiting when a durable owner can resume and settle that exact run safely.","note":"The surrounding terminal settlement code supports waiting states, but this executor path does not have a resume owner or durable continuation contract."},
+    {"id":"src/company_os/rlm_repl.rs:1679","status":"FIXED","change":"Changed the human-readable step log to print the same zero-based step used by persisted receipts and tool call IDs.","invariant":"Step identifiers are consistent across logs, receipts, and tool events.","note":"The loop remains zero-based."},
+    {"id":"src/company_os/run_capability_actions.rs:1129","status":"FIXED","change":"Looked up a prior denied receipt by action ID, replayed its stored decision when the binding digest matches, and returned conflict on a changed binding.","invariant":"Retrying a denied action ID does not mint a second immutable denial receipt or bind the ID to another action.","note":"Lookup and replay happen in the existing transaction before any new denial/approval receipt is written."},
+    {"id":"src/company_os/run_capability_grant.rs:36","status":"FIXED","change":"Opened and inspected the signing key through one O_NOFOLLOW|O_CLOEXEC file handle on Unix; unsupported non-Unix platforms now fail closed rather than reopening the path without no-follow protection.","invariant":"Signing key bytes are read only from the regular file handle whose open rejected a final-component symlink.","note":"The security check and read use the same handle."}
+  ],
+  "compile_risks":"No public signatures changed. The non-Unix cfg path now returns an explicit unsupported-platform error. No tests were run."
+}

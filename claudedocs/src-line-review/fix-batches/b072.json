@@ -1,0 +1,99 @@
+{
+ "id": "b072",
+ "files": [
+  "src/company_os/self_improvement.rs",
+  "src/company_os/sentinel.rs",
+  "src/company_os/snapshot_service.rs",
+  "src/company_os/store_promotion.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/self_improvement.rs:1860",
+   "file": "src/company_os/self_improvement.rs",
+   "line": 1860,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let _ = sqlx::query(",
+   "explanation": "This UPDATE is meant to record `artifact_error` diagnostics on the same transaction whose immediately-preceding statement (inside `persist_apply_artifacts_tx`) just failed; when that failure was an actual SQL error, Postgres leaves the transaction aborted, so this best-effort write silently no-ops via `let _ =` and the following `tx.commit().await?` on the next line then also fails, meaning the intended diagnostic evidence is never actually persisted in the case it exists to cover.",
+   "verify_note": "Line 1860 matches exactly, and the write is undocumented (only a tracing::error! logs the original artifact-persistence error, nothing logs a failure of the recovery UPDATE itself). If persist_apply_artifacts_tx's failure was a genuine Postgres error, the shared tx is left aborted so the UPDATE at 1860 is rejected and discarded via let _; the subsequent tx.commit().await? at 1870 either errors or ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/self_improvement.rs:2080",
+   "file": "src/company_os/self_improvement.rs",
+   "line": 2080,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "(repeat_classes as f64 / total_failures as f64).min(1.0)",
+   "explanation": "`repeat_classes` (line 2027) counts the number of distinct failure classes that recurred more than once in the window, while `total_failures` counts all failure events; dividing a class-count by an event-count is a unit mismatch, not an actual repeat rate. The result is surfaced verbatim to the Console UI as \"Repeat failure rate\" (web/company-console IntelligenceSelfImprovementTab.tsx), so it will chronically read as an artificially small percentage regardless of how often failures actually recur.",
+   "verify_note": "Line 2080 matches exactly; repeat_classes (2027-2037) counts distinct failure_class values with >1 occurrence while total_failures (2020-2026) counts all events, so the ratio is bounded by distinct-class-count/event-count, not a true repeat rate. Confirmed surfaced verbatim as \"Repeat failure rate\" in web/company-console/app/components/workspace/intelligence/IntelligenceSelfImprovementTab.tsx:49 v",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/self_improvement.rs:2230",
+   "file": "src/company_os/self_improvement.rs",
+   "line": 2230,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "let row = sqlx::query_as::<_, EffRow>(",
+   "explanation": "This SELECT gates on `a.effectiveness_checked_at IS NULL` with no row lock, unlike sibling queries in this same file that explicitly take `FOR UPDATE`/`FOR SHARE` for the same kind of TOCTOU risk (e.g. `apply_proposal_core`'s `FOR UPDATE OF p`); two concurrent calls to check-effectiveness for the same `apply_id` (e.g. a manual HTTP call racing the auto-cycle's `effectiveness_sweep`) can both pass the guard and both compute and record duplicate ratchet observations and governance receipts.",
+   "verify_note": "Line 2230 matches exactly; the SELECT gating on effectiveness_checked_at IS NULL has no FOR UPDATE/FOR SHARE (unlike apply_proposal_core's FOR UPDATE OF p at line 1684), and the later UPDATE (2367-2376) re-checks only id+company_id, not effectiveness_checked_at IS NULL, so a second concurrent pass isn't blocked. Verified the manual HTTP path post_check_effectiveness (2112-2159) takes the per-compa",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/sentinel.rs:336",
+   "file": "src/company_os/sentinel.rs",
+   "line": 336,
+   "severity": "high",
+   "category": "concurrency",
+   "code": "let _ = promote_cross_tenant_signatures_tx(&mut tx, company_id).await;",
+   "explanation": "The preceding comment ('attempt cross-tenant signature promotion') and the `let _ =` discard both signal that this is meant to be a best-effort side operation that must not affect the pattern_resolved outcome, but it runs on the *same* `tx` as the main write. If this query ever errors, Postgres aborts the whole transaction, so the following `tx.commit()` also fails and the legitimate pattern_resolved write plus its already-computed governance receipt are rolled back and the request returns 500 \u2014 the opposite of 'best effort'.",
+   "verify_note": "Confirmed at sentinel.rs:336 exactly as quoted: promote_cross_tenant_signatures_tx runs on the same &mut tx as the pattern_resolved write, so any error inside it (e.g. a lock conflict on the shared sentinel_global_signatures upsert) aborts the whole Postgres transaction. Reading sqlx-postgres 0.8.6's PgTransactionManager::commit (transaction.rs:45) shows it just executes \"COMMIT\" and returns Ok on",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/sentinel.rs:1030",
+   "file": "src/company_os/sentinel.rs",
+   "line": 1030,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "/// the same transaction that revalidated its authority. `promote_cross_tenant_signatures` remains a pool",
+   "explanation": "This doc comment (and the identical boilerplate on handle_pattern_detected_tx, handle_pattern_resolved_tx, handle_policy_changed_tx, and handle_bandit_status_tx) claims a non-`_tx` pool-wrapper function 'remains' so callers are unchanged, but no such function exists anywhere in this file \u2014 only the `_tx` variants are defined, and all of them are called from `post_sentinel_event`. The comments were evidently copy-pasted from a refactor where the wrappers actually still exist (e.g. `emit_governance`) and never updated for the functions where the wrapper was deleted.",
+   "verify_note": "Confirmed at line 1030 exactly as quoted. Grepping the snapshot and the live repo shows only emit_governance/emit_governance_tx (lines 1175/1149) actually keep a real pool-wrapper + _tx-core pair; handle_pattern_detected_tx (619), handle_pattern_resolved_tx (655), handle_policy_changed_tx (689), handle_bandit_status_tx (721) and promote_cross_tenant_signatures_tx (1032) have no non-_tx counterpart",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/snapshot_service.rs:344",
+   "file": "src/company_os/snapshot_service.rs",
+   "line": 344,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "\"terminal_outcome\": \"success\",",
+   "explanation": "snapshot_replay_inner hardcodes terminal_outcome to \"success\" for every replay regardless of what actually happened when the snapshot was taken; CreateSnapshotBody never captures an actual outcome, so evals/GEPA/promotion gates consuming this replay envelope (per the module's own doc comment) cannot tell a failed run from a successful one.",
+   "verify_note": "Line 344 is a literal \"success\" with no field in CreateSnapshotBody to capture an actual outcome; the file's own top-of-file doc comment states these envelopes 'serve replay envelopes for evals, GEPA, and promotion gates.'",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/snapshot_service.rs:138",
+   "file": "src/company_os/snapshot_service.rs",
+   "line": 138,
+   "severity": "low",
+   "category": "concurrency",
+   "code": "r#\"SELECT COALESCE(MAX(version), 0) + 1",
+   "explanation": "Two concurrent create_snapshot calls for the same (company, workflow, source_system) both compute the next version via MAX+1 with no lock; the unique index on (company_id, workflow, source_system, version) stops silent corruption but the losing request fails with a raw 23505 constraint-violation 500 instead of being serialized, retried, or reported cleanly.",
+   "verify_note": "The quoted SQL literal is on line 138 (the enclosing `let version = sqlx::query_scalar(` starts at 137); the unique index (company_id, workflow, source_system, version) exists exactly as described in migrations/20260603120000__snapshot_service_and_promotion_registry.sql, and the INSERT's failure path is a generic internal() 500 with the raw sqlx error, matching the low-severity race description.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/store_promotion.rs:190",
+   "file": "src/company_os/store_promotion.rs",
+   "line": 190,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": ".unwrap_or(false);",
+   "explanation": "A failed EXISTS query for the already-promoted dedupe check is silently treated as \"not yet promoted\" via unwrap_or(false) instead of surfacing the DB error; the identical pattern repeats at line 388 in import_ladybug_bundle.",
+   "verify_note": "unwrap_or(false) at both line 190 and line 388 does discard the EXISTS query's Err, but because it runs inside the same Postgres transaction as the later write_memory_tx/INSERT (which do use .map_err(db_err)?), a real DB error there would abort the tx and surface anyway on the next statement -- mislabeled, not a fully silent failure, consistent with low severity.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

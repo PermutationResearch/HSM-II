@@ -1,0 +1,91 @@
+{
+  "batch": "b009",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/autonomous_team.rs:1140",
+      "verdict": "OK",
+      "note": "The full owned-file diff matches the cited issue. The state-preservation guard, bounded read, keyword boundary, or aggregation correction is consistent with the surrounding call path and remains within this batch."
+    },
+    {
+      "id": "src/autonomous_team.rs:1465",
+      "verdict": "OK",
+      "note": "The full owned-file diff matches the cited issue. The state-preservation guard, bounded read, keyword boundary, or aggregation correction is consistent with the surrounding call path and remains within this batch."
+    },
+    {
+      "id": "src/autonomous_team.rs:77",
+      "verdict": "OK",
+      "note": "The full owned-file diff matches the cited issue. The state-preservation guard, bounded read, keyword boundary, or aggregation correction is consistent with the surrounding call path and remains within this batch."
+    },
+    {
+      "id": "src/autonomous_team.rs:364",
+      "verdict": "OK",
+      "note": "The full owned-file diff matches the cited issue. The state-preservation guard, bounded read, keyword boundary, or aggregation correction is consistent with the surrounding call path and remains within this batch."
+    },
+    {
+      "id": "src/autonomous_team.rs:562",
+      "verdict": "OK",
+      "note": "The full owned-file diff matches the cited issue. The state-preservation guard, bounded read, keyword boundary, or aggregation correction is consistent with the surrounding call path and remains within this batch."
+    },
+    {
+      "id": "src/autonomous_team.rs:1532",
+      "verdict": "OK",
+      "note": "This depends on ingestion semantics or an unwired production feature, not a local fact. The recorded alternatives describe the needed owner choice."
+    },
+    {
+      "id": "src/autonomous_team.rs:1549",
+      "verdict": "OK",
+      "note": "The API directly exposes the placeholder cost value through a caller outside this batch; representing unavailable cost honestly needs coordinated wire/schema changes. The doc correction alone does not claim to solve that contract."
+    },
+    {
+      "id": "src/autonomous_team.rs:1560",
+      "verdict": "OK",
+      "note": "This depends on ingestion semantics or an unwired production feature, not a local fact. The recorded alternatives describe the needed owner choice."
+    },
+    {
+      "id": "src/autonomous_team.rs:1571",
+      "verdict": "OK",
+      "note": "The full owned-file diff matches the cited issue. The state-preservation guard, bounded read, keyword boundary, or aggregation correction is consistent with the surrounding call path and remains within this batch."
+    },
+    {
+      "id": "src/autonomous_team.rs:529",
+      "verdict": "OK",
+      "note": "The full owned-file diff matches the cited issue. The state-preservation guard, bounded read, keyword boundary, or aggregation correction is consistent with the surrounding call path and remains within this batch."
+    },
+    {
+      "id": "src/autonomous_team.rs:585",
+      "verdict": "OK",
+      "note": "The full owned-file diff matches the cited issue. The state-preservation guard, bounded read, keyword boundary, or aggregation correction is consistent with the surrounding call path and remains within this batch."
+    },
+    {
+      "id": "src/autonomous_team.rs:1084",
+      "verdict": "OK",
+      "note": "The full owned-file diff matches the cited issue. The state-preservation guard, bounded read, keyword boundary, or aggregation correction is consistent with the surrounding call path and remains within this batch."
+    },
+    {
+      "id": "src/autonomous_team.rs:1325",
+      "verdict": "OK",
+      "note": "The full owned-file diff matches the cited issue. The state-preservation guard, bounded read, keyword boundary, or aggregation correction is consistent with the surrounding call path and remains within this batch."
+    },
+    {
+      "id": "src/autonomous_team.rs:1333",
+      "verdict": "OK",
+      "note": "The full owned-file diff matches the cited issue. The state-preservation guard, bounded read, keyword boundary, or aggregation correction is consistent with the surrounding call path and remains within this batch."
+    },
+    {
+      "id": "src/autonomous_team.rs:1365",
+      "verdict": "OK",
+      "note": "The full owned-file diff matches the cited issue. The state-preservation guard, bounded read, keyword boundary, or aggregation correction is consistent with the surrounding call path and remains within this batch."
+    },
+    {
+      "id": "src/autonomous_team.rs:1620",
+      "verdict": "OK",
+      "note": "The full owned-file diff matches the cited issue. The state-preservation guard, bounded read, keyword boundary, or aggregation correction is consistent with the surrounding call path and remains within this batch."
+    },
+    {
+      "id": "src/autonomous_team.rs:1759",
+      "verdict": "OK",
+      "note": "The full owned-file diff matches the cited issue. The state-preservation guard, bounded read, keyword boundary, or aggregation correction is consistent with the surrounding call path and remains within this batch."
+    }
+  ]
+}

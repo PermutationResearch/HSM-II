@@ -1,0 +1,77 @@
+{
+ "batch": "b002",
+ "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+ "results": [
+  {
+   "id": "src/agent_core/loop_core.rs:36",
+   "status": "DECISION",
+   "change": "No code change. DirectTransport already fails honestly (ConnectionError) when ollama-provider is off, so nothing here is fake success to correct; the real defect is architectural: every production caller of agent_core::loop_core::AgentLoop::new (Agent::new, AgentBuilder::build, InvestigationEngine) never calls with_transport, so it is permanently wired to a transport that only works with a non-default Cargo feature.",
+   "invariant": "Any fix touches how a transport is selected for AgentLoop, which either changes AgentLoop::new's signature (breaking callers in agent_core/agent.rs and src/investigation_engine.rs, both outside this batch) or changes which Cargo feature ships by default (Cargo.toml, outside this batch and outside 'no build-system changes').",
+   "note": "Confirmed via grep: with_transport is called only inside agent_core (never on an AgentLoop instance in any caller), 'full' (the default feature set) does not include ollama-provider or research-tools, and DirectTransport's #[cfg(not(feature = \"ollama-provider\"))] arm returns TransportError::ConnectionError unconditionally. Options for an owner: (a) have AgentLoop::new take a ModelConfig/transport-selection input and choose ProxyTransport when a proxy URL is configured, defaulting to the current honest error otherwise -- needs new plumbing through agent.rs and investigation_engine.rs; (b) add ollama-provider to the default feature set in Cargo.toml; (c) leave as-is since it already fails closed rather than faking success, and treat 'wire a real transport into agent_core::Agent' as a separate feature task. No behavior changed."
+  },
+  {
+   "id": "src/agent_core/loop_core.rs:164",
+   "status": "FIXED",
+   "change": "AgentLoop::run now resets state.turn_count = 0 when it starts a new run (right after appending the user message and setting is_processing = true), before calling drive_loop. resume() is unchanged since it must continue the turn count of the run it is resuming, not reset it.",
+   "invariant": "MAX_TURNS is meant to bound the tool-call loop of a single logical run (one call to run(), including any resumes of that same run), not the cumulative lifetime of an AgentState across many independent run() calls. Callers that keep calling run() on the same long-lived AgentState without ever calling clear() (e.g. an investigation loop) now get a fresh 50-turn budget per call instead of a shared, ever-shrinking one.",
+   "note": "Verified no code outside agent_core/loop_core.rs and agent_core/mod.rs reads AgentState.turn_count (grep across src/ and crates/ for `.turn_count` found only loop_core.rs's own increment/read and mod.rs's clear()), so resetting it in run() cannot break an external consumer that expected cumulative counts."
+  },
+  {
+   "id": "src/agent_core/loop_core.rs:302",
+   "status": "FIXED",
+   "change": "maybe_checkpoint now checks store.save's Result instead of discarding it with `let _ =`: on failure it logs via tracing::warn! with run_id and error context, and emits AgentEvent::Error so a listening UI/caller can see the persistence failure.",
+   "invariant": "maybe_checkpoint keeps its `-> ()` signature and best-effort semantics (a checkpoint failure does not abort the in-flight turn), matching the surrounding code's pattern for best-effort telemetry (e.g. usage_tracker.rs, outcome_inference.rs use tracing::warn!(error = %e, ...) on a swallowed-but-logged Result). No caller of maybe_checkpoint expects an error return.",
+   "note": "Confirmed CheckpointStore::save returns Result<(), String> (checkpoint.rs) and tracing is a non-optional crate dependency (Cargo.toml: tracing = \"0.1\"), so no new dependency was added."
+  },
+  {
+   "id": "src/agent_core/loop_core.rs:55",
+   "status": "FIXED",
+   "change": "Moved the stale '/// Add a single tool' doc comment off tool_names() and onto add_tool(), which is the function it actually describes; tool_names() keeps only its own accurate doc line.",
+   "invariant": "Doc-comment-only change; no behavior touched.",
+   "note": "Verified by reading the surrounding code: tool_names() (returns Vec<String> of registered names) sits directly above add_tool() (pushes a Tool), and the doc text unambiguously describes add_tool, not tool_names."
+  },
+  {
+   "id": "src/agent_core/loop_core.rs:183",
+   "status": "FIXED",
+   "change": "Replaced `self.call_llm(&messages, config).await?` with an explicit match: on Err it clears state.is_processing and emits AgentEvent::Error(err.to_string()) before returning the error, mirroring the loop's normal-completion tail. The turn-limit branch (turn > MAX_TURNS) was fixed the same way: it now emits AgentEvent::Error in addition to the existing is_processing reset, instead of returning with no terminal event at all.",
+   "invariant": "Every exit path from drive_loop (normal completion, turn-limit, transport error) now clears is_processing and emits exactly one terminal event (Done on success, Error on failure), so a caller or UI waiting on is_processing/Done can no longer be left hanging after a transport failure or a turn-limit abort.",
+   "note": "Read the whole drive_loop function before and after the change to confirm brace/scope balance and that AgentError (Clone, Display via Display impl at file bottom) supports both err.to_string() and returning the owned err afterward. drive_loop is a private fn only called from run() and resume() in this same file/impl block, so no external caller signature changed."
+  },
+  {
+   "id": "src/agent_core/mod.rs:36",
+   "status": "DECISION",
+   "change": "No code change. pending_tool_calls is a `pub` field on AgentState (part of the type's public/serialized shape, including whatever checkpoint stores persist it), not a private item, so the fix policy's 'delete only private items with zero references' rule does not authorize deleting it outright.",
+   "invariant": "Removing or repurposing a public, serialized field is a schema-shape change for anything that reads persisted AgentState JSON (checkpoints) or constructs AgentState by name; that is an owner call, not a local safe deletion.",
+   "note": "Confirmed by grep across src/ and crates/ that pending_tool_calls has exactly three references, all in mod.rs itself (declaration, AgentState::new init, AgentState::clear reset) -- nothing ever pushes to it. Options for an owner: delete the field (and its serde key) if no consumer depends on it; wire it up so drive_loop populates it with the in-flight tool_calls before executing them (giving resumers visibility into pending work without waiting for the replay-guard map); or keep it and document it as reserved. No change made."
+  },
+  {
+   "id": "src/agent_core/mod.rs:73",
+   "status": "FIXED",
+   "change": "AgentState::clear() now also clears executed_tool_calls (in addition to the existing conversation/pending_tool_calls/turn_count resets).",
+   "invariant": "Because transport.rs's parse_tool_calls_from_content restarts its id counter at \"tool_1\" on every LLM response, the very next response after a clear() can legitimately produce a tool_call.id that collides with one used before the clear; leaving executed_tool_calls populated after clear() meant that id would hit the stale cache and be silently replayed instead of executed. Clearing it removes that collision hazard regardless of how/when the ids are generated.",
+   "note": "run_id was deliberately left untouched: it is just a checkpoint-store key, and retaining it after clear() only means the next checkpoint save overwrites the same slot with the cleared state, which is not a correctness hazard. Verified no reader of AgentState.executed_tool_calls outside agent_core/loop_core.rs and agent_core/mod.rs itself."
+  },
+  {
+   "id": "src/agent_core/mod.rs:246",
+   "status": "DECISION",
+   "change": "No code change. The hardcoded fallback model string is a product/business choice (which local model ships as the out-of-the-box default), not a value that is 'demonstrably wrong' in the sense the fix policy allows changing outright.",
+   "invariant": "Changing the default model is an owner call because it affects behavior for every user who has not set HSM_AGENT_CHAT_MODEL or OLLAMA_MODEL, and the fix policy only permits naming/documenting a magic constant, not changing its value, absent it being demonstrably wrong.",
+   "note": "Confirmed the override path works as claimed: ModelConfig::default() calls resolve_model_from_env(fallback) (src/model_config.rs), which prefers HSM_AGENT_CHAT_MODEL then OLLAMA_MODEL over the fallback. Options for an owner: pick a different default model string, or leave as-is and rely on the env override for anyone who needs a different default. No change made."
+  },
+  {
+   "id": "src/agent_core/transport.rs:47",
+   "status": "DECISION",
+   "change": "No code change. The can1357 verdict on this finding is 'unjustified', and the two locally-safe fixes considered both carry real regression risk: (a) requiring an args/parameters/input key alongside name/tool would misclassify legitimate no-argument tool calls (a model emitting {\"name\":\"ls\"} with no args wrapper) as non-tool-calls; (b) restricting the key to only \"tool\" (dropping the \"name\" fallback) assumes a prompt contract I could not verify anywhere in the repo.",
+   "invariant": "Any tightening of parse_tool_calls_from_content's matching changes what counts as a tool call for every model response in the crate; getting it wrong either lets more false positives through (current behavior, gated only by execute_tool's NotFound check) or silently drops real tool calls (worse, since a dropped tool call looks like a plain assistant answer with no error at all).",
+   "note": "Considered threading the AgentLoop's registered tool names into Transport::complete so only known names are matched; this is contained to files in this batch (only DirectTransport/ProxyTransport implement Transport, and only loop_core.rs's call_llm calls .complete()), so it would not need NEEDS_CROSS_FILE, but it is a trait-signature change beyond a 'local and safe' can1357 fix and was left as an option for an owner rather than applied unilaterally. Today's exposure is bounded: a misparsed tool call only produces a ToolError::NotFound fed back to the model, not an executed side effect, since normalize_tool_name's output must still match a name in AgentLoop.tools inside execute_tool."
+  },
+  {
+   "id": "src/agent_core/transport.rs:155",
+   "status": "FIXED",
+   "change": "Named the previously-inline 11434 as a local const OLLAMA_DEFAULT_PORT with a comment explaining that Ollama::new's port argument overwrites (rather than duplicates) any port already embedded in config.api_url in ollama-rs 0.2.6, and that the two must be kept in sync.",
+   "invariant": "The value is unchanged (still 11434, matching every current api_url default of \"http://localhost:11434\" in the codebase), so behavior is identical; only the constant is now named and the redundancy is documented in place, per the fix policy's 'name it or add a one-line rationale; change the value only if demonstrably wrong' -- it is not demonstrably wrong today per the verifier's own analysis.",
+   "note": "Scoped the const inside the #[cfg(feature = \"ollama-provider\")] block (rather than at module top-level) since it is only used there; a module-level const would trigger an unused-constant warning in the default build, which does not enable ollama-provider. Left the sibling duplicate pattern in src/pi_ai_compat/mod.rs untouched -- that file is outside this batch."
+  }
+ ],
+ "compile_risks": "Cannot compile in this environment (disk-full constraint), so this is a manual read-through, not a build result. Specific things to double check when the crate is next compiled: (1) loop_core.rs's new `match self.call_llm(...).await { Ok(response) => response, Err(err) => { ...; return Err(err); } }` -- verified AgentError is Clone+Debug and implements Display (used via err.to_string()), and that `err` is moved into `return Err(err)` only after `.to_string()` borrows it, so no move-before-use issue; (2) the turn-limit branch's `let err = AgentError::TurnLimitExceeded(Self::MAX_TURNS); self.emit(...); return Err(err);` has the same shape and should be fine for the same reason; (3) maybe_checkpoint's `tracing::warn!(run_id = %run_id, error = %err, ...)` while holding `state: RwLockReadGuard` and then calling `self.emit(...)` in the same scope -- self.emit only touches self.event_sender, not self.state, so this should not deadlock, consistent with existing code in this file that already awaits/emits while holding locks; (4) transport.rs's new `const OLLAMA_DEFAULT_PORT: u16 = 11434;` is declared inside the `#[cfg(feature = \"ollama-provider\")]` block, so it only exists (and is only used) when that feature is enabled -- should not warn as dead code in the default build where the whole block is compiled out; (5) none of these edits touch any public function signature, enum variant, or error string that other files pattern-match on, and grep confirmed no reader of AgentState.turn_count, executed_tool_calls, or pending_tool_calls exists outside agent_core/loop_core.rs and agent_core/mod.rs themselves."
+}

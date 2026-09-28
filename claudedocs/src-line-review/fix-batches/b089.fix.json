@@ -1,0 +1,105 @@
+{
+  "batch": "b089",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/harness/unified_memory.rs:443",
+      "status": "FIXED",
+      "change": "Persisted scope_id, tags, related_ids, and metadata; the conflict update now refreshes every persisted mutable field including source, memory_type, embedding, and scope.",
+      "invariant": "The existing schema defines these columns as JSONB/TEXT and callers treat save_to_db as a full snapshot upsert.",
+      "note": "load_from_db selects and restores the same fields; Global remains represented with a NULL scope_id."
+    },
+    {
+      "id": "src/harness/unified_memory.rs:500",
+      "status": "FIXED",
+      "change": "load_from_db now reads scope_id and parse_scope uses it to reconstruct Personal and Contextual scopes.",
+      "invariant": "Personal and contextual isolation is keyed by the identifier stored in MemoryScope; legacy NULL identifiers decode as an empty id.",
+      "note": "The scope_type values written by save_to_db remain Global, Personal, or Contextual."
+    },
+    {
+      "id": "src/hnsw_index.rs:186",
+      "status": "FIXED",
+      "change": "The level search expands the highest-similarity candidate first and stops only when it cannot beat the weakest retained result.",
+      "invariant": "Results are pruned to at most ef and cosine similarity is the ranking metric used throughout this index.",
+      "note": "The candidate scan is local to a level search and preserves the existing graph and public API."
+    },
+    {
+      "id": "src/honcho/context_packer.rs:117",
+      "status": "FIXED",
+      "change": "PackedContext::render now includes the recent-conversation messages section.",
+      "invariant": "Messages are already budget-packed by build and should be represented in the rendered prompt context.",
+      "note": "The existing role and content fields are rendered in packed order."
+    },
+    {
+      "id": "src/honcho/inference_worker.rs:157",
+      "status": "FIXED",
+      "change": "Replaced the fixed-size zero vector placeholder with an empty vector, which the index skips because its dimension does not match.",
+      "invariant": "The memory index only stores vectors with its configured embedding dimension; no embedding provider is wired into this worker.",
+      "note": "This prevents all peers from being represented by an identical fake embedding."
+    },
+    {
+      "id": "src/honcho/session_visibility.rs:115",
+      "status": "FIXED",
+      "change": "Private-channel visibility now includes each participant's own id in its visible set.",
+      "invariant": "A participant may read its own messages while visibility remains restricted to channel members.",
+      "note": "Observer and sender restrictions remain bilateral and limited to the declared participants."
+    },
+    {
+      "id": "src/honcho/user_representation.rs:186",
+      "status": "FIXED",
+      "change": "Added a serde-defaulted communication_style_confidence field and compare patches against the prior style-specific confidence.",
+      "invariant": "Persisted representations can predate the new field and should deserialize with a neutral zero confidence.",
+      "note": "The aggregate confidence remains independent and continues to summarize the other inferred traits."
+    },
+    {
+      "id": "src/hyper_stigmergy.rs:2606",
+      "status": "DECISION",
+      "change": "No implementation change. Choosing a real embedding provider and changing the synchronous embedding-dependent API/callers is an embedding-service contract decision.",
+      "invariant": "The current random vectors are not semantic embeddings; callers use them for coherence, novelty, retrieval, and persisted graph metadata.",
+      "note": "Options: wire an approved local/remote embedding provider and handle provider failure at each caller; or mark embedding-backed operations unavailable and define non-embedding fallbacks. An owner must select the provider and fallback behavior before changing this public API."
+    },
+    {
+      "id": "src/hyper_stigmergy.rs:2196",
+      "status": "DECISION",
+      "change": "No implementation change. Applying target_edge_density requires an owner-chosen adaptation policy for graph edge density and its interaction with decay thresholds.",
+      "invariant": "AdaptiveConfig is public and the history is consumed by separate decay behavior; an arbitrary formula here would change graph dynamics.",
+      "note": "Options: define and implement an explicit target-density controller with bounded adjustment and documented units; or remove/deprecate target_edge_density through an approved public API change."
+    },
+    {
+      "id": "src/hyper_stigmergy.rs:3754",
+      "status": "FIXED",
+      "change": "Belief merging now compares the majority of unique significant alphanumeric tokens instead of matching on any substring occurrence.",
+      "invariant": "Similar beliefs should share most meaningful tokens and have comparable lengths; punctuation and repeated tokens should not manufacture overlap.",
+      "note": "Beliefs with no significant tokens are kept separate."
+    },
+    {
+      "id": "src/hyper_stigmergy.rs:4149",
+      "status": "FIXED",
+      "change": "integrate_cass_skill now stores skills in the matching general, role-specific, or task-specific SkillBank collection.",
+      "invariant": "SkillBank is the world's local skill collection and Skill.level determines the destination bucket.",
+      "note": "The external CASS integration remains outside this local storage behavior."
+    },
+    {
+      "id": "src/hyper_stigmergy.rs:2408",
+      "status": "FIXED",
+      "change": "Replaced lossy quote replacement with fail-closed validation that rejects quotes and parser clause-boundary markers; the query builder skips unsafe keys.",
+      "invariant": "The current Cypher-like parser splits clauses without respecting quoted literals, so interpolated values must not contain parser syntax.",
+      "note": "Callers receive no query evidence for rejected task keys rather than executing a reshaped query."
+    },
+    {
+      "id": "src/hyper_stigmergy.rs:4107",
+      "status": "FIXED",
+      "change": "save now returns the EmbeddedGraphStore persistence error to its caller.",
+      "invariant": "save_world returns anyhow::Result and there are no in-repository call sites of this HyperStigmergicMorphogenesis::save method that depend on the unit return.",
+      "note": "Searches for save calls showed the similarly named calls belong to other types."
+    },
+    {
+      "id": "src/investigation_engine.rs:364",
+      "status": "FIXED",
+      "change": "Removed the unused duplicate InvestigationToolRegistry field and construction while retaining the registry used to register tools with the agent loop.",
+      "invariant": "The removed field was private, dead, and contained no state consumed after construction.",
+      "note": "Only one registry is now allocated during InvestigationEngine::new."
+    }
+  ],
+  "compile_risks": "Potential Rust type risk in SkillLevel matching and sqlx JSONB tuple decoding; the prescribed compile check will validate these when due."
+}

@@ -1,0 +1,8 @@
+{
+  "batch": "b108",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/vault.rs:542","verdict":"OK","note":"On Unix the final component is opened with O_NOFOLLOW, closing the reported symlink swap between symlink_metadata and open. The bounded read remains in place. The current host is Unix; non-Unix targets retain the prior check/open behavior and are recorded as a portability limitation."},
+    {"id":"src/world_controller.rs:2","verdict":"OK","note":"DECISION is appropriate for the publicly re-exported type; lack of callers in this repository does not establish that downstream users do not depend on it."}
+  ]
+}

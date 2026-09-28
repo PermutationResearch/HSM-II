@@ -1,0 +1,168 @@
+{
+ "id": "b091",
+ "files": [
+  "src/lcm/mod.rs",
+  "src/lcm/operators.rs",
+  "src/lcm/storage.rs",
+  "src/llm/cache.rs",
+  "src/llm/client.rs",
+  "src/llm/engine.rs",
+  "src/llm/mod.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/lcm/mod.rs:901",
+   "file": "src/lcm/mod.rs",
+   "line": 901,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "saved_tokens: active_tokens.saturating_sub(pointer_tokens),",
+   "explanation": "active_tokens is the entire pre-compaction active-window token count (archived nodes plus the kept-recent tail that is NOT touched), so subtracting only pointer_tokens hugely overstates real savings instead of using the actual archived-vs-pointer delta; this value is logged verbatim in main.rs as the compaction 'saved_tokens' metric operators rely on.",
+   "verify_note": "Confirmed: active_tokens is the pre-compaction active_window_tokens() (line 763, sums the whole window including the untouched kept-recent tail), and saved_tokens (line 901) only subtracts pointer_tokens. This is genuinely live: main.rs logs saved_tokens verbatim at two call sites (lines 916-921, 2567-2574).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/lcm/mod.rs:870",
+   "file": "src/lcm/mod.rs",
+   "line": 870,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "_ => 0,",
+   "explanation": "When computing archived_tokens for dag.total_tokens bookkeeping, only NodeType::Message contributes its token count; if to_summarize ever contains an earlier CompactionPointer or Summary node (plausible once compaction runs more than once and an old pointer ages out of keep_recent_count), its real tokens are not subtracted, so dag.total_tokens drifts upward over repeated compactions. Impact is limited because get_stats()/active_window_tokens() recompute independently and nothing else in the crate reads dag.total_tokens.",
+   "verify_note": "Confirmed: only NodeType::Message contributes to archived_tokens at line 870. Also confirmed dag.total_tokens is never read anywhere outside its own writes in mod.rs (lines 290, 873-874), and get_stats() (line 1174) recomputes token counts independently by walking active_window - matching the finding's own 'limited impact' claim.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/lcm/operators.rs:163",
+   "file": "src/lcm/operators.rs",
+   "line": 163,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "Ok(Value::Object(serde_json::Map::new()))",
+   "explanation": "LlmMap::process_item never calls an LLM, validates against output_schema, or retries as its own doc comment and the 'Placeholder implementation' note above promise; every item silently 'succeeds' with an empty object regardless of input, and MapResult.retries is hardcoded to 0 (line 118) even though max_retries is a configured parameter.",
+   "verify_note": "Quote matches exactly at line 163; retries:0 at line 118 also confirmed. LlmMap::execute's public rustdoc promises validated LLM calls with retry but never discloses the stub, and the crate's own unit test (operators.rs:468-486) asserts success on this fake path, which is worse than inert - it manufactures false test confidence.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/lcm/operators.rs:277",
+   "file": "src/lcm/operators.rs",
+   "line": 277,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "Ok(Value::Object(serde_json::Map::new()))",
+   "explanation": "AgenticMap::spawn_sub_agent never spawns a sub-agent session or runs any reasoning as the preceding 'In real implementation' comment describes; it always reports success with an empty object.",
+   "verify_note": "Quote matches exactly at line 277; spawn_sub_agent never spawns anything, mirroring finding 17, and is likewise only exercised by a same-shape zero-op unit test (operators.rs:488-508).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/lcm/operators.rs:348",
+   "file": "src/lcm/operators.rs",
+   "line": 348,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "let _ = prompt;",
+   "explanation": "TaskDelegation::delegate is the core recursion-guarded delegation primitive but never spawns a sub-agent or runs the task (see the 'In real implementation' comment at line 343); it only toggles a depth counter and always returns a fixed Ok(TaskResult { output: Value::Null, .. }).",
+   "verify_note": "Quote matches exactly at line 348; delegate() never spawns a sub-agent as described. However TaskDelegation has zero call sites anywhere in the crate (not even in operators.rs's own #[cfg(test)] module, unlike LlmMap/AgenticMap/ParallelTasks, and it isn't re-exported from lcm::mod), so today it is fully dead code rather than a live 'core' primitive - severity should reflect that.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/lcm/operators.rs:446",
+   "file": "src/lcm/operators.rs",
+   "line": 446,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "let _ = task;",
+   "explanation": "ParallelTasks::run_task discards the TaskSpec and never runs anything, always returning an empty TaskResult; ParallelTasks is unreferenced anywhere else in the crate, so this stub is currently silent dead scaffolding rather than a live bug, but it would silently no-op if wired up.",
+   "verify_note": "Off-by-one: 'let _ = task;' is at line 446, not 447 (447 is 'TaskResult {'). The finding's own text already concedes ParallelTasks is unreferenced dead scaffolding, so 'high' is inconsistent with that admission; 'medium' (wrong but only under a plausible future wiring) fits better.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/lcm/operators.rs:331",
+   "file": "src/lcm/operators.rs",
+   "line": 331,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "if delegated_scope.len() >= kept_work.len() * 2 {",
+   "explanation": "The 'strict reduction in scope' termination check has an empty body (only comments) so the condition is evaluated and then always ignored; the doc comment claims this guards recursion termination, but no error is raised and no state changes regardless of the outcome.",
+   "verify_note": "Off-by-one: the `if` is at line 331, not 330 (330 is the preceding comment). The empty-body check is genuinely inert as described, but it lives inside TaskDelegation::delegate which (see finding 19) has zero callers anywhere in the crate - dead code inside dead code, so real-world impact is nil today.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/lcm/storage.rs:101",
+   "file": "src/lcm/storage.rs",
+   "line": 101,
+   "severity": "low",
+   "category": "concurrency",
+   "code": "async fn save_node(&self, node_id: &NodeId, node: &DagNode) -> anyhow::Result<()> {",
+   "explanation": "SqliteStorage::save_node (and save_dag) do an unsynchronized read-the-whole-file, modify, write-the-whole-file round trip on a &self method with no lock, so two concurrent saves race and one write is silently lost; separately, the type is named 'SqliteStorage' and re-exported at the crate root but uses no SQL database at all \u2014 it is plain JSON files under a misleading name.",
+   "verify_note": "Confirmed: save_node does an unlocked whole-file read/modify/write with no lock field on the struct, and the type does no SQL (plain tokio::fs JSON). But SqliteStorage::new is never called anywhere in the crate (grep confirms zero instantiations), so the race has no live path today. Minor correction: it's re-exported at lcm/mod.rs:22, the lcm module root, not literally lib.rs's crate root.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/llm/cache.rs:28",
+   "file": "src/llm/cache.rs",
+   "line": 28,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if layer < self.k_cache.len() && self.current_len < self.max_seq_len {",
+   "explanation": "KvCache::append never increments self.current_len (it is only ever set by trim()/clear()), so this guard against exceeding max_seq_len stays permanently true and the k/v vectors can grow without bound via repeated extend_from_slice calls, defeating the documented sequence-length cap.",
+   "verify_note": "append() never increments current_len exactly as described. But grep shows zero call sites for KvCache::append anywhere in the crate, and the only plausible caller, LlmEngine::generate, explicitly discards its cache argument (`let _ = cache;`, engine.rs:36) inside an already-fake generation stub - the described unbounded growth cannot occur in the current build.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/llm/cache.rs:127",
+   "file": "src/llm/cache.rs",
+   "line": 127,
+   "severity": "low",
+   "category": "misleading",
+   "code": "// Remove oldest (first) entry",
+   "explanation": "caches is a plain HashMap<String, KvCache> with no insertion/access-order tracking, so self.caches.keys().next() returns an arbitrary entry, not the oldest one; under memory pressure this can evict an actively-used sequence's cache instead of a stale one, contrary to the comment and the eviction policy the function name implies.",
+   "verify_note": "Confirmed: caches.keys().next() is arbitrary HashMap order, not oldest-first, exactly as described. But CacheManager::evict_if_needed has zero call sites anywhere in the crate and lives in the same non-functional FrankenTorch stub as finding 22 (LlmEngine::generate discards its cache arg), so it cannot evict anything in the current build.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/llm/client.rs:2172",
+   "file": "src/llm/client.rs",
+   "line": 2172,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let usage = Usage::default();",
+   "explanation": "Ollama's non-streaming `/api/chat` response does carry `prompt_eval_count`/`eval_count` (streaming.rs's `ollama_ndjson_events` correctly extracts the same fields), so the comment above this line ('Ollama doesn't provide token counts in the same format') is false and every non-streaming `chat()` call through Ollama reports total_tokens=0. This zero flows into `LlmMetrics`, `control_loop_metrics`, and `charge_active_provider_response_budget`, so cost/usage accounting and any token-based budget gate is silently wrong for the Ollama provider.",
+   "verify_note": "Line matches exactly (client.rs:2172). streaming.rs's ollama_ndjson_events (same file's sibling path for the identical Ollama endpoint) extracts prompt_eval_count/eval_count from the very same top-level JSON shape, but parse_ollama_response ignores those fields entirely and hardcodes Usage::default(), so the comment is false and non-streaming Ollama usage is always zero, flowing into LlmMetrics/ch",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/llm/engine.rs:39",
+   "file": "src/llm/engine.rs",
+   "line": 39,
+   "severity": "low",
+   "category": "stub-or-fake",
+   "code": "let response = format!(\"Generated response for: {}\", &prompt[..prompt.len().min(50)]); Ok(response)",
+   "explanation": "`LlmEngine::generate` (and the `FrankenTorch`/`ModelServer` stack built on it, per `mod.rs`) fabricates a canned echo string instead of performing inference, under a module doc comment ('Production LLM Integration ... Multi-provider LLM client'); confirmed dead in production (main.rs constructs `ModelServer` but only does `let _ = &self.services.llm_server;`), so this fake-success path currently cannot mislead a caller but remains shipped as if it were real.",
+   "verify_note": "Quoted code matches lines 39-42 (format! + prompt slice, then Ok(response)). main.rs:1053 confirms `let _ = &self.services.llm_server;` is the only use of the constructed ModelServer, and process_queue/add_model are never called \u2014 the fake-echo path is dead in production exactly as claimed. Minor nuance: the \"Production LLM Integration\" doc comment lives on llm/mod.rs, not on engine.rs itself (whi",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/llm/engine.rs:128",
+   "file": "src/llm/engine.rs",
+   "line": 128,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "Some(Box::leak(word.into_boxed_str()))",
+   "explanation": "`StreamingGenerator::next_token` permanently leaks the boxed word on every completed token via `Box::leak`, and the type is never constructed or referenced anywhere in the codebase (grep across src/, crates/, tests/, benches/ found only its own definition) \u2014 dead code that would leak memory unboundedly in a hot streaming loop if it were ever wired up.",
+   "verify_note": "Line matches exactly (engine.rs:128). Grep for StreamingGenerator across the snapshot src/ and the live repo's crates/ and tests/ finds only its own definition/impl block \u2014 no constructors or callers anywhere, confirming both the dead-code claim and the unbounded per-token leak if it were ever wired up.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/llm/mod.rs:244",
+   "file": "src/llm/mod.rs",
+   "line": 244,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub async fn process_queue(&mut self) { ... let _ = model.generate_with_params(&request.prompt, request.params).await; }",
+   "explanation": "`ModelServer::add_model`/`process_queue` (and the `FrankenTorch::generate` fake path they drive) are never called anywhere in the codebase \u2014 `src/main.rs` only constructs a `ModelServer` and discards a reference to it (`let _ = &self.services.llm_server;`) to silence an unused-field warning, confirming this whole entry point is unreachable production code.",
+   "verify_note": "Line and quoted body match exactly (mod.rs:244), including the inner `let _ = model.generate_with_params(...)`. Confirmed zero callers of process_queue/add_model anywhere in snapshot src/ or live crates/tests/, and main.rs:1053's `let _ = &self.services.llm_server;` is the sole touch point on the constructed ModelServer, exactly as claimed.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

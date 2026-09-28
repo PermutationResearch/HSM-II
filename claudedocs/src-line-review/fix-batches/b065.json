@@ -1,0 +1,113 @@
+{
+ "id": "b065",
+ "files": [
+  "src/company_os/mcp_registry.rs",
+  "src/company_os/mcp_transport.rs",
+  "src/company_os/memory_engine.rs",
+  "src/company_os/memory_review.rs",
+  "src/company_os/models_api.rs",
+  "src/company_os/news_digest_generation.rs",
+  "src/company_os/onboarding_contracts.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/mcp_registry.rs:538",
+   "file": "src/company_os/mcp_registry.rs",
+   "line": 538,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "\"bearer\" | \"oauth2\" => {\n            let reference = connector.credential_ref.as_deref().ok_or_else(|| {\n                bad_request(\"authenticated connector has no credential reference\")\n            })?;",
+   "explanation": "connector_config() treats auth_mode \"oauth2\" identically to \"bearer\" and requires credential_ref, but add_registry_connector (line 1064) and authenticate_registry_connector (line 1523, `\"oauth2\" if row.executor_namespace.is_some() => (\"external\", true)`) both model oauth2-via-executor_namespace as a browser-OAuth flow that explicitly does not set credential_ref. A connector that was trusted and authenticated through that intended flow will fail with \"authenticated connector has no credential reference\" the moment /connect or /discover call open_registry_session -> connector_config, instead of ever reaching a live MCP session.",
+   "verify_note": "Verified: connector_config's `\"bearer\" | \"oauth2\" =>` arm (line 538) requires credential_ref unconditionally, but add_registry_connector explicitly allows/expects oauth2 connectors to have executor_namespace set with no credential_ref, and authenticate_registry_connector sets auth_state=\"external\" for that flow (which passes connector_config's auth_state gate). Traced open_registry_session's calle",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/mcp_registry.rs:687",
+   "file": "src/company_os/mcp_registry.rs",
+   "line": 687,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "if let Err(receipt_error) = super::tool_catalog::record_governed_receipt_tx(...).await\n    {\n        tracing::warn!(... \"MCP de-trust receipt could not be recorded\");\n    }\n    Ok(())",
+   "explanation": "de_trust_registry_connector_tx already committed the UPDATE that flips trust_state to 'untrusted' (and possibly auth_state to 'error') in the same transaction, but if writing the corresponding governed receipt fails, the function only logs a warning and returns Ok(()), so the transaction still commits with a security-relevant trust downgrade that has no audit event. Every other governed write in this file (add/patch/delete/trust/authenticate/promote) propagates a receipt failure with `?` instead of swallowing it, so this is the one path where the append-only ledger's completeness guarantee can silently break.",
+   "verify_note": "Verified de_trust_registry_connector_tx (lines 642-696): the trust-downgrade UPDATE executes on the shared `tx`, then a failed record_governed_receipt_tx is only logged via tracing::warn! and the function still returns Ok(()); all 4 call sites proceed to commit that same transaction afterward regardless. Confirmed this is the only record_governed_receipt_tx call in the file using this catch-and-lo",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/mcp_registry.rs:1250",
+   "file": "src/company_os/mcp_registry.rs",
+   "line": 1250,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "source_digest  = CASE WHEN $4 IS NULL THEN source_digest ELSE\n                    'sha256:' || encode(digest(\n                        concat_ws(E'\\\\n', connector_key, transport, $4,\n                                  COALESCE(command, ''), a",
+   "explanation": "patch_registry_connector recomputes source_digest with a raw-SQL concat_ws formula over (connector_key, transport, endpoint_url, command, args), which is a completely different hash construction from the canonical Rust source_descriptor_digest() (JSON of registry_name/source_version/transport/endpoint_url/command/args) used by add_registry_connector, install_from_directory, and directory_entry_from. Both are called \"source_digest\" and both gate `trust_registry_connector`'s optimistic fence, but a future change to one formula (e.g. adding a field to the digest for stronger fencing) will silently miss the other, since nothing ties them together.",
+   "verify_note": "Verified: patch_registry_connector's raw SQL (line 1250) recomputes source_digest via sha256(concat_ws('\\n', connector_key, transport, endpoint_url, command, args)), while source_descriptor_digest() (Rust, used by add/install) hashes JSON of {registry_name, source_version, transport, endpoint_url, command, args} \u2014 genuinely different formulas/inputs, both called source_digest. Traced every consume",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/mcp_transport.rs:222",
+   "file": "src/company_os/mcp_transport.rs",
+   "line": 222,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if line.len() > MCP_MAX_RESULT_BYTES {\n        return Err(format!(\n            \"MCP server line exceeds the {MCP_MAX_RESULT_BYTES}-byte bound\"\n        ));\n    }",
+   "explanation": "`line` includes the trailing `\\n` delimiter consumed by `read_until`, so a legitimate stdio line whose content is exactly MCP_MAX_RESULT_BYTES bytes (excluding the newline) has line.len() == MCP_MAX_RESULT_BYTES + 1 and is spuriously rejected as over-bound. The doc comment and module header claim every stdio line is \"capped at MCP_MAX_RESULT_BYTES\"; the effective content cap is actually MCP_MAX_RESULT_BYTES - 1.",
+   "verify_note": "Verified: stdio_read_line's `line` (from read_until(b'\\n', ...)) includes the trailing newline delimiter when present, and the bound check `line.len() > MCP_MAX_RESULT_BYTES` (line 222) therefore rejects a legitimate line whose content is exactly MCP_MAX_RESULT_BYTES bytes, since line.len() is then MCP_MAX_RESULT_BYTES+1. The module doc (line 22) claims lines are \"capped at MCP_MAX_RESULT_BYTES\"; ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/memory_engine.rs:689",
+   "file": "src/company_os/memory_engine.rs",
+   "line": 689,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "'<' => in_tag = true,\n            '>' => in_tag = false,\n            _ if !in_tag => out.push(ch),\n            _ => {}",
+   "explanation": "strip_html_tags treats every '<' as opening a tag with no way to recover except a later literal '>': real-world/malformed HTML containing an unescaped '<' in visible text (common, e.g. \"a<b\" in inline script/math text) latches in_tag=true and silently drops all subsequent page content as if it were inside a tag until the next stray '>' happens to appear, with no bound on how much text is lost. This runs on arbitrary fetched web pages via extract_text_from_web, so it can silently corrupt ingested memory content rather than erroring.",
+   "verify_note": "Confirmed: strip_html_tags is the sole HTML handler for raw fetched web bytes (line 956, gated only on content-type containing \"html\") and for .html/.htm files (line 992), with no <script>/<style> exclusion, no escaping/entity handling, and no test coverage of this edge case, so an unescaped '<' in visible or inline-script text latches in_tag until the next stray '>' and silently drops arbitrary s",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/memory_review.rs:255",
+   "file": "src/company_os/memory_review.rs",
+   "line": 255,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = sqlx::query(",
+   "explanation": "The best-effort audit-log insert recording a memory-review refusal (self-review, anonymous caller, stale parent, etc.) is discarded with `let _ =` and no fallback logging on failure, unlike comparable discarded writes elsewhere in this codebase that at least `tracing::warn!`; a transient DB error here silently loses the governance receipt for a security-relevant refusal that several tests in memory_review_tests.rs rely on being present.",
+   "verify_note": "memory_review.rs:255-262 discards the governance_events insert with let _ = and no tracing::warn, unlike the codebase's own established pattern for refusal/governance receipts (e.g. http_worker.rs:4762 governance refusal receipt append failed, agents.rs:1432); memory_review_tests.rs lines 305, 431 and 471 assert exact counts of governance_events_stored rows with action=memory_review_refused, confi",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/models_api.rs:108",
+   "file": "src/company_os/models_api.rs",
+   "line": 108,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "let provider = body.provider_key.trim().to_ascii_lowercase();",
+   "explanation": "The doc comment says this endpoint \"may probe the operator-supplied provider/model so the settings UI can report whether credentials work\", but `provider` is only validated and echoed back (line 146) \u2014 it is never passed into `LlmClient::new()`/`chat()` (line 127/143), which selects among all env-configured providers with automatic failover regardless of the requested `provider_key`. The UI can therefore see `\"ok\": true, \"provider_key\": \"X\"` even though a different, unrelated provider actually answered.",
+   "verify_note": "LlmRequest (client.rs:715-722) has no provider field, and LlmClient::chat's selected_provider_indices() (client.rs:1044-1061) picks providers only from governed_model_policy/env config and the active host binding, never from an argument; post_test_model (models_api.rs:88-150) only validates/echoes provider (lines 108, 146) and never threads it into LlmClient::new()/chat() (lines 127/143), so the r",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/news_digest_generation.rs:558",
+   "file": "src/company_os/news_digest_generation.rs",
+   "line": 558,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "if let Ok(mut slot) = self.receipt.lock() { *slot = Some(receipt); }",
+   "explanation": "If the mutex is poisoned (a prior panic while holding the lock), the generation receipt (latency/token/cache metadata surfaced to the caller) is silently dropped with no log line, so the caller sees a None receipt with no indication that a panic occurred rather than an absent receipt by design.",
+   "verify_note": "Confirmed: `if let Ok(mut slot) = self.receipt.lock() { *slot = Some(receipt); }` (line 558) has no else branch and no log call anywhere in the function on the Err(poisoned) path; the downstream reader (http_companies.rs:~5946) uses the same `.lock().ok()` pattern, so a poisoned lock silently reads as an ordinary absent receipt with no distinguishing signal, though the critical section is a single",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/onboarding_contracts.rs:163",
+   "file": "src/company_os/onboarding_contracts.rs",
+   "line": 163,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "contracts[0].clone()",
+   "explanation": "find_contract indexes contracts[0] with no emptiness check, so any future caller that passes an empty slice (validate_contracts is not enforced by the type system) panics instead of returning a typed error; currently safe only because every caller sources from load_contracts_hot(), which itself bails on an empty directory.",
+   "verify_note": "find_contract (line 163) indeed indexes contracts[0] with no bounds check, and validate_contracts is not type-enforced on the input; verified all three call sites (hsm_business_pack.rs:160, http_onboarding.rs:188,731) source contracts exclusively via load_contracts_hot -> load_contracts_from_dir, which bails with anyhow::bail! when the YAML directory is empty (line ~81), so panic is currently unre",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

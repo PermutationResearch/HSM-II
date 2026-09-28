@@ -1,0 +1,122 @@
+{
+ "id": "b013",
+ "files": [
+  "src/bin/hsm_autoreason.rs",
+  "src/bin/hsm_bench.rs",
+  "src/bin/hsm_business_pack.rs",
+  "src/bin/hsm_cc_orchestrate.rs",
+  "src/bin/hsm_company_os_migrate.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/bin/hsm_autoreason.rs:174",
+   "file": "src/bin/hsm_autoreason.rs",
+   "line": 174,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": ".with_extension(path.extension().unwrap_or_default())",
+   "explanation": "For a multi-dot output such as `results.v1.json`, the stem becomes `results.v1_0`, and with_extension then replaces the `v1_0` \"extension\" to give `results.json` for every job. Multi-job runs overwrite one another and never write the requested name.",
+   "verify_note": "Confirmed hsm_autoreason.rs:164-172: for a multi-dot name like results.v1.json, file_stem() returns \"results.v1\", so the intermediate name \"results.v1_{i}\" itself contains a dot; with_extension(\"json\") then treats \"v1_{i}\" as the extension and replaces it, collapsing every job's output back to \"results.json\" and silently overwriting prior jobs. Upgraded from low to medium given the real data-loss ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_autoreason.rs:35",
+   "file": "src/bin/hsm_autoreason.rs",
+   "line": 35,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// JSONL with a string field per line (see --jsonl-field)",
+   "explanation": "It refers to a `--jsonl-field` flag that does not exist; the actual flag is `--jsonl-fields`.",
+   "verify_note": "Confirmed hsm_autoreason.rs:35 doc says \"(see --jsonl-field)\" but the actual clap flag (line 39) is jsonl_fields / --jsonl-fields; --jsonl-field does not exist.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_autoreason.rs:128",
+   "file": "src/bin/hsm_autoreason.rs",
+   "line": 128,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "for line in text.lines().take(cli.jsonl_limit) {",
+   "explanation": "take() is applied before the blank-line skip and before field extraction, so blank lines and rows without a matching field use up --jsonl-limit. The run can process fewer prompts than requested, or bail with \"Provide --prompt...\".",
+   "verify_note": "Confirmed hsm_autoreason.rs:128: `.take(cli.jsonl_limit)` is applied to the raw line iterator before the blank-line skip and extract_prompt field check, so blank/non-matching lines consume the limit budget.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_bench.rs:8",
+   "file": "src/bin/hsm_bench.rs",
+   "line": 8,
+   "severity": "low",
+   "category": "misleading",
+   "code": "//!   cargo run --bin hsm-bench -- --filter memory  # Run only matching benchmarks",
+   "explanation": "--filter does not limit which benchmarks run: bench::run_all() runs the whole suite, and line 35 only drops non-matching results afterwards.",
+   "verify_note": "Confirmed hsm_bench.rs: bench::run_all() (bench/mod.rs:762, no filter parameter) always runs the full suite; --filter only does suite.results.retain(...) afterward on the already-computed results (line 33-35).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_business_pack.rs:160",
+   "file": "src/bin/hsm_business_pack.rs",
+   "line": 160,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let selected = find_contract(&contracts, &contract, \"\");",
+   "explanation": "find_contract silently falls back to the vertical match and then contracts[0] when the id is unknown. A typo in --contract therefore evaluates a different contract and can print \"OK: all required onboarding gates satisfied\" with exit 0; the binary never checks that selected.id matches the requested id.",
+   "verify_note": "Confirmed find_contract (onboarding_contracts.rs:140-161): unknown id falls through to vertical match on \"\" then contracts[0], and the caller (hsm_business_pack.rs:160) never checks selected.id == requested id before printing OK/exit 0.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_business_pack.rs:20",
+   "file": "src/bin/hsm_business_pack.rs",
+   "line": 20,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "PathBuf::from(env!(\"CARGO_MANIFEST_DIR\")).join(\"templates/business/starters\")",
+   "explanation": "The starter templates are located through the build machine's source path baked in at compile time. An installed or distributed binary run elsewhere reports \"starter directory missing\" for every starter.",
+   "verify_note": "Confirmed hsm_business_pack.rs:20: `env!(\"CARGO_MANIFEST_DIR\")` is baked in at compile time; a binary run on another machine or installed elsewhere hits the \"starter directory missing\" bail at line 109.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_cc_orchestrate.rs:143",
+   "file": "src/bin/hsm_cc_orchestrate.rs",
+   "line": 143,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if run.drafts.is_empty() && run.errors.iter().any(|e| e.contains(\"draft\")) {",
+   "explanation": "Failure detection depends on the error text containing \"draft\". When no agent slots are configured, the orchestrator reports \"no agent slots configured\" with zero drafts, and the binary exits 0 with no output.",
+   "verify_note": "Confirmed hsm_cc_orchestrate.rs:143: failure detection requires errors to contain the substring \"draft\", but the actual \"no agent slots configured\" error (cc_orchestrator.rs:195) doesn't contain it, so that condition is false and the binary reaches Ok(()) / exit 0 despite a total run failure. Upgraded from low to medium: an exit-0 on total failure is a real CI-gating hazard, not merely cosmetic. M",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_cc_orchestrate.rs:43",
+   "file": "src/bin/hsm_cc_orchestrate.rs",
+   "line": 43,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// Optional `HSM_HARNESS_LOG` receives turn events when set in the environment.",
+   "explanation": "This doc comment is attached to the `--json` flag, which prints the run as JSON and has nothing to do with HSM_HARNESS_LOG, so `--help` misdescribes the flag.",
+   "verify_note": "Confirmed hsm_cc_orchestrate.rs:43: the doc comment about HSM_HARNESS_LOG sits directly above the unrelated `json: bool` field, so --help misdescribes --json; HSM_HARNESS_LOG appears nowhere else in the file.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_cc_orchestrate.rs:83",
+   "file": "src/bin/hsm_cc_orchestrate.rs",
+   "line": 83,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "_ => CcCrossReviewMode::RoundRobin,",
+   "explanation": "Any unrecognized --review-mode, such as a `fullmesh` typo, silently runs round_robin; the chosen mode is echoed only in --out-json.",
+   "verify_note": "Confirmed hsm_cc_orchestrate.rs:83: `_ => CcCrossReviewMode::RoundRobin` silently accepts any unrecognized --review-mode string, and the raw (unvalidated) cli.review_mode string is only echoed back in --out-json.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_company_os_migrate.rs:12",
+   "file": "src/bin/hsm_company_os_migrate.rs",
+   "line": 12,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"HSM_COMPANY_OS_MIGRATION_DATABASE_URL is required (development may explicitly use HSM_COMPANY_OS_DATABASE_URL)\"",
+   "explanation": "connect_optional_for_migration explicitly refuses the runtime URL as a fallback (\"runtime credentials are never a fallback\"). Following this hint by setting only HSM_COMPANY_OS_DATABASE_URL just produces a different error.",
+   "verify_note": "Confirmed hsm_company_os_migrate.rs:12 and connect_optional_for_migration (crates/company-os-core/src/database.rs:79-91): the early-None path requires both URLs unset, but once only HSM_COMPANY_OS_DATABASE_URL is set, it falls through to `migration_url.ok_or_else(...)` and produces the different \"migration requires HSM_COMPANY_OS_MIGRATION_DATABASE_URL; runtime credentials are never a fallback\" er",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

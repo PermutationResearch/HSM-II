@@ -1,0 +1,98 @@
+{
+ "batch": "b016",
+ "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+ "results": [
+  {
+   "id": "src/bin/hsm_dream_snapshot_dedupe.rs:61",
+   "status": "FIXED",
+   "change": "Reworded the module doc comment and the REASON ledger-reason constant to say the tool retires duplicate dream_engine-sourced memory rows sharing (company, title, body), not specifically \"Dream routing snapshot\" rows, since the SQL filters only on source='dream_engine' with no title predicate.",
+   "invariant": "No behavior change; the fix assumes the SQL's actual scope (any title, source='dream_engine') is intentional and only the description was wrong. Grepped for other references to the old REASON string; none found.",
+   "note": "Text-only fix per policy (misleading comment, not behavior)."
+  },
+  {
+   "id": "src/bin/hsm_eval.rs:177",
+   "status": "FIXED",
+   "change": "Replaced the unreachable-to-disable `write_runs_index: bool` (default_value_t=true, clap infers ArgAction::SetTrue regardless) with `no_write_runs_index: bool` (default false), matching this same file's existing `hsm_no_memory`/`hsm_no_session_compaction` opt-out convention, and inverted the one call site.",
+   "invariant": "Assumes no external script invokes `--write-runs-index` today; grepped scripts/tests/docs in the repo and found none, and the old flag was a no-op (always true) so nothing could have depended on setting it.",
+   "note": "CLI surface changes from --write-runs-index (nonfunctional) to --no-write-runs-index (functional)."
+  },
+  {
+   "id": "src/bin/hsm_eval.rs:194",
+   "status": "FIXED",
+   "change": "In resolve_suites, deferred --limit (now passed as None into filter_tasks) until after the --task-domain retain() pass, then apply the truncate afterward with its own suite-empty check, so --limit no longer truncates before domain filtering can run.",
+   "invariant": "Assumes filter_tasks' contract (name-prefix filter + optional truncate, order-preserving) is unchanged; only call-site ordering moved. filter_tasks lives in src/eval/suites.rs (not in this batch) and was not edited.",
+   "note": "Self-contained fix inside hsm_eval.rs; no cross-file change needed."
+  },
+  {
+   "id": "src/bin/hsm_eval.rs:546",
+   "status": "NEEDS_CROSS_FILE",
+   "change": "Gated the paired-compaction-collector block on `!cli.baseline_only` so --baseline-only no longer silently overrides that flag, and moved turns_hsm.jsonl / turns_baseline.jsonl writes to run whenever hsm_metrics/baseline_metrics exist respectively (covering both the paired and direct-run paths), with the manifest's rel_paths now conditioned on cli.hsm_only/cli.baseline_only instead of unconditionally claiming both files exist. The direct and paired turn-metric JSONL writes are fixed, and both --baseline-only and --hsm-only now skip the paired collector. The paired collector still does not expose trace, memory-graph, or calibration artifacts, so those manifest paths remain unavailable in paired mode.",
+   "invariant": "Assumes RunnerMetrics from the paired collector (compacted_metrics) and the direct run (m) are structurally interchangeable for turn-metrics serialization (verified: run_compaction_pairs returns RunnerMetrics, same type as HsmRunner::run's output).",
+   "note": "Partial: hsm_trace.jsonl, memory_graph.json and calibration.json remain unavailable under --hsm-compaction-pairs-out (paired mode), since that path never constructs the direct HsmRunner instance those exports read from (runner.export_memory_snapshot(), runner.take_traces()). Closing that gap fully would need run_compaction_pairs (src/eval/runner.rs, outside this batch) to expose equivalent data — flagging as a follow-up design question rather than guessing at a cross-file change. Required owner change: extend run_compaction_pairs in src/eval/runner.rs to return the corresponding trace/memory/calibration data (or explicitly omit those paths from the manifest in paired mode); this batch does not own runner.rs."
+  },
+  {
+   "id": "src/bin/hsm_eval.rs:600",
+   "status": "FIXED",
+   "change": "Moved the turns_baseline.jsonl write out of the exclusive \"HSM ran directly\" branch to run immediately after baseline_metrics is computed, guarded only by baseline_metrics.is_some() and art_dir.is_some(), so `--baseline-only --artifacts` now writes it (previously it wrote only when the direct HSM branch executed, which --baseline-only always skips).",
+   "invariant": "Assumes the write should happen exactly once per suite; the old in-branch write was removed to avoid a double write when baseline_metrics and a direct HSM run both occur.",
+   "note": "Same edit as hsm_eval.rs:546's turns_baseline part; the two findings share one fix."
+  },
+  {
+   "id": "src/bin/hsm_full_blend_gate.rs:286",
+   "status": "DECISION",
+   "change": "Wrapped the eval body in AssertUnwindSafe(...).catch_unwind().await (same idiom as src/company_os/worker_supervisor.rs:604) so a panic becomes an Err instead of unwinding past the cleanup DELETE, and made the cleanup DELETE best-effort (logged via eprintln! on failure) instead of using `?`, so a cleanup failure can no longer replace the real gate verdict.",
+   "invariant": "Assumes the async block's captured state (pool, corpus, embeddings, company_id) needs no true unwind-safety guarantee beyond what AssertUnwindSafe asserts — reasonable here since panics only abort local reads/writes, not shared mutable state. Assumes a stranded eval-tenant DB row is an acceptable operational cost for this direct-DB tool (not a security/ledger/money path), consistent with 'best-effort telemetry may stay best-effort' guidance.",
+   "note": "futures::FutureExt and std::panic::AssertUnwindSafe were already dependencies/std; no new dependency added. The panic and ordinary cleanup-error cases are repaired, but SIGKILL/process termination still bypasses in-process cleanup. Options: add a reviewed cleanup sweep keyed to an explicit eval-tenant marker/age; move the gate into an isolated disposable database/schema with lifecycle cleanup; or document SIGKILL leakage as an operational limitation. This requires an owner decision on DB cleanup ownership."
+  },
+  {
+   "id": "src/bin/hsm_full_blend_gate.rs:111",
+   "status": "FIXED",
+   "change": "Named the three repeated baseline literals (0.7315, 0.8360, 0.7517) as EXACT_RECALL_AT_10_BASELINE / EXACT_HIT_AT_10_BASELINE / SEMANTIC_RECALL_AT_10_BASELINE constants (matching the AUTO_*_FLOOR naming convention already imported) and replaced all 6 call sites (both the --exact-only early-return and the full run) to reference them; values unchanged.",
+   "invariant": "Values are historical recorded baselines, not derived, so only naming changed, not the numbers themselves.",
+   "note": "The drift risk against full_blend_bench.rs's own duplicated test thresholds (mentioned in the finding) is a separate file this batch doesn't own; no change made there."
+  },
+  {
+   "id": "src/bin/hsm_hil_eval.rs:456",
+   "status": "FIXED",
+   "change": "Built the reqwest Client with a default Authorization: Bearer <token> header, sourced from HSM_COMPANY_API_BEARER_TOKEN / HSM_COMPANY_API_TOKEN (same env vars and fallback order hsm_inbox_ingest.rs already reads for the same server), applied via ClientBuilder::default_headers so both resolve_company_id and every agent_chat_call automatically carry it.",
+   "invariant": "Assumes the server's require_company_api_transport bearer check (src/company_os/http_ops.rs) is satisfied by a correctly formed Authorization header on every request from this client; HeaderValue::from_str is fallible and mapped to an anyhow error via .context(...) if the token contains invalid header bytes.",
+   "note": "No CLI flag added; token stays out of argv/shell history, matching hsm_inbox_ingest's convention of reading it from env only."
+  },
+  {
+   "id": "src/bin/hsm_hil_eval.rs:468",
+   "status": "FIXED",
+   "change": "Swapped answer_query's arguments so the real task prompt drives retrieval as `user_prompt` (with empty session_history, `&[]`) instead of being buried in session_history behind the generic literal \"Answer the task.\", matching the sibling call sites in hsm_native_eval.rs/hsm_longmemeval.rs; and now propagate the discarded error slot via `if let Some(err) = err { anyhow::bail!(\"{err}\"); }` so a failed LLM call surfaces as Err and the caller's \"[ERROR: eval-runner failed: ...]\" marker fires correctly instead of every failure silently becoming Ok(response).",
+   "invariant": "Assumes answer_query's contract (user_prompt drives expand_temporal_query/build_ranked_context, session_history is prior turns) is as documented in src/eval/runner.rs; verified against two other in-repo callers using the identical &[]/&prompt/error-propagation pattern.",
+   "note": "Removed the now-unused `Message` import (its only use was the removed Message::user(prompt) call)."
+  },
+  {
+   "id": "src/bin/hsm_hil_eval.rs:564",
+   "status": "FIXED",
+   "change": "Moved `total_questions += 1` to fire as soon as is_ask_attempt() is true, before the is_specific_question() gate, so a broad/noisy question that costs a turn is now counted in the denominator instead of being skipped by the `continue` before it was ever counted.",
+   "invariant": "Assumes question_precision's intended semantics are relevant_questions/all_attempted_questions (including rejected-as-too-broad ones); this is what the surrounding metric naming and the finding's explanation both indicate.",
+   "note": "No other reader of total_questions before this point in the loop; safe to move."
+  },
+  {
+   "id": "src/bin/hsm_hil_eval.rs:628",
+   "status": "FIXED",
+   "change": "Special-cased ask_f1 = 1.0 when total_questions == 0 && blockers_total == 0 (perfect no-ask behavior: nothing to ask, nothing asked), bypassing the generic f1(precision, recall) formula which would otherwise return 0.0 via its precision<=0.0 guard.",
+   "invariant": "f1() itself is unchanged (only one caller in the whole crate, confirmed by grep) since narrowing it to special-case 0/0 inputs would silently change semantics for any future caller; the special case lives at the one call site instead.",
+   "note": "All other precision/recall/f1 cases unaffected."
+  },
+  {
+   "id": "src/bin/hsm_inbox_ingest.rs:177",
+   "status": "FIXED",
+   "change": "Replaced `response.text().await` + `.chars().take(MAX_ERROR_BYTES)` with a chunked read (`response.chunk().await` in a loop, same idiom as the private read_response_preview helper in src/company_os/agent_transport_adapter.rs) that stops as soon as MAX_ERROR_BYTES actual bytes have accumulated, then decodes with String::from_utf8_lossy so a truncation mid-codepoint can't panic.",
+   "invariant": "Assumes best-effort error-body capture is fine to lossily decode (replacement chars) rather than needing exact UTF-8; `response` had to become `mut` since chunk() takes &mut self (text() took self by value).",
+   "note": "MAX_ERROR_BYTES is now a true byte cap, matching its name."
+  },
+  {
+   "id": "src/bin/hsm_inbox_ingest.rs:237",
+   "status": "FIXED",
+   "change": "Changed Cli.poll_interval from `u64` (default_value_t = 30) to `Option<u64>` (no default), so main() now does `cli.poll_interval.unwrap_or_else(|| env var or 30)`, letting an explicit `--poll-interval 30` be distinguished from \"flag not passed\" and no longer silently overridden by HSM_EMAIL_INGEST_POLL_INTERVAL.",
+   "invariant": "Assumes no script passes --poll-interval today (grepped scripts/ and found none) and that CLI-explicit should outrank the env var, matching the doc comment's stated precedence.",
+   "note": "Only two references to cli.poll_interval in the file, both updated."
+  }
+ ],
+ "compile_risks": "All edits were made by careful reading and pattern-matching against already-compiling sibling code in this same crate (never compiled/tested per the hard rules — no cargo/rustc was run). Specific risks, ranked by confidence:\n\nLOW RISK (mirrors exact, already-compiling sibling patterns):\n- hsm_full_blend_gate.rs: `AssertUnwindSafe(async { .. }).catch_unwind().await` is structurally identical to src/company_os/worker_supervisor.rs:604 (`AssertUnwindSafe((factory)()).catch_unwind().await`); `futures::FutureExt` and `std::panic::AssertUnwindSafe` are pre-existing crate/std items, no new Cargo dependency.\n- hsm_hil_eval.rs: the `&[]` / `&prompt` / `if let Some(err) = err { anyhow::bail!(...) }` answer_query pattern is copied from src/bin/hsm_native_eval.rs's already-compiling call site.\n- hsm_inbox_ingest.rs: the chunked `response.chunk().await` bounded-read loop mirrors the private `read_response_preview` helper already compiling in src/company_os/agent_transport_adapter.rs; `reqwest` Cargo.toml already enables the \"stream\" feature.\n\nMODERATE RISK (standard APIs I could not execute against this exact crate/version):\n- hsm_hil_eval.rs: `reqwest::ClientBuilder::default_headers(HeaderMap)` plus `HeaderValue::from_str(...).context(...)` and `.set_sensitive(true)` — standard reqwest/http-crate APIs, but I have no other call site in this repo to cross-check the exact incantation against reqwest 0.12's re-exports.\n- hsm_eval.rs: the manifest's `turns_baseline_jsonl`/`turns_hsm_jsonl` fields are `Option<String>` in src/eval/artifacts.rs::ArtifactPaths (confirmed by reading that struct), so the new `if cli.hsm_only { None } else { Some(...) }` conditionals type-check against that field type as read; I did not re-verify after editing since I don't own that file.\n- hsm_eval.rs: passing `None` as the third argument to `filter_tasks(&mut s.tasks, cli.tasks.as_deref(), None)` relies on type inference against `fn filter_tasks(tasks: &mut Vec<EvalTask>, filter: Option<&str>, limit: Option<usize>)` (read directly from src/eval/suites.rs) — should infer fine but wasn't compiled.\n\nTwo CLI-surface changes with no compile risk but a behavior-visible diff: hsm_eval.rs's `--write-runs-index` became `--no-write-runs-index`, and hsm_inbox_ingest.rs's `--poll-interval` changed from a `u64` with a printed default in `--help` to an `Option<u64>` with no printed default. Grepped scripts/tests/docs in the repo for both flag names; found no external callers of either."
+}

@@ -1,0 +1,63 @@
+{
+  "batch": "b017",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/bin/hsm_longmemeval.rs:231",
+      "verdict": "WRONG_STATUS",
+      "note": "Only the comment was corrected; the temporal marker list still includes benchmark-specific non-temporal nouns and the test can remain overfit. This needs an owner decision on the intended extractor/evaluation scope.",
+      "repair": "Reclassified as DECISION in b017.fix.json and recorded options to remove the nouns, validate on held-out sessions, or report the heuristic as benchmark-specific. No behavior change without that choice."
+    },
+    {
+      "id": "src/bin/hsm_longmemeval.rs:286",
+      "verdict": "OK",
+      "note": "The diff fixes the reported issue in the owned file. The temporal-token boundary logic, retry/error propagation, prompt wording, or remaining-count math matches the surrounding input/output contract."
+    },
+    {
+      "id": "src/bin/hsm_longmemeval.rs:632",
+      "verdict": "INCOMPLETE",
+      "note": "The initial fix bypassed the verifier for empty strings and classified retryable provider failures, but a non-retryable `[ERROR: ...]` response still went through the verifier and could be relabeled as an abstention.",
+      "repair": "Skip verification for every response beginning `[ERROR:` (and keep the empty-response guard). Committed as d9908241 (fix(src-review): repair b017)."
+    },
+    {
+      "id": "src/bin/hsm_longmemeval.rs:757",
+      "verdict": "OK",
+      "note": "The diff fixes the reported issue in the owned file. The temporal-token boundary logic, retry/error propagation, prompt wording, or remaining-count math matches the surrounding input/output contract."
+    },
+    {
+      "id": "src/bin/hsm_longmemeval.rs:787",
+      "verdict": "OK",
+      "note": "The report correctly records the unresolved behavior as an owner decision or cross-file requirement; the listed next step is specific and no local edit is omitted."
+    },
+    {
+      "id": "src/bin/hsm_longmemeval.rs:560",
+      "verdict": "OK",
+      "note": "The report correctly records the unresolved behavior as an owner decision or cross-file requirement; the listed next step is specific and no local edit is omitted."
+    },
+    {
+      "id": "src/bin/hsm_longmemeval.rs:609",
+      "verdict": "OK",
+      "note": "The diff fixes the reported issue in the owned file. The temporal-token boundary logic, retry/error propagation, prompt wording, or remaining-count math matches the surrounding input/output contract."
+    },
+    {
+      "id": "src/bin/hsm_longmemeval_agent_chat.rs:285",
+      "verdict": "OK",
+      "note": "The diff fixes the reported issue in the owned file. The temporal-token boundary logic, retry/error propagation, prompt wording, or remaining-count math matches the surrounding input/output contract."
+    },
+    {
+      "id": "src/bin/hsm_longmemeval_agent_chat.rs:605",
+      "verdict": "OK",
+      "note": "The diff fixes the reported issue in the owned file. The temporal-token boundary logic, retry/error propagation, prompt wording, or remaining-count math matches the surrounding input/output contract."
+    },
+    {
+      "id": "src/bin/hsm_memory_embed_backfill.rs:126",
+      "verdict": "OK",
+      "note": "The diff fixes the reported issue in the owned file. The temporal-token boundary logic, retry/error propagation, prompt wording, or remaining-count math matches the surrounding input/output contract."
+    },
+    {
+      "id": "src/bin/hsm_memory_embed_backfill.rs:183",
+      "verdict": "OK",
+      "note": "The diff fixes the reported issue in the owned file. The temporal-token boundary logic, retry/error propagation, prompt wording, or remaining-count math matches the surrounding input/output contract."
+    }
+  ]
+}

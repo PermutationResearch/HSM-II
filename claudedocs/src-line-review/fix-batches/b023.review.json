@@ -1,0 +1,79 @@
+{
+  "batch": "b023",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/bin/teamd.rs:153",
+      "verdict": "OK",
+      "note": "The route mount is public, but the owned registration handler is outside this batch; assigning Free plans and protecting upgrades require the team_api/tenant contract. NEEDS_CROSS_FILE is precise, and unauthenticated self-service signup/flood controls remain an owner decision."
+    },
+    {
+      "id": "src/bin/teamd.rs:223",
+      "verdict": "INCOMPLETE",
+      "note": "The initial graceful-shutdown callback flushed immediately when the signal arrived, before Axum drained in-flight requests; those handlers could increment usage after the final snapshot.",
+      "repair": "Moved the final UsageTracker flush after axum::serve completes its graceful drain; flush errors remain logged."
+    },
+    {
+      "id": "src/bin/teamd.rs:10",
+      "verdict": "OK",
+      "note": "The docs now state this tenant/auth path uses file storage and does not read HSM_ROODB_URL."
+    },
+    {
+      "id": "src/bin/teamd.rs:108",
+      "verdict": "OK",
+      "note": "The custom clap parser rejects zero before start_flush_loop can pass it to tokio::time::interval."
+    },
+    {
+      "id": "src/bin/teamd.rs:133",
+      "verdict": "OK",
+      "note": "Both orchestrator lookup errors and save errors are logged with tenant context; missing member behavior is unrelated to the cited silent failures."
+    },
+    {
+      "id": "src/cass/context.rs:107",
+      "verdict": "INCOMPLETE",
+      "note": "Reversing the containment direction only helps when the user message literally contains a generated opaque ID; ordinary goal wording still cannot match gen_001, and sibling keyword tests against IDs remain dead.",
+      "repair": "Reclassified the semantic matching remainder to NEEDS_CROSS_FILE; pass skill title/tags into the scorer rather than guessing from the opaque ID."
+    },
+    {
+      "id": "src/cass/context.rs:177",
+      "verdict": "OK",
+      "note": "The type is public and re-exported, so the private vestigial-code deletion rule does not apply; owner options are recorded as DECISION."
+    },
+    {
+      "id": "src/cass/embedding.rs:153",
+      "verdict": "OK",
+      "note": "Dimension hashing avoids 64-bit repetition and signed contributions remove the uniform nonnegative bias. Remaining first-token weighting is identified as a heuristic rather than an unverified fix."
+    },
+    {
+      "id": "src/cass/mod.rs:93",
+      "verdict": "OK",
+      "note": "The comment now accurately describes centrality and disclaims the success signal that the graph does not use."
+    },
+    {
+      "id": "src/cass/mod.rs:113",
+      "verdict": "OK",
+      "note": "Ranking uses the combined score while the public semantic_score field receives raw cosine similarity."
+    },
+    {
+      "id": "src/cass/mod.rs:218",
+      "verdict": "INCOMPLETE",
+      "note": "The cited embedding SQL is parameterized, but semantic_graph::persist in the same CASS persistence flow still interpolated edge strings with the same incorrect manual escaping. Keeping the first pooled connection alive while acquiring another could also deadlock a one-connection pool.",
+      "repair": "Parameterized semantic graph edge inserts too, and dropped the embedding connection before the graph persistence method acquires its own pooled connection."
+    },
+    {
+      "id": "src/cass/semantic_graph.rs:238",
+      "verdict": "OK",
+      "note": "No path is recorded and the goal is unused, so returning None removes the fabricated chain; callers handle None as no composition found."
+    },
+    {
+      "id": "src/cass/semantic_graph.rs:316",
+      "verdict": "OK",
+      "note": "Edges are currently all undirected similarity edges, so both endpoints are valid neighbors. Degree is precomputed and the pass is O(nodes*edges), eliminating the inner full-edge rescan."
+    },
+    {
+      "id": "src/cass/semantic_graph.rs:166",
+      "verdict": "OK",
+      "note": "boost_skill has a caller, so deleting it as dead code would be incorrect; wiring or removal is properly left as DECISION."
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "batch": "b084",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/dks/stigmergic_entity.rs:379","verdict":"OK","note":"The methods do not report success: None becomes no action in the public Vec result. The repair correctly records that adding cooperation requires real population-level partner identity; no synthetic edge is appropriate."},
+    {"id":"src/dks/stigmergic_entity.rs:684","verdict":"OK","note":"Replicator::metabolize applies only to active entities, clamps the gain and storage maximum, and uses the existing efficiency factor. No new energy API was assumed."},
+    {"id":"src/dks/stigmergic_entity.rs:249","verdict":"INCOMPLETE","note":"The length guard fixed the one-element case but still allowed duplicate participants when the last two recorded positions were equal.","repair":"Return None when current == previous as well as when fewer than two positions exist; committed as a0a8c8dc (fix(src-review): repair b084)."},
+    {"id":"src/dks/stigmergic_entity.rs:454","verdict":"OK","note":"The cited variants are publicly constructible and the containing cognitive_state field is public, so downstream callers can reach these arms despite no internal transition assigning them."},
+    {"id":"src/dream/crystallize.rs:110","verdict":"OK","note":"Overlap now uses the longer length denominator, correctly penalizing partial matches, and the obsolete min_len variable was removed."},
+    {"id":"src/email/client.rs:130","verdict":"OK","note":"send now returns an error when SMTP is unavailable, so callers cannot mistake a log message for delivery success."},
+    {"id":"src/email/ladybug_storage.rs:143","verdict":"OK","note":"Unused belief construction is gone, imports are no longer needed, and the method docs now accurately describe local JSON persistence."},
+    {"id":"src/email/memory.rs:58","verdict":"OK","note":"The non-semantic byte histogram has been removed; the same public method now returns an explicit unavailable error, and module/type docs no longer claim semantic indexing."},
+    {"id":"src/email/responder.rs:5","verdict":"OK","note":"Module and type docs accurately describe substring-selected hardcoded templates; runtime behavior is unchanged."},
+    {"id":"src/embed_cache.rs:106","verdict":"OK","note":"Reload parses the exact hex key emitted by save_to_disk, restoring lookup identity; malformed encodings are ignored."},
+    {"id":"src/embedded_graph_store.rs:301","verdict":"OK","note":"create_new is atomic on the lock path and maps only AlreadyExists to the locked condition; other I/O errors propagate."},
+    {"id":"src/embedding_index.rs:129","verdict":"OK","note":"The provided threshold now applies on both code paths, and docs disclose that large-index candidates are an arbitrary bounded prefix rather than true LSH. A genuine scalable ANN strategy remains an owner decision, not a false capability claim."},
+    {"id":"src/eval/compounding.rs:376","verdict":"OK","note":"NEEDS_CROSS_FILE is appropriate: the epoch currently reports zero, and producing a real prompt-token metric requires usage accounting in OllamaClient, outside this batch's owned files. The record names the exact follow-up."},
+    {"id":"src/eval/memory_graph.rs:1154","verdict":"OK","note":"A newly recorded supersession relation now resolves to the older fact object it replaces; unresolved references remain classified as additions. The old target can legitimately be incident to another entity."}
+  ]
+}

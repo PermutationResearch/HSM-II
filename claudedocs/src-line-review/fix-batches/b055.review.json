@@ -1,0 +1,9 @@
+{
+  "batch": "b055",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/executable_plan_runtime.rs:467","verdict":"OK","note":"Both execute and resume compute their real result before lock cleanup; rollback failure now logs and cannot mask that result. The dropped lock transaction still releases its transaction-scoped advisory lock on rollback or connection loss."},
+    {"id":"src/company_os/execution_controller.rs:1415","verdict":"OK","note":"The private dispatch path and its environment helpers have zero remaining callers; the retired backend route already returns 410. The still-used URL parser was retained."},
+    {"id":"src/company_os/execution_controller.rs:3258","verdict":"OK","note":"DECISION is justified by the explicit no-new-tests handoff constraint: these source-order checks currently cover invariants not all exercised behaviorally. Removing them without replacements would weaken concurrency coverage; the exact replacement options are recorded."}
+  ]
+}

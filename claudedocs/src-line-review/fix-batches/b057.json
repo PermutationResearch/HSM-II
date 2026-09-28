@@ -1,0 +1,147 @@
+{
+ "id": "b057",
+ "files": [
+  "src/company_os/extension_platform.rs",
+  "src/company_os/extension_transport.rs",
+  "src/company_os/extension_trust.rs",
+  "src/company_os/fleet_telemetry.rs",
+  "src/company_os/flywheel_calibration.rs",
+  "src/company_os/flywheel_context.rs",
+  "src/company_os/flywheel_dynamics.rs",
+  "src/company_os/flywheel_dynamics/outcome_attribution.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/extension_platform.rs:284",
+   "file": "src/company_os/extension_platform.rs",
+   "line": 284,
+   "severity": "medium",
+   "category": "security",
+   "code": "fn redact_key(key: &str) -> bool {",
+   "explanation": "The credential-redaction allowlist only matches exact spellings such as secret_value/secretvalue and private_key/privatekey plus a 'credential' substring; a manifest field literally named secret, apikey, api_key, or clientSecret is not caught and passes through safe_manifest() unredacted into the desktop-facing inspection/debug/mcp-declaration JSON returned to any company reader.",
+   "verify_note": "Quote matches exactly at line 284; the allowlist (secret_value/secretvalue, private_key/privatekey, plus a 'credential' substring) indeed misses secret, apikey, api_key, and clientSecret (lowercased 'clientsecret'). safe_manifest recurses into arbitrary Values including free-form fields like ExtensionUiSetting.default, and its output is served verbatim by inspect_extension/debug/mcp-declaration ro",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/extension_platform.rs:391",
+   "file": "src/company_os/extension_platform.rs",
+   "line": 391,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "return candidate == prefix || candidate.starts_with(&format!(\"{major}.\"));",
+   "explanation": "For a caret constraint like ^0.2.3, semver specifies that major version 0 only allows patch-level compatibility, but this matches any candidate whose major segment is 0, so a 0.9.9 dependency wrongly satisfies ^0.2.3. The same function also gates the 'enable' lifecycle transition in extension_registry.rs (dependency_version_satisfies call there), so an extension can be moved to trusted despite an incompatible pre-1.0 dependency.",
+   "verify_note": "Quote matches exactly at line 391. For constraint ^0.2.3, prefix=\"0.2.3\" and major=\"0\", so candidate.starts_with(\"0.\") accepts any 0.x.y (e.g. 0.9.9), which is wrong under semver caret semantics where 0.x ranges are patch-only; existing tests (lines 1553-1558) only exercise major>=1 cases, and the same function gates the enable->trusted lifecycle transition via dependency_version_satisfies in exte",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/extension_platform.rs:1374",
+   "file": "src/company_os/extension_platform.rs",
+   "line": 1374,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"ok\": true,",
+   "explanation": "omp_health() always reports ok: true regardless of enabled/configured/extensionRootPresent, unlike the sibling harness_health() whose ok field genuinely reflects state; an operator reading the extension doctor endpoint sees 'ok' even when OMP is not_configured or disabled.",
+   "verify_note": "Quote matches exactly at line 1374 inside omp_health(); it hardcodes \"ok\": true regardless of the enabled/configured/root_present values it computes on the same lines, while the sibling harness_health() just above it sets \"ok\": enabled, genuinely reflecting state.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/extension_transport.rs:1478",
+   "file": "src/company_os/extension_transport.rs",
+   "line": 1478,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "let result = tokio::select! {",
+   "explanation": "Racing `dispatch_invocation` (which can commit a DatabaseMutation/ExternalMutation/FinancialEffect/DestructiveEffect inside a transaction) against `cancel_rx.changed()` means a client-issued cancel that resolves first drops the dispatch future mid-flight and returns 'invocation cancelled' to the caller even if the underlying commit had already been sent to Postgres. Because callers then see this as an error, the transport-level session removes the invocation from its dedup map on any error (lines 667-674 in this file), so a retry with the same invocation id can re-execute an effect that may have already taken place.",
+   "verify_note": "Line 1478 matches exactly; dispatch_invocation (line 1120) fans out to dispatch_effect_transition_with_token, dispatch_exec_request_with_token etc., which do pool.begin()/UPDATE/commit inside the raced branch, and tokio::select!'s losing-future drop does not un-send bytes already flushed to Postgres. The dedup-map removal on any Err (lines 667-671, session-level invoke, close to the cited 667-674)",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/extension_trust.rs:376",
+   "file": "src/company_os/extension_trust.rs",
+   "line": 376,
+   "severity": "medium",
+   "category": "copy-paste",
+   "code": "manifest[\"extension_id\"].as_str().unwrap_or_default().to_owned(),",
+   "explanation": "`register_extension_tx` duplicates the same unwrap_or_default() weak-validation gap as `register_extension` (see the finding at line 464): a present-but-non-string extension_id/version/publisher silently becomes an empty string instead of being rejected, and this is the transaction-scoped variant used by governed HTTP command paths.",
+   "verify_note": "The full expression manifest[\"extension_id\"].as_str().unwrap_or_default().to_owned() actually starts at line 376, not 377 (377 is just the .as_str() continuation) -- near enough to confirm, with a one-line correction. register_extension_tx has the identical presence-only field check (line 341-346) feeding the same unwrap_or_default() weak-validation gap, and it is indeed the transaction-scoped var",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/extension_trust.rs:464",
+   "file": "src/company_os/extension_trust.rs",
+   "line": 464,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "manifest[\"extension_id\"].as_str().unwrap_or_default().to_string(),",
+   "explanation": "The legacy/compat manifest path only checks that extension_id/version/publisher are *present* (line ~426-433) but not that they are strings; if a field is present with a non-string JSON value, `.as_str()` returns None and `.unwrap_or_default()` silently substitutes an empty string instead of rejecting the manifest as schema drift. This lets `register_extension` durably persist a company_extensions row with an empty extension_id/version/publisher rather than failing closed.",
+   "verify_note": "Line 464 matches exactly (start of the manifest[\"extension_id\"].as_str().unwrap_or_default().to_string() expression, lines 464-467). REQUIRED_MANIFEST_FIELDS presence check (line 426-433, using manifest.get(field).is_none()) only verifies key existence, not that the value is a string, so a present-but-non-string field silently becomes \"\" instead of failing closed in register_extension.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/extension_trust.rs:693",
+   "file": "src/company_os/extension_trust.rs",
+   "line": 693,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub async fn authorize_invocation(",
+   "explanation": "This public function has no caller anywhere in the repository outside its own unit tests in this same file (confirmed by repo-wide grep), and its checks (trusted status, epoch match, kill switches) are a strict subset of what `verify_capability_token`/`verify_capability_token_tx` already perform for the live token-based invocation path.",
+   "verify_note": "Line 693 matches exactly; every call to authorize_invocation (lines 1572-1802) sits inside this same file's #[cfg(test)] mod tests (starting line 1455), and no caller exists in the live repo's crates/tests/benches either. verify_capability_token (line 1208) independently performs require_trusted_authority, an epoch-match check, and require_no_kill_switch_tx plus token/scope/grant/manifest checks -",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/fleet_telemetry.rs:125",
+   "file": "src/company_os/fleet_telemetry.rs",
+   "line": 125,
+   "severity": "low",
+   "category": "concurrency",
+   "code": "let recent: i64 = sqlx::query_scalar(\"SELECT count(*) FROM fleet_events WHERE install_id = $1 AND received_at > now() - interval '1 minute'\")...; if recent >= MAX_EVENTS_PER_MINUTE { return Err(...); }",
+   "explanation": "The per-install rate cap is enforced with a check-then-insert pattern (a plain SELECT count, then a later separate INSERT) with no lock or atomic guard, so concurrent requests from the same install_id arriving within the same instant can all read the same \"recent\" count and all pass the cap simultaneously, letting a burst of parallel requests exceed MAX_EVENTS_PER_MINUTE.",
+   "verify_note": "Lines 122-130 run a plain SELECT count(*) against fleet_events before the transaction even begins (tx starts at line 138), then insert unconditionally with no SELECT FOR UPDATE, advisory lock, or unique/DB-level cap tying the count to the insert, so concurrent requests for the same install_id can all read the same pre-cap count and all pass; this is a soft abuse-prevention cap for opt-in telemetry",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/flywheel_calibration.rs:627",
+   "file": "src/company_os/flywheel_calibration.rs",
+   "line": 627,
+   "severity": "low",
+   "category": "stub-or-fake",
+   "code": "\"rankQualityPairs\":[],",
+   "explanation": "This field is hardcoded to an empty array with no code anywhere in the module (or the rest of the crate) that ever populates it, and no test asserts anything about its contents; it reads as an unfinished placeholder shipped in a production advisory report.",
+   "verify_note": "\"rankQualityPairs\":[] at line 627 is the only occurrence of that key in the entire snapshot and the live repo (grep for rankQualityPairs/rank_quality_pairs/RankQualityPair finds nothing else); no test in the file's own test module (lines 674-1112) asserts on it, confirming it is an unpopulated placeholder.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/flywheel_context.rs:315",
+   "file": "src/company_os/flywheel_context.rs",
+   "line": 315,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "freshness: if items.iter().any(|item| item[\"freshness\"] == \"stale\") { \"mixed\".into() } else { freshness(observed_at, as_of, Duration::days(MEMORY_FRESH_DAYS)) },",
+   "explanation": "The feature-level freshness is labeled \"mixed\" whenever ANY item is stale, even if every single item is stale (0% current); the test at line 853 confirms this by asserting freshness==\"mixed\" for a memory feature containing exactly one, fully-stale item. \"mixed\" wrongly implies a blend of current and stale content when the feature may in fact be entirely stale.",
+   "verify_note": "Code at flywheel_context.rs:308-317 sets freshness=\"mixed\" whenever items.iter().any(stale), with no branch for all-stale; the test at line 853 inserts exactly one fully-stale memory row and asserts freshness==\"mixed\", proving 0%-current content is labeled the same as a genuine blend.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/flywheel_dynamics.rs:275",
+   "file": "src/company_os/flywheel_dynamics.rs",
+   "line": 275,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"eligibleReturnedDenominator\":dynamics.eligible_candidate_denominator,",
+   "explanation": "This top-level field is named as if it counts returned-and-eligible candidates, but it actually holds the total eligible candidate count (the same value exposed correctly a few lines later as exposureCoverage.eligibleCandidateDenominator); the \"Returned\" in the name misdescribes the value and could mislead a consumer comparing it against candidateExposures.",
+   "verify_note": "Line 275 assigns dynamics.eligible_candidate_denominator (sum of eligible_candidate_count, the pre-truncation total per flywheel_selector.rs, distinct from returned_candidate_count) to \"eligibleReturnedDenominator\", while the same value is exposed correctly as exposureCoverage.eligibleCandidateDenominator a few lines later -- the name is misleading but the value itself is consistent everywhere it'",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/flywheel_dynamics/outcome_attribution.rs:31",
+   "file": "src/company_os/flywheel_dynamics/outcome_attribution.rs",
+   "line": 31,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "FROM company_flywheel_exploration_outcomes($1,clock_timestamp()) outcome ... WHERE decision.decision_time>=clock_timestamp()-make_interval(days=>$2)",
+   "explanation": "clock_timestamp() is volatile and is invoked twice in the same query (once as the outcome-evaluation instant, once for the window's lower bound), so the two boundaries are not guaranteed to be the same instant, whereas the sibling load_window() query in flywheel_dynamics.rs uses the transaction-frozen now() for its window filter; in a codebase whose tests assert exact microsecond boundaries, mixing volatile clock_timestamp() calls (and mixing them with now() elsewhere in the same report) undermines the \"exact as-of\" guarantee the module's own tests rely on, even though the practical skew is negligible at day-scale windows.",
+   "verify_note": "Confirmed as described: line 31's SRF call and line 33's WHERE filter each invoke the volatile clock_timestamp() independently, unlike load_window's use of transaction-frozen now() at flywheel_dynamics.rs:86; no test in flywheel_dynamics/tests.rs asserts exact-microsecond equivalence for this path, and the reviewer's own text concedes the skew is negligible at day-scale windows, so the practical b",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

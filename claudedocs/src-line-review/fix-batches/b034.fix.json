@@ -1,0 +1,91 @@
+{
+  "batch": "b034",
+  "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+  "results": [
+    {
+      "id": "src/company_os/agent_runs.rs:209",
+      "status": "FIXED",
+      "change": "Added `AND run.meta->>'execution_mode' IN ('worker','unattended')` to both the candidate-scan query and the row-locked recheck query in reconcile_expired_desktop_runs, matching run_requires_desktop_capability's eligibility rule.",
+      "invariant": "execution_mode is set once at run creation (line ~1330) and is the same field run_requires_desktop_capability reads; a pending/attended zeron-desktop run never had a grant to lose, so it is no longer a reconciliation candidate.",
+      "note": "Verified no test in this file or elsewhere calls reconcile_expired_desktop_runs directly, so no test depends on the old over-broad scoping."
+    },
+    {
+      "id": "src/company_os/agent_runs.rs:402",
+      "status": "FIXED",
+      "change": "Deleted the #[cfg(test)]-only fn resolve_admitted_model_affinity and its doc comment; it had zero references outside its own two now-removed tests and no path from production code (real admission runs through HostModelBinding::parse).",
+      "invariant": "No other file or production path calls this function (grep confirmed all 4 references were in this file's own tests).",
+      "note": "Coupled with finding src/company_os/agent_runs.rs:3029 below; both tests that only exercised this dead function were removed in the same edit so the file still compiles."
+    },
+    {
+      "id": "src/company_os/agent_runs.rs:934",
+      "status": "FIXED",
+      "change": "Added the hyphenated \"zeron-desktop\" entry alongside the existing underscored \"zeron_desktop\" in host_external_system_requires_binding's allowlist, mirroring the identical fix already present in host_model_binding.rs:83.",
+      "invariant": "The canonical external_system value used everywhere in production (INSERT statements, reconcilers, tests) is the hyphenated \"zeron-desktop\"; to_ascii_lowercase() never converts '-' to '_', so without this arm a zeron-desktop run defaulting to execution_mode \"pending\" skipped binding_required.",
+      "note": "Left the underscored \"zeron_desktop\" entry in place since an existing test (host_harness_aliases_require_an_immutable_binding) asserts it returns true."
+    },
+    {
+      "id": "src/company_os/agent_runs.rs:1315",
+      "status": "FIXED",
+      "change": "Before re-issuing a desktop capability grant on the idempotent-retry path, look up the actor recorded on the run's own agent_run_created governance event and reject with 403 run_capability_grant_principal_mismatch if the current retrying actor differs (platform-authority principals are exempted, consistent with their elevated authority elsewhere in this file).",
+      "invariant": "Every agent_run_created event's actor column is populated at run-creation time (line ~1748) from the same authenticated `actor` string produced by revalidate_mutation_admission_tx, so comparing it against the retry's authenticated actor is an apples-to-apples principal check.",
+      "note": "Verified the one existing test exercising this idempotent-retry+grant path (governed_idempotent_retry_renews_only_a_live_runs_exact_grant) re-seeds the SAME actor name (\"grant-owner\") for both the create and retry calls, so it is unaffected by the new check."
+    },
+    {
+      "id": "src/company_os/agent_runs.rs:2722",
+      "status": "FIXED",
+      "change": "Changed `let (_, governance) = revalidate_mutation_admission_tx(...)` to capture the authenticated actor, and bound that `actor` (instead of caller-controlled body.owner_persona) as the governance_events actor column for the task_created event; owner_persona is still recorded in the event payload and the task row as before.",
+      "invariant": "revalidate_mutation_admission_tx returns the server-authenticated principal string, the same value every other *_created governance event in this file binds as its actor column.",
+      "note": "No test in this file asserts on the governance_events.actor value for this specific event, so no test needed updating."
+    },
+    {
+      "id": "src/company_os/agent_runs.rs:3029",
+      "status": "FIXED",
+      "change": "Deleted admitted_model_affinity_is_server_derived_and_never_trusts_caller_source and admitted_model_affinity_rejects_malformed_identity_without_exposing_credentials, the two tests whose only purpose was exercising the now-deleted dead resolve_admitted_model_affinity function.",
+      "invariant": "Deleting these tests together with the function they existed solely to test leaves zero references to the function, so the file still compiles; run_patch_cannot_rewrite_the_admitted_model_affinity_snapshot (a distinct, legitimate test of the real sanitize_agent_run_meta_patch function) was left untouched.",
+      "note": "Coordinated with src/company_os/agent_runs.rs:402."
+    },
+    {
+      "id": "src/company_os/agent_runs.rs:1213",
+      "status": "FIXED",
+      "change": "Moved `admission.require_company(company_id)?` to run immediately after the tenant transaction begins, before the ensure_task_in_company/ensure_agent_in_company existence probes, so a wrong-company caller always gets a uniform 403 regardless of whether the guessed task/agent UUID exists.",
+      "invariant": "VerifiedMutationAdmission::require_company is a pure in-memory comparison against the already-authenticated admission.company_id (no DB access, no side effects), so moving it earlier changes only error ordering/status for mismatched-company callers, not behavior for same-company callers.",
+      "note": "Matches the require_company-immediately-after-begin_tenant_transaction pattern already used at lines 2011, 2291, 2500, 2631 in this same file."
+    },
+    {
+      "id": "src/company_os/agent_runs.rs:1929",
+      "status": "FIXED",
+      "change": "Fixed the fallback JSON built when history_present is true but company_run_lifecycle_projection_drift returns no row: it now reports history_present:true and a distinct drift_kind \"history_projection_missing\" instead of falsely claiming history_present:false / drift_kind \"history_missing\".",
+      "invariant": "This branch is only reachable inside `if history_present {`, where the preceding EXISTS check already proved lifecycle history exists; has_drift stays true (fail-closed) per the function's documented contract, only the mislabeled diagnostic fields changed.",
+      "note": "No test currently exercises this specific edge case (history exists but the projection function returns zero rows), so no test needed updating; verified via grep that no test asserts on the literal \"history_missing\"/false pairing for this branch."
+    },
+    {
+      "id": "src/company_os/agent_runs.rs:2141",
+      "status": "FIXED",
+      "change": "In ResumePhase::Complete, added validation that replacement_run_id differs from run_id and exists as a row in the same company (400 otherwise) before it is written into resume_claim/resumed_into_run_id. Review additionally moved the already-completed claim replay ahead of replacement-id validation, preserving idempotent retries without rechecking caller input or requiring the successor row to remain present.",
+      "invariant": "New completion attempts require a distinct same-company successor run; already-completed claims return the stored result idempotently before validating new request fields.",
+      "note": "Updated the one test that fed a dangling Uuid::new_v4() as replacement_run_id (resume_claims_are_task_bound_and_reconcile_before_replay) to seed a real agent_runs row instead, so it still passes under the new validation. Review caught that validation initially preceded completed replay; repaired the ordering in the batch repair commit."
+    },
+    {
+      "id": "src/company_os/agent_runs.rs:2434",
+      "status": "FIXED",
+      "change": "Changed `let _ = self_improvement::record_failure_event(...).await;` to `if let Err(error) = ... { tracing::warn!(...) }`, logging company_id/run_id/error on failure while still not failing the already-committed request.",
+      "invariant": "record_failure_event returns Result<Option<Uuid>, sqlx::Error>; only the Err arm now logs, Ok(None) (no failure to record) and Ok(Some(_)) behavior is unchanged.",
+      "note": "Uses the same tracing::error!/warn! full-path macro style already used earlier in this file (verify_agent_run's lifecycle query error log)."
+    },
+    {
+      "id": "src/company_os/agent_runs.rs:3266",
+      "status": "FIXED",
+      "change": "Added a doc comment above agent_run_waiting_status_is_visible_in_every_operator_inbox_query and agent_run_patch_supports_compare_and_set_status_updates stating plainly that each is a static source-text regression guard, not a behavioral test, and naming the specific class of bug it cannot catch.",
+      "invariant": "No assertions or behavior changed, only clarifying comments were added, per the misleading-text fix policy (comment, not behavior).",
+      "note": "Rewriting these into real behavioral integration tests was out of scope under the \"no new tests\" hard rule, since it would require new sqlx::test fixtures exercising the actual queries; left as a DECISION-adjacent note for anyone considering that follow-up."
+    },
+    {
+      "id": "src/company_os/agent_runs/feedback_learning.rs:15",
+      "status": "FIXED",
+      "change": "Rewrote the misleading doc comment on derive_for_published_run_tx: it no longer claims to \"consume\" the blocker, and now states plainly that the query only reads it (re-reading it every call) as a fallback for when the run has no summary.",
+      "invariant": "No behavior changed (the SELECT ... FOR UPDATE OF run still only locks the run row and never updates/deletes run_feedback_events); this is a comment-only fix per policy.",
+      "note": "Confirmed via read that the function body performs no INSERT/UPDATE/DELETE against run_feedback_events, only record_published_feedback_failure_tx against the failure ledger."
+    }
+  ],
+  "compile_risks": "Could not run cargo/rustc (disk-full constraint, per hard rules). Manual risk assessment: (1) All new/changed sqlx::query_scalar calls use the same `let x: T = sqlx::query_scalar(...).bind(...).fetch_one/fetch_optional(&mut *tx).await.map_err(...)?;` pattern already used dozens of times elsewhere in this exact file, with types inferred from the `let` binding \u2014 no turbofish needed. (2) The `admission.require_company(company_id)?` reorder reuses the identical call already present 4 other times in this file with the same `(StatusCode, Json<Value>)` error type as post_agent_run's own return type, so `?` conversion is unchanged. (3) `let (actor, governance) = ...` in post_promote_feedback_to_task shadows/replaces `let (_, governance)`; verified `actor: String` is used later only at `.bind(&actor)`, matching the `.bind(&actor)` pattern used elsewhere for the same tuple destructure. (4) Deleting resolve_admitted_model_affinity plus its two dedicated tests was verified with a whole-repo grep to leave zero remaining references to the function name. (5) Brace/paren counts across both edited files are balanced (488/488 braces, 2859/2859 parens in agent_runs.rs; 6/6 and 22/22 in feedback_learning.rs) as a structural sanity check. (6) The one test whose fixture assumption I invalidated (resume_claims_are_task_bound_and_reconcile_before_replay's bare Uuid::new_v4() replacement_run_id) was updated in the same file to seed a real row; grepped the whole repo and found no other file references `replacement_run_id` or calls `resume_agent_run`/`post_agent_run`/`post_promote_feedback_to_task` directly, so no NEEDS_CROSS_FILE cases were found for this batch. None of this was compiled or type-checked in this session."
+}

@@ -1,0 +1,36 @@
+{
+  "batch": "b058",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/flywheel_selector.rs:824",
+      "verdict": "OK",
+      "note": "The tautological predicate and bind are removed; every owner/budget predicate uses the remaining $2 explicit_agent_id bind, and returned_limit is still applied by Rust truncation."
+    },
+    {
+      "id": "src/company_os/flywheel_selector/canary_tests.rs:516",
+      "verdict": "OK",
+      "note": "Comments accurately disclose that these cases test upstream filtering; they make no false assertion about pair_is_low_risk coverage and do not change test behavior."
+    },
+    {
+      "id": "src/company_os/flywheel_selector/exploration.rs:122",
+      "verdict": "OK",
+      "note": "ScoreComponent fields are strings and integers, so the fallback no longer fabricates a digest for an impossible serialization error."
+    },
+    {
+      "id": "src/company_os/gateway.rs:929",
+      "verdict": "OK",
+      "note": "The discarded transition result was not used by the SQL update; SQL still guards and performs the state change."
+    },
+    {
+      "id": "src/company_os/goal_graph.rs:349",
+      "verdict": "OK",
+      "note": "Affected rows correctly count only newly persisted edges under ON CONFLICT DO NOTHING; the input plan bounds practical counts."
+    },
+    {
+      "id": "src/company_os/governed_analytics.rs:408",
+      "verdict": "OK",
+      "note": "A present negative max age now receives an invalid-value diagnostic, while missing freshness fields retain the missing-field message."
+    }
+  ]
+}

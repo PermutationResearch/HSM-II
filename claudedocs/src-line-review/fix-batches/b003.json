@@ -1,0 +1,120 @@
+{
+ "id": "b003",
+ "files": [
+  "src/api/appliance.rs",
+  "src/api/llm_stream.rs",
+  "src/api/mod.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/api/appliance.rs:355",
+   "file": "src/api/appliance.rs",
+   "line": 355,
+   "severity": "medium",
+   "category": "security",
+   "code": "let code = body",
+   "explanation": "The exchange prefers a caller-supplied code over the callback_code captured by the state-verified callback. Once any callback has verified the state, an arbitrary authorization code can be exchanged under that flow, so the state and callback binding does nothing.",
+   "verify_note": "appliance.rs:349-355 builds `code` via `body.code...or_else(|| persisted.callback_code.clone())`, preferring the caller-supplied code over the state-verified callback_code whenever callback_verified is true, so the token exchange can be driven by an authorization code the caller supplies rather than the one bound to that state via the OAuth callback.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/api/appliance.rs:408",
+   "file": "src/api/appliance.rs",
+   "line": 408,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let _ = save_pkce_state(&state.appliance_home, &persisted).await;",
+   "explanation": "If persisting consumed=true fails, the handler still returns ok:true with the tokens and the state stays unconsumed on disk. The single-use guard at line 342 can then be bypassed to exchange again.",
+   "verify_note": "appliance.rs:401 sets persisted.consumed=true in memory, but appliance.rs:408's `let _ = save_pkce_state(...)` discards the write result; if that write fails, the on-disk state still has consumed:false, so the single-use guard at appliance.rs:342 (which reloads from disk each call) can be bypassed for a repeat exchange.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/api/appliance.rs:683",
+   "file": "src/api/appliance.rs",
+   "line": 683,
+   "severity": "medium",
+   "category": "security",
+   "code": "std::io::copy(&mut file, &mut outf).map_err(|e| e.to_string())?;",
+   "explanation": "The per-file and total unpacked limits check file.size(), which the zip header declares and the attacker controls, but io::copy is not bounded by it. A crafted archive whose header understates its size can therefore write far more than MAX_SKILL_FILE_BYTES or MAX_SKILL_UNPACKED_BYTES to disk; wrapping the reader in take(limit+1) would enforce the limit.",
+   "verify_note": "appliance.rs:663-664 checks file.size() (attacker-controlled zip header) against MAX_SKILL_FILE_BYTES, then appliance.rs:683 does an unbounded std::io::copy from the decompressing ZipFile reader, so a header that understates size while the deflate stream contains far more data bypasses both the per-file and total unpacked caps.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/api/appliance.rs:281",
+   "file": "src/api/appliance.rs",
+   "line": 281,
+   "severity": "low",
+   "category": "security",
+   "code": "\"code_verifier\": code_verifier,",
+   "explanation": "The server stores the PKCE verifier and performs the token exchange itself, yet also returns the secret verifier to the caller. This exposes it to browser, JS, and logs for no functional reason.",
+   "verify_note": "appliance.rs:281 returns \"code_verifier\": code_verifier to the caller even though the server itself performs the token exchange using its own persisted copy (appliance.rs:363), so the secret verifier is exposed to the initiating client/browser/logs for no functional need.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/api/appliance.rs:628",
+   "file": "src/api/appliance.rs",
+   "line": 628,
+   "severity": "low",
+   "category": "misleading",
+   "code": "let safe_name = sanitize_thread_id(&filename);",
+   "explanation": "The thread-id sanitizer maps '.' to '_' and appends a hash, so an upload named report.pdf is stored as report_pdf-<hash> without its extension. Tools that later look up the file by name or type will not find it.",
+   "verify_note": "sanitize_thread_id (harness/thread_workspace.rs:55-68) maps every non-alnum/-/_ character, including '.', to '_' and appends a 10-char hash; appliance.rs:628 reuses this thread-id sanitizer on an uploaded filename, so 'report.pdf' is stored as 'report_pdf-<hash>' with its extension gone.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/api/llm_stream.rs:51",
+   "file": "src/api/llm_stream.rs",
+   "line": 51,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let client = LlmClient::new().map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?;",
+   "explanation": "A fresh LlmClient per request resets the circuit breaker and per-provider concurrency permits on every call. openai_v1.rs:614-620 documents exactly this defect ('neither ever limited anything') and fixes it with shared_llm_client, but this SSE route was left unfixed.",
+   "verify_note": "llm_stream.rs:51 calls LlmClient::new() per request instead of the shared_llm_client() helper that openai_v1.rs:614-620 introduces specifically because a fresh client resets the Arc-held circuit breaker and concurrency permits every call; the SSE route was left on the old pattern.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/api/mod.rs:622",
+   "file": "src/api/mod.rs",
+   "line": 622,
+   "severity": "medium",
+   "category": "security",
+   "code": "match sqlx::PgPool::connect(&db_url).await {",
+   "explanation": "/api/health is exempt from auth (line 490), yet every call opens a brand-new Postgres pool and returns the raw connect or query error text. Unauthenticated clients can drive connection churn and read internal error details.",
+   "verify_note": "/api/health is exempted from bearer auth at mod.rs:490, yet health() (mod.rs:622) calls sqlx::PgPool::connect fresh on every request and returns the raw connect/query error text (mod.rs:623-630) to the unauthenticated caller.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/api/mod.rs:734",
+   "file": "src/api/mod.rs",
+   "line": 734,
+   "severity": "medium",
+   "category": "security",
+   "code": "let actor = req.actor.unwrap_or_else(|| \"api\".to_string());",
+   "explanation": "The approval decision's actor comes from the request body, so any holder of the shared bearer token can attribute a decision to anyone. ApprovalService::decide also writes a permanent global rule for any key, whether or not it was pending.",
+   "verify_note": "decide_approval (api/mod.rs:722-734) takes `actor` straight from the request body under a single shared bearer token (require_api_auth, mod.rs:478-505, has no per-caller identity), and ApprovalService::decide (harness/approval.rs:100-116) unconditionally writes a scope:\"global\" rule for any key regardless of whether it was ever in store.pending.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/api/mod.rs:644",
+   "file": "src/api/mod.rs",
+   "line": 644,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "let ollama_status = match reqwest::get(format!(\"{}/api/tags\", ollama_host)).await {",
+   "explanation": "The unauthenticated health probe uses reqwest::get, which has no timeout, so a blackholed OLLAMA_HOST hangs /api/health. It also reports 'degraded' whenever Ollama is absent, even on deployments that do not use it.",
+   "verify_note": "mod.rs:644 calls `reqwest::get(...)`, which builds a client with no configured timeout, on the unauthenticated /api/health path, and unconditionally reports 'degraded' whenever Ollama doesn't respond (mod.rs:655-660) regardless of whether the deployment uses Ollama.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/api/mod.rs:662",
+   "file": "src/api/mod.rs",
+   "line": 662,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "version: \"0.1.0\".to_string(),",
+   "explanation": "The health endpoint hardcodes the version string instead of using env!(\"CARGO_PKG_VERSION\"), so it never reflects the running build.",
+   "verify_note": "mod.rs:662 hardcodes version: \"0.1.0\" instead of env!(\"CARGO_PKG_VERSION\"), so /api/health never reflects the actually running build.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

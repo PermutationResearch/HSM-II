@@ -1,0 +1,83 @@
+{
+  "batch": "b016",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/bin/hsm_dream_snapshot_dedupe.rs:61",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the reported failure and preserves its surrounding artifact, HTTP, scoring, or CLI contract. I traced the changed control path and found no incompatible caller."
+    },
+    {
+      "id": "src/bin/hsm_eval.rs:177",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the reported failure and preserves its surrounding artifact, HTTP, scoring, or CLI contract. I traced the changed control path and found no incompatible caller."
+    },
+    {
+      "id": "src/bin/hsm_eval.rs:194",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the reported failure and preserves its surrounding artifact, HTTP, scoring, or CLI contract. I traced the changed control path and found no incompatible caller."
+    },
+    {
+      "id": "src/bin/hsm_eval.rs:546",
+      "verdict": "INCOMPLETE",
+      "note": "Turn JSONL artifacts and flag precedence were repaired, but paired mode still does not produce hsm_trace.jsonl, memory_graph.json, or calibration.json while the manifest may claim them. The paired collector in src/eval/runner.rs must expose those artifacts or the manifest paths must be omitted in paired mode; it is outside this batch. Also found --hsm-only was not suppressing the paired collector.",
+      "repair": "Added cli.hsm_only to the paired-collector skip condition so --hsm-only uses the direct HSM path; committed as aafd57ca. Reclassified the unowned paired-artifact outputs as NEEDS_CROSS_FILE with the proposed runner.rs/manifest change in b016.fix.json."
+    },
+    {
+      "id": "src/bin/hsm_eval.rs:546",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the reported failure and preserves its surrounding artifact, HTTP, scoring, or CLI contract. I traced the changed control path and found no incompatible caller."
+    },
+    {
+      "id": "src/bin/hsm_eval.rs:600",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the reported failure and preserves its surrounding artifact, HTTP, scoring, or CLI contract. I traced the changed control path and found no incompatible caller."
+    },
+    {
+      "id": "src/bin/hsm_full_blend_gate.rs:286",
+      "verdict": "INCOMPLETE",
+      "note": "The catch_unwind and best-effort DELETE repair panic and normal cleanup-error paths, but cannot run after SIGKILL or abrupt process termination. The finding explicitly includes kill.",
+      "repair": "Reclassified the unhandled termination cleanup as DECISION in b016.fix.json; options for an owner are a marker-based stale eval-tenant cleanup sweep or an isolated disposable database/schema. No safe in-process-only fix can guarantee cleanup after SIGKILL."
+    },
+    {
+      "id": "src/bin/hsm_full_blend_gate.rs:286",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the reported failure and preserves its surrounding artifact, HTTP, scoring, or CLI contract. I traced the changed control path and found no incompatible caller."
+    },
+    {
+      "id": "src/bin/hsm_full_blend_gate.rs:111",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the reported failure and preserves its surrounding artifact, HTTP, scoring, or CLI contract. I traced the changed control path and found no incompatible caller."
+    },
+    {
+      "id": "src/bin/hsm_hil_eval.rs:456",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the reported failure and preserves its surrounding artifact, HTTP, scoring, or CLI contract. I traced the changed control path and found no incompatible caller."
+    },
+    {
+      "id": "src/bin/hsm_hil_eval.rs:468",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the reported failure and preserves its surrounding artifact, HTTP, scoring, or CLI contract. I traced the changed control path and found no incompatible caller."
+    },
+    {
+      "id": "src/bin/hsm_hil_eval.rs:564",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the reported failure and preserves its surrounding artifact, HTTP, scoring, or CLI contract. I traced the changed control path and found no incompatible caller."
+    },
+    {
+      "id": "src/bin/hsm_hil_eval.rs:628",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the reported failure and preserves its surrounding artifact, HTTP, scoring, or CLI contract. I traced the changed control path and found no incompatible caller."
+    },
+    {
+      "id": "src/bin/hsm_inbox_ingest.rs:177",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the reported failure and preserves its surrounding artifact, HTTP, scoring, or CLI contract. I traced the changed control path and found no incompatible caller."
+    },
+    {
+      "id": "src/bin/hsm_inbox_ingest.rs:237",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the reported failure and preserves its surrounding artifact, HTTP, scoring, or CLI contract. I traced the changed control path and found no incompatible caller."
+    }
+  ]
+}

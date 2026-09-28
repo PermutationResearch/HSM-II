@@ -1,0 +1,97 @@
+{
+ "id": "b042",
+ "files": [
+  "src/company_os/coding_primitives.rs",
+  "src/company_os/coding_worker_adapter.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/coding_primitives.rs:51",
+   "file": "src/company_os/coding_primitives.rs",
+   "line": 51,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "format!(\"/workspace/trace?focus={resource_id}\"),",
+   "explanation": "Of the console pages these routes point to, only issues (and approvals) read a query param. trace?focus, files?focus&tab=evidence, playbooks?skill, agents?customer and review?conflict are never read (no searchParams.get for them in web/company-console), so 5 of 8 schemes open a generic page that ignores the id, while the result claims a resolved route and accepted_by_agentchat=true.",
+   "verify_note": "A targeted grep of web/company-console/app/workspace/{files,playbooks,review,trace,agents}/page.tsx found zero references to searchParams/useSearchParams/URLSearchParams in any of them, while issues/page.tsx does read searchParams.get(\"focus\") (lines 533, 614) and runs/[runId]/page.tsx gets its id from the dynamic route segment. That is exactly 3 working routes (task/bead via focus, run via path) ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/coding_primitives.rs:101",
+   "file": "src/company_os/coding_primitives.rs",
+   "line": 101,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "\"supportedActions\": [\"start\", \"status\", \"stop\", \"diagnostics\", \"hover\", \"references\", \"definition\", \"rename_preview\", \"code_action\"],",
+   "explanation": "Beyond start/status/stop, nothing in the repo runs an LSP diagnostics/hover/references/definition request; the only consumer of the schema is a console contract test. The lsp_bridge_request tool returns success 'LSP diagnostics request prepared' with this descriptor, even though the agentchatUtility text promises citable diagnostics.",
+   "verify_note": "coding_primitives_tools.rs's LspBridgeRequestTool::execute (lines ~309-338) only implements start/status/stop via managed-process spawn; the `_ => {}` fallthrough for diagnostics/hover/references/definition/rename_preview/code_action just returns ToolOutput::success(\"LSP {action} request prepared...\") with no JSON-RPC/textDocument call anywhere in the file. grep confirms the only other consumer of",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/coding_primitives.rs:113",
+   "file": "src/company_os/coding_primitives.rs",
+   "line": 113,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "\"supportedActions\": [\"start\", \"status\", \"stop\", \"launch\", \"attach\", \"set_breakpoint\", \"stack_trace\", \"scopes\", \"variables\", \"continue\", \"step_over\", \"evaluate\"],",
+   "explanation": "The DAP actions launch/attach/set_breakpoint/stack_trace/evaluate etc. have no implementation anywhere. dap_bridge_request reports success 'DAP stack_trace request prepared' with only this static descriptor, while agentchatUtility tells the agent to use it to inspect live state.",
+   "verify_note": "DapBridgeRequestTool::execute (coding_primitives_tools.rs lines ~376-403) mirrors the LSP tool exactly: only start/status/stop touch a real managed process, and launch/attach/set_breakpoint/stack_trace/scopes/variables/continue/step_over/evaluate all fall to `_ => {}` and return a bare \"DAP {action} request prepared\" success with no debug-adapter protocol implementation anywhere in the file.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/coding_primitives.rs:143",
+   "file": "src/company_os/coding_primitives.rs",
+   "line": 143,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "pub fn memory_checkpoint_action(action: &str, subject: &str, note: &str) -> Value {",
+   "explanation": "This only echoes its inputs into a JSON descriptor: no checkpoint, rewind, retain or recall ever happens, and `action` is not validated against allowedActions. The memory_checkpoint_action tool still reports 'memory rewind action prepared' as a success.",
+   "verify_note": "MemoryCheckpointActionTool::execute (coding_primitives_tools.rs lines 654-661) passes `action` straight through with no validation against [\"checkpoint\",\"rewind\",\"retain\",\"recall\"], and memory_checkpoint_action() (coding_primitives.rs:143-152) only builds a JSON descriptor from its inputs \u2014 no store, checkpoint, or recall logic exists anywhere in either file \u2014 yet it always reports `ToolOutput::su",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/coding_primitives.rs:37",
+   "file": "src/company_os/coding_primitives.rs",
+   "line": 37,
+   "severity": "low",
+   "category": "security",
+   "code": "let resource_id = rest.trim_matches('/').trim();",
+   "explanation": "The resource id is interpolated into console routes without percent-encoding or character validation. run://../../settings yields /workspace/runs/../../settings, and evidence://x&tab=other injects or overrides query parameters in the navigation target.",
+   "verify_note": "resource_id = rest.trim_matches('/').trim() (line 37) performs no percent-encoding or character filtering before being interpolated into route strings (lines 43-69). For \"run://../../settings\" this literally yields \"/workspace/runs/../../settings\", and for \"evidence://x&tab=other\" it yields \"...focus=x&tab=other&tab=evidence\", injecting an extra query parameter exactly as described.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/coding_worker_adapter.rs:26",
+   "file": "src/company_os/coding_worker_adapter.rs",
+   "line": 26,
+   "severity": "low",
+   "category": "misleading",
+   "code": "//! DEFERRED to later arcs of bead `hsm-typed-worker-external-lane-5dq`, NOT",
+   "explanation": "The module doc still lists the NDJSON worker spawn with exec allowlists and the http_worker re-entry wiring as deferred. coding_worker_runtime.rs now implements both on top of admit_run/AdapterSession (HSM_CODING_WORKER_EXEC_ALLOWLIST, BridgeReentry).",
+   "verify_note": "coding_worker_runtime.rs implements exactly the items coding_worker_adapter.rs:26-32 calls DEFERRED/NOT-implemented: NDJSON worker spawn with HSM_CODING_WORKER_EXEC_ALLOWLIST-gated tokio::process::Command (lines 30, 178, 699, 929), and the http_worker/register_rlm_bridge_capability wiring via the BridgeReentry ToolReentry impl (lines 1045-1152, 2710, 2915). The module doc is stale.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/coding_worker_adapter.rs:426",
+   "file": "src/company_os/coding_worker_adapter.rs",
+   "line": 426,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if self.frames_seen > self.bounds.max_frames {",
+   "explanation": "Bounds are checked after orchestrator.accept() has already advanced the validator, and on a Bounds error expected_new is not incremented. If a caller keeps ingesting, expected_new lags the orchestrator and every later frame looks like a retransmit, escaping bound accounting (the current runtime caller breaks on error, so this is latent).",
+   "verify_note": "ingest() calls self.orchestrator.accept(frame.clone()) (line 419-421) before the frames/bytes bound checks (426-436), and self.expected_new is only incremented at line 438, after those checks \u2014 so a Bounds error returns before expected_new advances even though the orchestrator already consumed the frame. coding_worker_runtime.rs:3245-3246 confirms the one production caller does `Err(error) => { st",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/coding_worker_adapter.rs:1080",
+   "file": "src/company_os/coding_worker_adapter.rs",
+   "line": 1080,
+   "severity": "low",
+   "category": "misleading",
+   "code": "// Each frame costs len(text)+32; a >8-byte text on frame 0 already",
+   "explanation": "Frame 0 is \"hello\" (5+32=37 <= 40) and does not exceed the bound. It is the second frame (8+32, cumulative 77) that trips it, so the comment misdescribes the test.",
+   "verify_note": "frame_cost() = text.len()+32 (line 336); \"hello\".len()=5 gives cost 37 (<=40, frame 0 succeeds per the test's own .unwrap()), and \"world!!!\".len()=8 gives cost 40 with cumulative 77 (>40), which is what actually trips the bound on the second ingest call. The comment's claim that frame 0 alone exceeds 40 is wrong, matching the finding exactly.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

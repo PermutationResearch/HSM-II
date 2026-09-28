@@ -1,0 +1,84 @@
+{
+ "batch": "b029",
+ "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+ "results": [
+  {
+   "id": "src/communication/swarm.rs:205",
+   "status": "FIXED",
+   "change": "Added a separate `cohesion_count` counter incremented only inside the `distance < cohesion_radius` branch, and average `cohesion` by `cohesion_count` instead of the alignment-only `neighbor_count`; alignment is now averaged in its own `if neighbor_count > 0` block and cohesion in its own `if cohesion_count > 0` block.",
+   "invariant": "Assumes callers only use `FlockingForces.cohesion`/`.alignment` as approximate steering vectors, not exact pinned values.",
+   "note": "Confirmed via grep that calculate_flocking_forces is only exercised by print-only tests in test_suite/*.rs (no exact-value assertions), so no test regression expected."
+  },
+  {
+   "id": "src/communication/swarm.rs:77",
+   "status": "FIXED",
+   "change": "retrieve_messages_limited now requeues messages that don't match the caller instead of silently discarding them, and clones Broadcast/Swarm-targeted messages back into the queue after delivery so later callers still see them; only Agent(id)-targeted matches are consumed once. The scan still stops once `limit` matches are collected, preserving the bounded-work contract.",
+   "invariant": "Assumes no other reader of SwarmCommunication::message_queue expects a matched message to vanish for everyone once retrieved.",
+   "note": "Confirmed via grep that the sole producer, CommunicationHub::send in src/communication/mod.rs, only ever pushes Target::Swarm envelopes into this queue, so in practice every message is broadcast-like and previously vanished after the first agent's retrieval -- exactly the bug described. No test exercises SwarmCommunication::retrieve_messages[_limited] directly."
+  },
+  {
+   "id": "src/communication/swarm.rs:184",
+   "status": "FIXED",
+   "change": "Replaced the misleading \"Alignment and cohesion\" comment with one stating the 'alignment' branch is a second, tighter position centroid, not heading/velocity-based flocking alignment, since this module tracks no per-agent heading or velocity.",
+   "invariant": "Comment-only, no behavior change; FlockingForces.alignment is a public struct field consumed by name elsewhere, so renaming it would be a breaking API change out of scope here.",
+   "note": "Implementing real flocking alignment would require tracking per-agent velocity/heading -- a new feature, left as a gap rather than invented."
+  },
+  {
+   "id": "src/communication/swarm.rs:301",
+   "status": "FIXED",
+   "change": "Corrected the value_at comment from \"Bilinear interpolation from nearest grid points\" to describe what the code actually does: inverse-distance weighting (1/(1+dist)) over whichever occupied cells exist in the surrounding 3x3x3 neighborhood.",
+   "invariant": "Comment-only; no behavior change.",
+   "note": "n/a"
+  },
+  {
+   "id": "src/communication/swarm.rs:342",
+   "status": "FIXED",
+   "change": "Reworded the decay() doc comment to state it only applies decay and prunes negligible values, and explicitly notes `_diffusion_rate` is stored but never read, so no diffusion happens.",
+   "invariant": "Comment-only; behavior and the unused _diffusion_rate field are unchanged.",
+   "note": "Did not remove the unused field since this finding is filed as 'misleading text', not 'dead code'; removing it would be a safe, separate follow-up."
+  },
+  {
+   "id": "src/communication/swarm.rs:395",
+   "status": "FIXED",
+   "change": "position_to_grid now applies .floor() before the `as i64` cast on all three axes, so negative and near-zero coordinates map to the correct grid cell instead of truncating toward zero.",
+   "invariant": "No caller depends on the old (buggy) cell boundaries; position_to_grid/GridCoord are private to this file with zero external references, so the only effect is which internal HashMap<GridCoord, f64> bucket a position falls into.",
+   "note": "The one existing unit test (ignores_non_finite_pheromone_strength) uses position (1.0,2.0,3.0), whose floor and truncation results are identical, so it is unaffected."
+  },
+  {
+   "id": "src/company_os/acp_refusal_recorder.rs:75",
+   "status": "DECISION",
+   "change": "No change made.",
+   "invariant": "n/a",
+   "note": "The payload's 'code' and 'reason' keys are always identical because AcpRefusalFact (crates/hsm-agent-cli/src/acp.rs) only carries one `reason: &'static str` field -- there is no separate code to populate from this file alone. Options: (a) drop the redundant 'code' key from the v1 payload schema, (b) add a distinct `code` field upstream in AcpRefusalFact/hsm-agent-cli (a cross-crate change out of this batch's scope), or (c) leave as-is since `reason` is already a short, stable identifier rather than free text, so the duplication is redundant but not incorrect. governance_events is an append-only ledger under a versioned schema (hsm.company_os.acp_refusal.v1); grepped for other readers of payload->>'code' for this schema and found none, but this file's own test (acp_authority_refusal_is_recorded_in_the_canonical_ledger) pins payload[\"code\"] == \"delegation_required\", so option (a) needs a coordinated test/schema update -- a product call, not one I should make unilaterally."
+  },
+  {
+   "id": "src/company_os/adapter_protocol.rs:17",
+   "status": "FIXED",
+   "change": "Rewrote the doc comment on canonical_execution_backend to state it normalizes to a coarse legacy sentinel family, not adapter_catalog()'s namespaced adapter_ids, and to explain that vendor CLIs are deliberately collapsed to bare \"vendor_cli\" here versus \"vendor_cli:<vendor>\" in the catalog.",
+   "invariant": "Behavior unchanged; the coarse sentinel namespace is load-bearing, not incidental.",
+   "note": "Grepped every caller (http_worker.rs, execution_controller.rs, rlm_repl.rs, agent_runs.rs) and confirmed they match against the bare sentinel strings this function already returns -- e.g. http_worker.rs:1911 literally matches \"rlm_repl\" | \"coding_worker\" | \"vendor_cli\" -- so returning adapter_catalog()'s namespaced ids instead would be a cross-file behavior change touching persisted execution_backend data in files I don't own (NEEDS_CROSS_FILE if ever wanted). The doc-only fix resolves the misleading-comment finding as filed without touching that boundary."
+  },
+  {
+   "id": "src/company_os/adaptive_retrieval.rs:363",
+   "status": "FIXED",
+   "change": "is_fully_quoted_phrase now also rejects the case where the same quote character reappears in the interior, so `\"refund\" or \"chargeback\"` is no longer treated as one fully quoted phrase; a genuinely single-quoted phrase like `\"refund policy\"` still passes.",
+   "invariant": "Private helper with callers only inside this file (classify_intent, lexical_mode_for); no external caller depends on the old first/last-char-only check.",
+   "note": "Manually traced the existing fully_quoted_lookup_remains_exact_phrase test (query \"refund policy\") against the new logic and it still passes."
+  },
+  {
+   "id": "src/company_os/adaptive_retrieval.rs:373",
+   "status": "FIXED",
+   "change": "Removed the `|| any_alphabetic` disjunct from looks_like_identifier, so a token now counts as an identifier only when it has both a digit and a separator character (-_/:.@), no longer matching ordinary words like \"covid19\", \"10am\", or \"mp3s\".",
+   "invariant": "Narrows identifier detection to separator-bearing tokens; loses detection of separator-less alphanumeric IDs (e.g. \"SKU4821\") -- a deliberate trade-off to remove the near-tautological false-positive path the finding describes.",
+   "note": "The one existing test exercising this path (exact_identifier_is_lexical_only_and_uses_full_surface, query \"incident INC-1042\") still passes: \"INC-1042\" has both a digit and a hyphen. This is a routing heuristic without eval data backing the exact new threshold (unlike the temporal-channel policy elsewhere in this file, which cites a specific benchmark artifact); flagging for awareness since the prior state's overbreadth was clearly the worse defect."
+  },
+  {
+   "id": "src/company_os/adaptive_retrieval.rs:504",
+   "status": "FIXED",
+   "change": "temporal_phrase_only is now computed from the resolved `intent == RetrievalIntent::Temporal` rather than scanning signals for a `temporal:` prefix, so an explicit intent_override of Temporal with no filter now correctly reports temporal_phrase_without_filter_ranks_on_content instead of the misleading no_temporal_intent_or_filter; also renamed the enabled-reason string from temporal_intent_or_filter to explicit_temporal_filter since only the filter (never intent alone) enables the channel under v2.",
+   "invariant": "Channel enablement is still gated solely by explicit_temporal_filter -- only the reported reason_code telemetry changes, not which channels actually run.",
+   "note": "Grepped repo-wide for the literal string temporal_intent_or_filter and found no other reference. Traced the existing tests that hit this path (comparative_order_question_..., month_scoped_order_question_... in this file, and non_temporal_questions_keep_their_routes / temporal_phrase_without_filter_ranks_on_content_only in tests/adaptive_retrieval_routing.rs) -- all use classifier-detected intent or plain non-temporal queries, none cover the intent_override:Some(Temporal)+no-filter case this fixes, so none should regress."
+  }
+ ],
+ "compile_risks": "Could not run cargo/rustc (disk-space + no-build hard rule), so all checks below are by reading, grep, and manual trace only. Residual risk areas: (1) swarm.rs retrieve_messages_limited uses `let ... else { break; }` syntax and `VecDeque::append`/`Chars::as_str()` -- all stable APIs already used elsewhere in this crate (e.g. let-else in adaptive_retrieval.rs), so compile risk is low but unverified. (2) MessageEnvelope::clone() is required in the swarm.rs fix; MessageEnvelope already derives Clone. (3) adaptive_retrieval.rs's intra-doc links `[\\`adapter_catalog\\`]`/`[\\`adapter_manifest\\`]` in adapter_protocol.rs reference functions in the same module, should resolve. (4) All renamed string literals (reason codes) and comment-only changes carry no type-level compile risk. (5) None of the changes alter any public function signature, enum variant, or error text that external files match on, based on repo-wide grep -- but grep-based verification is not a substitute for compilation, and cross-crate consumers outside src/ were not exhaustively checked beyond targeted greps."
+}

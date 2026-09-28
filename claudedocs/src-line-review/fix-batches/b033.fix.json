@@ -1,0 +1,49 @@
+{
+  "batch": "b033",
+  "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+  "results": [
+    {
+      "id": "src/company_os/agent_hooks.rs:370",
+      "status": "FIXED",
+      "change": "Changed `cap` from `i64::from(agent.budget_monthly_cents.unwrap_or(0).max(0))` to `Option<i64>` (`agent.budget_monthly_cents.map(|cents| i64::from(cents.max(0)))`), and switched the two guard conditions from `cap > 0` to `cap.is_some()` (unresolved-spend check) and `cap.is_some_and(|limit| spend.spend_cents >= limit)` (exhaustion check); `budget_cents`/`remaining_cents` in the response now derive from `cap` directly.",
+      "invariant": "A configured budget of `Some(0)` (or a PATCH-supplied negative value, clamped to 0) must freeze cost-incurring admission the same way admission_control.rs's PolicySnapshot::blocking_reason freezes it (keyed off `agent_monthly_budget_cents.is_some()`, not off the numeric value being positive); only a genuinely unconfigured (`None`) budget means unlimited.",
+      "note": "Mirrors the sibling semantics in src/company_os/admission_control.rs:167-174 exactly (`is_some()` for the unresolved-events gate, `is_some_and(spend>=limit)` for exhaustion). No callers of this private `cap` binding exist outside this function."
+    },
+    {
+      "id": "src/company_os/agent_hooks.rs:610",
+      "status": "FIXED",
+      "change": "Added `AND actor=$N` to both the existing-receipt query and the admitted-admission query in post_receipt, binding the already-revalidated `actor` for this request.",
+      "invariant": "call_id is client-chosen and not unique across principals, so matching an admission or a prior receipt must also pin the actor who created it; otherwise any SCOPE_TOOLS principal in the company could satisfy (or collide with) another agent's admission/receipt by call_id alone.",
+      "note": "Uses the same exact-match `actor=$N` idiom already used later in this same function (the consecutive-failures query at what is now line ~704) and in insert_agent_hook_event, so the actor string's canonicalization is consistent with existing comparisons in this file. NEEDS_CROSS_FILE check not required: no other file reads these governance_events rows by call_id without also filtering by actor."
+    },
+    {
+      "id": "src/company_os/agent_hooks.rs:418",
+      "status": "FIXED",
+      "change": "Added `request_payload->>'tool_name'=$N`, `request_payload->>'input_digest'=$N`, and `request_payload->'effect'=$N` (bound from `body.tool_name`, `body.input_digest`, and `serde_json::to_value(&body.effect)`) to the separate-verifier approval query, renumbering the trailing actor placeholder.",
+      "invariant": "A high-stakes approval must be scoped to the exact tool_name/input_digest/effect it was granted for, not merely the call_id, since call_id is client-chosen and reusable; an approval for one benign call must not admit a different tool or input reusing that call_id.",
+      "note": "Verified with a grep that nothing in src/ (or crates/tests/benches) currently inserts `company_approval_requests` rows with `action_type='agent_tool_call'`, so this path is presently unreachable via any in-repo producer and the added filters change no live behavior today; they close the gap for whenever such a producer is added, using this same file's own payload key names (tool_name/input_digest/effect) as the convention. request_payload->'effect' relies on jsonb equality against the bound serde_json::Value, the same binding style already used for the payload column in insert_agent_hook_event in this file."
+    },
+    {
+      "id": "src/company_os/agent_hooks.rs:617",
+      "status": "DECISION",
+      "change": "Named and documented RECEIPT_LOOKBACK_GRACE_SECONDS, but the 30s admission TTL plus 30s grace still rejects receipts arriving after 60s. The permitted maximum run duration is an owner contract choice, so the bound is not changed here.",
+      "invariant": "A terminal receipt must match an immutable admission, but the code does not define the maximum supported tool runtime or an admission-renewal mechanism.",
+      "note": "Owner options: (a) retain the 60s window and document/enforce a 60s maximum tool runtime; (b) choose a larger bounded receipt window and advertise the same expiry; (c) add renewable admission heartbeats for long-running tools. Existing code only names and documents the current bound."
+    },
+    {
+      "id": "src/company_os/agent_hooks.rs:251",
+      "status": "FIXED",
+      "change": "Added `input_summary` and `session_id` to the `agent_tool_admitted` event payload, and `session_id` to the `agent_tool_receipt` event payload, so the fields that are already validated (length/bounds) are actually persisted in the governance record instead of being discarded after validation.",
+      "invariant": "governance_events.payload is a free-form JSONB column with no deny_unknown_fields-style reader anywhere (confirmed via event_schema_registry.rs, which only registers schema strings, not field shapes), so adding these keys is additive and cannot break any existing reader.",
+      "note": "`input_summary` is Option<String> so it serializes as the string or JSON null via serde's Option impl, consistent with how other Option fields are already embedded in these payloads (e.g. task_lease_id-derived fields)."
+    },
+    {
+      "id": "src/company_os/agent_hooks.rs:796",
+      "status": "DECISION",
+      "change": "The existing serde test was strengthened to check deny_unknown_fields and that different ToolEffect values serialize differently, but it still does not invoke the production admission-vs-receipt comparison. No endpoint/database test was added under the handoff constraint.",
+      "invariant": "The actual post_receipt exact_admission check remains a direct JSON-value equality; the test cannot catch removal or bypass of that production check.",
+      "note": "Owner options: (a) retain this focused serde test and add a governed endpoint regression in a separate test task with database fixtures; (b) extract a pure admission-match function shared by the handler and a unit test; (c) remove the test if the owner does not want serialization-only coverage. No new test was added in this batch."
+    }
+  ],
+  "compile_risks": "Cannot run cargo/rustc per HARD RULES, so this is inspection-only confidence: (1) `.bind(expected_effect)` and comparing `request_payload->'effect'=$N` assumes sqlx's Postgres Encode/Type impl for owned `serde_json::Value` binds as jsonb \u2014 this exact pattern (binding a plain `Value`, not wrapped in `sqlx::types::Json`) is already used unmodified elsewhere in this same file (`insert_agent_hook_event`'s `.bind(payload)` where `payload: Value`), so it should compile identically. (2) `Option::is_some_and` is used elsewhere in this same file (`lease.checked_out_by...is_some_and(...)`) and in the sibling admission_control.rs, so it is available in this crate's Rust edition/MSRV. (3) Struct-update syntax `ToolEffect { cost_incurring: true, ..effect }` after `effect` was only borrowed (via `&effect` and `assert_eq!`'s reference pattern), never moved, so `effect` should still be owned at that point \u2014 low risk but not compiler-verified. (4) `with_extra[\"unexpected\"] = serde_json::json!(true)` relies on serde_json's `IndexMut<&str>` for `Value::Object`, which inserts the key if absent (standard serde_json behavior, not project-specific) \u2014 low risk. (5) All six changes are confined to src/company_os/agent_hooks.rs; no public signatures, enums, or error strings were changed, and a grep confirmed no other file in src/crates matches on the specific SQL/payload shapes touched, so no cross-file follow-up should be needed, but this was not compiler-verified."
+}

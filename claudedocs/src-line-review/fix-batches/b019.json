@@ -1,0 +1,153 @@
+{
+ "id": "b019",
+ "files": [
+  "src/bin/hsm_vcs_broker_probe.rs",
+  "src/bin/hsm_vcs_broker_supervisor.rs",
+  "src/bin/hypergraphd.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/bin/hsm_vcs_broker_probe.rs:445",
+   "file": "src/bin/hsm_vcs_broker_probe.rs",
+   "line": 445,
+   "severity": "low",
+   "category": "concurrency",
+   "code": ".context(\"installed supervisor response read failed\")?;",
+   "explanation": "On a read timeout or error, the `?` returns before `child.wait()`. The spawned supervisor process is neither killed nor reaped.",
+   "verify_note": "On a read error/timeout the `?` at line 445 (not 442 \u2014 that line is the `BufReader::new(&mut response_reader)` call three lines earlier) returns before `child.wait()`; std::process::Child's Drop neither kills nor reaps the process.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_vcs_broker_probe.rs:483",
+   "file": "src/bin/hsm_vcs_broker_probe.rs",
+   "line": 483,
+   "severity": "low",
+   "category": "security",
+   "code": "let publication = published_root.join(&result.workspace_slug);",
+   "explanation": "`workspace_slug` and `repository_slot` from the result JSON are joined into root-owned paths and read (payload.txt) before any validation against the ledger at line 546. `repository_slot` is never compared to anything; it is only checked to exist.",
+   "verify_note": "`published_root.join(&result.workspace_slug)` and the payload.txt read (lines 483-497) happen before the ledger comparison at ~line 546, and `result.repository_slot` is only ever used to build a path and check existence \u2014 never compared against the ledger.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_vcs_broker_supervisor.rs:71",
+   "file": "src/bin/hsm_vcs_broker_supervisor.rs",
+   "line": 71,
+   "severity": "low",
+   "category": "can1357-style",
+   "code": "encoded.fill(0);",
+   "explanation": "The capability-scrubbing store precedes the Vec's dealloc and can be removed by dead-store elimination; it is not a volatile or zeroize write. The parsed `serde_json::Value` and `VcsBrokerRequest` still hold the capability_hash unzeroed, so the \"never copies capability material\" hygiene is not delivered.",
+   "verify_note": "`encoded.fill(0)` is a plain [u8]::fill, not a volatile write or zeroize call, and `encoded` is never read again before drop, so LLVM can legally eliminate it as dead in optimized builds; separately, `value`/`request` built from the same bytes retain their own un-scrubbed String copies of capability_hash for the rest of main.",
+   "can1357_verdict": "unjustified"
+  },
+  {
+   "id": "src/bin/hypergraphd.rs:408",
+   "file": "src/bin/hypergraphd.rs",
+   "line": 408,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let _ = fs::write(&state.persistence.world_path, bytes);",
+   "explanation": "The world snapshot is written non-atomically (truncate then write) and both write and export errors are discarded. A crash mid-write leaves a corrupt file, which the startup fallback at line 158 then silently replaces with an empty world.",
+   "verify_note": "`fs::write` truncates-then-writes (no temp-file+rename), and both its Result and export_json's Result are discarded with unchecked `let _ =` at lines 408 and 410.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hypergraphd.rs:252",
+   "file": "src/bin/hypergraphd.rs",
+   "line": 252,
+   "severity": "low",
+   "category": "security",
+   "code": ".route(\"/tick\", post(tick))",
+   "explanation": "The state-mutating routes (/tick, /apply_action, /grpo_update, /api/role_prompts, /api/message) and the monolith proxies have no authentication at all. Only the loopback default for `--bind` protects them, and `--bind` accepts any address.",
+   "verify_note": "No auth middleware or extractor exists anywhere in the Router (only no_cache_middleware, which just sets a Cache-Control header); --bind is a free-form string defaulting to 127.0.0.1:8787 but accepting any address.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hypergraphd.rs:406",
+   "file": "src/bin/hypergraphd.rs",
+   "line": 406,
+   "severity": "low",
+   "category": "concurrency",
+   "code": "let world = state.world.read().await;",
+   "explanation": "bincode serialization, a blocking `fs::write` and `export_json` run on the async executor while holding the world RwLock guard, stalling the worker and every writer on each tick or action.",
+   "verify_note": "The `world` RwLock read guard taken at line 406 is held across bincode::serialize, a blocking fs::write, and export_json, only dropping at line 413; any writer waiting on `state.world.write()` is blocked for that whole span regardless of executor threading.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hypergraphd.rs:514",
+   "file": "src/bin/hypergraphd.rs",
+   "line": 514,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = db.insert_reward_log(&row).await;",
+   "explanation": "Detached tasks write the reward-log rows and discard their errors, so reward persistence failures are invisible.",
+   "verify_note": "`tokio::spawn(async move { let _ = db.insert_reward_log(&row).await; })` at line 514 discards the insert's Result entirely with no logging.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hypergraphd.rs:538",
+   "file": "src/bin/hypergraphd.rs",
+   "line": 538,
+   "severity": "low",
+   "category": "stub-or-fake",
+   "code": "AxumJson(json!({ \"context\": \"\" }))",
+   "explanation": "`/api/context` always returns an empty context regardless of world state; it is a placeholder served as a real endpoint.",
+   "verify_note": "api_context() takes no State/world argument at all and unconditionally returns {\"context\": \"\"}.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hypergraphd.rs:709",
+   "file": "src/bin/hypergraphd.rs",
+   "line": 709,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let rows: Vec<SkillEvidenceRow> = db.fetch_skill_evidence(100).await.unwrap_or_default();",
+   "explanation": "A RooDB query failure becomes `{\"ok\": true, \"rows\": []}`, so a failure looks like an empty result. The same pattern appears for reward logs at line 738.",
+   "verify_note": "`.unwrap_or_default()` converts a query error into an empty Vec at line 709, then wraps it as `{\"ok\": true, \"rows\": rows}`; the identical pattern recurs for reward logs at line 738.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hypergraphd.rs:816",
+   "file": "src/bin/hypergraphd.rs",
+   "line": 816,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "local_visual_list().unwrap_or_else(|err| json!({ \"files\": [], \"error\": err.to_string() })),",
+   "explanation": "`local_visual_list` swallows its read_dir error with `.ok()` and always returns Ok, so this error fallback can never fire. The GET handler also calls `create_dir_all` as a side effect.",
+   "verify_note": "local_visual_list has no Err/bail! anywhere in its body \u2014 fs::read_dir(...).ok() converts any error to None before .unwrap_or_default() \u2014 so it always returns Ok(...), making the .unwrap_or_else(|err| ...) at line 816 unreachable; fs::create_dir_all does run as a side effect of the GET handler.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hypergraphd.rs:888",
+   "file": "src/bin/hypergraphd.rs",
+   "line": 888,
+   "severity": "low",
+   "category": "security",
+   "code": "let path = format!(\"/api/visual/file/{}\", name);",
+   "explanation": "The percent-decoded path parameter is interpolated unencoded into the upstream monolith URL (also for DELETE at line 923). A name containing `../`, `?` or `#` can redirect the proxied GET/DELETE to other monolith endpoints.",
+   "verify_note": "`path = format!(\"/api/visual/file/{}\", name)` with Axum-decoded `name` is concatenated raw into a URL via `format!(\"{}{}\", base, path)` in proxy_get_bytes/proxy_delete_json with no re-encoding, so \"../\", \"?\" or \"#\" in `name` alter the resulting request's path/query/fragment against the upstream monolith.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hypergraphd.rs:972",
+   "file": "src/bin/hypergraphd.rs",
+   "line": 972,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"ok\": true,",
+   "explanation": "The local fallback reports ok:true and \"captured your input, updated memory/graph, and advanced one learning tick\" even when `learn_from_interaction` did nothing (empty text, or fewer than 2 agents triggers an early return). The council fallback at line 997 has the same problem.",
+   "verify_note": "learn_from_interaction early-returns doing nothing when world.agents.len() < 2 (and callers only invoke it when text is non-empty), yet the Err(err) fallback text at line 972 (and the council fallback at 997) unconditionally claims the interaction was captured and a tick advanced.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hypergraphd.rs:1428",
+   "file": "src/bin/hypergraphd.rs",
+   "line": 1428,
+   "severity": "low",
+   "category": "stub-or-fake",
+   "code": "skills: UiSkillSnapshot::default(),",
+   "explanation": "`/api/state` reports zeroed skills even though the world's skill_bank is available (`components_skills` computes it at line 684). Council, DKS, CASS, LLM, email, federation and chat_context are likewise always hardcoded defaults.",
+   "verify_note": "UiWorldSnapshot::from_world hardcodes nine fields (council/dks/cass/navigation/communication/llm/email/federation/skills) to ::default(), even though components_skills (starting line 653) demonstrates the same skill_bank data is directly computable from `world`.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

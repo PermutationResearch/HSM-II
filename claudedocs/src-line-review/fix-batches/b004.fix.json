@@ -1,0 +1,49 @@
+{
+ "batch": "b004",
+ "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+ "results": [
+  {
+   "id": "src/api/openai_v1.rs:101",
+   "status": "FIXED",
+   "change": "Rewrote the OpenAiMessage.content doc comment to state that array (multi-part) content is flattened by joining each part's text field, and only other non-string/non-array shapes collapse to empty string, matching content_to_string's actual behavior.",
+   "invariant": "content_to_string's match arms (String, Array, wildcard) are unchanged; the comment now describes exactly those three arms.",
+   "note": "Verified by re-reading content_to_string (unchanged, lines ~105-115) alongside the doc comment; no behavior touched."
+  },
+  {
+   "id": "src/api/openai_v1.rs:136",
+   "status": "FIXED",
+   "change": "Replaced the home-grown rand_u64 (epoch-seconds mixed with a stack address, prone to same-second/same-stack-depth collisions across concurrent requests) with uuid::Uuid::new_v4().simple() in new_completion_id, and deleted the now-unused rand_u64 function and its false 'avoid a heavy RNG dependency' rationale.",
+   "invariant": "uuid crate with the v4 feature is already a workspace dependency and already imported/used in this exact file (Uuid appears in OpenAiChatRequest.thread_id and elsewhere), so no new dependency was added. new_completion_id's only contract is producing an opaque, sufficiently-unique id string for chatcmpl-* and the openai-v1:* session id; callers do string interpolation only, no format-specific parsing.",
+   "note": "Confirmed via Cargo.lock/registry cache: uuid 1.21.0 resolved, Uuid::simple(self) -> Simple exists and Simple: Display (uuid-1.21.0/src/fmt.rs). Grepped src/ and crates/ for rand_u64 post-edit: zero remaining references. Not run through cargo/rustc per hard rules."
+  },
+  {
+   "id": "src/api/openai_v1.rs:161",
+   "status": "FIXED",
+   "change": "Corrected the check_auth doc comment for HSM_OPENAI_PASSTHROUGH_OPEN: removed the false claim that the open-auth mode is 'logged as a warning on startup' (check_auth runs per-request, not at startup, and nothing in the repo logs this env var) and replaced it with an accurate statement that it is not currently logged and operators must track its use themselves.",
+   "invariant": "No behavioral change to check_auth; per the batch's misleading-comment policy this is a text-only fix since adding real logging would require touching startup/bootstrap code outside this file (main.rs), which is out of scope for this batch.",
+   "note": "grep across src/, crates/, and the live tree previously confirmed (per the finding's verify_note) no warn!/tracing call references HSM_OPENAI_PASSTHROUGH_OPEN anywhere; re-confirmed no tracing usage exists in openai_v1.rs at all, so adding a real warning here would be a larger, cross-file change than this batch's fix policy calls for."
+  },
+  {
+   "id": "src/api/openai_v1.rs:609",
+   "status": "FIXED",
+   "change": "Moved the 'Execute a chat completion whose authority has already been established... company_scope is the admitted Company gateway...' doc block from directly above shared_llm_client (which it did not describe) to directly above chat_completions_authorized_for_company, the function it actually documents. shared_llm_client keeps its own accurate doc block, now undisturbed.",
+   "invariant": "Doc-comment-only move; no code, signatures, or behavior changed for either function.",
+   "note": "Re-read the region after the edit: shared_llm_client (fn at former line 621) now has only its own 6-line doc; chat_completions_authorized_for_company (pub(crate) async fn) now has the company_scope doc directly above it."
+  },
+  {
+   "id": "src/api/openai_v1.rs:815",
+   "status": "FIXED",
+   "change": "Switched stream_response's tokio::spawn body from run_turn to run_turn_with_cancel, passing a cancel future (async move { cancel_on_disconnect.closed().await }, built from a clone of the SSE mpsc sender) so that when the SSE client disconnects and the receiver end of the channel is dropped, the sender's closed() future resolves and the runtime turn is cancelled instead of running detached to completion.",
+   "invariant": "Assumes tokio::sync::mpsc::UnboundedSender::closed() resolves exactly when all Receiver clones are dropped (true per tokio's contract and confirmed in the resolved tokio 1.49.0 source under sync/mpsc/unbounded.rs), and that RuntimeSession::run_turn_with_cancel (already used elsewhere in this codebase for timeout-based cancellation, e.g. http_companies.rs, native_runtime_adapter.rs, coding_worker_runtime.rs) correctly invokes Executor::cancel on the in-flight turn when the cancel future resolves before the turn's natural completion. The existing post-await handling of `observed` (Ok(Failed)/Err branches sending a final DONE event) is unaffected: those sends will just fail silently on an already-dropped receiver, which was already true before this change whenever the client disconnected.",
+   "note": "Verified run_turn_with_cancel's exact signature in crates/hsm-agent-runtime/src/lib.rs (`pub async fn run_turn_with_cancel<C>(&mut self, prompt: impl Into<String>, mut observe: impl FnMut(&AgentEvent) -> anyhow::Result<()>, cancel: C) -> Result<RuntimeTerminal, RuntimeError> where C: Future<Output = ()>`) and that UnboundedSender::closed() exists as `pub async fn closed(&self)` in the locked tokio version. Did not run cargo/rustc; brace/paren/bracket counts across the whole file are balanced post-edit (538/538, 170/170, 46/46) as a structural sanity check. This does not make the provider network call itself instantly abort mid-flight if the provider client doesn't observe cancellation internally, only that the runtime/executor's cancellation path (already relied on elsewhere for timeouts) is now triggered instead of never being invoked at all."
+  },
+  {
+   "id": "src/architecture_blueprint.rs:51",
+   "status": "DECISION",
+   "change": "No change made.",
+   "invariant": "default_blueprint_path is `pub fn` inside `pub mod architecture_blueprint` (declared `pub mod architecture_blueprint;` in src/lib.rs), i.e. it is part of this crate's public API surface, not a private item. The batch's dead-code policy explicitly carves out 'private items with zero references' for auto-deletion and requires DECISION for 'unwired features or public API.'",
+   "note": "Confirmed zero callers via grep across src/, crates/, tests/ (only its own definition matches), and confirmed it bakes env!(\"CARGO_MANIFEST_DIR\") (a build-machine path) into the binary as a runtime-computed PathBuf, exactly as the finding states. Options for the owner: (a) delete it now that it's confirmed unused, accepting it's a public-API removal; (b) keep it as a documented dev-only helper (e.g. for local tooling that wants to load the blueprint from a checked-out source tree) and add a doc comment noting it only makes sense when run from a source checkout, not a deployed binary; (c) replace the CARGO_MANIFEST_DIR-based path with something that also works from a packaged/installed binary if there's an intended non-dev caller. Left the function unchanged pending that call."
+  }
+ ],
+ "compile_risks": "Cannot compile/test per hard rules (no cargo/rustc/build), so all correctness below is from manual re-reading plus registry-source cross-checks, not compiler verification. Specific risks: (1) new_completion_id's format!(\"chatcmpl-{}\", Uuid::new_v4().simple()) relies on `Simple: Display`, which I confirmed via the locked uuid 1.21.0 source (fmt.rs's impl_fmt_traits! macro implements Display via LowerHex) \u2014 low risk but not compiler-checked. (2) The run_turn_with_cancel call site now passes 3 positional args (prompt, closure, cancel) instead of run_turn's 2; verified the generic signature in hsm-agent-runtime/src/lib.rs matches, and that C: Future<Output = ()> is satisfied by the async move block wrapping cancel_on_disconnect.closed().await \u2014 but the exact monomorphization (e.g. any needed Unpin/Send bounds on C for the spawned task, since the whole body is inside tokio::spawn which requires the outer future to be Send) was not verified against RuntimeSession's other bounds; UnboundedSender is Send+Sync and Closed<'_,T>-derived futures should be Send, consistent with existing run_turn_with_cancel(..., tokio::time::sleep(..)) call sites already spawned/awaited elsewhere in this codebase, but this is inference, not compilation. (3) Doc-comment-only edits (findings at lines 101, 161, and the 609 move) carry no compile risk beyond doc-comment syntax, which was checked by eye. (4) No other file in the repo was touched, and grep confirmed no remaining references to the deleted rand_u64."
+}

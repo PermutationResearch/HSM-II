@@ -1,0 +1,31 @@
+{
+  "batch": "b061",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/http_ops.rs:6156",
+      "verdict": "OK",
+      "note": "Invalid or unreadable present config is distinguished from an absent file, logged, and blocks budgeted execution. No-config remains an explicit supported state."
+    },
+    {
+      "id": "src/company_os/http_ops.rs:4524",
+      "verdict": "OK",
+      "note": "A failed completion/failure ledger update no longer aborts later due jobs and is logged. The remaining stuck-running recovery is recorded as DECISION: safely replaying unknown job kinds requires an idempotency/reconciliation contract or a schema-backed terminal state."
+    },
+    {
+      "id": "src/company_os/http_ops.rs:4652",
+      "verdict": "OK",
+      "note": "Reversion and its governance receipt now commit atomically; SQL errors propagate to the periodic tick for retry. The status predicate prevents a stale snapshot from emitting a false receipt."
+    },
+    {
+      "id": "src/company_os/http_ops.rs:1194",
+      "verdict": "OK",
+      "note": "Each affected route pattern is present once after cleanup; the removed registrations were duplicate copies, so matching behavior is unchanged."
+    },
+    {
+      "id": "src/company_os/http_ops.rs:3904",
+      "verdict": "OK",
+      "note": "The private legacy dispatch implementation and its helpers are removed; canonical dispatch remains, and no callers of the removed entry point exist."
+    }
+  ]
+}

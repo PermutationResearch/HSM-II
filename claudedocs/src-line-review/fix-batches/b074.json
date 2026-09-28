@@ -1,0 +1,100 @@
+{
+ "id": "b074",
+ "files": [
+  "src/company_os/trigger_delivery.rs",
+  "src/company_os/ttsr.rs",
+  "src/company_os/ttsr_runtime/http.rs",
+  "src/company_os/ttsr_runtime/worker.rs",
+  "src/company_os/validation_broker.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/trigger_delivery.rs:396",
+   "file": "src/company_os/trigger_delivery.rs",
+   "line": 396,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let _ = sqlx::query(r#\"UPDATE company_trigger_subscriptions SET last_delivered_at = now(), last_error = NULL, updated_at = now() WHERE id = $1\"#).bind(sub.id).execute(pool).await;",
+   "explanation": "This UPDATE resets the interval gate used by interval_due() and its error is discarded. If it fails (e.g. a transient DB hiccup right after the task-creation commit), last_delivered_at never advances, so every subsequent poll/schedule tick will again consider the subscription due and create another duplicate task, with no visibility into why.",
+   "verify_note": "interval_due() reads last_delivered_at fresh from the DB row on every trigger_subscription_tick pass (LIMIT 25, no other idempotency key on the task insert), so a failed post-commit UPDATE really does leave the subscription perpetually 'due' and re-creates a task each tick with no error surfaced. The sibling daemon_scheduler.rs deliberately commits its analogous watermark update inside the same tr",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/trigger_delivery.rs:644",
+   "file": "src/company_os/trigger_delivery.rs",
+   "line": 644,
+   "severity": "low",
+   "category": "dead-code",
+   "code": ".or_else(|| body.event.get(\"secret\").and_then(|v| v.as_str()));",
+   "explanation": "WebhookDeliverBody has `secret: Option<String>` as a named field alongside `#[serde(flatten)] event: Value`; serde consumes a top-level \"secret\" key into the named field before flattening the remainder, so a top-level \"secret\" can never simultaneously appear inside `body.event`. This fallback branch is therefore unreachable for any input where the named field would have caught the value.",
+   "verify_note": "Confirmed: serde's flatten implementation routes any top-level key matching a named sibling field (here `secret`) into that field first, so a top-level `\"secret\"` value can never also land inside the flattened `event: Value` remainder. The `.or_else(body.event.get(\"secret\"))` fallback is therefore genuinely unreachable for that access pattern.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/ttsr.rs:591",
+   "file": "src/company_os/ttsr.rs",
+   "line": 591,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "return Err(evidence_validation.err().unwrap_or_else(|| {\n    TtsrError::InvalidEvidence(\"ephemeral adaptation produced no policy update\".to_owned())\n}));",
+   "explanation": "This branch is only reached when evidence.update.as_ref() is None, but validate_round() (which computed evidence_validation from the same evidence) already returns Err(InvalidEvidence(\"TTSR round has no ephemeral policy update\")) as its first check in that exact case, so `.err()` is always Some and the unwrap_or_else fallback can never execute.",
+   "verify_note": "The quoted `return Err(...)` is at line 591, not 590 (line 590 is the closing brace of the `if let Some(cleanup)` block); also validate_round's update-is-None check at line 873 is not literally its 'first' check (identity/variant-bounds and digest-validity checks run before it). Neither correction changes the outcome: every branch of validate_round before line 873 also returns Err, so whenever evi",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/ttsr_runtime/http.rs:163",
+   "file": "src/company_os/ttsr_runtime/http.rs",
+   "line": 163,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "|| body.workspace_slug.len() != 42\n|| !body.workspace_slug.starts_with(\"workspace-\"),",
+   "explanation": "The exact length 42 is asserted with no comment tying it to the broker's slug-generation format (e.g. \"workspace-\" + 32 hex chars); if that format ever gains or loses a character elsewhere in the codebase, every legitimate enqueue request would start failing this check with an opaque 'invalid TTSR request identity' error.",
+   "verify_note": "42 does match \"workspace-\" (10) + 32-hex-char UUID-simple as produced by workspace_lease.rs's subagent_workspace_slug and vcs_backend.rs, but three other call sites (run_fork_execution.rs, coding_worker_runtime.rs, vcs_broker/workspace_clone.rs) each define their own identical `is_governed_workspace_slug`-style helper that also validates the 32 chars are lowercase hex; this http.rs check only vali",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/ttsr_runtime/http.rs:367",
+   "file": "src/company_os/ttsr_runtime/http.rs",
+   "line": 367,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": ".bind(i64::try_from(invocation.trainer_revision).unwrap_or(i64::MAX)),",
+   "explanation": "If trainer_revision (u64) exceeds i64::MAX, the conversion silently substitutes the sentinel i64::MAX into the persisted row instead of rejecting the request, so the stored trainer_revision would silently diverge from the value actually used for admission/resolution logic rather than failing closed.",
+   "verify_note": "Confirmed as written: on overflow this silently persists i64::MAX into the dedicated trainer_revision column while the redundant invocation JSONB blob retains the true u64, creating exactly the divergence described. Practical materiality is low because trainer_revision here is resolved.policy.revision from the operator-controlled allowlist (resolve_identity requires an exact BTreeMap key match), n",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/ttsr_runtime/worker.rs:636",
+   "file": "src/company_os/ttsr_runtime/worker.rs",
+   "line": 636,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = ledger.record_failure_text(",
+   "explanation": "The result of the best-effort ledger.record_failure_text call is discarded with `let _ =` (repeated identically at lines 644-647 for the heartbeat-timeout branch), so if this durable-ledger write itself fails, the governance audit trail never gets a 'failed' event recorded for the execution-authority-lost/heartbeat-timeout case. The caller only sees a generic in-memory error string surfaced via tracing::warn; the session record is left to self-heal purely via lease expiry rather than an explicit failure receipt, which is exactly the kind of ledger-write failure the review brief calls out as worth flagging even though it is not immediately fatal.",
+   "verify_note": "Lines 636 and 644-647 exactly match: `let _ = ledger.record_failure_text(...)` discards the Result in both the execution-authority-lost and heartbeat-timeout branches, and the caller chain (run_execution -> worker_tick -> the supervised-loop closure at ttsr_runtime/worker.rs:795-802) only tracing::warn's the original in-memory error string, so a concurrent failure of this best-effort ledger write ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/validation_broker.rs:362",
+   "file": "src/company_os/validation_broker.rs",
+   "line": 362,
+   "severity": "high",
+   "category": "security",
+   "code": "let canonical_request = serde_json::to_value(&request.identity)",
+   "explanation": "The full ValidationRequestIdentity \u2014 including the raw `environment: BTreeMap<String,String>` key/value map \u2014 is serialized verbatim and persisted into the append-only `company_validation_attempts.canonical_request` column (bound at line 451). Unlike the sibling module validator_runner.rs, which explicitly documents 'the canonical identity intentionally fingerprints environment names, never their values' to avoid persisting secrets, this module fingerprints AND stores the raw values. company_validation_tools.rs's caller-side comment ('Never includes request environment values in the summary text') confirms real env values are expected in this field, so any secret-bearing env var passed through validation identity is durably written to the DB in plaintext with no redaction path.",
+   "verify_note": "Line 362's serde_json::to_value(&request.identity) is bound verbatim into company_validation_attempts.canonical_request at line 451 (and again at 1533), and CanonicalValidationRequestIdentity (line ~168-184) even fingerprints the raw environment BTreeMap values, not just keys -- unlike validator_runner.rs's ValidatorInvocation.environment, whose doc comment (line 25-26) explicitly says the canonic",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/validation_broker.rs:683",
+   "file": "src/company_os/validation_broker.rs",
+   "line": 683,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "return Err(ValidationClaimError::AttemptNotRunning);",
+   "explanation": "When `terminal_state` is not one of \"failed\"/\"cancelled\"/\"timed_out\" (a plain input-validation failure), the function returns `ValidationClaimError::AttemptNotRunning`, whose doc comment says it means 'the attempt is not in `running` state under this claim generation' \u2014 an unrelated coordination-fencing condition also used correctly elsewhere in this same function (line ~719) and in complete_validation_claim_in_tx (line ~598). The HTTP layer then reports this as a 409 Conflict 'attempt is not running' to the caller, masking a malformed request as a race/staleness bug and making the real defect (bad terminal_state string) invisible to callers and operators.",
+   "verify_note": "Line 683 (`if !matches!(terminal_state, \"failed\"|\"cancelled\"|\"timed_out\") { return Err(AttemptNotRunning) }`) is a plain input-validation gate that returns the same ValidationClaimError::AttemptNotRunning also returned at line 719 for a genuine 0-rows-affected coordination-fencing failure and documented at line 271 as 'not in running state under this claim generation'; claim_error_response (line 7",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

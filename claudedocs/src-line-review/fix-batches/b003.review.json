@@ -1,0 +1,57 @@
+{
+  "batch": "b003",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/api/appliance.rs:355",
+      "verdict": "OK",
+      "note": "Reviewed the complete owned-file diff and finding: Swapped precedence in mcp_oauth_pkce_exchange so `persisted.callback_code` (set only by the state-verified OAuth callback) is used first, with the caller-supplied `body.code` kept only as a fallback for the case where the callback recorded no code at all."
+    },
+    {
+      "id": "src/api/appliance.rs:408",
+      "verdict": "OK",
+      "note": "Reviewed the complete owned-file diff and finding: Replaced `let _ = save_pkce_state(...).await;` with `save_pkce_state(...).await?;` so a failed persist of `consumed = true` now surfaces as an error response instead of being silently discarded."
+    },
+    {
+      "id": "src/api/appliance.rs:683",
+      "verdict": "OK",
+      "note": "Reviewed the complete owned-file diff and finding: Bounded the per-entry std::io::copy with `(&mut file).take(MAX_SKILL_FILE_BYTES + 1)` and check the actual bytes copied against the limit (removing the oversized partial file on violation); total_unpacked now accumulates the actual copied bytes instead of the attacker-controlled declared `file.size()`."
+    },
+    {
+      "id": "src/api/appliance.rs:281",
+      "verdict": "OK",
+      "note": "Reviewed the complete owned-file diff and finding: Removed `\"code_verifier\": code_verifier` from the PKCE-start JSON response; the server persists the verifier itself and uses it internally in mcp_oauth_pkce_exchange, so it no longer needs to leave the server."
+    },
+    {
+      "id": "src/api/appliance.rs:628",
+      "verdict": "OK",
+      "note": "Reviewed the complete owned-file diff and finding: Added `sanitize_upload_filename`, which keeps the file extension (unlike `sanitize_thread_id`) while stripping path separators (keeping only the final segment) and rejecting all-dot results that could resolve to a directory component (`.`/`..`); `upload_file` now uses it instead of `sanitize_thread_id`."
+    },
+    {
+      "id": "src/api/llm_stream.rs:51",
+      "verdict": "OK",
+      "note": "Reviewed the complete owned-file diff and finding: Added a `shared_llm_client()` helper in llm_stream.rs (a module-local `OnceLock<LlmClient>`, mirroring `api::openai_v1::shared_llm_client`) and switched the SSE route to call it instead of `LlmClient::new()` per request."
+    },
+    {
+      "id": "src/api/mod.rs:622",
+      "verdict": "OK",
+      "note": "Reviewed the complete owned-file diff and finding: Added a `health_db_status` helper backed by a module-level `tokio::sync::OnceCell<sqlx::PgPool>` (max_connections=1, acquire_timeout=3s) so /api/health reuses one small pool across calls instead of opening a fresh one every time, and it now returns only coarse status strings (ok/query_failed/connect_failed) instead of the raw driver error text."
+    },
+    {
+      "id": "src/api/mod.rs:734",
+      "verdict": "OK",
+      "note": "The request actor is ignored and the audit entry uses the fixed `shared_api_bearer` service identity. The pending-key guard prevents pre-authoring a rule for a key that is not pending.",
+      "repair": "Re-reviewed the current source: the fixed service actor and pending-key guard close the finding without a new identity contract."
+    },
+    {
+      "id": "src/api/mod.rs:644",
+      "verdict": "OK",
+      "note": "Reviewed the complete owned-file diff and finding: Added an ollama_status helper that builds a reqwest::Client with an explicit 3s timeout (the old reqwest::get has none) and gated the whole Ollama check on OLLAMA_HOST being explicitly set, so deployments that never configure Ollama no longer get folded into the degraded aggregate."
+    },
+    {
+      "id": "src/api/mod.rs:662",
+      "verdict": "OK",
+      "note": "Reviewed the complete owned-file diff and finding: Replaced the hardcoded \"0.1.0\".to_string() with env!(\"CARGO_PKG_VERSION\").to_string() so /api/health reports the actual crate version being run."
+    }
+  ]
+}

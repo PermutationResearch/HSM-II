@@ -1,0 +1,14 @@
+{
+  "batch": "b074",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/trigger_delivery.rs:396","verdict":"OK","note":"The watermark update now shares the task/receipt transaction; a failure rolls that transaction back before independent failure logging, so a task cannot commit while the interval gate remains stale."},
+    {"id":"src/company_os/trigger_delivery.rs:644","verdict":"OK","note":"The named secret field is used directly; the impossible duplicate lookup from the flattened remainder is removed."},
+    {"id":"src/company_os/ttsr.rs:591","verdict":"OK","note":"validate_round checks evidence.update for None before returning success, so this branch's validation result is guaranteed Err and unwrap_err does not introduce a new reachable panic."},
+    {"id":"src/company_os/ttsr_runtime/http.rs:163","verdict":"OK","note":"The new constant is named and its exact 10+32 producer format is documented next to the validation."},
+    {"id":"src/company_os/ttsr_runtime/http.rs:367","verdict":"OK","note":"The checked u64-to-i64 conversion fails with a bad request before SQL persistence rather than storing a divergent sentinel."},
+    {"id":"src/company_os/ttsr_runtime/worker.rs:636","verdict":"OK","note":"Both best-effort failure-ledger branches now log their ledger write errors with session context and still return the original execution failure."},
+    {"id":"src/company_os/validation_broker.rs:362","verdict":"OK","note":"The persisted canonical_request contains only environment names, while request fingerprinting and exact-replay semantics still use the original identity."},
+    {"id":"src/company_os/validation_broker.rs:683","verdict":"OK","note":"Malformed terminal_state now has a distinct error variant and maps to HTTP 400; actual not-running claim failures retain the existing 409 response."}
+  ]
+}

@@ -1,0 +1,64 @@
+{
+  "batch": "b025",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/coder_assistant/renderer.rs:1",
+      "verdict": "OK",
+      "note": "The public renderer types/re-exports are retained pending owner decision. Removing the unread private last_render field/write is safe; the ineffective full-content flush behavior is tied to the public feature intent and is explicitly recorded as DECISION."
+    },
+    {
+      "id": "src/coder_assistant/renderer.rs:271",
+      "verdict": "OK",
+      "note": "All heading render arms now append a newline and H1 no longer emits a stray brace."
+    },
+    {
+      "id": "src/coder_assistant/renderer.rs:307",
+      "verdict": "OK",
+      "note": "Bullet prefix detection now precedes emphasis stripping, preserving asterisk bullets; inline formatting is still removed from the bullet body and headings terminate with newlines."
+    },
+    {
+      "id": "src/coder_assistant/renderer.rs:390",
+      "verdict": "OK",
+      "note": "Backspace removes the previous whole character. Review found move_cursor still allowed interior byte offsets; repaired by clamping forward movement with ceil_char_boundary and backward movement with floor_char_boundary. All cursor mutation paths now preserve the boundary required by String::remove/insert_str/slicing.",
+      "repair": "Updated move_cursor to use saturating byte arithmetic, clamp to content length, and snap to a UTF-8 boundary in the movement direction; included in repair commit."
+    },
+    {
+      "id": "src/coder_assistant/renderer.rs:449",
+      "verdict": "OK",
+      "note": "Completion names now align with builtin tool names read/write/edit/bash/grep/find/ls."
+    },
+    {
+      "id": "src/coder_assistant/schemas.rs:302",
+      "verdict": "OK",
+      "note": "Description now accurately limits reads to UTF-8 text; executor rejects invalid UTF-8."
+    },
+    {
+      "id": "src/coder_assistant/schemas.rs:531",
+      "verdict": "OK",
+      "note": "This is a public but unused serializer with uncertain intended contract; DECISION is appropriate. Options in fix record cover removal, correction plus serialization-consumer audit, or leaving latent behavior."
+    },
+    {
+      "id": "src/coder_assistant/session.rs:284",
+      "verdict": "OK",
+      "note": "Unique create_new temp file is created with Unix 0600, fully written and synced before same-directory rename. Review added cleanup on write/sync/rename failure and logs cleanup errors; the authoritative file is not partially overwritten.",
+      "repair": "Wrapped temp-file write/sync/rename in an I/O result path that removes the temp file on failure and logs cleanup failures; included in repair commit."
+    },
+    {
+      "id": "src/coder_assistant/session.rs:249",
+      "verdict": "OK",
+      "note": "Non-NotFound deletion failures are logged and return false while preserving in-memory state. Review reordered deletion so authoritative JSON is attempted before sidecar removal, avoiding sidecar loss when JSON deletion fails. Sidecar failure after JSON deletion remains retryable in memory; no atomic transaction exists across the two filesystem paths.",
+      "repair": "Reordered deletion to remove authoritative JSON before the dialogue sidecar; included in repair commit."
+    },
+    {
+      "id": "src/coder_assistant/session.rs:369",
+      "verdict": "OK",
+      "note": "Failed session loads now log the session id and error while preserving best-effort listing behavior."
+    },
+    {
+      "id": "src/coder_assistant/session.rs:481",
+      "verdict": "OK",
+      "note": "ProjectContext is public and unwired; leaving it untouched as DECISION follows the handoff rule. Its conditional exclusion behavior is documented in the fix record."
+    }
+  ]
+}

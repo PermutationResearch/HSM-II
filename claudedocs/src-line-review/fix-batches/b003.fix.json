@@ -1,0 +1,77 @@
+{
+  "batch": "b003",
+  "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+  "results": [
+    {
+      "id": "src/api/appliance.rs:355",
+      "status": "FIXED",
+      "change": "Swapped precedence in mcp_oauth_pkce_exchange so `persisted.callback_code` (set only by the state-verified OAuth callback) is used first, with the caller-supplied `body.code` kept only as a fallback for the case where the callback recorded no code at all.",
+      "invariant": "By this point `persisted.callback_verified` is already true and `callback_error` is None (checked earlier in the function), so once a real callback has recorded a code, no caller-supplied code can override it.",
+      "note": "Only appliance.rs was touched; no other file in the repo constructs McpPkceExchangeBody, so no caller depends on the old precedence."
+    },
+    {
+      "id": "src/api/appliance.rs:408",
+      "status": "FIXED",
+      "change": "Replaced `let _ = save_pkce_state(...).await;` with `save_pkce_state(...).await?;` so a failed persist of `consumed = true` now surfaces as an error response instead of being silently discarded.",
+      "invariant": "save_pkce_state returns Result<(), StatusCode>, matching the function's own Result<Json<...>, StatusCode> return type, so `?` composes directly without a new error type.",
+      "note": "This means a successful IdP token exchange whose local disk write then fails will now return an error to the caller instead of the tokens; that is the intended trade-off since returning success while the single-use guard is left unconsumed on disk is the vulnerability."
+    },
+    {
+      "id": "src/api/appliance.rs:683",
+      "status": "FIXED",
+      "change": "Bounded the per-entry std::io::copy with `(&mut file).take(MAX_SKILL_FILE_BYTES + 1)` and check the actual bytes copied against the limit (removing the oversized partial file on violation); total_unpacked now accumulates the actual copied bytes instead of the attacker-controlled declared `file.size()`.",
+      "invariant": "zip::read::ZipFile implements Read, and `&mut R: Read` for any `R: Read`, so wrapping `&mut file` in `Take` and copying through it bounds the real bytes written regardless of what the zip header claims; the pre-existing declared-size check is kept as a cheap fast-path rejection only.",
+      "note": "Added `use std::io::Read` for `.take()`. On a size violation the function now returns Err after writing up to limit+1 bytes (cleaned up via a best-effort remove_file), matching this function's existing non-atomic, no-rollback-on-error style for earlier successfully-written entries."
+    },
+    {
+      "id": "src/api/appliance.rs:281",
+      "status": "FIXED",
+      "change": "Removed `\"code_verifier\": code_verifier` from the PKCE-start JSON response; the server persists the verifier itself and uses it internally in mcp_oauth_pkce_exchange, so it no longer needs to leave the server.",
+      "invariant": "No other field or later code path in this function reads the JSON response's code_verifier; the local `code_verifier` variable is still used (cloned into `persisted` and to derive `code_challenge`), so no unused-variable warning.",
+      "note": "No caller in this repo reads that response field, so this is a pure hardening change with no functional callers to update."
+    },
+    {
+      "id": "src/api/appliance.rs:628",
+      "status": "FIXED",
+      "change": "Added `sanitize_upload_filename`, which keeps the file extension (unlike `sanitize_thread_id`) while stripping path separators (keeping only the final segment) and rejecting all-dot results that could resolve to a directory component (`.`/`..`); `upload_file` now uses it instead of `sanitize_thread_id`.",
+      "invariant": "The uploads path is built via `uploads.join(safe_name)`; the new sanitizer guarantees `safe_name` contains no `/`/`\\` and is never exactly `.` or `..`, so the join cannot escape the uploads directory even though `.` is now permitted for extensions.",
+      "note": "Filenames stored via /api/appliance/upload/:thread_id will now retain their original extension (e.g. report.pdf instead of report_pdf-<hash>); no other code in the repo reads back files from the uploads dir by the old sanitize_thread_id naming scheme."
+    },
+    {
+      "id": "src/api/llm_stream.rs:51",
+      "status": "FIXED",
+      "change": "Added a `shared_llm_client()` helper in llm_stream.rs (a module-local `OnceLock<LlmClient>`, mirroring `api::openai_v1::shared_llm_client`) and switched the SSE route to call it instead of `LlmClient::new()` per request.",
+      "invariant": "LlmClient derives Clone and holds its circuit breaker / concurrency permits behind Arc fields, so cloning the cached instance shares that state across requests to this route, exactly like the fix already applied to the OpenAI-compatible routes in openai_v1.rs.",
+      "note": "openai_v1.rs's shared_llm_client is a private, non-pub fn in a file outside this batch (src/api/openai_v1.rs), so it could not be imported/reused directly; this duplicates the same pattern locally rather than editing that file. As a result the SSE route and the OpenAI-compatible routes now each have their own persistent LlmClient instance (two shared clients total), not one shared across all routes; unifying them, if wanted, needs edits to openai_v1.rs and is out of this batch's scope."
+    },
+    {
+      "id": "src/api/mod.rs:622",
+      "status": "FIXED",
+      "change": "Added a `health_db_status` helper backed by a module-level `tokio::sync::OnceCell<sqlx::PgPool>` (max_connections=1, acquire_timeout=3s) so /api/health reuses one small pool across calls instead of opening a fresh one every time, and it now returns only coarse status strings (ok/query_failed/connect_failed) instead of the raw driver error text.",
+      "invariant": "get_or_try_init only caches a successful pool and retries on failure, so a DB outage that later recovers is reflected on the next call without a process restart; tokio 1.49 (this repo's resolved version) provides OnceCell::const_new() and get_or_try_init, and sqlx 0.8.6 provides PgPoolOptions::max_connections/acquire_timeout, both verified against the vendored sources in ~/.cargo/registry.",
+      "note": "No test calls health() directly (the one existing HealthResponse test constructs the struct literally), so this is unexercised by the existing test suite; not run since cargo/rustc are disallowed in this task."
+    },
+    {
+      "id": "src/api/mod.rs:734",
+      "status": "FIXED",
+      "change": "In decide_approval, the pending-key guard remains, and caller-supplied actor values are ignored. The service records the fixed actor `shared_api_bearer`.",
+      "invariant": "The API uses one shared bearer, so it cannot authenticate a person. The audit record names the service rather than accepting a caller claim.",
+      "note": "Per-caller attribution would require a separate identity contract; this local repair prevents false human attribution."
+    },
+    {
+      "id": "src/api/mod.rs:644",
+      "status": "FIXED",
+      "change": "Added an ollama_status helper that builds a reqwest::Client with an explicit 3s timeout (the old reqwest::get has none) and gated the whole Ollama check on OLLAMA_HOST being explicitly set, so deployments that never configure Ollama no longer get folded into the degraded aggregate.",
+      "invariant": "reqwest::Client::builder().timeout(...).build() is the same construction pattern already used elsewhere in this crate (telemetry.rs, observability.rs, credential_verifier.rs, ollama_client.rs, rlm.rs); no other code reads the previous default http://localhost:11434 fallback for this specific health check.",
+      "note": "Behavior change: deployments that run Ollama on the implicit localhost default without ever setting OLLAMA_HOST will no longer see an ollama entry in /api/health checks at all (previously always present, always contributing to degraded when unreachable). This matches the finding's complaint but is a monitoring-visibility trade-off worth flagging to an operator."
+    },
+    {
+      "id": "src/api/mod.rs:662",
+      "status": "FIXED",
+      "change": "Replaced the hardcoded \"0.1.0\".to_string() with env!(\"CARGO_PKG_VERSION\").to_string() so /api/health reports the actual crate version being run.",
+      "invariant": "env! is resolved at compile time from this crate's own Cargo.toml version field; the one existing test that references \"0.1.0\" builds a HealthResponse literal directly and does not call health(), so it is unaffected.",
+      "note": "No further gaps identified for this finding."
+    }
+  ],
+  "compile_risks": "Moderate-to-low overall. Specific risks worth a compiler check: (1) src/api/mod.rs's new `static HEALTH_DB_POOL: tokio::sync::OnceCell<sqlx::PgPool>` and `get_or_try_init` closure — verified against the vendored tokio 1.49.0 and sqlx-core 0.8.6 sources in ~/.cargo/registry (const_new, get_or_try_init, PgPoolOptions::max_connections/acquire_timeout, PoolOptions::connect all present with matching signatures) but not compiled. (2) appliance.rs's `(&mut file).take(MAX_SKILL_FILE_BYTES + 1)` relies on the std blanket `impl Read for &mut R` plus zip::read::ZipFile's own Read impl (used already in this file); the added `use std::io::Read` is required for `.take()` to resolve. (3) llm_stream.rs's `shared_llm_client` duplicates openai_v1.rs's private helper locally rather than reusing it, since that file is outside this batch's edit scope and its `shared_llm_client` is not `pub`. (4) mod.rs's decide_approval gate reads `req.key` inside a closure via `p.key == req.key` (borrow, not move) before `req.key` is moved into the final response — should be fine under NLL but is the one new borrow-shape in this batch worth double-checking under rustc. None of these were compiled or type-checked in this session per the task's no-cargo/no-rustc constraint."
+}

@@ -1,0 +1,169 @@
+{
+ "id": "b089",
+ "files": [
+  "src/harness/unified_memory.rs",
+  "src/hnsw_index.rs",
+  "src/honcho/context_packer.rs",
+  "src/honcho/inference_worker.rs",
+  "src/honcho/session_visibility.rs",
+  "src/honcho/user_representation.rs",
+  "src/hyper_stigmergy.rs",
+  "src/investigation_engine.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/harness/unified_memory.rs:443",
+   "file": "src/harness/unified_memory.rs",
+   "line": 443,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "ON CONFLICT (id) DO UPDATE SET\n    content = EXCLUDED.content,\n    confidence = EXCLUDED.confidence,\n    last_accessed_ms = EXCLUDED.last_accessed_ms,\n    access_count = EXCLUDED.access_count\"",
+   "explanation": "`save_to_db`'s INSERT column list never includes `tags`, `related_ids`, or `metadata`, even though `init_db` declares JSONB columns for exactly those fields (lines 333, 338-339), so every entry's tags/related-ids/metadata are silently dropped on every save. Additionally the ON CONFLICT clause only refreshes `content/confidence/last_accessed_ms/access_count`, so re-saving an entry whose `embedding`, `scope`, `source`, or `memory_type` changed leaves the DB row permanently stale on those columns.",
+   "verify_note": "unified_memory.rs confirmed \u2014 the INSERT column list (line 444) omits tags/related_ids/metadata even though init_db declares exactly those JSONB columns at lines 333 and 338-339 (verified by direct line count), and the ON CONFLICT clause (447-451) refreshes only content/confidence/last_accessed_ms/access_count, leaving embedding/scope/source/memory_type stale on re-save.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/unified_memory.rs:500",
+   "file": "src/harness/unified_memory.rs",
+   "line": 500,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "fn parse_scope(s: &str, _id: &str) -> MemoryScope {\n    if s.starts_with(\"Personal\") {\n        MemoryScope::Personal(String::new())",
+   "explanation": "`parse_scope` always reconstructs `Personal`/`Contextual` with an empty String, discarding whatever user/context id the scope actually carried, and its `_id` parameter is unused (called with `\"\"` from `load_from_db` line 412). The schema even declares a `scope_id TEXT` column (line 332) for this, but `save_to_db`'s INSERT never binds it and `load_from_db`'s SELECT never reads it, so after any DB round-trip every personal/contextual memory collapses to the same unscoped identity, defeating per-user/per-context memory isolation.",
+   "verify_note": "unified_memory.rs:500 confirmed exactly \u2014 parse_scope ignores _id and always returns Personal/Contextual(String::new()); load_from_db (line 412) calls it with \"\", the SELECT never reads the existing scope_id column (line 332), and memory_scoping.rs's isolation checks (e.g. line 153: uid == user_id) key off that string, so per-user/context isolation collapses after any DB round-trip.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/hnsw_index.rs:186",
+   "file": "src/hnsw_index.rs",
+   "line": 186,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if results.len() >= ef && sim < results.iter().map(|(_, s)| *s).fold(f32::NEG_INFINITY, f32::max) { break; }",
+   "explanation": "The stopping condition compares the candidate's similarity against the MAX similarity already found, so the search halts as soon as it meets anything worse than its current best match; the correct best-first stopping rule needs the MIN (worst) of the kept results, since exploration should continue while a candidate could still beat the weakest kept result. Combined with `candidates` being popped LIFO (not maintained as an ordered priority queue), the graph-traversal path (used once len>=1000) will terminate after exploring only a handful of nodes, undermining the file's own 'approximate search with high recall' claim.",
+   "verify_note": "Verbatim match at hnsw_index.rs:186-192: the break condition compares the popped candidate's similarity to the fold-max (best) of `results`, not the min (worst kept), and `candidates` is a plain Vec popped LIFO rather than a sorted/priority structure. Since results quickly reaches ef during the first neighbor expansion and any subsequently popped candidate is very likely below the running max, the",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/honcho/context_packer.rs:117",
+   "file": "src/honcho/context_packer.rs",
+   "line": 117,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "pub fn render(&self) -> String {",
+   "explanation": "render() is documented as producing 'the full context ... for injection into a system prompt' but never reads self.messages, the recent-conversation block the builder spends up to 40% of the token budget packing, so a caller using render() as intended would silently drop all conversation history. No current call site invokes PackedContext::render() (the one HTTP handler that builds a PackedContext serializes it to JSON directly instead), so the defect is currently latent rather than live.",
+   "verify_note": "Confirmed at context_packer.rs:117-145: render() only touches peer_representation, entity_summaries, and conclusions, never self.messages, even though build() spends up to 40% of the budget packing messages (recent_messages is 40% of total in both default_8k and from_total). Verified the one caller that builds a PackedContext, api/mod.rs's honcho_packed_context handler, serializes it via serde_jso",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/honcho/inference_worker.rs:157",
+   "file": "src/honcho/inference_worker.rs",
+   "line": 157,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "let embedding = vec![0f32; 768];",
+   "explanation": "The preceding comment calls this a 'zero-length embedding (placeholder)', but the code actually builds a 768-length vector of zeros, and every peer's EntitySummary entry gets the identical vector. Any embedding-similarity search over the EntitySummary network (documented elsewhere as 'searchable via RRF recall') therefore cannot distinguish peers by embedding at all.",
+   "verify_note": "Confirmed verbatim at inference_worker.rs:157, with the misleading 'zero-length embedding (placeholder)' comment at lines 154-156 directly above a 768-length vec![0f32;768]. Every peer's EntitySummary upsert (mem.retain at line 158) gets this identical constant vector, so any embedding-similarity component of the RRF recall (memory.rs's documented RRF fusion) cannot distinguish peers by embedding ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/honcho/session_visibility.rs:115",
+   "file": "src/honcho/session_visibility.rs",
+   "line": 115,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "self.matrix.restrict(observer, allowed_senders.iter().copied());",
+   "explanation": "add_private_channel restricts observer to seeing only allowed_senders, and restricts each sender to seeing the other senders plus observer \u2014 but neither observer nor any sender is ever added to their own allowed set, so under can_see, no participant in a 'private channel' can see their own previously-sent messages once this filter is applied. The gap exists in both the code and its documenting comment ('each allowed_sender sees only observer + each other'), and currently has no call sites outside this module.",
+   "verify_note": "Confirmed at session_visibility.rs:115-128 (restrict call itself at line 117-118): observer's allowed set is set to allowed_senders only (never including observer), and each sender's built visible set explicitly filters itself out (`s != sender`) before inserting only the other senders plus observer -- so after add_private_channel, can_see(x, x) is false for every restricted participant, matching ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/honcho/user_representation.rs:186",
+   "file": "src/honcho/user_representation.rs",
+   "line": 186,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if patch.communication_style_confidence > self.confidence || self.communication_style.is_empty()",
+   "explanation": "The gate for overwriting communication_style compares the patch's per-message communication_style_confidence against self.confidence, which is the aggregate mean confidence across all goals/frustrations/preferences/traits \u2014 two unrelated quantities, since there is no persisted 'prior communication-style confidence' field to compare against. The update decision therefore does not actually track how confident earlier communication-style inferences were.",
+   "verify_note": "Confirmed at user_representation.rs:184-190: the overwrite gate compares patch.communication_style_confidence against self.confidence, which is documented at line 89-90 and recomputed at lines 245-256 as the mean confidence over ALL goals/frustrations/preferences/traits, not any prior communication-style-specific confidence (no such field is persisted anywhere in the struct).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/hyper_stigmergy.rs:2606",
+   "file": "src/hyper_stigmergy.rs",
+   "line": 2606,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "let mut rng = rand::rngs::StdRng::seed_from_u64(seed); let normal = Normal::new(0.0f32, 1.0f32).unwrap();",
+   "explanation": "get_or_create_embedding produces a purely hash-seeded random Gaussian vector, not a real semantic embedding, yet it backs predict_coherence, compute_novelty, colgrep_search, add_belief/record_experience, and the mutation ranking inside execute_self_improvement_cycle (labeled 'FEATURE B: EMBEDDING-BACKED REASONING'). Its own comment admits this ('In production, call Ollama nomic-embed-text; here we use hash-based'), meaning the guardrailed self-improvement loop's novelty/coherence scoring is driven by content-blind noise rather than meaning.",
+   "verify_note": "get_or_create_embedding is defined at hyper_stigmergy.rs:2606 with the doc comment 'In production, call Ollama nomic-embed-text; here we use hash-based' at line 2605; the quoted RNG/Normal lines are at 2614-2615 (corrected_line), just below the cited line. Confirmed by grep as the sole embedding source feeding predict_coherence (2538), compute_novelty (2565), add_belief_with_extras (3836), record_",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/hyper_stigmergy.rs:2196",
+   "file": "src/hyper_stigmergy.rs",
+   "line": 2196,
+   "severity": "medium",
+   "category": "dead-code",
+   "code": "let density = num_edges / num_agents; self.adaptive_config.history.push(density);",
+   "explanation": "tune_threshold only records a rolling window of edge density into adaptive_config.history; it never reads AdaptiveConfig::target_edge_density (default 2.5, not referenced anywhere else in the repo) or adjusts decay_rate or any other parameter. Despite the function name and the 'AdaptiveConfig' type, no adaptation ever actually happens here \u2014 it is pure bookkeeping with a dead field.",
+   "verify_note": "Confirmed at hyper_stigmergy.rs:2196-2205: tune_threshold only pushes/trims a rolling density window and never reads adaptive_config.target_edge_density (default 2.5 at line 362) or adjusts decay_rate or any threshold; grep across the whole live repo shows target_edge_density is referenced nowhere except its own struct definition and default. Note: the pushed .history is consumed elsewhere by dete",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/hyper_stigmergy.rs:3754",
+   "file": "src/hyper_stigmergy.rs",
+   "line": 3754,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "content.split_whitespace().filter(|w| w.len() > 3).any(|w| b.content.to_lowercase().contains(&w.to_lowercase())) && b.content.len().abs_diff(content.len()) < content.len()/2",
+   "explanation": "A new belief is merged into an existing one whenever ANY single shared word longer than 3 characters appears in both texts and the two texts are roughly the same length \u2014 one common word like 'agent' or 'system' is enough to trigger a match. Two unrelated beliefs of similar length can therefore have their confidence blended and evidence lists commingled instead of being kept as separate beliefs.",
+   "verify_note": "Confirmed at hyper_stigmergy.rs:3753-3758 (add_belief_with_extras): the find() predicate matches an existing belief if ANY word >3 chars from the new content case-insensitively substring-matches the existing belief's content, ANDed only with a same-order-of-magnitude length check (abs_diff < content.len()/2) -- a single common word like 'system' or 'confidence' between two same-length, otherwise-u",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/hyper_stigmergy.rs:4149",
+   "file": "src/hyper_stigmergy.rs",
+   "line": 4149,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "let _ = skill; // Placeholder - skill is stored",
+   "explanation": "The doc/comments claim the skill is 'stored in the world's skill collection', but the function only drops the parameter \u2014 nothing is written to self.skill_bank or anywhere else, so any caller believing they integrated a skill loses it silently. The function currently has zero callers anywhere in the repo, so the misleading no-op is not yet live, but the comment would mislead the first caller who wires it up.",
+   "verify_note": "Confirmed verbatim at hyper_stigmergy.rs:4149-4152: integrate_cass_skill's comment claims the skill 'is stored in the world's skill collection' but the body is only `let _ = skill;` -- nothing is written to self.skill_bank or anywhere else. Grep across both the snapshot and live repo finds zero call sites of integrate_cass_skill anywhere, confirming it is currently dead but would silently drop any",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/hyper_stigmergy.rs:2408",
+   "file": "src/hyper_stigmergy.rs",
+   "line": 2408,
+   "severity": "low",
+   "category": "security",
+   "code": "value.replace('\\'', \" \")",
+   "explanation": "escape_cypher_value 'escapes' a value for the embedded Cypher-like query language by replacing every single quote with a space, which silently corrupts the value's content (e.g. a task_key containing a quote is mangled, not safely quoted or rejected) rather than truly escaping it. This is used to interpolate task_key directly into query strings passed to CypherEngine::execute, so any other metacharacter the mini-parser treats specially would not be neutralized by this function.",
+   "verify_note": "Confirmed verbatim at hyper_stigmergy.rs:2407-2409: escape_cypher_value replaces every single quote with a space rather than escaping or rejecting it, and it is used at line 1489/1518 to interpolate task_key directly into a Cypher-like query string passed to CypherEngine::execute -- other metacharacters the mini-parser might treat specially are left untouched. Impact is limited since this feeds on",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/hyper_stigmergy.rs:4107",
+   "file": "src/hyper_stigmergy.rs",
+   "line": 4107,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = EmbeddedGraphStore::save_world(self, None);",
+   "explanation": "Unlike save_to_disk, which propagates the Result from EmbeddedGraphStore::save_world, this save() discards it entirely, so a failed persistence write (disk full, I/O error) is silently reported as success to the caller. No call site in the repo currently invokes this exact `HyperStigmergicMorphogenesis::save()` (the other bare `.save()` calls found belong to unrelated types), so the swallowed error is not presently exercised, but any future caller gets no signal of a failed save.",
+   "verify_note": "Confirmed at hyper_stigmergy.rs:4107-4109 (`pub fn save(&self) { let _ = EmbeddedGraphStore::save_world(self, None); }`) versus save_to_disk at line 4060-4061 which propagates the Result with `?`. Grep of every bare `.save()` call site in the repo (tenant.rs, team_api.rs, teamd.rs -> TeamOrchestrator; mirofish.rs -> PredictionStore; personal/*, autocontext/* -> other agent types) shows none target",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/investigation_engine.rs:364",
+   "file": "src/investigation_engine.rs",
+   "line": 364,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "tool_registry: InvestigationToolRegistry::new(workspace),",
+   "explanation": "InvestigationEngine::new builds one InvestigationToolRegistry to extract tools for the agent loop (line 350/358) and then constructs a second, separate registry just to populate this struct field; the field is marked #[allow(dead_code)] and is never read anywhere in the file, so the second registry (and its 19 tool-schema allocations) is pure waste.",
+   "verify_note": "Confirmed: InvestigationEngine::new builds InvestigationToolRegistry twice (lines 350 and 364), and grep confirms the `tool_registry` struct field is never read anywhere else in investigation_engine.rs - pure wasted allocation with no functional effect.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

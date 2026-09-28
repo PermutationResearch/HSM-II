@@ -1,0 +1,105 @@
+{
+  "batch": "b023",
+  "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+  "results": [
+    {
+      "id": "src/bin/teamd.rs:153",
+      "status": "NEEDS_CROSS_FILE",
+      "change": "No change made in teamd.rs. The actual defect is in `team_api::register_tenant` (src/team_api.rs, not in this batch), which builds `TenantPlan` from caller-supplied `req.plan` with zero authentication before minting a Read+Write+Admin key.",
+      "invariant": "Any fix must assume this route is genuinely public/unauthenticated by design (self-serve signup), so the client-supplied plan can never be trusted for an authorization decision.",
+      "note": "Fix belongs in src/team_api.rs::register_tenant: ignore `req.plan` on this unauthenticated route and always create at `TenantPlan::Free` (log a warning if a non-free plan was requested). `TenantRegistry::update_plan` in src/tenant.rs already exists for upgrades but is not wired to any authenticated route -- that's the correct place to gate paid-plan assignment. Unauthenticated tenant creation itself (flooding) is a separate, larger product decision (rate limiting / invite codes) not attempted here. teamd.rs itself only mounts the route; there is no safe minimal fix achievable without editing team_api.rs, which another agent may own in this run."
+    },
+    {
+      "id": "src/bin/teamd.rs:223",
+      "status": "FIXED",
+      "change": "Graceful shutdown now waits for SIGINT/SIGTERM, lets Axum drain active requests, then flushes UsageTracker after axum::serve returns.",
+      "invariant": "Assumes `UsageTracker::flush()` is safe to call concurrently with the periodic flush loop (it just re-reads `counters` under its own lock and rewrites per-tenant JSON) and that only SIGINT/SIGTERM need handling (SIGKILL is out of scope, matching the sibling binary).",
+      "note": "The final flush occurs after in-flight request handlers finish recording usage; flush failures are logged. The periodic flush remains active during drain and uses the same counters."
+    },
+    {
+      "id": "src/bin/teamd.rs:10",
+      "status": "FIXED",
+      "change": "Corrected the module doc comment: removed the false claim that `HSM_ROODB_URL` is read by teamd, and stated that tenant/auth storage is file-only under `HSM_DATA_DIR`.",
+      "invariant": "None (comment-only change, no behavior affected).",
+      "note": "Verified via grep that HSM_ROODB_URL is read only in src/main.rs and src/bin/hypergraphd.rs, never in src/tenant.rs or src/bin/teamd.rs."
+    },
+    {
+      "id": "src/bin/teamd.rs:108",
+      "status": "FIXED",
+      "change": "Added a clap `value_parser` (`parse_nonzero_seconds`) on `--flush-interval` that rejects 0 with a clear startup error, instead of letting it reach `tokio::time::interval` inside an unmonitored `tokio::spawn`, which panics on a zero `Duration`.",
+      "invariant": "Assumes CLI parsing is the only entry point for `flush_interval` (true -- it is a plain clap::Parser field with no other setter).",
+      "note": "Not compiled. This is the standard clap 4.x custom-parser idiom (`fn(&str) -> Result<T, String>`, relying on std's `From<String> for Box<dyn Error + Send + Sync>`), but there is no existing in-repo example of this exact form to check against -- listed under compile_risks."
+    },
+    {
+      "id": "src/bin/teamd.rs:133",
+      "status": "FIXED",
+      "change": "Replaced `if let Ok(orch) = ... { ... let _ = orch.save(); }` with a `match` that logs `tracing::warn!` (with tenant id and error) on both a failed `get_orchestrator` and a failed `orch.save()`, instead of discarding both errors silently.",
+      "invariant": "Best-effort logging is sufficient here since this is the background outcome-inference sweep loop, not a user-facing request path.",
+      "note": "None."
+    },
+    {
+      "id": "src/cass/context.rs:107",
+      "status": "NEEDS_CROSS_FILE",
+      "change": "The direction is corrected for the rare case where a user explicitly writes an opaque skill ID into goal text, but generated IDs such as gen_001 still carry no natural-language meaning, and the sibling recover/fix/optimize/cache tests remain dead on IDs.",
+      "invariant": "Assumes skill ids remain short opaque tokens (verified in src/skill.rs) that could plausibly appear verbatim in a goal string if a user names a skill by id.",
+      "note": "Proposed cross-file change: pass skill title/tags or another semantic descriptor into ContextManager::relevance_score and score goal text against that metadata; remove the opaque-ID heuristics when that contract lands."
+    },
+    {
+      "id": "src/cass/context.rs:177",
+      "status": "DECISION",
+      "change": "No change. `RelevanceScorer` is `pub` and re-exported from both cass/mod.rs and the crate root, so it's public API rather than a private zero-reference item; the dead-code deletion rule doesn't cover it.",
+      "invariant": "n/a",
+      "note": "Options for the owner: (a) wire `goal_relevance`/`level_appropriateness` into `CASS::search` or `ContextManager::relevance_score` where real `Skill` data is available; (b) deliberately deprecate/remove the public re-export (a breaking API change for any external consumer); (c) leave as documented-but-unused public API. No change made pending that call."
+    },
+    {
+      "id": "src/cass/embedding.rs:153",
+      "status": "FIXED",
+      "change": "Per-dimension bit is now derived by hashing `(word_hash, dimension_index)` together instead of `hash >> (d % 64)`, so all 384 dimensions get independent bits instead of dims 64..383 repeating dims 0..63; bit contribution changed from {0,1} to {-1,+1} so components aren't uniformly non-negative.",
+      "invariant": "This remains an explicitly-documented placeholder/heuristic embedding; no caller depends on specific vector values, only on relative cosine-similarity ranking behavior.",
+      "note": "Left the `1.0/(i+1)` first-word-weighting untouched -- that's a design choice (title words appear first in the concatenated text) rather than the concretely-quantifiable defect (dimension collapse, non-negative bias) the finding demonstrated."
+    },
+    {
+      "id": "src/cass/mod.rs:93",
+      "status": "FIXED",
+      "change": "Rewrote the comment on `graph_score` to state plainly that centrality is pure PageRank over similarity edges, unrelated to prior success, since `boost_skill` only writes fields nothing reads.",
+      "invariant": "n/a (comment-only).",
+      "note": "None."
+    },
+    {
+      "id": "src/cass/mod.rs:113",
+      "status": "FIXED",
+      "change": "`scored` now carries `(skill_id, combined_score, raw_semantic_score)`; sorting/filtering still use the combined score, but `SemanticSkillMatch.semantic_score` is now populated from the raw semantic similarity, matching the field's name.",
+      "invariant": "Downstream consumers (src/personal/enhanced_agent.rs, src/bin/deep_test.rs) only display `.semantic_score` or use it as a rough confidence number, never an exact-value assertion -- verified via grep.",
+      "note": "None."
+    },
+    {
+      "id": "src/cass/mod.rs:218",
+      "status": "FIXED",
+      "change": "CASS embedding inserts now use bound parameters. Review found the same hand-escaped SQL in semantic_graph persistence within this batch, so its edge inserts were also parameterized; the embedding connection is dropped before semantic_graph acquires another pooled connection.",
+      "invariant": "Assumes `mysql_async::Conn::exec_drop` accepts the same tuple-of-heterogeneous-`Into<Value>` pattern (mixing `&String` and owned values) already used successfully elsewhere in this crate's database.rs.",
+      "note": "Both persistence paths now use bind parameters; sql_string_literal remains only as a cfg(test) helper for its unit test."
+    },
+    {
+      "id": "src/cass/semantic_graph.rs:238",
+      "status": "FIXED",
+      "change": "`find_path` now returns `None` when `path` is empty (which it always is, since nothing ever pushes to it) instead of unconditionally returning `Some(SkillChain{...})` with fabricated 0.5 confidence/effectiveness.",
+      "invariant": "Callers already treat `None` as \"no composition found\" -- confirmed: the sole caller chain (CASS::find_composition_path -> src/bin/deep_test.rs) already renders `None` as \"none found\".",
+      "note": "Does not implement real path-finding (would need skill-bank access to resolve ids into `Skill` values and to honor `goal_description`), per the \"do not build the missing feature\" policy. The traversal loop is left in place (harmless bookkeeping) but its result is now correctly discarded instead of reported as fake success."
+    },
+    {
+      "id": "src/cass/semantic_graph.rs:316",
+      "status": "FIXED",
+      "change": "`calculate_centrality` now treats every edge as connecting both endpoints (all edges `add_edge` creates are undirected `Similarity` edges whose source/target labeling comes from arbitrary HashMap iteration order), and precomputes each node's degree once per call instead of rescanning all edges inside the innermost per-node/per-edge loop.",
+      "invariant": "No edge type other than `Similarity` is ever added by this graph -- verified via grep that `add_edge` is only ever called with `EdgeType::Similarity` -- so treating all edges as symmetric is correct for the actual data, not merely a workaround.",
+      "note": "Treats currently-created similarity edges symmetrically and precomputes degrees. New per-iteration cost is O(nodes * edges), plus O(edges) precomputation; deterministic edge ordering and stable old-rank reads avoid HashMap iteration affecting a pass."
+    },
+    {
+      "id": "src/cass/semantic_graph.rs:166",
+      "status": "DECISION",
+      "change": "No change. `boost_skill` is `pub` and has a real caller (`CASS::record_usage`), so it is not a zero-reference/vestigial item eligible for deletion; it's an unwired feature -- the fields it writes (`success_rate`, `usage_count`) have no reader anywhere in the crate.",
+      "invariant": "n/a",
+      "note": "Options for the owner: (a) add a `SemanticGraph` accessor and blend it into `CASS::search`'s combined score alongside `graph_score`, giving the success boost real effect; (b) remove `boost_skill` and its call site in `record_usage` if the feature is being deliberately dropped. Left unchanged pending that decision."
+    }
+  ],
+  "compile_risks": "No cargo/rustc/clippy was run in this session (disk-space hard rule); nothing below was compiled. (1) src/bin/teamd.rs: `parse_nonzero_seconds` as a clap `value_parser = <fn path>` returning `Result<u64, String>` is a standard, well-documented clap 4.x custom-parser idiom (relying on std's blanket `From<String> for Box<dyn Error + Send + Sync>`), but there is no existing in-repo example of this exact form to check against. (2) src/bin/teamd.rs: the new `#[cfg(unix)]`/`#[cfg(not(unix))] async fn shutdown_signal()` and `.with_graceful_shutdown(...)` call closely mirror the already-compiling implementation in src/bin/hsm_console.rs -- low risk. (3) src/cass/mod.rs: `use mysql_async::prelude::Queryable;` plus `db.get_conn()` (already `pub`) and `conn.exec_drop(sql, (skill_id, embedding_json, current_timestamp()))` inside `#[cfg(feature = \"legacy-roodb\")]` mirror an already-compiling pattern in src/database.rs (same crate version, same tuple-of-mixed-reference/owned-values style), but this specific call site is unverified by building, and it was not confirmed that this batch's default build enables the `legacy-roodb` feature. (4) src/cass/semantic_graph.rs: the rewritten `calculate_centrality` introduces a new `degree: HashMap<String, f64>` local and restructures the inner loop to hold simultaneous immutable borrows of `self.nodes` and `self.edges`, mirroring the original code's own borrow shape (which compiled) -- low risk but unverified. (5) src/cass/mod.rs: `scored`'s tuple arity changed from 2 to 3 elements throughout `search()`; all read sites were updated together in the same edit, but this was not type-checked by a compiler."
+}

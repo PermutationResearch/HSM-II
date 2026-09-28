@@ -1,0 +1,30 @@
+{
+ "id": "b062",
+ "files": [
+  "src/company_os/http_tasks.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/http_tasks.rs:2727",
+   "file": "src/company_os/http_tasks.rs",
+   "line": 2727,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "priority = COALESCE($6, priority),",
+   "explanation": "create_task_tx clamps `priority` to [-1000, 1000] before insert (line 2581: `body.priority.unwrap_or(0).clamp(-1000, 1000)`), but patch_task_sla writes `body.priority` straight into the same column with no bound at all, so this endpoint can put the row into a state creation could never produce.",
+   "verify_note": "Verified: create_task_tx clamps priority to [-1000,1000] at line 2581, but patch_task_sla's UPDATE at 2721-2738 (COALESCE at 2727, .bind(body.priority) at 2737) applies no bound at all. This is not purely cosmetic: http_worker.rs and http_ops.rs order task selection by raw `priority DESC` with no re-clamp (flywheel_selector.rs is the only consumer that re-clamps defensively), so an out-of-range va",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_tasks.rs:5292",
+   "file": "src/company_os/http_tasks.rs",
+   "line": 5292,
+   "severity": "low",
+   "category": "security",
+   "code": "hasher.update(secret.as_bytes());",
+   "explanation": "sign_handoff_action computes the handoff action-token MAC as SHA256(secret || \"|\" || payload_json || \"|\" || decision) instead of a proper keyed MAC (HMAC-SHA256); Hash(secret||message) is the textbook Merkle-Damgard length-extension anti-pattern rather than a sound keyed construction, even though today's verifier reconstructs the whole message server-side rather than extending a captured digest, which limits (but does not eliminate the fragility of) practical exploitability.",
+   "verify_note": "Quoted line matches exactly (5292); sign_handoff_action is SHA256(secret||\"|\"||payload_json||\"|\"||decision), the textbook Hash(secret||message) prefix-MAC anti-pattern rather than HMAC (no hmac crate is used anywhere in the codebase). verify_handoff_action_token (5521-5548) does recompute the whole digest server-side from the deserialized fixed-shape payload/decision rather than extending a captur",
+   "can1357_verdict": "justified"
+  }
+ ]
+}

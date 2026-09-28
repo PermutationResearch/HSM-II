@@ -1,0 +1,21 @@
+{
+  "batch": "b062",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/http_tasks.rs:2727",
+      "status": "FIXED",
+      "change": "Clamped optional patch priority to [-1000,1000] and used the normalized value in both the UPDATE and governance receipt.",
+      "invariant": "Create and patch paths enforce the same task-priority range.",
+      "note": "Absent priority remains absent and preserves the stored value."
+    },
+    {
+      "id": "src/company_os/http_tasks.rs:5292",
+      "status": "FIXED",
+      "change": "Replaced the SHA256(secret || message) prefix construction with RFC 2104 HMAC-SHA256 implemented using the existing sha2 dependency.",
+      "invariant": "The verifier recomputes the same MAC over the serialized payload and decision with the server-held secret.",
+      "note": "No dependency or external token schema change was introduced."
+    }
+  ],
+  "compile_risks": "No compile run in this batch. HMAC uses fixed SHA-256 64-byte block padding and existing digest APIs. No tests were run."
+}

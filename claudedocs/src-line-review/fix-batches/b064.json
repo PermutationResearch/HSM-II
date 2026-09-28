@@ -1,0 +1,89 @@
+{
+ "id": "b064",
+ "files": [
+  "src/company_os/http_worker/tests.rs",
+  "src/company_os/http_worker/tests/personal_recovery_tests.rs",
+  "src/company_os/intelligence_signals.rs",
+  "src/company_os/investor_demo.rs",
+  "src/company_os/markdown_toc.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/http_worker/tests.rs:3608",
+   "file": "src/company_os/http_worker/tests.rs",
+   "line": 3608,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "std::env::set_var(",
+   "explanation": "HSM_COMPANY_CREDENTIALS_KEY / _KEY_ID are process-global env vars set at the top of this test and only unset by two manual std::env::remove_var calls at the very end (lines 3762-3763); the ~150 lines of `.expect(...)` calls in between all panic on failure, which skips the cleanup and leaves this test's specific key/key-id in the shared process environment. The held `credential_env_lock_for_tests()` guard only serializes tests that themselves take the lock, so other concurrently running tests/code that reads these vars without taking it can observe the leaked value after a panic here. The same crate already has a panic-safe `RestoredEnvVar` Drop guard (personal_recovery_tests.rs:150-170) that this test does not use.",
+   "verify_note": "Lines verified exactly: set_var at tests.rs:3608/3612, manual remove_var only at 3762-3763, ~150 lines of `.expect()` between. A panic there unwinds and drops the `_env` MutexGuard (releasing the lock) but does NOT run the plain remove_var calls, so the credential env vars leak process-wide; the same crate's `RestoredEnvVar` Drop guard (personal_recovery_tests.rs:150-170) exists for exactly this a",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_worker/tests.rs:2200",
+   "file": "src/company_os/http_worker/tests.rs",
+   "line": 2200,
+   "severity": "low",
+   "category": "misleading",
+   "code": "async fn should_reject_stale_generation_after_redispatch(pool: PgPool) {",
+   "explanation": "The test name and the surrounding comment concept promise a stale-generation-after-redispatch scenario, but the body never redispatches or mints a new dispatch generation/lease reclaim \u2014 it calls settle_native_worker_run twice with the exact same `identity` and asserts the second (content-mismatched) terminal replay is rejected, which is an exact-replay-mismatch test, not a stale-generation test. The seed slug `native-terminal-mismatch-retry` correctly describes what is tested, but the function name does not.",
+   "verify_note": "Line 2200 matches exactly; body calls settle_native_worker_run twice with the identical `identity` (no redispatch/new generation), and http_worker.rs's exact_replay branch (~line 2655) rejects the second call solely because `existing_summary` differs (\"first error\" vs \"different error\"), i.e. this is a content-mismatch-on-replay test, not a stale-generation-after-redispatch test \u2014 a naming/mislead",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_worker/tests/personal_recovery_tests.rs:8",
+   "file": "src/company_os/http_worker/tests/personal_recovery_tests.rs",
+   "line": 8,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "std::env::set_var(",
+   "explanation": "Same pattern as tests.rs: HSM_COMPANY_CREDENTIALS_KEY/_KEY_ID are set at lines 8-15 and only removed by manual calls at lines 146-147, after ~130 lines of fallible `.expect(...)` assertions; a panic anywhere in between leaves the credential env vars set for later tests instead of being restored via the `RestoredEnvVar` Drop guard this same file defines and uses elsewhere (e.g. `HSM_HERMES_MAX_TURNS` at line 175, and `HSM_COMPANY_CREDENTIALS_KEY` itself in `native_process_kill_restart_acceptance` at lines 515-519).",
+   "verify_note": "All cited lines match exactly: set_var at 8/12, manual remove_var at 146-147 (~138 lines of fallible expects between), RestoredEnvVar defined at 150-170 and actually used in the same file at line 175 (HSM_HERMES_MAX_TURNS) and 515-516 (HSM_COMPANY_CREDENTIALS_KEY in native_process_kill_restart_acceptance) \u2014 confirming the panic-safe pattern was available and used elsewhere in this file but skipped",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/intelligence_signals.rs:200",
+   "file": "src/company_os/intelligence_signals.rs",
+   "line": 200,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = sqlx::query(",
+   "explanation": "The governance_events insert for 'escalation_carried_out' has its Result discarded with `let _ =`, so if it fails the escalation task is still created and the surrounding transaction still commits with no audit receipt. This silently breaks the ledger invariant (emphasized elsewhere in this codebase) that every escalation is receipted.",
+   "verify_note": "Discard confirmed verbatim at line 200, but grep across the entire live repo's src/, crates/, tests/, and bin/ (excluding stale worktrees) finds zero callers of persist_escalation_task \u2014 it is dead code today, so this failure mode cannot currently occur; the heartbeat path (personal_agent.rs) calls persist_signals instead.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/intelligence_signals.rs:221",
+   "file": "src/company_os/intelligence_signals.rs",
+   "line": 221,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = sqlx::query(",
+   "explanation": "The UPDATE that links the new task back onto intelligence_signals.composed_task_id is fire-and-forget; if it fails, the signal row is left permanently unlinked from the task it produced with no error, log, or retry. Any downstream reporting or join on composed_task_id will silently miss this escalation.",
+   "verify_note": "Discard confirmed verbatim at line 221, in the same unreferenced function as finding 1 (zero live callers, grep-verified), so this cannot fire today; additionally a genuine Postgres error here would abort the whole tx, so tx.commit() at line 230 would silently ROLLBACK everything rather than leave only the link missing.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/investor_demo.rs:265",
+   "file": "src/company_os/investor_demo.rs",
+   "line": 265,
+   "severity": "low",
+   "category": "misleading",
+   "code": "supported_tasks: vec![",
+   "explanation": "The embedded demo pack manifest's supported_tasks/risk_levels advertise 'prepare_board_minutes' and 'prepare_proposal', neither of which is an actual sandbox action, while omitting 'prepare_document' which IS in WORKFLOW_IDS and produces the same board-minutes preview. The manifest metadata is stale relative to the real 4-workflow action surface actually exposed by validate_workflow/demo_workflow_output.",
+   "verify_note": "WORKFLOW_IDS (line 42-46) = prepare_document/prepare_invoice/route_maintenance_request/summarize_meeting; supported_tasks at line 265 instead lists prepare_board_minutes and prepare_proposal (absent from WORKFLOW_IDS and demo_workflow_output's match arms) and omits prepare_document, whose real output at line 652 is literally a board-minutes preview under the different key.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/markdown_toc.rs:8",
+   "file": "src/company_os/markdown_toc.rs",
+   "line": 8,
+   "severity": "low",
+   "category": "misleading",
+   "code": "if t.starts_with('#') {",
+   "explanation": "Any trimmed line beginning with '#' is treated as a markdown heading, with no awareness of fenced code blocks and no requirement of a space after the '#', so shell shebangs, hashtag-style text, or '#'-prefixed code comments inside a company's context_markdown get surfaced as bogus TOC bullets.",
+   "verify_note": "Line 8 matches verbatim: starts_with('#') has no fence-tracking or space requirement, and its sole caller (agents.rs:2275) feeds it live company-authored context_markdown, so shebangs, hashtags, or commented code inside fences would surface as spurious TOC bullets.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

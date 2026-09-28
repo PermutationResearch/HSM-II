@@ -1,0 +1,144 @@
+{
+ "id": "b101",
+ "files": [
+  "src/tenant.rs",
+  "src/tools/api_tools.rs",
+  "src/tools/apple_container_tool.rs",
+  "src/tools/background_job_tool.rs",
+  "src/tools/bash_policy.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/tenant.rs:339",
+   "file": "src/tenant.rs",
+   "line": 339,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "std::fs::remove_dir_all(&tenant_dir)?;",
+   "explanation": "delete_tenant already removed the tenant from the in-memory cache and tenants map (lines 325-334) before this fallible disk step and before persist_tenants() writes tenants.json; if remove_dir_all or persist_tenants fails and the `?` returns early, the tenant is gone from the live registry but tenants.json on disk still lists it, so a process restart resurrects a tenant that looked fully deleted.",
+   "verify_note": "Line 339 matches; delete_tenant removes the tenant from the in-memory cache/map at lines 325-334, then remove_dir_all(&tenant_dir)? and self.persist_tenants().await? both use `?` and both occur after the in-memory removal, so if either fails the function returns early with tenants.json unchanged on disk (still listing the tenant) while the live registry has already forgotten it, resurrecting it on",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/api_tools.rs:14",
+   "file": "src/tools/api_tools.rs",
+   "line": 14,
+   "severity": "high",
+   "category": "security",
+   "code": "if response.content_length().unwrap_or(0) as usize > MAX_HTTP_RESPONSE_BYTES {",
+   "explanation": "`content_length()` is `None`/0 for chunked-transfer-encoding responses, so this pre-check does not block them; `response.bytes().await` on the next line then buffers the entire body into memory regardless of size before the post-hoc `bytes.len() > MAX_HTTP_RESPONSE_BYTES` check rejects it, so a large or unbounded chunked response from an attacker-influenced URL is fully downloaded into memory first, defeating the intended cap.",
+   "verify_note": "Exact match at line 14; `content_length()` is `None` (\u21920) for chunked-encoding responses so this guard is a no-op for them, and `response.bytes().await` on the next line (line 19) unconditionally buffers the full body before the post-hoc length check on line 20 can reject it.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/api_tools.rs:695",
+   "file": "src/tools/api_tools.rs",
+   "line": 695,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "html = html.replace(\"# \", \"<h1>\").replace(\"\\n# \", \"\\n<h1>\");",
+   "explanation": "The h1 replace runs first and matches the literal substring \"# \" wherever it occurs, including inside \"## \", \"### \", and \"#### \" (e.g. \"## Two\" becomes \"#<h1>Two\"), so every multi-level header is corrupted before the h2/h3/h4 lines ever see their own pattern, and the trailing `.replace(\"\\n# \", ...)` on each line is dead code because the plain \"# \" replace already consumed those occurrences. No closing `</h1>`..`</h4>` tag is ever emitted either.",
+   "verify_note": "Exact match at line 695; `.replace(\"# \", \"<h1>\")` runs first over the whole string and matches the literal `\"# \"` inside `\"## \"`/`\"### \"`/`\"#### \"` (e.g. `\"## Two\"` -> `\"#<h1>Two\"`), so by the time the h2/h3/h4 lines run their patterns no longer exist in the string, and no closing `</h1>`-`</h4>` tag is emitted anywhere in the function.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/api_tools.rs:701",
+   "file": "src/tools/api_tools.rs",
+   "line": 701,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "html = html.replace(\"**\", \"<strong>\").replace(\"__\", \"<strong>\");",
+   "explanation": "Every occurrence of `**`/`__`/`*`/`_` is mapped to an opening tag only (`<strong>`/`<em>`); no closing tag is ever produced, so \"**bold**\" becomes \"<strong>bold<strong>\" instead of \"<strong>bold</strong>\". The tool's entire stated purpose (`Convert Markdown to HTML`) is not delivered for any bold/italic or multi-level-header input.",
+   "verify_note": "Exact match at line 701; `.replace(\"**\", \"<strong>\")` (and the `*`/`_` variants) replace every occurrence unconditionally, so `\"**bold**\"` becomes `\"<strong>bold<strong>\"`, and no `</strong>`/`</em>` closing tag exists anywhere in the `to_html` branch.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/api_tools.rs:894",
+   "file": "src/tools/api_tools.rs",
+   "line": 894,
+   "severity": "high",
+   "category": "logic-error",
+   "code": ".and_then(|v| v.as_str().map(|s| s.to_string()))",
+   "explanation": "`Value::as_str()` returns `None` for numbers, booleans, arrays, objects and null, so any non-string field (ids, counts, flags, timestamps-as-numbers) silently becomes an empty CSV cell via `unwrap_or_default()` instead of its value; exporting a typical JSON array of objects (e.g. `{\"name\":\"Alice\",\"age\":30}`) silently drops the numeric column.",
+   "verify_note": "Exact match at line 894; `record.get(h).and_then(|v| v.as_str().map(...)).unwrap_or_default()` returns `None`\u2192empty string for any non-string `Value` (number/bool/array/object/null), so a field like `{\"age\":30}` silently exports as an empty cell instead of its value.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/api_tools.rs:446",
+   "file": "src/tools/api_tools.rs",
+   "line": 446,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "_ => true,",
+   "explanation": "Any schema `type` this match doesn't enumerate \u2014 most notably the very common JSON-Schema keyword `\"integer\"` \u2014 falls through to `true`, so a field declared `{\"type\":\"integer\"}` is reported valid for any JSON value at all, including a string or an object; `json_validate` can therefore report \"JSON is valid against schema\" for data that plainly violates the schema's type constraint.",
+   "verify_note": "Exact match at line 446; the match only enumerates string/number/boolean/array/object/null and has no `\"integer\"` arm, so `{\"type\":\"integer\"}` falls to `_ => true` and validates any value (including a string or object) as valid.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/api_tools.rs:48",
+   "file": "src/tools/api_tools.rs",
+   "line": 48,
+   "severity": "low",
+   "category": "security",
+   "code": "Client::new()",
+   "explanation": "If the primary client builder (which sets `redirect::Policy::none()` specifically to stop SSRF via redirect after `validate_outbound_url` checks only the initial URL) ever fails, the fallback silently uses `Client::new()`, whose default policy follows up to 10 redirects and has no request timeout, quietly dropping the intended anti-SSRF control instead of failing closed.",
+   "verify_note": "Exact match at line 48; the primary builder sets `redirect(Policy::none())` (confirmed anti-SSRF intent, since `validate_outbound_url` only checks the initial URL, not redirect targets per `security.rs:148-169`), but the `unwrap_or_else` fallback is bare `Client::new()`, whose default policy follows up to 10 redirects with no timeout \u2014 a low-probability but real fail-open path.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/api_tools.rs:722",
+   "file": "src/tools/api_tools.rs",
+   "line": 722,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "plain = plain.replace(\"`\", \"\").replace(\"```\", \"\");",
+   "explanation": "The first `.replace(\"`\", \"\")` already removes every backtick character, single or as part of a triple-backtick fence, so the chained `.replace(\"```\", \"\")` can never find a match and is unreachable.",
+   "verify_note": "Exact match at line 722; `.replace(\"`\", \"\")` removes every backtick character globally (including all three chars of a ``` fence one at a time), so no `\"```\"` substring can ever remain for the chained `.replace(\"```\", \"\")` to match.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/apple_container_tool.rs:304",
+   "file": "src/tools/apple_container_tool.rs",
+   "line": 304,
+   "severity": "high",
+   "category": "security",
+   "code": "if let Ok(value) = std::env::var(key) {",
+   "explanation": "`env_allowlist` is fully caller-controlled JSON input (no operator-side safe list), and for every name in it that isn't already supplied in `env`, the tool reads that name straight from the host process environment and injects it into the sandboxed container. A caller (or an agent following injected instructions) can request e.g. `env_allowlist: [\"AWS_SECRET_ACCESS_KEY\"]` with a command that echoes it, pulling a host secret into the container's stdout, which is returned verbatim as the tool result.",
+   "verify_note": "Exact match at line 304; `env_allowlist` comes straight from caller-supplied `params` JSON (no operator-side safe list anywhere in the file), and any name in it not already in `env` is read via `std::env::var(key)` and passed to the container as `--env key=value` (line 98-99), with the argv (also caller-controlled) able to echo it back as the tool's returned stdout.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/apple_container_tool.rs:51",
+   "file": "src/tools/apple_container_tool.rs",
+   "line": 51,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub fn active_sandboxes_command(&self) -> Command {",
+   "explanation": "This public method builds a `container list --format json` command but has no caller anywhere in the crate, other crates, or scripts, leaving Apple Container sandboxes with no code path to enumerate/reap orphaned containers.",
+   "verify_note": "Exact match at line 51; grepped the snapshot's `src/`, the live repo's `crates/`, `tests/`, `benches/`, and the whole live repo for `active_sandboxes_command` \u2014 the only hits besides the definition are identical copies of this same file in other worktrees, and it is not called from `mod.rs` (which only registers `AppleContainerSandboxExecTool`) or anywhere else.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/background_job_tool.rs:545",
+   "file": "src/tools/background_job_tool.rs",
+   "line": 545,
+   "severity": "high",
+   "category": "security",
+   "code": "let row = match background_jobs::transition(",
+   "explanation": "`background_jobs::transition` (see src/company_os/background_jobs.rs:289) is scoped only by `company_id` and `job_id`, not `run_id`, so `cancel()` mutates the target job to `Cancelled` (with a receipt attributed to the calling run's actor) before line 576 checks `row.run_id != self.scope.run_id`; a job_id belonging to a different run in the same company gets its state corrupted (and, per `complete()`'s terminal-state guard, its real completion later silently discarded as `owner_lost_execution`) even though the caller is told \"no such background job in this run\".",
+   "verify_note": "Exact match at line 545; `transition_inner`'s SQL is `WHERE company_id=$1 AND id=$2 ... AND ($3='cancelled' OR (owner_instance_id=$7 AND lease_expires_at>...))` with no `run_id` filter, so `cancel()` mutates and commits a job from a different run to Cancelled (with a receipt attributed to the calling actor) before the `row.run_id != self.scope.run_id` check at line ~576 rejects the response; the o",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/bash_policy.rs:68",
+   "file": "src/tools/bash_policy.rs",
+   "line": 68,
+   "severity": "high",
+   "category": "security",
+   "code": "_ => {}",
+   "explanation": "Inside a double-quoted span the scanner only watches for backslash and closing-quote, so `$(`, `${`, and backtick pass through unflagged even though POSIX/bash still perform command substitution and expansion inside double quotes (unlike single quotes). A command such as `echo \"$(malicious)\"` therefore passes `HSM_BASH_POLICY=strict` (verified used as the actual pre-exec gate in shell_tools.rs) while still executing the substitution when run, defeating the strict policy's stated purpose of rejecting command substitution.",
+   "verify_note": "Exact match at line 68: inside `if in_double { match c { '\\\\' => escaped=true, '\"' => in_double=false, _ => {} } }`, so `$`, `(`, `{`, and backtick fall to `_ => {}` and are never flagged \u2014 the outer `` '`' `` / `$(` / `${` error arms are only reachable when not in_double. Confirmed used as the pre-exec gate via `shell_tools.rs:347-348`, so `echo \"$(malicious)\"` passes `HSM_BASH_POLICY=strict` whi",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

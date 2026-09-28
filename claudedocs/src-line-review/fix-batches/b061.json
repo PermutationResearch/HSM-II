@@ -1,0 +1,63 @@
+{
+ "id": "b061",
+ "files": [
+  "src/company_os/http_ops.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/http_ops.rs:6156",
+   "file": "src/company_os/http_ops.rs",
+   "line": 6156,
+   "severity": "high",
+   "category": "swallowed-error",
+   "code": "let Some(cfg) = ops.config else {",
+   "explanation": "load_company_ops_overview distinguishes 'no config' from 'config present but failed to parse/validate' via its `error` field, but enforce_runtime_budget_stop treats both identically and bypasses all hard_stop budget checks, discarding the error; a config-load regression silently disables the hard spend-stop instead of failing closed, inconsistent with the fail-closed handling used a few lines later for unresolved agent identity.",
+   "verify_note": "Confirmed at http_ops.rs:6156. load_company_ops_overview (6061-6110) returns config:None both for 'no hsmii_home'/'file missing' AND for a genuine parse/validate failure (bad YAML, schema_version mismatch, duplicate ids) via the same Err arm at line 6100-6108, and enforce_runtime_budget_stop collapses both into `return Ok(identity)`, silently skipping every hard_stop budget check with no logging, ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_ops.rs:4524",
+   "file": "src/company_os/http_ops.rs",
+   "line": 4524,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "mark_automation_job_done(pool, job_id).await?;",
+   "explanation": "Using `?` inside the per-job for-loop means one transient error aborts the whole batch of up to 20 due jobs for that tick; worse, a job whose work succeeded but whose 'mark done' write fails is left stuck at status='running' forever, since only status='pending' rows are ever re-selected on the next tick.",
+   "verify_note": "Confirmed at http_ops.rs:4524 inside process_due_automation_jobs's for-loop (4505-4540): `mark_automation_job_done(pool, job_id).await?;` propagates any error out of the whole tick via `?`, and mark_automation_job_done's own `UPDATE ... WHERE status='running'` failing (or affecting 0 rows) leaves the job permanently stuck at status='running' since the selection query only ever re-picks status='pen",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_ops.rs:4652",
+   "file": "src/company_os/http_ops.rs",
+   "line": 4652,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let _ = sqlx::query(",
+   "explanation": "Both the UPDATE marking an improvement run 'reverted' and the governance_events INSERT that records why are discarded with `let _ =` and zero logging, unlike the identical pattern a few lines above (4303-4327) which uses tracing::error! on failure. A failure here leaves a regressed run silently still 'promoted' with no audit trail.",
+   "verify_note": "Quoted code matches at http_ops.rs:4652 inside run_auto_revert_checks (lines 4636-4677): both the 'reverted' UPDATE on improvement_runs and the governance_events INSERT are discarded with bare `let _ =` and zero logging. This is inconsistent with the sibling terminal-finalization pattern (e.g. lines 4303-4327 in the same file) that wraps identical fire-and-forget writes in `if let Err(error) = ...",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_ops.rs:1194",
+   "file": "src/company_os/http_ops.rs",
+   "line": 1194,
+   "severity": "low",
+   "category": "copy-paste",
+   "code": "MutationRoutePattern::template(\"/api/company/companies/*/agent-channel-messages/*/ack\"),",
+   "explanation": "This entry duplicates an identical MutationRoutePattern already registered earlier in the same static HANDLER_OWNED_ADMISSION_ROUTES array at line 1047; likewise agent-channels/*/members (lines 1048 and 1165), agent-channels/*/messages (lines 1049 and 1166), and external-adapter/wake (lines 1050 and 1356) are each registered twice. Matching uses .any() so this is functionally harmless, but it is copy-paste drift in a registry whose own doc comment insists it 'must be narrow' and be kept exact, which undermines confidence that the list has actually been kept clean across the many 'zwzy'/'hsm-20f' edit batches.",
+   "verify_note": "All four duplicate pairs (1047/1194, 1048/1165, 1049/1166, 1050/1356) verified byte-identical within the same HANDLER_OWNED_ADMISSION_ROUTES array, and .any() at handler_owns_admission (line ~1899) confirms the duplication is functionally harmless. Minor nit: the cited 'must be narrow' comment (line 1817) is about pattern-match specificity, not about a no-duplicates rule, but this doesn't undermin",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_ops.rs:3904",
+   "file": "src/company_os/http_ops.rs",
+   "line": 3904,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "async fn auto_dispatch_eligible_tasks_legacy(pool: &PgPool, home: &std::path::Path) {",
+   "explanation": "Repo-wide grep (snapshot src/ and live repo crates/, tests/, benches/, and everywhere else) finds zero callers of this ~430-line function; it is truly unreachable. Its own comment ('retained temporarily for source-level comparison and old-row reconciliation tests') is false \u2014 no test file references 'old-row reconciliation' or this function name \u2014 so the justification for keeping this dead, side-effect-laden (DB writes, tokio::spawn, agent execution) copy is inaccurate.",
+   "verify_note": "Line and ~430-line span match exactly (3904-4330). Repo-wide grep of snapshot src/, live crates/tests/benches/, and all worktrees finds zero call sites; only the definition exists. The nearest 'reconciliation' test file (canonical_running_reconciliation_tests.rs) never mentions this function or 'old-row reconciliation', confirming the retention comment is false.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

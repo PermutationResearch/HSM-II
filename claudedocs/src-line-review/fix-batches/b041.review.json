@@ -1,0 +1,18 @@
+{
+  "batch": "b041",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/claim_preparation.rs:166","verdict":"OK","note":"The required-skill extractor now applies the same missing-kind default, case normalization, and optional-role exclusions as capability_integrity; the normalized refs then use the same set behavior."},
+    {"id":"src/company_os/claim_preparation.rs:560","verdict":"OK","note":"The race-path calls persist_refusal inside the transaction instead of returning a constructor-only refusal. Other outbox errors remain internal errors."},
+    {"id":"src/company_os/cli_auth.rs:48","verdict":"OK","note":"DECISION is necessary: migrations contain no token-purpose discriminator and the verifier authenticates any active token. A reliable fix needs a purpose column plus database-function changes and an explicit existing-session cutover policy; prefix/expiry heuristics would not establish authorization."},
+    {"id":"src/company_os/code_mode_driver.rs:459","verdict":"OK","note":"The initial execute failure now clears active_cell only after confirmed termination. If termination is ambiguous it retains the checkpoint and reports reconciliation, including when the send may have reached the host."},
+    {"id":"src/company_os/code_mode_driver.rs:539","verdict":"OK","note":"A single spawned /next request is retained on the transport across cancellation of the observation future, and a subsequent wait joins that result. The request itself has a finite 30-second timeout; no competing read is started while the handle exists."},
+    {"id":"src/company_os/code_mode_driver.rs:1030","verdict":"OK","note":"fail_host now retains the live cell when terminate fails and emits a contextual warning. The initial-send and oversized-yield paths also preserve durable active state when termination is unconfirmed."},
+    {"id":"src/company_os/code_mode_driver.rs:1059","verdict":"OK","note":"The prompt no longer advertises max_output_tokens, and a parsed request supplying it receives an explicit unsupported status instead of silently using the default budget."},
+    {"id":"src/company_os/code_mode_driver.rs:338","verdict":"OK","note":"The dead outcome/cleanup synthesis was removed; the actual completion paths continue to call receipt_with_evidence with real execution and cleanup evidence."},
+    {"id":"src/company_os/code_mode_driver.rs:1082","verdict":"OK","note":"The wait schema omits max_tokens, and direct callers that still pass the parser-supported field receive an explicit unsupported status."},
+    {"id":"src/company_os/code_mode_transport.rs:143","verdict":"OK","note":"The client now bounds connection setup and full request time; the normal five-second long-poll is below the 30-second request deadline, while cancellation-safe retention protects the driver's shorter yield."},
+    {"id":"src/company_os/code_mode_transport.rs:253","verdict":"OK","note":"Cell IDs are checked before the HTTP POST; no remote side effect occurs on a mismatch."},
+    {"id":"src/company_os/code_mode_transport.rs:316","verdict":"OK","note":"Malformed empty-state frames now return an error and cannot panic in debug or spin in release."}
+  ]
+}

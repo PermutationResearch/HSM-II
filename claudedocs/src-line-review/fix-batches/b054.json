@@ -1,0 +1,125 @@
+{
+ "id": "b054",
+ "files": [
+  "src/company_os/cxo_insights.rs",
+  "src/company_os/dead_star.rs",
+  "src/company_os/decision_calibration.rs",
+  "src/company_os/desktop_control.rs",
+  "src/company_os/desktop_control/local_adapter.rs",
+  "src/company_os/dialogue_api.rs",
+  "src/company_os/dialogue_migration.rs",
+  "src/company_os/eval_packs.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/cxo_insights.rs:162",
+   "file": "src/company_os/cxo_insights.rs",
+   "line": 162,
+   "severity": "low",
+   "category": "copy-paste",
+   "code": "async fn activate_dashboard(",
+   "explanation": "Unlike its siblings promote_dashboard and install_check, this handler never calls verify_company(pool, company_id) before mutating, so a request against a nonexistent company only surfaces later as a generic 'dashboard not found' 404 from the zero-rows-affected check rather than a company-not-found error. Looks like an omission relative to the pattern used elsewhere in the same file.",
+   "verify_note": "Line 162 matches exactly; `promote_dashboard` (line 105) and `install_check` (line 255) both call `verify_company(pool, company_id).await?` before mutating, but `activate_dashboard` goes straight to `pool.begin()` with no such call, so a bad company_id surfaces only as the generic `not_found(\"dashboard not found\")` from the zero-rows-affected branch (line 205) instead of `verify_company`'s `not_fo",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/dead_star.rs:609",
+   "file": "src/company_os/dead_star.rs",
+   "line": 609,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let event_id: Uuid = sqlx::query_scalar(",
+   "explanation": "accrue_royalty inserts a dead_star_royalty_events row bound to contrib_id without first checking that the contributor exists, unlike the sibling review_with_contributor and patch_contributor handlers which explicitly fetch and 404 on a missing contributor. A mistyped or deleted contrib_id instead trips the FK constraint and is reported to the caller as a generic 500 Internal Server Error with the raw DB error string, rather than a clean 404/400.",
+   "verify_note": "Quoted line matches exactly (dead_star.rs:609, inside accrue_royalty at 565); the INSERT binds contrib_id with no prior existence check, unlike patch_contributor (237) and review_with_contributor (341), which both fetch the contributor and return 404 when absent. contributor_id is NOT NULL REFERENCES dead_star_contributors(id) (migrations/20260520120000__statica_runtime_and_dead_star.sql:67), so a",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/decision_calibration.rs:347",
+   "file": "src/company_os/decision_calibration.rs",
+   "line": 347,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "let _ = run_id;",
+   "explanation": "run_id is destructured out of row.run_id only to be immediately discarded; the preceding `let Some(run_id) = row.run_id else { ... }` already fully expresses the presence check, so this line binds and drops a value that is never used for anything.",
+   "verify_note": "Quoted line matches exactly (decision_calibration.rs:347, in derive_observation). run_id is bound only by the `let Some(run_id) = row.run_id else {...}` presence check and never referenced again anywhere in the rest of the function body (checked through line ~415); it is harmless dead code, not a functional bug.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/desktop_control.rs:654",
+   "file": "src/company_os/desktop_control.rs",
+   "line": 654,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let expires_at = observation.captured_at + Duration::seconds(FRAME_TTL_SECONDS);",
+   "explanation": "persist_observation_tx accepts any observation whose client-supplied captured_at is up to FRAME_TTL_SECONDS (60s) old, but expiry is computed from that same captured_at plus the same 60s window, so an observation near the staleness boundary is persisted already expired (or expires within seconds). The very next computer() call against that frame/snapshot then fails with desktop_frame_stale/desktop_snapshot_stale even though the observation was just accepted as fresh.",
+   "verify_note": "Confirmed at line 654: ingest validation (line 588) accepts captured_at up to FRAME_TTL_SECONDS(60s) old, and expires_at (line 654/828) is computed as captured_at+60s, so an observation accepted near that boundary gets expires_at only seconds in the future; computer() at line ~1108/1155 then hard-fails with desktop_frame_stale/desktop_snapshot_stale on expires_at<=now.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/desktop_control.rs:966",
+   "file": "src/company_os/desktop_control.rs",
+   "line": 966,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "let postcondition_digest = request.postcondition.as_ref().map(json_digest);",
+   "explanation": "Every non-null postcondition is already rejected a few lines above (desktop_postcondition_unsupported), and JSON null deserializes Option<Value> to None, so via the real HTTP surface postcondition_digest is always None; the digest computation, binding field, and DB column for postconditions are dead weight that only a directly-constructed Rust struct (as the unit test does) can exercise.",
+   "verify_note": "Confirmed: line ~955-962 rejects any Some(non-null) postcondition before line 966, and Option<Value> deserializes JSON null to None, so postcondition is always None via HTTP; grep of live repo crates/tests/benches shows no other consumer, so postcondition_digest/column is effectively always-null dead weight (note: the file's own #[test]s never actually exercise this path, contrary to the finding's",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/desktop_control/local_adapter.rs:189",
+   "file": "src/company_os/desktop_control/local_adapter.rs",
+   "line": 189,
+   "severity": "medium",
+   "category": "magic-constant",
+   "code": "if age.num_seconds() < -2 || age.num_seconds() > 30 {",
+   "explanation": "This adapter-local staleness window (30s) is stricter than FRAME_TTL_SECONDS (60s) used by desktop_control.rs to accept and expire the same observation. A frame that the HTTP layer still treats as live (age up to 60s) will be rejected as \"stale or future-dated\" when select_observation()/execute() or bound_observation() revalidate it here, causing spurious desktop_control_computer failures for observations the API itself considers valid.",
+   "verify_note": "Confirmed at line 189: local_adapter.rs uses a 30s age cutoff in validate_observation, called from select_observation/bound_observation/execute, while desktop_control.rs's DB-persisted expires_at allows up to 60s (FRAME_TTL_SECONDS) via the same bound observation object; a frame 30-60s old that the HTTP/DB layer still treats as live will be rejected by this stricter adapter-local check.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/dialogue_api.rs:893",
+   "file": "src/company_os/dialogue_api.rs",
+   "line": 893,
+   "severity": "low",
+   "category": "misleading",
+   "code": "new_session_id,",
+   "explanation": "record_dialogue_intent_tx's idempotency lookup for a fork keys only on (session_id, new_session_id), not on event_id, so if a first fork attempt commits its request-intent receipt but fails before store.fork_to actually runs, a retry with a different event_id for the same new_session_id will replay the stale intent receipt (still describing the old forked_at) as request_receipt_id while the operation actually completes against the new event_id.",
+   "verify_note": "Confirmed at line 893: record_dialogue_intent_tx's idempotency key uses operation_id=new_session_id for fork, unlike the rewind call at line 787 which correctly keys on event_id.0.to_string(); a retry with a different event_id but the same new_session_id replays the stale intent receipt (old forked_at) as request_receipt_id even though store.fork_to (using the new event_id) is what actually runs a",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/dialogue_migration.rs:88",
+   "file": "src/company_os/dialogue_migration.rs",
+   "line": 88,
+   "severity": "medium",
+   "category": "copy-paste",
+   "code": "call_id: \"legacy-tool-message\".to_string(),",
+   "explanation": "Every legacy Message with role Tool is mapped to a ToolResult event using the same fixed literal call_id, so a session with two or more Tool-role messages produces colliding call_ids in the migrated store. The parallel loop over `message.tool_results` two lines below correctly synthesizes a unique id per index (`legacy-result-{index}`), showing this branch was not adapted the same way.",
+   "verify_note": "Quoted code is exactly at dialogue_migration.rs:88. src/coder_assistant/agent_loop.rs:404-411 pushes one separate MessageRole::Tool message per tool result (the normal case for any multi-tool-call session, not an edge case), so every such message maps to a ToolResult event sharing the literal call_id 'legacy-tool-message', while the tool_results loop at line 105 correctly synthesizes 'legacy-resul",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/dialogue_migration.rs:127",
+   "file": "src/company_os/dialogue_migration.rs",
+   "line": 127,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let thread_id = ThreadId::new(Uuid::parse_str(&session.id).unwrap_or_else(|_| Uuid::new_v4()));",
+   "explanation": "If `session.id` (a plain, type-unenforced `String`) is ever not a parseable UUID, this silently mints a brand-new random thread_id instead of failing, so repeated `refresh_store` calls on the same non-UUID-id session each produce a different thread_id with no error surfaced. `Session::new` always sets a UUID id today, so this only bites hand-constructed or corrupted session data.",
+   "verify_note": "Quoted code is exactly at dialogue_migration.rs:127 and is reached from refresh_store (line 264), which re-runs migrate_session on every refresh, so a non-UUID session.id would indeed mint a new random thread_id each call as claimed. Session::new (coder_assistant/session.rs:46) always assigns Uuid::new_v4().to_string(), but Session is deserialized from on-disk JSON (session.rs:107, serde_json::fro",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/eval_packs.rs:892",
+   "file": "src/company_os/eval_packs.rs",
+   "line": 892,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "\"firing_count\": serde_json::Value::Null,",
+   "explanation": "`list_kill_criteria` always reports `firing_count` as null even though the just-fetched `items`/`rows` already carry a per-row `firing` boolean that could trivially be counted; the field name promises a computed count but the value is dead and permanently misleading to any client reading it.",
+   "verify_note": "Confirmed at line 892: list_kill_criteria hardcodes `\"firing_count\": serde_json::Value::Null` even though each fetched KillRow already carries a `firing: bool` (used per-item in the response); the sibling evaluate_kill_criteria endpoint (line 1151/1161) does compute and return a real firing_count. No test or live-repo caller (grep across web/, crates/, tests/) reads this field, so it's misleading-",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

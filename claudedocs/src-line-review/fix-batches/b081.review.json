@@ -1,0 +1,19 @@
+{
+  "batch": "b081",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/workspace_files.rs:957","verdict":"OK","note":"Metadata rejects already-oversized files before opening content, and the bounded read retains at most the configured limit plus one byte to detect growth/races before returning 413."},
+    {"id":"src/company_os/workspace_files.rs:1516","verdict":"OK","note":"The code now documents that plain text and base64 binary upload paths intentionally use distinct named budgets; binary remains capped by MAX_UPLOAD_BYTES, matching the multipart upload contract."},
+    {"id":"src/company_os/workspace_hashline.rs:692","verdict":"OK","note":"Pre-write refusal is now typed as RevisionError, which the outer governed-write receipt wrapper can downcast and record."},
+    {"id":"src/company_os/workspace_hashline.rs:1002","verdict":"OK","note":"The governed-edit path uses the same typed refusal so it reaches its audit wrapper."},
+    {"id":"src/company_os/workspace_hashline.rs:980","verdict":"OK","note":"A receipt write error is logged, while the caller still receives the substantive old-string-missing error used for failure classification."},
+    {"id":"src/company_os/workspace_hashline.rs:178","verdict":"OK","note":"DECISION is justified because apply_hashline_edit is public despite having no production callers; removal needs downstream API direction."},
+    {"id":"src/company_os/workspace_lease.rs:608","verdict":"OK","note":"DECISION is justified: the transaction advisory lock preserves cross-process ownership while external work runs; avoiding the held connection requires a distributed lease/coordinator contract and fencing decision."},
+    {"id":"src/conductor.rs:546","verdict":"OK","note":"DECISION is justified because tick_as_workflow is a public placeholder API and deleting it may break downstream callers."},
+    {"id":"src/conductor.rs:591","verdict":"OK","note":"chat_and_act now fails explicitly without emitting a fake processing event or canned acknowledgement; its signature remains intact."},
+    {"id":"src/consensus.rs:228","verdict":"OK","note":"New trackers subtract the actual sanitized constructor prior; the serde default preserves compatibility with older serialized default-prior state."},
+    {"id":"src/consensus.rs:217","verdict":"OK","note":"The documentation now accurately says the method always applies mean minus 1.96 standard deviations."},
+    {"id":"src/console/trail_tail.rs:89","verdict":"OK","note":"The removed check was redundant under newline-free carried tails and bounded callers; the effective overlong pending-tail guard remains."},
+    {"id":"src/council/debate.rs:217","verdict":"OK","note":"DebateCouncil now records a Failed status and returns an explicit unavailable error before producing template-based arguments or a confidence decision."}
+  ]
+}

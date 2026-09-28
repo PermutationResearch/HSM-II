@@ -1,0 +1,11 @@
+{
+  "batch": "b077",
+  "fixer": "codex",
+  "results": [
+    {"id":"src/company_os/vcs_broker/workspace_clone/linux_reflink.rs:114","status":"FIXED","change":"Preserved the reflink error when cleanup succeeds and included the cleanup failure when destination removal also fails.","invariant":"A failed staged clone cannot leave an unexplained destination that masks the original retry cause.","note":"Cleanup errors are now visible in the returned error."},
+    {"id":"src/company_os/wait_poller.rs:1064","status":"FIXED","change":"Changed park/pause routes to Axum `:param` syntax and moved wait-predicate release to the distinct `/wait-resume` path, avoiding a collision with agent_runs' durable task resume endpoint. Added the new path to mutation-route admission.","invariant":"Each public method/path pair has exactly one owner; the distinct route is registered and admitted as a mutation.","note":"The chosen route preserves both resume contracts without Router::merge overlap."},
+    {"id":"src/company_os/webauthn.rs:267","status":"FIXED","change":"Changed passkey counter/backup-state readers to return typed errors when serialization or expected fields are unavailable, instead of silently falling back to constants; updated persistence/authentication callers to propagate errors.","invariant":"A webauthn-rs serialized-shape change fails visibly rather than disabling counter/backup state checks silently.","note":"No Cargo feature or dependency changes were made."},
+    {"id":"src/company_os/webauthn_api.rs:196","status":"FIXED","change":"Added `adapter_type IS NULL` to the active owner/admin principal query.","invariant":"Only human company agents can enroll WebAuthn keys that are registered as human-controlled.","note":"Both registration start and finish continue to use this shared check."}
+  ],
+  "compile_risks":"The WebAuthn readers now return Result and their production call sites propagate it. The wait-poller resume route is distinct and admitted for mutation. No tests were run."
+}

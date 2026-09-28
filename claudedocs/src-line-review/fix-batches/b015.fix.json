@@ -1,0 +1,105 @@
+{
+ "batch": "b015",
+ "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+ "results": [
+  {
+   "id": "src/bin/hsm_creds.rs:254",
+   "status": "FIXED",
+   "change": "Added an explicit `if pass.is_empty() { bail!(\"passphrase must not be empty\"); }` check before the confirm-match check in VaultAction::Init, so a blank passphrase (e.g. from stdin EOF) is rejected instead of silently creating an empty-passphrase vault.",
+   "invariant": "Vault::init itself still performs no passphrase validation; this CLI-level guard is the only gate, so any other future caller of Vault::init directly (not through this CLI) would still need its own check.",
+   "note": "Self-contained change in run_vault; no callers match on the old behavior."
+  },
+  {
+   "id": "src/bin/hsm_creds.rs:507",
+   "status": "FIXED",
+   "change": "Left the default env-presence check behavior unchanged (no generic way to validate an arbitrary secret without knowing which provider it belongs to) and instead corrected the misleading doc comment on the Verify subcommand to state plainly that without --adapter it only confirms the broker-injected env var is present and does not contact the provider.",
+   "invariant": "Behavior is unchanged; the fix only makes the documented contract match the code, per the 'misleading' fix policy (change the comment, not the behavior).",
+   "note": "Considered making the default adapter attempt a real check, but that would require guessing a provider from the credential name \u2014 a product decision, not a bug fix \u2014 so left as DECISION-adjacent but resolved via doc correction only, matching policy for this category."
+  },
+  {
+   "id": "src/bin/hsm_creds.rs:605",
+   "status": "FIXED",
+   "change": "Implemented real terminal-echo suppression: a new cfg(unix) EchoGuard RAII type uses libc tcgetattr/tcsetattr to clear ECHO on stdin's TTY for the duration of read_passphrase (restored on drop even on early return), with a fully inert cfg(not(unix)) fallback and a no-op path when stdin is not a TTY (piped input, `vault init </dev/null`). This also fixes plaintext echo for `vault add NAME -` since it shares read_passphrase via read_stdin_line. Updated the comment to describe the real behavior.",
+   "invariant": "libc::termios derives Copy/Clone (verified against the vendored libc 0.2.186 apple/bsd source), so copying the pre-read termios struct for later restoration is sound; tcgetattr/tcsetattr/isatty/STDIN_FILENO/ECHO/TCSANOW were all verified to exist for this target in that same source. The crate already depends on libc unconditionally and already uses cfg(unix) 116 times elsewhere with zero cfg(windows) anywhere in src/, so gating this behind cfg(unix) matches the crate's existing unix-only posture.",
+   "note": "This is new, non-trivial unsafe FFI code that was not compiled in this session (hard rule: no cargo/rustc). I verified field types, constant types, and trait derives directly against the locked libc 0.2.186 source tree under ~/.cargo/registry rather than from memory, but flag it in compile_risks as the highest-risk change in this batch."
+  },
+  {
+   "id": "src/bin/hsm_creds.rs:600",
+   "status": "FIXED",
+   "change": "open_vault now matches on std::env::var(\"HSM_VAULT_PASS\") explicitly and propagates a genuine read_passphrase I/O error via `.context(...)? ` instead of collapsing it into an empty string with unwrap_or_default().",
+   "invariant": "Vault::open's error path already surfaces a normal 'open vault at ...' context error; callers of open_vault all already propagate its Result via `?`, so no signature change was needed.",
+   "note": "Self-contained; verified via grep that open_vault has no other special-cased callers."
+  },
+  {
+   "id": "src/bin/hsm_creds.rs:666",
+   "status": "FIXED",
+   "change": "The .env/shell parser now strips a leading `export ` prefix before splitting on `=`, and a new strip_inline_comment helper removes a trailing ` # comment` from unquoted values (leaving a `#` inside a quoted value untouched) before the existing quote-trimming logic runs.",
+   "invariant": "strip_inline_comment only slices at byte offsets returned by str::char_indices/str::find, which are always valid UTF-8 char boundaries, so no arbitrary byte-offset slicing rule is at risk here (the crate::text_boundary helpers are for slicing at computed/arbitrary offsets, which this is not).",
+   "note": "Verified no other file parses or depends on this function's exact past behavior (grep for parse_import_file found only this file)."
+  },
+  {
+   "id": "src/bin/hsm_creds.rs:718",
+   "status": "FIXED",
+   "change": "print_banner now sizes the border with `title.chars().count()` instead of `title.len()`, so a multi-byte title (e.g. the SCAN RESULTS em-dash banner) no longer produces a border wider than the rendered text.",
+   "invariant": "Assumes each char renders as one terminal column (true for the em dash and other narrow chars used today); does not handle wide (e.g. CJK/emoji) characters, which is a pre-existing limitation the finding did not raise.",
+   "note": "Self-contained, print-only change."
+  },
+  {
+   "id": "src/bin/hsm_creds.rs:724",
+   "status": "FIXED",
+   "change": "crate_env_var_name now uses `c.to_uppercase().next().unwrap()` instead of `c.to_ascii_uppercase()`, matching broker::to_env_var_name's exact case-folding so the env var name `verify` checks always matches what the broker actually injects, including for non-ASCII alphanumeric names.",
+   "invariant": "c.to_uppercase() always yields at least one char for any char, so `.next().unwrap()` cannot panic \u2014 this is the identical pattern already used by broker::to_env_var_name (broker.rs:226-234), which I read but did not modify (out of scope for this batch; a shared helper would require touching broker.rs).",
+   "note": "Considered exposing broker::to_env_var_name as pub(crate) and calling it directly instead of duplicating, which would remove the duplication risk permanently, but broker.rs is outside this batch's file list, so I made the local copy byte-for-byte match instead."
+  },
+  {
+   "id": "src/bin/hsm_daemon.rs:113",
+   "status": "FIXED",
+   "change": "Corrected the machine_device_id comment to state the actual behavior (hostname plus optional $HSM_DAEMON_DEVICE_SUFFIX, no home-dir hash) and to note that two daemons on one host need a distinct suffix or explicit device id to register distinctly.",
+   "invariant": "No behavior change; comment-only.",
+   "note": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_daemon.rs:363",
+   "status": "FIXED",
+   "change": "The shutdown task now actually installs a SIGTERM handler (tokio::signal::unix::signal(SignalKind::terminate())) alongside SIGINT via tokio::select!, so launchd/systemd/`kill` also trigger deregistration; falls back to SIGINT-only (with a warn! log) if the SIGTERM handler fails to install. The comment now matches the code.",
+   "invariant": "Assumes a unix target, matching the crate-wide convention (zero cfg(windows) in src/, 116 cfg(unix) uses) and the tokio \"full\" feature already enabled in Cargo.toml, which includes unix signal support.",
+   "note": "Pattern copied from the existing sibling implementation in src/bin/hsm_vcs_broker.rs (shutdown_signal, lines ~30-36), which already does exactly this SIGTERM+SIGINT select for another daemon in this same crate \u2014 read but not modified."
+  },
+  {
+   "id": "src/bin/hsm_daemon.rs:373",
+   "status": "FIXED",
+   "change": "Config::from_env now bails with a clear error when HSM_DAEMON_HEARTBEAT_INTERVAL parses to 0, before it ever reaches tokio::time::interval, instead of crashing at startup.",
+   "invariant": "Existing fallback-to-default-15 behavior for a missing or non-numeric value is unchanged; only a successfully-parsed literal 0 is now rejected.",
+   "note": "Minimal, additive guard; did not restructure the existing parse/fallback chain."
+  },
+  {
+   "id": "src/bin/hsm_daemon.rs:18",
+   "status": "FIXED",
+   "change": "Updated the HSM_DAEMON_AGENT_REF doc-table row and the from_env() context message to say the daemon 'reports presence for' that owner_persona rather than 'claims tasks for' (stale, contradicts the file's own presence-only framing), and added the missing HSM_DAEMON_CREDENTIAL line to the bash usage example so it actually starts as documented.",
+   "invariant": "No behavior change; doc/message text only.",
+   "note": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_daemon.rs:367",
+   "status": "FIXED",
+   "change": "Folded into the :363 fix \u2014 every tokio::signal::ctrl_c() call in the shutdown task now checks its Result and, on an install failure, logs a warn! and returns without deregistering or exiting, instead of the previous `let _ = ...` that silently treated an install failure as a real shutdown signal.",
+   "invariant": "A ctrl_c() install failure is now distinguishable from an actual signal; if it fails, the daemon simply never responds to SIGINT (SIGTERM still works when its own handler installed successfully) rather than self-terminating at startup.",
+   "note": "Same code region and same change as :363; listed separately because it was a separate finding id."
+  },
+  {
+   "id": "src/bin/hsm_daemon.rs:398",
+   "status": "FIXED",
+   "change": "Added a comment on the `Err(e) => warn!(...)` arm explaining that send_heartbeat currently maps every failure to Ok(Rejected) and logs it itself, so this arm is unreachable today, and is kept only for match exhaustiveness and as a safety net if that mapping changes. No code was deleted.",
+   "invariant": "The arm cannot be removed without also changing send_heartbeat's Result<HeartbeatOutcome> signature or restructuring the match to drop Result exhaustiveness \u2014 out of scope since send_heartbeat's current all-Ok mapping is itself a deliberate, already-commented design (see the comment directly above send_heartbeat's error branch).",
+   "note": "Treated as a documentation fix rather than a deletion, since removing the arm is not possible without a signature change the finding did not ask for."
+  },
+  {
+   "id": "src/bin/hsm_daemon_credential.rs:126",
+   "status": "FIXED",
+   "change": "Replaced the panicking `chrono::Utc::now() + chrono::Duration::days(days)` with checked arithmetic: chrono::Duration::try_days(days) and DateTime::checked_add_signed(delta), each mapped to a clear '--expires-days is too large' error via anyhow instead of a panic.",
+   "invariant": "Verified against the locked chrono 0.4.43 source (Cargo.lock) that Duration is a type alias for TimeDelta exposing a const try_days(i64) -> Option<TimeDelta>, and that DateTime<Tz> has an inherent checked_add_signed(TimeDelta) -> Option<DateTime<Tz>>; both replace the panicking Duration::days/Add paths.",
+   "note": "Self-contained; mint_daemon_credential's expires_at: Option<DateTime<Utc>> parameter type is unchanged."
+  }
+ ],
+ "compile_risks": "Not compiled in this session per the hard rules (no cargo/rustc/clippy). Highest risk: the new cfg(unix) EchoGuard type in src/bin/hsm_creds.rs (read_passphrase) \u2014 genuinely new unsafe FFI code (libc termios/tcgetattr/tcsetattr/isatty), verified field types, constant types, and the Copy/Clone derive on libc::termios directly against the vendored libc 0.2.186 source under ~/.cargo/registry (apple/bsd target), but it is new code, not a straight copy of an existing pattern in this crate. Lower risk: src/bin/hsm_daemon.rs's SIGTERM handling via tokio::signal::unix::signal/SignalKind::terminate() and tokio::select! is a near-verbatim adaptation of the existing sibling pattern in src/bin/hsm_vcs_broker.rs (shutdown_signal), and tokio's \\\"full\\\" feature (already enabled) covers unix signal support. Lowest risk: src/bin/hsm_daemon_credential.rs's chrono::Duration::try_days/checked_add_signed were verified against the exact locked chrono 0.4.43 source for signatures and the Duration=TimeDelta type alias. All three files have balanced braces (checked with a script) and no cross-file callers were found for any changed comment text, error text, or the two locally-scoped helper functions (strip_inline_comment, EchoGuard) added."
+}

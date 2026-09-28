@@ -1,0 +1,9 @@
+{
+  "batch": "b075",
+  "fixer": "codex",
+  "results": [
+    {"id":"src/company_os/vcs_backend.rs:297","status":"DECISION","change":"No code change. The public backend trait/types and their substantial sandboxed execution implementation are unwired from production, but deleting them would remove a public API and the intended VCS abstraction; an owner must choose whether to wire them into vcs_broker or retire that contract.","invariant":"Production VCS execution must use one owner-approved sandbox/atomic-swap implementation, and public API removal requires owner direction.","note":"Current production cloning is implemented separately in vcs_broker.rs; options are to integrate this backend or deprecate/remove it after confirming external API consumers."},
+    {"id":"src/company_os/vcs_backend.rs:70","status":"DECISION","change":"No code change. WorkspaceIdentity::path_under is public and only internally referenced from tests, so deletion needs confirmation that downstream callers do not rely on the public method.","invariant":"Public workspace path APIs are retained or removed only with owner direction.","note":"The production paths use provision_under or their own validated path construction; option is to deprecate/remove path_under after checking external consumers."}
+  ],
+  "compile_risks":"No source change; no tests were run."
+}

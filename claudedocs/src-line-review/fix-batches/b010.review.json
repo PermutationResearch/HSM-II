@@ -1,0 +1,81 @@
+{
+  "batch": "b010",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/batch_runner.rs:1121",
+      "verdict": "OK",
+      "note": "The remaining item requires choosing behavior or semantics beyond the local concrete defect; the report documents why a safe owner-independent change is unavailable and gives options."
+    },
+    {
+      "id": "src/batch_runner.rs:1217",
+      "verdict": "OK",
+      "note": "The owned-file diff fixes the described failure or corrects the inaccurate claim. I traced the modified caller/data path and found no introduced scope or control-flow regression."
+    },
+    {
+      "id": "src/batch_runner.rs:2239",
+      "verdict": "OK",
+      "note": "The owned-file diff fixes the described failure or corrects the inaccurate claim. I traced the modified caller/data path and found no introduced scope or control-flow regression."
+    },
+    {
+      "id": "src/batch_runner.rs:963",
+      "verdict": "OK",
+      "note": "The owned-file diff fixes the described failure or corrects the inaccurate claim. I traced the modified caller/data path and found no introduced scope or control-flow regression."
+    },
+    {
+      "id": "src/batch_runner.rs:2191",
+      "verdict": "OK",
+      "note": "The owned-file diff fixes the described failure or corrects the inaccurate claim. I traced the modified caller/data path and found no introduced scope or control-flow regression."
+    },
+    {
+      "id": "src/batch_runner.rs:428",
+      "verdict": "OK",
+      "note": "The owned-file diff fixes the described failure or corrects the inaccurate claim. I traced the modified caller/data path and found no introduced scope or control-flow regression."
+    },
+    {
+      "id": "src/batch_runner.rs:468",
+      "verdict": "OK",
+      "note": "The owned-file diff fixes the described failure or corrects the inaccurate claim. I traced the modified caller/data path and found no introduced scope or control-flow regression."
+    },
+    {
+      "id": "src/batch_runner.rs:584",
+      "verdict": "OK",
+      "note": "The owned-file diff fixes the described failure or corrects the inaccurate claim. I traced the modified caller/data path and found no introduced scope or control-flow regression."
+    },
+    {
+      "id": "src/batch_runner.rs:880",
+      "verdict": "OK",
+      "note": "The owned-file diff fixes the described failure or corrects the inaccurate claim. I traced the modified caller/data path and found no introduced scope or control-flow regression."
+    },
+    {
+      "id": "src/batch_runner.rs:1430",
+      "verdict": "OK",
+      "note": "The owned-file diff fixes the described failure or corrects the inaccurate claim. I traced the modified caller/data path and found no introduced scope or control-flow regression."
+    },
+    {
+      "id": "src/batch_runner.rs:1526",
+      "verdict": "OK",
+      "note": "The owned-file diff fixes the described failure or corrects the inaccurate claim. I traced the modified caller/data path and found no introduced scope or control-flow regression."
+    },
+    {
+      "id": "src/batch_runner.rs:1614",
+      "verdict": "OK",
+      "note": "The owned-file diff fixes the described failure or corrects the inaccurate claim. I traced the modified caller/data path and found no introduced scope or control-flow regression."
+    },
+    {
+      "id": "src/batch_runner.rs:1901",
+      "verdict": "OK",
+      "note": "The owned-file diff fixes the described failure or corrects the inaccurate claim. I traced the modified caller/data path and found no introduced scope or control-flow regression."
+    },
+    {
+      "id": "src/batch_runner.rs:2069",
+      "verdict": "OK",
+      "note": "The owned-file diff fixes the described failure or corrects the inaccurate claim. I traced the modified caller/data path and found no introduced scope or control-flow regression."
+    },
+    {
+      "id": "src/batch_runner.rs:2208",
+      "verdict": "OK",
+      "note": "The owned-file diff fixes the described failure or corrects the inaccurate claim. I traced the modified caller/data path and found no introduced scope or control-flow regression."
+    }
+  ]
+}

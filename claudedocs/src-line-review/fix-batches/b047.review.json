@@ -1,0 +1,76 @@
+{
+  "batch": "b047",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/company_navigator/context.rs:911",
+      "verdict": "OK",
+      "note": "Mirror-source ids are now deduplicated into the forward external-id set, aligning related business lookups with reverse client matching."
+    },
+    {
+      "id": "src/company_os/company_navigator/context.rs:1114",
+      "verdict": "OK",
+      "note": "The 256-unit selector guard now counts chars, matching the stated limit."
+    },
+    {
+      "id": "src/company_os/company_navigator/coverage.rs:281",
+      "verdict": "OK",
+      "note": "Never-succeeded connectors get a distinct explanation including the last error; only connectors with a prior success and failed_after_success true claim a newer failure."
+    },
+    {
+      "id": "src/company_os/company_navigator/coverage.rs:325",
+      "verdict": "OK",
+      "note": "open now comes from a separate count query; the top detail list remains capped at ten. The count uses the same first-receipt decision key as gap_rows."
+    },
+    {
+      "id": "src/company_os/company_navigator/lifecycle.rs:120",
+      "verdict": "OK",
+      "note": "Planned operands use sensitive-key redaction plus prefix-only string redaction before persistence, so high-entropy legitimate identifiers survive while sensitive key values remain hidden."
+    },
+    {
+      "id": "src/company_os/company_navigator/lifecycle.rs:243",
+      "verdict": "OK",
+      "note": "The verification-failed next_action no longer loops through the idempotent execute operation and gives an actionable inspection/remediation path."
+    },
+    {
+      "id": "src/company_os/company_navigator/lifecycle.rs:1131",
+      "verdict": "OK",
+      "note": "Owner, priority, and RFC3339 due date are included in action identity; all observed local call sites were updated."
+    },
+    {
+      "id": "src/company_os/company_navigator/lifecycle.rs:515",
+      "verdict": "OK",
+      "note": "Binding and evidence length checks now count characters."
+    },
+    {
+      "id": "src/company_os/company_navigator/lifecycle.rs:535",
+      "verdict": "OK",
+      "note": "Missing/null evidence remains optional while present non-array evidence is rejected instead of silently discarded."
+    },
+    {
+      "id": "src/company_os/company_navigator/mod.rs:434",
+      "verdict": "OK",
+      "note": "Only Available store bindings are described as resolved; unknown, computed, and unavailable domains report by_reference."
+    },
+    {
+      "id": "src/company_os/company_ralph.rs:123",
+      "verdict": "OK",
+      "note": "The issue remains unresolved in this batch because the worker workspace is owned by the http_worker call site. NEEDS_CROSS_FILE names the exact ReviewContext field and pass-through change."
+    },
+    {
+      "id": "src/company_os/company_ralph.rs:256",
+      "verdict": "OK",
+      "note": "The prompt requires uppercase verdict tokens; matching BLOCKED/REVISE case-sensitively prevents ordinary lowercase continuation prose from winning the reverse scan."
+    },
+    {
+      "id": "src/company_os/company_resilience.rs:186",
+      "verdict": "OK",
+      "note": "The rolling 24-hour failure count now uses finished_at, consistent with measuring fresh failures rather than old starts."
+    },
+    {
+      "id": "src/company_os/company_resilience.rs:610",
+      "verdict": "OK",
+      "note": "No terminal receipt head is reported as unknown; available requires a positive sequence or an updated_at timestamp."
+    }
+  ]
+}

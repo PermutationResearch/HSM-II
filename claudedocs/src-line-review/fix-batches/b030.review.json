@@ -1,0 +1,76 @@
+{
+  "batch": "b030",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/admission_control.rs:385",
+      "verdict": "OK",
+      "note": "Omitted agent scope now passes None to the selector and policy snapshot; no invented identity remains."
+    },
+    {
+      "id": "src/company_os/admission_control.rs:389",
+      "verdict": "OK",
+      "note": "The 50-row bound avoids requesting more than the selector output cap, but order mismatch still allows page rows without recommendations. This is correctly retained as NEEDS_CROSS_FILE, with an ID-scoped selector API specified."
+    },
+    {
+      "id": "src/company_os/admission_control.rs:516",
+      "verdict": "OK",
+      "note": "The summary now reports ready count bounded by available execution slots, in line with policy_preview."
+    },
+    {
+      "id": "src/company_os/admission_control.rs:558",
+      "verdict": "OK",
+      "note": "The before snapshot is read transaction-locally after authority serialization. Ranking is still preloaded outside the transaction to avoid pool self-deadlock; it affects only the advisory impact sample, not the recorded before-policy values."
+    },
+    {
+      "id": "src/company_os/admission_control.rs:657",
+      "verdict": "OK",
+      "note": "All three receipt origin sites use auth_mode, so claimed-name recovery is recorded as external."
+    },
+    {
+      "id": "src/company_os/admission_control.rs:1124",
+      "verdict": "OK",
+      "note": "The revised comment accurately documents the claimed-name recovery fallback and does not claim it is a resolved principal."
+    },
+    {
+      "id": "src/company_os/admission_control.rs:283",
+      "verdict": "OK",
+      "note": "Zero budget now follows the selector\u2019s unset semantics."
+    },
+    {
+      "id": "src/company_os/admission_control.rs:357",
+      "verdict": "OK",
+      "note": "autonomy_disabled has a configure_policy next action."
+    },
+    {
+      "id": "src/company_os/admission_control.rs:1177",
+      "verdict": "OK",
+      "note": "The comment now identifies the helper as test-only."
+    },
+    {
+      "id": "src/company_os/admission_control.rs:1753",
+      "verdict": "OK",
+      "note": "The test exercises the handler with a higher-priority uncorrelated task and checks the correlated result survives LIMIT 1. No tests were run per task constraints."
+    },
+    {
+      "id": "src/company_os/admission_control.rs:1814",
+      "verdict": "OK",
+      "note": "The test now invokes the production lease projection and checks returned active/conflict rows and another company\u2019s isolation. No tests were run per task constraints."
+    },
+    {
+      "id": "src/company_os/adoption_packets.rs:444",
+      "verdict": "OK",
+      "note": "The expected display substring now matches EmptyChecks\u2019s singular wording."
+    },
+    {
+      "id": "src/company_os/adoption_packets.rs:136",
+      "verdict": "OK",
+      "note": "The render contract is accurately described: validation does not scrub credentials and next_prompt is verbatim advisory text."
+    },
+    {
+      "id": "src/company_os/adoption_packets.rs:460",
+      "verdict": "OK",
+      "note": "Exact payload equality verifies all emitted fields; the prior absent allow assertion was tautological."
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+{
+  "batch": "b024",
+  "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+  "results": [
+    {
+      "id": "src/clean.rs:1",
+      "status": "DECISION",
+      "change": "No change. Confirmed by full-repo grep that clean_model_chunk and clean_response in src/clean.rs have zero callers anywhere in src/, crates/, tests/, or benches/.",
+      "invariant": "Both functions are `pub fn` in a `pub mod clean;` declared in src/lib.rs, so they are part of the crate's public API surface, not private items.",
+      "note": "Per fix policy, only private items with zero references may be deleted outright; unwired public API requires an owner decision. Options: (a) delete the module entirely since it is confirmed dead and trivial (both are identity to_string() wrappers), (b) keep it if some external consumer of the library crate is expected to use it, (c) mark it #[deprecated] as an interim step. No code changed."
+    },
+    {
+      "id": "src/coder_assistant/agent_loop.rs:18",
+      "status": "FIXED",
+      "change": "AgentLoop::new now builds a ToolContext with timeout_ms set from config.tool_timeout_ms and passes it to ToolExecutor::with_context (previously ToolExecutor::new() ignored the config value and always used ToolContext::default()'s 60000ms). Documented enable_streaming truthfully as not wired, since making it real would require branching get_assistant_response on a non-streaming completion path that does not currently exist.",
+      "invariant": "ToolContext::timeout_ms is already consumed by ToolExecutor (bash timeouts, deadlines) per src/coder_assistant/tools.rs lines 798/812/927/1383, so plumbing the existing config field into the existing context type is safe and changes no other call site's signature.",
+      "note": "Verified via grep that AgentConfig has exactly one live construction site outside this file (src/main.rs:5239, via `..Default::default()`), which still compiles unchanged. enable_streaming remains a no-op by design decision, now documented instead of silently misleading."
+    },
+    {
+      "id": "src/coder_assistant/agent_loop.rs:145",
+      "status": "FIXED",
+      "change": "Replaced free-form tag, fenced JSON, and legacy JSON scanning with a strict HSM_TOOL_CALLS_V1 envelope. Only a JSON object with the exact tool_calls schema executes; ordinary prose, quoted examples, XML tags, fenced JSON, and bare legacy JSON are ignored.",
+      "invariant": "The parser requires the marker at the start (after leading whitespace), deserializes with deny_unknown_fields at both envelope levels, and only dispatches entries from that one explicit envelope. Previous executable envelopes are also removed from model history to prevent replay.",
+      "note": "The prompt now documents the envelope. A single envelope has one authoritative ordered tool_calls array, so there is no cross-format ordering ambiguity."
+    },
+    {
+      "id": "src/coder_assistant/agent_loop.rs:155",
+      "status": "FIXED",
+      "change": "The explicit envelope parser iterates the single tool_calls array in source order and no longer combines independently scanned XML, root JSON, or fenced JSON formats.",
+      "invariant": "Array iteration preserves provider-authored call order; unsupported or malformed envelope shapes produce no calls. No public signature changed.",
+      "note": "The stricter single-format protocol resolves the prior cross-format order issue."
+    },
+    {
+      "id": "src/coder_assistant/agent_loop.rs:164",
+      "status": "FIXED",
+      "change": "Removed .trim() from the write \"content\" capture and the edit \"oldText\"/\"newText\" captures so file/edit body text is passed through byte-for-byte; left path/pattern/command captures trimmed since those are identifiers where incidental whitespace is noise, matching the finding's scope.",
+      "invariant": "The regex capture groups for content/oldText/newText contain exactly the text between the tag boundaries with no surrounding \\s* absorbed into the group itself, so removing .trim() does not reintroduce the original tag delimiters or whitespace that was never part of the group.",
+      "note": "This preserves leading blank lines and trailing newlines a model intentionally writes into a file."
+    },
+    {
+      "id": "src/coder_assistant/agent_loop.rs:409",
+      "status": "FIXED",
+      "change": "Tool-result messages now format content as \"[tool: {name} | call_id: {tool_call_id}]\\n{output}\" instead of the bare output string, using the existing name/tool_call_id fields already present on ToolExecutionResult.",
+      "invariant": "get_assistant_response only forwards Message.content into the pi_ai_compat context (it never reads tool_calls/tool_results), so content is the only channel that reaches the model; this fix does not touch the Message or ToolResult struct schemas, avoiding any signature/serialization changes.",
+      "note": "Kept tool_calls/tool_results as None on the Tool message, unchanged, since populating Message.tool_results would need the ToolResult type (which itself has no name/call-id fields) and would not actually reach the model given how get_assistant_response builds context today."
+    },
+    {
+      "id": "src/coder_assistant/mod.rs:7",
+      "status": "FIXED",
+      "change": "Removed the \"- Cross-provider context handoffs\" bullet from the module doc comment; no such feature exists (AgentLoop hardcodes provider \"ollama\" with fixed max_tokens/temperature, and grep for \"handoff\" in coder_assistant/ found only that doc line).",
+      "invariant": "Pure documentation change; no behavior touched.",
+      "note": "n/a"
+    },
+    {
+      "id": "src/coder_assistant/mod.rs:54",
+      "status": "DECISION",
+      "change": "No change. ProviderConfig::default() in this file defaults to an \"uncensored\" community GGUF model string that is duplicated across roughly 10 files and disagrees with AgentConfig::default() (Qwen2.5-Coder-7B-Instruct-GGUF) in src/coder_assistant/agent_loop.rs for the same coder_assistant subsystem.",
+      "invariant": "ProviderConfig is live-wired into SessionManager's default (src/coder_assistant/session.rs), so changing this default changes real runtime behavior for any session that does not override provider_config, not just a cosmetic constant.",
+      "note": "Options: (a) align ProviderConfig::default()'s model to AgentConfig's Qwen2.5-Coder-7B default for consistency within coder_assistant, (b) keep the two intentionally different if ProviderConfig serves a distinct use case, (c) centralize the default model string into one named constant shared by all ~10 files to prevent further drift. Choosing a default model (especially the safety implications of an \"uncensored\" default) is a product/owner decision, not a mechanical fix."
+    },
+    {
+      "id": "src/coder_assistant/plugin_lifecycle.rs:271",
+      "status": "FIXED",
+      "change": "blocked_host now strips a leading '[' / trailing ']' from the host string before the literal checks and IpAddr::parse, added is_unicast_link_local() and a to_ipv4_mapped() check to the V6 branch, and added a \".localhost\" suffix check -- mirroring the is_unicast_link_local/to_ipv4_mapped pattern already used in sibling file src/tools/security.rs's blocked_ip/blocked_profile_ip.",
+      "invariant": "url::Url::host_str() returns IPv6 literals bracketed (e.g. \"[::1]\"); stripping exactly one leading/trailing ASCII bracket byte is always a valid UTF-8 boundary operation since '[' and ']' are single-byte ASCII characters.",
+      "note": "Verified is_unicast_link_local, to_ipv4_mapped, and Option::is_some_and are already used and compiling in src/tools/security.rs (same crate, rust-version = 1.84 in Cargo.toml), so this mirrors an existing, working pattern rather than introducing new API surface."
+    },
+    {
+      "id": "src/coder_assistant/plugin_lifecycle.rs:206",
+      "status": "FIXED",
+      "change": "env_truthy now recognizes an explicit falsy set (\"0\"/\"false\"/\"no\"/\"off\") in addition to the existing truthy set, and only falls back to the caller-supplied `default` when the value is empty or matches neither list, instead of unconditionally returning false for any non-truthy value.",
+      "invariant": "env_truthy has exactly two call sites in this file (HSM_MCP_VULN_SCAN default=true, HSM_MCP_ALLOW_INSECURE default=false); for the allow-insecure gate an unrecognized value still resolves to its existing safe default (false), so this change only alters behavior for the vuln-scan gate, and only toward the safer (scan stays on) outcome.",
+      "note": "A typo like HSM_MCP_VULN_SCAN=enforce or =2 now leaves the scan on (falls back to default=true) instead of silently disabling it."
+    },
+    {
+      "id": "src/coder_assistant/plugin_lifecycle.rs:237",
+      "status": "FIXED",
+      "change": "write_report now logs via tracing::warn!(target: \"hsm.mcp.scan\", ...) with plugin id, path/dir, and the underlying error whenever create_dir_all, serde_json::to_vec_pretty, or fs::write fails, instead of silently discarding the error with `let _ =` / early return.",
+      "invariant": "write_report's signature stays `fn write_report(&self, report: &McpVulnScanReport)` returning (); callers do not check a return value and the scan's actual blocking decision (report.blocked) is computed independently before write_report runs, so making failures loud does not change control flow, only observability.",
+      "note": "Followed the file's existing warn!(target: \"hsm.mcp.scan\", ...) and field = %value.display() logging conventions, both already used elsewhere in this file and across the repo (e.g. src/auth.rs, src/policy_config.rs)."
+    }
+  ],
+  "compile_risks": "Could not run cargo/rustc per hard rules, so the following are verified only by grep-based cross-referencing against sibling code already in the tree, not by an actual compiler pass: (1) Ipv6Addr::is_unicast_link_local() and to_ipv4_mapped(), and Option::is_some_and() in plugin_lifecycle.rs::blocked_host -- confirmed identical calls already compile in src/tools/security.rs (same crate, rust-version=1.84). (2) The Vec<(&'static str, Regex)> / regex::Captures<'_> construction and the `let name: &'static str = *name;` deref in agent_loop.rs's rewritten parse_tool_calls scan loop -- type inference mirrors the original code's own `*tool_name` deref-through-reference idiom one-for-one, but this is a larger structural rewrite (loop control flow, let-else, tuple destructuring) than the other fixes and is the single highest-risk change in this batch if I've mis-tracked a lifetime or borrow. (3) ToolContext { timeout_ms: ..., ..ToolContext::default() } in AgentLoop::new assumes ToolContext's fields are all pub and the type is in scope via `use super::*` (re-exported from coder_assistant::mod.rs) -- confirmed by reading both structs' definitions, not by compiling. (4) tracing::warn! field syntax with target:, %e, and %path.display() in plugin_lifecycle.rs -- confirmed identical syntax already used in the same file and elsewhere in the repo. No other files were touched, and no signatures used by other files in this batch (blocked_host, AgentConfig, AgentLoop::new) changed shape, only bodies/doc comments -- confirmed via grep that the one live external caller of AgentLoop::new (src/main.rs:5239) still matches."
+}

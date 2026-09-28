@@ -1,0 +1,167 @@
+{
+ "id": "b047",
+ "files": [
+  "src/company_os/company_navigator/context.rs",
+  "src/company_os/company_navigator/coverage.rs",
+  "src/company_os/company_navigator/lifecycle.rs",
+  "src/company_os/company_navigator/mod.rs",
+  "src/company_os/company_ralph.rs",
+  "src/company_os/company_resilience.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/company_navigator/context.rs:911",
+   "file": "src/company_os/company_navigator/context.rs",
+   "line": 911,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "for key in [\"external_id\", \"external_ref\"] {",
+   "explanation": "externals_of leaves out the client's `source_external_ids` (mirror-source ids), even though client_json lists them as aliases and clients_by_external matches them in the reverse direction. Orders, tickets and invoices whose customer_external_id is a mirror-source id resolve to the client, but never show up in the client's related context.",
+   "verify_note": "externals_of (line 909-919) only reads client[\"external_id\"]/[\"external_ref\"], never client[\"source_external_ids\"] which client_json (line 286-293) populates from mirror rows and which clients_by_external (line 785-787) matches in reverse; related_for_client (line 947) feeds only externals_of's output into business_for_customer for orders/tickets/invoices.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_navigator/context.rs:1114",
+   "file": "src/company_os/company_navigator/context.rs",
+   "line": 1114,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if selector.is_empty() || selector.len() > 256 {",
+   "explanation": "`len()` counts bytes, but the error says \"1..256 characters\", so a non-ASCII selector is rejected well under 256 characters. `search_context` (line 1245) counts chars, so the two checks are inconsistent.",
+   "verify_note": "parse_reference (context.rs:1114) checks `selector.len()` (UTF-8 byte length) against the message \"selector must be 1..256 characters\", while search_context (line 1245) checks `q.chars().count() > 200\u201d \u2014 confirmed inconsistent units between the two validators in the same file.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_navigator/coverage.rs:281",
+   "file": "src/company_os/company_navigator/coverage.rs",
+   "line": 281,
+   "severity": "low",
+   "category": "misleading",
+   "code": "_ => format!(\"last failure is newer than the last success: {}\", connector[\"last_error\"].as_str().unwrap_or(\"no error recorded\")),",
+   "explanation": "`failing` is also set when `status == \"error\"` (line 105), and `failed_after_success` (line 90) is true when the connector has never succeeded. This message can therefore claim a failure newer than a success that does not exist.",
+   "verify_note": "`failed_after_success` is SQL-computed as `last_failure_at IS NOT NULL AND (last_success_at IS NULL OR last_failure_at > last_success_at)` (coverage.rs:90-91), true when the connector never succeeded; `failing = failed_after_success || status==\"error\"` (line 105) also fires on status alone; freshness() checks `failing` before `!has_success` (line 40-43), so the \"failing\" branch's message at line 2",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_navigator/coverage.rs:325",
+   "file": "src/company_os/company_navigator/coverage.rs",
+   "line": 325,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"open\": gaps.len(),",
+   "explanation": "`gap_rows` is called with LIMIT 10, so `capability_gaps.open` never reports more than 10 however many distinct open gaps exist.",
+   "verify_note": "coverage_map calls `gap_rows(pool, company_id, 10)` (coverage.rs:263) whose SQL applies `GROUP BY g.subject_id ... LIMIT $4` server-side (line 225), so `gaps.len()` reported as `\"open\"` at line 325 is capped at 10 regardless of the true number of distinct open gaps.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_navigator/lifecycle.rs:120",
+   "file": "src/company_os/company_navigator/lifecycle.rs",
+   "line": 120,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "redact_value(&payload),",
+   "explanation": "The planned payload is stored through `redact_value`, which applies the high-entropy secret heuristic, and `execute_action_tx` later rebuilds the task's title, spec, capability_refs, evidence_refs and dedupe_keys from that stored copy. High-entropy mixed-case identifiers (Outlook message ids in evidence_refs, crypto addresses in the intent) come out as \"[redacted]\" in the created task, even though work_package_governance says operand fields must use the gentler `redact_text`.",
+   "verify_note": "Line 120 confirmed verbatim; `redact_value` recurses into every string via `redact_secret_text`, which applies the high-entropy heuristic (len>=24, mixed case+digit, entropy>=4.2) documented at work_package_governance.rs as reserved for structured payloads, not operand fields. `execute_action_tx` (~line 1420) reads title/specification/capability_refs/evidence_refs/dedupe_keys straight back out of ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_navigator/lifecycle.rs:243",
+   "file": "src/company_os/company_navigator/lifecycle.rs",
+   "line": 243,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "_ => \"repair: re-run execute after inspecting the verification checks\".into(),",
+   "explanation": "For a verification_failed action this tells the caller to re-run execute. `execute_action_tx` returns early and idempotently once an executed receipt exists (line 1375), so re-running execute changes nothing, and an agent following this next_action will loop without repairing anything.",
+   "verify_note": "Line 243 confirmed verbatim; `status()` only falls through to this wildcard arm for \"verification_failed\", and `verify_action` only records a RECEIPT_VERIFIED when `action.executed.is_some()` (line 1629), so `execute_action_tx`'s idempotent-early-return branch (checks `action.executed`+`task_id()`) is guaranteed to fire on any re-run, making the \"re-run execute\" advice a genuine no-op loop.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_navigator/lifecycle.rs:1131",
+   "file": "src/company_os/company_navigator/lifecycle.rs",
+   "line": 1131,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "Some(state) => state,",
+   "explanation": "`action_digest` leaves out owner_persona, priority and due_at. Re-planning the same intent, bindings and evidence with a corrected due date, priority or owner therefore returns the original plan and silently drops the new values, with no idempotent or conflict flag. The task is then executed with the stale values.",
+   "verify_note": "Line 1131 confirmed verbatim; `action_digest` (lines 580-599) hashes only company_id/capability_id/intent/bindings/evidence_refs, omitting owner_persona/priority/due_at, so re-planning with a changed due date/priority/owner recomputes the same action_id, hits `Some(state) => state` and returns the original stale plan with no new receipt or conflict signal, and `execute_action_tx` later executes us",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_navigator/lifecycle.rs:515",
+   "file": "src/company_os/company_navigator/lifecycle.rs",
+   "line": 515,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if raw.is_empty() || raw.len() > 256 {",
+   "explanation": "This checks the length in bytes, but the published input_schema (`maxLength: 256`) and the error text (\"1..256 characters\") both mean characters. Non-ASCII references such as accented property names are rejected well before 256 characters; evidence_refs has the same problem at line 546.",
+   "verify_note": "Line 515 confirmed verbatim; `raw.len()` is a byte count while the published input_schema (mod.rs:91, `maxLength:256`) and the error text (\"1..256 characters\") both mean characters, so multi-byte non-ASCII references under 256 chars can be wrongly rejected; the same byte/char mismatch recurs at evidence_refs line 546.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_navigator/lifecycle.rs:535",
+   "file": "src/company_os/company_navigator/lifecycle.rs",
+   "line": 535,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let Some(items) = input[\"evidence_refs\"].as_array() else {",
+   "explanation": "If evidence_refs is present but is not an array (for example a single string), it is silently treated as no evidence instead of being rejected. The plan then records \"- none supplied\" even though the caller supplied evidence.",
+   "verify_note": "Line 535 confirmed verbatim; `input_evidence` is the sole validator for `body.input` (called directly in `plan_action`, no upstream schema enforcement observed), so a present-but-non-array `evidence_refs` falls through `as_array()` to `None` and is silently treated as `Ok(Vec::new())`, later rendered as \"- none supplied\" in the specification even though the caller supplied a value.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_navigator/mod.rs:434",
+   "file": "src/company_os/company_navigator/mod.rs",
+   "line": 434,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"binding\": if store.is_some_and(|d| d.status == context::StoreStatus::Unavailable) {",
+   "explanation": "An entity kind with no known domain (for example \"company\" on every native tool) gets store null and status \"unknown\" but is still reported as binding \"resolved\". The explain output therefore contradicts itself.",
+   "verify_note": "Line 434 confirmed verbatim; `native_capability` (mod.rs:276) hardcodes `\"entity_types\": [\"company\"]` for every native tool schema, and \"company\" is absent from the `DOMAINS` table (context.rs:57-190), so `context::domain(\"company\")` returns `None`, giving `store: None, status: \"unknown\"` while `store.is_some_and(...)` is false and the binding field falls to the `else` branch, reporting \"resolved\"",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_ralph.rs:123",
+   "file": "src/company_os/company_ralph.rs",
+   "line": 123,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "thread_workspace_root: std::env::current_dir()",
+   "explanation": "The reviewer always gets the daemon's process cwd as its workspace. The worker it is checking runs in `isolated_workspace_root` when a branch workspace exists (http_worker.rs:7187), so file claims are checked against the wrong checkout. ReviewContext has no field to carry the worker's workspace.",
+   "verify_note": "Line 123 confirmed verbatim; `ReviewContext` (lines 70-80) has no workspace field, and the only construction site (http_worker.rs:7481) does not pass `isolated_workspace_root`, which is computed and used for the worker's own message at http_worker.rs:7187 \u2014 so the reviewer's `thread_workspace_root` really is always the daemon's `current_dir()`, never the worker's branch workspace.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_ralph.rs:256",
+   "file": "src/company_os/company_ralph.rs",
+   "line": 256,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if upper.starts_with(\"BLOCKED\") {",
+   "explanation": "The scan walks lines from the end, so a wrapped continuation line of REVISE feedback that begins with \"blocked\" (for example \"blocked tasks remain...\") matches before the real REVISE line is reached. The result is a terminal Blocked verdict instead of Revise; a trailing line starting with \"revise\" has the same effect in the other direction.",
+   "verify_note": "Line 256 confirmed verbatim; the reverse scan checks `trimmed.to_uppercase().starts_with(\"BLOCKED\")` against every line, not just a bare verdict token, so a multi-line REVISE FEEDBACK paragraph whose own line starts with \"blocked...\" is hit first during the reverse walk and wins before the earlier REVISE line is reached (and symmetrically for a REASON line starting with \"revise\").",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience.rs:186",
+   "file": "src/company_os/company_resilience.rs",
+   "line": 186,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "AND run.started_at >= transaction_timestamp()-interval '24 hours')",
+   "explanation": "failed_runs_24h counts error runs by `started_at`, while terminal_runs_7d uses `finished_at`. A long run that started more than 24h ago and failed a minute ago is left out of the failure pressure signal.",
+   "verify_note": "Line 186 confirmed verbatim; `failed_runs_24h` filters on `run.started_at >= now()-24h` while `terminal_runs_7d` (line 190) filters on `run.finished_at`, so a run that started over 24h ago but errored a minute ago is excluded from the failure-pressure signal even though it is a fresh failure.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience.rs:610",
+   "file": "src/company_os/company_resilience.rs",
+   "line": 610,
+   "severity": "low",
+   "category": "stub-or-fake",
+   "code": "{\"id\":\"outcome_evidence\",\"status\":\"available\",\"evidence\":\"company_terminal_receipt_head_readable\"},",
+   "explanation": "The outcome_evidence capability is hardcoded as \"available\", even when the company has no terminal receipt head (the sequence is coalesced to 0 and updated_at is null). The same report claims `unknownEvidenceNeverCountsAsCapabilityHealthy: true`.",
+   "verify_note": "Line 610 confirmed verbatim; `terminal_receipt_sequence` is `COALESCE(...,0)` and `terminal_receipt_updated_at` is nullable (no head row for the company), yet `outcome_evidence.status` is hardcoded `\"available\"` regardless, directly contradicting the same snapshot's declared `unknownEvidenceNeverCountsAsCapabilityHealthy: true`.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

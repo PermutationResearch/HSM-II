@@ -1,0 +1,141 @@
+{
+ "id": "b044",
+ "files": [
+  "src/company_os/compaction_guidelines.rs",
+  "src/company_os/company_capacity.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/compaction_guidelines.rs:344",
+   "file": "src/company_os/compaction_guidelines.rs",
+   "line": 344,
+   "severity": "high",
+   "category": "dead-code",
+   "code": "pub async fn apply_proposal_tx(",
+   "explanation": "No production path reaches the apply/rollback half of this lifecycle: the only callers of apply_proposal/apply_proposal_tx/deactivate_guideline are this file's tests. The governed route (self_improvement.rs apply_proposal_core) requires proposed_patch[\"rule\"] to be a string, and this surface stores an object, so every compaction proposal gets a 400 and stays in 'replay_passed' even though steps 4-5 of the module doc describe governed adoption.",
+   "verify_note": "Verified: apply_proposal_tx/apply_proposal/deactivate_guideline have zero callers anywhere in src/ or crates/ except this file's own tests (grep confirms), and apply_proposal_core in self_improvement.rs:1719-1730 does `proposed_patch.get(\"rule\").and_then(Value::as_str)` which is None for a compaction_guideline patch (rule is a serialized GuidelineRule object, per ingest_failure_pairs line 191), re",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/compaction_guidelines.rs:145",
+   "file": "src/company_os/compaction_guidelines.rs",
+   "line": 145,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "evidence: strip_role_prefix(span)",
+   "explanation": "The comment claims the replay bounds evidence identically to the real inventory, but inventory_markers_with_rules makes one marker per matching trimmed LINE. The replay instead uses the first 120 chars of the whole span. For a multi-line span, or one where the keyword sits past char 120, the replay tests a different string that may not even contain the keyword, so it can pass on a check unrelated to the rule.",
+   "verify_note": "crates/hsm-agent-context/src/semantic_quality.rs:349-369 builds rule markers per matching trimmed LINE inside inventory_markers_with_rules, but replay_rule (compaction_guidelines.rs:139-151) filters/bounds over the whole (possibly multi-line) span with `.chars().take(MAX_EVIDENCE_CHARS)`, so a keyword past char 120 on a later line is checked for containment in the whole span yet dropped from the e",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/compaction_guidelines.rs:237",
+   "file": "src/company_os/compaction_guidelines.rs",
+   "line": 237,
+   "severity": "medium",
+   "category": "security",
+   "code": "let redacted = redact_text(span);",
+   "explanation": "The doc says this redaction keeps transcript secrets out of the governance row, but redact_text is the gentle prefix-only redactor meant for operand fields. Its sibling redact_secret_text (entropy-aware) is the one documented for governance and proposal payloads, so JWTs and unprefixed random keys in spans, failing_step and compacted_response are persisted.",
+   "verify_note": "work_package_governance.rs's own doc comments say redact_text (line 264-274) is 'the gentler prefix-only' redactor for operand/identity fields while redact_secret_text (line 276-290, adds string_is_high_entropy_secret) is 'for knowledge content... governance receipt payloads'. bounded_pair_for_patch (compaction_guidelines.rs:237,243,244) uses plain redact_text on transcript spans/failing_step/comp",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/compaction_guidelines.rs:333",
+   "file": "src/company_os/compaction_guidelines.rs",
+   "line": 333,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "COMPACTION_GUIDELINE_SURFACE,",
+   "explanation": "This constant is passed as apply_proposal_tx's `approved_by` argument, so self_improvement_applies.approved_by records \"compaction_guideline\" as the approving principal. The audit trail names a surface string, not a verifier.",
+   "verify_note": "compaction_guidelines.rs:329-334 calls apply_proposal_tx(..., COMPACTION_GUIDELINE_SURFACE) and the function signature names that 4th parameter `approved_by: &str`, which is bound directly into self_improvement_applies.approved_by (line 427). The constant \"compaction_guideline\" is a surface tag, not a verifier identity, and apply_proposal (the only public entrypoint) exposes no way to pass a real ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/compaction_guidelines.rs:415",
+   "file": "src/company_os/compaction_guidelines.rs",
+   "line": 415,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "let pre_failure_count = patch[\"pair\"][\"needed_spans\"]",
+   "explanation": "The comment says this applies row lets the effectiveness sweep score and auto-roll back the guideline, but compaction proposals have no failure_event_id. The sweep's failure_class is therefore '' and post_count is always 0, so the score is always 1.0 whenever needed_spans is non-empty. rollback_eligible is also false because no learned skill exists, and a count of needed spans is not a failure count anyway.",
+   "verify_note": "ingest_failure_pairs' INSERT (compaction_guidelines.rs:201-214) never sets failure_event_id, and self_improvement.rs:2233/2255 COALESCEs a NULL join to '' then skips the post_count query entirely when failure_class is empty, forcing post_rate_7d=0 and effectiveness_score=((pre-0)/pre).min(1.0)=1.0 whenever pre>0. rollback_eligible also requires a self_improvement_skills row (line 2347-2356) that c",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/compaction_guidelines.rs:490",
+   "file": "src/company_os/compaction_guidelines.rs",
+   "line": 490,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "WHERE id = $1 AND company_id = $2 AND status = 'applied'\"#,",
+   "explanation": "Only the proposal that owns the guideline row is marked rolled_back. A duplicate proposal that converged on the same active rule (apply_proposal_tx's ON CONFLICT path) stays 'applied' with an apply row that points at a now-inactive guideline, so its failure class is never re-opened.",
+   "verify_note": "deactivate_guideline_tx (compaction_guidelines.rs:467-497) only marks the `proposal_id` stored on the `compaction_guidelines` row rolled_back; apply_proposal_tx's ON CONFLICT DO NOTHING path (lines 374-399) means a duplicate proposal that converged on an already-active rule never becomes that row's proposal_id, so its own self_improvement_proposals status stays 'applied' and its self_improvement_a",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/compaction_guidelines.rs:230",
+   "file": "src/company_os/compaction_guidelines.rs",
+   "line": 230,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// as long as the keyword survives \u2014 which the per-span cap is sized for.",
+   "explanation": "Nothing sizes the 600-char cap to the keyword position. A needed span whose keyword appears after char 600, or gets altered by redaction, loses it on persist, so replay_proposal_tx (which replays the stored, truncated pair) fails a proposal that would have passed on the original pair.",
+   "verify_note": "The `bound` closure (compaction_guidelines.rs:232-241) does a plain prefix truncation to MAX_PERSISTED_SPAN_CHARS=600 with no search for the rule's keyword position, so a needed span whose (possibly redaction-shifted) keyword sits after char 600 is truncated away; replay_proposal_tx then replays the stored/truncated pair (line 294), so a proposal that would have passed on the original pair can now",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/compaction_guidelines.rs:242",
+   "file": "src/company_os/compaction_guidelines.rs",
+   "line": 242,
+   "severity": "low",
+   "category": "misleading",
+   "code": "let mut value = serde_json::to_value(pair)?;",
+   "explanation": "The doc says 'Redaction runs over every free-text field', but expected_keywords, missed_keywords and task_id are copied verbatim. The derived rule pattern, stored unredacted in the patch and in compaction_guidelines, is one of those keywords, and compacted_response and failing_step are redacted but never length-bounded despite 'Redact and bound a pair'.",
+   "verify_note": "bounded_pair_for_patch (compaction_guidelines.rs:231-248) only overrides failing_step, compacted_response, dropped_spans and needed_spans on the serde_json::to_value(pair) result; expected_keywords, missed_keywords and task_id pass through verbatim, and failing_step/compacted_response are redacted but never `.chars().take(...)`-bounded unlike the two span lists \u2014 contradicting 'Redaction runs over",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/compaction_guidelines.rs:337",
+   "file": "src/company_os/compaction_guidelines.rs",
+   "line": 337,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "refresh_configured_snapshot(pool, company_id).await?;",
+   "explanation": "The snapshot refresh runs after tx.commit(), so a load or write failure makes apply_proposal (and deactivate_guideline at line 463) return Err for a change that was already committed. A caller that retries then gets 'not a replay-passed compaction guideline', and the on-disk snapshot stays stale.",
+   "verify_note": "Both apply_proposal (line 336-338) and deactivate_guideline (line 462-463) call refresh_configured_snapshot after tx.commit(), so a snapshot load/write failure surfaces as an Err despite the DB change already being committed. Retrying apply_proposal then genuinely gets 'is not a replay-passed compaction guideline' (status is now 'applied'); retrying deactivate_guideline would instead get 'is not a",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/compaction_guidelines.rs:504",
+   "file": "src/company_os/compaction_guidelines.rs",
+   "line": 504,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub async fn deactivate_proposal_rule_tx(",
+   "explanation": "This function has no callers anywhere in src/, crates/ or tests/. Its doc says it runs 'while the generic effectiveness sweep holds its transaction', but the sweep in self_improvement.rs never references this module's rollback helpers.",
+   "verify_note": "grep across the snapshot src/ and live crates/tests/benches finds zero callers of deactivate_proposal_rule_tx. rollback_ineffective_patch in self_improvement.rs:3327-3395 (the generic effectiveness sweep's rollback) only touches self_improvement_proposals/self_improvement_skills/self_improvement_applies directly via raw SQL and never references compaction_guidelines::deactivate_proposal_rule_tx or",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/compaction_guidelines.rs:1048",
+   "file": "src/company_os/compaction_guidelines.rs",
+   "line": 1048,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "value[\"compacted_response\"].as_str().unwrap(),",
+   "explanation": "The input is 5,000 'x' characters, which redact_text returns unchanged, so this equality holds whether or not redaction runs. The 'redaction runs over free text' assertion cannot fail.",
+   "verify_note": "The test's input is p.compacted_response = \"x\".repeat(5_000); redact_runs treats this as one alnum run that never starts with a known credential prefix, so redact_text is an identity transform on it. The assertion compares value[\"compacted_response\"] to redact_text(&p.compacted_response) \u2014 the same function call on the same string computed twice \u2014 which is tautologically equal regardless of whethe",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_capacity.rs:16",
+   "file": "src/company_os/company_capacity.rs",
+   "line": 16,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "pub(crate) fn available(self) -> bool {",
+   "explanation": "The guard loads daily_budget_cents, but available() and admission_refusal() ignore it. Only the claim lane (claim_preparation/eligibility.rs) refuses on company_daily_budget_exhausted, while http_worker, external_adapter and auto_dispatch rely solely on admission_refusal and never check the daily budget, so the 'every canonical writer agrees' fence does not cover budget.",
+   "verify_note": "CompanyCapacityGuard::available() (company_capacity.rs:16-21) checks only autonomy_enabled/kill_switch/occupied_other_tasks and never reads self.daily_budget_cents, and admission_refusal() (line 31-37) calls only .available(). grep confirms http_worker.rs, external_adapter.rs and http_api/auto_dispatch.rs call only admission_refusal() and never reference daily_budget_cents/daily_spend_cents/spend_",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

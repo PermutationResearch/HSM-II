@@ -1,0 +1,37 @@
+{
+  "batch": "b064",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/http_worker/tests.rs:3608",
+      "verdict": "OK",
+      "note": "Both credential variables now use drop guards and the existing environment lock serializes the test; unwind restores prior values."
+    },
+    {
+      "id": "src/company_os/http_worker/tests.rs:2200",
+      "verdict": "OK",
+      "note": "The name now matches the same-identity, mismatched-content terminal replay exercised by the test."
+    },
+    {
+      "id": "src/company_os/http_worker/tests/personal_recovery_tests.rs:8",
+      "verdict": "OK",
+      "note": "Drop guards replace manual tail cleanup and restore prior values if an assertion panics."
+    },
+    {
+      "id": "src/company_os/intelligence_signals.rs:200",
+      "verdict": "OK",
+      "note": "The event insert and optional signal link update now propagate SQL errors, so the transaction cannot silently commit an incomplete operation. Function remains public though currently uncalled; no removal was attempted."
+    },
+    {
+      "id": "src/company_os/investor_demo.rs:265",
+      "verdict": "OK",
+      "note": "The supported-task and risk-level metadata now matches the four implemented workflow IDs; prepare_document has an explicit medium risk level."
+    },
+    {
+      "id": "src/company_os/markdown_toc.rs:8",
+      "verdict": "INCOMPLETE",
+      "note": "The initial fence parser treated any indentation as valid fence/heading indentation, so four-space indented code could be mistaken for a fence or heading, and a tab-indented closer could terminate a fence.",
+      "repair": "Commit d54b2483 limits fence open/close and headings to at most three leading spaces and ignores tab/four-space indented code blocks."
+    }
+  ]
+}

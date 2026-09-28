@@ -1,0 +1,121 @@
+{
+ "id": "b028",
+ "files": [
+  "src/columnar_engine.rs",
+  "src/communication/gossip.rs",
+  "src/communication/mod.rs",
+  "src/communication/protocol.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/columnar_engine.rs:29",
+   "file": "src/columnar_engine.rs",
+   "line": 29,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "push_col(&mut node_columns, key, property_to_string(value));",
+   "explanation": "Property columns get an entry only for rows that have that property, so they are ragged. scan_equals then returns indices into the ragged vector that do not correspond to row indices (the same applies to relationship properties at line 39); the only live caller scans the dense 'labels' column.",
+   "verify_note": "Property columns are pushed only when a node/rel has that key (line 29/39), so per-property vectors are shorter/ragged versus row_count; scan_equals indexes are therefore only valid for dense columns like id/labels. Confirmed the only live caller (graph_runtime.rs:121) scans 'labels', which is populated unconditionally, so the ragged-index bug is latent but real for any other column.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/communication/gossip.rs:131",
+   "file": "src/communication/gossip.rs",
+   "line": 131,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "existing.status = RumorStatus::Resolved;",
+   "explanation": "A duplicate receipt marks the rumor Resolved but leaves it in hot_rumors. process_hot_rumors ignores status, so it keeps forwarding the rumor and may overwrite Resolved with Cold.",
+   "verify_note": "receive_message sets status=Resolved on a duplicate and returns without touching hot_rumors; process_hot_rumors only checks forward_count, not status, so it keeps forwarding the Resolved rumor and can overwrite it to Cold at line 223.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/communication/gossip.rs:174",
+   "file": "src/communication/gossip.rs",
+   "line": 174,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if state.message.is_addressed_to(agent_id) && state.status != RumorStatus::Expired {",
+   "explanation": "Messages are marked Resolved after delivery, but the filter only excludes Expired. Every retrieve call re-delivers the same messages until they expire.",
+   "verify_note": "retrieve_messages_limited's filter is `status != Expired` only; a message just marked Resolved on line 182 is not excluded on a later call, so it is TTL-checked and re-pushed again until it expires.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/communication/gossip.rs:176",
+   "file": "src/communication/gossip.rs",
+   "line": 176,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if now - state.created_at > state.message.ttl as u64 {",
+   "explanation": "retrieve treats ttl as seconds, while tick (line 326) treats it as minutes (`ttl * 60`), and the field is otherwise a hop-style count (10). The expiry semantics are inconsistent by a factor of 60.",
+   "verify_note": "Line 176 compares ttl as raw seconds while tick() at line 326 multiplies ttl by 60 (minutes); MessageEnvelope::new hardcodes ttl:10, so the same field is treated as 10s in one path and 600s in the other.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/communication/gossip.rs:239",
+   "file": "src/communication/gossip.rs",
+   "line": 239,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "self.hot_rumors.retain(|rid| rid != &id);",
+   "explanation": "The comment says 'Remove from hot if now cold', but every processed rumor is removed unconditionally, including ones just forwarded that were never demoted. They stay status Hot but sit in neither list, so forward_count never reaches the demotion threshold and they are never re-forwarded.",
+   "verify_note": "self.hot_rumors.retain(|rid| rid != &id) runs unconditionally after the if/else, so a rumor that was just forwarded (not demoted, status still Hot) is still stripped from hot_rumors, leaving it in neither list with no way for forward_count to reach the demotion threshold or be re-forwarded.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/communication/gossip.rs:39",
+   "file": "src/communication/gossip.rs",
+   "line": 39,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub default_ttl: u32,",
+   "explanation": "GossipConfig.default_ttl is never read; MessageEnvelope::new hardcodes `ttl: 10` (protocol.rs line 40), so configuring it has no effect.",
+   "verify_note": "default_ttl is only ever set (struct literal, Default) and never read anywhere in snapshot or live repo; MessageEnvelope::new (protocol.rs:40) hardcodes ttl: 10.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/communication/gossip.rs:222",
+   "file": "src/communication/gossip.rs",
+   "line": 222,
+   "severity": "low",
+   "category": "misleading",
+   "code": "if state.forward_count >= self.config.hot_process_interval {",
+   "explanation": "hot_process_interval is documented as 'How often to process hot rumors' but is used as a maximum forward count. Likewise `fanout` ('peers per round') is used as the number of rumors processed per round.",
+   "verify_note": "hot_process_interval (doc: 'How often to process hot rumors') gates forward_count as a max-forwards threshold at line 222, and fanout (doc: 'peers per round') caps the per-tick batch size via .take(self.config.fanout) at line 214 rather than counting peers.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/communication/gossip.rs:247",
+   "file": "src/communication/gossip.rs",
+   "line": 247,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "let cold_ids: Vec<MessageId> = self.cold_rumors.clone();",
+   "explanation": "cold_rumors is never pruned: expired and removed rumors stay in the list forever and are cloned and iterated every tick. Memory and work grow without bound.",
+   "verify_note": "cold_rumors only ever receives pushes (lines 224, 270); no retain/remove call exists anywhere in the file, so process_cold_rumors clones and iterates an ever-growing list every tick.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/communication/mod.rs:209",
+   "file": "src/communication/mod.rs",
+   "line": 209,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub enable_swarm: bool,",
+   "explanation": "CommunicationConfig.enable_swarm is never read; the swarm is always constructed and used regardless of the flag.",
+   "verify_note": "CommunicationHub::new unconditionally constructs SwarmCommunication::new() regardless of config.enable_swarm; grep confirms the field is only ever written (Default::default), never read.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/communication/protocol.rs:19",
+   "file": "src/communication/protocol.rs",
+   "line": 19,
+   "severity": "low",
+   "category": "stub-or-fake",
+   "code": "pub routing: RoutingStrategy,",
+   "explanation": "routing and delivery_guarantee are always Flood/BestEffort and never read, so the advertised strategies (Epidemic, Learned neural routing, ExactlyOnce) do nothing.",
+   "verify_note": "MessageEnvelope::new hardcodes routing: RoutingStrategy::Flood and delivery_guarantee: DeliveryGuarantee::BestEffort; grep across snapshot and live repo shows no other write and no read/match of either field, so Epidemic/Gradient/Learned routing and AtLeastOnce/ExactlyOnce guarantees are unreachable.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

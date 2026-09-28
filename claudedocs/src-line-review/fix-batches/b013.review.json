@@ -1,0 +1,56 @@
+{
+  "batch": "b013",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/bin/hsm_autoreason.rs:174",
+      "verdict": "OK",
+      "note": "The diff addresses the reported CLI/data-flow defect. I checked the parser/job limit, fallback contract lookup, or explicit mode/error behavior against its caller and found no regression."
+    },
+    {
+      "id": "src/bin/hsm_autoreason.rs:35",
+      "verdict": "OK",
+      "note": "The diff addresses the reported CLI/data-flow defect. I checked the parser/job limit, fallback contract lookup, or explicit mode/error behavior against its caller and found no regression."
+    },
+    {
+      "id": "src/bin/hsm_autoreason.rs:128",
+      "verdict": "OK",
+      "note": "The diff addresses the reported CLI/data-flow defect. I checked the parser/job limit, fallback contract lookup, or explicit mode/error behavior against its caller and found no regression."
+    },
+    {
+      "id": "src/bin/hsm_bench.rs:8",
+      "verdict": "OK",
+      "note": "The diff addresses the reported CLI/data-flow defect. I checked the parser/job limit, fallback contract lookup, or explicit mode/error behavior against its caller and found no regression."
+    },
+    {
+      "id": "src/bin/hsm_business_pack.rs:160",
+      "verdict": "OK",
+      "note": "The diff addresses the reported CLI/data-flow defect. I checked the parser/job limit, fallback contract lookup, or explicit mode/error behavior against its caller and found no regression."
+    },
+    {
+      "id": "src/bin/hsm_business_pack.rs:20",
+      "verdict": "OK",
+      "note": "This is an owner decision about relocating/installing the binary and its assets; the listed alternatives are appropriate."
+    },
+    {
+      "id": "src/bin/hsm_cc_orchestrate.rs:143",
+      "verdict": "OK",
+      "note": "The diff addresses the reported CLI/data-flow defect. I checked the parser/job limit, fallback contract lookup, or explicit mode/error behavior against its caller and found no regression."
+    },
+    {
+      "id": "src/bin/hsm_cc_orchestrate.rs:43",
+      "verdict": "OK",
+      "note": "The diff addresses the reported CLI/data-flow defect. I checked the parser/job limit, fallback contract lookup, or explicit mode/error behavior against its caller and found no regression."
+    },
+    {
+      "id": "src/bin/hsm_cc_orchestrate.rs:83",
+      "verdict": "OK",
+      "note": "The diff addresses the reported CLI/data-flow defect. I checked the parser/job limit, fallback contract lookup, or explicit mode/error behavior against its caller and found no regression."
+    },
+    {
+      "id": "src/bin/hsm_company_os_migrate.rs:12",
+      "verdict": "OK",
+      "note": "The diff addresses the reported CLI/data-flow defect. I checked the parser/job limit, fallback contract lookup, or explicit mode/error behavior against its caller and found no regression."
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+{
+ "batch": "b017",
+ "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+ "results": [
+  {
+   "id": "src/bin/hsm_longmemeval.rs:231",
+   "status": "DECISION",
+   "change": "Added a comment above the \"mass\"/\"workshop\"/... block explaining these are intentional event-noun markers (not date words) tuned to LongMemEval's session style, with guidance to tune them from extraction miss/false-positive rates rather than the eval's gold answers. No values changed.",
+   "invariant": "The marker list's purpose (widen extraction to event mentions, not just date words) is a deliberate design choice, not a demonstrable error, so per the magic-constant policy only a rationale was added.",
+   "note": "Reviewer's own verify_note said the overfitting claim was unverified against the actual question set; documenting intent lets a future reviewer judge it against real miss/false-positive data instead of removing tokens speculatively. The comment correction makes the benchmark tuning explicit but does not resolve whether these non-temporal event nouns belong in a general temporal extractor. Owner options: remove them and rely on date/time markers; retain only after validating recall/false-positive rates on a held-out session corpus; or keep them as a benchmark-specific heuristic with a separate report label so scores are not presented as general temporal reasoning."
+  },
+  {
+   "id": "src/bin/hsm_longmemeval.rs:286",
+   "status": "FIXED",
+   "change": "Replaced raw substring `lower.contains(m)` matching with whole-word matching: tokenize `lower` on non-alphanumeric boundaries into a HashSet<&str> and check membership, except markers ending in '-' (\"mid-\") which intentionally stay substring checks. Applied via `temporal_markers().iter().copied().any(...)`.",
+   "invariant": "Relies on the already-used sibling pattern `.iter().filter(...).copied()` in `infer_date_hint` in the same file (which collects into Vec<&str> and is `.join(\",\")`-ed), confirming `.copied()` on this `&'static [&'static str]` iterator yields `&'static str` (single reference) — used to keep the new closure's types unambiguous without a compiler.",
+   "note": "Fixes false positives like \"maybe\"⊃\"may\", \"market\"⊃\"mar\", \"today\"⊃\"day\", \"decide\"⊃\"dec\", \"doctor\"⊃\"oct\" that made the filter close to a no-op. `infer_date_hint`'s own substring-based marker-listing logic (used only for a display annotation string) was left untouched — it wasn't the flagged line and changing it wasn't necessary for correctness."
+  },
+  {
+   "id": "src/bin/hsm_longmemeval.rs:632",
+   "status": "FIXED",
+   "change": "Changed `.unwrap_or_default()` to `.unwrap_or_else(|e| format!(\"[ERROR: {e}]\"))` on the CoT answer call, and added a `skip_verifier` guard so `verify_answer` is not run on a result that is itself a retryable-provider-error or empty string.",
+   "invariant": "Assumes `is_retryable_provider_error`/`is_retryable_empty` (already defined top-level in this file and used by the outer retry loop) are the correct, sole detectors of a failed vs. real answer; a provider error whose text happens not to contain \"HTTP 429\"/\"rate-limit\" still won't be retried by the outer loop (same limitation the outer loop already has for HSM mode), but it is no longer silently converted into a false \"information is insufficient\" abstention.",
+   "note": "Only the CoT branch was in scope; the non-CoT verifier call a few lines below (line ~713 in the current file) has the same underlying risk (runner.answer_query's response can itself be an in-band \"[ERROR: ...]\" string) but was not a flagged finding in this batch, so it was left unchanged."
+  },
+  {
+   "id": "src/bin/hsm_longmemeval.rs:757",
+   "status": "FIXED",
+   "change": "Changed `Mode::Baseline => run_baseline(...).await?` to `.await.unwrap_or_else(|e| format!(\"[ERROR: {e}]\"))`, converting a hard Err into the same in-band `[ERROR: ...]` text convention HSM mode already uses.",
+   "invariant": "Assumes the retry loop's `is_retryable_provider_error`/`is_retryable_empty` checks (unchanged) are sufficient to recognize a retryable baseline failure from the formatted error text; if the underlying LlmClient error's Display text doesn't mention \"HTTP 429\"/\"rate-limit\" for a rate-limit case, it still won't be retried (pre-existing limitation of those two functions, not introduced by this fix).",
+   "note": "This makes baseline mode's retry behavior consistent with HSM mode instead of aborting the whole run with `?` on the first transient failure, matching the finding's stated fix target."
+  },
+  {
+   "id": "src/bin/hsm_longmemeval.rs:787",
+   "status": "DECISION",
+   "change": "No change made.",
+   "invariant": "n/a",
+   "note": "Options: (1) filter the --resume `completed` set to exclude question_ids whose last recorded hypothesis is still a retryable placeholder (empty or `[ERROR: ...HTTP 429/rate-limit]`), allowing a future --resume run to retry them — but the output file is opened in append-only mode, so this produces a duplicate jsonl line per retried question_id, and correctness then depends on the downstream scorer treating the *last* occurrence of a question_id as authoritative, which is an external contract (likely LongMemEval's own Python scorer) not present in this batch and not verified in this session; (2) flip the default of `--stop-on-exhausted-retryable` to true, changing the CLI's default contract for any existing scripts/CI that already invoke this binary; (3) rewrite (not append) the output file on --resume to upsert/de-duplicate per question_id, a larger structural change to the read/write path. Each option is either a downstream-contract assumption I can't verify here or a CLI default/behavior change, so this needs an owner call rather than a unilateral edit."
+  },
+  {
+   "id": "src/bin/hsm_longmemeval.rs:560",
+   "status": "DECISION",
+   "change": "No change made.",
+   "invariant": "n/a",
+   "note": "`--traces` (runner.set_collect_traces) has no observable effect because `runner.take_traces()` is never called in this file, and `--trace-output` always serializes the RankedContextResult `ctx` regardless of the flag (confirmed by grep: `take_traces` appears only in eval/runner.rs's definition and hsm_eval.rs/hsm_native_eval.rs/hsm_meta_harness.rs's call sites, never in hsm_longmemeval.rs). This is an unwired CLI flag / public interface; per policy (\"Unwired features or public API: DECISION\"), the choice of whether to wire `--traces` to also emit `HsmTurnTrace` data (and in what format alongside or instead of `ctx`), or to remove the now-dead flag, is a product/CLI-contract decision I'm not making unilaterally."
+  },
+  {
+   "id": "src/bin/hsm_longmemeval.rs:609",
+   "status": "FIXED",
+   "change": "Made the question prompt's history reference conditional: \"the raw session history and the temporal fact sheet above\" only when `use_temporal_facts && !temporal_facts.is_empty()` (the same condition that actually inserts the fact sheet), otherwise \"the raw session history above\".",
+   "invariant": "Assumes the fact-sheet insertion condition at the top of `run_hsm` (`use_temporal_facts && !temporal_facts.is_empty()`) is the single source of truth for whether a fact sheet was sent in `session_history`; kept identical in the new `history_reference` branch.",
+   "note": "The CoT and verifier paths still reference `temporal_facts` unconditionally (as auxiliary context / verification input) regardless of `use_temporal_facts` — that inconsistency was described by the reviewer as context, not the specific flagged defect (which was this prompt string's wording), so it was left as-is."
+  },
+  {
+   "id": "src/bin/hsm_longmemeval_agent_chat.rs:285",
+   "status": "FIXED",
+   "change": "Same fix as hsm_longmemeval.rs:286 — replaced substring matching with whole-word matching via a HashSet<&str> of tokens, keeping \"mid-\" as a substring check.",
+   "invariant": "Same as hsm_longmemeval.rs:286 — relies on `.iter().copied()` on `&'static [&'static str]` yielding `&'static str`, confirmed via this file's own sibling `.filter(...).copied()` usage in `infer_date_hint` a few lines above.",
+   "note": "Fixes the reviewer's cited case (\"summary\" containing \"mar\") along with \"maybe\"/\"today\"/\"decide\"/\"doctor\" etc. `infer_date_hint`'s substring-based marker-listing (display-only) was left untouched, matching the file-1 treatment."
+  },
+  {
+   "id": "src/bin/hsm_longmemeval_agent_chat.rs:605",
+   "status": "FIXED",
+   "change": "Kept the discarded `_err` slot but renamed it to `err`, and added `if let Some(err) = err { return Err(anyhow!(err)); }` before `Ok(response)`, so a runner-level failure propagates as a real Err instead of being returned as Ok with an in-band \"[ERROR: ...]\" string.",
+   "invariant": "Assumes the sole caller (`run_eval_hsm(entry).await.unwrap_or_else(|e| format!(\"[ERROR: eval-runner failed: {e}]\"))`, confirmed via grep as the only call site) is the intended consumer of this Err and already handles it; `anyhow!(err)` on a `String` matches an existing precedent in this codebase (`src/skill_markdown.rs:646` uses `anyhow!(msg)` on a `String`).",
+   "note": "This makes a failed side-by-side eval-runner call show up as a distinguishable \"[ERROR: eval-runner failed: ...]\" string instead of being scored as a wrong (but well-formed-looking) answer."
+  },
+  {
+   "id": "src/bin/hsm_memory_embed_backfill.rs:126",
+   "status": "FIXED",
+   "change": "Changed all three SELECT queries (count/dry-run sample/paging loop) to read from `company_memory_entries` (the retention-filtered view) instead of `company_memory_entries_stored` (the unfiltered base table), matching what `store_embedding_vec` can actually write through.",
+   "invariant": "Relies on migration 20260801070000's guarantee that `company_memory_entries` is a simple, auto-updatable view with identical columns to the base table (enforced by that migration's own parity guard), so switching the FROM clause changes only which rows are visible, not which columns are selectable.",
+   "note": "Also fixes the wasted-embedding-backend-call side effect for expired rows, since they are no longer selected as candidates at all. Did not touch `store_embedding_vec` itself (shared with two other callers outside this batch that intentionally write through the view) or check `rows_affected()`, since scoping candidates to the view already prevents the UPDATE from targeting an unreachable row."
+  },
+  {
+   "id": "src/bin/hsm_memory_embed_backfill.rs:183",
+   "status": "FIXED",
+   "change": "Changed the final \"remaining\" calculation from `missing - done - skipped_empty` to `missing - done`.",
+   "invariant": "Assumes `missing` (now counted from the view, per the line-126 fix) and `done` are the only two quantities that determine how many rows still lack an embedding; `failed` and `skipped_empty` rows both leave `embedding_vec` NULL and so must remain counted as still-missing.",
+   "note": "Combined with the line-126 fix, `missing` and `done` are now both scoped to the same (view-filtered) candidate set, so `remaining` is a consistent, accurate count going forward."
+  }
+ ],
+ "compile_risks": "Could not run cargo/rustc/clippy per hard rules, so nothing below was compiler-verified — all reasoning is manual.\n\n1. `.iter().copied().any(|m| ...)` on `temporal_markers(): &'static [&'static str]` (hsm_longmemeval.rs and hsm_longmemeval_agent_chat.rs): I derived that `.iter()` on this slice yields `&'static &'static str` (double reference) and `.copied()` strips one layer to `&'static str`, then used `m.ends_with('-')`, `lower.contains(m)`, and `words.contains(m)` (HashSet<&str>) all with a plain single `&str` — each of these three calls is a completely standard, unambiguous form. I corroborated the double-reference derivation against this same file's pre-existing, presumably-compiling `infer_date_hint` function, which already does `.iter().filter(|m| lower.contains(**m)).copied().collect::<Vec<_>>()` and later `.join(\\\",\\\")`s the result (only valid if the collected type is `Vec<&str>`), which is only consistent with Item being a double reference before `.copied()`. This is the main place I'd want a `cargo check -p hyper_stigmergy --bin hsm_longmemeval --bin hsm_longmemeval_agent_chat` (or equivalent) run before trusting the build.\n2. `anyhow!(err)` where `err: String` (hsm_longmemeval_agent_chat.rs run_eval_hsm): matches an existing precedent in `src/skill_markdown.rs:646` (`anyhow!(msg)` on a `String`), so I'm fairly confident, but not compiler-verified.\n3. The `history_reference`-based `format!` in hsm_longmemeval.rs has exactly 3 `{}` placeholders matching the 3 trailing arguments (`entry.question_date, entry.question, history_reference`) — checked by eye, not by compiler.\n4. None of the edits added imports, changed public signatures, or touched files outside the three listed; a brace-balance scan across all three files came back balanced (naive scan, ignores string/comment context, so not a substitute for `cargo check`).\n5. Did not verify whether any other file in this worktree (owned by a different agent in this same batch run) calls into these three binaries' private functions — they are `src/bin/*.rs`, so their non-pub functions are not visible outside their own crate binary target, and no such external references were found via grep from within this file's own scope."
+}

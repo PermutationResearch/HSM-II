@@ -1,0 +1,77 @@
+{
+  "batch": "b007",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/autocontext/distillation.rs:128",
+      "verdict": "OK",
+      "note": "The diff addresses the cited failure mode. I checked the routing fallback and step/tool output path; the changes are locally consistent and preserve the existing exposed signatures."
+    },
+    {
+      "id": "src/autocontext/distillation.rs:278",
+      "verdict": "OK",
+      "note": "The unresolved behavior requires either a schema/owner choice or integration with the model gateway outside this batch. The recorded options are specific; no safe local implementation is omitted."
+    },
+    {
+      "id": "src/autocontext/distillation.rs:159",
+      "verdict": "OK",
+      "note": "The diff addresses the cited failure mode. I checked the routing fallback and step/tool output path; the changes are locally consistent and preserve the existing exposed signatures."
+    },
+    {
+      "id": "src/autocontext/distillation.rs:185",
+      "verdict": "OK",
+      "note": "The unresolved behavior requires either a schema/owner choice or integration with the model gateway outside this batch. The recorded options are specific; no safe local implementation is omitted."
+    },
+    {
+      "id": "src/autocontext/distillation.rs:245",
+      "verdict": "OK",
+      "note": "Unexpected 2xx response shapes return provider-specific static errors without serializing the response body; route_query can still fall back without copying model output into logs.",
+      "repair": "Confirmed the body-bearing error was removed in 74bdd2d4 and re-reviewed both provider branches."
+    },
+    {
+      "id": "src/autocontext/distillation.rs:272",
+      "verdict": "OK",
+      "note": "The diff addresses the cited failure mode. I checked the routing fallback and step/tool output path; the changes are locally consistent and preserve the existing exposed signatures."
+    },
+    {
+      "id": "src/autocontext/distillation.rs:313",
+      "verdict": "OK",
+      "note": "The diff addresses the cited failure mode. I checked the routing fallback and step/tool output path; the changes are locally consistent and preserve the existing exposed signatures."
+    },
+    {
+      "id": "src/autocontext/harness.rs:24",
+      "verdict": "OK",
+      "note": "The unresolved behavior requires either a schema/owner choice or integration with the model gateway outside this batch. The recorded options are specific; no safe local implementation is omitted."
+    },
+    {
+      "id": "src/autocontext/harness.rs:65",
+      "verdict": "OK",
+      "note": "The diff addresses the cited failure mode. I checked the routing fallback and step/tool output path; the changes are locally consistent and preserve the existing exposed signatures."
+    },
+    {
+      "id": "src/autocontext/harness.rs:153",
+      "verdict": "OK",
+      "note": "The unresolved behavior requires either a schema/owner choice or integration with the model gateway outside this batch. The recorded options are specific; no safe local implementation is omitted."
+    },
+    {
+      "id": "src/autocontext/harness.rs:215",
+      "verdict": "OK",
+      "note": "The diff addresses the cited failure mode. I checked the routing fallback and step/tool output path; the changes are locally consistent and preserve the existing exposed signatures."
+    },
+    {
+      "id": "src/autocontext/harness.rs:238",
+      "verdict": "OK",
+      "note": "The diff addresses the cited failure mode. I checked the routing fallback and step/tool output path; the changes are locally consistent and preserve the existing exposed signatures."
+    },
+    {
+      "id": "src/autocontext/harness.rs:259",
+      "verdict": "OK",
+      "note": "The diff addresses the cited failure mode. I checked the routing fallback and step/tool output path; the changes are locally consistent and preserve the existing exposed signatures."
+    },
+    {
+      "id": "src/autocontext/harness.rs:282",
+      "verdict": "OK",
+      "note": "The missing expected-output comparison lives in validation.rs, outside the batch-owned files. The proposed cross-file alternatives are accurate; no unrelated harness change is appropriate."
+    }
+  ]
+}

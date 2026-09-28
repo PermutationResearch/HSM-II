@@ -1,0 +1,63 @@
+{
+ "batch": "b014",
+ "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+ "results": [
+  {
+   "id": "src/bin/hsm_console.rs:167",
+   "status": "FIXED",
+   "change": "Reworded the ensure! message to name both required env vars: 'use HSM_COMPANY_API_ALLOW_NO_AUTH=1 together with HSM_COMPANY_OS_TEST_ALLOW_NO_AUTH=1 only for explicit test mode', matching the .all() check that requires both.",
+   "invariant": "The explicit-test-no-auth gate stays .all() over both vars (unchanged behavior); only the message text was corrected to match.",
+   "note": "Text-only change, no logic touched."
+  },
+  {
+   "id": "src/bin/hsm_console.rs:330",
+   "status": "FIXED",
+   "change": "Captured each start_* worker call's Option<JoinHandle> into a local binding, then gated its 'started' tracing::info! log behind .is_some() before passing the same value to unattended_workers.retain(...), for work-wake listener, automation worker, agent_chat_completion (split into its own accurately-named log instead of sharing automation worker's message), reputation-outbox dispatcher, daemon scheduler, replanner, retention collector, governance canary daemon, sensor poller, and both cfg-gated reconcilers (external-adapters, beads-bridge).",
+   "invariant": "Each start_* function has no side effects beyond returning Option<JoinHandle<()>> (confirmed by reading their signatures/bodies), so evaluating it once into a variable and reusing that value for both the log gate and retain() preserves the original call count and behavior \u2014 only the log's truthfulness changed. start_ttsr_worker and start_oauth_refresh_worker were left untouched: their existing logs already say 'evaluated' (not 'started'), which is already accurate regardless of enablement, so they were not part of this defect.",
+   "note": "Verified no logging text is grepped by scripts/ or other src files expecting the old unconditional wording (checked scripts/ and other .rs files); personal_agent.rs has a similarly worded but independent log line in a different binary, unaffected."
+  },
+  {
+   "id": "src/bin/hsm_console.rs:119",
+   "status": "FIXED",
+   "change": "Replaced `let _ = dotenvy::dotenv();` with an Err match that ignores only the not_found() case (a missing .env is expected) and logs tracing::warn! with the error for any other failure (e.g. a malformed file), mirroring the contract env-files loop just above it.",
+   "invariant": "dotenvy::Error::not_found() only returns true for Error::Io with ErrorKind::NotFound, so a genuinely malformed .env (LineParse or other Io errors) is still surfaced; a missing file stays silent as before.",
+   "note": "tracing_subscriber is already initialized earlier in the function, so tracing::warn! is safe to call here (same precondition the existing loop above already relies on)."
+  },
+  {
+   "id": "src/bin/hsm_console.rs:124",
+   "status": "FIXED",
+   "change": "Moved `let args = Args::parse();` and the entire `--config-check` diagnostic block to run immediately after env-file loading, before CredentialBoundaryConfig::from_env(), policy_config::ensure_loaded(), and telemetry::init_from_env().",
+   "invariant": "None of CredentialBoundaryConfig::from_env(), policy_config::ensure_loaded(), or telemetry::init_from_env() read anything derived from parsed CLI args (they only read env vars), so reordering them after Args::parse()/config_check does not change their behavior; clap's own --help exit now also fires before any of these can abort the process.",
+   "note": "Now --help (via clap during parse()) and --config-check both run before the credential-boundary validation can refuse to start."
+  },
+  {
+   "id": "src/bin/hsm_console.rs:147",
+   "status": "FIXED",
+   "change": "Moved the whole `if !args.migrate_only { ... bearer check ... }` block to after the --dump-composition, --dump-profile, and --profile-diff diagnostic-exit blocks, and immediately before `let home = resolve_hsmii_home(...)`.",
+   "invariant": "None of the three diagnostic blocks touch the database or serve HTTP (confirmed by reading them \u2014 they only read runtime_composition/config_contract state and print/exit), and args.migrate_only/args.config/args.profile_diff are read or partially moved in the same relative order as before (profile_diff is moved via `if let Some(path) = args.profile_diff` before the later `args.config` move at resolve_hsmii_home), so no double-move or borrow-checker issue was introduced.",
+   "note": "--dump-composition, --dump-profile, and --profile-diff now run without needing a configured transport bearer, matching their diagnostic-only intent; --config-check already ran before the bearer check in the original code and is unaffected."
+  },
+  {
+   "id": "src/bin/hsm_console.rs:148",
+   "status": "FIXED",
+   "change": "Rewrote has_transport_bearer to trim and filter out empty values from HSM_COMPANY_API_BEARER_TOKEN before falling back to HSM_COMPANY_API_TOKEN, exactly mirroring the pattern in src/company_os/http_ops.rs's configured_company_api_transport_token (confirmed by reading that function at http_ops.rs:88-99).",
+   "invariant": "Startup's bearer-presence check must accept exactly the same configs the runtime's require_company_api_transport (http_ops.rs) accepts, so a set-but-empty HSM_COMPANY_API_BEARER_TOKEN now correctly falls through to HSM_COMPANY_API_TOKEN at both layers.",
+   "note": "No caller inspects the specific boolean value of has_transport_bearer beyond this local ensure!, so no cross-file follow-up needed."
+  },
+  {
+   "id": "src/bin/hsm_council_demo.rs:193",
+   "status": "FIXED",
+   "change": "Removed the `debate_prop.estimate_complexity();` call that immediately followed and overwrote the hand-set `debate_prop.complexity = 0.88;`, and added a comment explaining why this proposal (unlike the three above it) keeps its manually set complexity instead of deriving it from the description.",
+   "invariant": "estimate_complexity() has no side effects beyond recomputing self.complexity from description/keyword heuristics (confirmed by reading council/mod.rs:82-108), and Council::new(CouncilMode::Debate, ...) hardcodes the mode rather than deriving it from complexity via mode_switcher, so removing this call only stops the dead-store overwrite and does not skip any other required initialization.",
+   "note": "Demo-only binary; verified via grep that proposal.complexity is read by council/mode_switcher.rs and council/simple.rs but this demo bypasses mode_switcher entirely by constructing Council::new with an explicit CouncilMode::Debate, and debate.rs itself never reads .complexity, so the fix has no behavioral effect beyond making the demo's own hand-set value actually stick."
+  },
+  {
+   "id": "src/bin/hsm_council_demo.rs:302",
+   "status": "FIXED",
+   "change": "Swapped fallbacks[0] and fallbacks[1] so 'AuthN/Z and audit trail design...' (index 0) pairs with labels[0]='Security / compliance' and 'Data residency: schema split...' (index 1) pairs with labels[1]='Data & tenancy'.",
+   "invariant": "labels[] order (Security/compliance, Data & tenancy, Release engineering, Observability & ops) matches the canonical order stated in the orch_sys mission text ('security, data model, infra, and observability'), so labels was correct and only the fallbacks array needed correcting; prefixes/subs mapping (TASK_A..D) was left untouched.",
+   "note": "Demo-only cosmetic fix; only used when the LLM's TASK_A/TASK_B decomposition lines are empty for that slot."
+  }
+ ],
+ "compile_risks": "Cannot compile (disk near full, per hard rules) so this is inspection-based, not verified by rustc. Areas of residual risk: (1) In hsm_console.rs, the reordering of Args::parse()/config_check/credential_boundary/dump_*/profile_diff/bearer-check assumes CredentialBoundaryConfig::from_env(), policy_config::ensure_loaded(), and telemetry::init_from_env() have no dependency on parsed Args \u2014 verified by grep (no `args` reference in those calls) but not compiled. (2) The bearer-check block's use of args.migrate_only after args.profile_diff was partially moved via `if let Some(path) = args.profile_diff` \u2014 this is a partial move of one field of a multi-field struct, which Rust permits, but I could not run cargo check to confirm the borrow checker agrees given the exact field types in hsm_console_cli.rs (all read as bool/Copy or moved-once Option, which should be fine). (3) The new local bindings (work_wake_listener, automation_worker, agent_chat_completion_worker, reputation_outbox_dispatcher, daemon_scheduler, replanner, retention_collector, governance_canary_daemon, sensor_poller, external_adapter_reconciler, bead_correlation_reconciler) shadow no existing identifiers in the function (checked via grep for duplicate `let <name>` in the file) but are new names not verified against any crate-level lint (e.g., unused-variable warnings under `#[cfg(not(feature = ...))]` for the cfg-gated ones \u2014 I did not add matching `#[cfg]` gates on the two new cfg-block let-bindings themselves, but they are declared and used only inside their respective `#[cfg(feature = ...)]` blocks, so they should not trigger unused-variable warnings when those features are off, since the whole block is compiled out). None of these are edits to files outside my two assigned files."
+}

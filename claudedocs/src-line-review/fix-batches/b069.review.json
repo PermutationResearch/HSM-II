@@ -1,0 +1,15 @@
+{
+  "batch": "b069",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/replanner.rs:560","verdict":"OK","note":"The additional SQLx variants represent configuration, metadata, encoding, or decoding defects that cannot recover through retry; connectivity and other unclassified errors preserve existing transient behavior."},
+    {"id":"src/company_os/reputation.rs:255","verdict":"OK","note":"The unit-returning best-effort telemetry contract is preserved, and insert errors now carry useful contextual warnings."},
+    {"id":"src/company_os/reputation_outbox.rs:44","verdict":"OK","note":"Client construction failure skips the tick; every actual dispatch uses the redirect-disabled client, so the custom API key cannot follow a redirect through the fallback path."},
+    {"id":"src/company_os/reputation_outbox.rs:55","verdict":"OK","note":"Malformed success bodies remain non-retryable to avoid duplicate delivery, but loss of receipt evidence now produces an outcome-specific warning for investigation."},
+    {"id":"src/company_os/reputation_v1.rs:373","verdict":"OK","note":"The existing non-fatal telemetry contract remains intact and insert failures are now logged with identifying context."},
+    {"id":"src/company_os/review_annotation_store.rs:958","verdict":"OK","note":"The write transaction is rolled back before the existing pool-backed reconciliation receipt is authored, and the original authority failure is returned after receipt success."},
+    {"id":"src/company_os/review_artifacts.rs:1947","verdict":"OK","note":"Create request payloads now match the deny-unknown-fields schema, and the persisted lifecycle assertion matches the create-only path; the reconciliation status mapping is consistent with siblings."},
+    {"id":"src/company_os/review_artifacts.rs:2000","verdict":"OK","note":"The new annotation is asserted as draft, matching the insert and the absence of a submit operation in this flow."},
+    {"id":"src/company_os/review_artifacts.rs:919","verdict":"OK","note":"Reconciliation-required refusal now maps to conflict while ownership denial remains forbidden."}
+  ]
+}

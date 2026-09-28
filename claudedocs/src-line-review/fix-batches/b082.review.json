@@ -1,0 +1,19 @@
+{
+  "batch": "b082",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/council/llm_deliberation.rs:141","verdict":"INCOMPLETE","note":"Hit/miss and capacity-eviction counters are live, but expiration also removes entries in get(); that removal was not counted in evictions, so the public eviction statistic still omitted real removals.","repair":"Incremented the eviction counter when get() removes an expired entry. Committed separately."},
+    {"id":"src/council/llm_deliberation.rs:545","verdict":"OK","note":"The rebuttal prompt requests an explicit stance, parser handles the field case-insensitively, and the stored content/stance now come from that generated response; the prior heuristic is only used if no field exists."},
+    {"id":"src/council/llm_deliberation.rs:122","verdict":"OK","note":"The cache now sorts all candidates by access count and removes the configured batch, incrementing the counter by actual removals."},
+    {"id":"src/council/llm_deliberation.rs:315","verdict":"OK","note":"The council accessor reads a live cache snapshot instead of returning a permanently initialized zero struct."},
+    {"id":"src/council/mod.rs:435","verdict":"OK","note":"Ralph progress derives from current history/max iteration count and reaches 100 percent when all iterations are recorded."},
+    {"id":"src/council/mode_switcher.rs:146","verdict":"OK","note":"Ralph has a fifth candidate score, learned effectiveness participates, and reports expose its breakdown; all-zero suitability falls back to Simple."},
+    {"id":"src/council/orchestrate.rs:95","verdict":"INCOMPLETE","note":"Orchestrator evaluation now fails honestly, but automatic mode selection could still choose the unavailable Debate/Orchestrate modes and immediately fail for ordinary proposals.","repair":"Set the adjusted automatic-selection scores for Debate and Orchestrate to zero while retaining their raw diagnostic scores, so only implemented modes are selected automatically. Committed separately."},
+    {"id":"src/council/orchestrate.rs:121","verdict":"OK","note":"Commander selection returns None for an empty member set and evaluate returns an error rather than indexing members[0]."},
+    {"id":"src/council/ralph.rs:435","verdict":"OK","note":"Only a leading SHIP keyword terminates successfully; text mentioning Ship elsewhere defaults to revise."},
+    {"id":"src/council/ralph.rs:394","verdict":"OK","note":"A completion marker must occupy its own line or the completion file must exist; negative prose mentioning the filename no longer advances completion."},
+    {"id":"src/council/simple.rs:192","verdict":"OK","note":"The discarded reject accumulator and its unused computation are gone; approval ratio remains derived from approve and total weights."},
+    {"id":"src/credential_broker.rs:30","verdict":"OK","note":"Derived Debug no longer exposes secret values; revoke and expiry use volatile in-place zeroing, with documentation accurately warning that previously returned copies remain outside broker control."},
+    {"id":"src/credential_broker.rs:78","verdict":"OK","note":"DECISION is justified because these are public security-sensitive modules, despite no internal production callers; consolidation or removal requires external-consumer direction."}
+  ]
+}

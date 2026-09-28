@@ -1,0 +1,111 @@
+{
+ "id": "b079",
+ "files": [
+  "src/company_os/workflow_economics/value_procurement.rs",
+  "src/company_os/workflow_frame_operations.rs",
+  "src/company_os/workflow_frames.rs",
+  "src/company_os/workflow_frames/lowering.rs",
+  "src/company_os/workflow_state.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/workflow_economics/value_procurement.rs:232",
+   "file": "src/company_os/workflow_economics/value_procurement.rs",
+   "line": 232,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "ProcurementStage::Signed | ProcurementStage::Rejected => 6,",
+   "explanation": "Signed and Rejected share the same stage_rank, so summarize_procurement's ordering_valid check (`stage_rank(pair[0]) <= stage_rank(pair[1])`) cannot detect a contradictory sequence such as Signed followed later by Rejected or vice versa \u2014 both orders trivially satisfy the non-decreasing check because the ranks tie, so a self-contradictory timeline is reported as validly ordered.",
+   "verify_note": "stage_rank (line 224-236) does give Signed and Rejected the same rank 6, and ordering_valid's pairwise <= check (line 191-193) trivially passes for two equal-rank consecutive events in either order; canonical_path() (238-250) deliberately omits Rejected, confirming they're meant to be distinct terminal branches, and no test covers this tie, so a Signed-then-Rejected (or reverse) timeline is report",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workflow_frame_operations.rs:507",
+   "file": "src/company_os/workflow_frame_operations.rs",
+   "line": 507,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "\"changed\": !changes.is_empty() || from_workspace != to_workspace,",
+   "explanation": "When exactly one of the two compared frames has a rewind_content_digest and the other does not, this marks the whole diff 'changed': true purely from that availability asymmetry, while the paired \"workspace\" object built two lines above reports \"available\": false and \"changed\": Value::Null for that identical comparison \u2014 the top-level flag contradicts the sub-object it is summarizing instead of also reporting 'unknown'.",
+   "verify_note": "In build_frame_diff, when exactly one frame has rewind_content_digest, Option inequality makes top-level 'changed' true even with an empty changes list, while the 'workspace' sub-object built two lines above independently reports available:false, changed:Value::Null for that identical case -- a direct top-level/sub-object contradiction as claimed.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workflow_frame_operations.rs:781",
+   "file": "src/company_os/workflow_frame_operations.rs",
+   "line": 781,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "AND (node_order < $3 OR (node_order=$3 AND id=$4))",
+   "explanation": "Parallel children get distinct node_order values assigned purely by document order at compile time (crates/company-os-core/src/workflow_frame.rs plan_node), not by actual concurrent execution order, yet this query (and the paired 'subsequent' query using node_order>$3) treats a lower-node_order sibling as part of the replay-plan 'prefix' (retained) and a higher-node_order sibling as invalidated_in_successor, even though the two ran concurrently with no causal ordering between them. The rewind/fork preview response for a Parallel child is therefore arbitrary about which concurrent siblings it calls retained vs. invalidated.",
+   "verify_note": "plan_node (workflow_frame.rs:147) assigns node_order from a single monotonic counter walked in document order over Parallel children with no runtime ordering information, and load_preview_row imposes no node_kind restriction, so the prefix/subsequent split at line 781 genuinely mislabels concurrently-run siblings as retained vs. invalidated by static position.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workflow_frames.rs:1150",
+   "file": "src/company_os/workflow_frames.rs",
+   "line": 1150,
+   "severity": "medium",
+   "category": "copy-paste",
+   "code": "Some(\"23503\" | \"23514\" | \"40001\") => conflict(json!({\"error\": error.to_string()})),",
+   "explanation": "This omits Postgres code 23505 (unique_violation), which the near-identical database_error function in workflow_frame_operations.rs (same crate, same pattern) maps to 409 Conflict. company_workflow_frames has multiple unique indexes (company_workflow_frames_root_identity_idx, _child_identity_idx, and a UNIQUE(company_id, workflow_run_id, workflow_definition_version_id, node_id, attempt)), so a concurrent duplicate admission via company_workflow_frame_admit falls through to the generic 500 Internal Server Error here instead of the 409 the sibling function would give.",
+   "verify_note": "frame_database_error (workflow_frames.rs:1139) omits 23505 while the sibling database_error (workflow_frame_operations.rs:1233) includes it, and migration 20260808120000__workflow_frames.sql defines exactly the cited UNIQUE(company_id, workflow_run_id, workflow_definition_version_id, node_id, attempt) plus root/child identity unique indexes on company_workflow_frames, feeding company_workflow_fram",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workflow_frames/lowering.rs:383",
+   "file": "src/company_os/workflow_frames/lowering.rs",
+   "line": 383,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "if run_status != \"success\" || !matches!(task_state.as_str(), \"done\" | \"closed\") {",
+   "explanation": "For a plain (non-composition) Task/Review node whose canonical child run ends with agent_runs.status='error' (the only failure status the schema allows), this branch just returns {\"state\":\"waiting\",...} forever instead of transitioning the frame to 'failed'; composition.rs's reconcile_composition_children does exactly this failure detection correctly for Loop/Parallel children via derive_outcome, but the equivalent logic is missing here. Because next_sequential_decision's AdmitRetryAttempt only fires on a frame status of Failed, and the only other path that sets a frame to 'failed' (wait_poller.rs fail_workflow_frame_for_expired_wait_tx, run on deadline expiry) also sets agent_runs.status='error' for the whole root run in the same transaction, ordinary task/review failures never get the fast per-node retry the planner is designed to give them and instead escalate all the way to killing the run after the (up to 7-day) wait deadline.",
+   "verify_note": "next_sequential_decision (crates/company-os-core/src/workflow_frame.rs:527) only issues AdmitRetryAttempt on Failed/Interrupted, and reconcile_active_frame never transitions the frame to 'failed' for a non-success canonical child; the only failed-transition path is wait_poller.rs's fail_workflow_frame_for_expired_wait_tx, which in the same transaction also sets agent_runs.status='error' for the wh",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workflow_state.rs:409",
+   "file": "src/company_os/workflow_state.rs",
+   "line": 409,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": ".unwrap_or_default();",
+   "explanation": "A failed query for a workflow's transition_history is silently converted into an empty Vec via unwrap_or_default(), so a real DB error and \"this workflow simply has no transitions yet\" are indistinguishable to the caller, who gets a 200 OK with misleadingly empty history.",
+   "verify_note": "Line 409 confirmed verbatim: the transitions query result is folded through `.unwrap_or_default()`, so a real DB error and a genuinely empty transition history both produce an empty Vec returned in a 200 response, indistinguishable to the caller.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workflow_state.rs:554",
+   "file": "src/company_os/workflow_state.rs",
+   "line": 554,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let _ = sqlx::query(",
+   "explanation": "The INSERT into company_workflow_transitions is discarded with `let _ =` and no `.map_err(...)?`, unlike every other query in this same handler and unlike the record_governed_receipt_tx call directly below it. A failure to persist the transition record (this module's own doc comment frames the transition history as the durable record of \"where a workflow is\") is silently lost instead of aborting the request or surfacing an error.",
+   "verify_note": "Line 554 confirmed verbatim: the INSERT into company_workflow_transitions uses `let _ = ... .execute(&mut *tx).await;` with no error check, while the UPDATE just above and record_governed_receipt_tx just below both use `.map_err(...)?`/`.await?`, so a failed insert silently lets the phase transition commit without its transition-history record, contradicting the module doc's framing of transition ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workflow_state.rs:642",
+   "file": "src/company_os/workflow_state.rs",
+   "line": 642,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "SET held_by    = $3,",
+   "explanation": "held_by is written unconditionally from the request body while the sibling field on the same row, awaiting, uses COALESCE($4, awaiting) to preserve its current value when omitted (the same pattern transition_workflow uses for held_by itself, at line 524). Because AssignBody's held_by is #[serde(default)] Option<String>, a caller that omits held_by intending only to change awaiting will silently unassign the workflow instead of leaving the current assignee untouched.",
+   "verify_note": "Confirmed: assign_workflow's UPDATE (around line 642) sets `held_by = $3` unconditionally while `awaiting = COALESCE($4, awaiting)` on the same row; transition_workflow's own UPDATE at line 524 uses `held_by = COALESCE($7, held_by)` for the identical field, and AssignBody.held_by is `#[serde(default)] Option<String>` (confirmed), so omitting held_by in a request that only sets awaiting silently nu",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workflow_state.rs:418",
+   "file": "src/company_os/workflow_state.rs",
+   "line": 418,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": ".unwrap_or(0);",
+   "explanation": "A failed COUNT query for child_count is silently converted to 0, so a transient DB error is reported to the client as \"this workflow has no children\" instead of surfacing the failure.",
+   "verify_note": "Line 418 confirmed verbatim: the child_count COUNT(*) query is folded through `.unwrap_or(0)`, so a transient DB failure is reported as \"zero children\" rather than surfaced; low severity since it's a display-only count, matching the original grading.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

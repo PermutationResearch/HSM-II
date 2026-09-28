@@ -1,0 +1,61 @@
+{
+  "batch": "b005",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/auth.rs:139",
+      "verdict": "OK",
+      "note": "The change matches the cited behavior in the diff. The updated call sites are in the owned file, and the lock/hash work is moved off the async executor while the public response error contract remains intact."
+    },
+    {
+      "id": "src/auth.rs:200",
+      "verdict": "OK",
+      "note": "The change matches the cited behavior in the diff. The updated call sites are in the owned file, and the lock/hash work is moved off the async executor while the public response error contract remains intact."
+    },
+    {
+      "id": "src/auth.rs:217",
+      "verdict": "OK",
+      "note": "The change matches the cited behavior in the diff. The updated call sites are in the owned file, and the lock/hash work is moved off the async executor while the public response error contract remains intact."
+    },
+    {
+      "id": "src/auth.rs:219",
+      "verdict": "OK",
+      "note": "The change matches the cited behavior in the diff. The updated call sites are in the owned file, and the lock/hash work is moved off the async executor while the public response error contract remains intact."
+    },
+    {
+      "id": "src/auth.rs:267",
+      "verdict": "OK",
+      "note": "The change matches the cited behavior in the diff. The updated call sites are in the owned file, and the lock/hash work is moved off the async executor while the public response error contract remains intact."
+    },
+    {
+      "id": "src/auth.rs:451",
+      "verdict": "OK",
+      "note": "The change matches the cited behavior in the diff. The updated call sites are in the owned file, and the lock/hash work is moved off the async executor while the public response error contract remains intact."
+    },
+    {
+      "id": "src/auth.rs:619",
+      "verdict": "OK",
+      "note": "The change matches the cited behavior in the diff. The updated call sites are in the owned file, and the lock/hash work is moved off the async executor while the public response error contract remains intact."
+    },
+    {
+      "id": "src/auth.rs:38",
+      "verdict": "OK",
+      "note": "The finding targets unused public API or persisted schema fields; removal/wiring requires an owner choice. The stated alternatives are concrete and the implementation correctly leaves behavior untouched."
+    },
+    {
+      "id": "src/auth.rs:348",
+      "verdict": "OK",
+      "note": "The finding targets unused public API or persisted schema fields; removal/wiring requires an owner choice. The stated alternatives are concrete and the implementation correctly leaves behavior untouched."
+    },
+    {
+      "id": "src/auth.rs:439",
+      "verdict": "OK",
+      "note": "The finding targets unused public API or persisted schema fields; removal/wiring requires an owner choice. The stated alternatives are concrete and the implementation correctly leaves behavior untouched."
+    },
+    {
+      "id": "src/auth.rs:529",
+      "verdict": "OK",
+      "note": "The change matches the cited behavior in the diff. The updated call sites are in the owned file, and the lock/hash work is moved off the async executor while the public response error contract remains intact."
+    }
+  ]
+}

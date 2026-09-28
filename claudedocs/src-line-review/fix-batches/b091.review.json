@@ -1,0 +1,20 @@
+{
+  "batch": "b091",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/lcm/mod.rs:901","verdict":"OK","note":"The replacement pointer's estimated tokens are subtracted from the archived prefix, while the untouched keep-recent tail correctly cancels out. This reports actual net active-window reduction."},
+    {"id":"src/lcm/mod.rs:870","verdict":"OK","note":"Archived token bookkeeping now counts messages, summaries, and pointers, with external LargeFile nodes remaining zero-token. The node lookup is for the archived ids and occurs after only distinct new summary/pointer ids were inserted."},
+    {"id":"src/lcm/operators.rs:163","verdict":"OK","note":"LlmMap now returns a failure result when no backend is wired; callers receive `success=false` and the explicit error. Rustdoc and the existing behavior assertions no longer claim success."},
+    {"id":"src/lcm/operators.rs:277","verdict":"OK","note":"AgenticMap now returns a failure result instead of an empty object, and its callers expose the failure in MapResult. Documentation and existing behavior assertions match."},
+    {"id":"src/lcm/operators.rs:348","verdict":"OK","note":"TaskDelegation now returns SubAgentFailed when unavailable and restores recursion_depth on this path. There is no await between increment and decrement, so the local guard cannot be stranded by cancellation."},
+    {"id":"src/lcm/operators.rs:446","verdict":"OK","note":"TaskResult has no status/error variant, so the null output is paired with an explicit not-run subagent log and updated rustdoc. The call no longer presents an unqualified empty success."},
+    {"id":"src/lcm/operators.rs:331","verdict":"OK","note":"The empty conditional was removed; it had no effect. Existing recursion-depth checks remain intact."},
+    {"id":"src/lcm/storage.rs:101","verdict":"OK","note":"The read-modify-write paths serialize per-file mutations inside spawn_blocking using synchronous mutex guards that do not span an async await. Atomic rename preserves complete JSON snapshots, and separate locks avoid serializing unrelated node and DAG writes. Documentation now states the implementation is JSON-file backed while retaining the legacy public name."},
+    {"id":"src/llm/cache.rs:28","verdict":"OK","note":"current_len is recomputed as the longest layer's number of positions, so it does not increase once per layer. Each layer is capped independently, which lets remaining layers finish the final position after an earlier layer reaches max_seq_len; key/value appends stay aligned and trim uses head_dim elements per position."},
+    {"id":"src/llm/cache.rs:127","verdict":"OK","note":"The code still removes an arbitrary HashMap entry, but its method and inline comments no longer call that entry oldest. The DECISION records the remaining public policy choice between arbitrary eviction and adding LRU state."},
+    {"id":"src/llm/client.rs:2172","verdict":"OK","note":"The parser extracts Ollama's prompt_eval_count and eval_count and totals them, matching the top-level response fields used by the stream parser. Missing usage fields remain zero."},
+    {"id":"src/llm/engine.rs:39","verdict":"OK","note":"LlmEngine::generate now uses its existing error return to state that inference is unavailable rather than echoing the prompt."},
+    {"id":"src/llm/engine.rs:128","verdict":"OK","note":"The leaked boxed string is replaced with owned last_word storage borrowed from self. The returned borrow is naturally bounded by the next mutable use of the generator."},
+    {"id":"src/llm/mod.rs:244","verdict":"OK","note":"DECISION is appropriate because process_queue/add_model are public and unreferenced in this repo; removal or production wiring needs an owner choice about the public runtime contract. Options are recorded."}
+  ]
+}

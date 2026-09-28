@@ -1,0 +1,132 @@
+{
+ "id": "b024",
+ "files": [
+  "src/clean.rs",
+  "src/coder_assistant/agent_loop.rs",
+  "src/coder_assistant/mod.rs",
+  "src/coder_assistant/plugin_lifecycle.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/clean.rs:1",
+   "file": "src/clean.rs",
+   "line": 1,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub fn clean_model_chunk(chunk: &str) -> String {",
+   "explanation": "Both functions in this module are identity wrappers (`to_string()`) and nothing calls them; the clean_response methods elsewhere are unrelated private fns.",
+   "verify_note": "clean.rs is exactly two to_string() wrappers; grep across the snapshot src/, plus live-repo crates/tests/benches, finds zero callers of clean_model_chunk/clean::clean_response, and the clean_response fns in personal/enhanced_agent.rs and personal/mod.rs are separate private fns unrelated to this module.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/agent_loop.rs:18",
+   "file": "src/coder_assistant/agent_loop.rs",
+   "line": 18,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "pub tool_timeout_ms: u64,",
+   "explanation": "`tool_timeout_ms` and `enable_streaming` are never read anywhere; ToolExecutor::new() uses its own ToolContext default timeout. Setting them has no effect.",
+   "verify_note": "Full-repo grep shows tool_timeout_ms and enable_streaming appear only at their struct definition and Default impl (lines 18-19, 30-31) \u2014 no read site anywhere; ToolExecutor::new() constructs ToolContext::default() independently.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/agent_loop.rs:145",
+   "file": "src/coder_assistant/agent_loop.rs",
+   "line": 145,
+   "severity": "medium",
+   "category": "security",
+   "code": "(\"bash\", r\"(?is)<bash>\\s*<command>(.*?)</command>\\s*</bash>\"),",
+   "explanation": "Each tag regex is run over the entire model response, so a `<bash><command>` snippet inside a `<write>` content body, an `<edit>` payload, or a quoted example in prose also becomes an executed bash call. Text meant as file content or explanation gets run as a command.",
+   "verify_note": "Each tag pattern in `patterns` is matched independently with re.captures_iter(response) over the full raw response string with no exclusion of already-matched spans from other tags, so a <bash><command> sequence nested inside a <write><content> body is captured by the bash pattern too. Downgraded from high since it requires the model to actually emit nested/quoted tag text, a real but conditional ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/agent_loop.rs:155",
+   "file": "src/coder_assistant/agent_loop.rs",
+   "line": 155,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "for (tool_name, pattern) in &patterns {",
+   "explanation": "Calls are collected pattern by pattern (all reads, then writes, edits, bash...), then the JSON calls, so execution order does not follow the order in the response. A response that writes a file and then reads it runs the read first and gets stale content.",
+   "verify_note": "Calls are pushed pattern-by-pattern in the fixed `patterns` array order (read, write, edit, bash, grep, find, find, ls) via a `for (tool_name, pattern) in &patterns` outer loop, not by position of appearance in `response`, so read-then-write ordering in text does not survive into execution order.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/agent_loop.rs:164",
+   "file": "src/coder_assistant/agent_loop.rs",
+   "line": 164,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "\"content\": cap.get(2).map(|m| m.as_str()).unwrap_or(\"\").trim()",
+   "explanation": "The write content (and edit oldText/newText) is trimmed. Every written file loses its trailing newline and any leading whitespace.",
+   "verify_note": "cap.get(2)...trim() (and oldText/newText) are exactly as quoted; write content and edit payloads are trimmed, stripping meaningful leading whitespace/trailing newline from file content.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/agent_loop.rs:409",
+   "file": "src/coder_assistant/agent_loop.rs",
+   "line": 409,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "content: result.output.clone(),",
+   "explanation": "Tool outputs are appended as bare Tool-role messages with no tool name or call id, and `tool_results: None`. When several calls run in one turn, the model cannot tell which output belongs to which call.",
+   "verify_note": "Tool-result messages are pushed as `Message { role: MessageRole::Tool, content: result.output.clone(), tool_calls: None, tool_results: None, ... }` with no name/call-id correlation, exactly as claimed.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/mod.rs:7",
+   "file": "src/coder_assistant/mod.rs",
+   "line": 7,
+   "severity": "low",
+   "category": "misleading",
+   "code": "//! - Cross-provider context handoffs",
+   "explanation": "No handoff implementation exists in coder_assistant, and AgentLoop hardcodes provider \"ollama\" with fixed max_tokens and temperature.",
+   "verify_note": "Line 7 doc bullet confirmed; grep for \"handoff\" in coder_assistant/ finds only that doc comment, and ProviderConfig::default() (agent_loop uses provider \"ollama\" with max_tokens 4096 / temperature 0.7 hardcoded at agent_loop.rs:432-437) has no cross-provider handoff logic.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/mod.rs:54",
+   "file": "src/coder_assistant/mod.rs",
+   "line": 54,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "\"hf.co/DavidAU/OpenAi-GPT-oss-20b-HERETIC-uncensored-NEO-Imatrix-gguf:IQ4_NL\",",
+   "explanation": "The default is an \"uncensored\" community GGUF, and the same string is copy-pasted as a default in about 11 files. It also disagrees with AgentConfig's default (Qwen2.5-Coder-7B) for the same coder assistant.",
+   "verify_note": "Line 54 matches; the exact \"HERETIC-uncensored-NEO-Imatrix\" string appears in ~10 files across src/. It disagrees with agent_loop.rs's own AgentConfig::default() (line 34) which defaults to \"Qwen2.5-Coder-7B-Instruct-GGUF\" -- two different defaults for the same coder_assistant module.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/plugin_lifecycle.rs:271",
+   "file": "src/coder_assistant/plugin_lifecycle.rs",
+   "line": 271,
+   "severity": "medium",
+   "category": "security",
+   "code": "if let Ok(ip) = h.parse::<IpAddr>() {",
+   "explanation": "The host comes from `url.host_str()`, which returns IPv6 literals in brackets (\"[::1]\"). The parse fails and the `h == \"::1\"` check never matches, so the whole IPv6 branch is unreachable and loopback/ULA MCP endpoints pass the private-host block; IPv4-mapped v6, fe80:: and *.localhost also pass.",
+   "verify_note": "url crate 2.5.8 doc (verified from vendored source): 'IPv6 addresses are given between [ and ] brackets' for host_str(). blocked_host() does h.parse::<IpAddr>() on that bracketed string which fails to parse, and the literal-string checks only match \"::1\" not \"[::1]\"; V6 branch also omits is_unicast_link_local, and the .local-suffix check does not catch *.localhost.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/plugin_lifecycle.rs:206",
+   "file": "src/coder_assistant/plugin_lifecycle.rs",
+   "line": 206,
+   "severity": "low",
+   "category": "security",
+   "code": "if !Self::env_truthy(\"HSM_MCP_VULN_SCAN\", true) {",
+   "explanation": "Any set value outside the truthy list (e.g. \"enforce\", \"2\", \"enabled\") evaluates false and turns the MCP vulnerability scan off, so the gate fails open on a typo.",
+   "verify_note": "Line 206 matches; env_truthy only returns true for exactly \"1\"/\"true\"/\"yes\"/\"on\" (case-insensitive) when the var is set, and false for any other set value (default only applies when unset) -- so HSM_MCP_VULN_SCAN=\"enforce\"/\"2\"/\"enabled\" silently disables the scan.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/plugin_lifecycle.rs:237",
+   "file": "src/coder_assistant/plugin_lifecycle.rs",
+   "line": 237,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = fs::write(path, payload);",
+   "explanation": "Failures to write the security scan report (and to create its directory at line 231) are silently discarded, so the audit trail can be missing with no signal.",
+   "verify_note": "Lines 231/237 match; both create_dir_all and fs::write failures in write_report are discarded (is_err()-return and `let _ =`) with no logging, so a failed audit-report write leaves no signal.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

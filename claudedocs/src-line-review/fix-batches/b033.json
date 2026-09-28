@@ -1,0 +1,74 @@
+{
+ "id": "b033",
+ "files": [
+  "src/company_os/agent_hooks.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/agent_hooks.rs:370",
+   "file": "src/company_os/agent_hooks.rs",
+   "line": 370,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "let cap = i64::from(agent.budget_monthly_cents.unwrap_or(0).max(0));",
+   "explanation": "A budget of 0 (or a negative budget, which agents.rs PATCH allows) is treated as \"no cap\", so every later check is skipped with `cap > 0`. admission_control.rs:170 treats Some(0) as a hard limit (spend >= 0 means exhausted), so an operator who sets 0 to freeze an agent's spend blocks its runs but still lets unlimited cost-incurring tool calls through here.",
+   "verify_note": "admission_control.rs:170 treats agent_monthly_budget_cents=Some(0) as always-exhausted, while agent_hooks.rs:370's cap=0 (unset or PATCH-zeroed, and agents.rs opt_i32_patch at line 1087 accepts any integer incl. 0/negative) skips both cap>0 checks at lines 374/389, admitting unlimited cost-incurring tool calls. This directly contradicts the freeze semantics the sibling module enforces for the same",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_hooks.rs:610",
+   "file": "src/company_os/agent_hooks.rs",
+   "line": 610,
+   "severity": "high",
+   "category": "security",
+   "code": "AND payload->>'call_id'=$3",
+   "explanation": "The receipt handler finds the matching admission, and the existing receipt at line 562, by company, task and call_id only, never by actor. Any principal with SCOPE_TOOLS can write the immutable terminal receipt for another agent's admitted call, which also locks the real agent out with \"different immutable receipt\".",
+   "verify_note": "Both the existing-receipt query (line 566) and the admission-match query (line 610) key only on company_id+task_id+call_id, never actor, and unlike post_admission (which checks lease.checked_out_by==actor), post_receipt performs no lease/ownership check at all. Any principal holding a SCOPE_TOOLS-delegated token in the company can therefore write another agent's terminal receipt, and the idempoten",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_hooks.rs:418",
+   "file": "src/company_os/agent_hooks.rs",
+   "line": 418,
+   "severity": "medium",
+   "category": "security",
+   "code": "AND request_payload->>'call_id'=$3",
+   "explanation": "The separate-verifier approval for a high-stakes call is matched only on task and the client-chosen call_id, never on tool_name, input_digest or effect. An approval granted for one benign input therefore admits any other high-stakes tool/input the agent later submits under the same call_id. Also, nothing in src/ creates `agent_tool_call` approvals, so this path can only be satisfied by rows inserted out-of-band.",
+   "verify_note": "The verifier query (lines 413-422) matches only company_id/task_id/call_id, never tool_name/input_digest/effect, and post_admission never dedupes admissions by call_id (only receipts are deduped, lines 270-285), so a second admission with the same call_id but a different tool/input reuses the approval. Grep of snapshot src/ and live crates/tests/benches found zero code creating action_type='agent_",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_hooks.rs:617",
+   "file": "src/company_os/agent_hooks.rs",
+   "line": 617,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": ".bind(ADMISSION_TTL_SECONDS + 30)",
+   "explanation": "A receipt is accepted only if its admission is under 60s old, so any tool that runs longer than about a minute cannot record its terminal receipt. It is instead logged as an error-severity `agent_tool_unadmitted_result_refused`. The unexplained +30 also contradicts the 30s `expires_at` advertised in the admission response.",
+   "verify_note": "ADMISSION_TTL_SECONDS=30 (line 37) plus the +30 at line 617 yields a 60s lookback in the admitted-match query, while the admission response only advertises expires_at=+30s (line 455/492); a receipt posted more than ~60s after admission finds no matching row and is refused as agent_tool_unadmitted_result_refused (lines 621-651).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_hooks.rs:251",
+   "file": "src/company_os/agent_hooks.rs",
+   "line": 251,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "if body",
+   "explanation": "input_summary is length-checked (2048 bytes) and then never recorded or used, and session_id is likewise validated in validate_common and then dropped. Callers are told these fields matter, but they have no effect on the admission receipt.",
+   "verify_note": "input_summary is only length-checked (lines 251-257) and session_id only bounds-checked via validate_common (line 153), but neither field appears in the admission event payload (lines 462-477) or the receipt payload (lines 672-683) \u2014 both are validated and then discarded.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_hooks.rs:796",
+   "file": "src/company_os/agent_hooks.rs",
+   "line": 796,
+   "severity": "low",
+   "category": "slop",
+   "code": "fn effect_round_trip_is_exact() {",
+   "explanation": "This only round-trips a derived Serialize/Deserialize struct through serde_json, which cannot fail unless serde itself breaks. It does not exercise deny_unknown_fields or the admission-vs-receipt effect comparison it appears to guard.",
+   "verify_note": "effect_round_trip_is_exact (line 796) only serializes/deserializes a plain derive(Serialize, Deserialize) struct through serde_json and asserts equality, which cannot fail from application logic and exercises neither deny_unknown_fields nor any admission-vs-receipt effect comparison; the file's only other test (line 787) covers something unrelated.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

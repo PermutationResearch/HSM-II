@@ -1,0 +1,109 @@
+{
+ "id": "b103",
+ "files": [
+  "src/tools/company_os_tools.rs",
+  "src/tools/company_validation_tools.rs",
+  "src/tools/flags_tools.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/tools/company_os_tools.rs:363",
+   "file": "src/tools/company_os_tools.rs",
+   "line": 363,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "return ToolOutput::success(payload.to_string()).with_metadata(json!({",
+   "explanation": "When the sidecar dependency probe subprocess spawns fine but times out (or fails to spawn, fails to wait, exits non-zero, or returns non-JSON \u2014 the same pattern repeats at lines 302, 328, 348, 383, 398), the tool still returns ToolOutput::success with only a nested `probe_ok:false`/`unavailable_reason` field to signal the real failure. Any caller that gates on the top-level success flag (as company_update_task's own had_error handling does two thousand lines later) will treat a completely failed probe as a successful call.",
+   "verify_note": "Verified at company_os_tools.rs:363 (spawn-fail 328, wait-fail 348, non-zero-exit 383 are the same pattern; the real repeat of the failure-payload return is at 302/328/348/383, not 398, which is just a JSON field literal inside the non-JSON fallback). Every failure path returns ToolOutput{success:true} with the real signal only in metadata.probe_ok/payload.unavailable_reason, and the codebase's ow",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/company_os_tools.rs:575",
+   "file": "src/tools/company_os_tools.rs",
+   "line": 575,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "ToolOutput::success(payload.to_string()).with_metadata(json!({",
+   "explanation": "The `unavailable` closure is invoked when the beads workspace is missing or `br list --json` itself fails to spawn/run/parse (line 589-592), i.e. an actual operational failure of the read-only insight tool, yet it always returns ToolOutput::success with `available:false` buried in the metadata/payload instead of a failed ToolOutput, hiding real tool malfunctions behind a success signal.",
+   "verify_note": "Confirmed: run_br_json (line 429-455) folds spawn failure, timeout, wait failure, non-zero exit, and non-JSON stdout all into Err(reason), and the `unavailable` closure at 566-580 turns every one of those into ToolOutput::success with `available:false` buried in metadata/payload, so an actually-broken br binary looks identical to 'beads not configured'.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/company_os_tools.rs:5662",
+   "file": "src/tools/company_os_tools.rs",
+   "line": 5662,
+   "severity": "medium",
+   "category": "security",
+   "code": "\"get\" => match std::fs::read_to_string(&metadata_path) {",
+   "explanation": "Workspace session paths are derived only from sanitize_thread_id(session_id) under one shared root (workspace_session_root()), and the get/close handlers never check the loaded session.json's company_id/task_id against the caller's own scope. Any caller that supplies (or guesses, e.g. a non-default/manually chosen) session_id can read or close another agent's or company's ephemeral session, reaching its uploads/artifacts directories with no tenant check at all.",
+   "verify_note": "Confirmed: workspace_session_path() derives the on-disk path solely from sanitize_thread_id(session_id) under one shared workspace_session_root(), and the get (5662) and close (~5672) arms only read/parse session.json with no comparison of its company_id/task_id to the caller's own scope (inject_company_tool_defaults only fills in missing params, it never validates ownership). Any caller supplying",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/company_os_tools.rs:2032",
+   "file": "src/tools/company_os_tools.rs",
+   "line": 2032,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "if let Ok((cid, _aid)) = resolve_from_llm_context(&self.client, &base, tid).await {",
+   "explanation": "company_web_run re-implements company_id resolution instead of reusing resolve_company_id_for_tool (which propagates the Result via `?`), and here the specific Err from resolve_from_llm_context (e.g. task not found, llm-context HTTP failure) is discarded via `if let Ok`; on failure the caller only ever sees the generic \"set company_id or HSM_COMPANY_ID...\" message even though a task_id was supplied and the real cause was a downstream resolution error.",
+   "verify_note": "Confirmed: company_web_run inlines its own `if let Ok((cid,_)) = resolve_from_llm_context(...)` at line 2032 instead of calling resolve_company_id_for_tool (line 1523), which exists precisely to do this and whose two real callers (lines 2919, 3271) do surface the specific `Err` in their error message; company_web_run's Err branch is silently dropped, leaving only the generic 'set company_id or HSM",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/company_os_tools.rs:3484",
+   "file": "src/tools/company_os_tools.rs",
+   "line": 3484,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"description\": \"New task state: open | in_progress | done | cancelled | blocked.\"",
+   "explanation": "The schema description enumerates only 5 states, but the implementation's valid_states array (lines 3536-3544) also accepts \"closed\" and \"waiting_admin\", so a caller reading the tool schema would not know two of the seven accepted states exist.",
+   "verify_note": "Confirmed exact line match: schema description at 3484 lists 5 states with no `enum` field, while `valid_states` at 3536-3543 accepts 7 (adds `closed`, `waiting_admin`); a caller relying on the schema text would not know those two are valid.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/company_os_tools.rs:5972",
+   "file": "src/tools/company_os_tools.rs",
+   "line": 5972,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if issued_nonce.as_deref() == Some(supplied_nonce.as_str()) {",
+   "explanation": "issued_nonce is read from a fresh /scenarios/economics/resolve call made inside this very (confirming) execute() invocation, not from the earlier draft turn that actually produced the caller's supplied_nonce, so this comparison can only ever detect a same-call coincidence rather than verify 'a distinct, later call' as the surrounding comment claims. If the resolve endpoint issues a fresh random nonce per call this check can essentially never fire (a dead guard); if it is at all idempotent/deterministic for unchanged inputs, it would instead reject every legitimate two-turn confirmation with 'cannot be the nonce issued by this same call'.",
+   "verify_note": "Confirmed as literally described: issued_nonce at 5972 comes from the /scenarios/economics/resolve call made moments earlier inside this same execute(), and economics_conversation.rs:601 (issue_confirmation_nonce_tx) mints a fresh random Uuid::new_v4() nonce on every resolve call (not deterministic), so issued_nonce vs. the caller's earlier-turn supplied_nonce will essentially never coincide, maki",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/company_os_tools.rs:7278",
+   "file": "src/tools/company_os_tools.rs",
+   "line": 7278,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "($name:ident, $tool_name:literal, $description:literal) => {",
+   "explanation": "The $description parameter is captured by the agent_mail_tool! macro but never used anywhere in its expansion, so the description literal passed at each of the five call sites (lines 7310-7334) is silently discarded; the real description() text is hand-duplicated separately on each Tool impl a few lines below, so the two copies can drift with nothing to catch it.",
+   "verify_note": "Confirmed at line 7278: the sole macro_rules! agent_mail_tool arm captures $description but never references it in the expansion (only $name and $tool_name are used, e.g. in the concat! at 7297-7300); all 5 call sites (7310-7334) pass a description literal that is silently discarded, and each corresponding impl Tool's description() (verified for all 5) hand-duplicates that same string a few lines ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/company_validation_tools.rs:91",
+   "file": "src/tools/company_validation_tools.rs",
+   "line": 91,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "let text = resp.text().await.unwrap_or_default();\nlet text: String = text.chars().take(MAX_BODY_BYTES).collect();",
+   "explanation": "resp.text() fully buffers the entire response body into memory before any size check is applied; the subsequent .chars().take(MAX_BODY_BYTES) only trims the resulting String afterward, so it caps neither memory use nor bytes read from the wire despite the name. This is inconsistent with the genuinely streamed, byte-capped response_text_limited() used for the same purpose elsewhere in this crate (company_tool_http.rs, company_web_extract.rs), and MAX_BODY_BYTES also measures chars, not bytes, understating real memory use by up to 4x for multi-byte UTF-8 responses.",
+   "verify_note": "Confirmed at company_validation_tools.rs:90-92: resp.text() fully materializes the response body before the subsequent .chars().take(MAX_BODY_BYTES) trims it, unlike the genuinely streamed, byte-capped response_text_limited() in company_tool_http.rs:153 and company_web_extract.rs:540 used for the same purpose. MAX_BODY_BYTES (1MB) also counts UTF-8 chars not bytes, so a multi-byte-heavy body can c",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/flags_tools.rs:332",
+   "file": "src/tools/flags_tools.rs",
+   "line": 332,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "let Some(existing_flag) = existing.map(|stats| stats.flag) else {\n            return super::ToolOutput::error(format!(\"Flag '{}' not found\", key));\n        };",
+   "explanation": "`existing.is_none()` was already checked and returned on the line above, so by this point `existing` is provably `Some`, `stats.flag` is not optional, and `existing.map(...)` can never yield `None`; this `else` branch is unreachable dead code.",
+   "verify_note": "Line 332 matches verbatim. existing.is_none() is checked and returns early one statement above without consuming existing (is_none takes &self), so by the time existing.map(|stats| stats.flag) runs, existing is provably Some and the else branch is unreachable dead code -- harmless but genuinely dead.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

@@ -1,0 +1,84 @@
+{
+  "batch": "b049",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/company_resilience/detector.rs:390",
+      "status": "DECISION",
+      "change": "Retained REPEATABLE READ because the evidence envelope promises one shared PostgreSQL snapshot. The advisory transaction lock is acquired after a statement establishes that snapshot, so a waiter can resume stale; no isolation downgrade was made because it would invalidate the envelope contract.",
+      "invariant": "Overshoot evidence must either preserve the cross-domain snapshot contract or deliberately revise that contract; serialization must not silently weaken its evidence semantics.",
+      "note": "Options: add a cancellation-safe session-lock acquisition seam before beginning the repeatable-read transaction, or change the snapshot contract and isolation together. The current xact-lock ordering remains a known concurrency risk pending that owner choice."
+    },
+    {
+      "id": "src/company_os/company_resilience/detector.rs:444",
+      "status": "DECISION",
+      "change": "Per-company failures are now logged and skipped so one company no longer blocks later companies. The fixed first-1,000 company window still needs durable progress state.",
+      "invariant": "A bounded recurring reconciliation needs a durable cursor or another fair scheduling policy to guarantee coverage beyond the first page.",
+      "note": "Options: add a persisted keyset cursor/checkpoint with an owned migration, or choose an explicitly unbounded/rotating scheduling policy."
+    },
+    {
+      "id": "src/company_os/company_resilience/detector.rs:67",
+      "status": "FIXED",
+      "change": "Changed the canonical source for run failure and terminal-count metrics to `agent_runs`, the table their evidence loader reads.",
+      "invariant": "A detector condition's declared evidence source must match the authoritative table used to compute its metric.",
+      "note": "No query or metric behavior changed."
+    },
+    {
+      "id": "src/company_os/company_resilience/detector.rs:272",
+      "status": "FIXED",
+      "change": "Removed the redundant `missing_evidence_behavior == do_not_open` gate from episode opening; complete, persisted evidence now uses the detector's normal persistence, cooldown, and cap checks. Registration and the database constraint still reject unsupported behavior values.",
+      "invariant": "A setting that governs missing evidence must not block episode opening when evidence is present.",
+      "note": "Any future accepted missing-evidence behavior requires an explicit implementation in its owning registration and evaluation contract."
+    },
+    {
+      "id": "src/company_os/company_resilience/durable.rs:69",
+      "status": "FIXED",
+      "change": "Added dedicated existence queries for confirmed collapse and recovery episodes; the 100-row history window no longer controls explicit state.",
+      "invariant": "Durable state classification must not depend on a bounded presentation-history window.",
+      "note": "The general episode feed remains capped at 100."
+    },
+    {
+      "id": "src/company_os/company_resilience/producers.rs:72",
+      "status": "DECISION",
+      "change": "Per-company errors are now logged and skipped. The fixed first-1,000 company window still needs durable progress state.",
+      "invariant": "A bounded recurring reconciliation needs a durable cursor or another fair scheduling policy to guarantee coverage beyond the first page.",
+      "note": "Options: add a persisted keyset cursor/checkpoint with an owned migration, or choose an explicitly unbounded/rotating scheduling policy."
+    },
+    {
+      "id": "src/company_os/company_resilience/producers/output_lineage.rs:448",
+      "status": "DECISION",
+      "change": "No schema or uniqueness change was made; output attribution remains unique by company, kind, and output reference, so later frames reusing a reference are not separately attributed.",
+      "invariant": "Changing attribution identity requires coordinated uniqueness, replay, and API semantics for outputs that reuse a reference.",
+      "note": "Options: add a migration for per-frame lineage identity and update the not-exists/conflict keys, or retain one canonical attribution per output reference and define explicit reuse behavior."
+    },
+    {
+      "id": "src/company_os/company_resilience/producers/output_lineage.rs:502",
+      "status": "DECISION",
+      "change": "Per-company failures are now logged and skipped. The fixed first-1,000 company window still needs durable progress state.",
+      "invariant": "A bounded recurring reconciliation needs a durable cursor or another fair scheduling policy to guarantee coverage beyond the first page.",
+      "note": "Options: add a persisted keyset cursor/checkpoint with an owned migration, or choose an explicitly unbounded/rotating scheduling policy."
+    },
+    {
+      "id": "src/company_os/company_resilience/records.rs:72",
+      "status": "FIXED",
+      "change": "Provider health now aggregates the latest observation per provider key instead of selecting one latest one-provider snapshot; an observation from another provider cannot mask an unavailable provider.",
+      "invariant": "The projected provider health must include the current state of every provider independently.",
+      "note": "The projection uses the newest evidence timestamp, recorded timestamp, and id to break per-provider ties."
+    },
+    {
+      "id": "src/company_os/company_resilience/records.rs:115",
+      "status": "FIXED",
+      "change": "Latest threshold crossings are now partitioned by owner, key, and version, and the lookup helper requires the owner.",
+      "invariant": "A threshold registry entry must not display another owner's crossing when owner/key/version collide.",
+      "note": "Updated the helper's in-file unit-test call with the fixture owner."
+    },
+    {
+      "id": "src/company_os/company_resilience/thresholds.rs:551",
+      "status": "FIXED",
+      "change": "Corrected the crossing INSERT placeholders and bound the threshold source and producer actor to their respective columns.",
+      "invariant": "Each stored crossing field must preserve the corresponding authoritative source and actor values.",
+      "note": "No schema change."
+    }
+  ],
+  "compile_risks": "No compile check run for this batch. `git diff --check` passed. SQL query shape, test helper call sites, and SQLx bind order were inspected; compilation and runtime behavior remain unverified."
+}

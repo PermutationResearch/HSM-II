@@ -1,0 +1,87 @@
+{
+ "id": "b008",
+ "files": [
+  "src/autocontext/mod.rs",
+  "src/autocontext/storage.rs",
+  "src/autocontext/validation.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/autocontext/mod.rs:95",
+   "file": "src/autocontext/mod.rs",
+   "line": 95,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let total = self.success_count + self.failure_count;",
+   "explanation": "Nothing in the crate ever increments Playbook.failure_count, so success_rate() is exactly 1.0 for any playbook with success_count > 0. The 0.2 success_boost in find_playbooks therefore carries no signal.",
+   "verify_note": "mod.rs:95 confirmed; grep of the whole src tree (autocontext/*, main.rs, database.rs, skill.rs) shows failure_count is only ever set to 0 and read in success_rate() for Playbook -- no `.failure_count +=` exists anywhere for this type, only for the unrelated Skill struct.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/mod.rs:113",
+   "file": "src/autocontext/mod.rs",
+   "line": 113,
+   "severity": "low",
+   "category": "logic-error",
+   "code": ".filter(|w| query_lower.contains(*w))",
+   "explanation": "Scenario and trigger words are substring-matched (the same happens at line 224), so \"search\" matches \"research\" and one-letter words match nearly any query, inflating relevance.",
+   "verify_note": "Exact match at both lines 113 and 224 (grep-verified): pattern words are matched via query_lower.contains(*w), so \"research\".contains(\"search\") is true and any single-letter pattern word matches nearly any query. This is a real but low-impact relevance-scoring imprecision, not a crash.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/storage.rs:101",
+   "file": "src/autocontext/storage.rs",
+   "line": 101,
+   "severity": "high",
+   "category": "swallowed-error",
+   "code": "kb.playbooks = serde_json::from_str(&data).unwrap_or_else(|e| {",
+   "explanation": "A parse failure only warns and starts with an empty list (hints do the same at line 111). The next tick's save() then atomically overwrites the corrupt-but-recoverable file with an empty one, losing all playbooks.",
+   "verify_note": "storage.rs:101 (and hints at 111) confirmed; a parse failure resets kb.playbooks/hints to an empty Vec with only a warn!, and since save() (called every tick via AutoContextLoop::save) unconditionally atomic_writes kb.playbooks/hints back to disk, the very next save silently overwrites the corrupt-but-potentially-recoverable file with an empty array -- genuine data loss from a transient parse erro",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/storage.rs:4",
+   "file": "src/autocontext/storage.rs",
+   "line": 4,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "//! Uses atomic writes (temp file + rename) for crash safety.",
+   "explanation": "There is no fsync of the temp file or directory, playbooks and hints are two separate renames, and the fixed `.json.tmp` name races concurrent saves. The crash-safety claim is overstated.",
+   "verify_note": "storage.rs:4 confirmed; grep shows no fsync/sync_all/sync_data anywhere in the file, playbooks.json and hints.json are written via two separate atomic_write calls (not one transaction), and the tmp path is the deterministic `<file>.json.tmp` (path.with_extension), so concurrent saves of the same KB race on the same tmp name -- the 'crash safety' claim is overstated in more than one way.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/storage.rs:232",
+   "file": "src/autocontext/storage.rs",
+   "line": 232,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if json.len() as u64 > MAX_KB_JSON_BYTES {",
+   "explanation": "Generation records are written under the 8 MiB KB cap but loaded under the 4 MiB MAX_GENERATION_JSON_BYTES cap, so a 4-8 MiB generation file is saved but skipped on load. If that file was the last one, generation_counter reuses its id and the next save_generation overwrites it.",
+   "verify_note": "storage.rs:232 confirmed; save_generation uses atomic_write's MAX_KB_JSON_BYTES cap (8MiB) while load_generations reads via read_text_capped(MAX_GENERATION_JSON_BYTES=4MiB, storage.rs ~166), so a 4-8MiB generation file saves fine but is skipped (with only a warn) on load; agent_loop.rs's load() sets generation_counter from `generations.last().id+1`, so if the skipped file was the newest, the next ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/storage.rs:243",
+   "file": "src/autocontext/storage.rs",
+   "line": 243,
+   "severity": "low",
+   "category": "security",
+   "code": "let metadata = tokio::fs::symlink_metadata(path).await?;",
+   "explanation": "The symlink refusal is check-then-open: File::open at line 260 follows symlinks, so a swap between the two calls defeats it. It needs O_NOFOLLOW-style opening to hold.",
+   "verify_note": "storage.rs:243 confirmed; read_text_capped calls symlink_metadata then, at line 260, `tokio::fs::File::open` (which follows symlinks, no O_NOFOLLOW), so a symlink swapped in between the two calls would defeat the refusal check -- a real but narrow local TOCTOU race.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/validation.rs:215",
+   "file": "src/autocontext/validation.rs",
+   "line": 215,
+   "severity": "low",
+   "category": "slop",
+   "code": "let passed = issues.is_empty() && score >= 0.5;",
+   "explanation": "Every score deduction also pushes an issue, so when issues is empty the score is 1.0 and the `score >= 0.5` check can never fire.",
+   "verify_note": "validation.rs:215 confirmed; validate_unit only ever decrements `score` from 1.0 in the same branches that push an `issues` entry, so `issues.is_empty()` already implies `score==1.0`, making the `&& score >= 0.5` clause unable to independently change the outcome.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

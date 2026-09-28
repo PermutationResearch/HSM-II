@@ -1,0 +1,96 @@
+{
+ "id": "b063",
+ "files": [
+  "src/company_os/http_worker.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/http_worker.rs:106",
+   "file": "src/company_os/http_worker.rs",
+   "line": 106,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "\"message\": \"requested worker skill is no longer promoted, trusted, and enabled\",",
+   "explanation": "worker_skill_admission_http_error() returns this fixed message for every code stripped from WORKER_SKILL_ADMISSION_REFUSAL_PREFIX, but the actual codes it has to handle include trace_skill_candidate_invalid, trace_skill_candidate_binding_required, worker_skill_tool_unsupported and worker_skill_tool_not_allowed (see lines 1819,1833,2198,2200) \u2014 none of which are about the skill being unpromoted/untrusted/disabled. An operator debugging a 'tool not allowed' or 'candidate binding required' refusal is told the skill is not promoted/trusted/enabled, which is false. The sibling shared_package_admission_http_error() a few lines above (127-151) does this correctly by carrying the real detail string instead of a constant.",
+   "verify_note": "Quoted code matches http_worker.rs:106 exactly; worker_skill_admission_http_error() emits the fixed 'not promoted/trusted/enabled' message for every code stripped from the prefix, including trace_skill_candidate_invalid/trace_skill_candidate_binding_required (lines 1819, 1833) and worker_skill_tool_unsupported/worker_skill_tool_not_allowed (lines 2198, 2200), none of which are about promotion/trus",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_worker.rs:1616",
+   "file": "src/company_os/http_worker.rs",
+   "line": 1616,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "if detail.contains(\"handbook revision is revoked\") {",
+   "explanation": "admit_handbook_revision_tx classifies the company_handbook_admit_revision() SQL function's failure into revoked/stale/lookup_failed purely by substring-matching the raised error's Display text. If that Postgres function's message wording ever changes, a legitimate business refusal (revoked/stale, HTTP 409) silently falls through to the generic 'handbook_admission_lookup_failed' bucket (HTTP 500), misreporting a policy refusal as a server failure with no compile-time or test-time signal that the mapping broke.",
+   "verify_note": "Quoted code matches http_worker.rs:1616 exactly, and the referenced SQL function company_handbook_admit_revision (migrations/20260909020000__handbook_revisions_and_vectors.sql, RAISE EXCEPTION 'handbook revision is revoked' / 'handbook revision conflict: authoritative base changed or is missing') is exactly what gets substring-matched with no shared constant. No test in the repo references handboo",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_worker.rs:2701",
+   "file": "src/company_os/http_worker.rs",
+   "line": 2701,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let Some(terminal_binding) = terminal_binding else {\n    return Err(sqlx::Error::Protocol(\n        \"native terminal run has no immutable host_model_binding\".into(),\n    ));\n};",
+   "explanation": "settle_native_worker_run unconditionally refuses to settle a run whose persisted meta has no host_model_binding, but NativeWorkerExecutionEnvelope::validate() (lines 741-747) explicitly treats a null host_model_binding as valid for a v1 COMPATIBILITY_SCHEMA_V1 envelope. Any still-running run started under a legacy v1 envelope (which by design carries no binding) can therefore never reach terminal settlement here \u2014 it will error every time instead of completing, contradicting the stated backward-compatibility intent of the v1 path.",
+   "verify_note": "Quoted code matches http_worker.rs:2701-2704 exactly, and NativeWorkerExecutionEnvelope::validate()'s host_binding_valid (~line 745) explicitly treats (None, COMPATIBILITY_SCHEMA_V1) as valid, so the settle path's unconditional rejection of a null host_model_binding genuinely contradicts validate()'s stated v1 compatibility contract. Note this can only bite a still-running row that was never route",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_worker.rs:2735",
+   "file": "src/company_os/http_worker.rs",
+   "line": 2735,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "prompt_tokens = prompt_tokens.saturating_add(value.max(0));\nhas_prompt_tokens = true;",
+   "explanation": "A negative or otherwise malformed prompt_tokens/completion_tokens/total_tokens value from a model receipt is silently clamped to 0 and still marked 'known' (has_*_tokens=true), turning a bad data point into a false zero in the terminal cost/usage receipt instead of excluding it. The cost_usd aggregation four lines below (2746-2751) handles the analogous case correctly by requiring `value.is_finite() && value >= 0.0` before counting it at all \u2014 the token fields should apply the same guard instead of clamp-and-count.",
+   "verify_note": "Quoted code matches http_worker.rs:2735 verbatim: a negative prompt/completion/total_tokens value is clamped via value.max(0) and has_*_tokens is still set true, turning bad data into a false zero. The cost_usd branch 4 lines below (2745-2748) correctly excludes non-finite/negative values with `is_finite() && value >= 0.0` before counting, confirming the inconsistency.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_worker.rs:5383",
+   "file": "src/company_os/http_worker.rs",
+   "line": 5383,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let execution_context_policy = select_native_worker_execution_context(\n        runtime_policy_prompt_snapshot.as_ref(),\n        &workflow_definition_refs,\n    )",
+   "explanation": "workflow_definition_refs is resolved fresh from the task's current capability_refs on every call (line 4944, unconditionally, not gated on resumed_envelope), so on a `resume_if_stale` dispatch the state-first-vs-current mode decision is derived from live task state rather than the frozen execution_envelope, unlike runtime_policy_prompt_snapshot (line 5375-5382, explicitly reused from the envelope on resume) and budget/agent identity (line 5199-5212, explicitly checked against the envelope and refused on mismatch). If the workflow-definition catalog changes between the original admission and a later resume, the resumed run can silently flip into or out of state-first execution even though the persisted prompt/policy snapshot it is replaying was built under the original decision.",
+   "verify_note": "Confirmed by reading the code: workflow_definition_refs is resolved fresh from task.capability_refs at line 4944 unconditionally (before resumed_envelope is even loaded), and merge_shared_package_workflow_ref only adds/checks the shared-package ref \u2014 it never restores the persisted envelope's frozen workflow_definition_refs field. select_native_worker_execution_context (line 5383) then feeds this ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_worker.rs:4030",
+   "file": "src/company_os/http_worker.rs",
+   "line": 4030,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "if std::env::var(\"HSM_CODEGRAPH_ENABLED\").ok().as_deref() != Some(\"0\") {",
+   "explanation": "Every other feature flag in this file (company_worker_retrieval_delegation_playbook_enabled, company_worker_supervisor_playbook_enabled) disables on any of \"0\"/\"false\"/\"no\"/\"off\", but this one only disables on the exact string \"0\". An operator who sets HSM_CODEGRAPH_ENABLED=false expecting to disable the codegraph block (matching the doc comment's own OSIRIS example style at line 4058) silently leaves it enabled.",
+   "verify_note": "Quoted code matches http_worker.rs:4030 exactly, checking only the literal string \"0\", while company_worker_retrieval_delegation_playbook_enabled and company_worker_supervisor_playbook_enabled (lines 3636-3654) lowercase-trim and treat \"0\"/\"false\"/\"no\"/\"off\" as disabling. An operator setting HSM_CODEGRAPH_ENABLED=false would indeed leave the codegraph block enabled against their intent, though the",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_worker.rs:7846",
+   "file": "src/company_os/http_worker.rs",
+   "line": 7846,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "let elapsed_ms = (Utc::now().timestamp_millis() - start_ms) as i32;",
+   "explanation": "Casting the millisecond duration to i32 wraps silently for any run lasting longer than about 24.8 days, corrupting the persisted latency_ms trace stat rather than saturating or surfacing an error for such a run.",
+   "verify_note": "Code and line match exactly; `latency_ms: Option<i32>` in trace_store::RunStats confirms the i32 cast is real, and `as i32` truncates/wraps silently (never saturates or panics) for any elapsed_ms beyond i32::MAX (~24.855 days), corrupting the persisted trace stat for such runs.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_worker.rs:8045",
+   "file": "src/company_os/http_worker.rs",
+   "line": 8045,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = sqlx::query(",
+   "explanation": "The task_completed governance event that feeds the activity feed is fired with its Result discarded and no error log, unlike the sibling record_governance_refusal helper (line ~4744-4763) which explicitly tracing::warn!s on the same class of insert failure; a transient DB error here silently drops the completion receipt with no trace anywhere in the logs.",
+   "verify_note": "Code and line match exactly; record_governance_refusal (lines ~4728-4763) does capture the Result and tracing::warn!s on failure, while this task_completed insert uses bare `let _ =` with zero logging, so a transient DB error here is invisible everywhere \u2014 though the same silent `let _ = sqlx::query(...)` pattern recurs for other inline governance_events writes in this file (e.g. task_blocked at l",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

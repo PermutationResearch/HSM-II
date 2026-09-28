@@ -1,0 +1,15 @@
+{
+  "batch": "b102",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/tools/calculation_tools.rs:62","verdict":"OK","note":"The last top-level subtraction split produces left-associative chains; char_indices returns safe byte offsets for string slicing, and leading unary minus is preserved."},
+    {"id":"src/tools/calculation_tools.rs:80","verdict":"OK","note":"The same left-associative split corrects chained division while retaining parenthesis depth and the existing zero-divisor check."},
+    {"id":"src/tools/calculation_tools.rs:589","verdict":"OK","note":"MD5 selection now returns a visible error instead of a fake digest, consistent with the instruction to fail honestly rather than add a feature. Simple hashing remains labeled non-cryptographic."},
+    {"id":"src/tools/calculation_tools.rs:599","verdict":"OK","note":"The existing sha2 dependency backs a standard SHA-256 digest with full 32-byte output; no duplicate finish call or new dependency remains."},
+    {"id":"src/tools/calculation_tools.rs:170","verdict":"OK","note":"Exact-token checks no longer accept arbitrary identifiers with e/pi prefixes."},
+    {"id":"src/tools/calculation_tools.rs:881","verdict":"OK","note":"Derived time units now retain the sign of diff consistently; truncation toward zero is the existing integer arithmetic behavior."},
+    {"id":"src/tools/coding_primitives_tools.rs:37","verdict":"OK","note":"The shared resolver canonicalizes the active root and existing path/nearest existing parent, rejects escapes through symlinks, and applies existing sensitive-path checks."},
+    {"id":"src/tools/coding_primitives_tools.rs:606","verdict":"OK","note":"A nonblocking per-path advisory flock now serializes concurrent Unix edit_resolve_apply callers across processes, with hash revalidation performed under the lock. Non-Unix uses a process-local mutex. Writers that bypass this contract can still race; the remaining limitation is explicit in the decision record."},
+    {"id":"src/tools/company_goal_tools.rs:168","verdict":"OK","note":"The retained body is truncated on a valid UTF-8 boundary at the named byte count; the code does not claim to bound bytes downloaded before resp.text completes."}
+  ]
+}

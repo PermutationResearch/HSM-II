@@ -1,0 +1,142 @@
+{
+ "id": "b048",
+ "files": [
+  "src/company_os/company_resilience/attractor.rs",
+  "src/company_os/company_resilience/commands.rs",
+  "src/company_os/company_resilience/definitions.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/company_resilience/attractor.rs:481",
+   "file": "src/company_os/company_resilience/attractor.rs",
+   "line": 481,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "appended += reconcile_company(pool, company_id).await?;",
+   "explanation": "Any single company's error (a definition that fails to parse, which is mapped to Protocol at line 375, or any SQL error) aborts the whole batch. Companies are ordered by id, so one bad company stops measurement for every company after it on every tick, and the caller logs only a generic warning without the company id.",
+   "verify_note": "Line 481 confirmed verbatim; `reconcile_company` maps a bad definition parse to `sqlx::Error::Protocol` (line 375) which propagates via `?`, and the loop over `company_ids` (already `ORDER BY id`) also uses `?`, so one bad/erroring company aborts every id after it on that tick. The only caller (http_ops.rs:2787) logs `tracing::warn!(%error, \"attractor measurement reconciliation failed\")` with no c",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/attractor.rs:257",
+   "file": "src/company_os/company_resilience/attractor.rs",
+   "line": 257,
+   "severity": "low",
+   "category": "misleading",
+   "code": "let previous = prior.iter().rev().find(|measurement| {",
+   "explanation": "`prior` is ordered newest-first, so `.rev().find` picks the oldest sample in the convergence window rather than the previous one. That value is persisted as `previousDistance` and in the `previous_distance` column, so the name does not describe what is stored.",
+   "verify_note": "Line 257 confirmed verbatim; `load_measurement_window` orders rows `observed_at DESC` (line 104), so `prior` is newest-first, and `prior.iter().rev().find(...)` walks oldest-to-newest, returning the oldest sample still inside the convergence window rather than the chronologically nearest one \u2014 that value is what gets persisted as `previous_distance`/`previousDistance`.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/attractor.rs:352",
+   "file": "src/company_os/company_resilience/attractor.rs",
+   "line": 352,
+   "severity": "low",
+   "category": "misleading",
+   "code": "let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;",
+   "explanation": "The measurement transaction runs at default READ COMMITTED, so each of the dozen load_observation queries sees its own snapshot. The payload still records one `databaseSnapshot` from pg_current_snapshot, which implies a coherent snapshot that the read report only guarantees under REPEATABLE READ.",
+   "verify_note": "Line 352 confirmed verbatim; `begin_tenant_transaction` (crates/company-os-core/src/database.rs:744) only calls `pool.begin()` with no isolation-level statement, unlike the sibling `begin_read_only_tenant_transaction` which explicitly sets REPEATABLE READ, so the default READ COMMITTED lets each of the ~12 `load_observation` sub-queries plus the measurement-window query see its own snapshot, while",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/commands.rs:296",
+   "file": "src/company_os/company_resilience/commands.rs",
+   "line": 296,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": ".map_err(|error| db_err(\"record resilience episode\", error))?;",
+   "explanation": "The episode SQL function signals client errors through SQLSTATE: 40001 for a version conflict, 23514 for an invalid transition or kind, and 23505 when an idempotency key is reused. db_err turns all of them into a 500 'Internal database error', so callers cannot tell a stale expectedVersion or illegal transition from a server failure.",
+   "verify_note": "http_helpers.rs's db_err(context, e) unconditionally returns 500 'Internal database error' regardless of SQLSTATE (unlike the codebase's own tenant_context_db_err which does branch on code()); migrations 20260823030000/20260823032000 show company_record_resilience_episode_transition raising distinct 40001/23514/23505 codes for version conflict, illegal transition, and idempotency-key reuse respect",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/commands.rs:410",
+   "file": "src/company_os/company_resilience/commands.rs",
+   "line": 410,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "require_object(&body.boundary_semantics, \"boundarySemantics\")?;",
+   "explanation": "Manual crossings only require boundarySemantics to be an object, yet records.rs computes distance from `operator` ('<=' or else '>='), and thresholds::append_observation errors (Protocol) when a prior event in the same owner/key/version lacks a '>='/'<=' operator. The repo's own test records {\"comparator\":\"lte\"}, which gets a sign-inverted distance and can permanently break the reconciler for that key.",
+   "verify_note": "require_object at commands.rs:410 only checks `value.is_object()`; thresholds.rs's comparison_operator (called from threshold_side via append_observation's prior-side lookup) errors with sqlx::Error::Protocol when 'operator' is missing/unparseable. The repo's own commands/tests.rs:204 calls the real record_threshold_crossing handler with `boundary_semantics: json!({\"comparator\":\"lte\"})` and it suc",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/commands.rs:534",
+   "file": "src/company_os/company_resilience/commands.rs",
+   "line": 534,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"agent\", \"tool\", \"provider\", \"model\", \"skill\", \"human\", \"memory\", \"money\", \"time\",",
+   "explanation": "This resourceKind allowlist is stale: migration 20260823033000 added 'artifact' to the DB CHECK, and output_lineage.rs writes 'artifact' rows. The manual attribution command still rejects a kind the schema and producer accept.",
+   "verify_note": "commands.rs:534's resourceKind allowlist is exactly `agent, tool, provider, model, skill, human, memory, money, time, quota` with no 'artifact', while migration 20260823033000 added 'artifact' to the DB CHECK and output_lineage.rs:304 writes 'artifact' resource_kind rows, confirming the manual command's allowlist is stale relative to both the schema and the producer.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/commands.rs:639",
+   "file": "src/company_os/company_resilience/commands.rs",
+   "line": 639,
+   "severity": "low",
+   "category": "logic-error",
+   "code": ".bind(SqlxJson(body.bounded_actions))",
+   "explanation": "boundedActions are validated and deduplicated after trimming (require_enum trims), but the untrimmed values are stored. A padded action like \" notify_operator \" passes Rust validation, then fails the DB `<@` CHECK and comes back as a 500 instead of a 400.",
+   "verify_note": "require_enum (line 237) checks `value.trim()` against the allowlist and the uniqueness loop inserts `action.trim()`, but line 639 binds the untouched `body.bounded_actions` (never mutated to trimmed values); the DB CHECK `bounded_actions <@ '[\"notify_operator\",...]'::jsonb` (migration 20260823031000) does exact string containment, so a padded value like \" notify_operator \" passes Rust validation t",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/commands.rs:853",
+   "file": "src/company_os/company_resilience/commands.rs",
+   "line": 853,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if !independently_approved || approval_payload.0 != expected_approval {",
+   "explanation": "The overshoot approval is bound by exact serde_json Value equality, so an approval that writes an equivalent timestamp format (+00:00 vs Z, different precision) or an integer boundary (1 vs 1.0) is rejected. register_response_policy parses and compares these fields semantically instead.",
+   "verify_note": "commands.rs:853 compares `approval_payload.0 != expected_approval` via raw serde_json::Value structural equality (rejects on timestamp-string formatting differences and integer-vs-float number representations), whereas register_response_policy's own exact_approval check (lines ~1044-1069) parses effectiveAt/expiresAt with DateTime::parse_from_rfc3339 and compares as DateTime<Utc>, and parses numer",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/commands.rs:964",
+   "file": "src/company_os/company_resilience/commands.rs",
+   "line": 964,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if body.allowed_actions.len() > body.max_alerts_per_proposal as usize",
+   "explanation": "Requiring |allowedActions| <= maxAlertsPerProposal means a policy cannot allow more actions than its per-proposal cap. Since proposal actions are unique and a subset of the allowed set, the activation-time cap check at line 1163 can never bind.",
+   "verify_note": "register_response_policy enforces `allowed_actions.len() <= max_alerts_per_proposal` at registration (deduped, line 964), and a proposal's bounded_actions are validated unique at creation (commands.rs:596-604) and checked to be a subset of that same policy's allowed_actions at activation (line 1162's `.any(|action| !allowed.contains(action))`); since a unique subset can never exceed the superset's",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/commands.rs:1478",
+   "file": "src/company_os/company_resilience/commands.rs",
+   "line": 1478,
+   "severity": "low",
+   "category": "dead-code",
+   "code": ".or_else(|| result.get(\"episode_id\"))",
+   "explanation": "The episode function returns to_jsonb(company_resilience_episodes row), whose key is 'id', never 'episode_id'. This lookup never matches, and the episode subject id actually comes from the following `.get(\"id\")` fallback.",
+   "verify_note": "The episode SQL function returns `to_jsonb(current_episode) || jsonb_build_object('idempotent',...)` (migration 20260823032000) where company_resilience_episodes.id is the row's actual PK column name; there is no 'episode_id' key, so the `.or_else(|| result.get(\"episode_id\"))` at commands.rs:1478 never matches and the real value always comes from the following `.get(\"id\")` fallback.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/definitions.rs:358",
+   "file": "src/company_os/company_resilience/definitions.rs",
+   "line": 358,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "if definition.schema != ATTRACTOR_SCHEMA_V1 {",
+   "explanation": "This check is unreachable: lines 351-355 already returned for any schema other than ATTRACTOR_SCHEMA_V1 before deserializing.",
+   "verify_note": "Lines 347-355 already return early for schema==ATTRACTOR_SCHEMA_V2 or schema!=ATTRACTOR_SCHEMA_V1, so by line 356 `value`'s schema field is guaranteed equal to ATTRACTOR_SCHEMA_V1; AttractorDefinitionV1.schema is a plain String field with no custom deserialize/default logic, so `definition.schema` after `serde_json::from_value(value.clone())` cannot differ, making the check at line 358 unreachable",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/definitions.rs:416",
+   "file": "src/company_os/company_resilience/definitions.rs",
+   "line": 416,
+   "severity": "low",
+   "category": "slop",
+   "code": "let _required_status = &capability.required_status;",
+   "explanation": "This no-op binding exists only to silence the never-read warning. RequiredCapabilityStatus is parsed but its value is never used by any validation or consumer.",
+   "verify_note": "MinimumCapability.required_status (definitions.rs:90, type RequiredCapabilityStatus with only Available/AvailableOrStressed) is referenced only once in the entire repo, via the no-op `let _required_status = &capability.required_status;` at line 416; grepping crates/, tests/, benches/, and src/ for `.required_status` finds no consumer anywhere.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

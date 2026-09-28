@@ -1,0 +1,96 @@
+{
+  "batch": "b031",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/agent_channel.rs:217",
+      "verdict": "OK",
+      "note": "The signature binds every caller-supplied field listed, and send-time verification uses the same helper and inputs. Grep found no external in-repo callers beyond updated tests and the write path."
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:1284",
+      "verdict": "OK",
+      "note": "Future-delivery messages no longer consume the visible pending cap. Visible unacked messages intentionally retain bounded backpressure; an authorized moderation expiry is available to clear stale entries."
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:1676",
+      "verdict": "OK",
+      "note": "The cursor is clamped against next_seq minus one before monotonic upsert, so caller values cannot skip future sequences."
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:1831",
+      "verdict": "OK",
+      "note": "The cutoff now uses deliver_at and keeps the independent visibility check, so delayed messages are not overdue before delivery."
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:2128",
+      "verdict": "OK",
+      "note": "All four GET paths use resolve_actor_read_only, preserving token validation without last_used_at writes."
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:2712",
+      "verdict": "OK",
+      "note": "Both chrono operations are checked; an unrepresentable duration produces the earliest bound rather than a panic."
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:186",
+      "verdict": "OK",
+      "note": "The documentation now states independent timestamp sources and the resulting possible difference."
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:660",
+      "verdict": "OK",
+      "note": "The revised comment accurately describes the separate existing HTTP path and its payload divergence."
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:766",
+      "verdict": "OK",
+      "note": "The unfiltered helper is now clearly distinguished from the authenticated Console route; removal/retention remains an explicit public-API owner decision."
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:823",
+      "verdict": "OK",
+      "note": "The whole JSON array is sized after structure validation, including brackets, commas, and object keys."
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:833",
+      "verdict": "OK",
+      "note": "The asymmetric None-vs-Some replay case is real. The original request option is not persisted independently from resolved deliver_at; a migration or an explicit relaxed idempotency contract is required and documented as DECISION."
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:1249",
+      "verdict": "OK",
+      "note": "The comment matches the actual order: replay is checked before sequence allocation and later refusals rely on transaction rollback."
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:1890",
+      "verdict": "OK",
+      "note": "This public compatibility wrapper has no in-repository production caller. It is retained pending the owner decision recorded in the fix record."
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:1940",
+      "verdict": "OK",
+      "note": "The pool helper now persists the receipt when receipt_needed is true before committing, so model-tool heartbeats use the same event behavior as HTTP."
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:2428",
+      "verdict": "OK",
+      "note": "The HTTP receipt includes the same principal_kind evidence field as the library path."
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:2595",
+      "verdict": "OK",
+      "note": "The post_ack comment now states the separate identity-resolution transaction accurately."
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:2750",
+      "verdict": "OK",
+      "note": "For token-authenticated requests the supplied actor is checked against the same actor the route uses; no-token requests ignore the previously discarded resolved string and continue to attribute the revalidated admission actor."
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:3637",
+      "verdict": "OK",
+      "note": "The test is renamed and its comment states exactly what its single assertion verifies; no false rollback claim remains."
+    }
+  ]
+}

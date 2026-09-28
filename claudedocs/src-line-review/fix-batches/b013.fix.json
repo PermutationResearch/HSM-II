@@ -1,0 +1,77 @@
+{
+ "batch": "b013",
+ "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+ "compile_risks": "Low overall risk; no cargo/build was run per hard rules (disk nearly full), so these are visual/logical checks only. Specific risks: (1) src/bin/hsm_autoreason.rs - the new multi-dot filename construction uses OsStr::to_string_lossy on the extension; behavior for non-UTF8 paths changes slightly (lossy conversion) but this matches the existing stem handling already in the file, so no new risk class introduced. (2) src/bin/hsm_business_pack.rs - added an early anyhow::bail! inside the ValidateOnboardingContract match arm; `contract` (String) is borrowed for find_contract and to_ascii_lowercase() and then used again by reference in the bail! format string \u2014 no move conflicts, verified by reading the full arm. (3) src/bin/hsm_cc_orchestrate.rs - changed a match arm to add an exhaustive `other => anyhow::bail!(...)` case; bail! expands to `return Err(..)` which type-checks as `!` and coerces to CcCrossReviewMode, consistent with the same pattern already used elsewhere in this function (e.g. the `--task`/`--task-file` bail). None of the five files reference each other, and no signatures, enums, or sentinel error strings consumed by files outside this batch were changed (verified find_contract callers in src/company_os/http_onboarding.rs are unaffected since only the call site in hsm_business_pack.rs gained an additional post-call check, not a signature change).",
+ "results": [
+  {
+   "id": "src/bin/hsm_autoreason.rs:174",
+   "status": "FIXED",
+   "change": "Replaced the with_file_name(...).with_extension(...) chain with an explicit stem/extension format so a multi-dot output name like results.v1.json becomes results.v1_0.json, results.v1_1.json, etc. instead of collapsing to results.json for every job.",
+   "invariant": "file_stem()/extension() split only on the last '.', so appending \"_{i}.{ext}\" to the stem preserves any earlier dots in the base name; assumes path.extension() when present is valid UTF-8-ish (uses to_string_lossy, matching existing code style in this file).",
+   "note": "Re-verified against current code at hsm_autoreason.rs (lines ~170-183); logic matches finding exactly."
+  },
+  {
+   "id": "src/bin/hsm_autoreason.rs:35",
+   "status": "FIXED",
+   "change": "Corrected the doc comment on the --jsonl flag from '(see --jsonl-field)' to '(see --jsonl-fields)' to match the real clap flag name.",
+   "invariant": "None; purely a documentation string fix, no behavior change.",
+   "note": "Confirmed the real flag is jsonl_fields/--jsonl-fields at line 39-40."
+  },
+  {
+   "id": "src/bin/hsm_autoreason.rs:128",
+   "status": "FIXED",
+   "change": "Replaced text.lines().take(cli.jsonl_limit) with a manual loop that only increments a counter (and breaks at the limit) after a line is non-blank and yields an extracted prompt, so --jsonl-limit now bounds the number of prompts produced, not raw lines scanned.",
+   "invariant": "Assumes callers want --jsonl-limit to mean 'number of prompts to extract' (matching the flag's evident intent and the CLI's downstream use as job count), not 'number of raw lines to read'. serde_json::from_str still runs (and can still error/bail) on every non-blank line before the limit is reached, same as before.",
+   "note": "Re-verified against current code; the fix directly addresses the verifier's confirmed defect."
+  },
+  {
+   "id": "src/bin/hsm_bench.rs:8",
+   "status": "FIXED",
+   "change": "Corrected the usage doc comment for --filter from 'Run only matching benchmarks' to 'Run full suite, print only matching results' to describe the actual retain()-after-run behavior.",
+   "invariant": "None; documentation-only fix, no behavior change (fix policy for misleading text says change the comment, not the behavior, unless behavior is the bug it is not here).",
+   "note": "Confirmed bench::run_all() has no filter parameter and the CLI only retains matching results afterward."
+  },
+  {
+   "id": "src/bin/hsm_business_pack.rs:160",
+   "status": "FIXED",
+   "change": "After find_contract() returns, added a check that selected.id (case-insensitively) matches the requested --contract id; on mismatch it now bails with 'unknown contract id ...; available: <ids>' listing the real contract ids, instead of silently validating against a different (fallback) contract.",
+   "invariant": "Assumes find_contract's fallback-to-vertical-then-to-contracts[0] behavior is still desired for other callers (http_onboarding.rs), since this fix only adds a post-call guard in this one binary and does not change find_contract's signature or behavior; also assumes contracts is non-empty (pre-existing assumption of find_contract, unchanged).",
+   "note": "Verified find_contract's other two call sites (src/company_os/http_onboarding.rs:188,741) are unaffected since only this call site gained an additional check."
+  },
+  {
+   "id": "src/bin/hsm_business_pack.rs:20",
+   "status": "DECISION",
+   "change": "No change made. starters_root() bakes in env!(\"CARGO_MANIFEST_DIR\") at compile time, so an installed/relocated binary can't find templates/business/starters.",
+   "invariant": "n/a",
+   "note": "This exact CARGO_MANIFEST_DIR-at-compile-time pattern is used by several other binaries in src/bin/ (hsm_api.rs, hsm_console.rs, hsm_full_blend_gate.rs, personal_agent.rs), suggesting it's a deliberate repo-wide convention for tooling expected to run via `cargo run` from within the checkout rather than as a relocated/installed binary. Options for an owner to choose: (a) add an env var override (e.g. HSM_BUSINESS_STARTERS_DIR) with the compile-time path as fallback; (b) embed the starter templates into the binary at compile time (include_dir!/rust-embed) so relocation is a non-issue; (c) leave as-is if these binaries are only ever run from a repo checkout, consistent with sibling binaries. Left unchanged pending that decision since it affects binary distribution posture, not just this one file."
+  },
+  {
+   "id": "src/bin/hsm_cc_orchestrate.rs:143",
+   "status": "FIXED",
+   "change": "Simplified the failure check from run.drafts.is_empty() && errors.iter().any(contains 'draft') to just run.drafts.is_empty(), since every code path in cc_orchestrator.rs that leaves drafts empty (zero agent slots, or every draft attempt erroring) also pushes at least one error; the bail message now includes the joined error list.",
+   "invariant": "Relies on CcOrchestrator::run always pushing to errors before returning with an empty drafts vec (verified: the agents.is_empty() early-return pushes 'no agent slots configured', and every per-agent Err(e) in the draft loop pushes 'draft {agent_id}: {e}'); no known path produces empty drafts with a non-empty agents config and zero errors.",
+   "note": "Re-verified against src/harness/cc_orchestrator.rs run() body (lines ~182-254) in this worktree; the substring-matching hazard described by the verifier no longer exists since text-content of error strings is no longer load-bearing for the exit code."
+  },
+  {
+   "id": "src/bin/hsm_cc_orchestrate.rs:43",
+   "status": "FIXED",
+   "change": "Moved the misplaced 'Optional HSM_HARNESS_LOG receives turn events...' doc comment from above the unrelated --json field to the module-level doc comment at the top of the file (alongside the existing HSM_CC_AGENT_ENDPOINTS note), and gave --json its own accurate one-line doc ('Print the full run as JSON instead of human-readable text.').",
+   "invariant": "None; documentation-only relocation, no behavior change. HSM_HARNESS_LOG is consumed elsewhere (src/harness/runtime.rs via HarnessRuntime::from_env), unaffected by this move.",
+   "note": "Confirmed HSM_HARNESS_LOG has no other reference in this file besides the doc comment and is a general env var, not --json-specific, so a module-level note is the correct home for it."
+  },
+  {
+   "id": "src/bin/hsm_cc_orchestrate.rs:83",
+   "status": "FIXED",
+   "change": "Changed the review-mode match from a catch-all `_ => RoundRobin` to explicit `\"round_robin\" => RoundRobin`, `\"full_mesh\" => FullMesh`, and `other => anyhow::bail!(\"unknown --review-mode {other:?}; expected round_robin or full_mesh\")`, so a typo like `fullmesh` now fails fast with a clear message instead of silently running round-robin.",
+   "invariant": "Assumes no external caller/script currently relies on an unrecognized --review-mode value silently defaulting to round_robin; the two valid literal strings ('round_robin', 'full_mesh') match the ones already documented in the field's doc comment and CLI default.",
+   "note": "This is a user-facing CLI behavior change (previously-silent typos now exit non-zero); flagged for awareness since it changes exit code on invalid input, though this matches the finding's intent and the fix-policy's 'fix the logic' guidance for logic errors."
+  },
+  {
+   "id": "src/bin/hsm_company_os_migrate.rs:12",
+   "status": "FIXED",
+   "change": "Reworded the early error message from '...required (development may explicitly use HSM_COMPANY_OS_DATABASE_URL)' \u2014 which wrongly implies setting only the runtime URL resolves the problem \u2014 to '...required; setting only HSM_COMPANY_OS_DATABASE_URL is not enough, since runtime credentials are never a fallback for migrations', matching the real behavior in connect_optional_for_migration.",
+   "invariant": "None; documentation/error-text-only fix. Does not change connect_optional_for_migration's behavior or its own distinct error text ('migration requires HSM_COMPANY_OS_MIGRATION_DATABASE_URL; runtime credentials are never a fallback'), which callers may still match on.",
+   "note": "Verified crates/company-os-core/src/database.rs:79-98 (connect_optional_for_migration): the Ok(None) branch requires BOTH URLs unset, and once only the runtime URL is set, execution falls through to a different ok_or_else error, confirming the original hint text was misleading."
+  }
+ ]
+}

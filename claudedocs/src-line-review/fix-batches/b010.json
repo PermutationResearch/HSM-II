@@ -1,0 +1,173 @@
+{
+ "id": "b010",
+ "files": [
+  "src/batch_runner.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/batch_runner.rs:1121",
+   "file": "src/batch_runner.rs",
+   "line": 1121,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "jury_pass_rate: 0.5 + 0.25 * (tick as f64 / 1000.0).min(1.0), // Simulated improvement",
+   "explanation": "jury_pass_rate is a fixed function of tick, and skills_level_2_plus on line 1120 is hardcoded as 70% of promoted. Both are written into the per-tick experiment CSV next to measured values, even though the batch binary advertises 'real data for paper figures'.",
+   "verify_note": "Line 1121 is annotated '// Simulated improvement' for jury_pass_rate=f(tick) and line 1120 hardcodes skills_level_2_plus=0.7\u00d7promoted; both are written into the same per-tick CSV as measured fields while batch_experiment.rs:66 banners 'Generates real data for paper figures.'",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/batch_runner.rs:1217",
+   "file": "src/batch_runner.rs",
+   "line": 1217,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "world: world.clone(),",
+   "explanation": "The per-action replay context is cloned mid-loop, after actions 0..idx-1 of this tick were already applied, but replay_decision_score replays every recorded action of that tick from index 0. Earlier actions are applied twice in both the actual and counterfactual arms, so every bidding-action credit is computed on a corrupted world.",
+   "verify_note": "ctx.world=world.clone() at line 1217 snapshots the live world after actions 0..idx-1 of the tick were already applied via the non-idempotent apply_action (pushes a new HyperEdge each call), but replay_decision_score (1904-1931) replays the FULL tick's bidding_actions from index 0 onto that snapshot, double-applying actions 0..idx-1 in both the actual and counterfactual arms.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/batch_runner.rs:2239",
+   "file": "src/batch_runner.rs",
+   "line": 2239,
+   "severity": "high",
+   "category": "misleading",
+   "code": "// Real Metric Calculations (not simulated)",
+   "explanation": "Under this header, belief_convergence (0.5+0.4c), grpo_entropy (2.2-0.7c) and most of mean_reward are linear transforms of global_coherence, and their comments admit 'For now, use coherence as a proxy'. The exported metrics are therefore not independent measurements, yet mean_reward is documented as 'from actual bid outcomes'.",
+   "verify_note": "calculate_belief_convergence and calculate_grpo_entropy (2267-2308) are pure linear functions of global_coherence with comments admitting 'For now, use coherence as a proxy,' directly under the 'Real Metric Calculations (not simulated)' header (2239); calculate_mean_reward is documented as 'from actual bid outcomes' yet reads no bid data at all.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/batch_runner.rs:963",
+   "file": "src/batch_runner.rs",
+   "line": 963,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let anti = ((osc.phase - psi).abs() - PI).abs();",
+   "explanation": "||\u0394|-\u03c0| equals \u03c0 when the oscillator is in phase and 0 when it is anti-phase, so anti_factor is 1 for aligned agents and 0 for anti-aligned ones. The name and the 'preserve exploration' intent are inverted, so the curiosity boost goes to the synchronized agents.",
+   "verify_note": "At diff=0 (in-phase) anti=|0-PI|=PI so anti_factor=1, and at diff=PI (anti-phase) anti=0 so anti_factor=0 \u2014 the curiosity boost at line 991 is maximal for synchronized agents and zero for anti-phase agents, the opposite of what the variable's name implies.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/batch_runner.rs:2191",
+   "file": "src/batch_runner.rs",
+   "line": 2191,
+   "severity": "medium",
+   "category": "magic-constant",
+   "code": "let peer_id = if run_idx < 5 {",
+   "explanation": "Whether a run models an adversarial or an honest peer depends on a hardcoded run index. Runs 0-4 always differ systematically from the others, which confounds the across-run aggregate statistics (a 5-run batch is all adversarial).",
+   "verify_note": "simulate_federation_update hardcodes `run_idx < 5` to choose adversarial vs. honest peer (line 2191), so any batch with num_runs<=5 is entirely adversarial and every batch has a deterministic, non-randomized adversarial/honest split that confounds cross-run aggregate statistics.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/batch_runner.rs:428",
+   "file": "src/batch_runner.rs",
+   "line": 428,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let feedback = Self::load_credit_feedback(output_path).ok().flatten();",
+   "explanation": "A malformed, oversized or non-regular credit_feedback.json, which load_credit_feedback deliberately rejects, is silently treated as 'no feedback', and the run proceeds without any warning.",
+   "verify_note": "read_credit_feedback_file explicitly rejects non-regular files and files over 512KB (lines 43-54), but load_credit_feedback's caller at line 428 discards any such Err via .ok().flatten() with no log.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/batch_runner.rs:468",
+   "file": "src/batch_runner.rs",
+   "line": 468,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = Self::write_credit_feedback(output_path, &stats);",
+   "explanation": "A failed credit-feedback write is discarded, so the next batch silently runs without the biases this batch was supposed to produce.",
+   "verify_note": "write_credit_feedback's Result is dropped via `let _ =` at line 468; a failed write leaves no credit_feedback.json, so the next batch's load_credit_feedback silently returns None.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/batch_runner.rs:584",
+   "file": "src/batch_runner.rs",
+   "line": 584,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "let _ = Self::run_agent_bidding(RunAgentBiddingParams {",
+   "explanation": "run_agent_bidding clones and returns the full action Vec, but its only caller discards the value.",
+   "verify_note": "run_agent_bidding's Vec<BiddingAction> return is discarded with `let _ =` at line 584, and grep confirms this is the function's only call site in the codebase.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/batch_runner.rs:880",
+   "file": "src/batch_runner.rs",
+   "line": 880,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "if epsilon_draw < 0.15 {",
+   "explanation": "epsilon_draw is |sin(x)|, which follows an arcsine distribution rather than a uniform one, so P(|sin|<0.15) is about 9.6%, not the 15% exploration rate the threshold implies. It is also a hand-rolled pseudo-random draw, although base_rng is available.",
+   "verify_note": "epsilon_draw=|sin(x)| is arcsine-distributed, so P(|sin|<0.15)=2\u00b7arcsin(0.15)/\u03c0\u22489.6% rather than 15%, and Self::base_rng(seed,run_idx,tick,stage) is already in scope in this same function (apply_kuramoto_treatment) but unused for this draw.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/batch_runner.rs:1430",
+   "file": "src/batch_runner.rs",
+   "line": 1430,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "let mut rng = rand::thread_rng();",
+   "explanation": "The real-LLM council path draws complexity, urgency and fallback values from thread_rng, which ignores the --seed-base determinism contract. It also hardcodes use_llm=true and feedback=None (line 1468-1470), so enable_llm_deliberation and the credit feedback are ignored on this path.",
+   "verify_note": "llm_council_decision draws complexity/urgency/fallback values from rand::thread_rng() (line 1430) instead of the seeded base_rng/replay_rng scheme used elsewhere, and its timeout fallback (1465-1471) hardcodes use_llm=true and feedback=None, bypassing config.enable_llm_deliberation and credit_feedback.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/batch_runner.rs:1526",
+   "file": "src/batch_runner.rs",
+   "line": 1526,
+   "severity": "low",
+   "category": "copy-paste",
+   "code": "// Learned weights (trained via softmax regression on historical data)",
+   "explanation": "This function is a 90-line copy of learned_mode_selection_with_bias that differs only in its random source. Its comment claims the hardcoded weights came from softmax regression, while the original copy (line 1345) says they came from grid search, and neither describes training code.",
+   "verify_note": "learned_mode_selection_deterministic (1516-1604) is a near line-for-line duplicate of learned_mode_selection_with_bias (1335-1424, differing only in RNG source), yet its comment claims weights 'trained via softmax regression' versus the original's 'grid search validated' \u2014 neither has any training code.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/batch_runner.rs:1614",
+   "file": "src/batch_runner.rs",
+   "line": 1614,
+   "severity": "low",
+   "category": "misleading",
+   "code": "0..=35 => {",
+   "explanation": "0..=35 covers 36 of the 100 buckets and the catch-all covers 86..=99 (14 buckets), so the comments' 35%/15% split is off by one. The same pattern is duplicated at lines 1431-1447.",
+   "verify_note": "0..=35 is 36 buckets and the catch-all 86..=99 is 14 buckets, so actual splits are 36/30/20/14 against the 35/30/20/15 the comments state; the identical drift is duplicated verbatim at lines 1431-1447.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/batch_runner.rs:1901",
+   "file": "src/batch_runner.rs",
+   "line": 1901,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "let mut _skills_harvested_total = event.context.skills_harvested_total;",
+   "explanation": "The harvested counter is incremented in three branches of the replay loop but never read, because the composite score uses only skills_promoted_total.",
+   "verify_note": "`_skills_harvested_total` (already underscore-prefixed by the author) is incremented in three replay branches but compute_composite_score's call at line 2072 passes only skills_promoted_total.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/batch_runner.rs:2069",
+   "file": "src/batch_runner.rs",
+   "line": 2069,
+   "severity": "low",
+   "category": "slop",
+   "code": "let _ = &mut skill_bank; // keep symmetry with context for future extensions",
+   "explanation": "skill_bank is cloned on every replay sample for every decision and then touched only by this no-op statement, which exists to silence an unused warning.",
+   "verify_note": "skill_bank is cloned once per replay_decision_score call (line 1899), invoked twice per replay sample per decision event, and its only later use anywhere in the function is the no-op `let _ = &mut skill_bank;` at line 2069.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/batch_runner.rs:2208",
+   "file": "src/batch_runner.rs",
+   "line": 2208,
+   "severity": "low",
+   "category": "misleading",
+   "code": "// Empirical ranges from federation.csv: 0.665 \u2192 0.100 over 100 ticks.",
+   "explanation": "Updates happen every 10 ticks with base decay 0.95, so trust after 100 ticks is about 0.7*0.95^10 \u2248 0.42. Reaching the 0.1 floor takes about 38 updates, or roughly 380 ticks.",
+   "verify_note": "With default_trust=0.7 (batch_runner.rs:530) and updates every 10 ticks at base decay 0.95, trust after 100 ticks is \u22480.7\u00d70.95^10\u22480.42, and reaching the 0.1 floor takes \u224838 updates (\u2248380 ticks) \u2014 not the '0.665\u21920.100 over 100 ticks' the comment claims.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

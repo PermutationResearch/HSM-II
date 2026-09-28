@@ -1,0 +1,52 @@
+{
+  "batch": "b065",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/mcp_registry.rs:538",
+      "verdict": "OK",
+      "note": "DECISION is justified: executor_namespace is not wired into the direct MCP session builder, and silently opening OAuth as unauthenticated or as bearer credentials would invent an unsafe transport. A real executor OAuth adapter or stored credential contract is required."
+    },
+    {
+      "id": "src/company_os/mcp_registry.rs:687",
+      "verdict": "OK",
+      "note": "Receipt persistence errors now propagate. The trust update and receipt share a transaction; on receipt failure callers receive an error and the transaction rolls back rather than falsely reporting a completed de-trust."
+    },
+    {
+      "id": "src/company_os/mcp_registry.rs:1250",
+      "verdict": "OK",
+      "note": "The patch computes the same descriptor digest helper used by registration/install paths from a FOR UPDATE row in the same transaction; the SQL no longer has a parallel hash formula."
+    },
+    {
+      "id": "src/company_os/mcp_transport.rs:222",
+      "verdict": "INCOMPLETE",
+      "note": "The byte-count fix handled LF and CRLF delimiters, but the bounded reader initially allowed only one extra byte, truncating a maximum-content CRLF line before its delimiter could be counted.",
+      "repair": "Commit 0ebbf035 raises the reader allowance to MCP_MAX_RESULT_BYTES + 2 so exact-limit CRLF and LF content can be read and then checked by content length."
+    },
+    {
+      "id": "src/company_os/memory_engine.rs:689",
+      "verdict": "OK",
+      "note": "A later '<' or EOF flushes an unterminated candidate instead of discarding the rest of the document; well-formed closed tags retain prior stripping behavior."
+    },
+    {
+      "id": "src/company_os/memory_review.rs:255",
+      "verdict": "OK",
+      "note": "The original refusal remains authoritative while receipt insert failures are logged with company/candidate identifiers, making the lost audit projection visible."
+    },
+    {
+      "id": "src/company_os/models_api.rs:108",
+      "verdict": "OK",
+      "note": "The documentation now identifies provider_key as a caller label and successful responses report the LlmResponse provider family, so the caller can distinguish requested label from the responding family."
+    },
+    {
+      "id": "src/company_os/news_digest_generation.rs:558",
+      "verdict": "OK",
+      "note": "Poisoned writer lock now emits a warning explaining the dropped telemetry receipt."
+    },
+    {
+      "id": "src/company_os/onboarding_contracts.rs:163",
+      "verdict": "OK",
+      "note": "DECISION is justified for changing a public function's return contract. Current callers pass the nonempty loader output; options for a typed empty-slice result are recorded and no behavior was altered."
+    }
+  ]
+}

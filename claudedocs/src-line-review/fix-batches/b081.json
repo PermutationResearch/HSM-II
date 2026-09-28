@@ -1,0 +1,157 @@
+{
+ "id": "b081",
+ "files": [
+  "src/company_os/workspace_files.rs",
+  "src/company_os/workspace_hashline.rs",
+  "src/company_os/workspace_lease.rs",
+  "src/conductor.rs",
+  "src/consensus.rs",
+  "src/console/trail_tail.rs",
+  "src/council/debate.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/workspace_files.rs:957",
+   "file": "src/company_os/workspace_files.rs",
+   "line": 957,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let bytes = std::fs::read(&file_abs).map_err(|e| {",
+   "explanation": "The entire file is read into memory before its size is checked against MAX_READ_BYTES (line 963), so an oversized file is fully buffered in memory before being rejected, defeating the point of the limit. The sibling get_workspace_file_raw handler checks metadata length before reading and does not have this gap.",
+   "verify_note": "Confirmed at workspace_files.rs:957-968: get_workspace_file reads the whole file via std::fs::read before checking bytes.len() > MAX_READ_BYTES, whereas get_workspace_file_raw (lines 872-884) calls fs::metadata first and rejects on meta.len() > MAX_RAW_BYTES before ever reading. The size gate in get_workspace_file is genuinely ineffective at preventing the oversized read it exists to prevent.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workspace_files.rs:1516",
+   "file": "src/company_os/workspace_files.rs",
+   "line": 1516,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "if content.len() > MAX_WRITE_BYTES {",
+   "explanation": "MAX_WRITE_BYTES (2 MiB) only gates the plain-text `content` path; a caller using `content_base64` instead is checked only against the much larger MAX_UPLOAD_BYTES (12 MiB) at line 1524, so this 'write' endpoint silently allows payloads six times its own named write limit whenever the content is base64-encoded.",
+   "verify_note": "Confirmed at workspace_files.rs:1500-1529 with constants at lines 29/31: MAX_WRITE_BYTES=2 MiB gates only the plain-text content branch (1516), while the content_base64 branch skips it entirely and is checked only against MAX_UPLOAD_BYTES=12 MiB (1524) -- exactly six times larger, as claimed.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workspace_hashline.rs:692",
+   "file": "src/company_os/workspace_hashline.rs",
+   "line": 692,
+   "severity": "high",
+   "category": "swallowed-error",
+   "code": ".map_err(anyhow::Error::msg)?;",
+   "explanation": "A pre_write_guardrails policy refusal here (denied generated-file edit, stale read receipt, etc.) is converted to a plain anyhow::Error, so it never satisfies the caller's downcast_ref::<RevisionError>() check and no edit_refused governance/task-ledger receipt is ever written for it. This contradicts the module doc's stated invariant that every refusal is receipted, silently dropping the audit trail for a security-relevant policy denial on the governed_write path.",
+   "verify_note": "Confirmed at hashline.rs:682-693: validate_run_pre_write/validate_pre_write (pre_write_guardrails.rs:98-124,163-181) return Result<(),String>, never RevisionError, so this refusal can never satisfy the caller's downcast_ref::<RevisionError>() at line 619 regardless of the specific map_err used -- meaning a deny_generated_file_edits or stale-read-receipt denial gets zero receipt (not edit_refused, ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workspace_hashline.rs:1002",
+   "file": "src/company_os/workspace_hashline.rs",
+   "line": 1002,
+   "severity": "high",
+   "category": "swallowed-error",
+   "code": ".map_err(anyhow::Error::msg)?;",
+   "explanation": "Same gap as governed_write_locked: a pre_write_guardrails refusal in governed_edit_locked loses its type here, so it never matches the outer wrapper's RevisionError downcast and is never receipted as edit_refused. A generated-file-edit denial or stale-receipt denial on the governed_edit path therefore leaves no governance trail even though the edit is correctly refused.",
+   "verify_note": "Confirmed at hashline.rs:992-1002, identical mechanism to finding 1 for governed_edit_locked, checked against the downcast at line 856 in governed_edit_receipted_for_run. Same deterministic, doc-contradicting audit gap; severity raised from medium to high for the same reason as finding 1.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workspace_hashline.rs:980",
+   "file": "src/company_os/workspace_hashline.rs",
+   "line": 980,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": ".await?;",
+   "explanation": "This is the receipt write for the 'old string not found' refusal in governed_edit_locked; unlike every other refusal receipt in this module (which use `.await.ok()`), it uses `?`, so a transient governance-insert failure replaces the substantive 'old string not found' error with an opaque DB error. That masked message is exactly what workspace_effect.rs::failure_code() pattern-matches to classify the refusal as patch_target_missing, so the masking also corrupts the reported failure code.",
+   "verify_note": "Confirmed at hashline.rs:971-981: this edit_refused receipt for governed_edit_locked's 'old string not found' path uses bare .await?, while sibling edit_refused receipts at 234/440/590/633/870 use .await.ok() (one other edit_refused site at line 219 also uses ?, so 'unlike every other' is slightly overstated but the masking claim holds). failure_code() at workspace_effect.rs:819 keys off the liter",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workspace_hashline.rs:178",
+   "file": "src/company_os/workspace_hashline.rs",
+   "line": 178,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub async fn apply_hashline_edit(",
+   "explanation": "apply_hashline_edit and snapshot_for_edit (line 151) have no callers anywhere in the codebase outside this file's own #[cfg(test)] module; every production caller (rlm_tools_bridge.rs, workspace_effect.rs) instead goes through governed_write/governed_edit, whose *_locked internals reimplement the same snapshot+apply flow inline. These pub functions are effectively unused production API kept alive only by their own tests.",
+   "verify_note": "Confirmed by grep across the snapshot and the live repo's crates/: every non-definition call to apply_hashline_edit and snapshot_for_edit is inside this same file's #[cfg(test)] mod tests (lines >1024); the real production path (rlm_tools_bridge.rs -> workspace_effect::execute_workspace_effect -> workspace_hashline::governed_write_existing_parent_for_run/governed_edit_receipted_for_run) calls the ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workspace_lease.rs:608",
+   "file": "src/company_os/workspace_lease.rs",
+   "line": 608,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "let diff = reconcile_governed_workspace_clone_at_parent_digest(",
+   "explanation": "ownership_tx, which holds a per-workspace pg_advisory_xact_lock acquired at line 577, stays open across this call and the subsequent deprovision call (line 616) before finally committing at line 631; both calls perform external VCS/filesystem I/O via the broker on a separate pool connection. This holds the advisory lock and its connection idle for the duration of that I/O, serializing concurrent settlement attempts on the same workspace and tying up two pool connections per in-flight call.",
+   "verify_note": "Confirmed at workspace_lease.rs:574-634: ownership_tx (holding pg_advisory_xact_lock since line 577) is not committed until line 631, while reconcile_governed_workspace_clone_at_parent_digest (608, doing vault filesystem/VCS diff I/O plus its own pool.begin() DB writes at workspace_clone.rs:1152/1124) and deprovision_governed_workspace_clone (616, also pool.begin() at workspace_clone.rs:1063) run ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/conductor.rs:546",
+   "file": "src/conductor.rs",
+   "line": 546,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub async fn tick_as_workflow(&mut self, rlm: &mut RLM) -> TickResult {",
+   "explanation": "tick_as_workflow has no caller anywhere in the repo; it is a harmless pass-through to tick(), kept only per its own comment as a placeholder for future workflow composition.",
+   "verify_note": "grep across src/, crates/, tests/, and benches/ finds zero callers of tick_as_workflow, and its own comment ('For now delegate to the direct tick \u2014 workflow composition can be used when we need suspend/resume or branching logic') matches the finding's placeholder characterization.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/conductor.rs:591",
+   "file": "src/conductor.rs",
+   "line": 591,
+   "severity": "low",
+   "category": "stub-or-fake",
+   "code": "on_chunk(&format!(\"Processing: {}\", user_msg));",
+   "explanation": "chat_and_act is unused anywhere in the repo (no caller in src/, crates/, tests/, benches/); its body ignores the passed world entirely and just echoes 'Acknowledged: {msg}' back through the callback instead of doing any chat completion or action, so it would silently fake success if ever wired up.",
+   "verify_note": "chat_and_act has no caller anywhere in src/, crates/, tests/, or benches/, takes `_world` (unused, confirmed by the underscore prefix) and returns a canned 'Acknowledged: {msg}' with no real chat/action; minor correction to the finding's phrasing: the text actually passed to on_chunk is 'Processing: {msg}', while 'Acknowledged: {msg}' is only the function's return value, not something echoed throu",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/consensus.rs:228",
+   "file": "src/consensus.rs",
+   "line": 228,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "(alpha + beta - 2.0).max(0.0) // subtract priors",
+   "explanation": "total_observations() always subtracts a hardcoded 2.0 (the Default prior alpha=1,beta=1), but BayesianConfidence::new lets callers seed stronger priors (src/skill.rs uses (2.0,1.0), (1.5,1.0) and (3.0,1.0)); for those skills real observations are overcounted, so is_confident() (gating skill evolution at src/skill.rs:1388) can report confidence after fewer real updates than the intended 5.",
+   "verify_note": "total_observations() (consensus.rs:228, not 224) always subtracts a hardcoded 2.0 regardless of the actual prior; skill.rs seeds BayesianConfidence::new with (2,1)/(1.5,1)/(3,1) at lines 627/680/839/906/1957, and is_confident() gates skill.rs evolve() at line 1388, so those skills can be judged confident after fewer (or more) real updates than the intended 5.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/consensus.rs:217",
+   "file": "src/consensus.rs",
+   "line": 217,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// Uses normal approximation for large \u03b1+\u03b2, else falls back to mean - 2*std",
+   "explanation": "The doc comment describes a size-dependent branch (normal approximation vs. a mean-2*std fallback) but lower_bound_95 has no such conditional and always computes mean - 1.96*std regardless of sample size.",
+   "verify_note": "Doc comment is at consensus.rs:217 (not 218); lower_bound_95() (218-223) has no size-dependent branch and unconditionally computes mean - 1.96*std, contradicting the described normal-approximation/mean-2*std split.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/console/trail_tail.rs:89",
+   "file": "src/console/trail_tail.rs",
+   "line": 89,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "if index > self.max_line_bytes {",
+   "explanation": "Unreachable given the code's own invariant: any newline found this iteration must lie in the newly-read take<=chunk bytes (the carried-over pending tail is always newline-free by construction), and every caller sets chunk<=max_line_bytes, so index can never exceed max_line_bytes; the real oversized-line guard is the sibling 'pending.len() > max_line_bytes' check a few lines below.",
+   "verify_note": "Verified the invariant: pending carried between pull() iterations is always newline-free (either the truncated pre-newline remainder or an entire no-newline buffer), so any newline found lies within the newly-read take<=chunk bytes, and every call site (mod.rs:850/1674/1750, trail_tail.rs tests at 186/207) uses chunk<=max_line_bytes, making `index > max_line_bytes` unreachable given current caller",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/council/debate.rs:217",
+   "file": "src/council/debate.rs",
+   "line": 217,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "// In a real implementation, this would call an LLM",
+   "explanation": "generate_opening_statement and generate_rebuttal only format a canned template string from the member's role/stance/keyword match; no LLM or real reasoning is involved. These fabricated arguments are counted with real weights in render_decision (lines 306-354) to produce a genuine CouncilDecision confidence and execution_plan for CouncilMode::Debate, a live selectable mode distinct from the actually LLM-backed CouncilMode::LLMDeliberation, so this mode presents simulated deliberation as a real decision.",
+   "verify_note": "Confirmed at debate.rs:217: generate_opening_statement/generate_rebuttal only format canned template strings; llm_deliberation.rs's call_llm (used by the separately-selectable CouncilMode::LLMDeliberation in mod.rs) genuinely calls an LLM client, and render_decision (debate.rs ~306-354) folds these canned arguments' stances into real participation-weighted confidence/execution_plan for the live Co",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

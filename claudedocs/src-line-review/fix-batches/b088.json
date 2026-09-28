@@ -1,0 +1,170 @@
+{
+ "id": "b088",
+ "files": [
+  "src/harness/external_integrations.rs",
+  "src/harness/permissions.rs",
+  "src/harness/purity.rs",
+  "src/harness/query_patterns.rs",
+  "src/harness/scheduler.rs",
+  "src/harness/seb.rs",
+  "src/harness/step_counter.rs",
+  "src/harness/thread_workspace.rs",
+  "src/harness/tool_program.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/harness/external_integrations.rs:129",
+   "file": "src/harness/external_integrations.rs",
+   "line": 129,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "\"https://slack.com/api/conversations.history?channel={}&latest={}&limit=1\",",
+   "explanation": "get_document passes the same `id` for both the required `channel` parameter and the `latest` timestamp parameter, but every id this connector itself produces (via search/get_recent) is a message `ts`, not a channel id. Calling get_document with an id from this same connector will therefore fail against the real Slack API (invalid/unresolvable channel).",
+   "verify_note": "Line 129 builds the URL with `channel={}&latest={}` both bound to the single `id` argument, but every id this connector itself emits (search/get_recent use m[\"ts\"]) is a message timestamp, not a channel id, so self-produced ids will fail as the channel parameter.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/external_integrations.rs:255",
+   "file": "src/harness/external_integrations.rs",
+   "line": 255,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "\"Google Doc: {}\",",
+   "explanation": "`content` for every document returned by SlackConnector/GoogleDocsConnector/NotionConnector (search, get_document, and get_recent) is a synthesized label like \"Google Doc: <title>\" or \"Notion page: <url>\", never the document's actual text. The module's stated purpose is 'context retrieval' from these systems, but no connector ever fetches real content, so downstream context injection gets a useless placeholder instead of real data.",
+   "verify_note": "GoogleDocsConnector (line 255/287/323, format!(\"Google Doc: {}\", name)) and NotionConnector (format!(\"Notion page: {}\", url)) do synthesize placeholder content instead of fetching real text, but the finding overstates by including SlackConnector \u2014 its search/get_document/get_recent all set content to the real `m[\"text\"]` message body, so the \"every document\"/\"SlackConnector\" part of the claim is f",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/external_integrations.rs:235",
+   "file": "src/harness/external_integrations.rs",
+   "line": 235,
+   "severity": "medium",
+   "category": "security",
+   "code": "\"https://www.googleapis.com/drive/v3/files?q=name+contains+'{}'&pageSize={}&fields=files(id,name,mimeType,modifiedTime,webViewLink)\",",
+   "explanation": "The Drive API `q` query embeds `query` inside single quotes using only URL-percent-encoding (urlencoding::encode), which protects the URL but not the Drive query-language syntax; a query containing a literal `'` (decoded server-side) can break out of the quoted string and inject arbitrary Drive query clauses.",
+   "verify_note": "Line 235 embeds `query` into the Drive `q` parameter inside single quotes using only urlencoding::encode, which protects URL syntax but not Drive query-language syntax; a literal `'` in the decoded query breaks out of the quoted string.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/permissions.rs:314",
+   "file": "src/harness/permissions.rs",
+   "line": 314,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": ".filter(|h| other.allowed_hosts.contains(h))",
+   "explanation": "PermissionSet::intersect() treats an empty allowed_hosts/readable_env (documented as \"all allowed\") as a literal empty set when filtering, so intersecting an unrestricted side with a restricted side always collapses the result back to empty (\"all allowed\") instead of narrowing to the restricted list \u2014 the opposite of what \"intersection of permissions\" promises; the same bug pattern repeats for readable_env at lines 317-322. No production caller currently exercises intersect(), and the existing unit test doesn't cover this host/env case, so it went undetected.",
+   "verify_note": "Read intersect() at permissions.rs:290-333: the 'if both empty -> keep empty' guard at 331-333 is a no-op (filtering an empty iterator already yields empty), so any asymmetric case (one side empty/unrestricted, other restricted) also filters down to empty ('all allowed') instead of narrowing. Confirmed no production caller (only the test at line 433, which never exercises allowed_hosts/readable_en",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/permissions.rs:362",
+   "file": "src/harness/permissions.rs",
+   "line": 362,
+   "severity": "low",
+   "category": "logic-error",
+   "code": ".chain(other.allowed_hosts.iter())",
+   "explanation": "union() is documented to expand permissions, but chaining allowed_hosts/readable_env means that if one side is empty (\"all allowed\") and the other lists specific values, the union becomes the specific (narrower) list instead of staying unrestricted \u2014 the opposite of \"union expands permissions\"; same pattern for readable_env at lines 365-370. This fails closed rather than open, so it is lower risk than the intersect() bug, but it is untested and unused by any production caller.",
+   "verify_note": "union() at permissions.rs:359-370 chains allowed_hosts/readable_env with no empty-side special-casing, so unioning an unrestricted (empty) side with a restricted list yields the restricted list, narrowing rather than expanding; confirmed unused in production (only test caller at line 445, which also doesn't exercise these fields).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/purity.rs:161",
+   "file": "src/harness/purity.rs",
+   "line": 161,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "self.actions.iter().filter(|a| a.allowed).count() as u32",
+   "explanation": "mutation_count() is documented as \"the number of mutations performed\", but record_action() marks allowed:true for every successfully verified action including pure reads (\"read\", \"ls\", \"grep\"), so this counts all recorded actions, not mutations; the module's own test wasm_sandbox_allows_read asserts mutation_count()==1 after only a read, and ObserveOnly's override (always 0) is inconsistent with this behavior for the other three sandbox levels (lines 197-200, 228-231).",
+   "verify_note": "Line 161's filter counts every allowed RecordedAction, and record_action() always sets allowed:true regardless of action type, so mutation_count() counts reads too; this is directly proven by the module's own test wasm_sandbox_allows_read (lines 328-333) which asserts mutation_count()==1 after only a 'read' action, while ObserveOnly's override (lines 258-259) hardcodes 0, confirming the inconsiste",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/query_patterns.rs:253",
+   "file": "src/harness/query_patterns.rs",
+   "line": 253,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "search_start = actual_pos + 4 + after_join.len() - end;",
+   "explanation": "This advancement formula is supposed to move search_start just past the just-extracted table name, but it actually jumps to (roughly) the end of the whole remaining query string, so any JOIN clause after the first one in a multi-join query is silently skipped; verified by simulating the exact slicing logic against a two-JOIN query, where search_start jumps from 22 straight to 87, past the second JOIN at offset 56, so 'products' is never extracted.",
+   "verify_note": "Line 253's 'actual_pos + 4 + after_join.len() - end' uses after_join.len() (length of the whole remaining query suffix, not the table-name end), so search_start jumps almost to end-of-string; I ran the exact algorithm against a two-JOIN query (len 94) and reproduced search_start=88, skipping the second JOIN entirely and extracting only 'users'.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/scheduler.rs:48",
+   "file": "src/harness/scheduler.rs",
+   "line": 48,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "pub fn cancel(&self, job_id: &str) {\n    self.locks\n        .lock()\n        .expect(\"scheduler lock poisoned\")\n        .remove(job_id);\n}",
+   "explanation": "The dedup guard is presence-in-a-shared-`HashSet`, not a token tied to a specific loop instance: if `cancel(id)` is called and `spawn_interval(id, ...)` is called again immediately, the new call re-inserts `id` before the old loop's still-pending tick re-checks `locks.contains(&id)` (line 41), so the old loop sees the id present again and does not break \u2014 leaving two concurrent interval loops running under the same `job_id`. This primitive is currently only used with a single spawn-no-cancel call site in `hsm_a2a_adapter.rs`, so the race is latent rather than triggered today.",
+   "verify_note": "The dedup-guard race is confirmed exactly as described (HashSet insert/remove, tick recheck at line 41), but the quoted cancel() function is at line 48, not 30. Only call site is hsm_a2a_adapter.rs:207-208, a single spawn with no matching .cancel() anywhere in the live repo, so the race is real but unexercised, matching the finding's own 'latent' framing.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/seb.rs:123",
+   "file": "src/harness/seb.rs",
+   "line": 123,
+   "severity": "high",
+   "category": "security",
+   "code": "denied: vec![],",
+   "explanation": "`CertificateScope::read_only()` \u2014 the intended safest built-in preset \u2014 clears the filesystem `denied` list entirely while keeping `readable: [\"/\"]`, so it drops the `/etc, /var, /usr, /boot, /sys, /proc` protection that `FilesystemScope::default()` provides; a read-only certificate can read any file on disk the process can access. `full_access()` also clears `denied`, but that is expected for a full-access preset \u2014 doing the same for `read_only()` looks like a copy/paste of that pattern into the wrong preset.",
+   "verify_note": "seb.rs:123 confirmed exactly \u2014 read_only() sets filesystem.denied: vec![] while readable: [\"/\"] stays, and can_read/can_write only exclude paths matched by scope.filesystem.denied (no reference to FilesystemScope::default()'s blocklist), so a 'read-only' certificate can read /etc, /var, /usr, /boot, /sys, /proc that the default scope protects.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/seb.rs:873",
+   "file": "src/harness/seb.rs",
+   "line": 873,
+   "severity": "high",
+   "category": "security",
+   "code": "fn compute_hmac(secret: &[u8], message: &str) -> String {",
+   "explanation": "This is not HMAC: it computes SHA256(secret || message), a naive Merkle-Damgard concatenation that is vulnerable to length-extension forgery, yet it is used as the cryptographic signature for `CapabilityCertificate` in a module whose whole purpose is certificate-bound execution authority. Grep confirms `cert.signature` is written by `issue_certificate` but never re-verified anywhere in this crate, so today it is inert cosmetic 'proof', which is itself misleading \u2014 anyone extending SEB to check signatures later will inherit a forgeable primitive.",
+   "verify_note": "seb.rs:873 confirmed exactly \u2014 hasher.update(secret) then hasher.update(message.as_bytes()) is literal SHA256(secret||message), not a real HMAC, and is vulnerable to length-extension. cert.signature is set once in issue_certificate (line 449) and verify_tool (line 623) checks only expiry, revocation, and tool scope \u2014 grep across the crate shows no other reference to .signature, so it is genuinely ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/step_counter.rs:70",
+   "file": "src/harness/step_counter.rs",
+   "line": 70,
+   "severity": "low",
+   "category": "misleading",
+   "code": "duration_ms: 0,",
+   "explanation": "`StepRecord.duration_ms` is unconditionally hardcoded to 0 in `record_step` and is never updated with the step's actual elapsed time anywhere in this file, so any consumer of `StepCounter::history()` that inspects `duration_ms` for timing/perf purposes will always see zero regardless of real duration.",
+   "verify_note": "step_counter.rs:70 confirmed exactly \u2014 duration_ms is unconditionally 0 and nothing in the file ever measures elapsed time. Additional context: StepCounter::record_step has no callers anywhere in the live repo outside its own #[cfg(test)] module, so this currently affects a dead feature rather than any live consumer, but the defect itself is real as described.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/thread_workspace.rs:178",
+   "file": "src/harness/thread_workspace.rs",
+   "line": 178,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "fn canonicalize_existing_or_parent(path: &Path) -> Result<PathBuf, String> {\n    if path.exists() {\n        return path\n            .canonicalize()\n            .map_err(|e| format!(\"canonicalize path {}: {e}\", path.display()));\n    }\n    le",
+   "explanation": "Unlike the equivalent walker in `seb.rs` (`resolved_scope_path`, which loops up through every missing ancestor), this only canonicalizes the immediate parent; if a tool asks to write a new file under a not-yet-existing intermediate directory (e.g. `new_subdir/file.txt`), `parent.canonicalize()` fails because that parent doesn't exist either, and `resolve_tool_fs_path` returns an error instead of validating the path against the workspace root. This is fail-closed (safe) but silently blocks legitimate nested-new-file writes inside the workspace.",
+   "verify_note": "thread_workspace.rs:178 confirmed exactly \u2014 canonicalize_existing_or_parent only walks up one level via path.parent() and errors if that parent is also missing, unlike seb.rs's resolved_scope_path (line 282) which loops through every missing ancestor; a write into a not-yet-existing nested subdirectory hits this and fails closed, exactly as claimed.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/thread_workspace.rs:269",
+   "file": "src/harness/thread_workspace.rs",
+   "line": 269,
+   "severity": "medium",
+   "category": "can1357-style",
+   "code": "unsafe {\n    (*tr).set_harness_context(None);\n    (*tr).set_principal_scope_enforcement(false);\n}",
+   "explanation": "`HarnessTurnCleanup` stores a `&mut ToolRegistry` as a bare `usize` to dodge the `Send` bound on an enclosing async future, then dereferences it as a raw pointer in `Drop`; casting to `usize` fully erases the borrow so the compiler cannot enforce that `registry` outlives the guard. The single current call site (`enhanced_agent.rs:1740`, `&mut self.tool_registry` inside a `&mut self` method) happens to be sound, but nothing stops a future refactor \u2014 e.g. moving the guard into a spawned task or returning it \u2014 from producing a dangling-pointer dereference with no compiler warning.",
+   "verify_note": "thread_workspace.rs confirmed \u2014 the unsafe Drop block is at line 273 (not 269), and the sole call site is enhanced_agent.rs:1740 inside `pub async fn handle_message(&mut self, ...)` (line 1591), matching 'happens to be sound today'. Casting &mut ToolRegistry to a bare usize with no lifetime/PhantomData tether gives the compiler zero enforcement, so 'unjustified' is the right call, unlike finding 1",
+   "can1357_verdict": "unjustified"
+  },
+  {
+   "id": "src/harness/tool_program.rs:291",
+   "file": "src/harness/tool_program.rs",
+   "line": 291,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "total_effect = match (&total_effect, &result.effect) {\n    (EffectType::ReadOnly, other) => *other,\n    (_, EffectType::CodeExecution) => EffectType::CodeExecution,\n    (EffectType::FileModification, _) => EffectType::FileModification,\n    ",
+   "explanation": "The effect-precedence lattice is incomplete: once `total_effect` becomes `FileModification`, any later `DatabaseMutation` (or `NetworkRequest`) step falls into the `(FileModification, _) => FileModification` arm and is masked, even though `DatabaseMutation` is treated as irreversible two lines below (`rollback_available = false`). A program whose first step writes a file and whose second step mutates a database will report `total_effect: FileModification`, understating the program's most impactful/irreversible effect to any caller that gates on `ProgramResult.total_effect`.",
+   "verify_note": "tool_program.rs:291 confirmed exactly \u2014 once total_effect becomes FileModification, the (FileModification, _) => FileModification arm masks a later DatabaseMutation/NetworkRequest even though rollback_available is correctly set false two lines below. Today's only consumer (registry.rs:2278) merely formats total_effect into an audit JSON blob rather than gating on it, but the reported value is genu",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

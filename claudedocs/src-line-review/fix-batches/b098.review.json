@@ -1,0 +1,20 @@
+{
+  "batch": "b098",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/personal/persona.rs:113","verdict":"OK","note":"The section parsers match the SOUL.md format emitted by to_soul_md/to_prompt_section, and the additional proactivity parser restores its emitted percentage. Malformed/absent percentages retain the default; capabilities only restore data actually serialized."},
+    {"id":"src/pi_ai_compat/mod.rs:343","verdict":"OK","note":"For an ordered same-line tag pair, the code places only the interior in thinking, preserves text before/after as visible content, and resets the state. The byte offsets come from ASCII tag searches and are valid UTF-8 boundaries."},
+    {"id":"src/pi_tools.rs:522","verdict":"OK","note":"DECISION is justified: this tool intentionally launches unrestricted bash, and a larger local substring list would still not form a sandbox. The options record the required executor/approval/API choice; the existing list is explicitly not treated as a security boundary."},
+    {"id":"src/prolog_embedding_bridge.rs:232","verdict":"OK","note":"The bridge now copies the engine's current fact slice into the indexer; the new accessor is read-only and the previous always-empty stub is gone."},
+    {"id":"src/prolog_engine.rs:1172","verdict":"OK","note":"Candidate evaluation now passes the actual mutation type and destructiveness value; EdgeRewiring is correctly classified as destructive because it removes low-weight edges. Matched IDs are persisted on the selected ImprovementEvent. The field is advisory metadata; it does not itself implement human approval."},
+    {"id":"src/prolog_engine.rs:1191","verdict":"OK","note":"The evaluator now checks the explicit task/candidate intent and fails closed if absent; the negative predicate is the actual negation of the matching substring check."},
+    {"id":"src/prolog_engine.rs:182","verdict":"OK","note":"The existing threshold values and behavior are unchanged; constants name each cutoff and the comment no longer claims an unsupported intentional policy. The choice to unify or distinguish them is recorded for the owner."},
+    {"id":"src/prolog_engine.rs:1123","verdict":"OK","note":"Each mutation candidate is evaluated against its computed novelty score; applicability is recorded without changing candidate ordering or score weights."},
+    {"id":"src/prolog_engine.rs:1179","verdict":"OK","note":"Both task-level and candidate-level checks receive the actual final intent; missing context fails closed."},
+    {"id":"src/prolog_engine.rs:1184","verdict":"OK","note":"Each candidate supplies its concrete MutationType name, matching the representation used when task-specific skills are distilled."},
+    {"id":"src/reasoning_braid.rs:373","verdict":"OK","note":"The standard JW query names now populate jw_findings, and the resulting findings have a dedicated JW Economy prompt section instead of being mislabeled as topology."},
+    {"id":"src/rlm.rs:716","verdict":"OK","note":"Critic and Explorer now pass their own roles into the same dispatcher, making role-specific prompt and heuristic selection reachable from execute()."},
+    {"id":"src/rlm.rs:822","verdict":"OK","note":"The counters increment on each lookup and are read from atomics; load_state restores the persisted totals. get retains its public shared-reference signature, avoiding the initial mutable-signature risk."},
+    {"id":"src/rlm_v2/executor.rs:54","verdict":"OK","note":"The escaped literal pipe lets the Rust regex match the intended curl/wget pipeline shapes in serialized parameters. Regex compile failures still use literal matching. This repairs the named configured pattern without claiming a general shell sandbox."}
+  ]
+}

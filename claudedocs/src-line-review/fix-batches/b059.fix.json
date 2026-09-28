@@ -1,0 +1,91 @@
+{
+  "batch": "b059",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/hitl_scheduler.rs:835",
+      "status": "FIXED",
+      "change": "Clamped optional PUT risk_threshold values to [0,1], matching the POST preference path.",
+      "invariant": "Decision risk scores and configured thresholds share the same closed unit interval.",
+      "note": "None continues to preserve the existing threshold."
+    },
+    {
+      "id": "src/company_os/hitl_scheduler.rs:99",
+      "status": "FIXED",
+      "change": "Removed the stale forward-compatibility comment and the unnecessary struct-level dead-code allowance; documented context as load-bearing for decision_shape.",
+      "invariant": "Context contributes to the shape-bound gate used by should_pause and record_override.",
+      "note": "Repository references confirm the context is actively read."
+    },
+    {
+      "id": "src/company_os/http_companies.rs:1098",
+      "status": "FIXED",
+      "change": "Propagated the governance-event insert failure as an HTTP 500 before committing the DRI synchronization transaction.",
+      "invariant": "A successful response requires both DRI synchronization and its governance receipt to commit.",
+      "note": "The shared transaction aborts on insert failure."
+    },
+    {
+      "id": "src/company_os/http_companies.rs:2610",
+      "status": "FIXED",
+      "change": "Replaced unwrap_or(0) with an explicit nested bootstrap error in the 201 response; partial bootstrap failures no longer claim zero imports.",
+      "invariant": "Company creation commits before optional skill bootstrap, so bootstrap failure is surfaced without pretending the company row rolled back.",
+      "note": "The response says bootstrap may be partial because skill rows are written before all later steps finish."
+    },
+    {
+      "id": "src/company_os/http_companies.rs:3757",
+      "status": "FIXED",
+      "change": "Propagated the distinct-task spend query error through db_err_json.",
+      "invariant": "Spend summary is not returned when a required spend query fails.",
+      "note": "The endpoint now fails rather than reporting a fabricated zero."
+    },
+    {
+      "id": "src/company_os/http_companies.rs:3762",
+      "status": "FIXED",
+      "change": "When trailing-seven-day spend is zero, projected monthly spend now uses the trailing-30-day total instead of lifetime spend.",
+      "invariant": "The projection is based on a bounded recent window when the weekly extrapolation has no signal.",
+      "note": "Both totals are read in the same tenant transaction."
+    },
+    {
+      "id": "src/company_os/http_companies.rs:4012",
+      "status": "NEEDS_CROSS_FILE",
+      "change": "Aligned numerator and denominator to the same rolling 14-day window and return null when there are no resolved operations.",
+      "invariant": "Cost per resolved operation is undefined when the denominator is zero; null communicates that state without inventing a zero-cost result.",
+      "note": "Update web/company-console/app/lib/hsm-api-types.ts cost_per_resolved_operation from number to number | null. The UI already checks for != null before formatting."
+    },
+    {
+      "id": "src/company_os/http_companies.rs:2924",
+      "status": "FIXED",
+      "change": "Propagated a failed bootstrap governance-event insert from bootstrap_company_skills; create_company reports it in the bootstrap error object.",
+      "invariant": "Governance receipt persistence is part of successful skills bootstrap, and persistence errors must reach the caller.",
+      "note": "Earlier imported skills may already be persisted; the response labels the failure partial and omits an inaccurate imported count."
+    },
+    {
+      "id": "src/company_os/http_companies.rs:3480",
+      "status": "FIXED",
+      "change": "Propagated issue-label insert errors with the failing label slug in the response diagnostic.",
+      "invariant": "ON CONFLICT DO NOTHING handles duplicates; other database errors abort and identify the failing label.",
+      "note": "The transaction's trailing read still runs only after every insert succeeds."
+    },
+    {
+      "id": "src/company_os/http_companies.rs:4010",
+      "status": "FIXED",
+      "change": "Named the setup-completion denominator EXPECTED_CONNECTOR_COUNT and documented its historical basis and review condition.",
+      "invariant": "The fixed target is an intentional product baseline rather than the live catalog size.",
+      "note": "No value change was made."
+    },
+    {
+      "id": "src/company_os/http_companies.rs:5060",
+      "status": "FIXED",
+      "change": "Kept graceful empty-history fallback but logged DB failure with company and thread identifiers.",
+      "invariant": "History enrichment is best-effort for this call path; the failure must remain observable in logs.",
+      "note": "No SQL or user-visible history behavior changed."
+    },
+    {
+      "id": "src/company_os/http_companies.rs:5188",
+      "status": "FIXED",
+      "change": "Kept the diagnostic transcript insert best-effort and added a contextual warning on failure.",
+      "invariant": "This typed-controller diagnostic is supplementary transcript data, not an authority or business-ledger write.",
+      "note": "The warning includes company and thread identifiers."
+    }
+  ],
+  "compile_risks": "No compile run in this batch. cost_per_resolved_operation now serializes as number|null and has the recorded TypeScript type follow-up. No tests were run."
+}

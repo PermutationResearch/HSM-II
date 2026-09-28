@@ -1,0 +1,206 @@
+{
+ "id": "b031",
+ "files": [
+  "src/company_os/agent_channel.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/agent_channel.rs:217",
+   "file": "src/company_os/agent_channel.rs",
+   "line": 217,
+   "severity": "medium",
+   "category": "security",
+   "code": "pub fn channel_message_signing_payload(",
+   "explanation": "The signed payload leaves out attachment_refs, the task/run/bead scope and deliver_at, even though the author knows all of them at signing time, which contradicts the rationale in the doc comment. Those fields of a \"verified\" signed message are unauthenticated, and whoever relays the send can change them.",
+   "verify_note": "channel_message_signing_payload (line 217) covers only body/channel_id/idempotency_key/reply_to_message_id/sender, leaving attachment_refs, task/run/bead scope, and deliver_at (all caller-supplied params to the same send call) outside the signature. Note: the doc's stated rationale only explains excluding DB-assigned sequence/created_at, so 'contradicts the rationale' overstates it slightly, but t",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_channel.rs:1284",
+   "file": "src/company_os/agent_channel.rs",
+   "line": 1284,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if pending >= MAX_PENDING_MESSAGES_PER_CHANNEL {",
+   "explanation": "The pending count is every un-acked, non-hidden message in the channel's whole history, with no age bound and including not-yet-due messages that readers cannot see in order to ack. A broadcast or task_thread channel with no designated ackers, or one filled with far-future `deliver_at` sends (which have no upper bound), permanently refuses every further send after 2000 messages.",
+   "verify_note": "The pending-count query (lines ~1260-1283) has no deliver_at or age filter and counts any message with no ack row from any principal; no automatic expiry job was found (only a manual 'expire' moderation action), so unacked or far-future-dated sends can permanently pin a channel at the 2000 cap with no self-healing path.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_channel.rs:1676",
+   "file": "src/company_os/agent_channel.rs",
+   "line": 1676,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "VALUES ($1, $2, $3, GREATEST($4, 0))",
+   "explanation": "`through_seq` has no upper bound against the channel's next_seq, and the cursor can only move forward. One bad value (such as i64::MAX) permanently fixes the principal's cursor past every future message, and admission_control's `GREATEST(head_sequence - delivered_through, 0)` then reports zero delivery lag for that principal forever.",
+   "verify_note": "advance_cursor_tx only applies `GREATEST($4,0)` (line 1676) with no upper bound against next_seq, and post_cursor (line 2566) passes client-supplied `body.through_seq: i64` straight through; admission_control.rs:793 does compute `GREATEST(head_sequence - delivered_through, 0)` exactly as claimed, so one oversized through_seq permanently zeroes the reported lag.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_channel.rs:1831",
+   "file": "src/company_os/agent_channel.rs",
+   "line": 1831,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "WHERE m.company_id = $1 AND m.channel_id = $2 AND m.created_at < $3",
+   "explanation": "Overdue age is measured from created_at, not deliver_at. A delayed message that becomes visible after the `older_than` window is reported as an overdue ack the moment it is delivered, before any reader could have seen it.",
+   "verify_note": "overdue_acks_page (line 1831) compares `m.created_at < $3` (the cutoff) while separately gating visibility on `m.deliver_at <= clock_timestamp()`; a delayed message's created_at is stamped at send time, so if the delivery delay exceeds the overdue window it is reported overdue the instant it becomes visible.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_channel.rs:2128",
+   "file": "src/company_os/agent_channel.rs",
+   "line": 2128,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "resolve_principal_tx(&mut tx, company_id, headers, claimed.unwrap_or(\"\"), \"agent\").await?;",
+   "explanation": "The GET handlers (channels, messages, overdue, presence) go through the stamping `resolve_principal_tx`, so every poll updates `last_used_at` and, through the principal-token update trigger, appends an immutable authority event. `resolve_principal_read_only_tx` exists precisely for read lanes.",
+   "verify_note": "get_channels/get_messages/get_overdue/get_presence (lines 2205, 2525, 2711, 2807) all call resolve_actor -> resolve_principal_tx (line 2128), the stamping variant; work_package_governance.rs:840 documents resolve_principal_read_only_tx as existing 'while deliberately omitting last_used_at DML', and migration 20260810420000 explicitly states 'authority event sourcing now records that update' when p",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_channel.rs:2712",
+   "file": "src/company_os/agent_channel.rs",
+   "line": 2712,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let cutoff = Utc::now() - ChronoDuration::seconds(q.older_than_secs.unwrap_or(0).max(0));",
+   "explanation": "In chrono 0.4.43, `TimeDelta::seconds` panics above i64::MAX/1000 and `DateTime - TimeDelta` panics on overflow. A GET with `older_than_secs=10000000000000` therefore panics the handler, since the value is only floored and never capped.",
+   "verify_note": "Cargo.lock pins chrono 0.4.43, whose TimeDelta::seconds panics above i64::MAX/1000 (verified in vendored source) and whose `DateTime - TimeDelta` impl is documented to 'Panic if the resulting date would be out of range'; `older_than_secs` (line 2712) is only floored at 0, never capped, so an extreme query value panics the handler (via one mechanism or the other) rather than crashing the whole proc",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_channel.rs:186",
+   "file": "src/company_os/agent_channel.rs",
+   "line": 186,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// When the message becomes visible to readers. Equal to `created_at`",
+   "explanation": "`created_at` defaults to `now()` (transaction start) while `deliver_at` is `COALESCE($16, clock_timestamp())` at insert time. For an immediate send the two are not equal, and they diverge further after lock waits or in a caller-owned transaction.",
+   "verify_note": "The migration defines `created_at TIMESTAMPTZ NOT NULL DEFAULT now()` (transaction-start time) while the INSERT binds deliver_at as `COALESCE($16, clock_timestamp())` (statement-execution time); several prior statements (advisory locks, rate-limit check, sequence UPDATE, receipt insert) run in between, so for an immediate send the two values are not actually guaranteed equal as the doc comment (li",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_channel.rs:660",
+   "file": "src/company_os/agent_channel.rs",
+   "line": 660,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// durable creator; an HTTP/admin wrapper may add an explicit owner/admin path",
+   "explanation": "The HTTP owner/admin path already exists in `post_member` (lines 2371-2379), and it duplicates this function's kind check, insert and receipt instead of calling it; that duplication is how the receipt payloads drifted.",
+   "verify_note": "add_named_channel_member's doc (line 660) anticipates an HTTP/admin wrapper; post_member (lines ~2340-2432) is exactly that wrapper but re-implements its own owner/admin authorization query, its own INSERT, and its own receipt rather than calling add_named_channel_member_of_kind \u2014 and that duplication is precisely why post_member's receipt is missing principal_kind (finding 9).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_channel.rs:766",
+   "file": "src/company_os/agent_channel.rs",
+   "line": 766,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub async fn list_channels(",
+   "explanation": "The only callers are tests, yet the doc calls this the Console discovery projection. The Console GET uses `list_channels_for_principal`; this unfiltered variant would expose private direct and named channels if anyone wired it up.",
+   "verify_note": "grep across the live repo's src/crates/tests shows list_channels (line 766) is called only by its own module's tests (lines 3285, 3294); the Console route get_channels (line 2196) uses list_channels_for_principal instead, exactly as claimed.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_channel.rs:823",
+   "file": "src/company_os/agent_channel.rs",
+   "line": 823,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "let has_bytes = item.get(\"bytes\").is_some() || item.get(\"data\").is_some();",
+   "explanation": "The \"references only, never inline bytes\" rule blocks just two key names and bounds nothing by size. Inline payloads under any other key, or an arbitrarily long `ref` string, pass, so attachment_refs sidesteps MAX_BODY_CHARS.",
+   "verify_note": "validate_attachments (line 823) only rejects items with a `bytes` or `data` key; the migration's only size-related constraint is `jsonb_array_length(attachment_refs) <= 32` (no octet/char length check anywhere), so an item like `{\"ref\":\"<huge string>\"}` or `{\"ref\":\"x\",\"payload\":\"<huge>\"}` passes and bypasses MAX_BODY_CHARS (16384, enforced only on `body`).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_channel.rs:833",
+   "file": "src/company_os/agent_channel.rs",
+   "line": 833,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "fn idempotent_request_matches(",
+   "explanation": "The replay fingerprint does not include `deliver_at`. A retry under the same key with a different delivery time is reported as the same request and silently returns the original schedule instead of the documented refusal for a different request.",
+   "verify_note": "idempotent_request_matches (line 833) and its call site (line 1219) never pass or compare `deliver_at`; a retry under the same idempotency_key with a different deliver_at matches on every other field and silently returns the original message (`Ok((existing,false))`) instead of the 'different request' Refused path.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_channel.rs:1249",
+   "file": "src/company_os/agent_channel.rs",
+   "line": 1249,
+   "severity": "low",
+   "category": "misleading",
+   "code": "// idempotency conflict undoes this, keeping sequences gapless.",
+   "explanation": "Idempotency conflicts are resolved before this allocation (lines 1211-1233), so no idempotency rollback ever undoes it. The refusals that follow allocation are the pending-cap and signature checks.",
+   "verify_note": "The idempotency-conflict check (fetch existing by idempotency_key, lines ~1211-1229) already returns/errors before reaching the sequence UPDATE at line 1249, so it can never be what 'undoes' that allocation; the actual post-allocation refusals are the pending-cap check (line 1284) and the signature checks (~1360s), which do roll back the transaction and can in fact leave sequence gaps, contradicti",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_channel.rs:1890",
+   "file": "src/company_os/agent_channel.rs",
+   "line": 1890,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub async fn overdue_acks(",
+   "explanation": "This \"compatibility wrapper for callers\" has no production callers in src, crates or tests; only this module's own unit tests use it.",
+   "verify_note": "overdue_acks (line 1890) has no callers anywhere in src/crates except this module's own tests (lines 4195, 4224, 4228); no HTTP route or other module references it.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_channel.rs:1940",
+   "file": "src/company_os/agent_channel.rs",
+   "line": 1940,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "heartbeat_tx_with_receipt(tx, company_id, channel_id, principal, ttl_secs, now)",
+   "explanation": "`heartbeat_tx` drops `receipt_needed`, so presence heartbeats from the model tool (through the pool `heartbeat`) never produce the first-appearance or return-after-expiry receipt that the doc on `heartbeat_tx_with_receipt` describes. Only the HTTP route emits it.",
+   "verify_note": "heartbeat_tx (line 1931-1940) discards `HeartbeatMutation.receipt_needed`, keeping only expires_at; src/tools/agent_channel_tool.rs (the model-visible tool) imports and calls the pool `heartbeat()` at lines 338/389/446 (even as `let _ = heartbeat(...)`), so its heartbeats never emit the presence receipt. post_heartbeat (line 2763) is the only caller that reads `heartbeat.receipt_needed` and emits ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_channel.rs:2428",
+   "file": "src/company_os/agent_channel.rs",
+   "line": 2428,
+   "severity": "low",
+   "category": "copy-paste",
+   "code": "\"member\": member,",
+   "explanation": "The HTTP membership receipt leaves out `principal_kind`, which the library path records under the same `company_os.channel_membership.v1` schema (line 737). A human or service seat added over HTTP therefore has no kind in its governance evidence.",
+   "verify_note": "post_member's receipt payload (line 2428) is `{schema, channel_id, member}` with no principal_kind, while add_named_channel_member_of_kind's receipt (line 737) includes `\"principal_kind\": principal_kind` under the identical `company_os.channel_membership.v1` schema.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_channel.rs:2595",
+   "file": "src/company_os/agent_channel.rs",
+   "line": 2595,
+   "severity": "low",
+   "category": "misleading",
+   "code": "let actor = resolve_actor(pool, company_id, &headers, claimed).await?;",
+   "explanation": "The doc comment (and http_ops line 1192) says the ack route is \"one transaction on one connection\". In fact the actor is resolved in a separate earlier transaction, outside the authority lock and snapshot; post_message and post_cursor do the same.",
+   "verify_note": "post_ack (line 2595) calls `resolve_actor(pool, ...)` before `begin_tenant_transaction`, and resolve_actor itself opens/commits its own separate `pool.begin()` transaction (line ~2125); this is a second connection/transaction ahead of and outside the authority-lock transaction, directly contradicting the doc's 'one transaction on one connection' claim. post_message (line 2456) and post_cursor (lin",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_channel.rs:2750",
+   "file": "src/company_os/agent_channel.rs",
+   "line": 2750,
+   "severity": "low",
+   "category": "slop",
+   "code": "let _body_actor = resolve_actor(pool, company_id, &headers, body.actor.as_deref()).await?;",
+   "explanation": "This opens a whole extra transaction (and stamps token usage) only to throw the resolved actor away; the heartbeat is attributed to the revalidated admission actor instead. Sibling routes do the reverse and use `resolve_actor`'s result, so how the actor is derived is inconsistent across the file.",
+   "verify_note": "post_heartbeat (line 2750) computes `_body_actor` via a full resolve_actor call (its own transaction, stamping last_used_at per the mutating verify_principal_token_tx) and discards it, then attributes the heartbeat to the separately-derived `actor` from revalidate_mutation_admission_tx.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_channel.rs:3637",
+   "file": "src/company_os/agent_channel.rs",
+   "line": 3637,
+   "severity": "low",
+   "category": "misleading",
+   "code": "async fn queue_cap_refuses_before_receipt_or_sequence_promotion(pool: PgPool) {",
+   "explanation": "The test asserts only `Err(Refused)`. It checks neither the receipt count nor next_seq, and the code actually allocates the sequence before the cap check and relies on rollback, so the name promises something the test does not verify.",
+   "verify_note": "queue_cap_refuses_before_receipt_or_sequence_promotion (line 3637) asserts only `matches!(err, Err(ChannelError::Refused(_)))`, with no assertion on receipt_count or next_seq; the code does allocate `seq` before the pending-cap check (line ~1249 vs 1284) and relies on the caller's transaction rollback to undo it, which the test never verifies.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

@@ -1,0 +1,77 @@
+{
+  "batch": "b018",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/bin/hsm_meta_harness.rs:85",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the finding or accurately describes current behavior. I checked the changed flag, error, path, index, and signal-handling call paths and found no incompatible in-batch caller."
+    },
+    {
+      "id": "src/bin/hsm_meta_harness.rs:95",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the finding or accurately describes current behavior. I checked the changed flag, error, path, index, and signal-handling call paths and found no incompatible in-batch caller."
+    },
+    {
+      "id": "src/bin/hsm_meta_harness.rs:682",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the finding or accurately describes current behavior. I checked the changed flag, error, path, index, and signal-handling call paths and found no incompatible in-batch caller."
+    },
+    {
+      "id": "src/bin/hsm_meta_harness.rs:716",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the finding or accurately describes current behavior. I checked the changed flag, error, path, index, and signal-handling call paths and found no incompatible in-batch caller."
+    },
+    {
+      "id": "src/bin/hsm_native_eval.rs:137",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the finding or accurately describes current behavior. I checked the changed flag, error, path, index, and signal-handling call paths and found no incompatible in-batch caller."
+    },
+    {
+      "id": "src/bin/hsm_otel_ledger_backfill.rs:94",
+      "verdict": "OK",
+      "note": "The pagination watermark and exporter flush failure are owned by otel_projection.rs, outside this batch. Both exact API changes are recorded and a caller-only workaround would remain incorrect."
+    },
+    {
+      "id": "src/bin/hsm_otel_ledger_backfill.rs:104",
+      "verdict": "OK",
+      "note": "The pagination watermark and exporter flush failure are owned by otel_projection.rs, outside this batch. Both exact API changes are recorded and a caller-only workaround would remain incorrect."
+    },
+    {
+      "id": "src/bin/hsm_outer_loop.rs:42",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the finding or accurately describes current behavior. I checked the changed flag, error, path, index, and signal-handling call paths and found no incompatible in-batch caller."
+    },
+    {
+      "id": "src/bin/hsm_outer_loop.rs:166",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the finding or accurately describes current behavior. I checked the changed flag, error, path, index, and signal-handling call paths and found no incompatible in-batch caller."
+    },
+    {
+      "id": "src/bin/hsm_outer_loop.rs:253",
+      "verdict": "INCOMPLETE",
+      "note": "The original edit applied structured filters after the selected query, but skipped them when FTS was supplied and limited candidates to max(limit*20, 500), so valid matches beyond the window can still be lost.",
+      "repair": "Removed the `fts.is_none()` guard so FTS results are also filtered by every supplied structured predicate; committed as fe15c725. Reclassified complete query/pagination semantics as NEEDS_CROSS_FILE in b018.fix.json with the exact run_store.rs change required."
+    },
+    {
+      "id": "src/bin/hsm_transcript_indexer.rs:153",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the finding or accurately describes current behavior. I checked the changed flag, error, path, index, and signal-handling call paths and found no incompatible in-batch caller."
+    },
+    {
+      "id": "src/bin/hsm_transcript_indexer.rs:135",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the finding or accurately describes current behavior. I checked the changed flag, error, path, index, and signal-handling call paths and found no incompatible in-batch caller."
+    },
+    {
+      "id": "src/bin/hsm_transcript_indexer.rs:374",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the finding or accurately describes current behavior. I checked the changed flag, error, path, index, and signal-handling call paths and found no incompatible in-batch caller."
+    },
+    {
+      "id": "src/bin/hsm_vcs_broker.rs:86",
+      "verdict": "OK",
+      "note": "The owned-file diff addresses the finding or accurately describes current behavior. I checked the changed flag, error, path, index, and signal-handling call paths and found no incompatible in-batch caller."
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "batch": "b014",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/bin/hsm_console.rs:167",
+      "verdict": "OK",
+      "note": "The owned-file diff corrects the cited message, diagnostic ordering, configuration resolution, or demo setup. The bearer guard still precedes home/database/runtime startup, while diagnostic-only exits remain usable before it."
+    },
+    {
+      "id": "src/bin/hsm_console.rs:330",
+      "verdict": "OK",
+      "note": "The owned-file diff corrects the cited message, diagnostic ordering, configuration resolution, or demo setup. The bearer guard still precedes home/database/runtime startup, while diagnostic-only exits remain usable before it."
+    },
+    {
+      "id": "src/bin/hsm_console.rs:119",
+      "verdict": "OK",
+      "note": "The owned-file diff corrects the cited message, diagnostic ordering, configuration resolution, or demo setup. The bearer guard still precedes home/database/runtime startup, while diagnostic-only exits remain usable before it."
+    },
+    {
+      "id": "src/bin/hsm_console.rs:124",
+      "verdict": "OK",
+      "note": "The owned-file diff corrects the cited message, diagnostic ordering, configuration resolution, or demo setup. The bearer guard still precedes home/database/runtime startup, while diagnostic-only exits remain usable before it."
+    },
+    {
+      "id": "src/bin/hsm_console.rs:147",
+      "verdict": "OK",
+      "note": "The owned-file diff corrects the cited message, diagnostic ordering, configuration resolution, or demo setup. The bearer guard still precedes home/database/runtime startup, while diagnostic-only exits remain usable before it."
+    },
+    {
+      "id": "src/bin/hsm_console.rs:148",
+      "verdict": "OK",
+      "note": "The owned-file diff corrects the cited message, diagnostic ordering, configuration resolution, or demo setup. The bearer guard still precedes home/database/runtime startup, while diagnostic-only exits remain usable before it."
+    },
+    {
+      "id": "src/bin/hsm_council_demo.rs:193",
+      "verdict": "OK",
+      "note": "The owned-file diff corrects the cited message, diagnostic ordering, configuration resolution, or demo setup. The bearer guard still precedes home/database/runtime startup, while diagnostic-only exits remain usable before it."
+    },
+    {
+      "id": "src/bin/hsm_council_demo.rs:302",
+      "verdict": "OK",
+      "note": "The owned-file diff corrects the cited message, diagnostic ordering, configuration resolution, or demo setup. The bearer guard still precedes home/database/runtime startup, while diagnostic-only exits remain usable before it."
+    }
+  ]
+}

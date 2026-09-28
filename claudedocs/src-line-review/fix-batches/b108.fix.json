@@ -1,0 +1,9 @@
+{
+  "batch": "b108",
+  "fixer": "codex",
+  "results": [
+    {"id":"src/vault.rs:542","status":"FIXED","change":"Open the file with O_NOFOLLOW on Unix after the metadata check so swapping the final path component to a symlink cannot redirect the read.","invariant":"The opened final component must not be a symlink; the existing byte cap still bounds reads if the file changes between stat and open.","note":"This uses the platform's existing Unix OpenOptions extension; non-Unix remains governed by the platform-specific owner support contract."},
+    {"id":"src/world_controller.rs:2","status":"DECISION","change":"No source change; WorldController is publicly re-exported despite having no in-repository callers.","invariant":"Removing a public type may break downstream crates even though this checkout does not use it.","note":"Options: retain as supported API; deprecate then remove in a planned breaking release; or wire it into an approved controller lifecycle."}
+  ],
+  "compile_risks":"Unix-only OpenOptionsExt is cfg-gated; no signature changes. Final compile checkpoint pending."
+}

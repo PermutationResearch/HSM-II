@@ -1,0 +1,98 @@
+{
+ "id": "b078",
+ "files": [
+  "src/company_os/work_package_api.rs",
+  "src/company_os/workflow_economics/pilot_metrics.rs",
+  "src/company_os/workflow_economics/sensitivity.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/work_package_api.rs:2751",
+   "file": "src/company_os/work_package_api.rs",
+   "line": 2751,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "super::event_signatures::SignatureError::Db(db) => (",
+   "explanation": "Any sqlx::Error surfaced from register_signing_key_tx is unconditionally mapped to HTTP 409 Conflict (line 2752) instead of the 500-style db_err used elsewhere in this file, so a genuine database/connectivity failure during signing-key registration would be reported to the caller as a business-logic conflict rather than an infrastructure error.",
+   "verify_note": "register_signing_key_with_algorithm_tx propagates any sqlx::Error via `?` through the blanket `impl From<sqlx::Error> for SignatureError` (event_signatures.rs:103-107) into SignatureError::Db, so pool timeouts, dropped connections, and serialization failures are indistinguishable from the genuine unique-key/key_id conflicts at that INSERT; the match arm at work_package_api.rs:2751-2754 maps all of",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/work_package_api.rs:2960",
+   "file": "src/company_os/work_package_api.rs",
+   "line": 2960,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"work_packages:principal_tokens\",",
+   "explanation": "This literal scope string (also reused verbatim at line 3053) is passed to governance_context_tx, which looks up a matching delegation for it, but it is not one of the SCOPE_* constants in known_scopes(), and create_delegation refuses to grant any delegation for a scope outside that list. So the delegation field on every principal-token revoke/rotate governance receipt can never reflect a real delegation, unlike every other receipt in this file which uses a real SCOPE_* constant.",
+   "verify_note": "\"work_packages:principal_tokens\" (lines 2960 and 3053) is absent from known_scopes()'s 19 SCOPE_* constants, and create_delegation (work_package_api.rs ~1832) explicitly rejects any scope not in that list, so delegation_for_scope_tx can never match a delegation for it and the receipt's delegation field is permanently degenerate for every principal-token revoke/rotate. This is audit-metadata noise,",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/work_package_api.rs:7115",
+   "file": "src/company_os/work_package_api.rs",
+   "line": 7115,
+   "severity": "low",
+   "category": "copy-paste",
+   "code": "(if depth == 3 { \"builder\" } else { \"deeper\" }, below),",
+   "explanation": "At sub-delegation depth 4 (and the deliberately-refused depth-5 attempt) the grantor display name passed into the test's grant() helper is the literal string \"deeper\" instead of the actual agent name at that position in the chain (e.g. \"deep3\"), so the resulting row's denormalized `grantor` text column never matches any real agent name. This is inert to the invariants the test actually asserts, since `company_delegations_guard_subdelegation` (migrations/20260807110000) validates authority via `grantor_id`/`grantee_id` and the `reports_to` graph, never the `grantor` text column, but it is unadapted copy-paste test data (should have been `format!(\"deep{}\", depth-1)` or similar) that would mislead anyone reading the resulting rows.",
+   "verify_note": "Line 7115 matches verbatim; grantor.0 (\"deeper\" for depth>3) is bound straight into the grantor TEXT column while grantor.1 carries the correct UUID into grantor_id, and migrations/20260807110000__company_delegation_subdelegation.sql's guard trigger checks only grantor_id/grantee_id via company_agent_is_descendant, never the grantor text column, so the mislabeled text is inert to the test's assert",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workflow_economics/pilot_metrics.rs:270",
+   "file": "src/company_os/workflow_economics/pilot_metrics.rs",
+   "line": 270,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "AND a.subject_id = t.task_id::text",
+   "explanation": "The human_interventions subquery is correlated on t.task_id, not t.run_id, so when a task has multiple runs in the window (retries/recoveries, which this same module's evidence.rs models explicitly), every one of that task's run-rows gets the identical full approval count; AVG(human_interventions) over the arm then over-weights tasks with more retries instead of measuring interventions per execution.",
+   "verify_note": "The migration for agent_run_traces (20260507000000__agent_run_traces.sql) states one row per run with a nullable, non-unique task_id, and evidence.rs models retries/recoveries producing distinct run_ids for the same task_id; the subquery at line 270 correlates on t.task_id rather than t.run_id, so a multi-run task gets its identical approval count replicated across every one of that task's rows be",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workflow_economics/pilot_metrics.rs:281",
+   "file": "src/company_os/workflow_economics/pilot_metrics.rs",
+   "line": 281,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "AND rec.failed_task_id = t.task_id",
+   "explanation": "Like the human_interventions join above, recovery_seconds is correlated on the run's task_id rather than the run itself, so a task with several runs in the window (e.g. after a recovery/retry) has the same recovery duration replicated onto each of that task's rows, biasing the arm's mean_recovery_seconds toward tasks with more runs rather than reflecting one recovery per affected run.",
+   "verify_note": "Same root cause as finding 2: line 281 correlates recovery_seconds on rec.failed_task_id = t.task_id instead of the run, so a task with several runs in the window gets one recovery duration duplicated onto each of its run-rows, biasing mean_recovery_seconds toward tasks with more runs rather than one recovery per affected run.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workflow_economics/pilot_metrics.rs:115",
+   "file": "src/company_os/workflow_economics/pilot_metrics.rs",
+   "line": 115,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub fn lower_is_better(self) -> bool {",
+   "explanation": "This public method is never called anywhere in src/, crates/, tests/, or benches/, and it unconditionally returns `true` for every PilotMetric variant, so it carries no actual per-metric information despite the doc comment implying direction varies by metric.",
+   "verify_note": "lower_is_better (line 115-117) unconditionally returns true, and grepping the snapshot's src/ plus the live repo's crates/, tests/, benches/, and src/ finds zero call sites anywhere (only an unrelated, differently-named lower_is_better test helper in company_resilience). Confirmed dead code with no direction information despite the doc comment.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workflow_economics/sensitivity.rs:287",
+   "file": "src/company_os/workflow_economics/sensitivity.rs",
+   "line": 287,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "completeness: base_assessment.completeness.clone(),",
+   "explanation": "Every SensitivityCell (and the EvidenceCompletenessBelowPolicy check inside evaluate_failures, line 278) reuses `base_assessment.completeness`, computed once from the un-overridden `request.contract` before the loop, instead of validating the per-cell `contract` that `apply_coordinates` just mutated with OperatorSupplied/Low-confidence overrides. So a grid cell whose axis point overrides a previously-Unknown or previously-Observed metric never sees its own completeness change: the reported completeness and the completeness-threshold failure are identical across the whole grid regardless of what each axis point actually assumed.",
+   "verify_note": "base_assessment.completeness (sensitivity.rs:258-261, computed once from the un-overridden contract) is reused verbatim at line 287 and passed into evaluate_failures at line 278, even though apply_coordinates (532-560) mutates each cell's contract inputs' value/provenance/confidence, which WorkflowEconomicsContract::validate() (workflow_economics.rs:255-340) uses to derive completeness. A per-cell",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workflow_economics/sensitivity.rs:601",
+   "file": "src/company_os/workflow_economics/sensitivity.rs",
+   "line": 601,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let volume = contract_decimal(contract, Metric::WorkflowVolume)?;",
+   "explanation": "Unlike every other check in evaluate_failures (ContributionNonPositive, MarginBelowTarget, PaybackBeyondTarget all treat a missing output as `is_none_or(...)` -> a soft failure flag), a missing WorkflowVolume or ActiveHumanReviewSecondsPerWorkflow input here propagates a hard `Err` via `?`, aborting the entire sensitivity evaluation for every cell in the grid instead of marking just this failure kind as unresolved for that cell.",
+   "verify_note": "contract_decimal (line 627-649) returns Err via ok_or_else when a metric is missing/Unknown, and line 601-602 invokes it with `?` inside evaluate_failures, unlike the three other checks in the same function that treat a missing output as a soft is_none_or failure flag. That `?` aborts the entire per-cell loop in evaluate_sensitivity (line 264-291) instead of failing just this check for one cell, a",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

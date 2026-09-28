@@ -1,0 +1,14 @@
+{
+  "batch": "b078",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/work_package_api.rs:2751","verdict":"OK","note":"Unique violations remain conflict responses while other SQL failures use db_err; the match preserves the route's error tuple type."},
+    {"id":"src/company_os/work_package_api.rs:2960","verdict":"OK","note":"Revoke and rotate now use the same known scope enforced by their mutation lock, allowing governance_context_tx to find valid delegations."},
+    {"id":"src/company_os/work_package_api.rs:7115","verdict":"OK","note":"The test carries the prior agent's actual name and ID together through each successful depth, keeping the denormalized grantor label aligned."},
+    {"id":"src/company_os/workflow_economics/pilot_metrics.rs:270","verdict":"OK","note":"Task-only intervention counts are attributed to one latest in-window run per task, preventing retries from multiplying the numerator/mean weight."},
+    {"id":"src/company_os/workflow_economics/pilot_metrics.rs:281","verdict":"OK","note":"Task-only recovery duration and observation count use the same single-row attribution."},
+    {"id":"src/company_os/workflow_economics/pilot_metrics.rs:115","verdict":"OK","note":"DECISION is justified because the method is public despite having no in-repository callers; deletion needs downstream API direction."},
+    {"id":"src/company_os/workflow_economics/sensitivity.rs:287","verdict":"OK","note":"Completeness is recomputed after each cell's override application and is used consistently in failures and returned cell data."},
+    {"id":"src/company_os/workflow_economics/sensitivity.rs:601","verdict":"OK","note":"Missing inputs now mark the capacity check unresolved/failing for that cell instead of aborting evaluation; valid known inputs retain checked arithmetic and threshold comparison."}
+  ]
+}

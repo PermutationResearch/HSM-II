@@ -1,0 +1,153 @@
+{
+ "id": "b040",
+ "files": [
+  "src/company_os/canonical_promotion.rs",
+  "src/company_os/capability_integrity.rs",
+  "src/company_os/ccir_registry.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/canonical_promotion.rs:256",
+   "file": "src/company_os/canonical_promotion.rs",
+   "line": 256,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "let _ = std::fs::remove_file(&path);",
+   "explanation": "Stale-lock stealing is check-then-remove. Two cross-process waiters can both see the old lock as stale, one creates a fresh lock, and the other then deletes that fresh lock, so both proceed into the git index at once.",
+   "verify_note": "Confirmed check-then-act: staleness is checked, then remove_file is called unconditionally without re-verifying the file wasn't just replaced by a concurrent stealer, so two racing waiters can each believe they hold the lock.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/canonical_promotion.rs:703",
+   "file": "src/company_os/canonical_promotion.rs",
+   "line": 703,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "let rel_path = match write_and_commit_decision(&root, &input) {",
+   "explanation": "write_and_commit_decision is fully synchronous: it spawns git subprocesses, takes a std::sync::Mutex, and busy-waits on a file lock with thread::sleep for up to 30s. It is called directly from the async handler here (and from try_compound_to_git at line 1379) with no spawn_blocking, so it stalls a tokio worker thread.",
+   "verify_note": "Confirmed: write_and_commit_decision is a synchronous fn taking a std Mutex, spawning git subprocesses, and busy-waiting up to 30s via thread::sleep, called directly from async handlers with no spawn_blocking anywhere in the file.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/canonical_promotion.rs:752",
+   "file": "src/company_os/canonical_promotion.rs",
+   "line": 752,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "if finished.rows_affected() != 1 {",
+   "explanation": "If the claim was superseded after the git commit succeeded, the handler returns 409 with no failure record or receipt. The committed canonical document then exists in git with no DB stamp or governance event pointing at it.",
+   "verify_note": "Confirmed: on rows_affected()!=1 after a successful git commit, the handler returns 409 immediately with no record_canonical_promotion_failure call and no governance event, leaving the committed doc with no DB stamp.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/canonical_promotion.rs:1366",
+   "file": "src/company_os/canonical_promotion.rs",
+   "line": 1366,
+   "severity": "medium",
+   "category": "security",
+   "code": "\"## Rationale\\n\\n{rationale}\\n\\n## Source\\n\\nproposal_id: `{proposal_id}`\\npatch_kind: `{patch_kind}`\\n\"",
+   "explanation": "try_compound_to_git commits the self-improvement rationale to git without `redact_secret_text`. The HTTP promotion path redacts via `canonical_memory_content`, and a test enforces 'redacted before becoming a git document', but this path does not, so a secret in an LLM-produced rule lands in git history.",
+   "verify_note": "Confirmed: try_compound_to_git builds body from raw rationale and calls write_and_commit_decision directly with no redact_secret_text/canonical_memory_content, unlike promote_memory_to_canonical (line 691) which redacts first.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/canonical_promotion.rs:149",
+   "file": "src/company_os/canonical_promotion.rs",
+   "line": 149,
+   "severity": "low",
+   "category": "misleading",
+   "code": "_ => Ok(Self::Decision),",
+   "explanation": "`FromStr` for DocKind declares an error type but never returns it: any typo'd kind silently becomes Decision. The `.unwrap_or(DocKind::Decision)` at the call site can therefore never fire.",
+   "verify_note": "Confirmed: FromStr's `_` arm returns Ok(Decision) instead of Err(()), so unwrap_or's fallback at the call site never fires \u2014 harmless since both paths yield the same default.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/canonical_promotion.rs:274",
+   "file": "src/company_os/canonical_promotion.rs",
+   "line": 274,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// Idempotent: if the file already exists at that path it is overwritten and",
+   "explanation": "The filename embeds today's date, so re-promoting on a later day writes a new file instead of overwriting. Identical content also returns early without a commit, so the claimed 'new commit is created' does not happen.",
+   "verify_note": "Confirmed: the filename embeds today's date so a later-day re-promotion writes a new file rather than overwriting, and the empty-diff branch returns success with no commit when content is unchanged \u2014 both contradict the doc.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/canonical_promotion.rs:417",
+   "file": "src/company_os/canonical_promotion.rs",
+   "line": 417,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "if !stderr.contains(\"nothing to commit\") && !stderr.contains(\"nothing added\") {",
+   "explanation": "This point is reached only after line 383 has proven the target file is staged, so the 'nothing to commit' tolerance (and the comment at line 391) is unreachable. It is also brittle, because it matches locale-dependent git stderr text.",
+   "verify_note": "Confirmed: by the commit block, staged_after has already been proven equal to exactly [rel_path] (line 383), so 'nothing to commit' has no path to reach through this function's own call sites.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/canonical_promotion.rs:853",
+   "file": "src/company_os/canonical_promotion.rs",
+   "line": 853,
+   "severity": "low",
+   "category": "security",
+   "code": "async fn list_canonical_promotions(",
+   "explanation": "The GET handler does no company principal check and no verify_company. Any transport-bearer holder can list any tenant's promoted memory titles and doc paths.",
+   "verify_note": "Confirmed: list_canonical_promotions takes no headers, calls no verify_company or principal check, and queries by the path's company_id directly.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/canonical_promotion.rs:1284",
+   "file": "src/company_os/canonical_promotion.rs",
+   "line": 1284,
+   "severity": "low",
+   "category": "misleading",
+   "code": "// The actor must be the one the presented token resolves to.",
+   "explanation": "The test comment says `revalidate_mutation_admission_tx` re-derives the principal and refuses a mismatch, but the handler deliberately does not call that helper (see lines 489-497). The comment describes code that is not on this path.",
+   "verify_note": "Confirmed: the handler's own doc (lines 489-497) states it deliberately skips revalidate_mutation_admission_tx in favor of resolve_principal_tx, contradicting the test comment that attributes the re-derive/refuse behavior to revalidate_mutation_admission_tx.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/canonical_promotion.rs:1389",
+   "file": "src/company_os/canonical_promotion.rs",
+   "line": 1389,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = sqlx::query(",
+   "explanation": "A failure to stamp `canonical_doc_path` on self_improvement_skills after a successful git commit is dropped with no log, unlike the neighbouring error arms, which warn.",
+   "verify_note": "Confirmed: the canonical_doc_path stamp uses `let _ = ...execute(pool).await;` with no logging, unlike the neighboring Err arm which does tracing::warn!.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/capability_integrity.rs:67",
+   "file": "src/company_os/capability_integrity.rs",
+   "line": 67,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if !matches!(kind.as_str(), \"skill\" | \"tool\" | \"agent\" | \"sop\" | \"pack\") {",
+   "explanation": "A required ref with an unrecognized or typo'd kind (such as 'skills' or 'tools') is silently dropped instead of refused, so the claim gate never checks it despite the module's 'must not proceed' contract.",
+   "verify_note": "Confirmed: an unrecognized/typo'd kind is silently `continue`d out of the required set instead of being refused, so the referential-integrity gate never checks it, bypassing the module's stated 'must not proceed' contract.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/capability_integrity.rs:137",
+   "file": "src/company_os/capability_integrity.rs",
+   "line": 137,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "_ => Ok(true),",
+   "explanation": "This arm is unreachable because required_capability_refs already filters to the five kinds. It is also fail-open: a kind added to that filter without a match arm would resolve as present.",
+   "verify_note": "Confirmed: capability.kind can only ever be one of the five filtered kinds (both call sites feed from required_capability_refs), so the `_ => Ok(true)` arm is unreachable today; it is fail-open by construction if the filter is ever extended.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/ccir_registry.rs:237",
+   "file": "src/company_os/ccir_registry.rs",
+   "line": 237,
+   "severity": "medium",
+   "category": "security",
+   "code": "async fn list_conditions(",
+   "explanation": "The GET lists a tenant's halt conditions with no principal check and no verify_company, needing only the shared transport bearer, while arm and ingest are governed and tested as refusing ungoverned callers.",
+   "verify_note": "Confirmed: list_conditions takes no headers and calls no verify_company or principal check, while upsert_condition calls lock_mutation_authority_tx + require_governed_principal_tx and ingest_escalation requires VerifiedMutationAdmission \u2014 the asymmetry is real.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

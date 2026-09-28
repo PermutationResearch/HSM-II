@@ -1,0 +1,13 @@
+{
+  "batch": "b056",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/execution_intent.rs:173","verdict":"OK","note":"The full deterministic origin representation is hashed, not truncated, so the subject ref remains within bounds without collapsing distinct long origins. The origin itself remains in the normalized intent."},
+    {"id":"src/company_os/execution_intent.rs:638","verdict":"OK","note":"UUID-backed keys make calls without required idempotency distinct; callers that require idempotency still receive MissingIdempotency when absent."},
+    {"id":"src/company_os/execution_log.rs:213","verdict":"OK","note":"DECISION is justified for an unused public wrapper; transaction-bound production appends preserve the caller's required atomicity and public compatibility is unresolved."},
+    {"id":"src/company_os/execution_log.rs:231","verdict":"OK","note":"DECISION is justified for the matching unused public evidence wrapper; no deletion was inferred from repository-local call counts."},
+    {"id":"src/company_os/execution_log.rs:461","verdict":"OK","note":"DECISION records both compatibility and the untenant-scoped query concern; changing this public helper's scope requires an owner-defined contract."},
+    {"id":"src/company_os/executor_bridge.rs:123","verdict":"OK","note":"The mutex guard's lexical scope ends before connect_http_resolved().await. The post-handshake lock reuses a same-endpoint/protocol winner and replaces only a mismatched cache entry."},
+    {"id":"src/company_os/extension_host_dispatch.rs:28","verdict":"OK","note":"DECISION is justified because a digest/version pin needs an approved image and update owner; choosing an arbitrary tag could change the sandbox contract."}
+  ]
+}

@@ -1,0 +1,98 @@
+{
+  "batch": "b019",
+  "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+  "results": [
+    {
+      "id": "src/bin/hsm_vcs_broker_probe.rs:445",
+      "status": "FIXED",
+      "change": "On a supervisor response read error/timeout, the code now kills and reaps the spawned child (child.kill() + child.wait(), both ignored) before returning the read error, instead of returning immediately and leaving the process unmanaged.",
+      "invariant": "Assumes Child::kill()/wait() are safe to call even if the child already exited (they just return an error, which we ignore), matching how the existing success path already calls child.wait() once.",
+      "note": "Only the early-error branch changed; the success path (frame validation, status check) is byte-for-byte unchanged."
+    },
+    {
+      "id": "src/bin/hsm_vcs_broker_probe.rs:483",
+      "status": "NEEDS_CROSS_FILE",
+      "change": "Path traversal is closed locally by strict governed-slug/slot shape checks and ledger validation before root-owned reads. The remaining repository_slot binding is cross-file: the completed-proof query must return the immutable repository slot, and this verifier must compare it before joining the repository path.",
+      "invariant": "Assumes workspace_slug is always exactly \"workspace-\"+32 lowercase-hex and repository_slot is always exactly \"repository-\"+64 lowercase-hex, the shapes actually produced by WorkspaceIdentity::slug() and this file's prepare_fixture; any conforming value cannot contain '/' or '..'.",
+      "note": "The SQL contract currently does not return repository_slot. Do not infer identity from the hash shape alone; extend the company_vcs_broker_admin_completed_proof contract and compare its returned slot here."
+    },
+    {
+      "id": "src/bin/hsm_vcs_broker_supervisor.rs:71",
+      "status": "FIXED",
+      "change": "The owned capability hash is transferred from parsed JSON into VcsWorkspaceMutationCapability, whose Drop uses volatile writes to clear it. The supervisor request bytes are wrapped in a Drop guard so the buffer is scrubbed on success and every early return.",
+      "invariant": "VcsBrokerRequest::from_json consumes the serde_json::Value, and its custom deserializer moves the owned hash String into the capability wrapper; cloned wrappers each zero their own allocation when dropped. The guard covers the live request buffer on every return path.",
+      "note": "No direct dependency was added. The request buffer is cleared after parsing, and the capability wrapper clears its owned hash when request ownership ends."
+    },
+    {
+      "id": "src/bin/hypergraphd.rs:408",
+      "status": "FIXED",
+      "change": "persist_world_with_vault now clones the world once, then runs bincode::serialize, the disk write (via the crate's existing hyper_stigmergy::write_atomic temp-file+rename helper), and export_json inside tokio::task::spawn_blocking, logging any failure from either step with eprintln! instead of discarding both with `let _ =`.",
+      "invariant": "Assumes HyperStigmergicMorphogenesis::clone() (already derived) is cheap enough to do while holding the read lock, and that write_atomic's rename is atomic on the deployment filesystem \u2014 already relied on elsewhere in the crate for other persisted state.",
+      "note": "This same edit also fixes the paired concurrency finding at hypergraphd.rs:406, since both findings were in this one function."
+    },
+    {
+      "id": "src/bin/hypergraphd.rs:252",
+      "status": "DECISION",
+      "change": "No route/auth code change. Added a startup eprintln! warning when `--bind` resolves to a non-loopback address, naming the unauthenticated routes, so the exposure is at least visible to an operator; this is observability, not a fix.",
+      "invariant": "N/A \u2014 no authentication mechanism exists anywhere in this legacy standalone binary today.",
+      "note": "Closing this needs an owner decision: (a) fail closed by rejecting non-loopback `--bind` values (a breaking change for any deployment that binds wider behind an external firewall on purpose), or (b) add a real auth layer (bearer token / shared secret) to this binary, which is architecturally separate from company_os's principal-based auth used elsewhere in the repo and has no such story today. Both are new product behavior, out of scope for a source-only fix under this batch's rules."
+    },
+    {
+      "id": "src/bin/hypergraphd.rs:406",
+      "status": "NEEDS_CROSS_FILE",
+      "change": "This batch moves serialization and disk I/O out of the async lock, but cloning the full world still happens while the read guard is held and may be unbounded as world state grows.",
+      "invariant": "Assumes no lock is held across any `.await` point in the new version (verified by inspection: the guard is a temporary dropped at the end of the `.clone()` statement) and that the runtime's blocking thread pool is an acceptable place for this workload.",
+      "note": "Proposed owner-level follow-up: establish a bounded immutable persistence snapshot or revisioned writer queue so persistence does not clone an unbounded world under the mutation lock. Current edit materially shortens the critical section but cannot establish a bound locally."
+    },
+    {
+      "id": "src/bin/hypergraphd.rs:514",
+      "status": "FIXED",
+      "change": "The detached tokio::spawn task that inserts a reward-log row now logs the error (with tick and agent id) via eprintln! on failure instead of discarding it with `let _ =`.",
+      "invariant": "Assumes this remains an intentionally best-effort, fire-and-forget task (not awaited by the caller) \u2014 only the error's visibility changed, not the concurrency/await structure.",
+      "note": "No signature or caller changes; RewardLogRow's fields (tick: u64, agent_id: u64) were used as-is."
+    },
+    {
+      "id": "src/bin/hypergraphd.rs:538",
+      "status": "FIXED",
+      "change": "api_context now takes State(state) and proxies to the monolith's real /api/context first (matching every other stub handler in this file), falling back to {\"context\": \"\", \"available\": false} instead of unconditionally returning {\"context\": \"\"} with no attempt to reach real data.",
+      "invariant": "Assumes no other caller of api_context exists outside this file's own router registration (verified: only `.route(\"/api/context\", get(api_context))` in this file references it).",
+      "note": "The added `available` field is additive; the existing `context` string field is unchanged so any consumer reading only `.context` is unaffected. This legacy binary has no local \"last grounded context\" state to fall back on, so a fully faithful local implementation would require adding new AppState \u2014 out of scope."
+    },
+    {
+      "id": "src/bin/hypergraphd.rs:709",
+      "status": "FIXED",
+      "change": "skill_evidence (and the identical pattern in rewards, called out in the same finding, at what was line 738) now match on the DB call's Result and return {\"ok\": false, \"rows\": [], \"error\": ...} plus an eprintln! on failure, instead of .unwrap_or_default() turning a query error into {\"ok\": true, \"rows\": []}.",
+      "invariant": "Assumes callers already handle an `ok: false` response shape, since five other handlers in this same file already use exactly that {\"ok\": false, \"error\": ...} pattern for proxy failures.",
+      "note": "Both occurrences the finding described (skill_evidence and rewards) were fixed since the finding explicitly named both as the same pattern."
+    },
+    {
+      "id": "src/bin/hypergraphd.rs:816",
+      "status": "FIXED",
+      "change": "local_visual_list now propagates fs::read_dir's error with `?` instead of swallowing it via `.ok()`, so the caller's existing `.unwrap_or_else(|err| ...)` fallback (previously unreachable) can fire on a genuine failure such as permission denied.",
+      "invariant": "Assumes the remaining per-entry `.ok()` filters inside the iterator (skipping one unreadable directory entry while listing the rest) are still intentional best-effort behavior, distinct from the top-level read_dir call that is now propagated.",
+      "note": "Top-level read_dir failures now propagate, and the GET path no longer creates the output directory. Per-entry errors remain intentionally skipped while listing readable files."
+    },
+    {
+      "id": "src/bin/hypergraphd.rs:888",
+      "status": "FIXED",
+      "change": "Added is_safe_visual_file_name (strict allowlist: non-empty, not \".\"/\"..\", only ascii alphanumeric/-/_/.) and applied it at the top of both visual_file_stub (GET) and visual_file_delete_stub (DELETE) before either builds the proxied /api/visual/file/{name} URL, returning 400 on rejection.",
+      "invariant": "Assumes legitimate visual file names only use the charset actually written under visual-explainer/output/*.json (alphanumeric/dash/underscore/dot); axum's Path extractor percent-decodes before this check runs, so '..', '/', '?', '#' are caught regardless of how they were encoded in the request.",
+      "note": "local_visual_file's own canonicalize+starts_with containment for the local-disk read path is unchanged and still applies underneath this new check."
+    },
+    {
+      "id": "src/bin/hypergraphd.rs:972",
+      "status": "FIXED",
+      "change": "learn_from_interaction now returns bool (whether it actually captured the interaction; false on its early-return for <2 agents), and all three call sites (chat_post_stub, council_post_stub, and the same message pattern in local_code_ws's websocket handler) now pick between the original \"captured...advanced one tick\" message and an honest \"could not capture this interaction\" message based on that result.",
+      "invariant": "Assumes no caller of learn_from_interaction exists outside this file (verified: all three call sites are in hypergraphd.rs) and that a plain bool return with no #[must_use] is fine to ignore where unused.",
+      "note": "Fixed the council fallback (the finding's second cited spot) plus the equivalent, unflagged instance in the code websocket path, since it is the identical defect in the identical function being changed."
+    },
+    {
+      "id": "src/bin/hypergraphd.rs:1428",
+      "status": "FIXED",
+      "change": "Extracted the skill-snapshot computation into build_skill_snapshot(&HyperStigmergicMorphogenesis), reused by both components_skills (no behavior change there) and UiWorldSnapshot::from_world, so /api/state's `skills` field now reports real skill_bank data instead of UiSkillSnapshot::default().",
+      "invariant": "Assumes world.skill_bank is populated identically regardless of call path, since both call sites read the same world instance.",
+      "note": "The other defaulted snapshots (council, DKS, CASS, navigation, communication, LLM, email, federation, and chat_context) have no corresponding runtime state in this legacy world model. Modeling them requires an owner decision; do not invent values."
+    }
+  ],
+  "compile_risks": "Could not run cargo/rustc (disk-space rule forbids it), so all correctness claims below are from manual reading only:\n- hypergraphd.rs persist_world_with_vault: the spawn_blocking closure moves an owned `HyperStigmergicMorphogenesis` and requires it to be `Send + 'static`; this is inferred (not verified by compiling) from the fact that the same type is already held across `.await` points inside `Arc<RwLock<...>>` throughout this file's async handlers, which already requires `Send`.\n- `build_skill_snapshot(&world)` called from `components_skills` passes `&RwLockReadGuard<HyperStigmergicMorphogenesis>` where `&HyperStigmergicMorphogenesis` is expected; this relies on standard Rust deref coercion at the call site (a well-established pattern, but unverified by compiling).\n- `bincode::serialize(...).to_string()`, `anyhow::Error::export_json(...).to_string()`, and `tokio::task::JoinError`'s `Display` impls are assumed present (all are well-known stable APIs in the pinned versions, e.g. anyhow 1.0.101 per Cargo.lock).\n- `anyhow::Error::new(io_error).context(\"...\")` in hsm_vcs_broker_probe.rs relies on anyhow::Error's inherent `new` and `context` methods (both public, stable anyhow API), not the `Context` trait for `Result`.\n- Removed the explicit `Vec<SkillEvidenceRow>` type annotation from one call site and reintroduced it via a `let result: anyhow::Result<Vec<SkillEvidenceRow>> = ...` binding specifically to keep the `SkillEvidenceRow` import used (avoiding an unused-import warning); `RewardLogRow` remains used elsewhere unconditionally.\n- None of the three files were type-checked in this session; a `cargo check -p hyper_stigmergy --bin hypergraphd` (and for the two other bins) once disk space allows would be the proportionate verification."
+}

@@ -1,0 +1,152 @@
+{
+ "id": "b035",
+ "files": [
+  "src/company_os/agent_runtime.rs",
+  "src/company_os/agent_transport_adapter.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/agent_runtime.rs:149",
+   "file": "src/company_os/agent_runtime.rs",
+   "line": 149,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "fn default_order() -> Vec<&'static str> {",
+   "explanation": "The module docs say this 'mirrors the precedence in client.rs' and that 'the dashboard never contradicts the runtime'. In fact LlmClient::slots_from_env defaults to openai, openrouter, sglang, vllm, xai, gemini, anthropic, ollama, while this function gives openrouter, openai, ..., anthropic, xai, gemini, so primary_provider is wrong whenever both OpenAI and OpenRouter keys are set.",
+   "verify_note": "`LlmClient::slots_from_env`'s real default order (src/llm/client.rs:645-701, used whenever `HSM_LLM_PROVIDER_ORDER` is unset) tries openai before openrouter, while `default_order()` here (line 149) pushes openrouter first, so `primary_provider` in the health snapshot is wrong whenever both keys are set.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_runtime.rs:43",
+   "file": "src/company_os/agent_runtime.rs",
+   "line": 43,
+   "severity": "low",
+   "category": "misleading",
+   "code": "let ollama_host = std::env::var(\"OLLAMA_HOST\")",
+   "explanation": "The reported ollama_host prefers OLLAMA_HOST, but the runtime's ollama_endpoint reads only OLLAMA_URL (default localhost:11434). When both are set differently, the health response shows a host the client never contacts.",
+   "verify_note": "`ollama_endpoint()` in client.rs:509-513 reads only `OLLAMA_URL`, never `OLLAMA_HOST`, so when both are set to different values the health response's `ollama_host` (line 43) does not match the host the client actually contacts.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_runtime.rs:136",
+   "file": "src/company_os/agent_runtime.rs",
+   "line": 136,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "vec![\"ollama\"]",
+   "explanation": "When HSM_LLM_PROVIDER_ORDER names only providers that are unavailable, the health snapshot reports an ollama-only chain labelled env_override. The real client in that case warns and falls back to the full default order (e.g. openrouter when its key is set), so the reported chain differs from what runs.",
+   "verify_note": "When env-order names only unavailable providers, `source` stays \"env_override\" while `chain` collapses to `vec![\"ollama\"]` at line 136; the real `slots_from_env` instead falls through to the full default-order scan (client.rs:641-710) in that case and would pick another available provider (e.g. openrouter).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_runtime.rs:151",
+   "file": "src/company_os/agent_runtime.rs",
+   "line": 151,
+   "severity": "low",
+   "category": "misleading",
+   "code": "if env_nonempty(\"OPENROUTER_API_KEY\") || env_nonempty(\"HSM_OPENROUTER_API_KEY\") {",
+   "explanation": "HSM_OPENROUTER_API_KEY is counted as making OpenRouter available (here and at line 182), but LlmClient::try_openrouter reads only OPENROUTER_API_KEY. With only the HSM_ key set, the dashboard advertises openrouter as primary while the runtime never uses it.",
+   "verify_note": "`try_openrouter` (client.rs:402-408) reads only `OPENROUTER_API_KEY`, so `HSM_OPENROUTER_API_KEY` alone makes line 151 (and the identical check at line 182) report openrouter as available/primary even though the runtime will never select it.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_transport_adapter.rs:22",
+   "file": "src/company_os/agent_transport_adapter.rs",
+   "line": 22,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "//!    4xx, transient for 408/429/5xx, honouring `Retry-After`); everything",
+   "explanation": "The module contract says 408 and 5xx become transient `ProviderRejected`, but lines 1148-1154 classify them as `Ambiguous`; only 429 is transient ProviderRejected. A ReconcileOnly capability therefore surfaces ReconciliationRequired for these statuses where the header promises a retry.",
+   "verify_note": "Code at lines 1148-1153 gives only 429 the transient ProviderRejected treatment; 408 and all 5xx fall into the else branch and become Ambiguous, contradicting the module doc at line 22 which promises transient ProviderRejected for '408/429/5xx'.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_transport_adapter.rs:695",
+   "file": "src/company_os/agent_transport_adapter.rs",
+   "line": 695,
+   "severity": "medium",
+   "category": "security",
+   "code": "if let Ok(url) = std::env::var(\"OLLAMA_URL\") {",
+   "explanation": "The OpenRouter branch and both from_company_gateway branches call credential_boundary.validate_provider, but the Ollama branch of from_env returns without it. Under an enforced boundary that admits only the OpenRouter gateway, this is a bypass; from_env has no production caller (only the test at 1825), so it is also dead public API.",
+   "verify_note": "from_env's OpenRouter branch and both from_company_gateway branches call credential_boundary.validate_provider, but the Ollama branch (line 695-703) returns directly without it; validate_provider only admits provider==\"openrouter\" when the boundary is_enforced(), so this is a real gap in principle, though ChatTransportConfig::from_env has exactly one caller in the whole tree -- the #[cfg(test)] as",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_transport_adapter.rs:1011",
+   "file": "src/company_os/agent_transport_adapter.rs",
+   "line": 1011,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if reported_model.is_empty() || (!exact_model && !openrouter_wrapper_equivalent) {",
+   "explanation": "When a 200 response is rejected after parsing (model-identity mismatch, malformed tool call, or empty content), the handler releases the capacity lease and returns without calling charge_active_provider_response_budget, although `usage` and `cost` have already been received. Tokens the provider billed are never charged to the run budget, which contradicts the gateway's contract that accounting never understates spend.",
+   "verify_note": "Confirmed at the exact line: reported_model.is_empty()/mismatch return path releases the lease and returns Ambiguous without ever calling charge_active_provider_response_budget, even though the provider's full JSON body (already read into `parsed`, including its usage/cost fields) was received. model_gateway.rs:289 states the contract explicitly: 'accounting never understates spend'.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_transport_adapter.rs:183",
+   "file": "src/company_os/agent_transport_adapter.rs",
+   "line": 183,
+   "severity": "low",
+   "category": "concurrency",
+   "code": "match crate::object_storage::put_spill_blob(self.company_id, locator, bytes).await {",
+   "explanation": "The object-store upload runs while a Postgres transaction holding pg_advisory_xact_lock is open, so a slow or hung upload keeps a pooled connection idle in transaction and blocks every other writer to the same locator.",
+   "verify_note": "pg_advisory_xact_lock is taken on `tx` at line 147 and the transaction stays open (idle-in-transaction on a pooled connection) across the network call to put_spill_blob at line 183; a slow/hung upload blocks any other writer contending for the same (company_id, locator) advisory-lock key until this tx commits or the connection dies.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_transport_adapter.rs:651",
+   "file": "src/company_os/agent_transport_adapter.rs",
+   "line": 651,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub const DETACHED_TOOL_LANDING_EVENT_TYPE: &str = \"tool_result_landed\";",
+   "explanation": "Nothing in src/, crates/ or tests/ references this constant; the landing event actually uses `detached_work::durable::LANDING_EVENT`, a duplicate that can drift.",
+   "verify_note": "grep across the entire snapshot and live repo (src/, crates/, tests/, benches/) shows DETACHED_TOOL_LANDING_EVENT_TYPE has exactly one occurrence -- its own declaration -- while the actual landing code path (detached_work.rs, background_jobs.rs) uses the separate but string-identical detached_work::durable::LANDING_EVENT constant.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_transport_adapter.rs:783",
+   "file": "src/company_os/agent_transport_adapter.rs",
+   "line": 783,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// production construction goes through [`Self::with_journal`].",
+   "explanation": "Production constructs the service with `with_company_gateway` (http_companies.rs:5402); `with_journal` is called only from tests, yet it is public and not cfg(test).",
+   "verify_note": "with_journal's only callers in the whole tree are inside agent_transport_adapter.rs's own #[cfg(test)] mod (lines 1520-1742); production construction at http_companies.rs:5402 uses with_company_gateway, confirming the doc comment on the #[cfg(test)]-only `new` is stale.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_transport_adapter.rs:985",
+   "file": "src/company_os/agent_transport_adapter.rs",
+   "line": 985,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = lease.release().await;",
+   "explanation": "Five post-200 error paths (985, 996, 1013, 1028, 1035) discard capacity-lease release failures, while the connect-error path (957-964) and the non-2xx path (1129) report them. A failed release leaks provider capacity without a trace.",
+   "verify_note": "Verified all five cited discard sites (985, 996, 1013, 1028, 1035) against the two sites that do report failures (958 connect-error path, 1129 non-2xx path); the inconsistency is real, though impact is limited to losing a trace of a leaked capacity slot.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_transport_adapter.rs:1092",
+   "file": "src/company_os/agent_transport_adapter.rs",
+   "line": 1092,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if let Some(metrics) = crate::control_loop_metrics::global() {",
+   "explanation": "A success is recorded before persist_accepted_response/persist_finish. If either fails, call() at line 1301 records the same request again as a failure, so one request counts as both success and error on /metrics.",
+   "verify_note": "metrics.observe_llm_request(true, ...) fires at line 1093, before persist_accepted_response/persist_finish which use `?` and can early-return Err; call()'s wrapper at line 1303 unconditionally records observe_llm_request(false, ...) on any Err from dispatch, so a request can be double-counted as both success and failure.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_transport_adapter.rs:1824",
+   "file": "src/company_os/agent_transport_adapter.rs",
+   "line": 1824,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if std::env::var(\"OPENROUTER_API_KEY\").is_err() && std::env::var(\"OLLAMA_URL\").is_err() {",
+   "explanation": "The test asserts nothing when either variable is set in the environment, so it silently passes on developer machines and in any CI that exports a provider key.",
+   "verify_note": "The `if` guard at line 1823 skips the assertion entirely when either env var is already set in the running process/CI, so the test silently passes without exercising the fail-closed behavior it claims to pin whenever a developer or CI environment happens to export OPENROUTER_API_KEY or OLLAMA_URL.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

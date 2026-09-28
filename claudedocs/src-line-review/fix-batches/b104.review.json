@@ -1,0 +1,43 @@
+{
+  "batch": "b104",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/tools/git_tools.rs:770",
+      "verdict": "OK",
+      "note": "Option-like URLs and the ext command transport are rejected before `git clone`; regular URLs remain a single argv element."
+    },
+    {
+      "id": "src/tools/git_tools.rs:327",
+      "verdict": "OK",
+      "note": "The argv vector is `git add -- <pathspecs>`, so leading-dash paths remain pathspecs. The documented space-separated file list is split into individual arguments.",
+      "repair": "Added the end-of-options marker before all pathspecs in bc2e594a and reviewed the final argument order."
+    },
+    {
+      "id": "src/tools/git_tools.rs:697",
+      "verdict": "OK",
+      "note": "A leading dash is rejected before checkout arguments are formed, including `-b` branch creation."
+    },
+    {
+      "id": "src/tools/harness_gate.rs:175",
+      "verdict": "OK",
+      "note": "Both registered names and compatibility aliases for write/edit are included in the default deny set."
+    },
+    {
+      "id": "src/tools/integrated_executor.rs:106",
+      "verdict": "OK",
+      "note": "Shared redaction alone was not enough for known private-key/provider-token patterns. The existing scanner was added; arbitrary opaque/encoded value classification remains an explicit DECISION in the fix record.",
+      "repair": "Added secret_scanner::scan_string alongside shared redaction and made the literal guard case-insensitive; classified generic DLP semantics as DECISION with owner options."
+    },
+    {
+      "id": "src/tools/mcp_bridge.rs:510",
+      "verdict": "OK",
+      "note": "The discovered tool is constructed once and connector metadata is applied directly to that concrete instance; endpoint, schema, and public Tool behavior remain intact."
+    },
+    {
+      "id": "src/tools/mod.rs:655",
+      "verdict": "OK",
+      "note": "The three local-file readers now report filesystem:read in the permission catalog, matching their behavior and peer tools."
+    }
+  ]
+}

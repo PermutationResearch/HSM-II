@@ -1,0 +1,52 @@
+{
+ "id": "b026",
+ "files": [
+  "src/coder_assistant/streaming.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/coder_assistant/streaming.rs:104",
+   "file": "src/coder_assistant/streaming.rs",
+   "line": 104,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let after = token.split(\"<think>\").nth(1).unwrap_or(\"\");",
+   "explanation": "A token containing both tags (\"<think>x</think>rest\") returns early with in_thinking=true, so the close tag is never seen and all later content is misrouted as thinking. Text before \"<think>\" in the same token is discarded.",
+   "verify_note": "Because `if token.contains(\"<think>\")` (streaming.rs:97) is checked and returns before `</think>` is ever tested, a single token containing both tags leaves in_thinking=true and dumps the raw \"...</think>rest\" text unparsed into thinking_buffer (line 104), so later tokens keep routing as Thinking; any text preceding \"<think>\" in that same token is never captured.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/streaming.rs:130",
+   "file": "src/coder_assistant/streaming.rs",
+   "line": 130,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "if self.strip_thinking {",
+   "explanation": "strip_thinking never strips thinking: Thinking events are emitted either way, and the flag only chooses whether post-</think> text is sent immediately or buffered. The name promises behaviour the code does not implement.",
+   "verify_note": "The Thinking event is sent unconditionally whenever thinking_buffer is non-empty (streaming.rs:113-118); strip_thinking (checked at line 130) only decides whether same-token post-</think> text is flushed immediately as Content or buffered \u2014 it never suppresses a Thinking event.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/streaming.rs:56",
+   "file": "src/coder_assistant/streaming.rs",
+   "line": 56,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "self.end_time.map(|end| (end - self.start_time) * 1000)",
+   "explanation": "The timestamps come from now(), which is in seconds, so duration_ms only reports whole seconds times 1000. The u64 subtraction also underflows (panicking in debug builds) if the clock steps backwards.",
+   "verify_note": "now() returns as_secs() (whole seconds), so duration_ms = (end-start)*1000 is always a multiple of 1000, misleadingly named; u64 subtraction also underflows/panics in debug if the clock steps backward between the two now() calls.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/streaming.rs:257",
+   "file": "src/coder_assistant/streaming.rs",
+   "line": 257,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub enable_tool_calls: bool,",
+   "explanation": "enable_tool_calls is never read, and the ToolCallStart/Args/End events are never produced by StreamingHandler. StreamingHandler itself is only re-exported and unused in the repo.",
+   "verify_note": "Grep across snapshot src, live src, crates, tests, benches: enable_tool_calls is only ever written (Default::default), never read; ToolCallStart/Args/End are only defined, never constructed anywhere; StreamingHandler is only used by its own module's create_streaming_channel and #[cfg(test)] test, plus a pub use re-export.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

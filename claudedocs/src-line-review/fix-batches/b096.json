@@ -1,0 +1,122 @@
+{
+ "id": "b096",
+ "files": [
+  "src/persistence/lbug_world_store.rs",
+  "src/persistence/mod.rs",
+  "src/personal/business_pack.rs",
+  "src/personal/enhanced_agent.rs",
+  "src/personal/gateway.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/persistence/lbug_world_store.rs:75",
+   "file": "src/persistence/lbug_world_store.rs",
+   "line": 75,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "super::lbug_hsm_schema::clear_hsm_graph(&conn).map_err(|e| anyhow::anyhow!(\"{}\", e))?;",
+   "explanation": "save_world_primary DETACH-DELETEs all five HSM node labels and then runs many separate CREATE statements with no surrounding transaction, so a mid-save failure (disk full, a bad execute) leaves the store with the old graph erased and only a partial new one written. The sibling HsmSqliteStore::migrate (persistence/mod.rs) explicitly wraps its DDL in BEGIN/COMMIT, showing this codebase knows the pattern but didn't apply it here.",
+   "verify_note": "Confirmed at lbug_world_store.rs:75; save_world_primary calls clear_hsm_graph (DETACH-DELETE of all 5 HSM labels) then runs ~5+ separate CREATE loops/blocks (checkpoint, beliefs, skills, experiences, federation meta, property-graph sync) with no BEGIN/COMMIT anywhere in the function, and each step uses `?` so a mid-loop error leaves the old graph erased and new graph partially written. mod.rs:94-1",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/persistence/mod.rs:726",
+   "file": "src/persistence/mod.rs",
+   "line": 726,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": ".unwrap_or(serde_json::Value::Null),",
+   "explanation": "list_council_decisions silently turns a JSON parse failure on decision/participants into Value::Null instead of surfacing it via the anyhow ? used everywhere else in this file, hiding corruption in an audit-relevant governance record. Every other row-conversion helper in this file (belief/skill/experience/prediction/world_snapshot) propagates the same kind of error with .context(...)?.",
+   "verify_note": "Confirmed at mod.rs:726/728; list_council_decisions uses `.unwrap_or(serde_json::Value::Null)` for decision/participants while belief_from_row, skill_from_row, experience_from_row, prediction_from_row, and world_snapshot_from_row (lines 919-1081) all propagate identical JSON-parse failures via `.context(...)?`. This is the sole row-conversion path in the file that silently nulls a governance recor",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/business_pack.rs:390",
+   "file": "src/personal/business_pack.rs",
+   "line": 390,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "for chunk in &self.loaded_policy_text {",
+   "explanation": "MAX_TOTAL_INJECTED_BYTES is enforced only in the loaded_knowledge_text loop just below; this policy-excerpts loop appends every chunk unconditionally with only a per-file 48KB cap, so a pack with many policy_files has no aggregate size limit even though the constant's name and the trailing '(Injection caps: ... total ...)' note imply one global budget.",
+   "verify_note": "Confirmed at business_pack.rs:390; the loaded_policy_text loop appends every chunk unconditionally (only the earlier per-file 48KB read_capped cap applies, and policy_files count is unvalidated in validate()), while the loaded_knowledge_text loop immediately below (398-407) is the only place MAX_TOTAL_INJECTED_BYTES is enforced, so many policy_files can inject an unbounded prompt block despite the",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/business_pack.rs:435",
+   "file": "src/personal/business_pack.rs",
+   "line": 435,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "match Self::read_capped_sync(&self.pack_root, rel, MAX_KNOWLEDGE_FILE_BYTES)",
+   "explanation": "render_prompt_addon is sync and, for every persona extra_file, blocks on std::fs::File::open/read_to_end on every call, yet it is invoked from async handlers (enhanced_agent.rs process_with_council / process_with_skills) once per turn \u2014 unlike policy/knowledge files, which are read once via the async read_capped in load_attached_files.",
+   "verify_note": "Confirmed at business_pack.rs:435; render_prompt_addon is a sync fn calling read_capped_sync -> std::fs::File::open/read_to_end (up to 64KB per extra_file), and it is called directly (no spawn_blocking) from async process_with_council (enhanced_agent.rs:3750) and process_with_skills (line 3965), plus draft_email_reply paths (1264, 1301) -- unlike load_attached_files, which uses the async tokio::fs",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/business_pack.rs:137",
+   "file": "src/personal/business_pack.rs",
+   "line": 137,
+   "severity": "low",
+   "category": "security",
+   "code": "canonical.starts_with(&root).then_some(path)",
+   "explanation": "resolve_pack_file validates via symlink_metadata + canonicalize and returns the original (non-canonical) path, but callers (read_capped/read_capped_sync) reopen that same path afterward; a file swapped for a symlink in the window between the check and the open would bypass the symlink-escape protection this function exists to provide.",
+   "verify_note": "Confirmed at business_pack.rs:137; resolve_pack_file canonicalizes to validate the path is inside root but returns the original non-canonical `path`, and both read_capped (line ~319) and read_capped_sync (line ~347) reopen that same original `path` via File::open rather than `canonical`, leaving a genuine check-then-open race window if the entry is swapped for a symlink between the check and the r",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/enhanced_agent.rs:392",
+   "file": "src/personal/enhanced_agent.rs",
+   "line": 392,
+   "severity": "medium",
+   "category": "copy-paste",
+   "code": "\"rlm_query\",",
+   "explanation": "This Company-OS \"hide from prompt\" list references a tool name that does not exist anywhere in the tool registry (the real tool is \"rlm_trajectory\", which the parallel runtime block at line 2878 correctly names), so the exclusion is a silent no-op. \"rlm_trajectory\" plus the browser tools blocked at runtime (browser_use_run/browser_navigate/browser_wait, line 2882-2884) stay visible in the Company OS worker's tool prompt even though calling them is rejected, wasting a model turn.",
+   "verify_note": "Line 392 verified: `excluded_for_company_os` contains `\"rlm_query\"`, which does not exist anywhere in the tool registry (`grep` across tools/mod.rs and tools/rlm_tool.rs shows only `rlm_process` and `rlm_trajectory`); the runtime block at line ~2877 correctly names `rlm_trajectory` plus the three browser tools, none of which appear in the visibility-exclusion list, so they stay visible in the prom",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/enhanced_agent.rs:2578",
+   "file": "src/personal/enhanced_agent.rs",
+   "line": 2578,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let _ = self.tool_registry.execute(call).await;",
+   "explanation": "The result of executing the synthetic finalize_response call for the operator-meta-intent shortcut is discarded; if the tool call fails (validation error, registry error), the function still marks finalize_response as executed and returns the hardcoded reply with confidence 0.9 as if it had succeeded.",
+   "verify_note": "Line 2578 verified verbatim: `let _ = self.tool_registry.execute(call).await;` for the operator-meta-intent finalize_response shortcut, immediately followed by an unconditional `tools_executed.push(...)` and a hardcoded 0.9-confidence success reply regardless of the execute result.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/enhanced_agent.rs:2604",
+   "file": "src/personal/enhanced_agent.rs",
+   "line": 2604,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let _ = self.tool_registry.execute(call).await;",
+   "explanation": "Same pattern as line 2578 for the collaborative-planning-intent shortcut: the finalize_response execution result is discarded and success is assumed unconditionally.",
+   "verify_note": "Line 2604 verified verbatim, identical discard-then-assume-success pattern for the collaborative-planning-intent shortcut.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/enhanced_agent.rs:1065",
+   "file": "src/personal/enhanced_agent.rs",
+   "line": 1065,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = crate::personal::ops_config::record_heartbeat_tick(",
+   "explanation": "If persisting the heartbeat status to the ops config fails, the error is silently dropped, leaving stale ops state with no diagnostic that the write failed.",
+   "verify_note": "Line 1065 verified verbatim inside record_ops_heartbeat_state; record_heartbeat_tick's Result (from a fallible tokio::fs::write in ops_config.rs) is discarded with no logging on failure, leaving stale on-disk heartbeat status with no diagnostic.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/gateway.rs:238",
+   "file": "src/personal/gateway.rs",
+   "line": 238,
+   "severity": "medium",
+   "category": "dead-code",
+   "code": "pub slack_token: Option<String>,",
+   "explanation": "slack_token/slack_signing_secret (line 239) are never read anywhere in Gateway::start()/send() or elsewhere in the repo, so configuring them silently does nothing even though Platform::Slack exists as a first-class enum variant, which can mislead an operator into believing Slack messaging is wired up.",
+   "verify_note": "Line 238 verified verbatim; `slack_token`/`slack_signing_secret` have zero reads anywhere in the snapshot or live repo's src/crates/tests/benches, and Gateway::send()'s match arms cover only Discord/Telegram/Matrix/Signal \u2014 Platform::Slack falls through to the `_ => tracing::warn!(\"Platform not yet implemented\")` wildcard, confirming Slack is entirely unwired despite the enum variant and config fi",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

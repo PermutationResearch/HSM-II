@@ -1,0 +1,97 @@
+{
+ "id": "b014",
+ "files": [
+  "src/bin/hsm_console.rs",
+  "src/bin/hsm_council_demo.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/bin/hsm_console.rs:167",
+   "file": "src/bin/hsm_console.rs",
+   "line": 167,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "\"Company OS refuses to start without HSM_COMPANY_API_BEARER_TOKEN (use HSM_COMPANY_OS_TEST_ALLOW_NO_AUTH=1 only for explicit test mode)\"",
+   "explanation": "The no-auth check uses `.all()` over HSM_COMPANY_API_ALLOW_NO_AUTH and HSM_COMPANY_OS_TEST_ALLOW_NO_AUTH, so setting only the variable this message names still refuses to start. The message should name both required variables.",
+   "verify_note": "Confirmed hsm_console.rs:148-167: explicit_test_no_auth uses `.all()` over two env vars, but the ensure! message names only HSM_COMPANY_OS_TEST_ALLOW_NO_AUTH.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_console.rs:330",
+   "file": "src/bin/hsm_console.rs",
+   "line": 330,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "tracing::info!(\"Company OS automation worker started\");",
+   "explanation": "This and the similar logs at lines 322, 350, 355, 360, 367, 373, 379, 399 and 410 say \"started\" unconditionally, even though each start_* returns None when disabled (for example HSM_AUTOMATION_WORKER or HSM_DAEMON_SCHEDULER=0). The log therefore shows a worker as started just after the worker logged itself disabled; only the reclaimer, OTel and live-scoring logs check is_some().",
+   "verify_note": "Confirmed hsm_console.rs ~297-410: work_wake::start_wake_listener, start_automation_worker/agent_chat_completion::start, start_ttsr_worker, start_oauth_refresh_worker, reputation_outbox::start, start_daemon_scheduler, replanner::start, retention_collector::start, control_liveness::start_canary_daemon, wait_poller::start, and the two cfg-gated reconcilers all log unconditional \"started\"/similar mes",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_console.rs:119",
+   "file": "src/bin/hsm_console.rs",
+   "line": 119,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = dotenvy::dotenv();",
+   "explanation": "A malformed cwd .env is silently ignored, while the contract env files right above log a parse warning. A broken .env therefore just leaves vars unset with no signal.",
+   "verify_note": "Confirmed hsm_console.rs:119: `let _ = dotenvy::dotenv();` discards any error silently, unlike the contract env-files loop just above (lines 105-116) which logs tracing::warn! on parse failure.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_console.rs:124",
+   "file": "src/bin/hsm_console.rs",
+   "line": 124,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "company_os_core::credential_boundary::CredentialBoundaryConfig::from_env()",
+   "explanation": "The credential-boundary validation, policy load and telemetry init run before Args::parse. A misconfigured boundary mode therefore makes even `--help` and `--config-check` fail, although --config-check is the diagnostic meant for exactly that misconfiguration.",
+   "verify_note": "Confirmed hsm_console.rs:119-128: CredentialBoundaryConfig::from_env()? runs before `let args = Args::parse();`, so a misconfigured boundary aborts before --help or --config-check (line 135) can run, despite --config-check being the intended diagnostic for exactly this case.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_console.rs:147",
+   "file": "src/bin/hsm_console.rs",
+   "line": 147,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if !args.migrate_only {",
+   "explanation": "The bearer requirement runs before the diagnostic-only exits, so --dump-composition, --dump-profile and --profile-diff, which never serve HTTP, refuse to run without HSM_COMPANY_API_BEARER_TOKEN.",
+   "verify_note": "Confirmed hsm_console.rs:147-165 (bearer ensure!) runs before the --dump-composition/--dump-profile/--profile-diff branches (lines 167 onward), none of which touch HTTP/DB, so they still refuse to run without a bearer token.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_console.rs:148",
+   "file": "src/bin/hsm_console.rs",
+   "line": 148,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "let has_transport_bearer = std::env::var(\"HSM_COMPANY_API_BEARER_TOKEN\")",
+   "explanation": "`.ok().or_else(...)` stops at a set-but-empty HSM_COMPANY_API_BEARER_TOKEN and never falls back to HSM_COMPANY_API_TOKEN. http_ops::configured_company_api_transport_token filters empties before falling back, so startup refuses a config the runtime auth layer would accept.",
+   "verify_note": "Confirmed hsm_console.rs:148-151: `.ok().or_else(...)` doesn't fall back when HSM_COMPANY_API_BEARER_TOKEN is set-but-empty (Some(\"\") is not None), unlike http_ops::configured_company_api_transport_token (http_ops.rs:88-98) which filters empties before or_else \u2014 so startup can refuse a config the runtime auth layer would accept.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_council_demo.rs:193",
+   "file": "src/bin/hsm_council_demo.rs",
+   "line": 193,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "debate_prop.complexity = 0.88;",
+   "explanation": "estimate_complexity() at line 195 unconditionally overwrites self.complexity, so this hand-set value is a dead store and the Debate scenario never runs at the intended complexity.",
+   "verify_note": "Line 193 sets debate_prop.complexity = 0.88, then line 195 calls estimate_complexity(), which (council/mod.rs:84-104) unconditionally recomputes self.complexity from description length/keywords with no guard for a pre-set value. The hand-set 0.88 is verified to be a dead store; demo-only impact.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_council_demo.rs:302",
+   "file": "src/bin/hsm_council_demo.rs",
+   "line": 302,
+   "severity": "low",
+   "category": "copy-paste",
+   "code": "\"Data residency: schema split, replication, and legal/technical controls.\",",
+   "explanation": "The fallback sub-tasks are paired by index with `labels`, but fallback 0 (data residency) is sent under \"Security / compliance\" and fallback 1 (AuthN/Z and audit) under \"Data & tenancy\". The first two are swapped.",
+   "verify_note": "Line 302 matches exactly; fallbacks[0]=\"Data residency...\" and fallbacks[1]=\"AuthN/Z and audit...\" are paired by index with labels[0]=\"Security / compliance\" and labels[1]=\"Data & tenancy\" via u0/u1, which is the semantically swapped pairing described. Cosmetic, demo-only.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

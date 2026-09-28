@@ -1,0 +1,143 @@
+{
+ "id": "b001",
+ "files": [
+  "src/agent.rs",
+  "src/agent_core/agent.rs",
+  "src/agent_core/attachments.rs",
+  "src/agent_core/context_cache.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/agent.rs:65",
+   "file": "src/agent.rs",
+   "line": 65,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// E = energy expenditure = growth \u00d7 learning_rate \u00d7 task_complexity",
+   "explanation": "calculate_jw computes E as growth \u00d7 learning_rate only; task_complexity is neither a parameter nor used.",
+   "verify_note": "calculate_jw (agent.rs:65-84) computes `e = self.drives.growth * self.learning_rate` only; \"task_complexity\" appears nowhere else in agent.rs, confirming the doc comment names a factor that is neither a parameter nor used.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/agent.rs:164",
+   "file": "src/agent.rs",
+   "line": 164,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "return 0.5 * self.bid_bias; // neutral bid for no associations",
+   "explanation": "Every other path clamps the bid to [0,1] (line 330), but this early return is unclamped. With bid_bias up to 5.0 it can return 2.5, outbidding every non-empty association set.",
+   "verify_note": "Exact match at agent.rs:164: this early return is unclamped while the non-empty path clamps to [0,1] at line 330, and bid_bias is clamped to [0.1,5.0] at line 353, so the unclamped branch really can return up to 2.5; but bid_association has zero callers in src/, crates/, or tests/, so it never fires in practice today.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/agent.rs:294",
+   "file": "src/agent.rs",
+   "line": 294,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "types.len() as f64 / 6.0 // 6 possible AssociationType variants",
+   "explanation": "AssociationType has 9 variants (consensus.rs:58-92), so type_diversity can reach 1.5 and the comment is wrong. Explorer scores are inflated before the final min(1.0).",
+   "verify_note": "consensus.rs:58-92 defines exactly 9 AssociationType variants (not 6), so type_diversity at agent.rs:294 can reach 1.5 before the Explorer branch's final .min(1.0); however bid_association (the enclosing fn, agent.rs:162) has zero callers anywhere in src/, crates/, or tests/, so this inflation is currently dead code with no runtime effect.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/agent_core/agent.rs:58",
+   "file": "src/agent_core/agent.rs",
+   "line": 58,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "let msg = Message::user(content).with_attachments(attachments);",
+   "explanation": "Both transports serialize only role and content (transport.rs:166, 246-249), so attachments passed to send_with_attachments never reach the model. Nothing calls to_context_string to inline them either.",
+   "verify_note": "Both transports serialize only role+content (transport.rs:150-158, 241-249) and attachments.rs's to_context_string is never called anywhere in the crate, so send_with_attachments' payload never reaches the model.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/agent_core/agent.rs:101",
+   "file": "src/agent_core/agent.rs",
+   "line": 101,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "self.event_bus.subscribe(handler);",
+   "explanation": "Agent's EventBus is never emitted to: AgentLoop is built without with_event_sender, and nothing bridges its events to event_bus. Handlers registered through on_event are never called.",
+   "verify_note": "Agent::new (agent.rs:18-29) builds AgentLoop without with_event_sender, and Agent.event_bus.emit is never called anywhere in agent.rs (only .subscribe at line 101 exists), so on_event handlers are registered but nothing ever invokes them.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/agent_core/agent.rs:67",
+   "file": "src/agent_core/agent.rs",
+   "line": 67,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "let _queue_clone = MessageQueue::new(); // Clone for callback",
+   "explanation": "This locks the queue, creates an unused empty MessageQueue labelled 'Clone for callback', and drops both. No callback is ever set up.",
+   "verify_note": "agent.rs:65-68 locks message_queue, creates and immediately drops an unused `_queue_clone = MessageQueue::new()` labeled 'Clone for callback', and drops the lock; no queue_callback or similar wiring exists anywhere in agent.rs.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/agent_core/agent.rs:74",
+   "file": "src/agent_core/agent.rs",
+   "line": 74,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "queue.set_mode(self.queue_mode);",
+   "explanation": "Both modes end up calling loop_core.run once per message in the same order: OneAtATime drains one per iteration and AllAtOnce drains all and iterates. QueueMode therefore has no observable effect in Agent::run.",
+   "verify_note": "MessageQueue::drain (queue.rs:44-56) returns one message for OneAtATime or all queued messages for AllAtOnce, but Agent::run's `for msg in messages { self.loop_core.run(msg,...).await? }` (agent.rs:76-79) calls loop_core.run once per message in FIFO order either way, so the two modes produce the same sequence of loop_core.run invocations.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/agent_core/agent.rs:230",
+   "file": "src/agent_core/agent.rs",
+   "line": 230,
+   "severity": "low",
+   "category": "slop",
+   "code": "let _agent = Agent::builder()",
+   "explanation": "test_agent_builder builds an agent and discards it without asserting anything, so it cannot fail unless construction panics.",
+   "verify_note": "test_agent_builder (agent.rs:225-234) builds `_agent` and asserts nothing, so it only fails if .build() itself panics.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/agent_core/attachments.rs:34",
+   "file": "src/agent_core/attachments.rs",
+   "line": 34,
+   "severity": "low",
+   "category": "misleading",
+   "code": "mime_type: \"image/png\".to_string(),",
+   "explanation": "Attachment::image labels every image as image/png whatever its bytes are, so JPEG, GIF, or WebP data is mislabelled.",
+   "verify_note": "Attachment::image (attachments.rs:30-37) hardcodes mime_type: \"image/png\" for every call regardless of the actual byte content passed in.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/agent_core/attachments.rs:93",
+   "file": "src/agent_core/attachments.rs",
+   "line": 93,
+   "severity": "low",
+   "category": "security",
+   "code": "let file = tokio::fs::File::open(path).await?;",
+   "explanation": "The symlink refusal is a check-then-open race: symlink_metadata at line 67 and this open, which follows symlinks, are separate path lookups, and parent-directory symlinks are never checked. Swapping the path between the two calls defeats the guard; O_NOFOLLOW would close it.",
+   "verify_note": "attachments.rs:67 checks symlink_metadata, and attachments.rs:93 does a separate tokio::fs::File::open(path) that follows symlinks \u2014 two distinct path lookups with a race window between them \u2014 and no parent-directory component is ever checked for a symlink.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/agent_core/context_cache.rs:4",
+   "file": "src/agent_core/context_cache.rs",
+   "line": 4,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "//! compatible backends (Anthropic prompt caching) can reuse the KV computation across turns.",
+   "explanation": "No Transport forwards Message.cache_control: DirectTransport sends ChatMessage::new(role, content) and ProxyTransport sends only role and content. with_context_cache therefore has no effect on any provider request.",
+   "verify_note": "Neither DirectTransport (transport.rs:145-158, ChatMessage::new(role, content)) nor ProxyTransport (transport.rs:241-249, json!({\"role\":..,\"content\":..})) ever reference Message.cache_control, so with_context_cache's markers are computed but never transmitted to any provider.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/agent_core/context_cache.rs:80",
+   "file": "src/agent_core/context_cache.rs",
+   "line": 80,
+   "severity": "low",
+   "category": "slop",
+   "code": "if self.prefix_hash != Some(hash) || !self.is_valid() {",
+   "explanation": "Re-anchoring only resets prefix_len to the same prefix_end, so apply() always marks exactly messages[..prefix_end] whatever the hash or TTL. The invalidation and TTL machinery has no observable effect.",
+   "verify_note": "prefix_end (context_cache.rs:67-71) is a pure function of sys_end and the constant stable_turns field, so whenever the re-anchor branch (line 80-84) is skipped because the hash is unchanged, self.prefix_len already equals the freshly computed prefix_end from a prior re-anchor; apply()'s masking at line 90 therefore always marks messages[..prefix_end] independent of TTL/hash state, making invalidat",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

@@ -1,0 +1,19 @@
+{
+  "batch": "b051",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/company_skills/selector.rs:260","verdict":"OK","note":"Exact slug deduplication now matches the case-sensitive database unique key; literal repeats still fail."},
+    {"id":"src/company_os/config_contract.rs:215","verdict":"OK","note":"NEEDS_CROSS_FILE is genuine: config_contract cannot know whether a value was ambient before dotenv loading. The fix record names the hsm_console snapshot/call-site change, and the batch does not own that file."},
+    {"id":"src/company_os/config_contract.rs:176","verdict":"OK","note":"The revised comment accurately states that raw file contents are temporarily read while only names are retained or returned."},
+    {"id":"src/company_os/config_contract.rs:186","verdict":"OK","note":"Empty, whitespace-only, and matching empty quote assignments are filtered before names are reported; string slicing occurs only after ASCII quote boundary checks."},
+    {"id":"src/company_os/connector_oauth.rs:124","verdict":"OK","note":"Both pending lookup paths now use the existing constant-time helper; consuming and saved-state paths remain consistent."},
+    {"id":"src/company_os/connector_oauth.rs:652","verdict":"OK","note":"Only a matching provider/auth/status registry row returns the static service spec; absent/mismatched rows and registry query failures fail closed."},
+    {"id":"src/company_os/connector_oauth.rs:1091","verdict":"OK","note":"Transaction setup, tenant-context, insert, and commit failures now emit contextual warnings while preserving the original OAuth response."},
+    {"id":"src/company_os/connector_oauth/providers.rs:264","verdict":"OK","note":"url::Host matching rejects both IPv4 and IPv6 literals, including bracketed IPv6 that host_str parsing missed; all prior URL restrictions remain."},
+    {"id":"src/company_os/connectors.rs:1738","verdict":"OK","note":"The persisted created_by now comes from the already resolved governed actor. The untrusted request field was removed from the body struct."},
+    {"id":"src/company_os/connectors.rs:364","verdict":"OK","note":"Static fallback and registry rows both pass through the same post-merge count projection, so removing the earlier duplicate calculations does not omit response fields."},
+    {"id":"src/company_os/connectors.rs:1009","verdict":"OK","note":"The insert fallback is now `not_configured`; the database column is unconstrained text and runtime code does not interpret it as a success state. Credential-bearing rows still receive `ok`."},
+    {"id":"src/company_os/connectors.rs:1024","verdict":"OK","note":"Replacing auth_state assigns EXCLUDED.access_token_hint even when NULL, while omitted auth_state preserves the stored hint, matching the auth_state update branch."},
+    {"id":"src/company_os/connectors.rs:1874","verdict":"OK","note":"A nonempty supplied session key that misses the company-scoped query returns 404 before the empty allowlist can be interpreted as unrestricted. No-session behavior is unchanged."}
+  ]
+}

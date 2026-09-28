@@ -1,0 +1,76 @@
+{
+  "batch": "b015",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/bin/hsm_creds.rs:254",
+      "verdict": "OK",
+      "note": "The passphrase prompt guard restores the terminal in Drop, the env parser respects quoting for inline comments, and the daemon signal/interval fixes match Tokio\u2019s operational requirements. The remaining edits accurately describe current behavior."
+    },
+    {
+      "id": "src/bin/hsm_creds.rs:507",
+      "verdict": "OK",
+      "note": "The passphrase prompt guard restores the terminal in Drop, the env parser respects quoting for inline comments, and the daemon signal/interval fixes match Tokio\u2019s operational requirements. The remaining edits accurately describe current behavior."
+    },
+    {
+      "id": "src/bin/hsm_creds.rs:605",
+      "verdict": "OK",
+      "note": "The passphrase prompt guard restores the terminal in Drop, the env parser respects quoting for inline comments, and the daemon signal/interval fixes match Tokio\u2019s operational requirements. The remaining edits accurately describe current behavior."
+    },
+    {
+      "id": "src/bin/hsm_creds.rs:600",
+      "verdict": "OK",
+      "note": "The passphrase prompt guard restores the terminal in Drop, the env parser respects quoting for inline comments, and the daemon signal/interval fixes match Tokio\u2019s operational requirements. The remaining edits accurately describe current behavior."
+    },
+    {
+      "id": "src/bin/hsm_creds.rs:666",
+      "verdict": "OK",
+      "note": "The passphrase prompt guard restores the terminal in Drop, the env parser respects quoting for inline comments, and the daemon signal/interval fixes match Tokio\u2019s operational requirements. The remaining edits accurately describe current behavior."
+    },
+    {
+      "id": "src/bin/hsm_creds.rs:718",
+      "verdict": "OK",
+      "note": "The passphrase prompt guard restores the terminal in Drop, the env parser respects quoting for inline comments, and the daemon signal/interval fixes match Tokio\u2019s operational requirements. The remaining edits accurately describe current behavior."
+    },
+    {
+      "id": "src/bin/hsm_creds.rs:724",
+      "verdict": "OK",
+      "note": "The passphrase prompt guard restores the terminal in Drop, the env parser respects quoting for inline comments, and the daemon signal/interval fixes match Tokio\u2019s operational requirements. The remaining edits accurately describe current behavior."
+    },
+    {
+      "id": "src/bin/hsm_daemon.rs:113",
+      "verdict": "OK",
+      "note": "The passphrase prompt guard restores the terminal in Drop, the env parser respects quoting for inline comments, and the daemon signal/interval fixes match Tokio\u2019s operational requirements. The remaining edits accurately describe current behavior."
+    },
+    {
+      "id": "src/bin/hsm_daemon.rs:363",
+      "verdict": "OK",
+      "note": "The passphrase prompt guard restores the terminal in Drop, the env parser respects quoting for inline comments, and the daemon signal/interval fixes match Tokio\u2019s operational requirements. The remaining edits accurately describe current behavior."
+    },
+    {
+      "id": "src/bin/hsm_daemon.rs:373",
+      "verdict": "OK",
+      "note": "The passphrase prompt guard restores the terminal in Drop, the env parser respects quoting for inline comments, and the daemon signal/interval fixes match Tokio\u2019s operational requirements. The remaining edits accurately describe current behavior."
+    },
+    {
+      "id": "src/bin/hsm_daemon.rs:18",
+      "verdict": "OK",
+      "note": "The passphrase prompt guard restores the terminal in Drop, the env parser respects quoting for inline comments, and the daemon signal/interval fixes match Tokio\u2019s operational requirements. The remaining edits accurately describe current behavior."
+    },
+    {
+      "id": "src/bin/hsm_daemon.rs:367",
+      "verdict": "OK",
+      "note": "The passphrase prompt guard restores the terminal in Drop, the env parser respects quoting for inline comments, and the daemon signal/interval fixes match Tokio\u2019s operational requirements. The remaining edits accurately describe current behavior."
+    },
+    {
+      "id": "src/bin/hsm_daemon.rs:398",
+      "verdict": "OK",
+      "note": "The passphrase prompt guard restores the terminal in Drop, the env parser respects quoting for inline comments, and the daemon signal/interval fixes match Tokio\u2019s operational requirements. The remaining edits accurately describe current behavior."
+    },
+    {
+      "id": "src/bin/hsm_daemon_credential.rs:126",
+      "verdict": "OK",
+      "note": "The passphrase prompt guard restores the terminal in Drop, the env parser respects quoting for inline comments, and the daemon signal/interval fixes match Tokio\u2019s operational requirements. The remaining edits accurately describe current behavior."
+    }
+  ]
+}

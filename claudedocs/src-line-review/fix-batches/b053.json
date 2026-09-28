@@ -1,0 +1,165 @@
+{
+ "id": "b053",
+ "files": [
+  "src/company_os/context_repo.rs",
+  "src/company_os/control_plane.rs",
+  "src/company_os/control_plane/projection.rs",
+  "src/company_os/cow_shell_adapter.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/context_repo.rs:529",
+   "file": "src/company_os/context_repo.rs",
+   "line": 529,
+   "severity": "high",
+   "category": "security",
+   "code": "let meta = std::fs::metadata(path).map_err(|e| format!(\"metadata {}: {e}\", path.display()))?;",
+   "explanation": "WalkDir still yields symlink entries named *.md, and metadata/read_to_string follow them. A symlink planted under notes/ (or a symlinked manifest.json/INDEX.md) therefore copies arbitrary host files into shared company memory on publish, with no symlink_metadata or canonical-prefix check.",
+   "verify_note": "Line 529 exactly matches; WalkDir's default non-follow-link iteration still yields symlink DirEntry objects, filtered only by a `.md` extension check (line 345) with no file_type()/symlink_metadata check anywhere in the file. read_context_repo_text then uses fs::metadata/read_to_string, both of which follow symlinks, so a symlink planted under notes/ discloses arbitrary host file content into shar",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/context_repo.rs:180",
+   "file": "src/company_os/context_repo.rs",
+   "line": 180,
+   "severity": "medium",
+   "category": "security",
+   "code": "std::fs::create_dir_all(root.join(NOTES_DIR)).map_err(|e| {",
+   "explanation": "All filesystem mutations (directory creation, manifest and INDEX writes) happen before admission.require_company and revalidate_mutation_admission_tx (lines 221-234). A principal revoked or de-scoped after the central guard still gets its side effects on disk before the request is refused.",
+   "verify_note": "Line 180 exactly matches; all fs mutations (180-213) run before pool.begin()/admission.require_company/revalidate_mutation_admission_tx (217-234), a tradeoff the adjacent comment (215-216) says was deliberate to avoid holding a DB connection across fs I/O. That ordering does mean a token revoked between the earlier middleware admission and this handler's later revalidation still gets its disk side",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/context_repo.rs:235",
+   "file": "src/company_os/context_repo.rs",
+   "line": 235,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let _ = sqlx::query(",
+   "explanation": "The ensure_layout governance event is the only write in this transaction, and its failure is discarded. The aborted transaction's COMMIT then silently rolls back and the handler returns ok:true with no audit record for the filesystem changes it just made.",
+   "verify_note": "Line 235 exactly matches; the ensure_layout governance insert is the sole write in the ensure tx and its error is discarded, so a failure there silently rolls back on commit with no error surfaced, losing the audit record while ok:true remains accurate for the (already-completed, pre-tx) filesystem writes.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/context_repo.rs:401",
+   "file": "src/company_os/context_repo.rs",
+   "line": 401,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "let prev_pub: Option<(Uuid, Uuid)> = sqlx::query_as(",
+   "explanation": "The previous publish is read from the pool before the transaction and before lock_mutation_authority_tx, and it is never re-read under the lock. Two concurrent publishes for the same session both supersede the same predecessor and both leave an is_latest=true snapshot; context_repo_snapshot has no entity key to dedupe them.",
+   "verify_note": "Line 401 exactly matches; prev_pub is read via pool before pool.begin()/lock_mutation_authority_tx (416-430) and never re-read under the lock, so two concurrent publishes for the same session both compute the same predecessor and both insert an is_latest=true snapshot. No unique constraint on company_context_repo_publishes/company_memory_entries dedupes them (confirmed against the migrations).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/context_repo.rs:495",
+   "file": "src/company_os/context_repo.rs",
+   "line": 495,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "VALUES ($1, 'context_repo', 'publish_snapshot', 'memory', $2, $3, 'info')\"#,",
+   "explanation": "The publish, ensure (line 237), and rollback (line 640) governance events all hardcode actor 'context_repo'. The authenticated actor and governance returned by revalidate_mutation_admission_tx are discarded, so the audit trail cannot say who published or rolled back shared memory.",
+   "verify_note": "Line 495 exactly matches, and the same 'context_repo' literal is hardcoded at lines 237 and 640 too. None of the three revalidate_mutation_admission_tx calls (228, 424, 598) capture the returned (actor, governance), unlike the pattern used pervasively elsewhere (agents.rs, execution_log.rs, dsh_adaptation_catalog.rs, etc.), so per-caller attribution is lost for publish/ensure/rollback audit events",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/context_repo.rs:555",
+   "file": "src/company_os/context_repo.rs",
+   "line": 555,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let row: Option<(Uuid, Uuid, Option<Uuid>)> = sqlx::query_as(",
+   "explanation": "Rollback does not check that the target is the newest non-rolled-back publish for its session. Rolling back P2 while P3 (previous=P2) is live marks P1's memory is_latest=true while P3's memory is also still latest. The row is also read outside the transaction and the final UPDATE does not re-check rolled_back_at IS NULL, so two concurrent rollbacks can both succeed.",
+   "verify_note": "Line 555 exactly matches; post_rollback never verifies the target publish is the session's current head, so restoring an older memory to is_latest=true can coexist with a later, still-live publish's memory also marked is_latest=true (is_latest is a plain boolean column with no unique constraint, confirmed in the migrations). The row is fetched via pool before pool.begin() (555-563) and the final U",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/context_repo.rs:145",
+   "file": "src/company_os/context_repo.rs",
+   "line": 145,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"notes_globs\": [\"glob patterns for markdown\"],",
+   "explanation": "The contract advertises manifest notes_globs, but post_publish ignores the manifest globs and publishes every *.md under notes/. The field has no effect anywhere.",
+   "verify_note": "Line 145 exactly matches; ContextRepoManifest.notes_globs (harness/context_repo.rs:49) is deserialized and defaulted but never referenced in post_publish's note-gathering (342-347), which unconditionally walks every *.md under notes/ regardless of any globs in the manifest.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/context_repo.rs:342",
+   "file": "src/company_os/context_repo.rs",
+   "line": 342,
+   "severity": "low",
+   "category": "concurrency",
+   "code": "let mut paths: Vec<PathBuf> = WalkDir::new(&notes_root)",
+   "explanation": "A synchronous directory walk and up to 4 MiB of std::fs reads (plus the create_dir_all/write calls in post_ensure) run directly on the async executor thread with no spawn_blocking.",
+   "verify_note": "Line 342 exactly matches; the synchronous WalkDir walk and per-file std::fs::read_to_string calls (342-374), plus create_dir_all/fs::write in post_ensure, run directly on the async task with no spawn_blocking. Real, but bounded by the 400-file/4MB caps, so the practical impact is minor.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/context_repo.rs:344",
+   "file": "src/company_os/context_repo.rs",
+   "line": 344,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": ".filter_map(|e| e.ok())",
+   "explanation": "WalkDir errors, such as unreadable subdirectories, are dropped silently. The publish succeeds with a content hash that omits those notes and gives no indication anything was skipped.",
+   "verify_note": "Line 344 exactly matches; .filter_map(|e| e.ok()) silently drops any WalkDir error (e.g. an unreadable subdirectory) with no warning, so content_sha256/canonical silently omit whatever notes were skipped.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/context_repo.rs:449",
+   "file": "src/company_os/context_repo.rs",
+   "line": 449,
+   "severity": "low",
+   "category": "misleading",
+   "code": "return Err(db_err(\"publish_insert_memory\", &denial_error));",
+   "explanation": "A memory-admission policy denial is reported as HTTP 500 \"Internal database error\". The sibling promotion route returns 409 memory_admission_denied for the same condition.",
+   "verify_note": "Line 449 exactly matches and returns db_err (500 'Internal database error') for a MemoryWriteTxOutcome::Denied; the same Denied case in context_map_promotion.rs returns 409 with code 'memory_admission_denied'. Inconsistent, misleading status/error surface for the identical underlying admission-policy denial.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/context_repo.rs:475",
+   "file": "src/company_os/context_repo.rs",
+   "line": 475,
+   "severity": "low",
+   "category": "slop",
+   "code": "let _ = eid;",
+   "explanation": "The supersedes-edge id is fetched with RETURNING only to be discarded on this line; execute() would do.",
+   "verify_note": "Line 475 exactly matches; eid is fetched via RETURNING id/fetch_one purely to be discarded on the next line, where .execute() would do exactly as well. Pure style nit with no behavioral consequence, correctly filed as low.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/control_plane.rs:403",
+   "file": "src/company_os/control_plane.rs",
+   "line": 403,
+   "severity": "low",
+   "category": "misleading",
+   "code": "reason: OmissionReason::NotAuthorized,",
+   "explanation": "eligibility_internal folds BadRequest, NotFound, and Conflict (for example unsatisfied dependencies) into the same detail, and every one is labelled NotAuthorized. Clients are told they lack authority when the work simply isn't claimable.",
+   "verify_note": "Line 403 exactly matches; eligibility_internal (262-272) collapses BadRequest/NotFound/Conflict into a bare message, and line 403 unconditionally labels all of them OmissionReason::NotAuthorized even though the enum (hsm-api-contract wire.rs) has a distinct Unavailable variant already used for state-mismatch cases in the very same function.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/control_plane/projection.rs:554",
+   "file": "src/company_os/control_plane/projection.rs",
+   "line": 554,
+   "severity": "low",
+   "category": "stub-or-fake",
+   "code": "stale: false,",
+   "explanation": "All four ProjectionFreshness entries are hardcoded to `stale: false` with no computation behind them, so this signal can never actually report staleness even though the type exists to carry that information. It happens to be correct here only because the projection is always read synchronously under a row lock in the same call; a caller trusting the field as a real freshness check would be misled if this projection path is ever reused for a cached/async read.",
+   "verify_note": "Line 554 matches exactly; all four `ProjectionFreshness` entries (lines 552-570) hardcode `stale: false` with no computation, and the type is a serialized wire struct (`hsm-api-contract/src/control_plane/wire.rs:66`) sent to callers. It is harmless today only because `project_locked_work_tx` is always invoked after `lock_work_tx`'s `SELECT ... FOR UPDATE` (projection.rs:155) within the same transa",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/cow_shell_adapter.rs:256",
+   "file": "src/company_os/cow_shell_adapter.rs",
+   "line": 256,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "return Err(refusal(CowShellRefusalCode::NonZeroExit, error.to_string()));",
+   "explanation": "This arm handles `child.output()` returning an `Err` (a process spawn/I-O failure, e.g. the sandboxed shell could not even be launched), not a non-zero exit status, yet it is tagged `CowShellRefusalCode::NonZeroExit`. A caller branching on the refusal code will misclassify an infrastructure failure as 'the command ran and failed'.",
+   "verify_note": "Line 256 matches exactly; the `Ok(Err(error))` arm handles `tokio::time::timeout(..., child.output()).await` returning an I/O error from spawning/waiting on the process (before any exit status exists), yet reuses `CowShellRefusalCode::NonZeroExit` -- the same code used at line 278 for the real non-zero-exit case just below. `CowShellRefusalCode` (line 46) has no dedicated spawn/I-O-failure variant",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

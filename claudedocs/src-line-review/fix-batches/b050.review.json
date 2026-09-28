@@ -1,0 +1,77 @@
+{
+  "batch": "b050",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/company_search.rs:59",
+      "verdict": "OK",
+      "note": "The 200-row candidate depth exceeds the 100-row public maximum and gives the one-kind request enough source rows to fill it."
+    },
+    {
+      "id": "src/company_os/company_search.rs:166",
+      "verdict": "OK",
+      "note": "The updated expression includes both appended entity columns and matches the live index definition in 20260411100000. The drift test now reads that migration and checks the full terminal expression."
+    },
+    {
+      "id": "src/company_os/company_search.rs:451",
+      "verdict": "OK",
+      "note": "The flag now accounts for each kind reaching its source cap as well as rows removed during merge. Equality to the cap intentionally means possibly truncated, even when it might be exact."
+    },
+    {
+      "id": "src/company_os/company_search.rs:233",
+      "verdict": "OK",
+      "note": "PII rows project redacted_body only and fail closed to an empty snippet when it is absent; unmarked rows retain body."
+    },
+    {
+      "id": "src/company_os/company_search.rs:416",
+      "verdict": "OK",
+      "note": "The fan-out comment no longer hard-codes six and refers to the actual requested kind count."
+    },
+    {
+      "id": "src/company_os/company_search.rs:686",
+      "verdict": "OK",
+      "note": "The drift assertion now includes the migration that recreated the index and requires the complete Memory expression, so an index expression with appended columns no longer passes as a prefix."
+    },
+    {
+      "id": "src/company_os/company_search/supplemental.rs:45",
+      "verdict": "OK",
+      "note": "Supplemental fallback scores were reduced by 10x\u201350x from the flooding values; ordinary FTS scores such as the tested 0.02 now beat fallback substrings in equal-normalized ties. The raw cross-kind tiebreak remains approximate by design."
+    },
+    {
+      "id": "src/company_os/company_search/supplemental.rs:102",
+      "verdict": "OK",
+      "note": "Activity, Document, and Connector href builders use their IDs, so nulling their unused href_ref columns does not change links. WorkspaceFile and Comment still select consumed refs."
+    },
+    {
+      "id": "src/company_os/company_search/supplemental.rs:106",
+      "verdict": "INCOMPLETE",
+      "note": "`task_events.payload` is unconstrained JSONB in migration 20260418120000. `jsonb_each_text(payload)` raises an error for array/scalar historical payloads and can fail the whole search request; guard it with `jsonb_typeof(payload)='object'` and use an empty object otherwise.",
+      "repair": "Guarded jsonb_each_text with jsonb_typeof(payload)=object and an empty-object fallback, so legacy array/scalar payloads cannot fail the search request."
+    },
+    {
+      "id": "src/company_os/company_skills.rs:550",
+      "verdict": "OK",
+      "note": "The digest struct explicitly excludes lifecycle fields and the detached signature while retaining immutable contract fields. Governance and lifecycle enum fields are Copy and serializable."
+    },
+    {
+      "id": "src/company_os/company_skills.rs:811",
+      "verdict": "OK",
+      "note": "New rows declaring Trusted now require verification against the immutable digest. The existing-row idempotent branch returns without mutating stored lifecycle state, so changed submitted mutable fields do not bypass trust enforcement."
+    },
+    {
+      "id": "src/company_os/company_skills.rs:493",
+      "verdict": "OK",
+      "note": "Self-dependency comparison now matches the case-insensitive duplicate slug semantics; slug validation constrains this to ASCII-compatible slugs."
+    },
+    {
+      "id": "src/company_os/company_skills/expression_pack.rs:376",
+      "verdict": "OK",
+      "note": "Both missing task and unauthorized/forbidden task lookups return the same 404 expression_pack_not_found response; other principal/database failures are preserved."
+    },
+    {
+      "id": "src/company_os/company_skills/expression_pack.rs:550",
+      "verdict": "OK",
+      "note": "The assertion now compares independent parses and distinct content, exercising stability and sensitivity rather than comparing a value to itself."
+    }
+  ]
+}

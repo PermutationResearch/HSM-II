@@ -1,0 +1,77 @@
+{
+  "batch": "b053",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/context_repo.rs:529",
+      "verdict": "OK",
+      "note": "Publishing rejects symlinks at the context-repos container, repository root, and notes root. WalkDir does not follow child directory symlinks, and opened note files retain the O_NOFOLLOW check.",
+      "repair": "Added a real-directory check for the root’s context-repos parent; retained the root and notes checks from 1d9ef428."
+    },
+    {
+      "id": "src/company_os/context_repo.rs:180",
+      "verdict": "OK",
+      "note": "DECISION is justified: strict authorization across filesystem mutation needs a cross-store finalization contract; holding a DB authority lock over blocking filesystem work would introduce lock/pool and cancellation risks. The exact options are recorded."
+    },
+    {
+      "id": "src/company_os/context_repo.rs:235",
+      "verdict": "OK",
+      "note": "The sole ensure governance insert now propagates failure, and the response cannot report success after that insert fails."
+    },
+    {
+      "id": "src/company_os/context_repo.rs:401",
+      "verdict": "OK",
+      "note": "The prior publish query now runs after the per-company mutation lock and revalidation in the same transaction, so concurrent writers observe the committed predecessor."
+    },
+    {
+      "id": "src/company_os/context_repo.rs:495",
+      "verdict": "OK",
+      "note": "All three governance writes bind the revalidated actor; publish memory provenance also receives that actor."
+    },
+    {
+      "id": "src/company_os/context_repo.rs:555",
+      "verdict": "OK",
+      "note": "Rollback fetches and checks the live head inside the locked transaction, restores its predecessor, and conditionally marks only an unrolled row. Failure returns before commit and transaction drop rolls back prior writes."
+    },
+    {
+      "id": "src/company_os/context_repo.rs:145",
+      "verdict": "OK",
+      "note": "The exposed manifest schema now states that notes_globs is unused and precisely describes the current all-Markdown behavior."
+    },
+    {
+      "id": "src/company_os/context_repo.rs:342",
+      "verdict": "OK",
+      "note": "Both ensure writes and the bounded publish scan/read now run in spawn_blocking before a transaction is opened; JoinError and filesystem errors are surfaced."
+    },
+    {
+      "id": "src/company_os/context_repo.rs:344",
+      "verdict": "OK",
+      "note": "Directory walk errors now fail the publish; unreadable entries cannot silently disappear from the published digest."
+    },
+    {
+      "id": "src/company_os/context_repo.rs:449",
+      "verdict": "OK",
+      "note": "Admission denial returns a 409 memory_admission_denied after the denial receipt is persisted, matching the sibling route."
+    },
+    {
+      "id": "src/company_os/context_repo.rs:475",
+      "verdict": "OK",
+      "note": "The supersedes edge uses execute() and no longer fetches/discards a row id."
+    },
+    {
+      "id": "src/company_os/control_plane.rs:403",
+      "verdict": "OK",
+      "note": "Forbidden is now NotAuthorized; BadRequest/NotFound/Conflict are Unavailable. Internal errors still propagate."
+    },
+    {
+      "id": "src/company_os/control_plane/projection.rs:554",
+      "verdict": "OK",
+      "note": "NOT_REPRODUCED is justified for the current path: project_locked_work_tx runs under the row lock in the same transaction and stamps evaluated_at; no cached/asynchronous projection exists here."
+    },
+    {
+      "id": "src/company_os/cow_shell_adapter.rs:256",
+      "verdict": "OK",
+      "note": "Spawn/wait I/O failure now has ProcessSpawnFailed, distinct from the actual nonzero exit status. Repository search found no external exhaustive enum matches."
+    }
+  ]
+}

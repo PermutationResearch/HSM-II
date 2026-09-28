@@ -1,0 +1,146 @@
+{
+ "id": "b087",
+ "files": [
+  "src/harness/deontic_policies.rs",
+  "src/harness/document_creation.rs",
+  "src/harness/easy_connectors.rs",
+  "src/harness/email_management.rs",
+  "src/harness/eval_grader.rs",
+  "src/harness/executable_memory.rs",
+  "src/harness/experiment_gate.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/harness/deontic_policies.rs:138",
+   "file": "src/harness/deontic_policies.rs",
+   "line": 138,
+   "severity": "medium",
+   "category": "security",
+   "code": "if !waivers.is_empty() {",
+   "explanation": "Any matching waiver unconditionally grants permission and short-circuits before prohibitions are even considered, with no comparison of the waiver's own priority against the prohibition's priority and no regard for the selected ConflictResolution strategy. A single low-priority (or mistakenly registered) waiver therefore always defeats a high-priority prohibition, unlike prohibition-vs-prohibition conflicts which do go through priority-based resolution.",
+   "verify_note": "Line 138's `if !waivers.is_empty()` returns permitted:true immediately, before prohibitions are inspected and with no comparison against the (unused) ConflictResolution strategy or waiver/prohibition priorities, unlike the priority-based resolution given to prohibition-vs-prohibition conflicts just below.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/deontic_policies.rs:157",
+   "file": "src/harness/deontic_policies.rs",
+   "line": 157,
+   "severity": "medium",
+   "category": "copy-paste",
+   "code": "prohibitions.iter().max_by_key(|r| r.priority).unwrap()",
+   "explanation": "ConflictResolution::MostSpecific is documented as picking the 'most specific subject/action match' but its arm is byte-identical to HighestPriority (line 160) \u2014 it never inspects subject/action specificity at all, so the two strategies behave identically despite claiming different semantics.",
+   "verify_note": "MostSpecific (line 156-158) and HighestPriority (line 159-161) both execute the byte-identical `prohibitions.iter().max_by_key(|r| r.priority).unwrap()`, so MostSpecific never inspects subject/action specificity despite its name and doc claim.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/document_creation.rs:401",
+   "file": "src/harness/document_creation.rs",
+   "line": 401,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "fn insert_text_request(text: &str, _style: &str) -> serde_json::Value {",
+   "explanation": "The `_style` parameter (HEADING_1/HEADING_2/BULLET/NUMBERED/etc.) is accepted by every caller in blocks_to_requests but is completely unused here \u2014 no updateParagraphStyle/createParagraphBullets request is ever emitted, so headings, bullets, numbered lists and quotes all get inserted as identical unstyled text. No newline is appended between inserts either, so consecutive blocks run together with no paragraph break in the resulting Google Doc.",
+   "verify_note": "insert_text_request (line 401) takes `_style` and ignores it entirely \u2014 no updateParagraphStyle/createParagraphBullets request is built \u2014 and no newline/paragraph break is inserted between blocks, exactly as described.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/document_creation.rs:395",
+   "file": "src/harness/document_creation.rs",
+   "line": 395,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "_ => {}",
+   "explanation": "blocks_to_requests has no match arm for DocumentBlock::Table, so any table block silently produces zero batchUpdate requests \u2014 the table simply vanishes from the document with no error, even though Table is a fully-defined, documented block type.",
+   "verify_note": "blocks_to_requests' match (line 395 `_ => {}`) has no arm for the fully-defined DocumentBlock::Table{headers, rows} variant (also silently drops CodeBlock), so a table block produces zero requests with no error.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/easy_connectors.rs:29",
+   "file": "src/harness/easy_connectors.rs",
+   "line": 29,
+   "severity": "medium",
+   "category": "dead-code",
+   "code": "pub struct ConnectConfig {",
+   "explanation": "ConnectConfig/SourceConfig/resolve_source and the rest of this file are never referenced anywhere else in the repository outside the file's own tests, making the entire 'one-config-file onboarding' feature unreachable from the actual application.",
+   "verify_note": "ConnectConfig (line 29) and the rest of easy_connectors.rs likewise have no references outside the file's own tests and the `pub mod` declaration, confirmed by grepping crates/, tests/, benches/ across the live repo.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/email_management.rs:474",
+   "file": "src/harness/email_management.rs",
+   "line": 474,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "fn build_mime_raw(draft: &EmailDraft) -> String {",
+   "explanation": "EmailDraft.attachments (Vec<DraftAttachment>) is never read here or anywhere else in the file, so any attachment bytes set on a draft are silently dropped and never included in the MIME body sent to create_draft/send_email. Callers get no error indicating the attachment was lost.",
+   "verify_note": "build_mime_raw (line 474) never references draft.attachments; both create_draft (line 214) and send_email (line 275) call it and no other code in the file or repo reads DraftAttachment, so attachment bytes are silently dropped with no error to callers.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/email_management.rs:504",
+   "file": "src/harness/email_management.rs",
+   "line": 504,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "if let Some(ref reply_to) = draft.in_reply_to {",
+   "explanation": "In-Reply-To/References are appended after the body text (and after the closing '--boundary--' in the HTML/multipart case) instead of in the header block before the blank line, so per RFC 5322 they become literal trailing body text (or invalid content after the final MIME boundary) rather than functioning headers. Reply threading via these headers will not work, and the header text leaks into what the recipient sees.",
+   "verify_note": "Line 504's `if let Some(ref reply_to) = draft.in_reply_to` block appends In-Reply-To/References after the body (and after the closing '--boundary--' in the HTML branch), which per RFC 5322 becomes trailing body text or post-boundary garbage rather than functioning headers.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/email_management.rs:483",
+   "file": "src/harness/email_management.rs",
+   "line": 483,
+   "severity": "medium",
+   "category": "security",
+   "code": "raw.push_str(&format!(\"Subject: {}\\n\", draft.subject));",
+   "explanation": "To/Cc/Bcc/Subject are interpolated into the raw RFC 5322 header block with no CRLF/newline sanitization; a subject or address containing an embedded newline (plausible if populated from LLM-generated or externally-derived text, e.g. an auto-reply subject) can inject additional headers or split the message. There is no validation anywhere in build_mime_raw against this.",
+   "verify_note": "Line 483 and the surrounding To/Cc/Bcc lines interpolate draft fields directly into the raw header block with no CRLF/newline stripping or validation anywhere in build_mime_raw, so an embedded newline in any of these fields can inject headers.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/eval_grader.rs:252",
+   "file": "src/harness/eval_grader.rs",
+   "line": 252,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if let Some(end) = after.find(['\\n', ')']) {",
+   "explanation": "extract_table_names only extracts FROM-clause table names if a newline or ')' appears somewhere after FROM; ordinary single-line SQL with no trailing clause terminator (e.g. this module's own test fixture \"SELECT status, COUNT(*) FROM users GROUP BY status\") has neither, so zero tables are extracted and the 0.3-weighted table-overlap component of grade_sql silently contributes nothing.",
+   "verify_note": "Line 252's `after.find(['\\n', ')'])` requires a trailing newline or close-paren after FROM; the module's own test fixture \"SELECT status, COUNT(*) FROM users GROUP BY status\" (line 289/295) has neither in the FROM tail, so extract_table_names returns zero tables and the 0.3-weighted table-overlap term contributes nothing for this exact case.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/executable_memory.rs:180",
+   "file": "src/harness/executable_memory.rs",
+   "line": 180,
+   "severity": "high",
+   "category": "misleading",
+   "code": "let sorted = active_rules;",
+   "explanation": "The comment above claims rules are 'sorted by priority (higher first)', but this line just renames the vector with no actual sort call, and the next comment admits it is 'simplified' to registration order. MemoryRule.priority ('higher = fires first') is collected but never used to order firing, contradicting both the doc comment on the field and this function's own comments.",
+   "verify_note": "Line 180 `let sorted = active_rules;` is a bare rename with no sort call, contradicting both the field doc \"Priority (higher = fires first)\" (line 29) and the function's own comment; evaluate() fires rules strictly in registration order.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/executable_memory.rs:470",
+   "file": "src/harness/executable_memory.rs",
+   "line": 470,
+   "severity": "low",
+   "category": "misleading",
+   "code": "assert_eq!(engine.get_fact(\"first\"), Some(\"high\")); // High priority fires first, overwrites",
+   "explanation": "This test is named/commented as proving priority-based firing order, but it only passes because the higher-priority rule happens to be registered last and both rules unconditionally overwrite the same key (last-write-wins); since evaluate() never actually sorts by priority, the test would still pass with priority handling entirely absent, and would fail if registration order were merely swapped.",
+   "verify_note": "The test at line 470 registers the low-priority rule first and the high-priority rule second, both writing the same \"first\" key; since evaluate() (per finding 3) never sorts by priority and just runs last-write-wins in registration order, the assertion would pass identically even with priority handling removed, and would flip if registration order were swapped.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/experiment_gate.rs:118",
+   "file": "src/harness/experiment_gate.rs",
+   "line": 118,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "existing.filter_value = entry.filter_value;",
+   "explanation": "When upsert() updates an existing entry's filter_value, it never updates self.value_index (built only at insert time), so lookup_by_value(new_value) misses the entry while lookup_by_value(old_value) still incorrectly returns it. No test exercises lookup_by_value after an update, so this stale-index bug is uncaught.",
+   "verify_note": "upsert's update branch (line 108-125) mutates existing.filter_value (line 118) but never touches self.value_index, which is populated only on insert (line 131); lookup_by_value on the new value misses the entry while the old value's stale index entry still resolves to it, and no test (upsert_updates_existing, line 259) exercises lookup_by_value.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

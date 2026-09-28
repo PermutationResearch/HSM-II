@@ -1,0 +1,42 @@
+{
+ "id": "b055",
+ "files": [
+  "src/company_os/executable_plan_runtime.rs",
+  "src/company_os/execution_controller.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/executable_plan_runtime.rs:467",
+   "file": "src/company_os/executable_plan_runtime.rs",
+   "line": 467,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "lock.rollback().await?;",
+   "explanation": "In `execute_executable_plan` (and identically at line 507 in `resume_executable_plan`), `result` from the real plan execution is computed first, but the function then does `lock.rollback().await?; result` \u2014 if the advisory-lock transaction's rollback itself errors (e.g. the pool connection drops), that rollback error is returned instead of the already-computed `result`, silently discarding the actual execution outcome (which may have been a meaningful Contract/Persistence error the caller needed).",
+   "verify_note": "Verified at both sites: execute_executable_plan (line 467) and resume_executable_plan (line 507) each do `let result = execute_inner(...).await; lock.rollback().await?; result`. PlanRuntimeError::Persistence has #[from] sqlx::Error, so a rollback failure via `?` returns early and discards the already-computed `result`, which can be an Ok or a more specific Contract/Execution error.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/execution_controller.rs:1415",
+   "file": "src/company_os/execution_controller.rs",
+   "line": 1415,
+   "severity": "medium",
+   "category": "dead-code",
+   "code": "async fn dispatch_harness_backend(",
+   "explanation": "Repo-wide grep finds zero callers of this ~145-line function anywhere (not the router, not `post_controlled_execute` \u2014 which returns HTTP 410 GONE for `claude_harness`/`ax_harness` instead of calling it \u2014 and not a single test). Unlike the rest of the file's 'legacy' harness code, which the module doc says is kept for compatibility tests, this function has no test exercising it at all, so it is pure orphaned dead code hidden by the file-level `#![allow(dead_code)]`.",
+   "verify_note": "Grep across the snapshot src/ and the live repo's crates/, tests/, benches/, and src/ finds zero callers of dispatch_harness_backend anywhere; the only match arm that could reach it (claude_harness/ax_harness) returns HTTP 410 GONE instead of calling it. No test exercises it directly, unlike the surrounding legacy harness code the module doc frames as kept for compatibility tests.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/execution_controller.rs:3258",
+   "file": "src/company_os/execution_controller.rs",
+   "line": 3258,
+   "severity": "low",
+   "category": "slop",
+   "code": "let source = include_str!(\"execution_controller.rs\");",
+   "explanation": "This test and three siblings (`post_lock_fence_precedes_every_owned_operation_mutation`, `harness_lifecycle_uses_task_before_run_lock_order`, `harness_success_transaction_uses_two_checked_transactional_appends`) verify lock/commit ordering by re-reading this file's own source text and comparing substring offsets of call names, so they assert the literal layout of the source rather than runtime behavior and would stay green through a refactor that changed real execution order without changing which identifiers appear first textually. The same concurrency invariants are already proven behaviorally elsewhere in this file (e.g. `assert_blocked_harness_operation_rechecks_expiry_after_lock`), making this a redundant, fragile way to test the property.",
+   "verify_note": "All four named functions do use include_str! on their own file and compare substring offsets of call names rather than executing anything, matching this repo's own AGENTS.md rule against testing private structure instead of observable behavior. The 'fully redundant' framing is overstated though: assert_blocked_harness_operation_rechecks_expiry_after_lock behaviorally covers the lock-then-expiry-ch",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

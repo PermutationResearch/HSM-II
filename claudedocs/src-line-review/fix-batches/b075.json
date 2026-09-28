@@ -1,0 +1,30 @@
+{
+ "id": "b075",
+ "files": [
+  "src/company_os/vcs_backend.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/vcs_backend.rs:297",
+   "file": "src/company_os/vcs_backend.rs",
+   "line": 297,
+   "severity": "medium",
+   "category": "dead-code",
+   "code": "pub struct GitBackend;\npub struct JujutsuBackend;",
+   "explanation": "GitBackend, JujutsuBackend, the VcsBackend trait, and every function that backs them (create_linked_workspace_governed[_with_fault], create_linked_workspace_internal, inspect, inspect_linked, configure_sparse_checkout, run_isolated_git_command*, run_isolated_jj_command*, and the whole macOS sandbox-exec/atomic-swap/quarantine/facade apparatus, roughly lines 297-3811) have no caller anywhere in the repository outside this file's own #[cfg(test)] module \u2014 verified by repo-wide grep for GitBackend::, JujutsuBackend::, dyn VcsBackend, create_linked_workspace_governed, inspect_linked and configure_sparse_checkout. Production governed workspace cloning lives in src/company_os/vcs_broker.rs, which implements its own separate sandbox-exec logic (also using /usr/bin/sandbox-exec) instead of calling into this module, so the extensive security guarantees this file's comments describe as \"load-bearing\" for real execution are never actually exercised outside its own tests.",
+   "verify_note": "Verified: GitBackend/JujutsuBackend (lines 297-298) and every fn behind them (create_linked_workspace_governed[_with_fault] 453/476/1656/1677, inspect_linked 939/2223, configure_sparse_checkout 961/2247, trait VcsBackend at 423) have zero callers before the #[cfg(test)] mod tests boundary at line 3874 -- all call sites found for these symbols are >=4218, inside that test module. Repo-wide grep of ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/vcs_backend.rs:70",
+   "file": "src/company_os/vcs_backend.rs",
+   "line": 70,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub fn path_under(&self, root: &Path) -> PathBuf {",
+   "explanation": "WorkspaceIdentity::path_under has no caller anywhere in the repository outside this file's own test module (all 4 usages are in #[cfg(test)] tests); production code paths use provision_under (which validates) or manually join+validate the slug instead.",
+   "verify_note": "Verified: WorkspaceIdentity::path_under is defined at line 70 exactly as quoted; its only 4 call sites in the whole repo (lines 3894, 3895, 5275, 5358, all in the snapshot and matching live file) are past the #[cfg(test)] mod tests boundary at 3874, and no crates/, tests/, or benches/ file references it. Production paths use provision_under as the finding states.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

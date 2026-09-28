@@ -1,0 +1,76 @@
+{
+  "batch": "b089",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/harness/unified_memory.rs:443",
+      "verdict": "OK",
+      "note": "The SELECT/INSERT/upsert now cover all persisted fields and keep SQL bind ordering aligned with the 16 placeholders. The schema already declares scope_id, tags, related_ids, and metadata; JSONB values are decoded and restored."
+    },
+    {
+      "id": "src/harness/unified_memory.rs:500",
+      "verdict": "OK",
+      "note": "The round trip now saves the enum kind separately from its id and passes scope_id back to parse_scope. Existing Global rows remain Global, and absent legacy ids decode as empty identifiers."
+    },
+    {
+      "id": "src/hnsw_index.rs:186",
+      "verdict": "OK",
+      "note": "Candidates are now expanded in descending similarity order, and stopping compares the best remaining candidate with the worst retained result. Since results are pruned to ef, no remaining candidate can improve the retained set once this condition holds."
+    },
+    {
+      "id": "src/honcho/context_packer.rs:117",
+      "verdict": "OK",
+      "note": "render now includes the already-budgeted messages in order, so the prompt renderer no longer drops recent conversation history."
+    },
+    {
+      "id": "src/honcho/inference_worker.rs:157",
+      "verdict": "OK",
+      "note": "The placeholder is now empty, and the embedding index skips vectors whose dimension differs from its configured size; this avoids storing an identical zero vector as peer semantics."
+    },
+    {
+      "id": "src/honcho/session_visibility.rs:115",
+      "verdict": "OK",
+      "note": "The observer and each sender now retain self-visibility while the allowed sets remain limited to the observer and declared senders."
+    },
+    {
+      "id": "src/honcho/user_representation.rs:186",
+      "verdict": "OK",
+      "note": "The comparison uses a serde-defaulted style-specific confidence field, avoiding the unrelated aggregate confidence and preserving deserialization of older saved representations."
+    },
+    {
+      "id": "src/hyper_stigmergy.rs:2606",
+      "verdict": "OK",
+      "note": "DECISION is justified: selecting an embedding provider and failure/fallback contract affects the public synchronous API and multiple embedding-backed features. The record gives concrete provider and unavailable-operation options without claiming the random vectors were repaired."
+    },
+    {
+      "id": "src/hyper_stigmergy.rs:2196",
+      "verdict": "OK",
+      "note": "DECISION is justified: applying target_edge_density changes graph dynamics, and the public config lacks a defined target controller or units. The record offers bounded-controller or public-API removal options rather than inventing a policy."
+    },
+    {
+      "id": "src/hyper_stigmergy.rs:3754",
+      "verdict": "OK",
+      "note": "The merge test now uses unique alphanumeric tokens on both sides, so punctuation, substrings, and repeated words cannot inflate overlap. The majority threshold also prevents a lone common word from merging multi-token statements."
+    },
+    {
+      "id": "src/hyper_stigmergy.rs:4149",
+      "verdict": "OK",
+      "note": "The skill is appended to the SkillBank bucket selected by its level, following the existing distillation bucket-key convention. Cloning the level avoids moving the skill while borrowing one of its fields."
+    },
+    {
+      "id": "src/hyper_stigmergy.rs:2408",
+      "verdict": "OK",
+      "note": "The value builder refuses quotes and the parser's exact clause separators before interpolation. The parser is case-sensitive and splits on literal space-delimited uppercase keywords, matching the validation markers; rejected values yield no graph-query evidence."
+    },
+    {
+      "id": "src/hyper_stigmergy.rs:4107",
+      "verdict": "OK",
+      "note": "save now propagates save_world errors. Repository search found no call site on this type that depends on the former unit return; similarly named save calls belong to unrelated types."
+    },
+    {
+      "id": "src/investigation_engine.rs:364",
+      "verdict": "OK",
+      "note": "The unused second registry and private field are removed; the separate registry still used to register tools with the agent loop remains intact."
+    }
+  ]
+}

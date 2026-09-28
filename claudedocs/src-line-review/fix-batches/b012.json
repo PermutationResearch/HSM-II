@@ -1,0 +1,163 @@
+{
+ "id": "b012",
+ "files": [
+  "src/bin/deep_test.rs",
+  "src/bin/hsm_a2a_adapter.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/bin/deep_test.rs:246",
+   "file": "src/bin/deep_test.rs",
+   "line": 246,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "cass.record_usage(\"custom_web_search\", true, ctx.clone());",
+   "explanation": "add_curated_skill assigns ids like 'curated_NNN' and its return value is discarded, so 'custom_web_search' (also used at line 234) names no skill. record_usage just creates an orphan history entry, yet line 248 unconditionally reports a pass.",
+   "verify_note": "add_curated_skill actually assigns ids like 'curated_NNN' (skill.rs:1939) and its return is discarded (`let _custom =`, line 187), so 'custom_web_search' referenced at lines 234/246 names no real skill; record_usage inserts by string key with no existence check (cass/context.rs:76-87), creating an orphan entry, and line 248 reports a pass regardless.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/deep_test.rs:365",
+   "file": "src/bin/deep_test.rs",
+   "line": 365,
+   "severity": "low",
+   "category": "misleading",
+   "code": "can_share, !cant_share",
+   "explanation": "The failure message labels the value 'cant_AC' but prints !cant_share, which is the can-share value, so the diagnostic is inverted.",
+   "verify_note": "cant_share=!can_share(A,C) at line 359, so `!cant_share` in the failure message at line 365 equals can_share(A,C) again (double negation) \u2014 the field labeled 'cant_AC' actually prints the can-share value, inverted from its own label.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/deep_test.rs:422",
+   "file": "src/bin/deep_test.rs",
+   "line": 422,
+   "severity": "low",
+   "category": "misleading",
+   "code": "if snap_final.order_parameter >= snap0.order_parameter * 0.8 {",
+   "explanation": "The check passes as 'Synchronization maintained/improved' even when the order parameter drops by up to 20%.",
+   "verify_note": "The check at line 422 passes with 'Synchronization maintained/improved' even when order_parameter drops to exactly 80% of its initial value, mislabeling a real 20% degradation as maintained or improved.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/deep_test.rs:881",
+   "file": "src/bin/deep_test.rs",
+   "line": 881,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if d.agent_id == agents[0] {",
+   "explanation": "If the wrong delegate is chosen, the else branch only prints info, so this 'Correct: most reliable agent selected' check can never fail. The same applies to the hint check at line 582, and many sections call t.pass unconditionally.",
+   "verify_note": "Both the delegate-selection check (line 881, else-branch only t.info at 884-887) and the hint-match check (line 582, else-branch only t.info at 583) can never register a t.fail regardless of the actual outcome, and several nearby sections call t.pass with no verifying condition at all (e.g. line 568).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/deep_test.rs:902",
+   "file": "src/bin/deep_test.rs",
+   "line": 902,
+   "severity": "low",
+   "category": "misleading",
+   "code": "if let Ok(client) = LlmClient::new() {",
+   "explanation": "This builds a fresh client whose metrics start at Arc::new(LlmMetrics::default()), so the printed 'LLM Metrics' line always shows 0 requests and ignores the client used in test 1.",
+   "verify_note": "LlmClient::new() (llm/client.rs:1072-1125) always constructs a fresh `metrics: Arc::new(LlmMetrics::default())` independent of any client used earlier in the run, so the printed metrics at lines 902-907 always read zero.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_a2a_adapter.rs:455",
+   "file": "src/bin/hsm_a2a_adapter.rs",
+   "line": 455,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "\"constraints\": ticket.get(\"constraints\").cloned().unwrap_or_else(|| json!({",
+   "explanation": "heartbeat_tick builds acceptance_criteria, constraints (deadline, token budget, allowed_tools) and inputs, but delegate_task reads none of them. Hermes runs with only the objective, so the advertised tool, budget and deadline limits are never enforced.",
+   "verify_note": "heartbeat_tick assembles acceptance_criteria/constraints (deadline, token budget, allowed_tools)/inputs into delegate_params (447-461), but delegate_task (303-324) reads only delegation_id/task_id/trace_id/from_agent/to_agent/objective and forwards only `objective` to Hermes \u2014 none of the advertised safety/budget/tool limits are read or enforced anywhere in this file.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_a2a_adapter.rs:199",
+   "file": "src/bin/hsm_a2a_adapter.rs",
+   "line": 199,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let sessions = ResumeSessionMap::load(&runtime_cfg.resume.session_map_path).unwrap_or_default();",
+   "explanation": "A corrupt or unreadable resume map silently becomes empty and is then overwritten on the next save, which drops every stored task-to-session mapping.",
+   "verify_note": "src/harness/resume.rs load() returns Err on any read/parse failure and hsm_a2a_adapter.rs:199 swallows it via unwrap_or_default(); the next sessions.save() call (e.g. delegate_task:364 or close_task:575) does fs::write() and overwrites the file with the empty map, with zero logging of the discarded error. Upgraded from low to medium: this is deterministic, silent, unrecoverable loss of all task-to",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_a2a_adapter.rs:213",
+   "file": "src/bin/hsm_a2a_adapter.rs",
+   "line": 213,
+   "severity": "medium",
+   "category": "security",
+   "code": ".route(\"/rpc\", post(handle_rpc))",
+   "explanation": "/rpc delegate_task spawns the Hermes CLI with a caller-supplied objective (and the default allowed_tools include shell) with no authentication at all. Any local process, or a remote one if --bind is widened, can drive an agent. The adapter is marked deprecated but is still a built bin target.",
+   "verify_note": "/rpc (line 213) dispatches to delegate_task with no authentication layer anywhere in the Router chain (212-216), and delegate_task spawns the Hermes CLI driven purely by caller-supplied objective; the file is marked DEPRECATED in its own module doc (lines 1-8) but remains a live `[[bin]]` target in Cargo.toml.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_a2a_adapter.rs:358",
+   "file": "src/bin/hsm_a2a_adapter.rs",
+   "line": 358,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if let Some(next_resume) = exec.resume_id.or_else(|| Some(task_id.to_string())) {",
+   "explanation": "HermesExec.resume_id only echoes the input (line 632), because no session id is parsed from Hermes output, and the `or_else(Some(..))` makes this condition always true. The task_id is stored as a Hermes session id, and the next delegation passes `--resume <task_id>`, a session Hermes never issued.",
+   "verify_note": "HermesExec.resume_id (628-633) is just resume_id.map(to_string), the input echoed back since no session id is parsed from Hermes's stdout, so `exec.resume_id.or_else(|| Some(task_id.to_string()))` at line 358 is always Some, and task_id later gets passed back to Hermes via `--resume <task_id>` (line 604), an id Hermes never issued as a session token.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_a2a_adapter.rs:208",
+   "file": "src/bin/hsm_a2a_adapter.rs",
+   "line": 208,
+   "severity": "low",
+   "category": "slop",
+   "code": "let _heartbeat_job = scheduler.spawn_interval(\"a2a_heartbeat\", Duration::from_secs(30), || {",
+   "explanation": "The scheduled job's only action is a tracing::debug! line, so a background interval runs forever and does nothing.",
+   "verify_note": "Confirmed at line 208: the spawn_interval closure's only body is tracing::debug!(\"a2a scheduler heartbeat\"); it never touches state.health (SupervisorHealth) or anything else observable, so the 30s background task is purely a debug-log tick with no functional effect. Harmless but accurately described as a no-op forever-loop.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_a2a_adapter.rs:251",
+   "file": "src/bin/hsm_a2a_adapter.rs",
+   "line": 251,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"error\":{\"code\":1003,\"message\":e.to_string()}",
+   "explanation": "Every failure, including an unknown method (JSON-RPC -32601) and invalid params, returns HTTP 200 with the same code 1003. The handler's `Err((StatusCode, ..))` return type is never used.",
+   "verify_note": "handle_rpc's declared return type Result<Json<Value>, (StatusCode, Json<Value>)> is misleading: both match arms (lines 247-252) return Ok(...), so the Err half is never constructed anywhere in the function -- unknown-method, bad-params, and genuine internal errors all collapse into the same {\"code\":1003} envelope inside a 200 response. Real but low-impact spec-fidelity issue, not exploitable.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_a2a_adapter.rs:390",
+   "file": "src/bin/hsm_a2a_adapter.rs",
+   "line": 390,
+   "severity": "low",
+   "category": "stub-or-fake",
+   "code": "\"eta_seconds\": 30,",
+   "explanation": "delegate_task runs Hermes synchronously to completion before responding, so a hardcoded 30-second ETA is meaningless.",
+   "verify_note": "run_hermes_single_query awaits child.wait() to full completion (619-627) before delegate_task returns its JSON, so the hardcoded `\"eta_seconds\": 30` at line 390 describes a task that, by construction, has already finished.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_a2a_adapter.rs:508",
+   "file": "src/bin/hsm_a2a_adapter.rs",
+   "line": 508,
+   "severity": "low",
+   "category": "security",
+   "code": "let mut file = fs::OpenOptions::new()",
+   "explanation": "The symlink and regular-file check (line 500) and this open are separate steps, so a symlink swapped in between is followed. The other writes (lines 354-356, 385, 546, 569) use fs::write with no symlink check at all.",
+   "verify_note": "Confirmed exact TOCTOU: symlink_metadata check is at line 500, OpenOptions::open at line 508, a separate syscall with a race window; grep confirms the other writes at 354-356, 385, 546, 569 are plain fs::write with no symlink check at all. Low severity stands because exploiting it needs an attacker who can already write into state_dir/delegations concurrently with the server, a narrow local precon",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_a2a_adapter.rs:539",
+   "file": "src/bin/hsm_a2a_adapter.rs",
+   "line": 539,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "artifacts.insert(artifact_id.to_string(), artifact.clone());",
+   "explanation": "state.artifacts is written here and read nowhere, so every handed-off artifact (up to 1 MiB each) accumulates in memory without bound for no purpose.",
+   "verify_note": "state.artifacts is written exactly once, at line 539, and grep finds zero other references to `.artifacts` anywhere in this file, confirming every handed-off artifact (up to MAX_ARTIFACT_BYTES=1MiB) accumulates in memory unread and unbounded.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

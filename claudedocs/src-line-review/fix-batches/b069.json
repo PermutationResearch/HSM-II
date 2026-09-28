@@ -1,0 +1,112 @@
+{
+ "id": "b069",
+ "files": [
+  "src/company_os/replanner.rs",
+  "src/company_os/reputation.rs",
+  "src/company_os/reputation_outbox.rs",
+  "src/company_os/reputation_v1.rs",
+  "src/company_os/review_annotation_store.rs",
+  "src/company_os/review_artifacts.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/replanner.rs:560",
+   "file": "src/company_os/replanner.rs",
+   "line": 560,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "_ => false,",
+   "explanation": "recovery_execution_error_is_terminal only treats Protocol/RowNotFound and SQLSTATE 22/23 Database errors as terminal; every other sqlx::Error variant (Decode, ColumnNotFound, TypeNotFound, Configuration, etc.) falls through to false (transient) even though these indicate a genuine code/schema bug that retrying can never fix, so such a claimed recovery would retry forever under exponential backoff instead of failing terminal and surfacing for a fix.",
+   "verify_note": "The `_ => false` arm at line 560 makes Decode, ColumnNotFound, TypeNotFound, Configuration, PoolTimedOut, etc. all 'transient', and grepping replanner.rs shows no attempt-count cap anywhere (backoff only caps the interval at 300s via LEAST(300,...)), so a genuine schema/code bug in this path retries forever instead of failing terminal.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/reputation.rs:255",
+   "file": "src/company_os/reputation.rs",
+   "line": 255,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = sqlx::query(",
+   "explanation": "record_reputation_event discards the Result of the INSERT entirely, so a failure to persist a reputation/governance event (e.g. a schema mismatch or transient DB error) is invisible to callers and operators with no log line.",
+   "verify_note": "The `let _ = sqlx::query(...)` at line 255 does discard the INSERT Result with no logging anywhere in reputation.rs; note record_reputation_event has zero callers anywhere in src/, crates/, or tests/ in the live repo, so the swallow is real but currently unreachable in practice.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/reputation_outbox.rs:44",
+   "file": "src/company_os/reputation_outbox.rs",
+   "line": 44,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": ".unwrap_or_default();",
+   "explanation": "If Client::builder().build() ever fails, this silently falls back to a default reqwest Client that does NOT have redirect::Policy::none() applied, so a redirect-hardening control meant to stop the x-api-key header from following an attacker-controlled redirect would be dropped with no error or log.",
+   "verify_note": "reqwest::Client implements Default via Client::new(), which uses the crate's default (follow) redirect policy, not none(), and reqwest's built-in sensitive-header stripping does not cover a custom header like x-api-key; so on the rare event Client::builder().build() fails, the fallback client would forward x-api-key across a redirect with no error or log, exactly as claimed.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/reputation_outbox.rs:55",
+   "file": "src/company_os/reputation_outbox.rs",
+   "line": 55,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let receipt_id = response.json::<Value>().await.ok().and_then(|body| {",
+   "explanation": "Any JSON parse error on a successful (2xx) response is swallowed via .ok(), and the row is still marked delivered_at=NOW() with delivery_receipt_id=NULL, so a malformed success response silently loses the delivery receipt evidence instead of being treated as a delivery to retry or investigate.",
+   "verify_note": "Verified verbatim: `.ok()` discards any JSON parse error on a 2xx response, and the subsequent UPDATE still sets delivered_at=NOW() while binding receipt_id (None on parse failure) to delivery_receipt_id, silently losing the delivery-receipt evidence instead of retrying.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/reputation_v1.rs:373",
+   "file": "src/company_os/reputation_v1.rs",
+   "line": 373,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = sqlx::query(",
+   "explanation": "Same pattern as reputation.rs::record_reputation_event: record_event discards the INSERT's Result, so a persistence failure for a reputation decision event is silent.",
+   "verify_note": "Same swallow pattern confirmed at line 373 in a function (record_event) that does have live callers (agents.rs, http_tasks.rs, asupersync_region.rs), so a genuine persistence failure for a reputation decision event is silently lost with no log line.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/review_annotation_store.rs:958",
+   "file": "src/company_os/review_annotation_store.rs",
+   "line": 958,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "revalidate_persistence_authority_tx(&mut tx, authority, &stored.annotation).await?;",
+   "explanation": "revise_annotation propagates an authority-revalidation failure with a bare `?`, skipping the `author_authority_reconciliation_receipt` call that persist_annotation_with_authority (line 698-702), submit_annotation (847-854) and deliver_annotation (1063-1070) all perform on the identical error. A revoked, expired, or ABA-replaced lease (or a revoked review-artifact capability) that refuses a revision therefore leaves no governance_events reconciliation receipt, unlike every other governed mutation on this same annotation \u2014 breaking the module's documented fail-closed-with-audit-evidence invariant.",
+   "verify_note": "Line 958 in revise_annotation is exactly `revalidate_persistence_authority_tx(&mut tx, authority, &stored.annotation).await?;` \u2014 a bare `?`, while persist_annotation_with_authority (698), submit_annotation (848-854), and deliver_annotation (1063-1070) all wrap the identical call in `if let Err(error) = ... { author_authority_reconciliation_receipt(...).await?; return Err(...); }`. No comment or co",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/review_artifacts.rs:1947",
+   "file": "src/company_os/review_artifacts.rs",
+   "line": 1947,
+   "severity": "high",
+   "category": "copy-paste",
+   "code": "\"submission_idempotency_key\": \"artifact-submit-1\"",
+   "explanation": "CreateArtifactAnnotationRequest is `#[serde(deny_unknown_fields)]` (line 116) and declares no `submission_idempotency_key` field, so this JSON body fails to deserialize before the handler runs, yet the test asserts `StatusCode::CREATED` at line 1986. The same stray field, copy-pasted from SubmitArtifactAnnotationRequest's schema, is reused at line 2478 and would likewise break the `StatusCode::CONFLICT` assertion at line 2486.",
+   "verify_note": "CreateArtifactAnnotationRequest (lines 117-124) is `#[serde(deny_unknown_fields)]` with no `submission_idempotency_key` field, and the handler extracts it directly as `Json<CreateArtifactAnnotationRequest>` via axum 0.7.9's own extractor (Cargo.lock confirms 0.7.9), which rejects unknown-field bodies before the handler runs (axum's JsonRejection returns 422, never 201/409). The stray field appears",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/review_artifacts.rs:2000",
+   "file": "src/company_os/review_artifacts.rs",
+   "line": 2000,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "assert_eq!(stored.2, \"submitted\");",
+   "explanation": "No submit_annotation call runs between the create request and this read, and create_review_artifact_annotation_http always inserts `lifecycle_state='draft'` (its own JSON response even echoes `\"lifecycle\": \"draft\"` at line 828). Asserting the freshly created annotation's stored lifecycle equals \"submitted\" checks a state the code path never produces at this point.",
+   "verify_note": "The INSERT in persist_annotation_with_authority hardcodes `lifecycle_state` to `'draft'`, and create_review_artifact_annotation_http's own JSON response echoes `\"lifecycle\": \"draft\"` (line 828); no submit_annotation call or submit-endpoint request occurs between the create POST (~1936) and the DB read at line 2000. `assert_eq!(stored.2, \"submitted\")` at line 2000 therefore asserts a state this cod",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/review_artifacts.rs:919",
+   "file": "src/company_os/review_artifacts.rs",
+   "line": 919,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "StatusCode::INTERNAL_SERVER_ERROR",
+   "explanation": "revise_review_artifact_annotation_http's error-to-status mapping (lines 906-923) has no `message.contains(\"reconciliation required\")` branch, unlike the equivalent create (line 810), submit (line 992) and deliver (line 1127) handlers. A revision refused because the backing capability was revoked or expired therefore falls into the else arm and returns 500 Internal Server Error instead of the 409 Conflict every sibling endpoint returns for the same condition.",
+   "verify_note": "revise_review_artifact_annotation_http's mapping (906-922) checks only 'does not own', 'submitted'/'delivered'/'state before', and 'between 1 and 8192', with no 'reconciliation required' branch, unlike create (810), submit (992), and deliver (1127). Since this handler's annotation always has review_artifact_id set (checked just above), its authority is always PersistenceAuthority::ReviewArtifact, ",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

@@ -1,0 +1,210 @@
+{
+  "batch": "b027",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/coder_assistant/tools.rs:144",
+      "status": "FIXED",
+      "change": "Match secret markers at token boundaries to avoid short-marker substring false positives.",
+      "invariant": "suspicious_markers matching is plain sanitized.contains(marker) (tools.rs:1030) and deny_secret_echo defaults true (line 106), so marker \"sk-\" (line 144) fires on any \"task-\"/\"risk-\"/\"disk-\"/\"desk-\" substring, rejecting benign output with SecurityVio",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:191",
+      "status": "FIXED",
+      "change": "Reject write, edit, and bash in Observe mode.",
+      "invariant": "enforce_tool_policy's bash arm special-cases only CapabilityWasm (line 496); write/edit have no sandbox_mode gate anywhere, and should_use_native_macos_sandbox matches only WorkspaceWrite (line 1244-1249), so Observe mode allows unrestricted write/ed",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:563",
+      "status": "FIXED",
+      "change": "Use an empty pre-execution evidence bundle so evidence validation cannot pass on fabricated counts.",
+      "invariant": "The synthetic EvidenceBundle (tools.rs:550-564) sets tool_calls.len()==1, evidence_chain_count/claim_count/evidence_count==1, coverage==1.0, exactly matching EvidenceRequirements::default()'s minimums (phase4_evidence_contract.rs:32-36); validate() o",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1439",
+      "status": "FIXED",
+      "change": "Apply the exfiltration policy to command and provider error bodies before returning them to the model.",
+      "invariant": "sanitize_output runs only in the Ok(output) branch (tools.rs:344); the Err(err) branch (line 379-390) never sanitizes, so CommandFailed{stderr} (line 1439) and non-2xx MCP bodies (lines 819-825) reach agent_loop.rs:388's format!(\"Error: {}\", e) unred",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1603",
+      "status": "FIXED",
+      "change": "Reject an existing final-component symlink and open with O_NOFOLLOW on Unix.",
+      "invariant": "resolve_writable_workspace_path canonicalizes only candidate.parent() and returns the raw, non-canonical candidate (tools.rs:1601-1603); execute_write hands this straight to tokio::fs::write with no O_NOFOLLOW, whereas execute_edit uses resolve_exist",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1810",
+      "status": "FIXED",
+      "change": "Recognize case-insensitive HTTP(S) schemes and common SSH-style user@host tokens.",
+      "invariant": "parse_host_from_token only strips lowercase \"https://\"/\"http://\" (tools.rs:1808-1811), and enforce_network_boundary returns Ok(()) whenever extract_network_hosts is empty (line 725-726), so `curl example.com`, `HTTPS://`, or `git@host:` bypass the ch",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:182",
+      "status": "FIXED",
+      "change": "Correct the trust-tier documentation to match actual enforcement.",
+      "invariant": "The doc comment at tools.rs:182-184 labels CapabilityWasm \"full capabilities\" and WorkspaceWrite \"file system only\", but the bash-disable check at line 496 fires only for CapabilityWasm, so WorkspaceWrite is the mode that actually runs bash \u2014 the tru",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:576",
+      "status": "FIXED",
+      "change": "Default missing runtime SLO metrics to zero so unavailable evidence fails closed.",
+      "invariant": "Hardcoded env-fallback defaults (0.72/0.30/0.70/0.70, tools.rs:571-587) each exceed RuntimeThresholds::default()'s minimums (0.70/0.28/0.65/0.65, phase5_ops_memory.rs:21-24), so evaluate_runtime_slos always reports healthy absent operator env overrid",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:668",
+      "status": "FIXED",
+      "change": "Classify explicit publishing/release command forms without matching ordinary --release builds.",
+      "invariant": "cmd.contains(\"release\") at tools.rs:668 substring-matches any lowercased command containing \"release\" (e.g. `cargo build --release`), escalating it to OuroActionKind::SelfModification alongside genuine git-commit/tag/push commands.",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:936",
+      "status": "FIXED",
+      "change": "Use a per-invocation WASM engine so one timeout cannot trip concurrent stores.",
+      "invariant": "WASM_ENGINE is one process-wide static OnceLock (tools.rs:848), every Store sets epoch_deadline(1) (line 871), and engine.increment_epoch() on one tool's timeout (line 936) advances the shared epoch counter that all concurrently-executing stores' dea",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:998",
+      "status": "DECISION",
+      "change": "Provider egress remains governed by the shared deny-by-default network boundary; comments now document that the bash-named field also gates MCP/HTTP providers.",
+      "invariant": "enforce_endpoint_allowed (tools.rs:992-998) gates MCP/HTTP provider calls on block_network_for_bash, which defaults true (NetworkBoundary::default, line 122) and is exactly the policy main.rs:5215 constructs via ToolExecutionPolicy::default(), so pro",
+      "note": "Owner must decide whether providers remain globally denied by default or get a separately configured provider boundary; relaxing this field would enable network access."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1152",
+      "status": "FIXED",
+      "change": "Remove unsandboxed retry when the native sandbox fails to apply.",
+      "invariant": "is_nested_sandbox_rejection (exit code 71 + stderr substring, tools.rs:1889) at line 1152 triggers execute_bash_unsandboxed as a fallback with no verification that an outer sandbox actually exists; only the audit's native_enforcement string records t",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1272",
+      "status": "FIXED",
+      "change": "Use saturating arithmetic before clamping a model-supplied line range.",
+      "invariant": "limit is a full u64\u2192usize with no cap (tools.rs:1259); start_idx + limit (line 1272) overflows for a large model-supplied limit \u2014 panics in debug or wraps in release, producing end_idx < start_idx which panics again at the lines[start_idx..end_idx] s",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1386",
+      "status": "FIXED",
+      "change": "Replace destructive-command substring checks with documented best-effort token checks for recursive+force root/home deletion.",
+      "invariant": "The blocklist (tools.rs:1386-1392) is a plain substring check; `rm -rf /tmp/build` contains \"rm -rf /\" and is wrongly blocked, while `rm -fr /` or `rm -rf /` (double space) match none of the five listed strings and pass through untouched.",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1458",
+      "status": "FIXED",
+      "change": "Run rg/grep and find with Tokio child processes under the configured timeout and kill children on cancellation.",
+      "invariant": "execute_grep/execute_find call std::process::Command::new(...).output() (imported line 27, used at 1458/1489) directly inside async fns with no spawn_blocking and no timeout wrapper, unlike execute_bash_unsandboxed which wraps tokio::process in timeo",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1459",
+      "status": "FIXED",
+      "change": "Pass -- before user-controlled rg/grep patterns.",
+      "invariant": ".args([\"-n\", \"--max-count\", \"100\", pattern]) at tools.rs:1459 places the model-supplied pattern as a bare positional with no `--` separator, so a pattern like \"-f/etc/passwd\" or \"--files\" is parsed as an rg/grep flag instead of a search string.",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1460",
+      "status": "FIXED",
+      "change": "Pass file paths as positional paths and use current_dir only for directory searches.",
+      "invariant": ".current_dir(&full_path) (tools.rs:1460) requires a directory; schemas.rs:472 documents the grep path as \"Directory or file\", so a file path makes both the rg spawn and its grep fallback fail identically via chdir/ENOTDIR, surfacing as an opaque IoEr",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1860",
+      "status": "FIXED",
+      "change": "Deny sandbox network access in allowlist mode and return an explicit unavailable error because host-level enforcement is unsupported.",
+      "invariant": "build_macos_sandbox_profile emits a blanket \"(allow network*)\" whenever allowed_hosts is non-empty and block_network_for_bash is false (tools.rs:1860), so per-host filtering exists only in the bypassable token heuristic; separately, enforce_network_b",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1889",
+      "status": "FIXED",
+      "change": "Keep the nested-sandbox heuristic only to identify a refusal; it no longer authorizes an unsandboxed retry.",
+      "invariant": "output.status.code() == Some(71) (line 1889) plus an stderr substring match gates the fail-open unsandboxed fallback with no comment anywhere explaining the magic exit code, confirming the reviewer's \"unjustified\" call.",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:2055",
+      "status": "FIXED",
+      "change": "Remove the unrelated wasm-tools cfg gate from the bash security test.",
+      "invariant": "#[cfg(feature = \"wasm-tools\")] (line 2054) gates blocks_secret_echo_and_records_audit, a pure bash-secret-boundary test unrelated to wasm; wasm-tools is not part of the repo's default = [\"full\"] feature set (Cargo.toml:208-224/259), so this security-",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:341",
+      "status": "FIXED",
+      "change": "Remove the discarded execution-time local.",
+      "invariant": "_execution_time_ms (line 341, underscore-prefixed) is computed then discarded; ToolExecutionAudit (lines 202-218) has only second-resolution started_at/completed_at fields, no millisecond field to store it in.",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:388",
+      "status": "FIXED",
+      "change": "Distinguish policy blocks from ordinary tool failures in audit summaries.",
+      "invariant": "The catch-all Err(err) branch at line 388 always sets summary: format!(\"blocked(policy): {}\", err) while blocked is only true for SecurityViolation (line 380's matches! check), so ordinary IoError/Timeout/CommandFailed failures get blocked=false alon",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:895",
+      "status": "DECISION",
+      "change": "Clarified that WASM capability labels do not grant host access because the runtime supplies no host imports.",
+      "invariant": "Instance::new(&mut store, &module, &[]) (line 875) supplies zero host imports; \"capabilities\" (line 895) is purely a JSON label passed inside the guest's own request payload, so WasmCapability::WriteWorkspace grants no actual host-mediated filesystem",
+      "note": "Owner must choose between implementing capability-gated host imports or deprecating the advertised read/write capability contract; no missing feature was invented."
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1110",
+      "status": "FIXED",
+      "change": "Include a mutex-protected sequence number in each per-executor audit id.",
+      "invariant": "unix_now() returns .as_secs() (whole-second resolution); the audit id at line 1110 combines tool_name with that second-granular timestamp, so two calls to the same tool within one second produce identical audit ids.",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1266",
+      "status": "FIXED",
+      "change": "Propagate typed capped-read errors from read and edit rather than flattening them to IoError.",
+      "invariant": "execute_read's .map_err(|e| ToolError::IoError(format!(\"Cannot read file: {}\", e))) (line 1266) re-wraps read_text_file_capped's already-typed SecurityViolation (symlink refusal, line 1654) and ValidationError (oversize/non-UTF8, lines 1666/1678/1685",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1352",
+      "status": "FIXED",
+      "change": "Reject empty oldText and require exactly one match before editing.",
+      "invariant": "content.contains(old_text) is true for old_text==\"\" since every string contains the empty string, and replacen(old_text, new_text, 1) (line 1352) with an empty pattern matches at index 0, prepending new_text; no uniqueness check exists for a legitima",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1383",
+      "status": "FIXED",
+      "change": "Use the configured millisecond duration as the strict subprocess timeout ceiling; model seconds can only shorten it. Grep and find use the same exact duration.",
+      "invariant": ".unwrap_or(self.context.timeout_ms / 1000) (tools.rs:1383) never caps a model-supplied timeout value, and integer division truncates any operator timeout_ms under 1000 to a 0-second Duration.",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1423",
+      "status": "FIXED",
+      "change": "Use the configured exfiltration output limit for bash truncation.",
+      "invariant": "execute_bash truncates to a hardcoded 10000 at line 1423, independent of policy.max_output_chars (used only inside sanitize_output at line 1016, on the already-capped string), so raising the exfiltration policy's limit above 10000 has no effect on ba",
+      "note": ""
+    },
+    {
+      "id": "src/coder_assistant/tools.rs:1464",
+      "status": "FIXED",
+      "change": "Treat exit 1 as no matches and surface other rg/grep failures with their exit code and stderr.",
+      "invariant": "Line 1464 discards output.status and stderr entirely; an invalid regex (rg exit 2, empty stdout) still hits the Ok(output) arm, so execute_grep's `if result.is_empty()` reports the generic \"No matches found\" instead of the actual regex error.",
+      "note": ""
+    }
+  ],
+  "compile_risks": "No compile run for this batch. The timeout API now passes Duration through bash, grep, and find; verify against the crate/toolchain at the scheduled compile."
+}

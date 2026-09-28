@@ -1,0 +1,132 @@
+{
+ "id": "b029",
+ "files": [
+  "src/communication/swarm.rs",
+  "src/company_os/acp_refusal_recorder.rs",
+  "src/company_os/adapter_protocol.rs",
+  "src/company_os/adaptive_retrieval.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/communication/swarm.rs:205",
+   "file": "src/communication/swarm.rs",
+   "line": 205,
+   "severity": "medium",
+   "category": "copy-paste",
+   "code": "cohesion.x /= neighbor_count as f64;",
+   "explanation": "cohesion sums neighbors within cohesion_radius (20) but divides by neighbor_count, which counts neighbors within alignment_radius (10), so the centroid is wrong. When all neighbors are 10-20 away, neighbor_count is 0 and a raw position sum is returned as the force.",
+   "verify_note": "neighbor_count is incremented only inside the distance<alignment_radius(10) branch while cohesion sums positions inside the wider distance<cohesion_radius(20) branch; dividing cohesion by that count is a mismatched denominator, and when all neighbors are 10-20 away neighbor_count stays 0 so the raw summed position is returned unmodified. Note: calculate_flocking_forces has no call site outside com",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/communication/swarm.rs:77",
+   "file": "src/communication/swarm.rs",
+   "line": 77,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if msg.recipient_matches(agent_id) {",
+   "explanation": "retrieve pops the entire queue and silently drops messages that do not match, and the first agent to retrieve consumes 'broadcast' swarm messages so no other agent sees them.",
+   "verify_note": "The while-loop pops the entire queue every call and only pushes back the current message on hitting `limit`; non-matching messages are simply not stored anywhere, i.e. dropped. recipient_matches->is_addressed_to returns true for Target::Broadcast/Swarm, so the first caller to retrieve consumes broadcast messages for everyone else.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/communication/swarm.rs:184",
+   "file": "src/communication/swarm.rs",
+   "line": 184,
+   "severity": "low",
+   "category": "misleading",
+   "code": "if distance < alignment_radius {",
+   "explanation": "The 'alignment' force averages neighbor positions (a second centroid), not headings or velocities, so it is not alignment in the flocking sense.",
+   "verify_note": "The 'alignment' branch (184-189) only accumulates and averages neighbor positions, never headings/velocities, so it is a second position centroid, not flocking alignment.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/communication/swarm.rs:301",
+   "file": "src/communication/swarm.rs",
+   "line": 301,
+   "severity": "low",
+   "category": "misleading",
+   "code": "// Bilinear interpolation from nearest grid points",
+   "explanation": "The code is inverse-distance weighting over a 3x3x3 neighborhood, not bilinear interpolation.",
+   "verify_note": "value_at loops a 3x3x3 neighborhood and weights each found value by 1/(1+dist), which is inverse-distance weighting, not bilinear (or trilinear) interpolation as the comment claims.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/communication/swarm.rs:342",
+   "file": "src/communication/swarm.rs",
+   "line": 342,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// Apply decay and diffusion",
+   "explanation": "No diffusion is implemented; _diffusion_rate is stored but never used.",
+   "verify_note": "decay() only applies `*= 1.0 - decay_rate` and prunes negligible values; no spreading/diffusion logic exists, and _diffusion_rate is written once at construction and never read anywhere.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/communication/swarm.rs:395",
+   "file": "src/communication/swarm.rs",
+   "line": 395,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "x: (position.x / 10.0) as i64,",
+   "explanation": "`as i64` truncates toward zero, so the cell at 0 spans -9.99 to 9.99 (twice the width of other cells) and negative coordinates map to the wrong cell. floor() is needed.",
+   "verify_note": "`as i64` truncates toward zero: position.x in (-10,10) both map to grid x=0 (double width), and e.g. -15/10=-1.5 truncates to -1 instead of floor's -2, misplacing negative coordinates into the wrong/overlapping cell.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/acp_refusal_recorder.rs:75",
+   "file": "src/company_os/acp_refusal_recorder.rs",
+   "line": 75,
+   "severity": "low",
+   "category": "copy-paste",
+   "code": "\"code\": refusal.reason,",
+   "explanation": "The ledger payload writes refusal.reason into both \"code\" and \"reason\", so the two fields are always identical. Either one is redundant, or a distinct code was intended.",
+   "verify_note": "Lines 75-76 set both json keys to the same refusal.reason value with no distinct code source; AcpRefusalFact only carries one `reason: &'static str` field upstream (crates/hsm-agent-cli/src/acp.rs), confirming there is no separate code to have used instead -- the duplication is real though refusal.reason is already a stable short identifier, not free text.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/adapter_protocol.rs:17",
+   "file": "src/company_os/adapter_protocol.rs",
+   "line": 17,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// Normalize execution backend aliases to the stable HSM-owned adapter IDs.",
+   "explanation": "The function returns \"vendor_cli\", \"rlm_repl\" and \"coding_worker\", none of which is an adapter_id in adapter_catalog(), and it accepts any \"vendor_cli:<anything>\" prefix. For example, openclaw resolves to \"vendor_cli\" here but to \"vendor_cli:openclaw\" in adapter_manifest, so this normalizes into a different namespace than the catalog.",
+   "verify_note": "adapter_catalog() only defines namespaced/bare ids like vendor_cli:codex, vendor_cli:openclaw, hsm_native_worker, external, remote_daemon, mcp, browser \u2014 bare 'vendor_cli', 'rlm_repl', 'coding_worker' never appear as an adapter_id \u2014 and canonical_execution_backend('openclaw') returns 'vendor_cli' while adapter_manifest('openclaw') resolves via alias to 'vendor_cli:openclaw' (asserted by the test a",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/adaptive_retrieval.rs:363",
+   "file": "src/company_os/adaptive_retrieval.rs",
+   "line": 363,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "matches!(first, '\"' | '\\'') && characters.next_back() == Some(first)",
+   "explanation": "Only the first and last characters are compared, so a query like `\"refund\" or \"chargeback\"` counts as one fully quoted phrase. It is routed ExactFactual with dense retrieval disabled, and lexical_query_for trims only the outer quotes, producing the phrase `refund\" or \"chargeback`.",
+   "verify_note": "is_fully_quoted_phrase checks only the first/last character (line 363), so `\"refund\" or \"chargeback\"` passes as fully quoted; lexical_query_for's ExactPhrase arm (company_memory_hybrid.rs:668) then trim_matches only the single outermost quote per side, producing `refund\" or \"chargeback` exactly as described.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/adaptive_retrieval.rs:373",
+   "file": "src/company_os/adaptive_retrieval.rs",
+   "line": 373,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "|| cleaned.chars().any(|c| c.is_ascii_alphabetic()))",
+   "explanation": "The alphabetic disjunct makes any token of 4 or more characters that mixes a digit and a letter (\"10am\", \"covid19\", \"mp3s\") count as an identifier. That forces a long natural-language question into ExactFactual with embeddings and reranking disabled.",
+   "verify_note": "looks_like_identifier (line 366-374) requires len>=4 and a digit, then ORs a special-char check with 'any alphabetic character at all' \u2014 nearly any digit+letter token of length 4+ (covid19, 10am, mp3s) qualifies, and classify_intent routes the whole query ExactFactual on the first such token found.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/adaptive_retrieval.rs:504",
+   "file": "src/company_os/adaptive_retrieval.rs",
+   "line": 504,
+   "severity": "low",
+   "category": "misleading",
+   "code": "skipped(RetrievalChannel::Temporal, \"no_temporal_intent_or_filter\")",
+   "explanation": "With an explicit Temporal override (or its \"recency\"/\"time\" aliases) and no filter, the signal is \"explicit_override:temporal\", so temporal_phrase_only is false and the plan reports no_temporal_intent_or_filter while primary_intent is Temporal. The enabled reason \"temporal_intent_or_filter\" also claims intent can enable the channel, but under v2 only a filter does.",
+   "verify_note": "With intent_override=Some(Temporal) and no filter, the signal is 'explicit_override:temporal' which does not start with the 'temporal:' prefix classify_intent's own signals use, so temporal_phrase_only stays false and channel_decisions' final else stamps 'no_temporal_intent_or_filter' at line 504 despite primary_intent being Temporal; the enabled-reason 'temporal_intent_or_filter' is in fact reach",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

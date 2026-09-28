@@ -1,0 +1,38 @@
+{
+  "batch": "b033",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/agent_hooks.rs:370",
+      "verdict": "OK",
+      "note": "Configured zero and negative-clamped budgets now remain Some(0) and block admission consistently with admission_control; only None is unlimited."
+    },
+    {
+      "id": "src/company_os/agent_hooks.rs:610",
+      "verdict": "OK",
+      "note": "Both prior-receipt and admission lookups are scoped by authenticated actor as well as company/task/call_id, preventing cross-principal receipt overwrite or lockout."
+    },
+    {
+      "id": "src/company_os/agent_hooks.rs:418",
+      "verdict": "OK",
+      "note": "High-stakes approval lookup now binds tool name, digest, and JSONB effect in addition to call id. The payload fields match the admission schema and owned JSON binding pattern in this file."
+    },
+    {
+      "id": "src/company_os/agent_hooks.rs:617",
+      "verdict": "OK",
+      "note": "The constant and comment clarify the 30s+30s receipt window, but the duration policy remains unresolved. Reclassified to DECISION with bounded-window, maximum-runtime, and renewal options.",
+      "repair": "Reclassified the unresolved maximum receipt-duration policy as DECISION and recorded owner options."
+    },
+    {
+      "id": "src/company_os/agent_hooks.rs:251",
+      "verdict": "OK",
+      "note": "Validated input_summary and session_id are now included in their corresponding append-only governance events; input_summary remains capped at 2048 bytes."
+    },
+    {
+      "id": "src/company_os/agent_hooks.rs:796",
+      "verdict": "OK",
+      "note": "The change adds useful serde checks but does not exercise the production admission/receipt match. Reclassified to DECISION because the handoff prohibits adding tests here; options are recorded in the fix record.",
+      "repair": "Reclassified the remaining production-path coverage gap as DECISION; retained the current serialization-only test changes and recorded follow-up options."
+    }
+  ]
+}

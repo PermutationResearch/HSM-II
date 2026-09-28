@@ -1,0 +1,21 @@
+{
+  "batch": "b060",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/http_onboarding.rs:946",
+      "status": "FIXED",
+      "change": "Normalized both supplied and derived company slugs to lowercase ASCII alphanumeric kebab form and reject normalized slugs longer than 64 ASCII characters.",
+      "invariant": "Companies.slug remains a stable bounded route/tenant identifier with the existing fallback for empty normalized input.",
+      "note": "Length is checked after normalization; invalidly long identifiers receive 400 rather than being persisted."
+    },
+    {
+      "id": "src/company_os/http_onboarding.rs:737",
+      "status": "FIXED",
+      "change": "Added transcript-derived refund and legal_reply rules only when the selected vertical template does not already define that action type.",
+      "invariant": "At most one default onboarding policy rule is synthesized per action type; vertical-specific threshold remains authoritative.",
+      "note": "Comparison is case-insensitive, consistent with normalized rule action types."
+    }
+  ],
+  "compile_risks": "No compile run in this batch. Slug normalization emits ASCII so byte length equals character length. No tests were run."
+}

@@ -1,0 +1,195 @@
+{
+ "id": "b009",
+ "files": [
+  "src/autonomous_team.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/autonomous_team.rs:1140",
+   "file": "src/autonomous_team.rs",
+   "line": 1140,
+   "severity": "high",
+   "category": "swallowed-error",
+   "code": "if let Ok(ctx) = serde_json::from_str(&data) {",
+   "explanation": "Read and parse errors on brand_context.json silently fall back to the placeholder default brand (\"MyProduct\", \"[target market]\"). TeamOrchestrator::save then overwrites the tenant's real brand file with that default.",
+   "verify_note": "autonomous_team.rs:1140 confirmed; BrandContext::load falls back to Self::default() (\"MyProduct\"/\"[target market]\" placeholders, lines 1083-1084) on any read or parse failure, and TeamOrchestrator::save (line ~1798) unconditionally calls `self.brand.save(&self.home)`, so a transient failure to read the real brand file gets permanently overwritten with the placeholder on the next save -- real data ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autonomous_team.rs:1465",
+   "file": "src/autonomous_team.rs",
+   "line": 1465,
+   "severity": "high",
+   "category": "swallowed-error",
+   "code": "if let Ok(mut store) = serde_json::from_str::<CampaignStore>(&data) {",
+   "explanation": "A read or parse failure yields an empty store that still has path set, and the next save() rewrites campaigns.json as empty with a non-atomic std::fs::write. That silently destroys all campaigns.",
+   "verify_note": "autonomous_team.rs:1465 confirmed; CampaignStore::load falls back to an empty store that still carries `path: Some(path)`, and save() uses non-atomic `std::fs::write(path, json)` (line ~1478), so any transient read/parse failure followed by any orchestrator save (TeamOrchestrator::save calls campaign_store.save() unconditionally) wipes all real campaign data.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autonomous_team.rs:77",
+   "file": "src/autonomous_team.rs",
+   "line": 77,
+   "severity": "medium",
+   "category": "security",
+   "code": "Ok(std::fs::read_to_string(path)?)",
+   "explanation": "The size and regular-file check uses symlink_metadata, but read_to_string reopens by path, following symlinks, with no read bound. A swap between the calls bypasses both the symlink refusal and the 2 MiB cap.",
+   "verify_note": "Lines 71-79 confirm the pattern exactly: symlink_metadata checks file-type and size, then a separate std::fs::read_to_string(path) reopens by path (following symlinks, no size bound). Swapping the path to a symlink or a larger file between the two calls bypasses both guards, a classic TOCTOU defeating an explicit security control, so I raised it from low to medium.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autonomous_team.rs:364",
+   "file": "src/autonomous_team.rs",
+   "line": 364,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "\"pr\",",
+   "explanation": "The \"pr\" anti-context is substring-matched, so HR's \"review\" keyword (and Support's \"feedback\" at line 380) is cancelled whenever any word contains \"pr\": process, product, improve, project, present, pricing.",
+   "verify_note": "autonomous_team.rs:364 confirmed (\"pr\" in Hr's review anti-context list) and line 380 confirms Support's feedback/\"pr\" pairing; since exclusion matching (line 562-568) uses the same `.contains()` substring test, \"pr\" cancels on any word containing it (process, product, improve, project, present, pricing), over-suppressing legitimate review/feedback signals.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autonomous_team.rs:562",
+   "file": "src/autonomous_team.rs",
+   "line": 562,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if !lower.contains(**kw) {",
+   "explanation": "Keyword matching is raw substring matching: Designer's \"ui\" hits \"build\"/\"guide\"/\"require\", \"ux\" hits \"linux\", Legal's \"ip\" hits \"ship\"/\"pipeline\", Marketer's \"ads\" hits \"loads\", and CTO's \"api\" hits \"capital\". As a result, every \"build\" task gives Designer a full 0.4 keyword hit.",
+   "verify_note": "autonomous_team.rs:562 confirmed (`if !lower.contains(**kw)`); activation_keywords (line 242) confirms Designer has \"ui\"/\"ux\", Cto has \"api\", Marketer has \"ads\", Legal has \"ip\" -- all of which are literal substrings of \"build\"/\"guide\"/\"require\", \"linux\", \"capital\", \"loads\", \"ship\"/\"pipeline\" respectively, verified character-by-character.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autonomous_team.rs:1532",
+   "file": "src/autonomous_team.rs",
+   "line": 1532,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let total_views: u64 = metrics.iter().map(|m| m.views).sum();",
+   "explanation": "ContentMetric is a timestamped observation (measured_at), yet all observations for a content_id are summed. If cumulative metrics are recorded more than once, views, clicks and conversions are double-counted; channel_performance_summary does the same.",
+   "verify_note": "campaign_snapshot (line 1532) and channel_performance_summary both sum raw views/clicks/conversions across every ContentMetric row for a content_id with no dedup by measured_at, and ContentMetric is explicitly documented as \"a metric observation\" with a timestamp field. The finding's own \"if cumulative metrics are recorded more than once\" hedge is a plausible ingestion pattern (periodic polling of",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autonomous_team.rs:1549",
+   "file": "src/autonomous_team.rs",
+   "line": 1549,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "cost_usd: 0.0,",
+   "explanation": "The snapshot hardcodes cost_usd to 0, so the cac() served by GET /api/v1/campaigns/:id (team_api) is always 0.0 and looks like a real metric.",
+   "verify_note": "autonomous_team.rs:1549 confirmed (cost_usd:0.0 in the non-empty branch of campaign_snapshot); team_api.rs:645-659 serves this snapshot's cost_usd directly from a GET handler, so the API always reports a hardcoded 0.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autonomous_team.rs:1560",
+   "file": "src/autonomous_team.rs",
+   "line": 1560,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "if campaign.metrics_snapshots.len() < 2 {",
+   "explanation": "No production code pushes metrics_snapshots or content_ids, or calls record_metric; only tests do. In production campaign_snapshot always returns zeros and extract_dream_patterns never emits campaign or content patterns, so the documented 'Campaign Feedback Loop' is test-only.",
+   "verify_note": "autonomous_team.rs:1560 confirmed; grep of the whole src tree shows `.metrics_snapshots.push`, `.content_ids.push`, and `.record_metric(` calls exist only inside `#[test]` functions (e.g. lines 2117-2224), confirming campaign_snapshot/extract_dream_patterns never receive real data in production.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autonomous_team.rs:1571",
+   "file": "src/autonomous_team.rs",
+   "line": 1571,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let valence = if ctr_delta > 0.0 { 1.0 } else { -1.0 };",
+   "explanation": "An unchanged CTR is reported as a decline with valence -1 and a \u2193 arrow, which feeds a false negative signal to the dream advisor.",
+   "verify_note": "Line 1571's `if ctr_delta > 0.0 {1.0} else {-1.0}` (paired with the same `> 0.0` check for the arrow) routes an exactly-unchanged CTR into the decline/-1 branch. This is easily triggered (e.g. two snapshots with zero new views, both ctr()=0.0) and feeds a false negative signal into the dream advisor's learning pipeline, so I raised it from low to medium.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autonomous_team.rs:529",
+   "file": "src/autonomous_team.rs",
+   "line": 529,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// Delegates to `bid_with_context(desc, None)` which produces identical",
+   "explanation": "bid() is called backward-compatible with 'identical weights', but the cold-start formula changed keyword, proactivity and domain weights, and the 0.25\u21920.4 per-hit scale. Its own test notes the old formula gave a different spread.",
+   "verify_note": "Doc at line 529 claims \"identical weights\" via redistribution to keyword_score, but the cold-start branch (lines 578-597) also raises proactivity 0.15->0.20 and domain_bonus 0.15->0.20 and the per-hit scale 0.25->0.4 (confirmed by the code's own comment at line 580). The file's own test at line 2447 documents the resulting spread changed (~0.12 -> ~0.20+), confirming the doc is misleading.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autonomous_team.rs:585",
+   "file": "src/autonomous_team.rs",
+   "line": 585,
+   "severity": "low",
+   "category": "misleading",
+   "code": "let domain_bonus = self",
+   "explanation": "The 'domain history bonus' averages the member's success rate across all domains and ignores the task's domain. One blog success adds up to 0.20 to the Writer's bid for any task, close to the 0.22 a keyword hit earns.",
+   "verify_note": "Line 585's domain_bonus averages success_rate() over every entry in domain_history with no filter by the task's actual domain. Arithmetic checks out: one 100%-success domain gives 1.0*0.20=0.20 vs a single keyword hit's 0.4*0.55=0.22, matching the claim exactly.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autonomous_team.rs:1084",
+   "file": "src/autonomous_team.rs",
+   "line": 1084,
+   "severity": "low",
+   "category": "stub-or-fake",
+   "code": "positioning: \"AI-powered solution for [target market]\".to_string(),",
+   "explanation": "Placeholder brand text is injected into every agent system prompt whenever brand_context.json is missing or unreadable.",
+   "verify_note": "BrandContext::load (lines 1136-1146) falls back to Self::default() on a missing file, a read error, or invalid JSON, and default().positioning is the literal placeholder at line 1084. system_prompt_for() injects `self.brand.to_system_prompt_section()` unconditionally into every member's prompt, confirming the claim.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autonomous_team.rs:1325",
+   "file": "src/autonomous_team.rs",
+   "line": 1325,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "channel_type: ChannelType,",
+   "explanation": "The field is never read and kept alive with #[allow(dead_code)] 'for future API headers'.",
+   "verify_note": "Exact match at line 1325 with #[allow(dead_code)] on the line above. `grep -rn \"\\.channel_type\"` finds zero read-sites in the snapshot src/ and zero in the live repo's crates/ and tests/, confirming the field is genuinely never read.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autonomous_team.rs:1333",
+   "file": "src/autonomous_team.rs",
+   "line": 1333,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "std::fs::create_dir_all(&base_dir).ok();",
+   "explanation": "A directory-creation failure is discarded, so publish later fails with a less specific write error.",
+   "verify_note": "Exact match at line 1333: the Result from create_dir_all is discarded via .ok(), and the struct is still constructed on failure. publish() later calls tokio::fs::write into that same base_dir, so a creation failure surfaces as a generic write error instead of a clear diagnostic.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autonomous_team.rs:1365",
+   "file": "src/autonomous_team.rs",
+   "line": 1365,
+   "severity": "low",
+   "category": "misleading",
+   "code": "async fn fetch_metrics(&self, _lookback_hours: u64) -> anyhow::Result<Vec<ContentMetric>> {",
+   "explanation": "lookback_hours is ignored here and in read_activity; both always return the whole file.",
+   "verify_note": "Exact match at line 1365: `_lookback_hours` is unused (underscore-prefixed) and the function unconditionally reads and returns the entire metrics.json; read_activity (line ~1379) does the same with activity.json.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autonomous_team.rs:1620",
+   "file": "src/autonomous_team.rs",
+   "line": 1620,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "for m in by_engagement.iter().rev().take(3) {",
+   "explanation": "The bottom-3 slice overlaps the top-5 slice whenever there are fewer than 8 items, so the same content can be emitted as both high-engagement (+1) and low-engagement (-1).",
+   "verify_note": "Index math confirms the overlap threshold exactly: top-5 occupies indices [0,min(5,n)) and rev().take(3) at line 1620 takes indices [n-3,n), which intersect whenever n<8. Actually double-emitting also requires the overlapping item's engagement_rate<0.01, a plausible but not certain extra condition, so severity stays low.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autonomous_team.rs:1759",
+   "file": "src/autonomous_team.rs",
+   "line": 1759,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "finite_unit(a.bid_with_context(task_description, advisor), 0.0).total_cmp(",
+   "explanation": "bid_with_context includes fresh rand noise, and max_by recomputes both bids on every comparison, so the comparator is inconsistent and the winner is not the argmax of any single set of bids.",
+   "verify_note": "Line 1759's max_by comparator calls a.bid_with_context(...) and b.bid_with_context(...) fresh each invocation, and bid_with_context includes rand::random() noise (line ~597), so the running max's score is recomputed with new noise on every fold step. Impact is bounded (noise contributes <=0.01 to the bid) so it only flips near-ties.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

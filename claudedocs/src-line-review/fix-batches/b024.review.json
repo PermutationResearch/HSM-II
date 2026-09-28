@@ -1,0 +1,63 @@
+{
+  "batch": "b024",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/clean.rs:1",
+      "verdict": "OK",
+      "note": "The module is public API, so DECISION is correct despite no in-repo callers; removal or deprecation needs an owner choice."
+    },
+    {
+      "id": "src/coder_assistant/agent_loop.rs:18",
+      "verdict": "OK",
+      "note": "tool_timeout_ms now reaches ToolContext and ToolExecutor; enable_streaming is explicitly documented as unwired, so setting it is no longer represented as effective."
+    },
+    {
+      "id": "src/coder_assistant/agent_loop.rs:145",
+      "verdict": "OK",
+      "note": "Only the explicit HSM_TOOL_CALLS_V1 JSON envelope is executable. Quoted XML tags, fenced JSON, and legacy bare JSON in prose are ignored, and prior executable envelopes are hidden from the next model context to prevent replay.",
+      "repair": "Replaced the ambiguous text scanner with a strict, versioned envelope parser and documented that protocol in the system prompt."
+    },
+    {
+      "id": "src/coder_assistant/agent_loop.rs:155",
+      "verdict": "OK",
+      "note": "One explicit tool_calls array provides the complete order; the parser no longer combines calls found through separately scanned formats.",
+      "repair": "The strict single-envelope parser removes cross-format ordering ambiguity."
+    },
+    {
+      "id": "src/coder_assistant/agent_loop.rs:164",
+      "verdict": "OK",
+      "note": "Content and edit payload captures are passed through untrimmed, while path/command identifiers remain trimmed. Regex groups do not absorb the body whitespace."
+    },
+    {
+      "id": "src/coder_assistant/agent_loop.rs:409",
+      "verdict": "OK",
+      "note": "Each model-visible tool result now contains both tool name and call ID before output; the message schema itself remains unchanged."
+    },
+    {
+      "id": "src/coder_assistant/mod.rs:7",
+      "verdict": "OK",
+      "note": "The unsupported handoff bullet is removed from module documentation."
+    },
+    {
+      "id": "src/coder_assistant/mod.rs:54",
+      "verdict": "OK",
+      "note": "ProviderConfig is live runtime behavior and duplicated defaults disagree, so the model selection is appropriately a DECISION with owner options."
+    },
+    {
+      "id": "src/coder_assistant/plugin_lifecycle.rs:271",
+      "verdict": "OK",
+      "note": "Bracket removal makes IPv6 literals parseable; loopback/ULA/link-local/unspecified/multicast and mapped private IPv4 are rejected, and .localhost names are covered. DNS alias resolution is not added by this literal-host fix."
+    },
+    {
+      "id": "src/coder_assistant/plugin_lifecycle.rs:206",
+      "verdict": "OK",
+      "note": "Explicit falsy values remain false, truthy values true, and unrecognized values fall back to the secure caller-specific default (true for vuln scan, false for insecure allowance)."
+    },
+    {
+      "id": "src/coder_assistant/plugin_lifecycle.rs:237",
+      "verdict": "OK",
+      "note": "Directory creation, serialization, and report-write failures now log plugin and relevant path/error context. Signature and scan enforcement decision remain unchanged."
+    }
+  ]
+}

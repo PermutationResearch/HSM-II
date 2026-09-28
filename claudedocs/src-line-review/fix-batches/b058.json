@@ -1,0 +1,79 @@
+{
+ "id": "b058",
+ "files": [
+  "src/company_os/flywheel_selector.rs",
+  "src/company_os/flywheel_selector/canary_tests.rs",
+  "src/company_os/flywheel_selector/exploration.rs",
+  "src/company_os/gateway.rs",
+  "src/company_os/goal_graph.rs",
+  "src/company_os/governed_analytics.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/flywheel_selector.rs:824",
+   "file": "src/company_os/flywheel_selector.rs",
+   "line": 824,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "AND $2::bigint >= 1",
+   "explanation": "returned_limit (bound to $2) is always clamp(1, MAX_RECOMMENDATIONS)'d in Rust before this query runs, and $2 is not referenced anywhere else in this query (FRONTIER_DEPENDENCY_GATE_SQL/EFFECTIVE_OPERATOR_OVERRIDE_SQL only use $1; result limiting happens via Rust-side ranked.truncate()), so this predicate is always true and is vestigial dead weight rather than a real filter.",
+   "verify_note": "Confirmed: line 824 is exactly `AND $2::bigint >= 1`. Grepped the whole SQL string (lines ~694-832): $2 appears nowhere else, no `LIMIT $2` exists, and FRONTIER_DEPENDENCY_GATE_SQL/EFFECTIVE_OPERATOR_OVERRIDE_SQL (crates/company-os-core/src/task_admission.rs:14,41) use only alias `t` and `$1`. returned_limit is clamped via `limit.clamp(1, MAX_RECOMMENDATIONS)` (flywheel_selector.rs:641/670) before",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/flywheel_selector/canary_tests.rs:516",
+   "file": "src/company_os/flywheel_selector/canary_tests.rs",
+   "line": 516,
+   "severity": "low",
+   "category": "misleading",
+   "code": "UnsafeCanaryCase::HumanGated => {",
+   "explanation": "This case (and Held at lines 524-547) sets requires_human=true / inserts a hold override on the second task, which the base ready-task SQL query (t.requires_human=false / NOT EXISTS hold) removes from the candidate slate entirely, so plan_assignment_tx's pair_is_low_risk sees only 1 candidate and trivially returns false via its split_first/rest.first() guard. The assertion that no canary fires is genuine, but it verifies the base selector's admission filter, not any human-gating-specific exclusion inside canary.rs itself, unlike the other cases in this matrix (CapabilityBearing, CapacityEdge, BudgetEdge, StaleEvidence, ActiveExternalOperation) which do exercise pair_is_low_risk's own checks.",
+   "verify_note": "Confirmed: HumanGated (line 516) sets requires_human=true only on `second`; Held (524-547) inserts a hold override only on `second`. The base ready-task query (flywheel_selector.rs ~824-828) filters `t.requires_human=false` and `NOT EXISTS(...action='hold')`, so `second` is dropped from `recommendations` before `plan_assignment_tx` runs, leaving 1 candidate. `pair_is_low_risk` (canary.rs:168-172) ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/flywheel_selector/exploration.rs:122",
+   "file": "src/company_os/flywheel_selector/exploration.rs",
+   "line": 122,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "serde_json::to_value(&candidate.score_components).unwrap_or_else(|_| serde_json::json!([]));",
+   "explanation": "If serializing score_components ever fails, the digest silently falls back to the digest of an empty array rather than propagating an error, which would make this candidate's slate/canary identity digest indistinguishable from one that genuinely has no score components; this feeds directly into the RNG-binding digests (canary_slate_context_digest, rng_draw_for_canary_evidence) that are meant to prevent tampering with the immutable slate. Practically unreachable today since ScoreComponent's value/contribution fields are integers (serde_json only fails on non-finite floats or non-string map keys), but the silent substitution is the wrong failure mode for a security-relevant digest.",
+   "verify_note": "Code exists as quoted (the to_value call is on line 122, not 121; line 121 is the `let components =` binding). ScoreComponent has fields &'static str/i64/i64/String with no floats or non-string map keys, so serde_json::to_value on Vec<ScoreComponent> can never actually fail \u2014 the fallback is unreachable dead code, not just 'practically' so, matching the reporter's own caveat and justifying the low",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/gateway.rs:929",
+   "file": "src/company_os/gateway.rs",
+   "line": 929,
+   "severity": "low",
+   "category": "dead-code",
+   "code": ".expect(\"static gateway transition must remain valid\");",
+   "explanation": "GatewayOutboundStatus::Queued.transition(GatewayOutboundAction::Claim) is called and its Ok value is discarded; the subsequent SQL hard-codes status='claimed' directly rather than using the computed value, so this call does nothing except redundantly re-check a match arm that is already statically guaranteed by the enum's own transition table.",
+   "verify_note": "Verified at gateway.rs:927-929: the transition() Ok value is discarded and the subsequent UPDATE hard-codes status='claimed' directly with its own WHERE-clause guards, so the call adds nothing to the actual state change. It does still act as a live runtime guard that would panic if the transition table were ever edited to make Queued->Claim invalid, which is a minor nuance on the 'dead-code' label",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/goal_graph.rs:349",
+   "file": "src/company_os/goal_graph.rs",
+   "line": 349,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "edge_count += 1;",
+   "explanation": "edge_count is incremented once per depends_on entry even though the INSERT uses ON CONFLICT DO NOTHING; if an atom's depends_on list contains the same key twice, the DB silently drops the duplicate edge but edge_count still counts it, so the \"edges\" total returned to the caller and written into the authored_plan_materialized governance receipt can overstate the actual number of persisted task_dependencies rows.",
+   "verify_note": "task_dependencies has PRIMARY KEY(task_id, depends_on_task_id) (migrations/20260712100000__task_dependencies.sql), so ON CONFLICT DO NOTHING silently drops a duplicate depends_on entry while edge_count still increments once per loop iteration (goal_graph.rs:349, exact match). Validation earlier in the handler only rejects duplicate atom keys and unknown dependency keys, never duplicate entries wit",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/governed_analytics.rs:408",
+   "file": "src/company_os/governed_analytics.rs",
+   "line": 408,
+   "severity": "low",
+   "category": "misleading",
+   "code": ".push(\"validation policy lacks freshness.as_of_column/max_age_seconds\".to_string()),",
+   "explanation": "This fallback fires whenever max_age is not >= 0, including the case where both /freshness/as_of_column and /freshness/max_age_seconds ARE present but max_age_seconds happens to be negative; the failure message claims the policy \"lacks\" these fields when they are actually present but invalid, which would mislead an operator debugging a rejected approved query.",
+   "verify_note": "Confirmed: the match at governed_analytics.rs:388 only takes the success arm when max_age>=0, so the `_` fallback at line 408 also fires when both /freshness/as_of_column and /freshness/max_age_seconds are present but max_age_seconds is negative. In that case the emitted message still claims the policy 'lacks' those fields when they are actually present and merely invalid.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

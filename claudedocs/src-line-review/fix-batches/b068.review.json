@@ -1,0 +1,16 @@
+{
+  "batch": "b068",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/operator_utilities.rs:498","verdict":"OK","note":"The handler and vocabulary test now call the same is_known_utility predicate; the test also checks rejected names."},
+    {"id":"src/company_os/otel_projection.rs:550","verdict":"OK","note":"Pending starts are retained FIFO per key, and orphan reporting flattens all remaining queue entries. This prevents silent overwrite while preserving call-ID isolation."},
+    {"id":"src/company_os/pack_registry.rs:729","verdict":"OK","note":"Uppercase variants for every supported accented letter now normalize to the same ASCII base as lowercase variants."},
+    {"id":"src/company_os/paperclip_parity.rs:517","verdict":"OK","note":"The linkage update error now returns through the transaction handler; transaction rollback prevents reporting a successful migration without the persisted link."},
+    {"id":"src/company_os/paperclip_parity.rs:607","verdict":"OK","note":"The response no longer claims registration when no migrated agent link was loaded."},
+    {"id":"src/company_os/patch_registry.rs:163","verdict":"OK","note":"Both human-required and never-auto-apply scopes stop before the canary UPDATE because the request has no approval attestation channel; the error makes the unavailable approval path explicit."},
+    {"id":"src/company_os/patch_registry.rs:29","verdict":"OK","note":"NEVER_AUTO_APPLY is now consulted by the same fail-closed guard, so the previously unused policy list affects canary admission."},
+    {"id":"src/company_os/reading_generation/tests.rs:224","verdict":"OK","note":"The test name now matches its unchanged deadline/token-bound assertions, and the comment accurately identifies the untested model guard."},
+    {"id":"src/company_os/region_runtime.rs:517","verdict":"OK","note":"Drop remains best-effort but now emits a contextual warning when region retirement fails."},
+    {"id":"src/company_os/region_runtime.rs:648","verdict":"OK","note":"The cursor conversion now fails with the protocol error on BIGINT overflow, consistent with replay snapshot persistence."}
+  ]
+}

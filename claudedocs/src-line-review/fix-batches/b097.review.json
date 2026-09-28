@@ -1,0 +1,20 @@
+{
+  "batch": "b097",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/personal/heartbeat.rs:209","verdict":"OK","note":"The current implementation reads and validates the operations ledger and counts its actual open tickets; no fixed sample count remains."},
+    {"id":"src/personal/heartbeat.rs:213","verdict":"OK","note":"Checklist entries without an executor and routine actions other than ReviewTasks now return errors instead of reporting sync success."},
+    {"id":"src/personal/heartbeat.rs:230","verdict":"OK","note":"Cron execution parses structured tool-call JSON, requires the governed registry, executes the named tool, and records success from its completion telemetry."},
+    {"id":"src/personal/heartbeat.rs:236","verdict":"OK","note":"Routine execution implements the actual task review and errors for unsupported routine actions; there are no canned routine summaries."},
+    {"id":"src/personal/heartbeat.rs:340","verdict":"OK","note":"Despite HEARTBEAT.md omitting last_run, HeartbeatRunState persists action outcomes and Heartbeat::load restores last_success before should_run is evaluated. The interval throttle therefore survives a fresh load each tick."},
+    {"id":"src/personal/hypergraph_client.rs:253","verdict":"OK","note":"DECISION is justified: retaining the client and implementing council delegation would define the lifecycle and behavior of a public but currently unwired API. The fix record explicitly narrows what Ok(true) means and gives owner options."},
+    {"id":"src/personal/integrated_agent.rs:693","verdict":"OK","note":"The missing-final-parenthesis guard runs before the slice; for a valid final ')' the argument range is ordered, including the empty-term case `()`."},
+    {"id":"src/personal/integrated_agent.rs:548","verdict":"OK","note":"Sync and query now state that they are unavailable and return zero confidence. Status output continues to report only backend reachability."},
+    {"id":"src/personal/integrated_agent.rs:341","verdict":"OK","note":"The gardening path now saves core state immediately, matching the sibling gardening routes."},
+    {"id":"src/personal/md_hygiene.rs:617","verdict":"OK","note":"DECISION is appropriate: the current code only produces a dry-run or review proposal and leaves total_bytes_after unchanged. Reporting the candidate delta as bytes actually saved would be misleading; options for an explicit potential-savings field or approved application are recorded."},
+    {"id":"src/personal/md_hygiene.rs:609","verdict":"OK","note":"DECISION is appropriate: no rewrite is applied, so zero completed distillations is accurate. Renaming the public report field or implementing approved application needs owner direction."},
+    {"id":"src/personal/memory.rs:249","verdict":"INCOMPLETE","note":"The first fix returned an error for every non-default document, including an empty file. An empty MEMORY.md has no saved content to lose and should load as the default.","repair":"Allow blank content as the default structure while continuing to return an error for any non-empty document that the stub parser cannot faithfully parse."},
+    {"id":"src/personal/memory.rs:344","verdict":"INCOMPLETE","note":"The first fix likewise rejected an empty USER.md even though it contains no profile to discard.","repair":"Allow blank content as the default profile while continuing to return an error for unsupported non-empty profile content."},
+    {"id":"src/personal/mod.rs:359","verdict":"OK","note":"The model now receives the available tool catalog and JSON call format via the system argument, using the existing chat API and history. The parser below consumes that response format."}
+  ]
+}

@@ -1,0 +1,84 @@
+{
+ "batch": "b005",
+ "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+ "results": [
+  {
+   "id": "src/auth.rs:139",
+   "status": "FIXED",
+   "change": "AuthManager::new() now trims the JWT_SECRET env var and treats an empty/whitespace-only value the same as unset (falls back to the random-secret path with a warning) instead of using it verbatim as the HMAC key.",
+   "invariant": "Assumes a JWT_SECRET that is set but blank was never intentional (no deployment relies on an empty-string secret); this matches the existing `nonempty`-style trim+filter pattern used elsewhere in the repo (e.g. company_validation_tools.rs).",
+   "note": "Minimal, in-file fix; no signature change. Does not add a minimum-length/strength check on a non-empty secret, since that would be a separate policy decision (weak-but-nonempty secrets are out of scope of this finding)."
+  },
+  {
+   "id": "src/auth.rs:200",
+   "status": "FIXED",
+   "change": "Rewrote validate_key's misleading comment and, since the fix for 217/219 required restructuring this same function, the new doc comment now accurately states that no key-ID extraction happens and that every active/unexpired key is checked.",
+   "invariant": "Assumes callers don't rely on the old comment text; only the comment and the (separately fixed) surrounding logic changed.",
+   "note": "Handled together with 217 and 219 since all three findings point at the same loop body; see those entries for the behavioral changes."
+  },
+  {
+   "id": "src/auth.rs:217",
+   "status": "FIXED",
+   "change": "validate_key no longer aborts the whole function with `?` on a malformed stored hash; it now logs the corrupted key_id with error! and `continue`s to the next candidate, so one bad row can't deny authentication for every other key.",
+   "invariant": "Assumes a corrupted hash is rare/anomalous and the right response is to skip that one key while still granting access via any other still-valid key; logs the anomaly for operator visibility instead of silently ignoring it.",
+   "note": "Implemented as part of the validate_key rewrite (also fixes 200 and 219). Preserves the function's public signature and its `Err(anyhow!(\"Invalid API key\"))` sentinel on total non-match, so callers (team_api.rs:200, auth.rs's own authenticate handler) are unaffected."
+  },
+  {
+   "id": "src/auth.rs:219",
+   "status": "FIXED",
+   "change": "validate_key now takes a short read-lock only to snapshot active/unexpired keys' (id, hash, permissions, tenant_id) into an owned Vec, drops the lock, then runs the Argon2 verification loop inside tokio::task::spawn_blocking so CPU-heavy hashing never holds the RwLock read guard nor blocks the async executor thread.",
+   "invariant": "Assumes the snapshot-then-verify approach is acceptable even though a key revoked/expired between the snapshot and the verify could still authenticate for that one request (a narrow TOCTOU race no worse than the prior lock-held version, and closed on the next request by the new ensure_key_active check added for finding 267). Assumes spawn_blocking's dedicated blocking thread pool is appropriate for Argon2 work, matching the pattern already used throughout this codebase (main.rs, ops_tools.rs, vcs_broker.rs, etc.).",
+   "note": "This is the substantive concurrency fix for 200/217/219 together; create_key/revoke_key's write-lock acquisitions are no longer contended by in-flight Argon2 verifications."
+  },
+  {
+   "id": "src/auth.rs:267",
+   "status": "FIXED",
+   "change": "Added AuthManager::ensure_key_active (and a PersistentAuthManager delegating wrapper) that re-checks is_active/expires_at on the backing ApiKey, and wired it into require_auth and require_tenant_auth right after validate_jwt succeeds and before check_rate_limit, returning 401 if the key is now revoked or expired.",
+   "invariant": "Assumes it's acceptable to add a second, cheap read-lock lookup per authenticated request (already comparable cost to the existing check_rate_limit lookup on the same request) rather than changing validate_jwt's signature; validate_jwt itself stays sync/unchanged so no cross-file caller is affected. Kept as a separate check (rather than folding into check_rate_limit) so the HTTP status stays 401 Unauthorized for revocation/expiry versus 429 for actual rate limiting.",
+   "note": "All callers of validate_jwt, check_rate_limit, and the new ensure_key_active are inside auth.rs itself (verified via grep across src/ and crates/), so no NEEDS_CROSS_FILE case here."
+  },
+  {
+   "id": "src/auth.rs:451",
+   "status": "FIXED",
+   "change": "AuthManager::create_key now returns (key_plain, key_id) instead of just key_plain; create_api_key uses the real key_id in its response and computes expires_at from req.expires_days (previously hardcoded to None) instead of fabricating a fresh, unrelated UUID.",
+   "invariant": "Assumes AuthManager::create_key has no callers outside auth.rs (verified by grep: only auth.rs's own create_api_key handler and two in-file tests call it) so widening its return type is safe; updated both test call sites' destructuring accordingly.",
+   "note": "expires_at in the response is recomputed with a fresh Utc::now() + Duration::days(d) rather than plumbed through create_key's tuple, so it can differ from the stored value by the few milliseconds create_key took to run -- inconsequential for a day-granularity expiry field. The broader question of whether this handler should even be wired up (see 348) is left as a separate decision; this fix only corrects create_api_key's own internal logic bugs, which are real regardless of that outcome."
+  },
+  {
+   "id": "src/auth.rs:619",
+   "status": "FIXED",
+   "change": "PersistentAuthManager::persist() now serializes under the read lock, drops it, then writes to a `<path>.json.tmp` sibling file and atomically renames it over api_keys.json inside tokio::task::spawn_blocking, instead of a direct non-atomic std::fs::write on the async executor thread.",
+   "invariant": "Assumes the temp file and the real file are on the same filesystem/directory (true here, since with_extension keeps the same parent dir), which is required for std::fs::rename to be atomic on POSIX. Assumes the storage directory already exists (created by load()/new() before persist() is ever called).",
+   "note": "A crash mid-write now corrupts only the discardable .tmp file; the previously-committed api_keys.json is left intact, closing the 'silently loses every key on next persist()' failure mode described in the finding."
+  },
+  {
+   "id": "src/auth.rs:38",
+   "status": "DECISION",
+   "change": "No change made.",
+   "invariant": "n/a",
+   "note": "last_used_at/usage_count are pub, persisted (serde) fields of ApiKey, not unreferenced dead code, so they don't qualify for the 'delete clearly vestigial code' path. Wiring them up requires deciding where/how to record usage: validate_key's hot path now runs its verification in spawn_blocking without holding a write lock (see 219's fix), so recording a hit would need a second write-lock acquisition per successful auth (a real perf/contention tradeoff) or an async best-effort update queued after the fact. That tradeoff, plus whether these fields are even wanted, is an owner decision -- left unchanged."
+  },
+  {
+   "id": "src/auth.rs:348",
+   "status": "DECISION",
+   "change": "No change made.",
+   "invariant": "n/a",
+   "note": "Confirmed via grep that require_auth, AuthState, AuthenticatedUser, has_permission, create_api_key, and authenticate have zero callers outside auth.rs's own definitions and tests; teamd.rs only wires require_tenant_auth/TenantAuthState/PersistentAuthManager. This is unwired public API, which the fix policy marks as an owner decision: either delete this legacy single-tenant pipeline (superseded by PersistentAuthManager + require_tenant_auth) or wire it into a router. Left unchanged; note this does not extend to AuthManager::validate_key, which is fixed above since it's called by PersistentAuthManager::validate_key on the live team_api.rs path."
+  },
+  {
+   "id": "src/auth.rs:439",
+   "status": "DECISION",
+   "change": "No change made.",
+   "invariant": "n/a",
+   "note": "Fixing this properly means extracting the real caller identity (an Extension<AuthenticatedUser>-style extractor), which only exists on requests that passed through require_auth -- middleware this handler is never mounted behind (see 348: create_api_key has zero router callers). Per policy, don't invent data but also don't build the missing feature; since the feature is inseparable from the unwired-router decision in 348, this is left as the same owner decision rather than partially wiring an extractor that can't be exercised or verified."
+  },
+  {
+   "id": "src/auth.rs:529",
+   "status": "FIXED",
+   "change": "PersistentAuthManager::new's std::fs::create_dir_all(...).ok() now logs a warn! with the path and error on failure instead of silently discarding it, while keeping the function infallible (required, since teamd.rs uses it as the Self-typed fallback arm of load(...).unwrap_or_else(...)).",
+   "invariant": "Assumes teamd's call site genuinely needs an infallible constructor here (confirmed: it's the fallback value inside unwrap_or_else, not further unwrapped), so surfacing via `?`/Result would require a wider signature change; logging preserves the existing contract while making the failure visible immediately instead of only resurfacing later as a persist() error.",
+   "note": "No behavioral change to the happy path or to any caller; purely adds visibility."
+  }
+ ],
+ "compile_risks": "All changes are confined to src/auth.rs, which I read in full before and after editing, so this is a self-review of the whole file rather than a partial diff. Areas of residual risk since I cannot run rustc: (1) tokio::task::spawn_blocking's closure in validate_key captures `candidates: Vec<(String,String,Vec<Permission>,Option<String>)>` and `key_plain: String` by move -- all owned, Send, 'static types, so this should satisfy spawn_blocking's Send+'static bound, matching the same pattern used elsewhere in the repo (main.rs, ops_tools.rs, vcs_broker.rs, skill_library.rs), but I could not compile-check it. (2) The double `??` in persist() (`.map_err(...)??`) relies on the outer JoinError being mapped to anyhow::Error and the inner closure's `Result<()>` also being anyhow::Result via the already-imported `use anyhow::{anyhow, Result}` alias; if that alias were shadowed locally this would fail to typecheck, but no such shadowing exists in this file. (3) create_key's return type changed from Result<String> to Result<(String,String)); I grepped all of src/ and crates/ and found only 3 call sites, all inside auth.rs (the create_api_key handler and two tests), and updated all three -- but I could not run cargo check to confirm no other reference exists via a re-export or macro-generated call I didn't grep for. (4) Partial-move of `req.name` before later reading `req.expires_days` in create_api_key relies on Option<i64> being Copy, which lets a field be read after a sibling field was moved out of the same struct; this is standard Rust behavior but unverified by compilation. (5) I did not verify the `argon2`/`jsonwebtoken`/`tokio` crate versions in Cargo.toml expose the exact APIs I assumed (PasswordHash::new, Argon2::default().verify_password, tokio::task::spawn_blocking) beyond confirming they were already used identically elsewhere in this same file or repo before my edit."
+}

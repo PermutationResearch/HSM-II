@@ -1,0 +1,105 @@
+{
+  "batch": "b047",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/company_navigator/context.rs:911",
+      "status": "FIXED",
+      "change": "externals_of now adds and deduplicates client source_external_ids alongside the client's own external ids.",
+      "invariant": "Forward customer-related lookups must include every mirror-source alias that reverse client lookup already recognizes.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_navigator/context.rs:1114",
+      "status": "FIXED",
+      "change": "Reference selector length validation now counts Unicode scalar values.",
+      "invariant": "The documented 256-character limit must count characters, matching neighboring query validation.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_navigator/coverage.rs:281",
+      "status": "FIXED",
+      "change": "Connector explanations distinguish never-succeeded, failed-after-success, and status-error-without-a-newer-failure cases.",
+      "invariant": "Narrative must not claim a prior success exists when last_success_at is null.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_navigator/coverage.rs:325",
+      "status": "FIXED",
+      "change": "Added a separate uncapped count query for distinct open capability gaps; the top list remains capped at ten.",
+      "invariant": "The open total must be independent of the presentation limit on gap details.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_navigator/lifecycle.rs:120",
+      "status": "FIXED",
+      "change": "Planned task operand payloads now redact sensitive-key values and apply prefix-only redact_text to other strings before storage.",
+      "invariant": "Persisted planned operands are later reused to create tasks and must not lose legitimate high-entropy identifiers to the governance-payload heuristic.",
+      "note": "Other receipt payloads continue using redact_value."
+    },
+    {
+      "id": "src/company_os/company_navigator/lifecycle.rs:243",
+      "status": "FIXED",
+      "change": "Verification-failed guidance now directs operators to inspect/fix the task or plan a new action instead of re-running the idempotent execute call.",
+      "invariant": "A next_action must be capable of changing the failed state.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_navigator/lifecycle.rs:1131",
+      "status": "FIXED",
+      "change": "action_digest now includes owner_persona, priority, and normalized due_at, so changed execution-relevant plan inputs receive a distinct action id.",
+      "invariant": "Idempotent planning may reuse a receipt only when all task creation operands match.",
+      "note": "Internal call sites and fixtures were updated."
+    },
+    {
+      "id": "src/company_os/company_navigator/lifecycle.rs:515",
+      "status": "FIXED",
+      "change": "Entity-binding and evidence-reference limits now count characters rather than UTF-8 bytes.",
+      "invariant": "Published maxLength and error text define character-count limits.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_navigator/lifecycle.rs:535",
+      "status": "FIXED",
+      "change": "A missing/null evidence_refs remains empty, but a present non-array value now returns a bad-request error.",
+      "invariant": "Malformed caller evidence must not be silently represented as absent evidence.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_navigator/mod.rs:434",
+      "status": "FIXED",
+      "change": "Explain output reports a binding as resolved only for StoreStatus::Available; unavailable, computed, and unknown domains report by_reference.",
+      "invariant": "Explain output must use the same resolution condition as resolve_binding.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_ralph.rs:123",
+      "status": "NEEDS_CROSS_FILE",
+      "change": "ReviewContext still lacks the actual worker workspace, so the reviewer still falls back to daemon current_dir().",
+      "invariant": "The reviewer must inspect the same isolated checkout used by the worker.",
+      "note": "Exact follow-up for src/company_os/http_worker.rs, outside b047 ownership: add `workspace_root: PathBuf` to ReviewContext, pass `isolated_workspace_root` from its construction site, and use that path for Message.thread_workspace_root instead of std::env::current_dir()."
+    },
+    {
+      "id": "src/company_os/company_ralph.rs:256",
+      "status": "FIXED",
+      "change": "BLOCKED and REVISE verdict recognition is case-sensitive to the prompt's required uppercase tokens, preventing lowercase continuation prose from becoming a terminal verdict.",
+      "invariant": "Only explicit verdict tokens should terminate the reverse scan.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_resilience.rs:186",
+      "status": "FIXED",
+      "change": "The 24-hour failure signal now filters by run.finished_at, so long-running jobs that fail recently count as fresh failures.",
+      "invariant": "Failure pressure is based on failure time, consistent with the terminal-run window.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_resilience.rs:610",
+      "status": "FIXED",
+      "change": "outcome_evidence reports unknown when no terminal receipt sequence or updated_at head exists, and available only when a head is present.",
+      "invariant": "Missing evidence must not be counted as a healthy capability.",
+      "note": ""
+    }
+  ],
+  "compile_risks": "Not compiled per-batch. Verify DateTime<Utc> copy/use behavior in action_digest and subsequent plan construction, the new receipt helper types, coverage query result mapping, and SQLx bindings. Tests were not run."
+}

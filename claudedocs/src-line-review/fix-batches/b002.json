@@ -1,0 +1,120 @@
+{
+ "id": "b002",
+ "files": [
+  "src/agent_core/loop_core.rs",
+  "src/agent_core/mod.rs",
+  "src/agent_core/transport.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/agent_core/loop_core.rs:36",
+   "file": "src/agent_core/loop_core.rs",
+   "line": 36,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "transport: Box::new(DirectTransport::new()),",
+   "explanation": "The default transport always returns ConnectionError unless the non-default ollama-provider feature is on, and the only production caller (InvestigationEngine, built with research-tools) never calls with_transport. In default builds every AgentLoop run therefore fails.",
+   "verify_note": "AgentLoop::new (loop_core.rs:33-41) always installs DirectTransport, whose complete() (transport.rs:150-166) returns ConnectionError unless the ollama-provider feature is on; grep confirms with_transport is never called anywhere in src, and ollama-provider/research-tools are not part of default=[\"full\"] in Cargo.toml.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/agent_core/loop_core.rs:164",
+   "file": "src/agent_core/loop_core.rs",
+   "line": 164,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if turn > Self::MAX_TURNS {",
+   "explanation": "turn_count is only reset by AgentState::clear(), and run() never resets it, so the 50-turn limit counts every LLM call across the whole conversation. A long-lived loop (InvestigationEngine calls agent_loop.run repeatedly on one state and never clears) fails every later query with TurnLimitExceeded once it reaches 50 cumulative turns.",
+   "verify_note": "AgentLoop::run (loop_core.rs:101-107) never resets turn_count, and AgentState::clear (mod.rs:73-82) is the only resetter; investigation_engine.rs's investigate() calls self.agent_loop.run() repeatedly with no clear() call anywhere in the file, so turn_count accumulates across the engine's lifetime toward MAX_TURNS=50.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/agent_core/loop_core.rs:302",
+   "file": "src/agent_core/loop_core.rs",
+   "line": 302,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let _ = store.save(run_id, &state).await;",
+   "explanation": "The checkpoint save result is discarded, so a failed persist goes unnoticed even though the type promises that 'state is saved after every turn' for resume. A later resume() then finds no checkpoint or a stale one, and the replay guard's executed_tool_calls are lost, which re-executes side-effecting tools.",
+   "verify_note": "loop_core.rs:302's `let _ = store.save(...)` discards the checkpoint result even though the struct doc (loop_core.rs:26) promises save-after-every-turn; a failed save leaves resume() reading a stale/missing checkpoint whose executed_tool_calls map is lost, re-exposing the tool_1/tool_2 replay-guard collision from finding 0.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/agent_core/loop_core.rs:55",
+   "file": "src/agent_core/loop_core.rs",
+   "line": 55,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// Add a single tool",
+   "explanation": "A stale doc line left over from add_tool now sits on tool_names, which returns the registered tool names rather than adding one.",
+   "verify_note": "The doc comment '/// Add a single tool' at loop_core.rs:55 sits directly above tool_names() (line 57), not above add_tool() (line 61), which is the function it actually describes.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/agent_core/loop_core.rs:183",
+   "file": "src/agent_core/loop_core.rs",
+   "line": 183,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "let response = self.call_llm(&messages, config).await?;",
+   "explanation": "On a transport error (and on the TurnLimitExceeded return at 164-168, which clears the flag but emits no Done), the loop exits early. After a transport error is_processing stays true and no Done or TurnComplete event is emitted.",
+   "verify_note": "The TurnLimitExceeded path (loop_core.rs:164-168) sets is_processing=false but returns before reaching the loop's tail emit(Done) at line ~289; the `?` on call_llm (loop_core.rs:183) propagates a transport error out of drive_loop entirely, skipping both the is_processing reset and the Done emission.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/agent_core/mod.rs:36",
+   "file": "src/agent_core/mod.rs",
+   "line": 36,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub pending_tool_calls: Vec<ToolCall>,",
+   "explanation": "The field is serialized and cleared but nothing in the crate ever pushes to it.",
+   "verify_note": "pending_tool_calls (mod.rs:36) is declared, initialized empty (mod.rs:55), and cleared (mod.rs:81), but grep across src/crates/tests finds no `.push` or other write into it anywhere in the codebase.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/agent_core/mod.rs:73",
+   "file": "src/agent_core/mod.rs",
+   "line": 73,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "pub fn clear(&mut self) {",
+   "explanation": "clear() resets the conversation and turn_count but keeps executed_tool_calls and run_id. After a clear, recycled tool ids (see transport.rs:75) still replay stale results from the old conversation.",
+   "verify_note": "AgentState::clear (mod.rs:73-82) resets conversation and turn_count but never touches executed_tool_calls or run_id; combined with finding 0's per-response id reset to tool_1/tool_2, a post-clear conversation can replay a pre-clear turn's stale tool output.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/agent_core/mod.rs:246",
+   "file": "src/agent_core/mod.rs",
+   "line": 246,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "\"hf.co/DavidAU/OpenAi-GPT-oss-20b-HERETIC-uncensored-NEO-Imatrix-gguf:IQ4_NL\",",
+   "explanation": "The default model for every AgentLoop and ModelConfig is a hardcoded third-party 'uncensored' abliterated GGUF build, used whenever no env override exists.",
+   "verify_note": "Exact match at agent_core/mod.rs:246. ModelConfig::default() calls resolve_model_from_env() (model_config.rs:10-25), which checks HSM_AGENT_CHAT_MODEL then OLLAMA_MODEL before falling back to this hardcoded string, so the finding's own 'whenever no env override exists' framing is accurate.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/agent_core/transport.rs:47",
+   "file": "src/agent_core/transport.rs",
+   "line": 47,
+   "severity": "medium",
+   "category": "can1357-style",
+   "code": "if let Some(name) = raw_name.and_then(normalize_tool_name) {",
+   "explanation": "This hand-rolled parser absorbs loose LLM output by treating any JSON object with a 'name' or 'tool' key as a tool call, anywhere in the reply or in a ```json block. An ordinary JSON answer such as {\"name\":\"Alice\"} becomes a tool call, and normalize_tool_name accepts any non-empty string, so the only guard is the later NotFound check.",
+   "verify_note": "normalize_tool_name's catch-all `other if !other.is_empty() => other` (transport.rs:21) accepts any string, and parse_node treats any JSON object with a bare 'name'/'tool' key anywhere in the reply as a tool call; the only later gate is execute_tool's NotFound check (loop_core.rs:321-325), so an ordinary JSON answer like {\"name\":\"Alice\"} is misparsed as a tool call.",
+   "can1357_verdict": "unjustified"
+  },
+  {
+   "id": "src/agent_core/transport.rs:155",
+   "file": "src/agent_core/transport.rs",
+   "line": 155,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "let ollama = Ollama::new(config.api_url.clone(), 11434);",
+   "explanation": "config.api_url defaults to 'http://localhost:11434', which already contains the port, and a hardcoded 11434 is passed as well. Depending on the ollama-rs version, the configured port is either overridden or duplicated; other call sites pass a host without a port.",
+   "verify_note": "Exact match at transport.rs:155. ollama-rs 0.2.6's Ollama::new does url.set_port(port), which REPLACES any existing port rather than duplicating it, and config.api_url is hardcoded to \"http://localhost:11434\" at every construction site in src/, so today the replacement is a no-op (11434->11434); the finding's hedge ('either overridden or duplicated') is correct for this version but the risk is cur",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

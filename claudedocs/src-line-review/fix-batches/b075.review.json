@@ -1,0 +1,8 @@
+{
+  "batch": "b075",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/vcs_backend.rs:297","verdict":"OK","note":"DECISION is justified: this is a public trait/backend surface with substantial security behavior, and current production VCS cloning is separately implemented. Wiring or API retirement is an owner-level architecture choice."},
+    {"id":"src/company_os/vcs_backend.rs:70","verdict":"OK","note":"DECISION is justified because path_under is a public method even though repository callers are test-only; external API compatibility cannot be inferred from internal grep."}
+  ]
+}

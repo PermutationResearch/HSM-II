@@ -1,0 +1,59 @@
+{
+  "batch": "b028",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/columnar_engine.rs:29",
+      "verdict": "OK",
+      "note": "The attempted dense representation used empty strings for absent properties, which collide with real empty-string values. Reverted that edit and reclassified as DECISION; current only in-repo scan is the dense labels column. Options and public representation constraint are recorded in the fix record.",
+      "repair": "Reverted dense placeholder encoding and reclassified to DECISION because a correct collision-free representation requires a public storage/query contract choice."
+    },
+    {
+      "id": "src/communication/gossip.rs:131",
+      "verdict": "OK",
+      "note": "Duplicate receipt marks the rumor resolved and removes it from both work queues. Review found that the resolved status also suppressed first local delivery after the retrieve fix; added a separate private delivered_ids set so a resolved but not-yet-returned addressed message can be delivered once.",
+      "repair": "Added private delivered_ids tracking; retrieval now skips only ids already returned locally, preserving one delivery even when duplicate receipt already set status Resolved."
+    },
+    {
+      "id": "src/communication/gossip.rs:174",
+      "verdict": "OK",
+      "note": "Resolved messages are now returned at most once by the delivered_ids guard, while expired messages remain excluded. This fixes repeat delivery without suppressing first delivery after duplicate receipt."
+    },
+    {
+      "id": "src/communication/gossip.rs:176",
+      "verdict": "OK",
+      "note": "TTL comparison is consistent in seconds between retrieve and tick. No in-repo caller or test was found to require the previous 60x discrepancy; the chosen unit is documented."
+    },
+    {
+      "id": "src/communication/gossip.rs:239",
+      "verdict": "OK",
+      "note": "Still-hot rumors remain queued to accrue forwarding count. Review found these could then be forwarded after expiry or resolution; processing now drops any non-Hot rumor from the queue and marks an overdue Hot rumor Expired before forwarding.",
+      "repair": "process_hot_rumors now checks status and TTL before forwarding, marks overdue Hot rumors Expired, and removes stale queue entries."
+    },
+    {
+      "id": "src/communication/gossip.rs:39",
+      "verdict": "OK",
+      "note": "default_ttl is public and inert; DECISION is appropriate. Fix record lists the options and the public signature impact."
+    },
+    {
+      "id": "src/communication/gossip.rs:222",
+      "verdict": "OK",
+      "note": "Configuration comments now describe the actual batch-cap and forward-count threshold; names/types/runtime behavior are unchanged."
+    },
+    {
+      "id": "src/communication/gossip.rs:247",
+      "verdict": "OK",
+      "note": "Cold queue entries with status other than Cold or missing state are pruned; only currently-Cold entries are evaluated for probabilistic forwarding."
+    },
+    {
+      "id": "src/communication/mod.rs:209",
+      "verdict": "OK",
+      "note": "enable_swarm is public and gating it requires coordinated behavior across hub methods; the recorded DECISION options are substantive."
+    },
+    {
+      "id": "src/communication/protocol.rs:19",
+      "verdict": "OK",
+      "note": "Routing and delivery guarantees are public but unwired; implementing them would be feature work and removing them changes public API. The recorded DECISION is appropriate."
+    }
+  ]
+}

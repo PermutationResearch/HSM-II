@@ -1,0 +1,155 @@
+{
+ "id": "b051",
+ "files": [
+  "src/company_os/company_skills/selector.rs",
+  "src/company_os/config_contract.rs",
+  "src/company_os/connector_oauth.rs",
+  "src/company_os/connector_oauth/providers.rs",
+  "src/company_os/connectors.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/company_skills/selector.rs:260",
+   "file": "src/company_os/company_skills/selector.rs",
+   "line": 260,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if !slugs.insert(candidate.slug.to_ascii_lowercase()) {",
+   "explanation": "validate_slug allows uppercase and the DB uniqueness on (company_id, slug) is case-sensitive, so two promoted skills differing only in case are legal rows. They make every recommend call fail with InvalidInput, which is mapped to 400 and blamed on the caller.",
+   "verify_note": "validate_slug (line 555+) permits ASCII uppercase, and the DB constraint uq_company_skill_slug is a plain UNIQUE(company_id, slug) with no citext/lower() \u2014 case-colliding slugs are legal rows. validate_candidates (selector.rs:260) then rejects any such pair as \"duplicate candidate slug,\" which maps to 400 on every recommend call for that company; upgraded from low since this is a full, plausible-t",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/config_contract.rs:215",
+   "file": "src/company_os/config_contract.rs",
+   "line": 215,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "let origin = if let Some(last) = defined_in.last() {",
+   "explanation": "hsm_console.rs:101-104 loads the files in reverse with dotenvy so that an ambient export beats every file, and says that is \"exactly the precedence config_contract::resolve reports\". Here, though, any file definition wins the attribution. When a stale shell export shadows the files, the report names a file that did not supply the effective value.",
+   "verify_note": "hsm_console.rs's own comment (lines ~99-101) states ambient env always beats every file because dotenvy::from_path never overrides an already-set var, but config_contract::resolve() (line 215) reports File origin whenever any file defines the name, checking ProcessEnv only when no file does \u2014 so a pre-existing ambient export that shadows a file's value is misattributed to the file.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/config_contract.rs:176",
+   "file": "src/company_os/config_contract.rs",
+   "line": 176,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// module never reads a secret's value into memory.",
+   "explanation": "names_defined_in calls read_to_string on the whole env file, so every secret value is read into memory; only the returned data is limited to names.",
+   "verify_note": "names_defined_in (line 176 doc, function below) calls std::fs::read_to_string on the whole env file \u2014 every secret value is read into a String in memory even though only names are returned/retained, making the doc comment's literal claim false as worded.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/config_contract.rs:186",
+   "file": "src/company_os/config_contract.rs",
+   "line": 186,
+   "severity": "low",
+   "category": "logic-error",
+   "code": ".map(|(name, _value)| name.trim().to_string())",
+   "explanation": "`FOO=` with an empty value counts as defined, so the report shows the variable as set and not unsatisfied. Runtime readers such as connector_oauth::env_value treat empty values as unset.",
+   "verify_note": "Line 186's `.map(|(name, _value)| ...)` discards the value entirely, so `FOO=` (empty value) is counted as defined by resolve(), while connector_oauth::env_value (line 512+) explicitly filters out empty-after-trim values as unset \u2014 a genuine, directly-verified inconsistency.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/connector_oauth.rs:124",
+   "file": "src/company_os/connector_oauth.rs",
+   "line": 124,
+   "severity": "low",
+   "category": "security",
+   "code": "if session.state != state {",
+   "explanation": "take() and saved() compare the OAuth state with constant_time_eq, but pending_mut (and receive's scan at line 141) use plain `!=`/`==`. The constant-time discipline is only partially applied to the same secret.",
+   "verify_note": "pending_mut (line 124, `session.state != state`) and receive's scan (line 141, `s.state == state`) use plain equality while take (line 214) and saved (line 240) use constant_time_eq on the same secret \u2014 confirmed inconsistent application of the constant-time discipline.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/connector_oauth.rs:652",
+   "file": "src/company_os/connector_oauth.rs",
+   "line": 652,
+   "severity": "low",
+   "category": "security",
+   "code": "Ok(_) => Ok(Some(spec)),",
+   "explanation": "The catch-all includes Ok(None), so a connector with no registry row at all (for example a deleted platform row) is treated as an available OAuth connector. The registry gate fails open rather than closed.",
+   "verify_note": "registered_service's match (line 652) uses `Ok(_) => Ok(Some(spec))` which also matches `Ok(None)` (no row found for the connector at all), returning \"available\" even when no company_mcp_connectors row exists \u2014 confirmed fail-open; kept at low since the base URL / client credentials env vars gating actual OAuth completion are configured independently, likely limiting the practical blast radius to ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/connector_oauth.rs:1091",
+   "file": "src/company_os/connector_oauth.rs",
+   "line": 1091,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = tx.commit().await;",
+   "explanation": "record_refusal silently drops the connector_oauth_refused governance event when begin, set_tenant_context, the insert or the commit fails. Refused OAuth attempts can vanish from the audit ledger with no log line.",
+   "verify_note": "record_refusal silently returns/drops on begin failure, set_tenant_context failure, insert failure, and `let _ = tx.commit().await` (line 1091) on commit failure \u2014 no tracing/log call exists anywhere in the function, confirmed by full read of the function body.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/connector_oauth/providers.rs:264",
+   "file": "src/company_os/connector_oauth/providers.rs",
+   "line": 264,
+   "severity": "low",
+   "category": "security",
+   "code": "|| host.parse::<std::net::IpAddr>().is_ok()",
+   "explanation": "url::Url::host_str returns IPv6 literals with brackets (\"[::1]\"), which do not parse as IpAddr. `https://[::1]` therefore passes the \"public origin only\" check that rejects 127.0.0.1.",
+   "verify_note": "url::Url::host_str() returns bracketed IPv6 literals (e.g. \"[::1]\"), which std::net::IpAddr::from_str rejects, so `host.parse::<IpAddr>().is_ok()` (line 264) is false for IPv6 loopback and the check fails to reject it; kept low because `base` is sourced from the operator-controlled HSM_OAUTH_PUBLIC_BASE_URL env var, not attacker input.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/connectors.rs:1738",
+   "file": "src/company_os/connectors.rs",
+   "line": 1738,
+   "severity": "medium",
+   "category": "security",
+   "code": ".bind(body.created_by.as_deref().map(str::trim))",
+   "explanation": "The persisted trigger subscription's created_by is taken from the request body even though the governed actor was just resolved (line 1637). Callers can therefore attribute subscriptions to arbitrary identities in the listed row.",
+   "verify_note": "Line 1738 exactly matches, and the governed actor is indeed resolved at line 1637. That actor is used only for the governance receipt (record_governed_receipt_tx); the persisted created_by column is bound straight from body.created_by, so the stored/listed subscription's attribution is fully caller-controlled.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/connectors.rs:364",
+   "file": "src/company_os/connectors.rs",
+   "line": 364,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "\"configured_connectors\": connector_map.get(t.provider_key).copied().unwrap_or(0),",
+   "explanation": "The count fields computed here and in the registry branch (lines 722-726) are unconditionally overwritten after merge_catalog (lines 740-743). The three map parameters of static_catalog_templates and that first computation are dead.",
+   "verify_note": "Line 364 and the cited 722-726/740-743 all match exactly; both the registry branch and static_catalog_templates compute the three count fields, and the unconditional .map() after merge_catalog (740-743) recomputes and overwrites the same fields from the same underlying maps. Real but harmless \u2014 wasted computation, not a correctness bug.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/connectors.rs:1009",
+   "file": "src/company_os/connectors.rs",
+   "line": 1009,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "COALESCE(NULLIF($14::text, ''), 'ok'),",
+   "explanation": "Lines 923-934 deliberately leave token_refresh_status unset when there is no access or refresh token, but the INSERT branch coerces NULL to 'ok'. A brand-new account with no credentials is therefore reported with token refresh status 'ok'.",
+   "verify_note": "Line 1009 exactly matches, and lines 923-934 do deliberately leave token_refresh_update as None when there's no access/refresh token. But COALESCE(NULLIF($14::text,''),'ok') on the INSERT path turns that NULL into 'ok', so a brand-new credential-less account reports token_refresh_status 'ok'.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/connectors.rs:1024",
+   "file": "src/company_os/connectors.rs",
+   "line": 1024,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "access_token_hint = COALESCE(EXCLUDED.access_token_hint, connector_accounts.access_token_hint),",
+   "explanation": "When a caller supplies a replacement auth_state without an access_token, access_hint is NULL and COALESCE keeps the old hint. The account keeps advertising an access token hint that no longer exists in the vault.",
+   "verify_note": "Line 1024 exactly matches; access_token_hint's COALESCE is unconditional, unlike auth_state's own update which is explicitly gated on $16 (auth_state_supplied). Supplying a new auth_state without an access_token yields a NULL EXCLUDED.access_token_hint that falls back to the stale old hint.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/connectors.rs:1874",
+   "file": "src/company_os/connectors.rs",
+   "line": 1874,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "let allowed_toolkits = session_allowed",
+   "explanation": "If the supplied session_key does not exist, the lookup returns None and allowed_toolkits is empty, which the filter treats as no restriction. Discovery for a nonexistent or mistyped session fails open to the full catalog instead of reporting the missing session.",
+   "verify_note": "Line 1874 exactly matches; a nonexistent/mistyped session_key makes the lookup (1858-1867) return None, collapsing to the same empty allowed_toolkits set as 'no session_key supplied'. Both downstream filters (lines 1975 and 2031) gate on !allowed_toolkits.is_empty(), so discovery fails open to the full catalog instead of reporting the missing session.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

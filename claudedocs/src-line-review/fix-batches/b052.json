@@ -1,0 +1,109 @@
+{
+ "id": "b052",
+ "files": [
+  "src/company_os/context_map_peek.rs",
+  "src/company_os/context_map_promotion.rs",
+  "src/company_os/context_policy.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/context_map_peek.rs:149",
+   "file": "src/company_os/context_map_peek.rs",
+   "line": 149,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "sections.len().saturating_sub(3)",
+   "explanation": "The summary's \"notes\" count is computed as the section count minus 3, which bears no relation to the number of observations. For example, paths+tools+notes without a task_id reports 0 notes. This wrong value is persisted as distill_summary and in the context_map_proposed governance event.",
+   "verify_note": "Line 149 exactly matches; the printed 'notes' figure is sections.len().saturating_sub(3), not notes.len(). When only the three base sections exist (paths+tools+notes, no task_id), sections.len()==3 so the reported count is always 0 regardless of actual notes content, and this value is persisted as distill_summary.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/context_map_peek.rs:77",
+   "file": "src/company_os/context_map_peek.rs",
+   "line": 77,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "ORIENTATION_TOOLS.iter().any(|t| n.contains(t))",
+   "explanation": "Substring matching against short names like \"read\" and \"grep\" classifies unrelated tools (for example anything containing \"thread\" or \"spreadsheet\") as orientation tools, so their inputs and outputs leak into the proposed context map.",
+   "verify_note": "Line 77 exactly matches; is_orientation_tool does unanchored substring matching against short strings including \"read\". Both \"thread\" and \"spread\"/\"spreadsheet\" contain \"read\" as a literal substring, so such unrelated tool names would be misclassified and have their I/O pulled into the proposed context map.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/context_map_peek.rs:237",
+   "file": "src/company_os/context_map_peek.rs",
+   "line": 237,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub async fn propose_context_map_from_trace(",
+   "explanation": "The doc says this pool wrapper is retained for the complete-trace writer, but nothing in src/, crates/, or tests/ calls it. The only caller of the _tx variant is trace_derivation_reconciler.",
+   "verify_note": "Line 237 exactly matches; grepping the snapshot's src/ and the live repo's crates/, tests/, and benches/ finds no caller of propose_context_map_from_trace besides its own body, while trace_derivation_reconciler.rs:214 calls only the _tx variant directly.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/context_map_promotion.rs:78",
+   "file": "src/company_os/context_map_promotion.rs",
+   "line": 78,
+   "severity": "medium",
+   "category": "security",
+   "code": "let verifier = body",
+   "explanation": "The verifier recorded as governance-event actor (line 297), memory provenance written_by, and proposal verifier comes from the client-supplied body (default \"operator\"). The verified admission.actor and the actor returned by revalidate_mutation_admission_tx are ignored, so any admitted caller can attribute a high-severity promotion to someone else.",
+   "verify_note": "Line 78 exactly matches; verifier defaults to client-supplied body.verifier (\"operator\"), and revalidate_mutation_admission_tx (228-234) is called but its (actor, governance) return is never bound here, unlike every other call site in the codebase (agents.rs, snapshot_service.rs, etc.). admission.actor exists (http_ops.rs:288) but is never consulted, so any admitted caller can misattribute this hi",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/context_policy.rs:633",
+   "file": "src/company_os/context_policy.rs",
+   "line": 633,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "let chunk_chars = policy.map(|p| p.chunk_chars as usize).unwrap_or(3_200);",
+   "explanation": "chunk_chars and keep_top_k are unvalidated i32 values: neither create/update nor a DB CHECK rejects negatives. A negative chunk_chars sign-extends to about usize::MAX, and String::with_capacity in chunk_text_policy then panics with capacity overflow, so the evaluate endpoint crashes on a stored policy.",
+   "verify_note": "Line 633 exactly matches; chunk_chars/keep_top_k are plain i32 DB columns (migration 20260508000000, lines 89-90) with no CHECK constraint, and CreatePolicyBody/UpdatePolicyBody bind i32 straight through with no range validation. A negative chunk_chars sign-extends to ~usize::MAX and String::with_capacity in chunk_text_policy (line 843) deterministically panics with capacity overflow \u2014 any caller ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/context_policy.rs:301",
+   "file": "src/company_os/context_policy.rs",
+   "line": 301,
+   "severity": "medium",
+   "category": "security",
+   "code": "FROM context_policies WHERE id = $1",
+   "explanation": "GET /api/company/context-policies/:id fetches by global id with no company predicate and no admission check. Any caller of the read API can read another tenant's policy by UUID.",
+   "verify_note": "Line 301 exactly matches; get_policy takes only Path(id), has no Extension(admission), and context_policies carries no RLS (only company_context_policy_events does, per migration 20260810171000). The route sits behind only the generic transport-bearer middleware (GET-inclusive), not the per-tenant require_company_read_principal pattern the codebase itself documents for sensitive company-scoped rea",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/context_policy.rs:782",
+   "file": "src/company_os/context_policy.rs",
+   "line": 782,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "// Select top-k (discard_reason chunks always score 0 so naturally fall out)",
+   "explanation": "Discarded chunks are only scored 0, not excluded, so they are kept whenever keep_top_k >= chunk count or other chunks also score 0 (a tie resolved by index). That contradicts the module contract (line 15) and the migration comment that discard_tags are never included; the rationale can then report kept=true with a discard_reason.",
+   "verify_note": "Line 782 exactly matches; discard chunks are only ever forced to effective=0.0 (735-742) and the top-k selection (783-785) is a plain sort-and-slice with no hard exclusion, so when keep_top_k >= chunk_count (or ties at 0) a discard chunk is kept. Its rationale entry then carries kept:true alongside discard_reason (line 803), contradicting the header's 'never included' claim (line 15).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/context_policy.rs:13",
+   "file": "src/company_os/context_policy.rs",
+   "line": 13,
+   "severity": "low",
+   "category": "misleading",
+   "code": "//!   - foreground_tags  \u2192 score multiplied by 3 (always appear)",
+   "explanation": "The code adds base_score*2 per matching foreground tag, so several tags stack beyond 3x and a base score of 0 gets no boost. Nothing forces foreground chunks into the top-k, so \"always appear\" is false.",
+   "verify_note": "Line 13 exactly matches; the code adds base_score*2.0 to the existing base_score (net 3x) per matching tag, so it stacks beyond 3x with multiple matching foreground tags and gives zero boost when base_score is 0 (line 748). Selection is a pure score sort/top-k slice with no forced inclusion, so 'always appear' is false.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/context_policy.rs:804",
+   "file": "src/company_os/context_policy.rs",
+   "line": 804,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "preview: preview + if sc.text.len() > 120 { \"\u2026\" } else { \"\" },",
+   "explanation": "The preview takes 120 chars, but the ellipsis test uses byte length. Multibyte text shorter than 120 chars gets a spurious truncation marker.",
+   "verify_note": "Line 804 exactly matches; preview is built via .chars().take(120) (line 796, char count) but the ellipsis condition tests sc.text.len() (line 804, byte count). Multibyte text with <=120 chars but >120 bytes gets a spurious '\u2026' even though the entire text was already captured verbatim.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

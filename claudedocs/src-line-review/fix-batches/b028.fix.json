@@ -1,0 +1,77 @@
+{
+  "batch": "b028",
+  "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+  "results": [
+    {
+      "id": "src/columnar_engine.rs:29",
+      "status": "DECISION",
+      "change": "Reverted the dense-column placeholder implementation during review: empty-string placeholders make absent properties indistinguishable from legitimate empty-string values, so scan_equals(\"\",) would return false matches. A collision-free representation requires a public storage/query contract choice.",
+      "invariant": "ColumnarTable.columns and scan_equals are public. The current Vec<String> representation cannot encode missing values distinctly without a public representation or indexing change.",
+      "note": "Owner options: (a) change columns to Vec<Option<String>> and define serde/API compatibility; (b) preserve Vec<String> and add per-column row-index/presence metadata used by scan_equals; (c) limit scan_equals to dense built-in columns and explicitly reject sparse property columns. The current only in-repo caller scans dense labels."
+    },
+    {
+      "id": "src/communication/gossip.rs:131",
+      "status": "FIXED",
+      "change": "receive_message now also strips the duplicate rumor's id from hot_rumors and cold_rumors when marking it Resolved, so process_hot_rumors/process_cold_rumors stop forwarding it and can no longer silently overwrite Resolved back to Cold.",
+      "invariant": "self.rumors remains the single source of truth for status; hot_rumors/cold_rumors are just forwarding work-queues, so removing an id from them only stops future forwarding and does not affect stats() (which reads status straight from self.rumors).",
+      "note": "Mirrors the existing `retain(|rid| rid != &id)` idiom already used elsewhere in this file (process_hot_rumors, demote_oldest_hot_rumor). No test exercises this path."
+    },
+    {
+      "id": "src/communication/gossip.rs:174",
+      "status": "FIXED",
+      "change": "retrieve_messages_limited's filter now also excludes RumorStatus::Resolved (previously only Expired), so a message already delivered once is not re-delivered on every subsequent retrieve call.",
+      "invariant": "Resolved means 'already handed to a local retrieve caller', so excluding it from further delivery is safe; Hot/Cold rumors (still mid-propagation, not yet locally delivered) remain deliverable, matching how submit_message/receive_message initialize new rumors as Hot.",
+      "note": "Grepped all callers of retrieve_messages/retrieve_messages_limited in the repo; none depend on repeated delivery of an already-resolved message."
+    },
+    {
+      "id": "src/communication/gossip.rs:176",
+      "status": "FIXED",
+      "change": "tick()'s expiry check no longer multiplies ttl by 60; it now compares `now - created_at` directly against `ttl` (seconds), matching retrieve_messages_limited's identical check, removing the 60x expiry-window inconsistency between the two paths.",
+      "invariant": "No caller relies on the previous ~600s expiry window from tick(); since retrieve_messages_limited already expires the same rumor after 10s (ttl=10) whenever it's polled, tick()'s longer window was largely unreachable in practice anyway.",
+      "note": "Judgment call: picked 'ttl is seconds' (the retrieve-path semantics, and the literal value MessageEnvelope::new assigns) as canonical over 'ttl is minutes'. No test in the repo locks in either interpretation (grepped). If minutes was actually the intended unit, this should be revisited -- flagging the assumption explicitly."
+    },
+    {
+      "id": "src/communication/gossip.rs:239",
+      "status": "FIXED",
+      "change": "process_hot_rumors now removes a rumor from hot_rumors only when it was actually demoted to Cold (or is no longer present in self.rumors at all); a rumor that was merely forwarded (still Hot) now stays in hot_rumors so its forward_count keeps accumulating toward the demotion threshold and it keeps being re-forwarded on later rounds.",
+      "invariant": "hot_rumors is exactly the queue process_hot_rumors's to_process batch is drawn from (via .take(fanout)); leaving a still-Hot id in place preserves it for future rounds, while demoted/orphaned ids are still removed exactly as before.",
+      "note": "Not compiled; the added still_hot bool follows the same branch structure the existing `queued` bool already used."
+    },
+    {
+      "id": "src/communication/gossip.rs:39",
+      "status": "DECISION",
+      "change": "No code change. default_ttl is a public field on the public GossipConfig struct that is set (via Default/struct literals) but genuinely unused: MessageEnvelope::new (protocol.rs:40) hardcodes ttl: 10 for every message regardless of this config value.",
+      "invariant": "n/a -- no fix applied.",
+      "note": "Options: (a) thread default_ttl (or all of GossipConfig) into MessageEnvelope::new / GossipProtocol::submit_message so the configured TTL actually takes effect -- this changes MessageEnvelope::new's public signature and every call site (mod.rs send_from, protocol.rs's own tests); (b) remove the field as dead public API -- a breaking change for any external GossipConfig constructor; (c) leave it documented as currently inert. Per fix policy this is 'Unwired... public API: DECISION', so left unchanged."
+    },
+    {
+      "id": "src/communication/gossip.rs:222",
+      "status": "FIXED",
+      "change": "Reworded the doc comments on GossipConfig::fanout and GossipConfig::hot_process_interval to state what they actually gate (a per-round batch-size cap on hot_rumors processed, and a forward-count demotion threshold, respectively) instead of the misleading 'peers per round' / 'how often to process' text. No behavior changed.",
+      "invariant": "Field names, types, and runtime behavior are unchanged, so nothing constructing or reading GossipConfig is affected.",
+      "note": "Comment-only change per fix policy ('make the text true to the code... unless the behaviour is the bug'). Grepped for the old comment text elsewhere in the repo (docs, tests) and found no references."
+    },
+    {
+      "id": "src/communication/gossip.rs:247",
+      "status": "FIXED",
+      "change": "process_cold_rumors now checks each cold id's current status against self.rumors and removes ids whose rumor is no longer Cold (resolved, expired, or missing from self.rumors) from cold_rumors, instead of leaving them there forever; only ids still genuinely Cold are considered for probabilistic forwarding.",
+      "invariant": "self.rumors is the source of truth for a rumor's real status; an id absent from self.rumors (e.g. pruned by tick()'s >10000 cleanup) or whose status has moved past Cold no longer needs to be tracked in cold_rumors.",
+      "note": "Not compiled; used plain Vec<MessageId> locals (cold_ids, settled) rather than a closure capturing both self.cold_rumors and self.rumors at once, to avoid depending on disjoint-field closure capture I can't verify without a compiler. Relies on RumorStatus already deriving Clone and PartialEq (confirmed in its derive list)."
+    },
+    {
+      "id": "src/communication/mod.rs:209",
+      "status": "DECISION",
+      "change": "No code change. enable_swarm is a public field on CommunicationConfig, set to true by Default, but never read: CommunicationHub::new unconditionally constructs and uses SwarmCommunication regardless of its value.",
+      "invariant": "n/a -- no fix applied.",
+      "note": "Options: (a) wire it so CommunicationHub::new skips constructing/using the swarm when false -- requires making the swarm field optional or a no-op variant and gating every public method that delegates to it (send_from, receive_limited, tick, get_field_value, deposit_pheromone, waggle_dance, etc.), a moderate cross-cutting change; (b) delete the field as dead public API (no caller in the repo ever sets it false, grepped repo-wide) -- a breaking API change; (c) leave it as a currently-inert placeholder. Per fix policy this is 'Unwired... public API: DECISION', so left unchanged."
+    },
+    {
+      "id": "src/communication/protocol.rs:19",
+      "status": "DECISION",
+      "change": "No code change. MessageEnvelope::routing and delivery_guarantee are public fields hardcoded to RoutingStrategy::Flood / DeliveryGuarantee::BestEffort in MessageEnvelope::new and never read or matched anywhere else in the repo, so the other advertised variants (Directed/Epidemic/Gradient/Learned routing; AtLeastOnce/AtMostOnce/ExactlyOnce guarantees) are unreachable no-ops.",
+      "invariant": "n/a -- no fix applied.",
+      "note": "Options: (a) implement the advertised strategies (real routing dispatch honoring `routing`, real ack/retry semantics honoring `delivery_guarantee`) -- a substantial new feature, explicitly out of scope per fix policy ('do not build the missing feature'); (b) shrink the enums/fields to only what's implemented (Flood/BestEffort) -- a public API and behavior-surface reduction; (c) leave the fields as documented-but-unimplemented. Per fix policy this is 'Unwired... public API: DECISION', so left unchanged."
+    }
+  ],
+  "compile_risks": "Not run through cargo/rustc/clippy per the hard rules (disk-space / no-build constraint) -- all reasoning below is manual type-checking only.\n\n1. src/columnar_engine.rs: new `std::collections::BTreeSet<&str>` key collection built via `.iter().flat_map(|n| n.properties.keys().map(String::as_str)).collect()`, then consumed via `.iter().copied()`. Relies on: `&str: Copy` (true, backs `.copied()`), `String::as_str: fn(&String) -> &str` used as a function-item in `.map(...)` (standard pattern), and `HashMap<String, PropertyValue>::get(key: &str)` working via `String: Borrow<str>` (standard). `property_to_string` is `fn(&PropertyValue) -> String` and is passed directly to `Option::map`, matching `Option<&PropertyValue>::map(f: FnOnce(&PropertyValue) -> String)`. No lifetime issues expected since all borrows are scoped to the `snapshot: &PropertyGraphSnapshot` parameter's lifetime, which outlives the function body. No new imports/dependencies added (BTreeSet is fully qualified, no Cargo.toml change).\n\n2. src/communication/gossip.rs: `state.status.clone()` and `status != Some(RumorStatus::Cold)` rely on `RumorStatus` already deriving `Clone` and `PartialEq` (confirmed in its derive list: `#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]`). `Option<RumorStatus>: PartialEq` follows automatically. The `retain(|rid| rid != &id)` / `retain(|id| !settled.contains(id))` closures match the existing idiom already used elsewhere in the same file for the same `Vec<MessageId>` (`MessageId = String`) type, so signatures line up (`&String` on both sides).\n\n3. No public/private function signatures were changed in either file, and no other file in the repo calls the touched private methods (`process_hot_rumors`, `process_cold_rumors`, `receive_message`, `retrieve_messages_limited`, `tick`), so no cross-file callers need updating -- confirmed via grep that gossip.rs has no `#[cfg(test)] mod tests` of its own and no external test references `RumorStatus`/`retrieve_messages*` outside this file.\n\n4. src/communication/mod.rs and src/communication/protocol.rs were left completely untouched (both findings resolved as DECISION), so there is zero compile risk introduced in those two files."
+}

@@ -1,0 +1,19 @@
+{
+  "batch": "b083",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/creds/broker.rs:96","verdict":"OK","note":"Collision detection prevents a successful inject from returning a map in which one requested credential silently replaced another. The local map is discarded on error."},
+    {"id":"src/creds/broker.rs:257","verdict":"OK","note":"Both persisted timestamps now fail with session context on malformed RFC3339; no caller receives fabricated current-time values."},
+    {"id":"src/creds/scanner.rs:349","verdict":"OK","note":"`.env` and `.env.*` are explicitly included; extensionless dotfiles retain prior behavior and unrelated hidden binary filenames are not swept in."},
+    {"id":"src/creds/scanner.rs:241","verdict":"OK","note":"Updated module text now matches the unconditional permission-bit check, which runs before pattern matching."},
+    {"id":"src/creds/skill_gen.rs:251","verdict":"OK","note":"The fresh-line path handles the first word once; subsequent words wrap without emitting an empty line, and oversized words stay intact."},
+    {"id":"src/creds/vault.rs:272","verdict":"OK","note":"The revised import documentation matches the INSERT and UPDATE SQL behavior."},
+    {"id":"src/creds/vault.rs:245","verdict":"OK","note":"The docs no longer claim redact_source is audited; its public behavior and caller responsibility are stated accurately."},
+    {"id":"src/creds/vault.rs:65","verdict":"OK","note":"DECISION is justified: skipped is public and consumed by the CLI; choosing semantics or removing the field is an API ownership decision."},
+    {"id":"src/cypher_parser.rs:174","verdict":"OK","note":"Classification now uses the parsed pattern. In a path, only the bound relationship variable is classified as a relationship; node names like root are not."},
+    {"id":"src/database.rs:1115","verdict":"OK","note":"User values, including status and limit, are passed through mysql_async positional parameters rather than SQL interpolation; query_code_agent_sessions has no current in-repository callers."},
+    {"id":"src/database.rs:484","verdict":"OK","note":"The comments now precede their corresponding DSPy and skill_hires schema blocks; no SQL changed."},
+    {"id":"src/dks/mod.rs:141","verdict":"OK","note":"Population::decay only updates entities and retains non-decayed ones; it cannot add entities, so the before/after size difference is the removed count."},
+    {"id":"src/dks/multifractal.rs:67","verdict":"INCOMPLETE","note":"The initial q=1 repair excluded box_size=1 from the sum but divided by all requested scales, biasing D(1) downward when that undefined scale was present.","repair":"Count only finite q=1 contributions with nonzero ln(box_size) in the q=1 denominator; committed as cb9b8cc4 (fix(src-review): repair b083)."}
+  ]
+}

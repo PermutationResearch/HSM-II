@@ -1,0 +1,42 @@
+{
+  "batch": "b061",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/http_ops.rs:6156",
+      "status": "FIXED",
+      "change": "Added config_load_failed to distinguish absent config from invalid/unreadable config; budget enforcement now logs and returns an error on the failed-load case.",
+      "invariant": "No configured file is a supported no-policy state; a present but invalid budget file must block execution.",
+      "note": "The error is caller-visible and includes the load/validation reason in logs."
+    },
+    {
+      "id": "src/company_os/http_ops.rs:4524",
+      "status": "DECISION",
+      "change": "Per-job terminal-update failures no longer abort processing of later jobs and are logged with job/company identifiers. The job remains running if its final ledger write fails.",
+      "invariant": "A successful job action may have non-idempotent external effects, so automatic replay after an uncertain completion write is unsafe without a per-kind idempotency/reconciliation contract.",
+      "note": "Options: add a migration-backed completion_pending/dead-letter state with per-kind outcome reconciliation, or retain running and require operator repair. Current code chooses no replay and emits an error log."
+    },
+    {
+      "id": "src/company_os/http_ops.rs:4652",
+      "status": "FIXED",
+      "change": "Made improvement-run state transition and governance receipt atomic in one transaction; database failures propagate so the scheduled tick can retry.",
+      "invariant": "Only a still-promoted run in the same company is reverted, and the audit event commits with the state transition.",
+      "note": "A concurrent state change produces no revert receipt."
+    },
+    {
+      "id": "src/company_os/http_ops.rs:1194",
+      "status": "FIXED",
+      "change": "Removed the four duplicate mutation route registrations while retaining one copy of each route pattern.",
+      "invariant": "Each handler-owned route is registered once and keeps its existing method/path pattern.",
+      "note": "Routing behavior is unchanged because matching previously used any()."
+    },
+    {
+      "id": "src/company_os/http_ops.rs:3904",
+      "status": "FIXED",
+      "change": "Deleted the unreferenced legacy auto-dispatch implementation and its now-unused imports/helpers.",
+      "invariant": "The canonical auto-dispatch path remains the only live dispatch implementation; repository search found no caller of the legacy function.",
+      "note": "No migration or new behavior was introduced."
+    }
+  ],
+  "compile_risks": "No compile run in this batch. Auto-revert now uses a local transaction; automation completion-recovery remains an owner decision. No tests were run."
+}

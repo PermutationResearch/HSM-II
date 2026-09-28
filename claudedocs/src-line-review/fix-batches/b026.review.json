@@ -1,0 +1,26 @@
+{
+  "batch": "b026",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/coder_assistant/streaming.rs:104",
+      "verdict": "OK",
+      "note": "The new open-tag branch preserves preceding content and resolves a close tag in the same token, returning to content mode for the suffix. The slice offsets come from find of an ASCII delimiter and therefore are UTF-8 boundaries. The recorded residual is multiple complete think pairs in one token."
+    },
+    {
+      "id": "src/coder_assistant/streaming.rs:130",
+      "verdict": "OK",
+      "note": "The public config/handler field is renamed to flush_after_thinking and documents its actual effect. Grep of the repository found no other uses of the old name. This is a source-visible public field rename, but it directly corrects the misleading API name and is isolated to this crate."
+    },
+    {
+      "id": "src/coder_assistant/streaming.rs:56",
+      "verdict": "OK",
+      "note": "saturating_sub prevents backwards-clock underflow and the doc now states whole-second resolution. duration_ms remains coarse and is explicitly documented; no unsubstantiated precision claim remains."
+    },
+    {
+      "id": "src/coder_assistant/streaming.rs:257",
+      "verdict": "OK",
+      "note": "enable_tool_calls and the event variants are public/unwired API. The fix record gives concrete owner options and does not implement a new parser."
+    }
+  ]
+}

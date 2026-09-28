@@ -1,0 +1,131 @@
+{
+ "id": "b017",
+ "files": [
+  "src/bin/hsm_longmemeval.rs",
+  "src/bin/hsm_longmemeval_agent_chat.rs",
+  "src/bin/hsm_memory_embed_backfill.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/bin/hsm_longmemeval.rs:231",
+   "file": "src/bin/hsm_longmemeval.rs",
+   "line": 231,
+   "severity": "medium",
+   "category": "magic-constant",
+   "code": "\"mass\",",
+   "explanation": "The marker list includes non-temporal, benchmark-specific tokens (\"mass\", \"workshop\", \"holi\", \"washed\", \"pre-ordered\", \"tuesdays\") that look tuned to particular LongMemEval questions. That overfits the evaluated harness to the test set and inflates reported temporal-reasoning scores.",
+   "verify_note": "Confirmed the marker list (line 231 \"mass\", plus workshop/holi/washed/pre-ordered/tuesdays) contains oddly specific, non-generic tokens; the causal claim that this inflates reported temporal-reasoning scores depends on the actual LongMemEval question set, which wasn't inspected statically.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_longmemeval.rs:286",
+   "file": "src/bin/hsm_longmemeval.rs",
+   "line": 286,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let temporal_hit = temporal_markers().iter().any(|m| lower.contains(m))",
+   "explanation": "Markers are matched as raw substrings, so \"may\" (maybe), \"mar\" (market), \"day\" (today), \"dec\" (decide), \"oct\" (doctor) and \"last\" match almost every turn, and the \"temporal\" filter is effectively a no-op. The fact sheet is then just the first 28 user and 12 assistant turns, each printed twice (event and raw).",
+   "verify_note": "Confirmed temporal_markers() (hsm_longmemeval.rs:178-244) includes short substrings \"may\", \"mar\", \"day\", \"dec\", \"oct\", \"last\", and temporal_hit (line 286) uses plain .contains(), matching \"maybe\"/\"market\"/\"today\"/\"decide\"/\"doctor\" etc., making the filter close to a no-op.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_longmemeval.rs:632",
+   "file": "src/bin/hsm_longmemeval.rs",
+   "line": 632,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": ".unwrap_or_default();",
+   "explanation": "A failed CoT answer call becomes \"\". With --with-verifier, that empty string is then judged UNSUPPORTED and emitted as \"information is insufficient\", so a provider error is recorded as a deliberate abstention.",
+   "verify_note": "answer_from_cot_timeline returns anyhow::Result<String> and propagates provider errors via `?`; `.unwrap_or_default()` at line 632 turns any such failure into an empty string, which verify_answer (called with with_verifier) will judge UNSUPPORTED for lack of content, converting a real API failure into a clean-looking \"information is insufficient\" abstention.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_longmemeval.rs:757",
+   "file": "src/bin/hsm_longmemeval.rs",
+   "line": 757,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "Mode::Baseline => run_baseline(&client, entry, cli.max_sessions).await?,",
+   "explanation": "Baseline provider failures come back as Err, and `?` aborts the whole run on the first 429. The --max-attempts/--retry-sleep-secs loop, which only inspects in-band \"[ERROR: HTTP 429\" text, therefore never applies in baseline mode.",
+   "verify_note": "Confirmed hsm_longmemeval.rs:757: run_baseline uses `client.chat(request).await?` (real Result propagation), while HSM mode's runner.answer_query returns a tuple with in-band \"[ERROR: HTTP 429...]\" text instead of Err \u2014 so the retry loop's is_retryable_provider_error text check (line 419) never fires for baseline, and `?` aborts the whole run on first failure.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_longmemeval.rs:787",
+   "file": "src/bin/hsm_longmemeval.rs",
+   "line": 787,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let hypothesis = hypothesis.unwrap_or_default();",
+   "explanation": "Unless --stop-on-exhausted-retryable is set, an exhausted \"[ERROR: ... HTTP 429\" or empty completion is written as the prediction, scored in quick metrics, and treated as completed by --resume, so it is never retried.",
+   "verify_note": "After max_attempts, `hypothesis = Some(current)` is set at the break regardless of whether the result is still retryable (line ~776-782); unless --stop-on-exhausted-retryable is set, this value is written to the output jsonl and scored, and --resume's `completed` set (built by reading question_ids already present in that file) will treat it as done, so it is never retried.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_longmemeval.rs:560",
+   "file": "src/bin/hsm_longmemeval.rs",
+   "line": 560,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "runner.set_collect_traces(traces);",
+   "explanation": "--traces only turns on in-memory trace collection, and runner.take_traces() is never called. --trace-output instead receives the RankedContextResult ctx whether or not --traces is set, so the flag has no observable effect.",
+   "verify_note": "runner.set_collect_traces(traces) at line 560 only toggles the internal HsmTurnTrace collector, but HsmRunner::take_traces() (runner.rs:698) is never called anywhere in this file, and --trace-output instead always serializes the RankedContextResult `ctx` returned unconditionally from answer_query \u2014 --traces has no observable effect, confirmed by grep.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_longmemeval.rs:609",
+   "file": "src/bin/hsm_longmemeval.rs",
+   "line": 609,
+   "severity": "low",
+   "category": "misleading",
+   "code": "Use the raw session history and the temporal fact sheet above. \\",
+   "explanation": "The question prompt always refers to \"the temporal fact sheet above\", but the sheet is only inserted with --use-temporal-facts. The CoT path and the verifier, by contrast, use the fact sheet even when that flag is off.",
+   "verify_note": "Line 609's question_prompt text is emitted unconditionally, but the temporal fact sheet is only inserted into session_history when use_temporal_facts is true (lines ~592-600); meanwhile answer_from_cot_timeline and verify_answer receive `&temporal_facts` unconditionally in the CoT branch, confirming the inconsistency across code paths.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_longmemeval_agent_chat.rs:285",
+   "file": "src/bin/hsm_longmemeval_agent_chat.rs",
+   "line": 285,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let temporal_hit = temporal_markers().iter().any(|m| lower.contains(m))",
+   "explanation": "Substring matching on markers like \"mar\", \"may\", \"day\", \"last\" and \"first\" (\"summary\" contains \"mar\") plus any 1-4 digit number flags almost every turn as temporal. As a result `take(28)` at line 308 keeps simply the earliest 28 user turns, and each line repeats the text twice (`event` plus the full untruncated `raw`).",
+   "verify_note": "temporal_markers() includes bare substrings \"mar\",\"may\",\"day\",\"last\",\"first\" etc. matched via plain .contains (verified \"summary\" contains \"mar\"), plus a 1-4 digit regex, so nearly every turn is flagged as temporal; the fact struct does carry both the 220-char `event` and the full `raw` text.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_longmemeval_agent_chat.rs:605",
+   "file": "src/bin/hsm_longmemeval_agent_chat.rs",
+   "line": 605,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let (response, _ctx, _pt, _ct, _err) = runner",
+   "explanation": "The eval-runner LLM error is discarded and `Ok(response)` is returned, so a failed side-by-side call is scored as a wrong answer. The `[ERROR: eval-runner failed]` fallback at line 899 is only reachable when `LlmClient::new` fails.",
+   "verify_note": "run_eval_hsm discards `_err` from answer_query and always returns Ok(response); on failure `response` is literally \"[ERROR: ...]\" (from EvalRuntime's failed_with_events), so the line-899 fallback is reachable only via LlmClient::new()? failing.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_memory_embed_backfill.rs:126",
+   "file": "src/bin/hsm_memory_embed_backfill.rs",
+   "line": 126,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "FROM company_memory_entries_stored",
+   "explanation": "Rows are read from the base table, which includes rows past the retention boundary, but `store_embedding_vec` UPDATEs through the `company_memory_entries` view, which cannot reach those rows and does not check rows_affected. Expired rows are embedded, counted as `done`, and never written, and their text is sent to the embedding backend.",
+   "verify_note": "Migration 20260801070000 makes company_memory_entries a retention-filtered VIEW whose own comment states an UPDATE through it \"cannot reach a row that is already past the boundary\"; store_embedding_vec updates company_memory_entries (the view) without checking rows_affected(), while the backfill reads from the unfiltered company_memory_entries_stored base table.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_memory_embed_backfill.rs:183",
+   "file": "src/bin/hsm_memory_embed_backfill.rs",
+   "line": 183,
+   "severity": "low",
+   "category": "misleading",
+   "code": "missing - done - skipped_empty",
+   "explanation": "Rows skipped for empty text still have a NULL embedding_vec, so subtracting `skipped_empty` undercounts what is still missing. `done` can also include no-op view updates (see line 126).",
+   "verify_note": "remaining = missing - done - skipped_empty algebraically equals only `failed`, silently excluding still-NULL skipped_empty rows from the reported remaining count.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

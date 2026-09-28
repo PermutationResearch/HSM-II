@@ -1,0 +1,105 @@
+{
+  "batch": "b020",
+  "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+  "results": [
+    {
+      "id": "src/bin/integration_test.rs:182",
+      "status": "FIXED",
+      "change": "Added a `model_found` bool set true only inside the `Some(m)` arm of step 2's model-search match (primary/fallback/auto-detected all funnel through it), and changed the step-4 gate from `if passed >= 2` to `if model_found`, decoupling it from the calculator step's unconditional `passed += 1`.",
+      "invariant": "`model_found` is written exactly once, before any subsequent step can increment `passed`; it is true iff a model actually responded, independent of the calculator step's contribution to `passed`.",
+      "note": "Pure bool-flag addition scoped to `main()`; no signature or caller changes."
+    },
+    {
+      "id": "src/bin/integration_test.rs:211",
+      "status": "DECISION",
+      "change": "No code change made.",
+      "invariant": "N/A",
+      "note": "EnhancedPersonalAgent::initialize(base_path) (src/personal/enhanced_agent.rs, out of this batch) takes no model parameter, so the model choice can only reach it via the OLLAMA_MODEL env var \u2014 the mutation can't be removed without adding a parameter to that function, a cross-file API change touching its (likely multiple) callers. This binary's main() is a single sequential task at this call site with no tokio::spawn before it, and the reviewer's own verify_note could not trace a concrete concurrent getenv caller either. Options: (a) add an explicit model parameter to EnhancedPersonalAgent::initialize (cross-file, needs owner sign-off), or (b) accept the latent hazard for this diagnostic binary as-is. No safe fix exists within integration_test.rs alone."
+    },
+    {
+      "id": "src/bin/integration_test.rs:250",
+      "status": "FIXED",
+      "change": "The explicit bash fixture now passes only when the exact command output marker hello_from_tool appears; a generic or unrelated hello cannot satisfy it.",
+      "invariant": "Only a response actually containing the expected tool marker counts as a pass; the check can now fail without requiring a hard Err.",
+      "note": "Output without the tool marker is reported as failure."
+    },
+    {
+      "id": "src/bin/integration_test.rs:291",
+      "status": "FIXED",
+      "change": "Applied the same treatment as :250 to the natural-language JSON-tool-call check: the \"no tool call detected\" branch now increments `failed` instead of `passed`.",
+      "invariant": "Same as :250 \u2014 a non-detection is now a real failure, not a disguised pass.",
+      "note": "This can now legitimately fail this check on weaker fallback models that can't reliably emit JSON tool calls \u2014 that is the intended, honest behavior per the finding, not a regression, but it does mean [6/6] can now fail on model capability limits rather than only on hard errors."
+    },
+    {
+      "id": "src/bin/integration_test.rs:326",
+      "status": "FIXED",
+      "change": "Replaced the no-op Telegram check with a real behavioral check: builds a message well over TelegramConfig::default().max_message_length and calls the existing public RealTelegramBot::split_message to assert every chunk respects the length limit and no content was dropped (chunk concatenation reproduces the input).",
+      "invariant": "RealTelegramBot::split_message is a pure, deterministic, already-public associated function requiring no network access; TelegramConfig derives Clone (needed since telegram_cfg is read again after constructing the bot).",
+      "note": "No new dependencies; exercises existing production code instead of just constructing structs."
+    },
+    {
+      "id": "src/bin/integration_test.rs:416",
+      "status": "FIXED",
+      "change": "The email-classifier check's non-Newsletter branch now increments `failed` (with an eprintln!) instead of `passed`, since the fixture email is an unambiguous newsletter.",
+      "invariant": "Same pattern as :250/:291 \u2014 a wrong classification of this fixture is now a real failure.",
+      "note": "None."
+    },
+    {
+      "id": "src/bin/investigate.rs:341",
+      "status": "FIXED",
+      "change": "Changed the REPL `load <path>` message from \"Loading dataset: {}\" (implying success) to an explicit \"Dataset loading is not implemented yet (requested: {})\"; updated print_repl_help's listing to say \"(not implemented) load a dataset\" so advertised behavior matches actual behavior.",
+      "invariant": "None; pure user-facing text correction, no new functionality built, no data invented.",
+      "note": "None."
+    },
+    {
+      "id": "src/bin/investigate.rs:590",
+      "status": "FIXED",
+      "change": "Added a local escape_html helper and applied it to every session/finding string field interpolated into the HTML export (session.title x2, finding.title, finding.description), closing the stored-XSS hole. Debug-formatted enum fields (severity, status) and numeric/UUID fields were left as-is since they can't carry markup.",
+      "invariant": "escape_html is applied at every current HTML-interpolation site of untrusted session/finding string fields; any new field added to the HTML exporter later must also be escaped \u2014 not enforced by a type, only by convention/review.",
+      "note": "The Markdown export path (same fields, different function, not cited in this finding) is left unescaped by design since it isn't rendered as HTML in this codebase."
+    },
+    {
+      "id": "src/bin/investigate.rs:4",
+      "status": "FIXED",
+      "change": "Corrected the module doc's usage examples from flag-style (--new/--list/--resume/--repl) to the actual clap subcommand syntax (new/list/resume/repl) matching the Commands enum.",
+      "invariant": "None.",
+      "note": "Verified clap's default kebab-case renaming of the New/List/Resume/Repl variants, and that --workspace remains valid as a global=true arg placed after the subcommand."
+    },
+    {
+      "id": "src/bin/investigate.rs:173",
+      "status": "FIXED",
+      "change": "Removed the identity task_id-to-resume_id entries and the helper. This CLI has session UUIDs but no Hermes task ID, so those entries cannot serve the A2A adapter lookup and only add shared-map noise.",
+      "invariant": "persist_resume_alias's only traced external consumer is src/bin/hsm_a2a_adapter.rs, which looks up ResumeSessionMap.task_to_resume keyed by Hermes delegation task_ids \u2014 a different id-space from investigate.rs's session UUIDs \u2014 so this write appears to already be inert bookkeeping.",
+      "note": "Session save/resume continues through its workspace files; only unrelated harness-map writes were removed."
+    },
+    {
+      "id": "src/bin/investigate.rs:414",
+      "status": "FIXED",
+      "change": "cmd_query's Err arm now does `return Err(e)` after the eprintln!, so a failed investigation query produces a non-zero process exit code instead of silently returning Ok(()).",
+      "invariant": "InvestigationEngine::investigate returns anyhow::Result<String>, so e is anyhow::Error, matching cmd_query's own anyhow::Result<()> return type.",
+      "note": "Ok arm unaffected; still falls through to the trailing Ok(())."
+    },
+    {
+      "id": "src/bin/kb_builder.rs:19",
+      "status": "FIXED",
+      "change": "write_file now skips writing (printing \"SKIP ... (use --force to overwrite)\") when the target already exists, unless a new --force flag (parsed via std::env::args(), no new dependency) is passed; only then does it print the old WARN and overwrite. All 8 call sites in main() updated to pass force.",
+      "invariant": "Default behavior for a rerun is now non-destructive; --force restores the previous always-overwrite behavior.",
+      "note": "scripts/kb-builder-via-srt.sh forwards \"$@\" to the binary so --force remains reachable; checked scripts/, docs/, .github/ and found no caller depending on the old always-overwrite default."
+    },
+    {
+      "id": "src/bin/kb_builder.rs:34",
+      "status": "FIXED",
+      "change": "Client registry values are explicit placeholders, including ID, failed-task count, and status; compliance owners and frequencies are explicitly unassigned. KPI current values remain placeholders.",
+      "invariant": "Both edited templates keep their original table column shape, so manifest.toml's registration of them by path/type is unaffected.",
+      "note": "The generated company knowledge base no longer presents invented clients, KPI current values, or compliance owners as real data."
+    },
+    {
+      "id": "src/bin/kb_builder.rs:27",
+      "status": "FIXED",
+      "change": "kb_root is now read from the HSM_COMPANY_FILES_DIR env var, falling back to the previous literal \"company-files\" when unset.",
+      "invariant": "Default behavior (env var unset) is unchanged \u2014 still writes to ./company-files relative to cwd.",
+      "note": "Verified against scripts/kb-builder-via-srt.sh, which derives its CF_DIR sandbox-allowlist entry from this exact env var."
+    }
+  ],
+  "compile_risks": "Could not run cargo/rustc/clippy per the hard rules (disk nearly full), so all of the below is verified by reading + grep only, not by compiling.\n\n- integration_test.rs: new `let mut model_found = false;` plus one assignment inside the `Some(m) => { model_found = true; m }` match arm \u2014 straightforward, no lifetime/borrow issues. The rewritten Telegram check calls `TelegramConfig::default()` then reads `telegram_cfg.max_message_length` after constructing `RealTelegramBot::new(telegram_cfg.clone())`; verified `TelegramConfig` derives `Clone, Debug` (src/gateways/telegram.rs) and that `RealTelegramBot::split_message(content: &str, max_len: usize) -> Vec<String>` is a `pub fn` associated function (not `&self`), called as `RealTelegramBot::split_message(...)`. `Vec<String>::concat() -> String` is a standard stable library method. `RealTelegramBot` and `TelegramConfig` were already imported at the top of the file, so no new imports needed.\n- investigate.rs: `escape_html(&session.title)` / `&finding.title` / `&finding.description` rely on `&String -> &str` deref coercion at the call site; verified `title`/`description` are `String` fields on `InvestigationSession`/finding structs (src/investigation_engine.rs). `return Err(e)` in `cmd_query`'s `Err` arm requires `e: anyhow::Error`, matching `cmd_query -> anyhow::Result<()>`; verified `InvestigationEngine::investigate` returns `anyhow::Result<String>` (src/investigation_engine.rs:439). The three `if let Err(e) = persist_resume_alias(...) { eprintln!(...); }` edits keep `persist_resume_alias`'s existing signature (`fn persist_resume_alias(task_id: &str, resume_id: &str) -> anyhow::Result<()>`) untouched, so no caller elsewhere is affected.\n- kb_builder.rs: added `PathBuf` to the existing `use std::path::{Path, PathBuf};` import (no duplicate-import risk, checked only one `use std::path` line existed). `write_file`'s signature grew from 2 to 3 parameters (`force: bool` added); grepped every `write_file(` call site (8 total, including the one multi-line call for engineering_sop.md) and confirmed all now pass `force`. `write_file` and `kb_root`/`force` are all local to this binary (`fn main`/private `fn write_file`), so there are no external callers to update.\n\nNo changes touch public library (`src/lib.rs`-reachable) signatures, enums, or error sentinels, so no cross-crate/cross-binary callers were affected by any of the above."
+}

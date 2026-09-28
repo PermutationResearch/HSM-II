@@ -1,0 +1,17 @@
+{
+  "batch": "b049",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/company_resilience/detector.rs:390","verdict":"OK","note":"DECISION is justified: keeping REPEATABLE READ preserves the evidence-envelope contract, while transaction advisory locking after snapshot acquisition can leave waiters stale. Downgrading isolation here alone would misrepresent the snapshot. The unresolved serialization risk is explicit."},
+    {"id":"src/company_os/company_resilience/detector.rs:444","verdict":"OK","note":"Each per-company error now logs company id and continues. The first-1,000 starvation remains explicitly separated as a durable-cursor scheduling decision requiring an owner/migration."},
+    {"id":"src/company_os/company_resilience/detector.rs:67","verdict":"OK","note":"The evidence source now matches the `agent_runs` table read by the work-pressure metric loader."},
+    {"id":"src/company_os/company_resilience/detector.rs:272","verdict":"OK","note":"`condition_met_since` is assigned only when all evidence is complete, fresh, and satisfied; removing the unrelated behavior gate now lets eligible evidence open normally. Registration and the DB check currently reject any unsupported behavior value."},
+    {"id":"src/company_os/company_resilience/durable.rs:69","verdict":"OK","note":"Confirmed collapse/recovery state uses independent EXISTS queries, so detector episode volume cannot evict explicit state from the 100-row history projection."},
+    {"id":"src/company_os/company_resilience/producers.rs:72","verdict":"OK","note":"Per-company failures are isolated and logged. The fairness issue cannot be solved by this bounded pass without choosing durable cursor state or another scheduling contract; DECISION is appropriate."},
+    {"id":"src/company_os/company_resilience/producers/output_lineage.rs:448","verdict":"OK","note":"The reused-reference behavior remains because attribution identity and its unique constraint require coordinated schema/replay semantics. DECISION records the exact migration/contract alternatives rather than disguising it as fixed."},
+    {"id":"src/company_os/company_resilience/producers/output_lineage.rs:502","verdict":"OK","note":"Per-company failures are isolated and logged. Fair processing beyond the fixed first page is explicitly recorded as a durable-cursor/scheduling decision."},
+    {"id":"src/company_os/company_resilience/records.rs:72","verdict":"OK","note":"The query selects the latest row independently for each provider and combines them. Its minimum evidence timestamp is conservative for freshness checks; existing consumer and test paths use the observations array and evidence timestamp."},
+    {"id":"src/company_os/company_resilience/records.rs:115","verdict":"OK","note":"Owner is now included in DISTINCT ON ordering and in the lookup key, and the changed helper has one in-file call site updated with the matching fixture owner."},
+    {"id":"src/company_os/company_resilience/thresholds.rs:551","verdict":"OK","note":"The 17 INSERT columns now use 17 positional placeholders in order; source binds `threshold.source`, while actor binds `threshold.producer`."}
+  ]
+}

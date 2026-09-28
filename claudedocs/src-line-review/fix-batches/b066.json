@@ -1,0 +1,41 @@
+{
+ "id": "b066",
+ "files": [
+  "src/company_os/operator_turn_routing.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/operator_turn_routing.rs:6",
+   "file": "src/company_os/operator_turn_routing.rs",
+   "line": 6,
+   "severity": "high",
+   "category": "dead-code",
+   "code": "//! governed runtime rather than in a Next route handler that the admission path\n//! cannot see.",
+   "explanation": "The module doc claims this logic \"belongs inside the governed runtime rather than in a Next route handler that the admission path cannot see,\" but grep across src/, crates/, tests/, and benches/ (both this snapshot and the live repo) shows plan_operator_turn, build_turn_signals, PlanInputs, TurnRoute, and every looks_like_* predicate have zero callers outside this file's own #[cfg(test)] module. Company OS's actual operator-turn routing today still runs only in the TypeScript route handler this was meant to replace, so this 1038-line port and its 17k-line parity fixture currently guard code nothing invokes.",
+   "verify_note": "Grepped plan_operator_turn, build_turn_signals, PlanInputs, TurnRoute, and every looks_like_* name across the snapshot's src/ and the live repo's crates/ and tests/ (no benches/ directory exists in the repo at all); the only hits outside the file itself are the bare `pub mod operator_turn_routing;` declaration in company_os/mod.rs and the module's own #[cfg(test)] block. Other looks_like_* matches",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/operator_turn_routing.rs:569",
+   "file": "src/company_os/operator_turn_routing.rs",
+   "line": 569,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "pub fn build_turn_signals(text: &str) -> TurnSignals {",
+   "explanation": "This port of buildTurnSignals is missing the isReceiptOnlyNoToolReport gate and the looksLikeCompanyEmailOperationalIntent disjunct that the live TypeScript (web/company-console/app/lib/build-turn-plan.ts) added on 2026-08-26 and 2026-09-16. Once this module is wired into the runtime it would route a \"use only this receipt, do not run tools\" report to a worker instead of chat, and fail to mark a company-email operational message (e.g. \"reply to the invoice email\") as actionable \u2014 and no test catches it because the parity fixture never records inputs that trigger either function.",
+   "verify_note": "Verified at operator_turn_routing.rs:569-591: pure_answer is set only from looks_like_pure_answer_request, and actionable only from looks_like_actionable_work_turn \u2014 the Rust port has no receipt-only or company-email predicate at all (grepped the whole file's function list). The live build-turn-plan.ts sets pureAnswer = receiptOnlyNoTool || looksLikePureAnswerRequest(text) and actionable = ...|| l",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/operator_turn_routing.rs:701",
+   "file": "src/company_os/operator_turn_routing.rs",
+   "line": 701,
+   "severity": "medium",
+   "category": "dead-code",
+   "code": "} else if signals.actionable && signals.coding {",
+   "explanation": "`coding` is `!pure_answer && looks_like_coding_tool_intent(text)` and `execution`'s second disjunct is that same predicate, so coding=true always forces execution=true, which means the branch above (`signals.execution || ...`) always wins first and this `actionable && coding` arm (reason \"actionable_coding_work\") can never fire \u2014 verified against the 1008-row plan_cases corpus, which contains zero occurrences of that reason. The function's own doc comment (lines 676-681) says exactly two branches are unreachable and only those two are pinned by `unreachable_cascade_branches_stay_unreachable`, so this third dead branch is undocumented and unguarded against silently changing.",
+   "verify_note": "Confirmed by tracing the boolean logic at lines 571-589: coding = !pure_answer && looks_like_coding_tool_intent(text), and execution = !pure_answer && (looks_like_execution_intent(text) || looks_like_coding_tool_intent(text)); coding=true forces execution=true, so plan_operator_turn's first arm (line 692, `signals.execution || ...`) always matches before the `signals.actionable && signals.coding` ",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

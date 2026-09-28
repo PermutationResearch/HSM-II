@@ -1,0 +1,15 @@
+{
+  "batch": "b079",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/workflow_economics/value_procurement.rs:232","verdict":"OK","note":"The active-event set is checked for both mutually exclusive terminal outcomes before rank ordering, so equal ranks no longer mask the contradiction."},
+    {"id":"src/company_os/workflow_frame_operations.rs:507","verdict":"OK","note":"A workspace-only top-level change is asserted only when both digests exist; other known frame changes still count independently."},
+    {"id":"src/company_os/workflow_frame_operations.rs:781","verdict":"OK","note":"DECISION is justified because the available node_order is deterministic plan order, not parallel execution causality. The current behavior is documented as a deterministic display option pending contract direction."},
+    {"id":"src/company_os/workflow_frames.rs:1150","verdict":"OK","note":"Unique violations now follow the same 409 conflict mapping as the sibling workflow frame operation handler."},
+    {"id":"src/company_os/workflow_frames/lowering.rs:383","verdict":"OK","note":"Settled child outcomes now flow through the shared classifier; failed runs transition frames to failed, while unsettled states still wait. Waiting frames are moved to running before succeeded/failed transitions."},
+    {"id":"src/company_os/workflow_state.rs:409","verdict":"OK","note":"Transition query failures now return an error and cannot be conflated with empty history."},
+    {"id":"src/company_os/workflow_state.rs:554","verdict":"OK","note":"The history insert now propagates, keeping the phase mutation and audit row in the same all-or-nothing transaction."},
+    {"id":"src/company_os/workflow_state.rs:642","verdict":"OK","note":"The custom deserializer distinguishes omitted from explicit null; the SQL presence flag preserves the existing value on omission and clears it for null."},
+    {"id":"src/company_os/workflow_state.rs:418","verdict":"OK","note":"The child count now propagates failures rather than returning a false zero."}
+  ]
+}

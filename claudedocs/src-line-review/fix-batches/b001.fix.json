@@ -1,0 +1,84 @@
+{
+ "batch": "b001",
+ "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+ "results": [
+  {
+   "id": "src/agent.rs:65",
+   "status": "FIXED",
+   "change": "Removed the false '\u00d7 task_complexity' factor from calculate_jw's doc comment so E's description matches the actual computation (growth \u00d7 learning_rate).",
+   "invariant": "None \u2014 comment-only change, no behavior affected.",
+   "note": "Verified calculate_jw (agent.rs:73-88) never references task_complexity; only the doc comment was wrong."
+  },
+  {
+   "id": "src/agent.rs:164",
+   "status": "FIXED",
+   "change": "Clamped the empty-associations early return to [0,1] to match the non-empty path's clamp at the end of the function, since bid_bias can reach 5.0.",
+   "invariant": "bid_bias stays clamped to [0.1, 5.0] by grpo_update_bid (line ~353); the fix assumes that invariant holds so 0.5*bid_bias never exceeds 2.5 pre-clamp.",
+   "note": "Confirmed bid_association has zero callers in src/, crates/, tests/ (grep), so this is a latent-bug fix with no current runtime effect, but is now consistent with the rest of the function's contract (return in [0,1])."
+  },
+  {
+   "id": "src/agent.rs:294",
+   "status": "FIXED",
+   "change": "Changed the divisor from 6.0 to 9.0 and corrected the comment, since AssociationType has 9 variants (verified in consensus.rs:58-92), not 6.",
+   "invariant": "Assumes AssociationType's variant count stays at 9; if consensus.rs (a different file, not in this batch) adds/removes a variant, this hardcoded divisor will drift again \u2014 a named constant on AssociationType would be more durable but requires editing consensus.rs, which is out of scope for this batch.",
+   "note": "bid_association has zero callers anywhere in the repo, so this fix has no observable runtime effect today but removes the incorrect ceiling (was 1.5, now correctly \u22641.0 before the final .min(1.0))."
+  },
+  {
+   "id": "src/agent_core/agent.rs:58",
+   "status": "FIXED",
+   "change": "Rewrote send_with_attachments' doc comment to state plainly that attachments are stored on the Message but not currently transmitted, since neither bundled Transport serializes anything beyond role/content.",
+   "invariant": "None \u2014 comment-only; behavior (attachments not reaching the model) is unchanged.",
+   "note": "Per the 'misleading' fix policy (change the text, not the behavior). The real fix \u2014 wiring attachment serialization into DirectTransport/ProxyTransport \u2014 touches src/agent_core/transport.rs, which is not in this batch; that would need NEEDS_CROSS_FILE if attempted as a behavioral fix."
+  },
+  {
+   "id": "src/agent_core/agent.rs:101",
+   "status": "FIXED",
+   "change": "Added a doc comment on on_event stating that Agent's inner AgentLoop is built without with_event_sender and nothing bridges AgentLoop events into event_bus, so handlers registered here are not invoked yet.",
+   "invariant": "None \u2014 comment-only.",
+   "note": "A real wiring fix (bridging via AgentLoop::with_event_sender + a forwarding task) would need tokio::spawn inside Agent::new()/AgentBuilder::build(), which are called synchronously outside a runtime by the existing test_agent_builder test (a plain #[test], no #[tokio::test]) \u2014 that would panic ('no reactor running') and break a test I own but can't verify by compiling. Deferred as too risky without build/test tooling; documented instead per the 'misleading' category's own fix policy."
+  },
+  {
+   "id": "src/agent_core/agent.rs:67",
+   "status": "FIXED",
+   "change": "Deleted the dead lock/create/drop of an unused _queue_clone MessageQueue in Agent::run \u2014 it was locked, an unused empty queue was created and immediately dropped, then the lock was dropped, with no callback ever wired to it.",
+   "invariant": "None \u2014 the removed code had no observable effect (queue is re-locked immediately after in the existing loop).",
+   "note": "MessageQueue::new() and the message_queue/QueueMode imports remain used elsewhere in the file (Agent::new, AgentBuilder::build), so no unused-import risk."
+  },
+  {
+   "id": "src/agent_core/agent.rs:74",
+   "status": "DECISION",
+   "change": "No change made.",
+   "invariant": "N/A",
+   "note": "Confirmed via queue.rs: MessageQueue::drain() genuinely returns 1 vs. all messages depending on mode, but Agent::run's `for msg in messages { loop_core.run(msg,...).await? }` calls loop_core.run once per message either way, so the two modes produce an identical sequence of loop_core.run invocations \u2014 QueueMode has no observable effect on Agent::run's behavior. A real fix requires deciding new product semantics for 'AllAtOnce' (e.g., concatenate queued messages into a single turn, or use AgentLoop's own separate with_queue_callback/QueuedMessagesInjected machinery instead of this simpler wrapper queue) \u2014 that's a design choice, not a local bug fix, so left unchanged. Options: (a) combine all drained messages into one loop_core.run call for AllAtOnce (requires deciding how to merge Message content/attachments), (b) remove QueueMode entirely as dead API surface, (c) leave as-is and document the current no-op semantics."
+  },
+  {
+   "id": "src/agent_core/agent.rs:230",
+   "status": "FIXED",
+   "change": "test_agent_builder now keeps the built agent (renamed _agent to agent) and asserts, via a fresh tokio::runtime::Runtime::block_on, that agent.conversation() contains exactly the system message the builder was given.",
+   "invariant": "Assumes AgentBuilder::build() synchronously adds the system message before any async work is needed (true today \u2014 it uses state.try_write().unwrap() synchronously), and that tokio::runtime::Runtime::new() is safe to call from a plain #[test] with no outer runtime (already an established pattern in this crate, e.g. src/harness/tool_program.rs:609).",
+   "note": "Did not convert to #[tokio::test] to avoid any risk of interacting with crate-level runtime setup; used the same Runtime::new().block_on(...) idiom already present and presumably passing elsewhere in this crate. Cannot compile to confirm; flagged in compile_risks."
+  },
+  {
+   "id": "src/agent_core/attachments.rs:34",
+   "status": "FIXED",
+   "change": "Added a private sniff_image_mime helper that checks magic bytes (PNG/JPEG/GIF/WebP signatures) and used it in Attachment::image instead of hardcoding \"image/png\"; unrecognized data still falls back to image/png, preserving prior behavior for that case.",
+   "invariant": "None new; signature of Attachment::image is unchanged (still just name+data), so no callers need updating.",
+   "note": "No callers of Attachment::image found in src/, crates/, or tests/, so this is currently dead-ish code too, but the fix is self-contained and correct regardless. The RIFF/WEBP check uses `data.starts_with(b\"RIFF\") && matches!(&data[8..12], b\"WEBP\")` guarded by `data.len() >= 12` to avoid any out-of-bounds slice."
+  },
+  {
+   "id": "src/agent_core/attachments.rs:93",
+   "status": "FIXED",
+   "change": "On unix, the file is now opened via tokio::fs::OpenOptions with custom_flags(libc::O_NOFOLLOW), closing the check-then-open race between the symlink_metadata check and the open (a symlink swapped in between the two now fails the open instead of being followed); non-unix targets keep the original tokio::fs::File::open.",
+   "invariant": "Assumes tokio::fs::OpenOptions::custom_flags is an inherent method taking the raw i32 flag on unix (verified directly from the vendored tokio 1.49.0 source at ~/.cargo/registry, including its own doc example using libc::O_NOFOLLOW the same way) and that libc (already a workspace dependency, version 0.2) exposes O_NOFOLLOW on unix.",
+   "note": "This closes only the final-path-component TOCTOU the finding's own remediation suggested (\"O_NOFOLLOW would close it\"); it does NOT check parent-directory components for symlinks, which the finding also flagged as unchecked \u2014 that would require the heavier openat-per-component walk used in src/company_os/vcs_broker/fs_safety.rs for its hostile-tree threat model, which is a larger architectural addition out of scope for a minimal fix here (no callers of from_path exist today, so blast radius is zero either way)."
+  },
+  {
+   "id": "src/agent_core/context_cache.rs:4",
+   "status": "FIXED",
+   "change": "Rewrote the module doc to state that neither DirectTransport nor ProxyTransport currently reads Message.cache_control, so the ContextCache marking has no effect on outgoing requests until a transport forwards it.",
+   "invariant": "None \u2014 comment-only; behavior unchanged.",
+   "note": "Same reasoning as agent_core/agent.rs:58 \u2014 category is 'misleading', so per fix policy the text was corrected rather than attempting a transport-layer wiring change that would touch src/agent_core/transport.rs, outside this batch."
+  }
+ ],
+ "compile_risks": "All edits are confined to the 4 owned files (src/agent.rs, src/agent_core/agent.rs, src/agent_core/attachments.rs, src/agent_core/context_cache.rs); no public signatures were changed. Could not run cargo/rustc (disk-full constraint), so risk is assessed by reading vendored source and grepping precedent in-repo:\n1. attachments.rs: tokio::fs::OpenOptions::custom_flags(i32) is confirmed as an inherent method (not requiring a trait import) by reading the vendored tokio-1.49.0 source directly (~/.cargo/registry/.../tokio-1.49.0/src/fs/open_options.rs), and its own doc example uses `.custom_flags(libc::O_NOFOLLOW)` identically. libc = \"0.2\" is an existing workspace dependency and O_NOFOLLOW is used extensively elsewhere in this crate (file_revision.rs, vcs_broker.rs, vcs_backend.rs, harness/approval.rs) \u2014 high confidence.\n2. attachments.rs: `data.starts_with(b\"...\")` on a &[u8] is an already-used pattern in this repo (http_company_passport.rs). The `matches!(&data[8..12], b\"WEBP\")` byte-string slice-pattern idiom is standard Rust; chose it over `&data[8..12] == b\"WEBP\"` to avoid any doubt about slice/array PartialEq blanket impls \u2014 low residual risk.\n3. agent_core/agent.rs test: `tokio::runtime::Runtime::new().unwrap().block_on(...)` inside a plain #[test] (no #[tokio::test]) mirrors an existing, apparently-passing pattern in src/harness/tool_program.rs (5 occurrences); tokio's Cargo.toml features already include \"full\" and \"rt-multi-thread\" \u2014 low residual risk. Accessing `Role` and `Message.content`/`.role` inside the nested `mod tests { use super::*; }` mirrors the exact same access pattern already present and (presumably) compiling in the sibling file src/agent_core/context_cache.rs's own test module in this same batch \u2014 low residual risk.\n4. #[cfg(unix)] / #[cfg(not(unix))] dual `let file = ...` bindings for the same identifier at the same scope is a standard, legal Rust idiom (only one arm is ever compiled in), mirrored at function-granularity elsewhere in the repo (harness/approval.rs's #[cfg(unix)]/#[cfg(not(unix))] lock_store) \u2014 low residual risk.\nNone of these changes alter any public function signature, so no cross-file caller updates were needed; grepped for callers of bid_association, Attachment::image, send_with_attachments, and Attachment::from_path across src/, crates/, tests/ and found none in every case, further reducing blast radius."
+}

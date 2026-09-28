@@ -1,0 +1,20 @@
+{
+  "batch": "b095",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/onboard.rs:709","verdict":"OK","note":"The loop uses char_indices, so tag_start and the inclusive end index are valid UTF-8 boundaries. The opening and closing tag checks now refer to the tag currently being traversed."},
+    {"id":"src/onboard.rs:572","verdict":"OK","note":"Negative markers are gated by either preference or strategic category; positive preference content no longer becomes an avoid pattern."},
+    {"id":"src/onboard.rs:151","verdict":"OK","note":"The documented key now matches the mapping table and its existing caller example."},
+    {"id":"src/optimize_anything/evaluator.rs:172","verdict":"OK","note":"The existing zero-weighted failure policy is preserved, and the concrete error is surfaced in feedback so it can be distinguished from a genuine zero score."},
+    {"id":"src/optimize_anything/evaluator.rs:40","verdict":"OK","note":"The evaluator now obtains host and port through OllamaConfig::default, matching the shared configuration path."},
+    {"id":"src/optimize_anything/mod.rs:97","verdict":"OK","note":"OptimizationSession now uses the configured Ollama host and port."},
+    {"id":"src/optimize_anything/mod.rs:368","verdict":"OK","note":"evaluate_synthesis now uses the configured Ollama host and port."},
+    {"id":"src/optimize_anything/proposer.rs:12","verdict":"OK","note":"All three generation requests pass the stored temperature using GenerationOptions; the public builder setting now affects generation."},
+    {"id":"src/optimizer.rs:24","verdict":"OK","note":"DECISION is appropriate: the optimizer is publicly re-exported, there are no call sites to establish policy, and inventing task scoring or changing the infallible return contract would exceed a local verified repair."},
+    {"id":"src/ouroboros_compat/phase3_council_bridge.rs:87","verdict":"OK","note":"DECISION is appropriate: hashing free-text actor identities into numeric IDs still permits collisions and does not provide a persistent shared mapping. The report records the required identity-contract options; no unsafe hash workaround remains."},
+    {"id":"src/outcome_inference.rs:103","verdict":"OK","note":"New submissions now attribute one in-window signal to unresolved earlier tasks, skipping explicit outcomes and duplicate task IDs. Same-role takes precedence over same-domain activity to avoid double-counting correlated evidence; the signal score semantics remain unchanged."},
+    {"id":"src/paperclip/capability.rs:144","verdict":"OK","note":"Zero-invocation capabilities use the same healthy-until-proven-otherwise convention as health_score; measured reliability and latency gates remain intact afterward."},
+    {"id":"src/paperclip/intelligence.rs:637","verdict":"OK","note":"Unknown local goals return before escalation counters change; known goals continue through the prior escalation path."},
+    {"id":"src/paperclip/intelligence.rs:202","verdict":"OK","note":"Malformed references are warned and skipped, preventing a fabricated unknown capability from entering degraded-capability signals."}
+  ]
+}

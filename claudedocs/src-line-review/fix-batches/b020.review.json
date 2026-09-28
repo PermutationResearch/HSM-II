@@ -1,0 +1,79 @@
+{
+  "batch": "b020",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/bin/integration_test.rs:182",
+      "verdict": "OK",
+      "note": "The prediction gate now depends on model_found rather than the aggregate counter. The remaining >=4 gate is reachable only after a model is found in the current counter flow; the identified no-model path cannot satisfy it."
+    },
+    {
+      "id": "src/bin/integration_test.rs:211",
+      "verdict": "OK",
+      "note": "The edition-2021 set_var remains a decision. Inspection found no app task spawned before the mutation and no concrete concurrent getenv caller; removing it requires an explicit model parameter across the agent API or accepting this diagnostic-binary setup."
+    },
+    {
+      "id": "src/bin/integration_test.rs:250",
+      "verdict": "INCOMPLETE",
+      "note": "The non-match path now fails, but the success predicate still accepted any response containing generic \"hello\", which could be unrelated to the command output.",
+      "repair": "Changed the predicate to require the exact fixture output marker hello_from_tool."
+    },
+    {
+      "id": "src/bin/integration_test.rs:291",
+      "verdict": "OK",
+      "note": "A response without the detected tool-call/result markers increments failed. Errors from handle_message still abort the binary, which is visible as a nonzero process failure rather than a false pass."
+    },
+    {
+      "id": "src/bin/integration_test.rs:326",
+      "verdict": "OK",
+      "note": "The check exercises deterministic split_message behavior, verifies chunk length and exact reassembly, and requires no Telegram network or credentials."
+    },
+    {
+      "id": "src/bin/integration_test.rs:416",
+      "verdict": "OK",
+      "note": "Wrong categories now increment failed; the fixture is still specifically expected to classify as Newsletter."
+    },
+    {
+      "id": "src/bin/investigate.rs:341",
+      "verdict": "OK",
+      "note": "The REPL message and help text both say dataset loading is not implemented; no fake load success remains."
+    },
+    {
+      "id": "src/bin/investigate.rs:590",
+      "verdict": "OK",
+      "note": "All session/finding strings inserted into the HTML report are escaped for &, angle brackets, quotes, and apostrophes; numeric/enum fields do not carry attacker-controlled markup."
+    },
+    {
+      "id": "src/bin/investigate.rs:4",
+      "verdict": "OK",
+      "note": "The examples use clap subcommands matching the Commands enum."
+    },
+    {
+      "id": "src/bin/investigate.rs:173",
+      "verdict": "INCOMPLETE",
+      "note": "The original identity mapping remained, merely downgrading its errors to warnings. The helper writes session UUID -> same UUID, while the A2A adapter queries with Hermes task IDs.",
+      "repair": "Deleted the three identity writes and their helper/imports; standalone investigation sessions use their own saved session files."
+    },
+    {
+      "id": "src/bin/investigate.rs:414",
+      "verdict": "OK",
+      "note": "cmd_query logs and returns the investigation error, preserving a nonzero CLI outcome."
+    },
+    {
+      "id": "src/bin/kb_builder.rs:19",
+      "verdict": "OK",
+      "note": "Existing files are skipped unless --force is explicit; generation remains scoped to the configured root."
+    },
+    {
+      "id": "src/bin/kb_builder.rs:34",
+      "verdict": "INCOMPLETE",
+      "note": "The client row still implied ID 001, zero failed tasks, and Active status; the compliance table still assigned named roles as owners.",
+      "repair": "Changed all client fields to explicit placeholders and changed compliance owners/frequencies to unassigned placeholders."
+    },
+    {
+      "id": "src/bin/kb_builder.rs:27",
+      "verdict": "OK",
+      "note": "HSM_COMPANY_FILES_DIR now controls output with the prior cwd-relative default retained when unset; this matches the wrapper script configuration."
+    }
+  ]
+}

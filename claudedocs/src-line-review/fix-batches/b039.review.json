@@ -1,0 +1,24 @@
+{
+  "batch": "b039",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/business_data.rs:159","verdict":"OK","note":"The summary route validates a company read principal and executes summary reads in the same tenant-scoped read-only transaction."},
+    {"id":"src/company_os/business_data.rs:285","verdict":"OK","note":"The supplied source is checked against both its UUID and company_id in the mutation transaction before any rows reference it."},
+    {"id":"src/company_os/business_data.rs:225","verdict":"OK","note":"The receipt now receives the bare string value rather than JSON serialization with quotes."},
+    {"id":"src/company_os/business_data.rs:302","verdict":"OK","note":"The sourceless upsert preserves configured sync_mode and config_summary; only status, optional connector, and updated_at change."},
+    {"id":"src/company_os/business_data.rs:342","verdict":"OK","note":"Succeeded runs recover the source to healthy, partial runs mark it degraded, and failed runs mark it error."},
+    {"id":"src/company_os/business_data.rs:356","verdict":"OK","note":"The receipt uses the bare sync-run identifier string."},
+    {"id":"src/company_os/business_data.rs:496","verdict":"OK","note":"The receipt uses the bare definition identifier string."},
+    {"id":"src/company_os/business_data.rs:694","verdict":"COMPILE_RISK","note":"The fabricated forecast is no longer created or persisted, and both summary readers expose its unavailable status. The first compile reported that the now-unused orders metric remained in QualityMetrics and its query.","repair":"Removed the unused orders field and subquery, leaving the quality metric query and tuple with six matching columns. Committed as a762fa36."},
+    {"id":"src/company_os/business_data.rs:883","verdict":"OK","note":"The receipt uses the bare analytics-store identifier string."},
+    {"id":"src/company_os/business_data.rs:1294","verdict":"OK","note":"DECISION is warranted: the current company-wide canonical external_ref intentionally reconciles source records, while source-scoped IDs require migration and a reconciliation/backfill policy. The fix record presents both options without changing identity behavior."},
+    {"id":"src/company_os/business_data.rs:210","verdict":"OK","note":"Connector ownership is checked within the same company before the row is upserted."},
+    {"id":"src/company_os/business_data.rs:415","verdict":"OK","note":"The response separates actual ingested counts from caller-claimed plus actual entity_counts."},
+    {"id":"src/company_os/business_data.rs:520","verdict":"OK","note":"Persistence documentation is attached to compute_quality_checks; gather_quality_checks is documented as read-only."},
+    {"id":"src/company_os/business_data.rs:700","verdict":"OK","note":"The inverted forecast metadata was removed along with the unsupported forecast."},
+    {"id":"src/company_os/business_data.rs:924","verdict":"OK","note":"Canonical customer external_ref is selected under the existing external_id response key."},
+    {"id":"src/company_os/business_data.rs:1722","verdict":"OK","note":"The transaction helper comments now match the actual helper API; no production behavior changed in this documentation fix."},
+    {"id":"src/company_os/business_data.rs:1768","verdict":"OK","note":"window_start remains NULL, which is supported by the migration schema; window_end records computation time and no 30-day period is claimed."},
+    {"id":"src/company_os/business_data.rs:2273","verdict":"OK","note":"The renamed test and comment state that the request omits source_id while record_sync_run creates a default source; it tests mirror-based replay deduplication without claiming literal NULL-source coverage."}
+  ]
+}

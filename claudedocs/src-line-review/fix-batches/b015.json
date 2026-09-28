@@ -1,0 +1,164 @@
+{
+ "id": "b015",
+ "files": [
+  "src/bin/hsm_creds.rs",
+  "src/bin/hsm_daemon.rs",
+  "src/bin/hsm_daemon_credential.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/bin/hsm_creds.rs:254",
+   "file": "src/bin/hsm_creds.rs",
+   "line": 254,
+   "severity": "medium",
+   "category": "security",
+   "code": "if pass != confirm {",
+   "explanation": "Init only checks that the two entries match, so an empty passphrase is accepted. With stdin at EOF (for example `vault init </dev/null`, or cron), read_line returns \"\" twice and the vault is silently created with an empty passphrase.",
+   "verify_note": "Confirmed at hsm_creds.rs:254: only pass!=confirm is checked, no emptiness check; Vault::init (vault.rs:104-133) also never validates the passphrase, so `vault init </dev/null` (both reads return \"\") silently creates an empty-passphrase vault.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_creds.rs:507",
+   "file": "src/bin/hsm_creds.rs",
+   "line": 507,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "let adapter_spec = args.adapter.as_deref().unwrap_or(\"env:\");",
+   "explanation": "The default `verify` never checks the decrypted vault secret. It only checks whether an env var named after the credential is set in the current shell, then prints \"Re-authentication recommended\" and exits 1 when it is not. That contradicts the subcommand's \"Verify credential validity before recommending re-auth\" contract, because the broker only prints exports and never sets the process env.",
+   "verify_note": "Confirmed: default adapter is EnvPresent (hsm_creds.rs:505-511), and verify_env_present (verifier.rs) only checks env-var presence, never uses the decrypted `secret` value at all, contradicting the \"Verify credential validity\" doc comment at line 85.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_creds.rs:605",
+   "file": "src/bin/hsm_creds.rs",
+   "line": 605,
+   "severity": "medium",
+   "category": "security",
+   "code": "// Try to use the terminal directly; fall back to plain stdin.",
+   "explanation": "The comment says it tries the terminal first, but the code only reads a line from stdin with echo on, so vault passphrases and `vault add NAME -` secrets are echoed to the screen. There is no TTY or no-echo path at all.",
+   "verify_note": "Confirmed at hsm_creds.rs:604-610: read_passphrase only does eprint! + stdin().read_line(), no termios/rpassword or any no-echo mechanism exists anywhere in the file/crate (grepped for rpassword/termios \u2014 zero hits).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_creds.rs:600",
+   "file": "src/bin/hsm_creds.rs",
+   "line": 600,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": ".unwrap_or_else(|_| read_passphrase(\"Vault passphrase: \").unwrap_or_default());",
+   "explanation": "A stdin read failure is silently turned into an empty passphrase, and the vault is opened with it. The user sees a misleading decrypt or open error instead of the real I/O failure, and an empty-passphrase vault opens with no prompt at all.",
+   "verify_note": "Confirmed hsm_creds.rs:600: `.unwrap_or_else(|_| read_passphrase(...).unwrap_or_default())` \u2014 a genuine stdin I/O error from read_passphrase is silently turned into \"\", and Vault::open proceeds with it, hiding the real error.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_creds.rs:666",
+   "file": "src/bin/hsm_creds.rs",
+   "line": 666,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if let Some((key, val)) = line.split_once('=') {",
+   "explanation": "The .env/shell parser neither strips an `export ` prefix nor inline `# comments`. A shell-style `export OPENAI_API_KEY=sk # prod` line is stored under the name \"export OPENAI_API_KEY\" with the value \"sk # prod\".",
+   "verify_note": "Confirmed hsm_creds.rs:666: split_once('=') on the raw trimmed line with no \"export \" stripping and no inline-comment handling; only whole-line `#`-prefixed lines are skipped.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_creds.rs:718",
+   "file": "src/bin/hsm_creds.rs",
+   "line": 718,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "let line = \"\u2500\".repeat(title.len() + 4);",
+   "explanation": "The box width uses byte length, so titles containing multi-byte characters, such as the \"SCAN RESULTS \u2014 N finding(s)\" banner with an em dash, draw a border wider than the text.",
+   "verify_note": "Confirmed hsm_creds.rs:718: title.len() is byte length; a title with a multi-byte em dash (e.g. the SCAN RESULTS banner) makes the border wider than the visually rendered text.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_creds.rs:724",
+   "file": "src/bin/hsm_creds.rs",
+   "line": 724,
+   "severity": "low",
+   "category": "copy-paste",
+   "code": "fn crate_env_var_name(name: &str) -> String {",
+   "explanation": "This duplicates broker::to_env_var_name but uses to_ascii_uppercase instead of to_uppercase, so for non-ASCII names the var that `verify` checks differs from the one the broker injects. The comment at line 509 claims they match.",
+   "verify_note": "Confirmed crate_env_var_name (hsm_creds.rs:724-733) uses to_ascii_uppercase vs broker::to_env_var_name (broker.rs:226-234) using c.to_uppercase() \u2014 they diverge for non-ASCII alphanumeric chars, contradicting the \"env var name the broker would inject\" comment at line 509.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_daemon.rs:113",
+   "file": "src/bin/hsm_daemon.rs",
+   "line": 113,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "// Stable per-machine ID \u2014 combines hostname + a hash of the home dir so a single",
+   "explanation": "No home-dir hash exists: the id is the hostname plus an optional HSM_DAEMON_DEVICE_SUFFIX. Two daemons on one machine with different agent_ref therefore register the same device_id, and each needs a credential bound to that shared id, contrary to the stated \"registers distinctly\".",
+   "verify_note": "Confirmed hsm_daemon.rs:111-119 (\"Stable per-machine ID\" comment at line 113): machine_device_id() only uses hostname + optional HSM_DAEMON_DEVICE_SUFFIX, no home-dir hash exists at all.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_daemon.rs:363",
+   "file": "src/bin/hsm_daemon.rs",
+   "line": 363,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "// Graceful shutdown \u2014 deregister on SIGINT / SIGTERM",
+   "explanation": "Only tokio::signal::ctrl_c (SIGINT) is awaited. SIGTERM, which launchd, systemd and `kill` send, terminates the process without deregistering and leaves a stale registry row that the reclaimer must age out.",
+   "verify_note": "Confirmed hsm_daemon.rs:361-368 (\"Graceful shutdown\" comment at line 363): only tokio::signal::ctrl_c() (SIGINT) is awaited; no SIGTERM handler (tokio::signal::unix::signal) exists anywhere in the file.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_daemon.rs:373",
+   "file": "src/bin/hsm_daemon.rs",
+   "line": 373,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let mut heart_int = tokio::time::interval(cfg.heartbeat_interval);",
+   "explanation": "HSM_DAEMON_HEARTBEAT_INTERVAL=0 parses successfully and yields Duration::ZERO, and tokio::time::interval panics on a zero period. The daemon crashes instead of rejecting the config.",
+   "verify_note": "Confirmed hsm_daemon.rs:166-169 parses HSM_DAEMON_HEARTBEAT_INTERVAL=0 successfully (0 is not filtered out, only unwrap_or(15) triggers on parse failure), yielding Duration::ZERO; tokio::time::interval (line 373) panics on a zero period, crashing the daemon rather than rejecting the config. Upgraded from low to medium: this is a real crash under a plausible misconfiguration, not merely cosmetic.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_daemon.rs:18",
+   "file": "src/bin/hsm_daemon.rs",
+   "line": 18,
+   "severity": "low",
+   "category": "misleading",
+   "code": "//! | `HSM_DAEMON_AGENT_REF`     | (required)       | The `owner_persona` to claim tasks for   |",
+   "explanation": "The daemon is presence-only and claims no tasks; the same stale wording is in the error at line 165. The usage example at lines 24-27 also omits the required HSM_DAEMON_CREDENTIAL, so following it fails at startup.",
+   "verify_note": "Confirmed hsm_daemon.rs:18 (\"claim tasks for\") and the identical wording in the from_env() context at line 165, both stale versus the file's own top doc stating the execution/task-claiming lane is retired (presence-only). The usage example (lines 24-27) omits the required HSM_DAEMON_CREDENTIAL (required per lines 147-158), so it fails as written.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_daemon.rs:367",
+   "file": "src/bin/hsm_daemon.rs",
+   "line": 367,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = tokio::signal::ctrl_c().await;",
+   "explanation": "If installing the SIGINT handler fails, ctrl_c() returns Err immediately and the discarded result makes the task deregister and call process::exit(0) right after startup, with no error logged.",
+   "verify_note": "Confirmed hsm_daemon.rs:367: `let _ = tokio::signal::ctrl_c().await;` discards a handler-install failure, which would resolve immediately, causing an unconditional immediate deregister+exit(0) with no error logged.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_daemon.rs:398",
+   "file": "src/bin/hsm_daemon.rs",
+   "line": 398,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "Err(e) => warn!(\"heartbeat failed: {e}\"),",
+   "explanation": "send_heartbeat maps every failure, including send errors, to Ok(HeartbeatOutcome::Rejected) and never returns Err, so this arm is unreachable.",
+   "verify_note": "Confirmed send_heartbeat (hsm_daemon.rs:250-291) maps every failure path, including reqwest send errors, to Ok(HeartbeatOutcome::Rejected) and never returns Err, making the Err(e) arm at line 398 unreachable.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_daemon_credential.rs:126",
+   "file": "src/bin/hsm_daemon_credential.rs",
+   "line": 126,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "Some(chrono::Utc::now() + chrono::Duration::days(days))",
+   "explanation": "Only `days <= 0` is rejected. A large --expires-days value makes chrono::Duration::days, or the DateTime addition, panic instead of returning a validation error.",
+   "verify_note": "Only `days <= 0` is rejected (line ~123-125); chrono 4.5's Duration::days panics via an internal `.expect()` on i64 multiplication overflow, and DateTime<Utc> addition also panics on out-of-range results, so a very large --expires-days crashes instead of returning a validation error.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

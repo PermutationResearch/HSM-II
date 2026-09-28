@@ -1,0 +1,155 @@
+{
+ "id": "b032",
+ "files": [
+  "src/company_os/agent_chat_completion.rs",
+  "src/company_os/agent_chat_continuation.rs",
+  "src/company_os/agent_chat_skill_routing.rs",
+  "src/company_os/agent_definitions.rs",
+  "src/company_os/agent_file_leases.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/agent_chat_completion.rs:189",
+   "file": "src/company_os/agent_chat_completion.rs",
+   "line": 189,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "super::background_jobs::reconcile_orphans(pool, company)",
+   "explanation": "This is the only production caller of background-job orphan reconciliation, and it sits inside the AgentChat completion sweep, which the module doc does not mention. Its error is propagated with `?` before any tool completion is delivered, so one company's reconcile failure stops AgentChat continuations for every tenant and is reported as `agent_chat_completion_failed`.",
+   "verify_note": "reconcile_orphans (background_jobs.rs:558) has exactly one production caller, at agent_chat_completion.rs:189, inside tick()'s per-company loop with `.map_err(...)?`; any single company's reconcile error aborts tick() before the parents-processing loop below it runs, and start() (line 244) reports it as 'agent_chat_completion_failed' each 30s retry.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_chat_completion.rs:211",
+   "file": "src/company_os/agent_chat_completion.rs",
+   "line": 211,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if let Some((thread, authority)) = prepare(pool, company, source).await? {",
+   "explanation": "Any error from `prepare` for one run aborts the whole tick. Discovery is `ORDER BY company_id,run_id LIMIT 16`, so a run that fails every time starves every run after it on every 30s sweep, instead of being skipped or refused.",
+   "verify_note": "Line 211's `prepare(pool, company, source).await?` is inside `for (company, source) in parents` in a fn returning Result<(),sqlx::Error>, so any real DB error from prepare aborts the whole tick; discovery is `ORDER BY event.company_id,event.run_id LIMIT 16` (line 208), so a persistently-erroring run at the head starves the rest of every 30s sweep.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_chat_continuation.rs:210",
+   "file": "src/company_os/agent_chat_continuation.rs",
+   "line": 210,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "super::http_api::lock_mutation_authority_tx(tx, company_id, SCOPE_TOOLS)",
+   "explanation": "`prepare` calls this while it already holds `agent_runs ... FOR UPDATE` on the source run, so it takes the company-wide authority advisory lock after a row lock. HTTP handlers take the same lock before any row lock, so this order is the reverse and can deadlock (Postgres would abort one side), and it holds the run row while waiting on a company-wide lock.",
+   "verify_note": "prepare() (agent_chat_completion.rs) takes `agent_runs ... FOR UPDATE` first, then calls revalidate_tx which acquires the company-wide advisory lock at line 210 inside the same transaction; agent_runs.rs (e.g. lines 2012 and 2292) instead call lock_mutation_authority_tx first and only then `SELECT ... FROM agent_runs ... FOR UPDATE`. http_ops.rs:2031 confirms the advisory lock key is `hashtextexte",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_chat_skill_routing.rs:491",
+   "file": "src/company_os/agent_chat_skill_routing.rs",
+   "line": 491,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let option_key = decision",
+   "explanation": "In openjev mode the selector sets `abstained=true` and loads nothing when the judge's chosen skill has probability <= none_probability, but judge_choice still holds that skill id. The Decision Episode therefore records a recommendation and Automated resolution for a skill that was never loaded, and attributes the terminal outcome to it.",
+   "verify_note": "company_skills/selector.rs:510-520 always sets judge_choice=judged.choice even when the probability filter empties `selected` and abstained becomes true, and build_episode_plan's option_key (line 491) prefers judge_choice over selected_skills, so the recommendation/Automated resolution is recorded against a skill id that was never loaded.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_chat_skill_routing.rs:243",
+   "file": "src/company_os/agent_chat_skill_routing.rs",
+   "line": 243,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "self.warnings.push(",
+   "explanation": "Without the decision-calibration feature, open_decision_episode runs unconditionally from http_companies.rs:5227 and pushes an \"unavailable\" warning even when mode is Off or selection failed (no recommendation). record_terminal_outcome likewise reports outcome_status \"feature_disabled\" for turns that never had routing.",
+   "verify_note": "open_decision_episode (called unconditionally from http_companies.rs around line 5227) and record_terminal_outcome guard their real logic only under #[cfg(feature=\"decision-calibration\")]; with the feature off, the early-return checks on mode/recommendation/episode_id are compiled out, so the function unconditionally pushes the 'unavailable' warning (line 243) or reports outcome_status 'feature_di",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_chat_skill_routing.rs:556",
+   "file": "src/company_os/agent_chat_skill_routing.rs",
+   "line": 556,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "outcome_horizon_at: now + Duration::milliseconds(1),",
+   "explanation": "The outcome horizon is set 1ms after opening, the minimum that passes the `horizon > opened_at` validation. This makes the Mature-before-horizon guard meaningless and contradicts the terminal_outcome comment that mature evidence may be added later \"at the episode's declared horizon\".",
+   "verify_note": "crates/company-os-core/src/decision_episode.rs:348-349 rejects only outcome_horizon_at <= opened_at, and now + 1ms (line 556) is the minimum value that clears that guard, so the 'mature evidence added later at the horizon' comment (line 601) is undercut by a horizon effectively already past by the time any real outcome is recorded.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_chat_skill_routing.rs:586",
+   "file": "src/company_os/agent_chat_skill_routing.rs",
+   "line": 586,
+   "severity": "low",
+   "category": "misleading",
+   "code": "mode: DecisionMode::Automated,",
+   "explanation": "In Recommend mode the skill is only advisory and never enters the prompt, yet the episode records an Automated Resolve that selects it. The terminal success/failure is then observed against that resolution, which mixes non-applied recommendations into calibration evidence.",
+   "verify_note": "response_json (line 86) and loaded_skills (line 94) only surface guidance to the prompt when mode==AutoLoad, but build_episode_plan (lines 584-590) always resolves DecisionMode::Automated regardless of mode, including the product-default Recommend mode (line 436) where the skill is advisory-only and never enters the prompt.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_definitions.rs:86",
+   "file": "src/company_os/agent_definitions.rs",
+   "line": 86,
+   "severity": "high",
+   "category": "dead-code",
+   "code": "pub fn parse_agent_definition_markdown(raw: &str) -> Result<CompanyAgentDefinition> {",
+   "explanation": "The markdown agent-definition parser and all of its types have no callers outside this file's own tests (checked src/, crates/, tests/, benches/). Yet config/company-os-truth.json and COMPLETE_COMPANY_OS.md advertise it as how markdown agents are defined, so the capability is claimed but no runtime path loads definitions.",
+   "verify_note": "parse_agent_definition_markdown/CompanyAgentDefinition have zero callers outside this file's own #[cfg(test)] module across the snapshot src/ and the live repo's crates/tests/benches (grep found none), yet config/company-os-truth.json:159 and docs/company-os/COMPLETE_COMPANY_OS.md:239 both cite agent_definitions.rs as how markdown agents are defined/parsed. A documented capability with no runtime ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_definitions.rs:152",
+   "file": "src/company_os/agent_definitions.rs",
+   "line": 152,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "let marker = if rest.contains(\"\\n---\\n\") {",
+   "explanation": "A closing delimiter at end of file without a trailing newline (\"...\\n---\") is rejected as \"frontmatter is not closed\", and so is empty frontmatter (\"---\\n---\\n\"), because the marker requires a leading newline and a trailing newline.",
+   "verify_note": "split_frontmatter's closing-marker search (line 152) requires the literal 5-char substring '\\n---\\n' (or CRLF variant), so a file ending '...\\n---' with no trailing newline, or an immediately-closed '---\\n---\\n', both fail to contain that marker and are rejected as 'not closed' even though a human would read them as valid or empty frontmatter.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_file_leases.rs:522",
+   "file": "src/company_os/agent_file_leases.rs",
+   "line": 522,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "lock_path(&mut tx, company_id, &key).await?;",
+   "explanation": "renew takes the lease row lock (SELECT ... FOR UPDATE) before the per-path advisory lock, while acquire/acquire_rename take the advisory lock first and then row-lock expired rows in reap_expired. A renew racing an acquire at the TTL boundary is a real deadlock: each transaction's now() judges expiry differently, so one holds the row and the other holds the advisory lock. Postgres then aborts one side, despite the module's lock-ordering claims.",
+   "verify_note": "renew() row-locks via SELECT...FOR UPDATE (lines 506-516) before taking the per-path advisory lock at line 522, while acquire()/acquire_rename() take the advisory lock first (lines 215/384) then reap_expired's UPDATE row-locks any row it judges expired by its own now(). A renew and a concurrent acquire straddling the TTL boundary can each hold one lock while waiting on the other, which Postgres re",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_file_leases.rs:5",
+   "file": "src/company_os/agent_file_leases.rs",
+   "line": 5,
+   "severity": "low",
+   "category": "misleading",
+   "code": "//! Concurrency is settled transactionally: every mutation serializes on a",
+   "explanation": "release() never takes the per-path advisory lock, and renew() takes it only after its row lock. The claim at lines 23-24 that the next mutation on a path receipts expiry is also wrong: only acquire and acquire_rename call reap_expired.",
+   "verify_note": "release() (lines 557-589) never calls lock_path, and renew() (line 522) calls it only after its row lock; reap_expired, which performs the expiry-receipting the doc (lines 23-24) attributes to 'the next mutation on that path', is called only from acquire (line 216) and acquire_rename (line 384), never from renew or release.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_file_leases.rs:34",
+   "file": "src/company_os/agent_file_leases.rs",
+   "line": 34,
+   "severity": "low",
+   "category": "misleading",
+   "code": "//! Not yet registered on a live agent tool surface: the",
+   "explanation": "This is stale: acquire, acquire_rename, release and active_lease are called from workspace_files.rs, which is mounted in http_api.rs, and from workspace_hashline.rs, which vcs_broker invokes. The module is on a live surface.",
+   "verify_note": "workspace_files.rs calls acquire/release/acquire_rename/active_lease (lines 170-342) and its router is merged into the live HTTP surface at http_api.rs:81; workspace_hashline.rs (consumed by vcs_broker.rs) also imports these functions. The 'not yet registered on a live agent tool surface' comment no longer reflects the code.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_file_leases.rs:297",
+   "file": "src/company_os/agent_file_leases.rs",
+   "line": 297,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "let expires_at = Utc::now() + Duration::seconds(request.ttl_seconds);",
+   "explanation": "Expiry is computed from the application clock, but every liveness check (reap_expired, renew, active_lease_tx) compares it against the database's transaction-start now(). App/DB clock skew therefore silently lengthens or shortens every lease.",
+   "verify_note": "expires_at is computed from Rust's Utc::now() (line 297), while reap_expired's UPDATE (line 181), renew's SELECT (line 510), and active_lease_tx's SELECT (line 619) all compare against Postgres's now(), so app/DB clock skew silently shifts effective lease lifetime without detection.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

@@ -1,0 +1,84 @@
+{
+  "batch": "b025",
+  "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+  "results": [
+    {
+      "id": "src/coder_assistant/renderer.rs:1",
+      "status": "DECISION",
+      "change": "Left DifferentialRenderer/MarkdownRenderer (re-exported pub API in mod.rs/lib.rs) and SynchronizedOutput/EditorComponent/ToolCallRenderer (pub, reachable via `pub mod renderer`, but not curated re-exports) in place; removed only the private, zero-read `last_render` field/write as a safe vestigial-dead-code cleanup (see separate note in results list, no id since it wasn't a listed finding line but is part of this finding's evidence).",
+      "invariant": "Deleting the whole module or its pub types is a public-API-removal decision, not a private-item cleanup, and is out of scope for an autonomous minimal fix per policy (\"Unwired features or public API: DECISION\").",
+      "note": "Options for an owner: (a) delete renderer.rs entirely and drop the re-exports in mod.rs/lib.rs since nothing in src/crates/tests calls DifferentialRenderer, MarkdownRenderer, SynchronizedOutput, EditorComponent or ToolCallRenderer; (b) keep it as intentional scaffolding for a future TUI/editor feature -- in that case the concrete bugs in it (findings :271, :307, :390, :449, all in this same batch) are already fixed so it is correct if/when wired up. I did remove the private `last_render` field on DifferentialRenderer (written in flush(), never read anywhere) as a minimal, safe deletion since it is a private item with zero references, independent of the larger module-deletion question."
+    },
+    {
+      "id": "src/coder_assistant/renderer.rs:271",
+      "status": "FIXED",
+      "change": "Changed the H1 arm's format string from `\"\\n{}}}\"` (stray literal `}`) to `\"\\n{}\\n\"`, and added the missing trailing `\\n` to the H2 and H3 arms in `MarkdownRenderer::render`, so headings no longer glue onto the next line.",
+      "invariant": "Assumes `render`'s only contract is producing readable terminal-formatted text with one heading per output line; no caller parses the previous (buggy) exact byte layout.",
+      "note": "Verified no callers anywhere in src/crates/tests reference MarkdownRenderer, so no caller-compat risk from this text-shape change."
+    },
+    {
+      "id": "src/coder_assistant/renderer.rs:307",
+      "status": "FIXED",
+      "change": "In `MarkdownRenderer::strip`, moved the `\"- \"`/`\"* \"` bullet check ahead of the blanket `*`-removal so bullets are recognized before their marker is stripped, and added the missing trailing `\\n` to the H1/H2/H3 arms so headings don't glue onto the next line.",
+      "invariant": "Assumes bullet lines and heading lines are mutually exclusive per line (true, since both checks are on `strip_prefix` of the same line) and that inline `*`/`**`/backtick stripping should still apply inside bullet text (preserved via the same `.replace(...)` chain applied to `rest`).",
+      "note": "Verified no callers anywhere in src/crates/tests reference MarkdownRenderer, so no caller-compat risk from this behavior fix."
+    },
+    {
+      "id": "src/coder_assistant/renderer.rs:390",
+      "status": "FIXED",
+      "change": "`EditorComponent::backspace` now finds the previous char boundary via `crate::text_boundary::floor_char_boundary(&self.content, self.cursor_pos - 1)` instead of blindly decrementing by 1 byte, so it removes the whole char before the cursor and never panics on a multibyte boundary. Also changed move_cursor to clamp movement to UTF-8 boundaries (ceil for forward, floor for backward), since arbitrary byte deltas otherwise left the cursor inside a character and caused delete/insert/current_word to panic.",
+      "invariant": "cursor_pos remains a UTF-8 boundary after construction, insertion, backspace, and cursor movement; signed movement is saturating and clamped to the content length.",
+      "note": "Used the repo's existing `crate::text_boundary` helper (already used the same way in this same file's sibling module, session.rs:562) per AGENTS.md's UTF-8 byte-offset-slicing rule."
+    },
+    {
+      "id": "src/coder_assistant/renderer.rs:449",
+      "status": "FIXED",
+      "change": "Replaced the stale `pi_read`/`pi_write`/`pi_edit`/`pi_bash`/`pi_grep`/`pi_find`/`pi_ls` completion strings in `get_completions` with the current builtin tool names `read`/`write`/`edit`/`bash`/`grep`/`find`/`ls`, matching `AgentLoop::normalize_builtin_tool_name` and the tool names registered in schemas.rs.",
+      "invariant": "Assumes the completion list should mirror the live builtin tool namespace; no test or caller asserts on the old `pi_*` strings.",
+      "note": "Confirmed via grep that AgentLoop::normalize_builtin_tool_name (agent_loop.rs) and ToolRegistry::register_default_tools (schemas.rs) both use the plain names, not the `pi_*` prefix."
+    },
+    {
+      "id": "src/coder_assistant/schemas.rs:302",
+      "status": "FIXED",
+      "change": "Changed the read tool's description from \"Read file contents. Supports text files and images.\" to \"Read file contents. Supports UTF-8 text files only.\", matching the actual behavior of the executor.",
+      "invariant": "Assumes no caller/test matches on the literal old description string (confirmed via grep: none do); the description is documentation text only and does not affect validation logic.",
+      "note": "Confirmed read_text_file_capped (tools.rs) rejects any non-UTF-8 byte sequence via String::from_utf8, so binary image formats are in fact not supported."
+    },
+    {
+      "id": "src/coder_assistant/schemas.rs:531",
+      "status": "DECISION",
+      "change": "No change made.",
+      "invariant": "`to_openai_functions` is `pub fn` on a `pub struct` with zero callers anywhere in src/crates/tests; per fix policy, unwired public API is a DECISION item, not an autonomous delete-or-fix.",
+      "note": "Options for an owner: (a) delete it since nothing calls it; (b) fix it to be a correct OpenAI-function-calling serializer by adding `tool.required` into the emitted `parameters` object and renaming `ParameterSchema::enum_values` to serialize as `enum` (via `#[serde(rename = \"enum\")]`) -- note the rename would also change ToolSchema's own JSON wire format wherever it's serialized elsewhere, so it needs a cross-file check of all `ParameterSchema`/`ToolSchema` serialization consumers before changing it; (c) leave as-is (currently unused, so the bugs are latent, not live)."
+    },
+    {
+      "id": "src/coder_assistant/session.rs:284",
+      "status": "FIXED",
+      "change": "save() now writes the session JSON to a `<id>.json.tmp` temp file, hardens its permissions to 0o600 on unix, then renames it over the real path -- mirroring the existing tmp+rename pattern in auth.rs's ApiKeyStore::persist and the 0o600 permission-hardening pattern in credential_vault.rs::create. Temp files use UUID names and create_new; write/sync/rename errors trigger best-effort temp-file cleanup, with cleanup failures logged.",
+      "invariant": "Temp and final files share a directory for atomic same-filesystem rename; Unix creation mode is 0600; UUID plus create_new avoids collision/overwrite of another temp file.",
+      "note": "A crash between the temp write and rename leaves an orphaned `.json.tmp` file with no cleanup, same accepted risk profile as the auth.rs sibling pattern this mirrors; not fixed further to stay minimal. Could not run cargo/tests per harness rules, so this is unverified by compilation."
+    },
+    {
+      "id": "src/coder_assistant/session.rs:249",
+      "status": "FIXED",
+      "change": "delete() removes the authoritative JSON before attempting sidecar cleanup; a JSON removal failure logs and returns false without first deleting dialogue data. Sidecar removal failures are also logged and return false while retaining in-memory state for retry.",
+      "invariant": "The JSON file is authoritative; not-found is an expected unsaved/already-removed case, while other filesystem failures remain visible and leave the session in memory.",
+      "note": "Did not change the function to return Result/propagate the error since that would be a signature change; only in-file test callers exist today (grep confirmed), so a signature change was possible but was avoided to keep the fix minimal per policy guidance to keep genuinely best-effort operations best-effort while logging with context."
+    },
+    {
+      "id": "src/coder_assistant/session.rs:369",
+      "status": "FIXED",
+      "change": "load_all() now logs a tracing::warn! with the session id and the SessionError whenever self.load(&session_id) fails, instead of silently discarding it via `let _ = ...`, while still returning Ok with whatever sessions loaded successfully.",
+      "invariant": "Assumes load_all()'s best-effort \"load what parses, skip what doesn't\" contract is intentional (directory scan over possibly-corrupt files) and should not be turned into a hard failure; grep found zero callers of load_all anywhere, so no downstream code depends on its exact return shape.",
+      "note": "Did not change the Result<Vec<&Session>, SessionError> signature to also report partial failures, since that would be a larger API change for a currently-uncalled function; logging makes skipped/corrupted sessions operator-visible instead of silently vanishing."
+    },
+    {
+      "id": "src/coder_assistant/session.rs:481",
+      "status": "DECISION",
+      "change": "No change made.",
+      "invariant": "ProjectContext (with load_from_dir/build_index/to_prompt) is `pub struct`/`pub fn` reachable via `pub mod session`, with zero callers anywhere in src/crates/tests; per fix policy, unwired public API is a DECISION item.",
+      "note": "Options for an owner: (a) delete ProjectContext entirely since nothing uses it; (b) fix the exclude-pattern bug (scan_directory's `path_str.contains(p)` check on \"target/\" and \".git/\" never matches the directory's own path since it lacks a trailing slash, so one extra readdir happens on those directories before their *contents* get filtered on the recursive call -- not a deep recursion into them, but still a wasted listing) and wire it in as real project-context tooling; (c) leave as unused scaffolding. Left as-is per the public-API DECISION rule; did not fix the exclude-pattern bug either since it is inseparable from the wiring decision for this dead struct."
+    }
+  ],
+  "compile_risks": "Not compiled per handoff cadence. UTF-8 movement uses crate::text_boundary::{floor_char_boundary, ceil_char_boundary}; verify the signed delta handling and helper signatures in the prescribed compile. Session save uses OpenOptionsExt::mode on Unix, UUID temp paths, and same-directory rename; filesystem behavior outside Unix was not runtime-verified."
+}

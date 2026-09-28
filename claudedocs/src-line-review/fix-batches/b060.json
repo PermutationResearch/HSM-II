@@ -1,0 +1,30 @@
+{
+ "id": "b060",
+ "files": [
+  "src/company_os/http_onboarding.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/http_onboarding.rs:946",
+   "file": "src/company_os/http_onboarding.rs",
+   "line": 946,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let mut slug = req.slug.unwrap_or_else(|| {\n        display_name\n            .to_ascii_lowercase()\n            .chars()\n            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })\n            ...",
+   "explanation": "When the client supplies `slug` explicitly it is used verbatim (only the empty-string fallback to \"company\" is applied), bypassing the lowercase/alphanumeric/hyphen normalization the auto-derived path applies; `companies.slug` has only a UNIQUE constraint in the schema (no format CHECK), so an attacker-controlled slug with arbitrary characters, case, or length is persisted as the tenant's durable identifier.",
+   "verify_note": "Code matches at line 946; req.slug, when present, is bound verbatim into the companies INSERT (line 1113) with zero normalization, and the `companies` table (migrations/20250401120000__company_os.sql) defines slug as only `TEXT NOT NULL UNIQUE` -- no CHECK constraint exists on it (format CHECKs found in the repo apply to unrelated tables like company_workflow_definitions/company_shared_package/com",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/http_onboarding.rs:737",
+   "file": "src/company_os/http_onboarding.rs",
+   "line": 737,
+   "severity": "low",
+   "category": "copy-paste",
+   "code": "if t.contains(\"refund\") {\n        rules.push(OnboardPolicyDraft {\n            action_type: \"refund\".into(),\n            ...\n            amount_min: Some(0.0),",
+   "explanation": "This unconditionally appends a second 'refund' policy rule (amount_min=0.0) whenever the transcript mentions \"refund\", even for verticals (e.g. ecommerce) whose template_defaults already contains its own 'refund' rule with a different amount_min (100.0); normalize_onboarding_draft's dedup key includes amount_min/amount_max, so both overlapping rules survive and are inserted as separate policy_rules rows for the same company/action_type instead of being merged.",
+   "verify_note": "Code matches at line 737; ecommerce's template_defaults refund rule uses amount_min=Some(100.0) while the transcript-triggered rule uses Some(0.0), and normalize_onboarding_draft's dedup key (action_type + amount_min.to_bits() + amount_max.to_bits()) treats them as distinct, so both admin_required rows are inserted. Traced evaluate_policy's ORDER BY (blocked/admin_required/else, then amount_min DE",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

@@ -1,0 +1,163 @@
+{
+ "id": "b007",
+ "files": [
+  "src/autocontext/distillation.rs",
+  "src/autocontext/harness.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/autocontext/distillation.rs:128",
+   "file": "src/autocontext/distillation.rs",
+   "line": 128,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let result = local_llm.generate(prompt).await;",
+   "explanation": "route_query ignores result.timed_out on the local path and on the frontier-fallback path (line 149), so a failed call returns Ok with \"\" or the synthetic \"[FALLBACK: ...]\" text as if it were a model answer.",
+   "verify_note": "distillation.rs:128 confirmed (and the frontier-fallback at line 149); `result.timed_out` is never checked in route_query, and ollama_client.rs shows generate() can legitimately return `text: \"[FALLBACK: ...]\"` (e.g. line 779) on failure, which route_query would then return as Ok(...) indistinguishable from a real answer.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/distillation.rs:278",
+   "file": "src/autocontext/distillation.rs",
+   "line": 278,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "// Extract output from successful artifacts",
+   "explanation": "The filter keeps every ToolOutput and LlmResponse, but the harness also pushes artifacts from attempts that failed their success criteria (harness.rs:94). Rejected retry outputs therefore leak into fine-tuning data.",
+   "verify_note": "distillation.rs:278 confirmed; the artifact filter keeps all ToolOutput/LlmResponse regardless of run success, and harness.rs:94 confirms artifacts from attempts that failed their own success-criteria check are pushed into the same `artifacts` vec before a step's later retry may succeed, so those rejected outputs flow into export_training_data.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/distillation.rs:159",
+   "file": "src/autocontext/distillation.rs",
+   "line": 159,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "ModelTier::Auto => {",
+   "explanation": "select_tier never returns Auto, as the arm's own comment admits, so this branch is unreachable.",
+   "verify_note": "distillation.rs:159 confirmed; select_tier's only two return paths are Local and Frontier, and the Auto match arm in route_query carries its own comment admitting 'Auto delegates to select_tier which never returns Auto', making that branch unreachable by construction.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/distillation.rs:185",
+   "file": "src/autocontext/distillation.rs",
+   "line": 185,
+   "severity": "low",
+   "category": "security",
+   "code": "let url = \"https://api.anthropic.com/v1/messages\";",
+   "explanation": "call_frontier posts directly to provider APIs with an env key, bypassing the model gateway's budget, spend recording and redaction that OllamaClient applies. It has no production callers today but is publicly re-exported.",
+   "verify_note": "distillation.rs:185 confirmed; call_frontier posts directly to the provider API with an env-sourced key, bypassing model_gateway's budget/spend/redaction machinery seen in registry.rs, and grep confirms zero production callers today while DistillationRouter/FrontierConfig are re-exported publicly from both autocontext/mod.rs and lib.rs.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/distillation.rs:245",
+   "file": "src/autocontext/distillation.rs",
+   "line": 245,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": ".unwrap_or(\"\")",
+   "explanation": "A 2xx response whose first content block is not text (thinking or tool_use), or with an unexpected shape, returns Ok(\"\"). route_query then skips the local fallback.",
+   "verify_note": "distillation.rs:245 confirmed (anthropic branch; openai mirrors it at 249); `body[\"content\"][0][\"text\"].as_str().unwrap_or(\"\")` returns Ok(String::new()) for any 2xx response whose first block isn't plain text, and route_query treats that Ok as success, skipping the local fallback.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/distillation.rs:272",
+   "file": "src/autocontext/distillation.rs",
+   "line": 272,
+   "severity": "low",
+   "category": "misleading",
+   "code": "// Extract input from strategy description + step descriptions",
+   "explanation": "The input contains only the scenario and strategy description; step descriptions are never included.",
+   "verify_note": "distillation.rs:272 confirmed; export_training_data's `input` is built solely from `gen.scenario` and `run.strategy.description` (line ~272-275) -- `run.strategy.steps` is never referenced, so step descriptions never make it into the training input.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/distillation.rs:313",
+   "file": "src/autocontext/distillation.rs",
+   "line": 313,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// Save router config to disk.",
+   "explanation": "to_json only builds and returns a JSON value; nothing is written to disk.",
+   "verify_note": "distillation.rs:313 confirmed; to_json() only builds and returns a serde_json::Value with no file I/O anywhere in its body, contradicting its own doc comment.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/harness.rs:24",
+   "file": "src/autocontext/harness.rs",
+   "line": 24,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "pub step_timeout_secs: u64,",
+   "explanation": "The field is documented as 'Timeout per step in seconds' but is never applied, so tool and LLM steps run without any harness timeout.",
+   "verify_note": "harness.rs:24 confirmed; grep shows step_timeout_secs is only set (line 42) and asserted in a test (line 353) -- execute()/execute_step() never wrap tool or LLM calls in any timeout using this field, so it does nothing despite its doc comment.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/harness.rs:65",
+   "file": "src/autocontext/harness.rs",
+   "line": 65,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let max_retries = if step.max_retries > 0 {",
+   "explanation": "A step that explicitly sets max_retries = 0 still gets 2 retries, so side-effecting tool steps cannot opt out of re-execution.",
+   "verify_note": "harness.rs:65 confirmed; `if step.max_retries > 0 { step.max_retries } else { self.default_max_retries }` means an explicit max_retries:0 falls through to the default of 2 instead of disabling retries, so a step author cannot opt a side-effecting bash/write_file step out of re-execution -- a real idempotency risk, not just cosmetic.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/harness.rs:153",
+   "file": "src/autocontext/harness.rs",
+   "line": 153,
+   "severity": "medium",
+   "category": "security",
+   "code": "let result = tool_registry.execute(call).await;",
+   "explanation": "Tool names come straight from parsed LLM output (the prompt offers bash and write_file), and the scenario is the user's chat message (enhanced_agent tick), yet no allowlist or approval gate applies outside a gateway scope. The same side-effecting strategy is also re-executed by the analyst, then Integration validation, then up to N Staged scenarios, and on each retry.",
+   "verify_note": "harness.rs:153 confirmed; ToolRegistry::execute's sealed_tool_policy_refusal only runs `if let Some(gateway)=peek_active()` (registry.rs:2544), and execute_inner's other gates (model_profile_permitted=Operational allow-all, credential_boundary allow-all when HSM_CREDENTIAL_BOUNDARY unset, HarnessPolicyGate isolation deny only for Subagent+Isolated envelopes) all default open; the AutoContext ToolC",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/harness.rs:259",
+   "file": "src/autocontext/harness.rs",
+   "line": 259,
+   "severity": "medium",
+   "category": "security",
+   "code": "let resolved = self.resolve_template(&json_str, context);",
+   "explanation": "Placeholders are substituted into serialized JSON without escaping, so a context value like `x\",\"path\":\"/etc` injects extra tool parameters. A value containing a quote that breaks the JSON silently falls back to the unresolved literal `{{query}}` params.",
+   "verify_note": "harness.rs:259 confirmed. resolve_template does raw string substitution into a serialized JSON string before reparsing; a value like `x\",\"path\":\"/etc` turns `{\"query\":\"{{query}}\"}` into valid JSON with an injected `path` key, and any substitution that instead breaks JSON syntax falls back to `v.clone()` (the original unresolved template) via `unwrap_or_else`.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/harness.rs:215",
+   "file": "src/autocontext/harness.rs",
+   "line": 215,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "let _content_lower = artifact.content.to_lowercase();",
+   "explanation": "This lowercases the entire artifact under a 'Quick keyword check first' comment, but the value is never used and no keyword check against the content exists.",
+   "verify_note": "harness.rs:215 confirmed; `_content_lower` is computed and immediately discarded (underscore-prefixed, never read), and the two heuristic checks that follow only inspect `criteria_lower` (the success_criteria text), not the artifact content, so no keyword check against content exists despite the comment.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/harness.rs:238",
+   "file": "src/autocontext/harness.rs",
+   "line": 238,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "answer.contains(\"YES\")",
+   "explanation": "The judge verdict is a substring test, so replies like \"NO, not YES\" or \"YESTERDAY...\" count as a pass.",
+   "verify_note": "harness.rs:238 confirmed; check_success_criteria's LLM-judge path is a bare `answer.contains(\"YES\")`, so any non-conforming reply containing that substring (e.g. 'NO, not YES') would be misjudged, though this requires the LLM to deviate from the explicit 'only YES or NO' instruction.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/autocontext/harness.rs:282",
+   "file": "src/autocontext/harness.rs",
+   "line": 282,
+   "severity": "low",
+   "category": "misleading",
+   "code": "Example: {{\\\"query\\\": \\\"test input\\\", \\\"expected\\\": \\\"test output\\\"}}\\n\\",
+   "explanation": "ScenarioBuilder asks the LLM for expected outputs, but validate_staged never compares them. A staged scenario passes whenever the harness completes, whatever the output.",
+   "verify_note": "harness.rs:282 confirmed; validate_staged (validation.rs:271-317) only checks `result.success`/`steps_completed` from harness.execute and never reads any 'expected' field, so a Staged scenario passes purely on step completion regardless of the LLM-proposed expected output.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

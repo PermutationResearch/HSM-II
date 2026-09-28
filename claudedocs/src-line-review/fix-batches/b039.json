@@ -1,0 +1,206 @@
+{
+ "id": "b039",
+ "files": [
+  "src/company_os/business_data.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/business_data.rs:159",
+   "file": "src/company_os/business_data.rs",
+   "line": 159,
+   "severity": "high",
+   "category": "security",
+   "code": "verify_company(pool, company_id).await?;",
+   "explanation": "The business-data summary GET checks only that the company exists; it has no company principal check. Any holder of the shared transport bearer can read any tenant's sources, config_summary, sync errors/actors, definitions and analytics connection_ref, while the sibling `list_entities` requires `require_company_read_principal_tx` plus an entity read permission.",
+   "verify_note": "get_business_data_summary calls only verify_company (existence check); the sibling list_entities in the same file requires require_company_read_principal_tx plus an entity-read permission, and no router-level layer fills the gap, so any shared-bearer holder can read another tenant's sources, config_summary, and sync data.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/business_data.rs:285",
+   "file": "src/company_os/business_data.rs",
+   "line": 285,
+   "severity": "high",
+   "category": "security",
+   "code": "Some(source_id) => Some(source_id),",
+   "explanation": "The `source_id` from the caller is used as-is, with no check that it exists or belongs to `company_id`. The FKs are single-column (`REFERENCES company_business_sources(id)`), so a caller can attach this company's sync run, products, orders and customer mirror rows to another tenant's source, and deleting that source cascades into this tenant.",
+   "verify_note": "record_sync_run never validates body.source_id against company_id; the FK on source_id is single-column (company_business_sources(id)), and company_customer_source_records.source_id is ON DELETE CASCADE (migration 20260904070000), so a caller-supplied foreign source_id binds this tenant's rows to another tenant's source and can be cascade-deleted by it.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/business_data.rs:225",
+   "file": "src/company_os/business_data.rs",
+   "line": 225,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "&source[\"id\"].to_string(),",
+   "explanation": "`source[\"id\"]` is a serde_json `Value::String`, so `.to_string()` produces the JSON literal with its quote characters (for example `\"\\\"3f2c...\\\"\"`), and that value is stored as governance_events.subject_id. The receipt can never be joined or looked up by the real UUID text.",
+   "verify_note": "source[\"id\"] is a JSON String Value; .to_string() serializes it with embedded quote characters, and that raw string is bound as the &str subject_id in record_governed_receipt_tx (tool_catalog.rs:213-243), so the receipt can't be looked up by the bare UUID.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/business_data.rs:302",
+   "file": "src/company_os/business_data.rs",
+   "line": 302,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "json!({ \"created_from\": \"sync_run\" }),",
+   "explanation": "When a sync run arrives without source_id, `upsert_source_tx` runs ON CONFLICT (company_id, source_kind, name) DO UPDATE with `sync_mode='connector'`, status healthy/error, and `config_summary={created_from:sync_run}`. That silently overwrites an operator-configured source's sync_mode and config_summary on every such sync.",
+   "verify_note": "Confirmed: the sourceless upsert_source_tx call runs ON CONFLICT (company_id, source_kind, name) DO UPDATE overwriting sync_mode/status/config_summary; both handlers default an unset name to source_kind, so a collision with an operator-named source is plausible.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/business_data.rs:342",
+   "file": "src/company_os/business_data.rs",
+   "line": 342,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "SET status = CASE WHEN $3 = 'failed' THEN 'error' ELSE status END,",
+   "explanation": "When `source_id` is supplied, a successful sync never clears an earlier 'error' status, so the source stays 'error' forever. The no-source_id path does reset it to 'healthy' through the upsert, so the two paths disagree.",
+   "verify_note": "Confirmed asymmetry: with source_id supplied, the CASE only ever sets status to 'error', never back to 'healthy' on success, while the no-source_id upsert path does reset to 'healthy' \u2014 a source stuck in 'error' never self-heals through the source_id path.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/business_data.rs:356",
+   "file": "src/company_os/business_data.rs",
+   "line": 356,
+   "severity": "medium",
+   "category": "copy-paste",
+   "code": "let sync_run_id = sync_run[\"id\"].to_string();",
+   "explanation": "This repeats the Value::to_string bug: the sync-run receipt's subject_id is stored with embedded JSON quotes rather than as the bare UUID.",
+   "verify_note": "Identical bug confirmed at line 356: sync_run[\"id\"].to_string() feeds the same broken subject_id path as finding 0.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/business_data.rs:496",
+   "file": "src/company_os/business_data.rs",
+   "line": 496,
+   "severity": "medium",
+   "category": "copy-paste",
+   "code": "let definition_id = definition[\"id\"].to_string();",
+   "explanation": "This repeats the Value::to_string bug: the definition receipt subject_id includes literal quote characters, so it will not match the definition id.",
+   "verify_note": "Identical bug confirmed at line 496: definition[\"id\"].to_string() feeds the same broken subject_id path.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/business_data.rs:694",
+   "file": "src/company_os/business_data.rs",
+   "line": 694,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "order_revenue * 1.08,",
+   "explanation": "The 'next_30d_revenue' forecast is all-time order revenue (`load_order_revenue` has no date window) multiplied by a hardcoded 8% 'growth placeholder', persisted with a fixed confidence of 0.66. The result is a fabricated number stored as a forecast signal.",
+   "verify_note": "Confirmed: load_order_revenue has no date filter (all-time), and that figure is multiplied by a hardcoded 1.08 with fixed 0.66 confidence and persisted as a 'next_30d_revenue' forecast signal.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/business_data.rs:883",
+   "file": "src/company_os/business_data.rs",
+   "line": 883,
+   "severity": "medium",
+   "category": "copy-paste",
+   "code": "let store_id = store[\"id\"].to_string();",
+   "explanation": "This repeats the Value::to_string bug: the analytics-store receipt subject_id is the quoted JSON string, not the UUID.",
+   "verify_note": "Identical bug confirmed at line 883: store[\"id\"].to_string() feeds the same broken subject_id path.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/business_data.rs:1294",
+   "file": "src/company_os/business_data.rs",
+   "line": 1294,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "ON CONFLICT (company_id, external_ref) WHERE external_ref IS NOT NULL DO UPDATE SET",
+   "explanation": "When no mirror row exists, the per-source external_id is used as the company-wide canonical key. Two different sources that both use id '1' for different customers (CRM vs ERP) collapse into one canonical customer, and the second source's mirror binds to the wrong entity.",
+   "verify_note": "Confirmed: on a mirror miss, resolve_canonical_customer upserts company_customers keyed solely by (company_id, external_ref), so identical external ids from two different sources collapse into one canonical customer.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/business_data.rs:210",
+   "file": "src/company_os/business_data.rs",
+   "line": 210,
+   "severity": "low",
+   "category": "security",
+   "code": "body.connector_id,",
+   "explanation": "The `connector_id` from the caller is written into company_business_sources without checking that the connector belongs to `company_id`. The FK only references `company_connectors(id)`, so a source can point at another tenant's connector.",
+   "verify_note": "Confirmed: body.connector_id is passed unchecked into upsert_source_row_tx; the connector FK is ON DELETE SET NULL so impact is a dangling cross-tenant reference, not cascading loss.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/business_data.rs:415",
+   "file": "src/company_os/business_data.rs",
+   "line": 415,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"ingested_counts\": entity_counts,",
+   "explanation": "The response labels `entity_counts` as 'ingested_counts', but that value is the caller-supplied counts merged with the counts actually ingested, so claimed-but-not-ingested numbers are reported as ingested.",
+   "verify_note": "Confirmed: merge_counts adds the caller-supplied body.entity_counts on top of the real ingested counts for all six keys, so unverified caller-claimed numbers flow into the 'ingested_counts' response field.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/business_data.rs:520",
+   "file": "src/company_os/business_data.rs",
+   "line": 520,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// Compute and persist the deterministic quality checks. Shared by the manual",
+   "explanation": "This doc paragraph belongs to compute_quality_checks but sits on gather_quality_checks, whose next paragraph says it 'persists nothing'. Line 679 has the same orphaned paragraph on gather_analytics_signals.",
+   "verify_note": "Confirmed: the 'Compute and persist...' doc sits on gather_quality_checks, whose own next paragraph says it persists nothing; the identical mis-pasted paragraph recurs at line 679 on gather_analytics_signals.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/business_data.rs:700",
+   "file": "src/company_os/business_data.rs",
+   "line": 700,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"requires_live_data\": metrics.orders > 0",
+   "explanation": "`requires_live_data` is true exactly when live order data is present and false when it is missing, which inverts what the flag name says.",
+   "verify_note": "Confirmed as written: requires_live_data = metrics.orders > 0 is true exactly when live data exists and false for the pure placeholder case, inverted from the name.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/business_data.rs:924",
+   "file": "src/company_os/business_data.rs",
+   "line": 924,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "\"SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, name, email, segment, status, lifetime_value, updated_at FROM company_customers WHERE com",
+   "explanation": "The customers listing projects `company_customers.external_id`, but since the source-records split nothing in src writes that column; ingest and intake write `external_ref`. Every newly ingested customer is therefore listed with a null external id.",
+   "verify_note": "Confirmed: every canonical company_customers INSERT in this file writes external_ref, never external_id, so the customers listing's external_id column (line 924) is always null for ingested customers.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/business_data.rs:1722",
+   "file": "src/company_os/business_data.rs",
+   "line": 1722,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// Transaction-bound core of `upsert_quality_check`, so an admitted route can commit this work in",
+   "explanation": "The doc says `upsert_quality_check` 'remains a pool wrapper so every existing caller is unchanged', but no such function exists anywhere in src. The same stale claim about `insert_analytics_signal` appears at line 1756.",
+   "verify_note": "Confirmed by grep: neither `fn upsert_quality_check` nor `fn insert_analytics_signal` (without _tx) exist anywhere in src, so both doc comments describe a pool-wrapper function that doesn't exist.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/business_data.rs:1768",
+   "file": "src/company_os/business_data.rs",
+   "line": 1768,
+   "severity": "low",
+   "category": "misleading",
+   "code": "VALUES ($1,$2,$3,$4,$5,$6,now() - interval '30 days', now(), $7)",
+   "explanation": "Every signal is stamped with a 30-day window, but none of the metrics behind it (all-time revenue, all-time ticket and inventory counts) is restricted to 30 days. The stored window misstates what the signal measured.",
+   "verify_note": "Confirmed: insert_analytics_signal_tx always stamps a 30-day window, but load_quality_metrics/load_order_revenue behind it have no date predicates at all.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/business_data.rs:2273",
+   "file": "src/company_os/business_data.rs",
+   "line": 2273,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "async fn repeated_sourceless_ingest_does_not_multiply_customers(pool: PgPool) {",
+   "explanation": "The test is named for (and documents) the source_id=NULL regression, but `record_sync_run` always upserts a source, so source_id is always Some. The replays resolve through the mirror row, the sourceless path is never exercised, and the test passes regardless of that fix.",
+   "verify_note": "Confirmed: record_sync_run's match block always resolves source_id to Some(...), so ingest never actually runs with source_id=None; the replay-dedup this test proves goes through the (company_id, source_id, external_id) mirror bind, not the sourceless scenario the test name/comment describe.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

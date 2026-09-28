@@ -1,0 +1,76 @@
+{
+  "batch": "b043",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/coding_worker_runtime.rs:690",
+      "verdict": "OK",
+      "note": "The documentation now matches the VendorCli sandbox grants: the clone is read-only to the CLI and scratch_root is writable."
+    },
+    {
+      "id": "src/company_os/coding_worker_runtime.rs:1674",
+      "verdict": "OK",
+      "note": "The vault is opened before the derived clone path is used, the parent workspace is canonicalized under the broker's published root, and any existing target fails closed because no durable lineage/digest attestation is available. This intentionally requires operator cleanup for retries with an existing slug."
+    },
+    {
+      "id": "src/company_os/coding_worker_runtime.rs:2167",
+      "verdict": "OK",
+      "note": "DECISION is justified: the bounded process stages total 14 seconds and leave 5 seconds for local bookkeeping, while vendor MCP evidence can perform up to 512 independent appends with longer database timeouts. The comments no longer promise persistence within this drain budget."
+    },
+    {
+      "id": "src/company_os/coding_worker_runtime.rs:3323",
+      "verdict": "OK",
+      "note": "The task wait is bounded; JoinError is logged; timeout aborts the async reader task. Diagnostic stderr remains best-effort and cannot stall cleanup."
+    },
+    {
+      "id": "src/company_os/coding_worker_runtime.rs:743",
+      "verdict": "OK",
+      "note": "The guard now rejects both path nesting directions before granting the writable scratch tree."
+    },
+    {
+      "id": "src/company_os/coding_worker_runtime.rs:830",
+      "verdict": "OK",
+      "note": "The guard rejects equality and nesting in either direction, preventing the governed workspace from entering the attended clone write set."
+    },
+    {
+      "id": "src/company_os/coding_worker_runtime.rs:1774",
+      "verdict": "OK",
+      "note": "The public function documentation now describes the read-only clone and separate writable scratch tree."
+    },
+    {
+      "id": "src/company_os/coding_worker_runtime.rs:2765",
+      "verdict": "OK",
+      "note": "The HOME comment matches the actual scratch_root/home path and cleanup lifetime."
+    },
+    {
+      "id": "src/company_os/coding_worker_runtime.rs:3990",
+      "verdict": "OK",
+      "note": "The comment now names execute_coding_worker_in_workspace, which contains the host-model-binding validation."
+    },
+    {
+      "id": "src/company_os/colgrep_bridge.rs:80",
+      "verdict": "OK",
+      "note": "NEEDS_CROSS_FILE is valid because the availability probe itself is now bounded but remains synchronous. b081 owns workspace_files.rs; running the projections in spawn_blocking there removes the remaining Tokio-worker blockage."
+    },
+    {
+      "id": "src/company_os/colgrep_bridge.rs:134",
+      "verdict": "OK",
+      "note": "The finding concerns public functions with no in-repository callers. Restoring all three and recording an owner decision follows the handoff's public-API rule."
+    },
+    {
+      "id": "src/company_os/colgrep_bridge.rs:308",
+      "verdict": "OK",
+      "note": "The public compatibility wrapper is restored; zero repository callers do not establish that external users do not depend on it."
+    },
+    {
+      "id": "src/company_os/colgrep_bridge.rs:511",
+      "verdict": "OK",
+      "note": "Both backend command builders now insert `--` before user-controlled query text, and the colgrep argv expectation includes the separator."
+    },
+    {
+      "id": "src/company_os/colgrep_bridge.rs:808",
+      "verdict": "OK",
+      "note": "The direct-child timeout remains bounded, Unix children are placed in a process group and residual group members are terminated before joining output readers, and reader joins retain a five-second bound. A process that deliberately escapes the group can still leave its reader thread detached, but it cannot block the request indefinitely."
+    }
+  ]
+}

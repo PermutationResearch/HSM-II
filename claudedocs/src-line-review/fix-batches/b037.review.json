@@ -1,0 +1,20 @@
+{
+  "batch": "b037",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/attended_session.rs:141","verdict":"OK","note":"O_CLOEXEC is applied at pty master creation, closing the exec inheritance window without a separate fcntl race."},
+    {"id":"src/company_os/attended_session.rs:217","verdict":"OK","note":"The shared slave-open helper now applies O_CLOEXEC to retained and child stdio slave descriptors."},
+    {"id":"src/company_os/attended_session.rs:337","verdict":"OK","note":"DECISION is appropriate: the synchronous public input API has no production callers, and the options explicitly identify removal versus a chosen bounded async/nonblocking contract."},
+    {"id":"src/company_os/attended_session.rs:427","verdict":"OK","note":"DECISION is appropriate for unwired public feature surface; no unrelated deletion was made based only on grep results."},
+    {"id":"src/company_os/attended_session.rs:471","verdict":"OK","note":"Non-interrupted read failures now log context. The report does not claim to add a join/completion seam and records the owner choice to wire or remove this unused public feature."},
+    {"id":"src/company_os/attended_session.rs:570","verdict":"OK","note":"The test had no lease assertion and kernel reuse is nondeterministic; removing it leaves the real-device and live-pty output tests intact."},
+    {"id":"src/company_os/attended_session.rs:594","verdict":"OK","note":"Removed the tautological fd assertion; the existing end-to-end test reads and checks child output on the master."},
+    {"id":"src/company_os/attended_session.rs:598","verdict":"OK","note":"The stale pre_exec claim is removed; the replacement accurately describes what the test exercises."},
+    {"id":"src/company_os/background_jobs.rs:572","verdict":"OK","note":"A per-row savepoint contains SQL and decode failures; rollback plus release restores the outer transaction and lets later candidates run. Savepoint management failures still abort safely."},
+    {"id":"src/company_os/background_jobs.rs:13","verdict":"OK","note":"The module summary now matches landed/failed recovery from an exact landing and lost for uncertain execution."},
+    {"id":"src/company_os/background_jobs.rs:93","verdict":"OK","note":"DECISION is consistent with the handoff rule for unused public APIs; the result records retain-versus-remove options."},
+    {"id":"src/company_os/bead_correlation.rs:423","verdict":"OK","note":"The query filter mirrors the authoritative migration's accepted finished statuses, so unsupported terminal values cannot fill the 200-row candidate page."},
+    {"id":"src/company_os/bead_correlation.rs:402","verdict":"OK","note":"The docs directly above each transaction-bound helper now describe that helper; the overall reconciler behavior remains documented elsewhere."},
+    {"id":"src/company_os/bead_correlation.rs:556","verdict":"OK","note":"The contradictory global-sweep statement is gone; the route comment matches the company-scoped path and separate background sweep."}
+  ]
+}

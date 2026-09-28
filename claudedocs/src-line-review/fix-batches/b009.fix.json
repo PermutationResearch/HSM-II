@@ -1,0 +1,126 @@
+{
+ "batch": "b009",
+ "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+ "results": [
+  {
+   "id": "src/autonomous_team.rs:1140",
+   "status": "FIXED",
+   "change": "BrandContext::load now distinguishes a genuinely missing brand_context.json (fine to default) from an existing file that failed to read/parse, marking the latter's fallback `load_degraded`. save() now bails with an explicit error when `load_degraded` is set instead of silently overwriting the real file with placeholder defaults.",
+   "invariant": "Only a genuinely absent brand_context.json may be treated as 'safe to default and later persist'; a transient read/parse failure on an existing file must never be written back over the real data.",
+   "note": "TeamOrchestrator::save (the only writer, same file) already propagates the new Err via `?`. BrandContext is constructed as a struct literal only inside its own Default impl, so no other call site needed updating."
+  },
+  {
+   "id": "src/autonomous_team.rs:1465",
+   "status": "FIXED",
+   "change": "CampaignStore::load now marks the fallback empty store `load_degraded` when campaigns.json exists but fails to read/parse (vs. genuinely absent), and save() now refuses to write when that flag is set instead of silently wiping real campaign data with an empty store.",
+   "invariant": "save() must never persist an empty store born from a load failure over an existing, currently-unreadable campaigns.json.",
+   "note": "Updated all 5 in-file struct-literal test sites (each `path: None,`) to add the new field. Grep confirms CampaignStore is never constructed as a literal outside this file."
+  },
+  {
+   "id": "src/autonomous_team.rs:77",
+   "status": "FIXED",
+   "change": "read_json_file_capped and its async twin now open with O_NOFOLLOW (refusing to follow a symlink at the open syscall itself) and bound the read via `.take(cap+1).read_to_end()` off the already-open handle, instead of trusting the earlier symlink_metadata stat before reopening by path.",
+   "invariant": "The type/size check and the actual read must operate on the same open file description; re-checking by path after open reintroduces the race.",
+   "note": "Modeled line-for-line on already-existing sibling code in this crate (src/autocontext/storage.rs::read_text_capped, src/company_os/vendor_cli_lane.rs), reusing the already-declared `libc = \"0.2\"` dependency. Hardened both the sync function (cited) and its async twin, since both had the identical TOCTOU."
+  },
+  {
+   "id": "src/autonomous_team.rs:364",
+   "status": "FIXED",
+   "change": "Added a `contains_word_boundary` helper requiring non-alphanumeric (or string-edge) boundaries around a match, and switched the keyword-hit check and the anti-context exclusion check in bid_with_context to use it instead of plain `str::contains`.",
+   "invariant": "A keyword or anti-context word must match as a whole word/phrase, not merely as a substring of an unrelated longer word.",
+   "note": "Same fix as src/autonomous_team.rs:562 (identical root cause, one code change resolves both). Hand-verified boundary math for all cited false positives (pr/process+product+improve+project+present+pricing) \u2014 now correctly rejected while a standalone \"pr\" still matches. Checked existing tests (test_task_routing, test_design_survey_routes_to_hr_not_designer, test_disambiguation_exclusions_cancel_false_positives, test_cold_start_bid_spread_is_wide, test_team_member_bidding) by hand; none depend on the removed false-positive matches. Trade-off: whole-word matching also stops matching plural/inflected forms (e.g. \"wireframe\" no longer matches \"wireframes\"), accepted as inherent to the fix."
+  },
+  {
+   "id": "src/autonomous_team.rs:562",
+   "status": "FIXED",
+   "change": "Same fix as src/autonomous_team.rs:364 (contains_word_boundary helper applied to both the keyword check and the exclusion check).",
+   "invariant": "Same as src/autonomous_team.rs:364.",
+   "note": "Verified char-by-char that ui/build, ux/linux, ip/ship+pipeline, ads/loads, and api/capital are all now rejected (preceding/following char alphanumeric) while genuine standalone occurrences (e.g. \"ui\" in \"homepage ui layout\") still match, per test_design_ui_still_routes_to_designer and test_disambiguation_exclusions_cancel_false_positives."
+  },
+  {
+   "id": "src/autonomous_team.rs:1532",
+   "status": "DECISION",
+   "change": "No change made.",
+   "invariant": "n/a",
+   "note": "campaign_snapshot()/channel_performance_summary() sum every ContentMetric row per content_id with no dedup by measured_at. Correctness depends on an ingestion-semantics decision not derivable from this file alone: (a) if each row is an incremental delta since the last poll, summing as-is is correct; (b) if a row is a periodically re-polled cumulative total (the more common real-world channel-API shape), aggregation should take only the latest row per content_id instead of summing all of them. campaign_snapshot() is also consumed by team_api.rs (outside this batch), so the choice should be made together with that caller. No existing test exercises the same-content-id-recorded-twice case, so nothing constrains the choice today."
+  },
+  {
+   "id": "src/autonomous_team.rs:1549",
+   "status": "NEEDS_CROSS_FILE",
+   "change": "No functional change; added a doc comment on CampaignSnapshot.cost_usd documenting that no cost-ingestion path exists yet, so the field is always 0.0 and cac() derived from it is not a real cost-per-acquisition number.",
+   "invariant": "n/a \u2014 an honest fix needs either a real cost input or a wire-visible 'unavailable' signal, neither of which exists today.",
+   "note": "team_api.rs:645-659 (outside this batch, not editable here) serves this snapshot's cost_usd directly from a GET handler. Making the API honest (e.g. Option<f64>, or a separate cost_tracked flag) is a schema/API decision that must be made together with that handler; building real cost ingestion is out of scope per policy ('do not build the missing feature'). Left the f64 type and 0.0 default unchanged to avoid an uncoordinated wire-format change."
+  },
+  {
+   "id": "src/autonomous_team.rs:1560",
+   "status": "DECISION",
+   "change": "No change made.",
+   "invariant": "n/a",
+   "note": "Confirmed via grep that `.metrics_snapshots.push`, `.content_ids.push`, and `.record_metric(` occur only inside #[test] functions in this file \u2014 no production path ever populates them today, so campaign_snapshot()/extract_dream_patterns() are unreachable with real data. This is an unwired feature (per policy: 'Unwired features or public API: DECISION'): wiring ChannelConnector::fetch_metrics() results into CampaignStore::record_metric()/campaign.content_ids on a schedule is a product decision (sync cadence, ownership, failure handling) beyond a line-level fix."
+  },
+  {
+   "id": "src/autonomous_team.rs:1571",
+   "status": "FIXED",
+   "change": "An exactly-unchanged CTR (ctr_delta == 0.0) now yields a neutral valence of 0.0 and a \"\u2192\" arrow instead of falling into the decline branch (valence -1.0, \"\u2193\").",
+   "invariant": "Neutral/no-change data must not be reported as a decline to the dream advisor's learning pipeline.",
+   "note": "finite_unit_signed (in dream_advisor.rs, unedited) already treats 0.0 as a valid neutral valence contributing zero adjustment, so this is a drop-in behavioral fix. test_dream_pattern_extraction's fixture has a clearly positive CTR delta (0.02\u21920.04), so it is unaffected."
+  },
+  {
+   "id": "src/autonomous_team.rs:529",
+   "status": "FIXED",
+   "change": "Rewrote bid()'s doc comment to state the cold-start weights are NOT identical to the advisor-present case (proactivity/domain weights and the per-hit scale all change too), replacing the previous false 'produces identical weights' claim.",
+   "invariant": "n/a (comment-only change; behavior untouched).",
+   "note": "Per the misleading-text fix policy: changed the comment, not the behavior."
+  },
+  {
+   "id": "src/autonomous_team.rs:585",
+   "status": "FIXED",
+   "change": "Added a comment above the domain_bonus computation clarifying it averages success rate across ALL recorded domains, not filtered to the current task's domain, so the text no longer implies task-specific relevance it doesn't have.",
+   "invariant": "n/a (comment-only change).",
+   "note": "Left the aggregation logic unchanged: making it domain-aware requires inferring the task's domain from free-text task_description against free-form domain_history keys, which is a product/matching decision, not a pure bug fix."
+  },
+  {
+   "id": "src/autonomous_team.rs:1084",
+   "status": "FIXED",
+   "change": "Extracted the placeholder positioning string into a named PLACEHOLDER_POSITIONING const and made to_system_prompt_section() detect it, substituting an explicit '(not yet configured \u2014 this is a placeholder...)' line instead of presenting the placeholder text as the tenant's real positioning.",
+   "invariant": "Placeholder/default brand data must never be indistinguishable from a real, tenant-configured brand in text handed to agents.",
+   "note": "Comparison is an exact string match against the const (also used by Default::default()); a tenant whose real positioning happens to equal that exact literal would still see the placeholder notice \u2014 an accepted, extremely unlikely edge case. test_brand_prompt_section doesn't assert on the Positioning line, so it is unaffected."
+  },
+  {
+   "id": "src/autonomous_team.rs:1325",
+   "status": "FIXED",
+   "change": "Deleted the unused `channel_type: ChannelType` field (and its #[allow(dead_code)]) from LocalFileConnector and stopped storing it in new(); the `channel_type` constructor parameter is kept since it's still used to derive `channel_name`.",
+   "invariant": "n/a (dead private field with zero reads anywhere in src/, crates/, tests/).",
+   "note": "Re-verified zero `.channel_type` read-sites after the edit via grep; only the still-used constructor parameter and the unrelated `test_channel_type_display` test name remain."
+  },
+  {
+   "id": "src/autonomous_team.rs:1333",
+   "status": "FIXED",
+   "change": "LocalFileConnector::new now returns anyhow::Result<Self> and propagates create_dir_all's error (with the target path) via `?` instead of discarding it with `.ok()`.",
+   "invariant": "A directory-creation failure must surface as its own clear error, not manifest later as an unrelated write failure.",
+   "note": "Propagated the signature change to the only caller, TeamOrchestrator::local_connector (now anyhow::Result<LocalFileConnector>), and to the 4 in-file test call sites via `.unwrap()`. Grepped src/, crates/, tests/ for other callers \u2014 none exist outside this file."
+  },
+  {
+   "id": "src/autonomous_team.rs:1365",
+   "status": "FIXED",
+   "change": "Added doc comments on LocalFileConnector's fetch_metrics and read_activity stating that lookback_hours is accepted for trait compatibility but ignored, and that the full file is always returned.",
+   "invariant": "n/a (comment-only change; this dev/test connector's always-return-everything behavior is left as-is, only the silent mismatch with the parameter's implied meaning is fixed).",
+   "note": "No behavior change; targets the misleading silence around the ignored parameter per the misleading-text fix policy."
+  },
+  {
+   "id": "src/autonomous_team.rs:1620",
+   "status": "FIXED",
+   "change": "The 'worst-performing' loop now skips the first min(5, len) items of by_engagement (whatever the top-5 loop already emitted) before taking the bottom 3, so the same content item can never be emitted as both a high- and low-engagement pattern when there are fewer than 8 items.",
+   "invariant": "The top-N and bottom-N pattern sets must be disjoint regardless of list length.",
+   "note": "No existing test exercises a by_engagement list shorter than 8 items, so no test assertions are affected by this change."
+  },
+  {
+   "id": "src/autonomous_team.rs:1759",
+   "status": "FIXED",
+   "change": "route_task now computes each active/idle member's bid exactly once via `.map()` before `.max_by()`, instead of calling bid_with_context (which mixes in fresh random noise) twice per pairwise comparison inside the max_by comparator.",
+   "invariant": "The selected winner must be the argmax of one fixed set of bid values, not of a comparator that recomputes noisy scores on every call.",
+   "note": "Return type (Option<&TeamMember>) is unchanged. Checked test_task_routing and test_cold_start_bid_spread_is_wide (the two route_task/bid-based tests) by hand \u2014 both rely on keyword-driven score gaps far larger than the \u00b10.01-scale noise term, so removing the double-evaluation doesn't affect their outcomes."
+  }
+ ],
+ "compile_risks": "Not compiled (per hard rules \u2014 no cargo/rustc/clippy was run); all fixes were verified by careful manual re-reading and, where possible, by matching already-compiling sibling patterns in this same crate. Specific risk areas: (1) contains_word_boundary call sites use explicit single-deref (`**kw`, `*ctx`) rather than relying on multi-hop deref coercion, so types should match &str exactly, but this is unverified by a compiler. (2) read_json_file_capped/read_json_file_capped_async's O_NOFOLLOW + `.take(n).read_to_end()` pattern is modeled line-for-line on already-compiling code in src/autocontext/storage.rs (read_text_capped) and src/company_os/vendor_cli_lane.rs, including the #[cfg(unix)] guards and the already-declared `libc = \"0.2\"` dependency, but was not itself compiled. (3) New `#[serde(skip)] pub load_degraded: bool` fields on BrandContext and CampaignStore rely on serde's standard behavior of Default-initializing skipped fields on deserialize (no #[serde(default)] needed) \u2014 standard, low-risk, unverified. (4) LocalFileConnector::new / TeamOrchestrator::local_connector signature changed to anyhow::Result<_>; grepped src/, crates/, and tests/ for every caller and updated all 5 in-file call sites (1 production + 4 tests) with `.unwrap()`/`?` as appropriate \u2014 grep did not exhaustively cover every non-Rust directory in the repo (docs-site, external_integrations, etc.), though none of those could plausibly call a Rust fn. (5) All test-literal updates (CampaignStore's 5 `path: None,` sites, LocalFileConnector::new's 4 call sites) were applied mechanically and re-verified by grep afterward, but were not run."
+}

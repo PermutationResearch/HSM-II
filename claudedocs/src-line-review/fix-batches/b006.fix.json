@@ -1,0 +1,84 @@
+{
+ "batch": "b006",
+ "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+ "results": [
+  {
+   "id": "src/autocontext/agent_loop.rs:504",
+   "status": "FIXED",
+   "change": "Added `max_hints_per_scenario` to LoopConfig (default 50) and a new `prune_hints()` method mirroring the existing `prune_playbooks()`; it's now called from curator_phase right after hint extraction, keeping only the top-N hints by confidence per trigger_pattern.",
+   "invariant": "Assumes bounding hints per distinct trigger_pattern (scenario string) is the right cap granularity, matching the existing accepted approach for playbooks; the number of distinct scenario strings itself is still unbounded, same pre-existing limitation as prune_playbooks.",
+   "note": "This closes the specific defect (hints.json growing forever for a repeated scenario until MAX_KB_JSON_BYTES trips save()). Verified no external caller constructs LoopConfig via struct-literal syntax (only `LoopConfig::default()` is used outside this file, in src/personal/enhanced_agent.rs and tests/model_resolution.rs), so adding the field is safe."
+  },
+  {
+   "id": "src/autocontext/agent_loop.rs:45",
+   "status": "DECISION",
+   "change": "No change made.",
+   "invariant": "n/a",
+   "note": "enable_distillation and the `distillation`/`with_distillation` machinery are public API on a public struct (pub field on pub LoopConfig, pub method on pub AutoContextLoop), so per policy this is an owner decision, not something to silently delete or silently wire up. Options: (a) wire it into tick()/analyst_phase so setting enable_distillation actually routes calls through DistillationRouter instead of always using `llm` directly; (b) remove enable_distillation, the `distillation` field, `with_distillation`, and re-export it only from distillation.rs's own tests, treating DistillationRouter as not-yet-integrated; (c) leave it as a documented no-op scaffold for future wiring. Did not choose for the owner since this changes observable behavior/API surface either way."
+  },
+  {
+   "id": "src/autocontext/agent_loop.rs:251",
+   "status": "FIXED",
+   "change": "Added a `last_best_score: Option<f64>` field to AutoContextLoop, populated from the last persisted generation in `load()` and updated at the end of every `tick()`. `generation.improved` now compares `best_score` to `last_best_score` (falling back to the success_threshold only when there is no prior generation), matching the field's documented meaning.",
+   "invariant": "Assumes `tick()` calls are the sole place `last_best_score`/`generation_counter` advance (true in this file), and that generations are processed for one scenario stream at a time per AutoContextLoop instance (a single last_best_score is not scenario-scoped, matching the pre-existing single `generation_counter` which is also not scenario-scoped).",
+   "note": "No callers of `Generation.improved` exist outside this file (grepped src/, crates/, tests/); the `r.improved` hits in src/main.rs and src/bin/hsm_gepa.rs are an unrelated dspy::optimize_signature result type, not autocontext::Generation, so this is safe to change."
+  },
+  {
+   "id": "src/autocontext/agent_loop.rs:712",
+   "status": "FIXED",
+   "change": "Replaced the fixed `0.3 + composite_score * 0.3` failure-branch formula with one scaled relative to success_threshold and hint_confidence_threshold: `hint_confidence_threshold * (composite_score / success_threshold).min(1.0)`, so a failing composite score approaching success_threshold can reach exactly hint_confidence_threshold (the `>=` gate at curator_phase then admits it) instead of topping out below it.",
+   "invariant": "Assumes hint_confidence_threshold stays below the success-branch's minimum confidence (0.7) so failure hints remain \"less confident\" than success hints, as the surrounding comment promises; this holds for the shipped default (0.5) but would need re-checking if an operator ever configured hint_confidence_threshold above ~0.7.",
+   "note": "Verified via test_extract_hint (success branch, composite_score=0.8 > default success_threshold 0.65) that the untouched success-branch path still yields confidence 0.775 > 0.5, so that existing test's assertions are unaffected."
+  },
+  {
+   "id": "src/autocontext/agent_loop.rs:753",
+   "status": "FIXED",
+   "change": "parse_steps_from_llm now maps the parsed step description onto the parameter key each tool's schema actually reads instead of always sending `{\"query\": desc}`: grep gets `{pattern, path: \".\"}`, bash gets `{command}`, and read_file/write_file/write/list_directory/file_info get `{path}`; unrecognized tool names keep the previous `query` fallback (correct for web_search).",
+   "invariant": "Assumes the tool names parsed from the LLM's `(tool:NAME)` suffix match the registered ToolRegistry names verified by reading src/tools/shell_tools.rs (grep: pattern required, path defaults to \".\"; bash: command) and src/tools/system_tools.rs / src/tools/file_tools.rs (read_file/list_directory/file_info: path; write: path+content, content still not populated since desc is one free-text description, not two separate fields -- an acknowledged, unresolved limitation, not fabricated).",
+   "note": "Confirmed no compile-time move conflict: each match arm clones `desc` before the later `&desc` reference in the same statement (Step::tool_step(idx, &desc, &tool, params, ...)), so `desc` remains available."
+  },
+  {
+   "id": "src/autocontext/agent_loop.rs:108",
+   "status": "FIXED",
+   "change": "Extracted the bare `0.7` into a named `STAGED_VALIDATION_SUCCESS_THRESHOLD` constant with a doc comment explaining the coupling (Staged validation piggybacks on success_threshold instead of a separate config knob, so the shipped default of 0.65 leaves it off).",
+   "invariant": "Per fix policy for magic-constant findings (\"name them or add a one-line rationale; change the value only if demonstrably wrong\"), no value was changed -- only documented -- since neither 0.7 nor the 0.65 default is demonstrably wrong, just under-explained.",
+   "note": "None."
+  },
+  {
+   "id": "src/autocontext/agent_loop.rs:312",
+   "status": "FIXED",
+   "change": "Removed the `while strategies.len() < strategies_per_gen { push(fresh_proposal(...)) }` padding loop; `strategies_per_gen` is already documented on LoopConfig as a \"Maximum strategies generated per generation\", so the existing `strategies.truncate(...)` already enforces the real contract and the padding only produced wasted, byte-identical duplicate strategies (fresh_proposal is a pure function of scenario) that were still independently executed and scored.",
+   "invariant": "Assumes `strategies_per_gen` is genuinely a ceiling, not a floor other code relies on; verified the one unconditional `strategies.push(self.fresh_proposal(scenario))` a few lines above still guarantees at least 1 strategy per generation even with an empty knowledge base and llm_strategy_gen off, so tick()'s downstream per-strategy loops never see zero strategies.",
+   "note": "Trade-off: previously, padding with 4 identical copies of the same deterministic template gave the Analyst multiple independent execution attempts at the same strategy (execution-time LLM/tool variance could occasionally push one attempt over success_threshold by chance); removing it means fewer such attempts when few genuinely distinct strategies were generated. The verified finding characterizes this as pure waste with \"no diversity\", which this fix accepts."
+  },
+  {
+   "id": "src/autocontext/agent_loop.rs:494",
+   "status": "FIXED",
+   "change": "Changed the warn! text from \"...rolling back\" to \"...discarding the candidate\", and replaced the misleading \"Mark as failed in generation / nothing else needed\" comment with one stating plainly that the candidate was never persisted so there is nothing to roll back.",
+   "invariant": "Behavior unchanged (this branch was already a correct no-op); only the text was made to match reality per the misleading-text fix policy.",
+   "note": "None."
+  },
+  {
+   "id": "src/autocontext/agent_loop.rs:537",
+   "status": "FIXED",
+   "change": "Rewrote the \"Simple mutations: swap two steps, or modify parameters\" comment to state exactly what the code does (a deterministic swap of the first and middle step, no parameter mutation), removing the overpromise.",
+   "invariant": "Text-only change per misleading-comment policy; did not implement parameter mutation or randomized step swapping, since that would be adding a new feature, not fixing a comment.",
+   "note": "See the companion fix at line 541 (same function) which does change behavior slightly -- prefix stripping -- to address the *separate*, explicitly logic-error-flagged finding about nested \"Mutated: Mutated: ...\" names; that change is reported under finding id agent_loop.rs:541."
+  },
+  {
+   "id": "src/autocontext/agent_loop.rs:541",
+   "status": "FIXED",
+   "change": "mutate_playbook now strips an existing \"Mutated: \" prefix from playbook.name before re-adding it, so repeated mutation of the same lineage converges to a stable \"Mutated: <base name>\" instead of nesting indefinitely. Applied the identical fix to coach_phase's \"Coached: {description}\" naming (same file, same root cause, explicitly cited together in the finding's own failure example \"Mutated: Coached: Mutated: X\"), stripping an existing \"Coached: \" prefix before re-adding it.",
+   "invariant": "Assumes the name-based upsert lookup in curator_phase (`p.scenario_pattern == scenario && p.name == pb.name`) is the mechanism this fix needs to restore matching for; stripping only the single, most-recently-applied prefix (not all nested occurrences) is sufficient once both mutate_playbook and coach_phase are idempotent, since new nesting can no longer accumulate going forward -- pre-existing already-nested names on disk are not retroactively cleaned up by this change.",
+   "note": "A strategy coached from an already-mutated playbook can still end up named \"Coached: Mutated: X\" (one of each prefix, not unboundedly repeated) -- bounded, not eliminated, which matches minimal-fix scope for this finding."
+  },
+  {
+   "id": "src/autocontext/agent_loop.rs:598",
+   "status": "FIXED",
+   "change": "Added a comment above the hardcoded \"Available tools: web_search, grep, read_file, write_file, bash, list_directory\" prompt string explaining that it is a fixed baseline, not read from ToolRegistry, and must be kept in sync by hand with parse_steps_from_llm's tool-name handling.",
+   "invariant": "Per magic-constant fix policy, did not change the actual list or thread a live ToolRegistry handle through competitor_phase/generate_strategy_via_llm to derive it dynamically, since that would be a larger behavioral/signature change for a low-severity documentation gap and neither the current six names nor a registry-derived list is \"demonstrably wrong\" in general (the actual registered tool set is build/config dependent).",
+   "note": "A more thorough fix (deriving this list from `tool_registry.list_tools()`, which is already available in `tick()` and could be threaded into competitor_phase/generate_strategy_via_llm) is possible as a follow-up if drift becomes an actual observed problem; left as the conservative, documentation-only fix given the tight no-compile constraint on this batch."
+  }
+ ],
+ "compile_risks": "All edits are confined to src/autocontext/agent_loop.rs and are private-API-only or additive-public-field changes (no removed/renamed public methods or fields with external struct-literal construction found via grep across src/, crates/, tests/, benches/). Specific risk points I checked by hand: (1) `Option<f64>` match arms in tick() -- both arms return bool via `>`, types line up. (2) `strip_prefix(...).unwrap_or(&owned_string)` relies on `&String -> &str` deref coercion at the `unwrap_or` call site; confirmed this exact idiom (`strip_prefix(&x).unwrap_or(&x)`) already compiles elsewhere in this codebase (src/tools/system_tools.rs:469, src/company_os/context_repo.rs:358), just with PathBuf/Path instead of String/str -- same coercion mechanism. (3) In parse_steps_from_llm, each `match tool.as_str() { ... }` arm clones `desc` (String) via `.clone()` before the later `&desc` borrow used in `Step::tool_step(idx, &desc, ...)`, so there is no use-after-move; this differs from (and is safer than) the original single-expression code where `desc` was moved into `json!` in the same call as a `&desc` argument, which is fine at exactly one shared moved boundary. (4) `prune_hints` mirrors `prune_playbooks` field-for-field (`playbooks`/`scenario_pattern`/`quality_score` -> `hints`/`trigger_pattern`/`confidence`), same `KnowledgeBase` pub fields already used by `prune_playbooks`, `Hint` already imported. (5) `LoopConfig` gained one new pub field (`max_hints_per_scenario`) and `AutoContextLoop` gained one new private field (`last_best_score`); both are only constructed via `Self { ... }` inside this same file (`new()`), and both are fully initialized there -- no partial-initializer risk. I could not run cargo/rustc per the HARD RULES, so none of this was compiler-verified; the above is manual code reading only."
+}

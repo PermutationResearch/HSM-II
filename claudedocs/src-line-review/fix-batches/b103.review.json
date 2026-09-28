@@ -1,0 +1,15 @@
+{
+  "batch": "b103",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/tools/company_os_tools.rs:363","verdict":"OK","note":"Probe execution failures, including timeout and malformed JSON, now set the top-level failure status while preserving structured diagnostic data. A successful probe that reports unmet dependencies remains a successful status query."},
+    {"id":"src/tools/company_os_tools.rs:575","verdict":"OK","note":"A missing beads workspace remains an expected unavailable state; after attempting br, spawn/run/parse errors are surfaced as operation failures."},
+    {"id":"src/tools/company_os_tools.rs:5662","verdict":"OK","note":"Final code requires stored and caller scope fields to match, including rejecting a bound caller against an unscoped session. Create validates requested scope against bound worker scope, then exclusively creates the session root before subdirectories or metadata; repeated/concurrent IDs cannot overwrite existing session scope. The remaining unscoped-session behavior is intentional when the caller is also unscoped.","repair":"The initial repair was strengthened in commit 8ed1ee50 to use exclusive create_dir for the shared session root, preventing existing-session metadata overwrite."},
+    {"id":"src/tools/company_os_tools.rs:2032","verdict":"OK","note":"The shared resolver preserves supplied/env/task context behavior while returning the specific failure instead of replacing it with a generic missing-company message."},
+    {"id":"src/tools/company_os_tools.rs:3484","verdict":"OK","note":"The schema description now includes both additional states accepted by the implementation."},
+    {"id":"src/tools/company_os_tools.rs:5972","verdict":"OK","note":"Removing a comparison with a nonce freshly issued in the same execution eliminates the dead check; server-side transactional nonce consumption remains the authoritative replay/specification validation."},
+    {"id":"src/tools/company_os_tools.rs:7278","verdict":"OK","note":"The macro's description argument now initializes an associated constant that all five Tool implementations return, removing the discarded duplicate source."},
+    {"id":"src/tools/company_validation_tools.rs:91","verdict":"OK","note":"The shared reader streams within the byte cap and returns read/size errors; it no longer buffers an unbounded response then truncates it. HTTP 409 handling remains intact."},
+    {"id":"src/tools/flags_tools.rs:332","verdict":"OK","note":"The earlier None check dominates the expect; no concurrent mutation is involved because the Option is a local value."}
+  ]
+}

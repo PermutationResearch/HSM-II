@@ -1,0 +1,154 @@
+{
+ "id": "b038",
+ "files": [
+  "src/company_os/bead_outbox.rs",
+  "src/company_os/blob_artifacts.rs",
+  "src/company_os/board.rs",
+  "src/company_os/bundle.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/bead_outbox.rs:4",
+   "file": "src/company_os/bead_outbox.rs",
+   "line": 4,
+   "severity": "low",
+   "category": "misleading",
+   "code": "//! an ambiguous `prepared` state. It must be observed and settled as `applied`",
+   "explanation": "The module doc lists only `applied` and `reconciliation_required` as outcomes. The code, the status CHECK constraint, and the tests also settle operations as `refused`.",
+   "verify_note": "company_bead_outbox_status_chk (migration 20260718233000/20260719010000) includes 'refused' alongside 'applied'/'reconciliation_required', and bead_outbox.rs itself matches and tests the 'refused' status (lines 915, 1498, 1508), so the module doc's two-outcome list is incomplete.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/bead_outbox.rs:425",
+   "file": "src/company_os/bead_outbox.rs",
+   "line": 425,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"randomized canary claim authority recheck failed and exploration was auto-disabled\"",
+   "explanation": "company_executor_begin_outbox also returns a NULL attempt without running any recheck or recording a breach receipt when a global, company, or policy exploration kill is already in force. In that case this error, and the \"authority refusal receipt commit failed\" text above it, describe a recheck and receipt that never happened.",
+   "verify_note": "migration 20260729230000's company_executor_begin_outbox short-circuits to RETURN QUERY SELECT NULL::uuid,false when a global/company/policy kill already exists, before ever calling company_flywheel_recheck_canary_claim_execution or recording a new breach receipt (those only happen in the else-branch's exception handler) \u2014 so the fixed Rust error text describing a recheck/receipt is inaccurate in ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/blob_artifacts.rs:117",
+   "file": "src/company_os/blob_artifacts.rs",
+   "line": 117,
+   "severity": "medium",
+   "category": "security",
+   "code": "let put = match body.task_id {",
+   "explanation": "The object (up to 16 MiB) is written to S3 before lock_mutation_authority_tx and revalidate_mutation_admission_tx run. A request whose principal fails revalidation, or whose index/receipt transaction fails, still leaves an orphaned object in the tenant's bucket with no index row or governance receipt.",
+   "verify_note": "The S3 `put` (up to 16MiB) executes and is matched Ok(res) before lock_mutation_authority_tx/revalidate_mutation_admission_tx run inside the tx block; revalidate_mutation_principal_tx can genuinely fail (revoked/changed principal), and record_blob_index_tx/tx.commit can fail too, leaving the object in S3 with no index row or receipt.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/blob_artifacts.rs:135",
+   "file": "src/company_os/blob_artifacts.rs",
+   "line": 135,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let artifact_id = if let Some(ref pool) = st.company_db {",
+   "explanation": "When company_db is None the blob is still written to S3 and the handler returns ok:true with artifact_id null. The governed receipt and the index row are silently skipped, so the stored object cannot be found or audited.",
+   "verify_note": "company_db is a genuine Option<PgPool>; when None, post_blob_store's `if let Some(ref pool) = st.company_db {...} else { None }` skips record_blob_index_tx and the governance receipt entirely and still returns ok:true/artifact_id:null after the S3 write already succeeded \u2014 no error surfaced.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/blob_artifacts.rs:153",
+   "file": "src/company_os/blob_artifacts.rs",
+   "line": 153,
+   "severity": "low",
+   "category": "slop",
+   "code": "admission.require_company(body.company_id)?;",
+   "explanation": "This repeats the check already done at line 69 on the same immutable admission and body values, so it can never fail here.",
+   "verify_note": "require_company (http_ops.rs) is a pure `self.company_id == target_company_id` check with no side effects; admission and body.company_id are unchanged between line 69 and line 153, and revalidate_mutation_admission_tx never mutates or replaces `admission`, so the second check is provably a no-op repeat.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/blob_artifacts.rs:332",
+   "file": "src/company_os/blob_artifacts.rs",
+   "line": 332,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// `(company_id, artifact_id)` pointer under RLS and retention policy; only",
+   "explanation": "company_blob_artifacts has RLS disabled (the tenant-isolation inventory lists rls_enabled=false, and the ledger migration disables RLS on it). Isolation comes only from the explicit `company_id=$2` predicate, not from RLS.",
+   "verify_note": "config/company-os-tenant-isolation-inventory.v1.json lists company_blob_artifacts with rls_enabled:false, rls_forced:false, coverage:\"structural_only\", and no migration enables RLS on it; isolation is only the explicit company_id=$2 predicate, contradicting the doc's \"under RLS\" claim.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/blob_artifacts.rs:392",
+   "file": "src/company_os/blob_artifacts.rs",
+   "line": 392,
+   "severity": "low",
+   "category": "concurrency",
+   "code": "let bytes = crate::object_storage::get_object(&bucket, &key, indexed_size as usize)",
+   "explanation": "The read-only tenant transaction, and its pooled connection, stays open during a network fetch of up to 16 MiB from object storage. Slow S3 reads can then hold down the read-only pool, the same starvation pattern hsm-20f removed elsewhere.",
+   "verify_note": "tx.commit() for the read-only tenant transaction happens only after get_object's S3 fetch (and digest verification) completes, so the pooled read-only connection is held open across a network fetch of up to MAX_ARTIFACT_READ_BYTES (16MiB), matching the hsm-20f-style starvation pattern referenced elsewhere in the codebase's own comments.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/board.rs:308",
+   "file": "src/company_os/board.rs",
+   "line": 308,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "// Build columns \u2014 tasks not matching a known column state go into \"backlog\"",
+   "explanation": "The code does not put unmatched tasks in backlog: the filter `t.state == col.state` just drops them. fetch_tasks only excludes cancelled/closed, so every `close_pending` task (a valid state per tasks_state_chk) is counted in total_tasks but shows up in no column.",
+   "verify_note": "COLUMNS states are exactly open/in_progress/waiting_admin/blocked/done (even the column literally id'd \"backlog\" maps to state \"open\", not a catch-all); fetch_tasks excludes only cancelled/closed, and tasks_state_chk (migration 20260901040000) confirms close_pending is a distinct valid state, so close_pending tasks are counted in total_tasks but appear in zero columns.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/bundle.rs:386",
+   "file": "src/company_os/bundle.rs",
+   "line": 386,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "slug = format!(\"{}-import\", slug);",
+   "explanation": "The existence check runs outside the transaction and the suffixed slug is never re-checked. Importing the same bundle twice (or a race) fails with a unique violation even though slug_suffix_if_exists was requested.",
+   "verify_note": "Confirmed: the slug-exists check runs on the pool before the transaction and only checks the original slug; companies.slug is UNIQUE, so re-importing the same bundle a second time computes the same already-taken suffixed slug and fails despite slug_suffix_if_exists=true.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/bundle.rs:552",
+   "file": "src/company_os/bundle.rs",
+   "line": 552,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "if m.scope.trim().eq_ignore_ascii_case(\"agent\") && agent_uuid.is_none() {",
+   "explanation": "Agent-scoped memories whose agent was not imported, and agent+broadcast memories (line 568), are skipped with `continue`, and nothing in the returned governance value reports it. An import can silently lose memory entries.",
+   "verify_note": "Confirmed: memories skipped for unresolved agent (line 552) or agent+broadcast (line 568) both `continue` with no counter, and the returned governance object only carries memory_candidate_ids from Denied outcomes \u2014 skipped entries leave no trace.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/bundle.rs:619",
+   "file": "src/company_os/bundle.rs",
+   "line": 619,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": ".unwrap_or(json!([]))",
+   "explanation": "A sqlx error from compute_goal_ancestry_tx is swallowed inside the import transaction. Postgres has already aborted the transaction, so the next query fails with a generic 'current transaction is aborted' that hides the real cause.",
+   "verify_note": "Confirmed: compute_goal_ancestry_tx returns a real Result<_, sqlx::Error> via `.await?`, and bundle.rs discards any Err via `.map(...).unwrap_or(json!([]))` while the same tx keeps executing more statements, so a genuine error here would later surface as a generic 'transaction is aborted' failure.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/bundle.rs:257",
+   "file": "src/company_os/bundle.rs",
+   "line": 257,
+   "severity": "low",
+   "category": "misleading",
+   "code": "let schema_version = if any_caps {",
+   "explanation": "schema_version is derived from which data happens to be present (1 when there are no agents, 5 when any task has caps), not from the format written, which always includes every field. ImportRequest never reads schema_version, so the number carries no format meaning.",
+   "verify_note": "Confirmed by inspecting ImportRequest's fields: there is no schema_version field at all, so nothing in the import path ever reads the value export_bundle computes.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/bundle.rs:426",
+   "file": "src/company_os/bundle.rs",
+   "line": 426,
+   "severity": "low",
+   "category": "slop",
+   "code": "let guard_max = pending.len().saturating_mul(3).max(1);",
+   "explanation": "Every loop iteration either inserts at least one goal or returns via the `!inserted` check, so there are at most len iterations. The `iterations > 3*len` guard can never fire; the agent loop at line 493 has the same dead guard.",
+   "verify_note": "Confirmed: the goal-import loop is bounded to at most len(pending) rounds by its own insert-or-return structure, so the `iterations > 3*len` guard can never trip; the agent loop has the identical dead guard.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

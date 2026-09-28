@@ -1,0 +1,67 @@
+{
+  "batch": "b034",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/agent_runs.rs:209",
+      "verdict": "OK",
+      "note": "Candidate and locked recheck both limit reconciliation to worker/unattended runs, matching grant eligibility and leaving pending/attended runs alone."
+    },
+    {
+      "id": "src/company_os/agent_runs.rs:402",
+      "verdict": "OK",
+      "note": "The helper was cfg(test)-only and only referenced by its own tests; deleting it and those tests is safe dead-code removal. Production admission continues through HostModelBinding."
+    },
+    {
+      "id": "src/company_os/agent_runs.rs:934",
+      "verdict": "OK",
+      "note": "The canonical hyphenated zeron-desktop spelling is now included while retaining the legacy underscore spelling."
+    },
+    {
+      "id": "src/company_os/agent_runs.rs:1315",
+      "verdict": "OK",
+      "note": "Idempotent capability renewal now checks the authenticated principal against the original run-created event (platform authority exempted) before issuing a grant; event producer stores the authenticated actor in the matching subject/action row."
+    },
+    {
+      "id": "src/company_os/agent_runs.rs:2722",
+      "verdict": "OK",
+      "note": "The task-created ledger actor now comes from revalidated authenticated admission; caller owner_persona remains task data/payload only."
+    },
+    {
+      "id": "src/company_os/agent_runs.rs:3029",
+      "verdict": "OK",
+      "note": "Tests dedicated only to the deleted cfg(test) helper were removed with it. Other production-relevant tests remain; the finding is resolved by removal of dead test-only code."
+    },
+    {
+      "id": "src/company_os/agent_runs.rs:1213",
+      "verdict": "OK",
+      "note": "require_company now precedes task/agent existence checks, closing the wrong-company UUID existence oracle before tenant-scoped lookup."
+    },
+    {
+      "id": "src/company_os/agent_runs.rs:1929",
+      "verdict": "OK",
+      "note": "The fallback remains fail-closed but reports history_present=true and a distinct projection-missing kind, consistent with the enclosing EXISTS result."
+    },
+    {
+      "id": "src/company_os/agent_runs.rs:2141",
+      "verdict": "OK",
+      "note": "New completions validate a distinct, same-company replacement run. Review found completed replay was validated too early; it now returns the stored replacement before validating new request fields or successor existence, preserving idempotency.",
+      "repair": "Moved the completed-claim idempotent return ahead of replacement_run_id validation; included in repair commit."
+    },
+    {
+      "id": "src/company_os/agent_runs.rs:2434",
+      "verdict": "OK",
+      "note": "Post-commit self-improvement ledger failures remain best-effort but now log company, run, and error context."
+    },
+    {
+      "id": "src/company_os/agent_runs.rs:3266",
+      "verdict": "OK",
+      "note": "Comments accurately describe these source-text tests as static guards and state the parameter-binding/branch behavior they cannot verify."
+    },
+    {
+      "id": "src/company_os/agent_runs/feedback_learning.rs:15",
+      "verdict": "OK",
+      "note": "Documentation now says the earliest blocker is read repeatedly and used only as a fallback when run summary is absent; this matches the SELECT-only implementation."
+    }
+  ]
+}

@@ -1,0 +1,167 @@
+{
+ "id": "b100",
+ "files": [
+  "src/scheduler/gardening.rs",
+  "src/scheduler/worker.rs",
+  "src/skill.rs",
+  "src/skill_markdown.rs",
+  "src/social_memory_demo.rs",
+  "src/team_api.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/scheduler/gardening.rs:122",
+   "file": "src/scheduler/gardening.rs",
+   "line": 122,
+   "severity": "high",
+   "category": "misleading",
+   "code": ".retain(|belief| belief.confidence > similarity_threshold);",
+   "explanation": "The task, doc comment, and function name all describe 'consolidating similar beliefs', but this simply deletes any belief whose confidence is not above the threshold, permanently discarding data instead of merging similar beliefs.",
+   "verify_note": "Line 122 matches exactly; the entire ConsolidateBeliefs arm (lines 105-128) has no merge/dedup logic at all, only a retain() that permanently drops beliefs below the threshold. This is functionally identical to PruneEdges, so the doc comment/enum name 'consolidate similar beliefs' is genuinely misleading about data loss.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/scheduler/gardening.rs:182",
+   "file": "src/scheduler/gardening.rs",
+   "line": 182,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "result.storage_vacuumed = true;",
+   "explanation": "VacuumStorage only logs and sets a flag; no temp files are removed and no storage is compacted, yet it is scheduled to run daily via cron (garden_vacuum_daily) and always reports success, masking real disk usage growth.",
+   "verify_note": "Line 182 matches exactly; the VacuumStorage arm is only `info!` + `result.storage_vacuumed = true` with no file/storage operations. create_cron_jobs() (line ~307) schedules it daily as garden_vacuum_daily via GardeningJobHandler (line 343), which is wired into the live cron scheduler, so this is a live always-succeeds no-op, not dead code.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/scheduler/gardening.rs:176",
+   "file": "src/scheduler/gardening.rs",
+   "line": 176,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "result.embeddings_optimized = true;",
+   "explanation": "The preceding comment admits 'This would trigger index optimization in a full implementation', but the handler does nothing and unconditionally reports success.",
+   "verify_note": "Line 176 matches exactly; the comment on the prior line admits it's a stub ('would trigger... in a full implementation') yet `embeddings_optimized` is unconditionally set true, so callers checking the boolean get a false success signal regardless of the honest comment.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/scheduler/gardening.rs:222",
+   "file": "src/scheduler/gardening.rs",
+   "line": 222,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "if exp_count >= 10 {",
+   "explanation": "FullMaintenance hardcodes a distillation trigger of 10 experiences while the scheduled weekly DistillSkills cron job (line 300) uses min_experiences: 20, so the same skill-distillation decision fires at different, undocumented thresholds depending on which code path runs.",
+   "verify_note": "Line 222 (`if exp_count >= 10`) and line 300 (`min_experiences: 20` in the weekly DistillSkills cron) both match exactly and are genuinely inconsistent, undocumented thresholds for the same skill-distillation decision depending on whether FullMaintenance or the scheduled cron path runs.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/scheduler/worker.rs:10",
+   "file": "src/scheduler/worker.rs",
+   "line": 10,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub struct JobWorker {",
+   "explanation": "JobWorker and its AgentTaskHandler/HeartbeatHandler/CustomJobHandler traits and Default*Handler example impls are only re-exported from scheduler::mod (`pub use worker::JobWorker`) but never constructed anywhere in src/, crates/, tests/, or benches/, so this entire job-routing layer is inert.",
+   "verify_note": "Line 10 matches exactly. Grepped the entire live repo (src, crates, tests, benches) for JobWorker::new/::default/with_agent_handler/with_heartbeat_handler/with_custom_handler/DefaultAgentHandler/DefaultHeartbeatHandler -- every hit is inside worker.rs itself or the bare `pub use worker::JobWorker` re-export in scheduler/mod.rs:20; nothing constructs it.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/scheduler/worker.rs:146",
+   "file": "src/scheduler/worker.rs",
+   "line": 146,
+   "severity": "low",
+   "category": "stub-or-fake",
+   "code": "JobResult::success(\"System healthy\").with_duration(duration)",
+   "explanation": "The surrounding comments list real health checks (hypergraph connectivity, LLM provider health, disk space, memory usage) but none are implemented; the handler always reports 'System healthy' regardless of actual state. Currently unreachable since DefaultHeartbeatHandler is never registered (see JobWorker dead-code finding), but would be dangerous if wired in.",
+   "verify_note": "Line 146 matches exactly; the surrounding comments (lines ~136-139) list hypergraph/LLM/disk/memory checks that are never implemented, and handle_heartbeat always returns 'System healthy'. Confirmed unreachable today per finding 12 (DefaultHeartbeatHandler is never registered anywhere).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/skill.rs:1453",
+   "file": "src/skill.rs",
+   "line": 1453,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let common = failure_contexts[0];",
+   "explanation": "failure_contexts is drawn from the whole-batch failed_experiences parameter rather than experiences specific to the skill currently being evaluated, so every underperforming skill in the loop gets tagged with the same first global failure context rather than one correlated with its own failures.",
+   "verify_note": "Line 1453 matches exactly. Confirmed both callers (main.rs:1197, conductor.rs:255) build `failed_experiences` as a global filter over all `world.experiences`, and `Experience` (hyper_stigmergy.rs:174) has no skill-identifying field at all, so `failure_contexts` can never be scoped to the skill currently being evaluated -- every qualifying skill in the same evolve() call is tagged with the same fai",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/skill_markdown.rs:160",
+   "file": "src/skill_markdown.rs",
+   "line": 160,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "if let Ok(summary) = summarize_skill_file(root, &p) {",
+   "explanation": "Any SKILL.md that fails to summarize (bad YAML front matter, invalid Agent-Skills `name`, I/O error) is silently dropped from the catalog here with no log line; from_roots only tracing::warn!s merge_root's own directory-scan errors, so a broken skill just vanishes with zero diagnostic for whoever authored it.",
+   "verify_note": "Line 160 matches; summarize_skill_file's error paths (bad name in strict mode at line 646, empty description at 664, YAML parse failure at 489, symlink/non-file/I-O errors at 501-510) all return Err with no tracing call, and merge_root's `if let Ok(summary) = ...` drops that Err with zero diagnostic \u2014 only its own directory-scan errors get tracing::warn!.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/skill_markdown.rs:29",
+   "file": "src/skill_markdown.rs",
+   "line": 29,
+   "severity": "low",
+   "category": "slop",
+   "code": "#[serde(alias = \"title\")]\n    title: Option<String>,",
+   "explanation": "The struct already has `#[serde(rename_all = \"kebab-case\")]` and the field is named `title`, so kebab-case('title') == 'title' already; aliasing the field to its own name is a no-op that does nothing, unlike the real cross-casing aliases used a few lines later on AgentSkillHermesMeta.",
+   "verify_note": "Line 29 matches exactly; the struct has `#[serde(rename_all = \"kebab-case\")]` and kebab-case of the single-word field `title` is `title`, so `#[serde(alias = \"title\")]` accepts a name serde already accepts by default \u2014 a genuine no-op, unlike the real cross-casing aliases on AgentSkillHermesMeta a few lines later.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/social_memory_demo.rs:73",
+   "file": "src/social_memory_demo.rs",
+   "line": 73,
+   "severity": "low",
+   "category": "misleading",
+   "code": "let nova_score = nova_evidence_weight * 0.5 + (1.0 - nova_evidence_weight) * nova_prior;",
+   "explanation": "demo_jw_cold_start never calls SocialMemory::delegation_score or reputation_score for Nova; it hand-copies the weighting formula inline and then asserts nova_score > 0.70 against its own computation, so the test would keep passing even if the real delegation_score in social_memory.rs were changed or broken.",
+   "verify_note": "Line 73 matches; grep confirms demo_jw_cold_start (lines 13-84) never calls delegation_score or reputation_score (both defined in social_memory.rs:394/398) and instead hand-computes nova_score inline, then asserts against that same self-computed value.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/social_memory_demo.rs:466",
+   "file": "src/social_memory_demo.rs",
+   "line": 466,
+   "severity": "low",
+   "category": "misleading",
+   "code": "if agent.name == \"FastCoder\" && sensitivity == DataSensitivity::Secret {",
+   "explanation": "demo_delegation_decision claims to be a 'Real Delegation Scenario' but never calls SocialMemory::recommend_delegate/delegation_score; it recomputes each agent's score with an ad hoc local formula (including a name-string special case that only exists in the test) and asserts on that self-computed ranking rather than on production delegation behavior.",
+   "verify_note": "Line 466 matches; demo_delegation_decision prints '=== TEST 5: Real Delegation Scenario ===' (line 377) yet the file has zero calls to recommend_delegate or delegation_score, using instead an ad hoc formula with a literal `agent.name == \"FastCoder\"` special case that only exists in this test.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/team_api.rs:767",
+   "file": "src/team_api.rs",
+   "line": 767,
+   "severity": "high",
+   "category": "swallowed-error",
+   "code": "let _ = orch.save();",
+   "explanation": "record_task_outcome discards the Result from orch.save() and still returns 200 'recorded' with the updated dream_advisor_generation even if the write failed. Every sibling mutating handler in this file (update_brand, update_member_status, create_campaign) instead maps a save failure to 500 via save_tenant_state, so this is the one path where a persistence failure is invisible to the caller and the outcome/dream-advisor update can be silently lost on the next cache eviction or restart.",
+   "verify_note": "Line 767 matches exactly; orch.save() (autonomous_team.rs:1798) writes brand/campaign_store/dream_advisor/team_members.json to disk and is fallible, yet its Result is discarded here while update_member_status(300), update_brand(375), and create_campaign(522) all call save_tenant_state(...).await.map_err(...INTERNAL_SERVER_ERROR) on the identical save path. A write failure is silently swallowed and",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/team_api.rs:684",
+   "file": "src/team_api.rs",
+   "line": 684,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "let patterns = orch.campaign_store.extract_dream_patterns();",
+   "explanation": "GET /api/v1/campaigns/:id/patterns takes a campaign id in the route (bound as the deliberately-unused `_campaign_id` at line 671) but extract_dream_patterns() takes no id and returns patterns aggregated across every campaign in the tenant's store, so the endpoint's own URL shape implies per-campaign scoping it never performs.",
+   "verify_note": "Line 684 matches; the route is registered as /api/v1/campaigns/:id/patterns (bin/teamd.rs:181) with the id bound to _campaign_id (unused), and extract_dream_patterns() (autonomous_team.rs:1556) iterates `for campaign in &self.campaigns` with no id filter, aggregating every campaign in the tenant.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/team_api.rs:822",
+   "file": "src/team_api.rs",
+   "line": 822,
+   "severity": "low",
+   "category": "copy-paste",
+   "code": "// Section 9: Parsing helpers",
+   "explanation": "This banner reuses section number 9, already used at line 786 for 'Usage Handler'; the section-number comment was copy-pasted without bumping the counter (cosmetic, but wrong for anyone using it to navigate).",
+   "verify_note": "grep of `Section [0-9]*:` banners confirms line 786 'Section 9: Usage Handler' and line 822 'Section 9: Parsing helpers' both use 9, followed by 'Section 10: Tests' at 877 \u2014 a genuine unbumped copy-paste, cosmetic as tagged.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

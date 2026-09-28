@@ -1,0 +1,89 @@
+{
+ "id": "b104",
+ "files": [
+  "src/tools/git_tools.rs",
+  "src/tools/harness_gate.rs",
+  "src/tools/integrated_executor.rs",
+  "src/tools/mcp_bridge.rs",
+  "src/tools/mod.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/tools/git_tools.rs:770",
+   "file": "src/tools/git_tools.rs",
+   "line": 770,
+   "severity": "high",
+   "category": "security",
+   "code": "args.push(url.to_string());",
+   "explanation": "The `url` parameter of `git_clone` is passed to `git clone` with no validation at all (no scheme check, no leading-dash/option-injection guard, unlike GitPush/GitPull/GitDiff which reject leading '-' in remote/branch/commit); a value such as `--upload-pack=<cmd>` or a `ext::sh -c ...` transport string lets an attacker-influenced url achieve arbitrary command execution on clone, a class of git argument injection this same codebase explicitly guards against elsewhere (see src/company_os/vcs_backend.rs comment and tests referencing `--upload-pack=`).",
+   "verify_note": "Line 770 matches verbatim; url is pushed with zero validation (no leading-dash or scheme check), unlike GitPushTool/GitPullTool (remote/branch reject leading '-' at lines 465,474,544,553) and GitDiffTool (commit at line 242). GitCloneTool is registered and reachable (tools/mod.rs:1418), and the codebase explicitly documents/tests the --upload-pack= injection class elsewhere (vcs_backend.rs:120, vc",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/git_tools.rs:327",
+   "file": "src/tools/git_tools.rs",
+   "line": 327,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "match run_git(vec![\"add\".to_string(), files.to_string()], working_dir).await {",
+   "explanation": "The tool's schema documents `files` as \"space-separated\" for staging multiple files, but the whole string is pushed as a single argv element (no whitespace splitting), so `files: \"a.txt b.txt\"` is passed to git as one literal pathspec containing a space rather than two files, which will fail to match any real file instead of staging both.",
+   "verify_note": "The quoted line is at 327, not 325 (line 325 is a preceding brace); the code itself is exactly as quoted. run_git uses tokio::process::Command::args() with no shell, so files.to_string() is passed as one literal argv element with no whitespace splitting, contradicting the schema's \"space-separated\" documentation for multi-file staging.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/git_tools.rs:697",
+   "file": "src/tools/git_tools.rs",
+   "line": 697,
+   "severity": "medium",
+   "category": "security",
+   "code": "args.push(branch.to_string());",
+   "explanation": "`GitCheckoutTool`'s `branch` parameter is appended to `git checkout` (optionally after `-b`) with no leading-dash guard, unlike the equivalent `remote`/`branch`/`commit` parameters in GitPushTool/GitPullTool/GitDiffTool which explicitly reject values starting with '-'; a value like `--force` or `--orphan` would be interpreted as a git option instead of a branch name, silently changing checkout semantics (e.g. discarding local modifications) rather than failing closed.",
+   "verify_note": "Line 697 matches verbatim (args.push(branch.to_string())); no leading-dash guard exists for GitCheckoutTool's branch, while the equivalent remote/branch/commit params in Push/Pull/Diff do reject leading '-' (lines 465,474,544,553,242). GitCheckoutTool is registered (tools/mod.rs:1417), so a branch value like \"--orphan\" or \"--force\" is genuinely reachable and would be parsed as an option.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/harness_gate.rs:175",
+   "file": "src/tools/harness_gate.rs",
+   "line": 175,
+   "severity": "high",
+   "category": "security",
+   "code": "let default = \"bash,write_file,edit_file,git_push,git_commit,webhook_send,http_request\";",
+   "explanation": "This default isolated-subagent deny list names the tools `write_file`/`edit_file`, but the actually-registered file-mutation tools in this crate are named `write` and `edit` (see file_tools.rs `WriteTool::name()` -> \"write\", `EditTool::name()` -> \"edit\"). Every other gate in the codebase that reasons about file mutation (src/tools/mod.rs:551, registry.rs:1465, harness/permissions.rs:145, company_os/pre_write_guardrails.rs:133) matches BOTH `\"write\" | \"write_file\" | \"edit\" | \"edit_file\"` together, showing the intent here was to block both name variants; this default list omits the bare `write`/`edit` names, so an isolated subagent gets unrestricted `write`/`edit` tool access unless an operator manually overrides HSM_SUBAGENT_ISOLATED_DENY.",
+   "verify_note": "Line 175 matches verbatim; WriteTool::name() and EditTool::name() in file_tools.rs return \"write\"/\"edit\" (confirmed lines 253, 427), and decision_for_tool is called with the raw dispatched call.name (registry.rs:2809, 3373). Every sibling gate (mod.rs:551, permissions.rs:145, registry.rs:1465, pre_write_guardrails.rs:133) matches both \"write\"|\"write_file\" and \"edit\"|\"edit_file\" together, but this ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/integrated_executor.rs:106",
+   "file": "src/tools/integrated_executor.rs",
+   "line": 106,
+   "severity": "medium",
+   "category": "security",
+   "code": "let safe = !result.output.result.contains(\"password\")\n                    && !result.output.result.contains(\"secret\");",
+   "explanation": "`safe_for_sensitive_data` is derived from a naive substring check for the literal words \"password\"/\"secret\" in the tool output text; any leaked credential that doesn't contain those exact words (API keys, tokens, bearer headers, private keys, base64 blobs) is marked `safe: true`, giving false assurance to the social-memory/reputation system that consumes this flag.",
+   "verify_note": "Line 106 matches verbatim. The naive contains(\"password\")/contains(\"secret\") check is the sole basis for safe_for_sensitive_data, which genuinely feeds social_memory.rs's reputation counters (safe_shares/unsafe_shares, record_delivery at line 327-329), so any leaked API key, bearer token, or base64 secret without those literal words is misreported as safe.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/mcp_bridge.rs:510",
+   "file": "src/tools/mcp_bridge.rs",
+   "line": 510,
+   "severity": "low",
+   "category": "slop",
+   "code": "if let Some(t) = discovered_tool_to_mcp_tool(&endpoint, &item).map(|tool| {\n                        Arc::new(\n                            McpHttpTool::from_discovered(\n                                &endpoint,\n                             ",
+   "explanation": "`discovered_tool_to_mcp_tool` already builds a complete `McpHttpTool`, but the closure immediately unpacks that tool's name/description/schema via the `Tool` trait and rebuilds a second, functionally identical `McpHttpTool` just to attach `with_connector_ref`; the first construction's result is thrown away, which is a confusing and wasteful double-build rather than adding the connector ref via a builder call on the original.",
+   "verify_note": "Line 510 matches verbatim. discovered_tool_to_mcp_tool already returns a complete Arc<dyn Tool> (a fully-built McpHttpTool via from_discovered), but the closure re-extracts name/description/schema through the Tool trait and calls from_discovered again just to attach with_connector_ref, discarding the first construction -- wasteful though not incorrect.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/mod.rs:655",
+   "file": "src/tools/mod.rs",
+   "line": 655,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"read_only\" => match name.as_str() {",
+   "explanation": "read_operations and list_tickets (registered in ops_tools.rs, both read a YAML file from disk) and skills_list are classified read_only in canonical_tool_effect but are missing from this filesystem:read permission allowlist, so canonical_tool_permissions silently returns an empty capability list for them (falls to the `_ => Vec::new()` arm), understating what they actually access; this is currently harmless only because RuntimeToolEffect::ReadOnly bypasses the capability check entirely in registry.rs's enforce_runtime_permissions/validate_effect_capabilities.",
+   "verify_note": "Verified: canonical_tool_effect (mod.rs:427+) classifies read_operations, list_tickets, and skills_list as \"read_only\", but canonical_tool_permissions' read_only arm (mod.rs:655+) omits all three, so they fall to `_ => Vec::new()`; ops_tools.rs confirms read_operations/list_tickets read an operations.yaml file (with a caller-overridable path) and skill_md_tools.rs confirms skills_list reads skill ",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

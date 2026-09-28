@@ -1,0 +1,66 @@
+{
+  "batch": "b045",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/company_memory.rs:1151",
+      "verdict": "OK",
+      "note": "The delete path now refuses verified memory and also requires an attested human assertion for all hard deletes. Non-attested attempts commit a refusal receipt and return FORBIDDEN before archive/delete."
+    },
+    {
+      "id": "src/company_os/company_memory.rs:1077",
+      "verdict": "OK",
+      "note": "Title/body-only patches load the current row and derive both omitted summaries from the effective post-patch content. Explicit summary values are retained."
+    },
+    {
+      "id": "src/company_os/company_memory.rs:1446",
+      "verdict": "OK",
+      "note": "Supersedes creation checks the target inside the same company-scoped transaction and refuses verified targets before changing is_latest."
+    },
+    {
+      "id": "src/company_os/company_memory.rs:1726",
+      "verdict": "OK",
+      "note": "Agent context retrieval now excludes superseded and temporally invalid rows, matching the shared-memory validity contract."
+    },
+    {
+      "id": "src/company_os/company_memory.rs:268",
+      "verdict": "OK",
+      "note": "The final hybrid result query includes company_id and preserves caller id ordering; tenant isolation no longer depends on the search helper."
+    },
+    {
+      "id": "src/company_os/company_memory.rs:348",
+      "verdict": "OK",
+      "note": "The query limit guard and truncation now both count characters."
+    },
+    {
+      "id": "src/company_os/company_memory.rs:356",
+      "verdict": "OK",
+      "note": "Backslashes are escaped before wildcard characters, preserving literal LIKE semantics with the configured escape character."
+    },
+    {
+      "id": "src/company_os/company_memory.rs:743",
+      "verdict": "OK",
+      "note": "Create rejects broadcast for non-shared scope and patch loads/rechecks the immutable scope before allowing a broadcast kind."
+    },
+    {
+      "id": "src/company_os/company_memory.rs:749",
+      "verdict": "OK",
+      "note": "Agent/project membership checks now run after mutation principal authentication and remain tenant-scoped."
+    },
+    {
+      "id": "src/company_os/company_memory.rs:1021",
+      "verdict": "OK",
+      "note": "Both refusal receipt write failures are logged with company and memory context; errors are no longer silently discarded."
+    },
+    {
+      "id": "src/company_os/company_memory.rs:1292",
+      "verdict": "OK",
+      "note": "The docs/header now match the query's broadcast-first ordering and default limit behavior."
+    },
+    {
+      "id": "src/company_os/company_memory.rs:1646",
+      "verdict": "OK",
+      "note": "The finding concerns an unwired public API, so DECISION is appropriate; the function was retained pending an owner decision."
+    }
+  ]
+}

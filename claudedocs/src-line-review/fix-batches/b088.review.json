@@ -1,0 +1,20 @@
+{
+  "batch": "b088",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/harness/external_integrations.rs:129","verdict":"OK","note":"Slack history URLs now use a real channel ID and exact timestamp. Search/get_recent IDs carry both components; legacy timestamp-only lookups require the configured default channel."},
+    {"id":"src/harness/external_integrations.rs:255","verdict":"OK","note":"Slack continues to return real message text; Google Docs and Notion metadata-only endpoints now return an explicit unavailable marker instead of title/URL text presented as content."},
+    {"id":"src/harness/external_integrations.rs:235","verdict":"OK","note":"Drive query-language backslashes and quote delimiters are escaped before URL encoding, preventing q-clause breakout."},
+    {"id":"src/harness/permissions.rs:314","verdict":"OK","note":"Empty-as-unrestricted semantics are applied to all three allow-list intersections."},
+    {"id":"src/harness/permissions.rs:362","verdict":"OK","note":"Union stays unrestricted when either input is unrestricted; non-empty lists retain both sets."},
+    {"id":"src/harness/purity.rs:161","verdict":"OK","note":"Only allowed actions not recognized as pure reads count as mutations; the public RecordedAction schema was preserved."},
+    {"id":"src/harness/query_patterns.rs:253","verdict":"INCOMPLETE","note":"The cursor fix found later JOINs, but the raw substring search could misread JOIN inside identifiers such as `join_table` and Unicode uppercasing could shift query byte offsets.","repair":"Use ASCII uppercasing and identifier-boundary-aware matching for both FROM and JOIN; committed as f485bc64 (fix(src-review): repair b088)."},
+    {"id":"src/harness/scheduler.rs:48","verdict":"OK","note":"Generation ownership prevents an old loop from continuing after the same ID is reclaimed; each tick checks before invoking its callback and again afterward. A callback already in progress when cancel occurs may finish, which is ordinary in-flight cancellation behavior."},
+    {"id":"src/harness/seb.rs:123","verdict":"OK","note":"The read-only preset now carries the default sensitive-path deny list while keeping writable paths empty."},
+    {"id":"src/harness/seb.rs:873","verdict":"OK","note":"The code implements HMAC-SHA256 and verifies the signed certificate fields before binding, execution-limit, network, filesystem, or tool use. The signature comparison covers the full supplied value without early byte mismatch exit."},
+    {"id":"src/harness/step_counter.rs:70","verdict":"OK","note":"The field and method docs now say duration is not measured and zero means unavailable; adding actual elapsed-time input remains a separate API change."},
+    {"id":"src/harness/thread_workspace.rs:178","verdict":"OK","note":"Current code walks through every missing ancestor and canonicalizes the nearest existing path before rebuilding the candidate; the finding is already fixed."},
+    {"id":"src/harness/thread_workspace.rs:269","verdict":"OK","note":"NEEDS_CROSS_FILE is justified: a lifetime-tied mutable borrow would overlap continued registry use in enhanced_agent.rs, while removing the unsafe address needs a caller-scope or ToolRegistry ownership refactor."},
+    {"id":"src/harness/tool_program.rs:291","verdict":"OK","note":"The accumulated effect is now the highest-ranked step effect, so database mutation/code execution cannot be hidden by an earlier file modification."}
+  ]
+}

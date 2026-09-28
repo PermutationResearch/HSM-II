@@ -1,0 +1,31 @@
+{
+ "id": "b108",
+ "files": [
+  "src/vault.rs",
+  "src/world_controller.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/vault.rs:542",
+   "file": "src/vault.rs",
+   "line": 542,
+   "severity": "low",
+   "category": "security",
+   "code": "let meta = fs::symlink_metadata(path).with_context(|| format!(\"stat {}\", path.display()))?;",
+   "explanation": "The symlink rejection is a check-then-use: symlink_metadata() is inspected but the actual read happens later via fs::File::open(path), so a file swapped for a symlink between the two calls would be followed and its contents read/exported anyway. Exploitability is low in current call sites since vault_dir is an operator-configured local path, not per-request user input.",
+   "verify_note": "Line 542 matches exactly; `symlink_metadata` at 542 checks, but `fs::File::open(path)` at 556 follows symlinks by default, so a swap between the two calls (classic TOCTOU) is read anyway \u2014 the existing symlink test only covers the non-race case. Low severity is fair given vault_dir is operator-configured, not attacker-reachable per-request input.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/world_controller.rs:2",
+   "file": "src/world_controller.rs",
+   "line": 2,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub struct WorldController;",
+   "explanation": "WorldController is re-exported from src/lib.rs but `WorldController::new()` is never called anywhere else in the repository; the whole file is a unit struct with a no-op constructor.",
+   "verify_note": "Line 2 is exactly `pub struct WorldController;`; lib.rs re-exports it but `WorldController::new()`/`WorldController` has zero call sites anywhere else in the repo.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

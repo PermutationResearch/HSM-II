@@ -1,0 +1,55 @@
+{
+ "id": "b077",
+ "files": [
+  "src/company_os/vcs_broker/workspace_clone/linux_reflink.rs",
+  "src/company_os/wait_poller.rs",
+  "src/company_os/webauthn.rs",
+  "src/company_os/webauthn_api.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/vcs_broker/workspace_clone/linux_reflink.rs:114",
+   "file": "src/company_os/vcs_broker/workspace_clone/linux_reflink.rs",
+   "line": 114,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let _ = std::fs::remove_dir_all(destination);",
+   "explanation": "On a hard FICLONE failure this discards any error from removing the partially-materialized destination, unlike the sibling apple_clonefile.rs (lines 149-154) which composes the cleanup failure into the returned message. If remove_dir_all fails here, the caller has no idea the staged directory survives, and a retry will hit a misleading 'destination already exists' error instead of the real cause.",
+   "verify_note": "Line 114 matches exactly: the hard-failure `Err(error)` arm discards `remove_dir_all`'s result via `let _ =`. Traced the caller `clone_broker_content_tree_cow` (workspace_clone.rs:858), which checks `symlink_metadata(destination).is_ok()` and returns 'destination already exists' on retry -- confirming the leftover-directory/misleading-retry scenario, unlike apple_clonefile.rs:149-154 which compose",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/wait_poller.rs:1064",
+   "file": "src/company_os/wait_poller.rs",
+   "line": 1064,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "\"/api/company/companies/{company_id}/agent-runs/{run_id}/park\",",
+   "explanation": "axum 0.7.9 (pinned in this repo's Cargo.lock) depends on matchit 0.7.3, whose parser only treats `:name`/`*name` as path-parameter syntax; `{company_id}`/`{run_id}` have no special meaning to it, so these three routes are inserted as literal path text and can never match a real request URL containing an actual UUID. Every other route file in src/company_os (149 of them, vs. 37 including this one using the broken `{...}` form) uses the working `:name` syntax, confirming this is a mismatch that leaves the park/pause/resume operator-control HTTP surface permanently unreachable rather than a deliberate style choice.",
+   "verify_note": "Cargo.lock pins axum 0.7.9 -> matchit 0.7.3, and grep across all of src/company_os (142 files, 597 `.route()` calls) shows wait_poller.rs is the *only* file using `{name}` brace syntax (exactly 3 routes: park/pause/resume, line 1064 quoted verbatim) versus `:name` everywhere else; there is no colon-syntax duplicate registered for park or pause, and the file's own doc comment at line 950 says `:com",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/webauthn.rs:267",
+   "file": "src/company_os/webauthn.rs",
+   "line": 267,
+   "severity": "medium",
+   "category": "can1357-style",
+   "code": "pub fn passkey_counter(passkey: &Passkey) -> u64 {",
+   "explanation": "These three helpers reach past webauthn-rs's public API into its private serde representation via JSON pointers (`/cred/counter`, `/cred/backup_eligible`, `/cred/backup_state`) and silently fall back to 0/false on any lookup or type-coercion miss. `passkey_counter` feeds a clone-detection comparison in webauthn_api.rs, but nothing in this file (or its tests) pins the pointer paths against the crate's actual serialized shape, so a webauthn-rs upgrade that renames or renests those fields would silently degrade the anti-clone check to a constant instead of failing loudly.",
+   "verify_note": "Inspected webauthn-rs-0.5.1 source: `Passkey { pub(crate) cred: Credential }` exposes no public counter/backup getters, but the crate ships an official `danger-credential-internals` feature (`impl From<Passkey> for Credential`) giving compile-checked access to the fully-`pub` CredentialV5 fields (`counter`, `backup_eligible`, `backup_state`) that would hard-fail on a rename instead of silently deg",
+   "can1357_verdict": "unjustified"
+  },
+  {
+   "id": "src/company_os/webauthn_api.rs:196",
+   "file": "src/company_os/webauthn_api.rs",
+   "line": 196,
+   "severity": "high",
+   "category": "security",
+   "code": "\"SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))\",",
+   "explanation": "require_owner_or_admin gates WebAuthn passkey enrollment but, unlike every other owner/admin authority check in this repo (agents.rs:156, http_ops.rs:2292, work_package_api.rs:305/339/372/1904/2315), it omits `AND adapter_type IS NULL`, so an adapter/bot-type company_agents row assigned role owner or admin can pass this gate. registration_finish (line 738) then registers the resulting signing key with principal_kind hardcoded to \"human\", falsely attributing a non-human principal's key as human-controlled and defeating the human-approval invariant the rest of the codebase enforces.",
+   "verify_note": "webauthn_api.rs:196's require_owner_or_admin (gating both registration_start:626 and registration_finish:707) omits `AND adapter_type IS NULL`; registration_finish then hardcodes principal_kind=\"human\" at line 738 when registering the resulting signing key, so a company_agents row with adapter_type set and role owner/admin can enroll a passkey mislabeled as human-controlled. Correction to the find",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

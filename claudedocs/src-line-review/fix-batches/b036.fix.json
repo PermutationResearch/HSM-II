@@ -1,0 +1,84 @@
+{
+  "batch": "b036",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/agents.rs:1300",
+      "status": "FIXED",
+      "change": "Treat active authority consistently with authorization by excluding model-backed adapter agents from the helper and both remaining-authority SQL counts; include adapter_type when evaluating patch/delete targets.",
+      "invariant": "authorize_agent_lifecycle_tx (line 152) requires adapter_type IS NULL to grant owner/admin authority, but the last-owner counts at both patch_agent (1300-1305) and delete_agent (1467-1471) count `status='active' AND role IN (owner,admin)` with no adapter_type ",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agents.rs:1962",
+      "status": "FIXED",
+      "change": "Authenticate the caller against the loaded task company before returning LLM context; the shared helper also applies to operator-thread and inventory GET paths.",
+      "invariant": "get_task_llm_context (1962) loads the task by `WHERE id = $1` alone -- no company_id path param, no headers/admission parameter of any kind, unlike every other read handler in this file that uses require_company_read_principal. config/company-os-tenant-isolati",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agents.rs:335",
+      "status": "FIXED",
+      "change": "Omit adapter_config from every CompanyAgentRow serialization, remove it from the inventory projection, and omit it from AgentRunProfile serialization because it may contain credentials.",
+      "invariant": "Verified each contradiction: list_agents' AgentListItem #[serde(flatten)]s CompanyAgentRow (which serializes adapter_config: SqlxJson<Value>), org_chart returns raw CompanyAgentRow rows, get_agent_inventory serializes `agent.adapter_config.0.clone()` at line 5",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agents.rs:785",
+      "status": "FIXED",
+      "change": "Insert privileged roles initially as worker, then assign owner/admin through the existing SECURITY DEFINER company_agent_role_set routine within the same transaction.",
+      "invariant": "Migration 20260806180000 installs a BEFORE INSERT/UPDATE trigger rejecting owner/admin role values unless current_user is the table owner, and create_agent's raw INSERT at line 785 takes role straight from the request body with no such definer routine. Whether",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agents.rs:1049",
+      "status": "FIXED",
+      "change": "Use present_patch_value for title, capabilities, briefing, and adapter_type so omitted and explicit null are distinct; existing null branches can now clear fields.",
+      "invariant": "title/capabilities/briefing/adapter_type use plain #[serde(default)] Option<Value> (no present_patch_value), so serde maps JSON null to None indistinguishably from an absent field; opt_str_patch's Some(Value::Null) arm (used for title/capabilities/briefing at ",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agents.rs:139",
+      "status": "FIXED",
+      "change": "Correct the stale lock line reference in the authorization helper comment.",
+      "invariant": "Line 135 of agents.rs is literally the `) -> Result<(String, Value), (StatusCode, Json<Value>)> {` return-type/brace line of authorize_agent_lifecycle_tx; the actual `lock_mutation_authority_tx` call is at line 139, exactly as the finding states.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agents.rs:537",
+      "status": "FIXED",
+      "change": "Normalize model id to the final path component and family prefix before matching the supported reasoning families o1/o3/o4.",
+      "invariant": "Exact line match; `model.contains(\"o1\") || model.contains(\"o3\")` is a bare substring test that misses o4-class reasoning models entirely and would also false-positive on any unrelated model id that happens to contain those two-character sequences.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agents.rs:1295",
+      "status": "FIXED",
+      "change": "Restrict patch status to the same active/paused/terminated vocabulary used by lifecycle logic.",
+      "invariant": "patch_agent (line 1295) accepts any non-empty trimmed string for status, unlike create_agent's explicit `matches!(status, \"active\"|\"paused\")` gate a few hundred lines earlier, so a value like 'Paused' persists and satisfies neither the exact `status='active'` ",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agents.rs:1659",
+      "status": "FIXED",
+      "change": "Include agents whose manager is absent from the active forest as roots, preserving visibility when their former manager was terminated.",
+      "invariant": "Traced build_org_forest: since org_chart's query filters `status <> 'terminated'`, a terminated manager never appears in `by_id`/`agents`, so it's never pushed as a value into `children` and walk() is never invoked on it -- meaning an active agent reporting to",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agents.rs:1866",
+      "status": "FIXED",
+      "change": "Fall back to owner_persona when checkout_ref is present but does not resolve to an active agent.",
+      "invariant": "resolve_run_profile_for_task returns immediately inside the `if !cr.is_empty()` block regardless of whether load_active_agent_by_name_ci found a row (the None arm returns empty_run_profile() directly), so owner_persona is never consulted whenever checkout_ref ",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/asupersync_region.rs:19",
+      "status": "FIXED",
+      "change": "Update the reported try_trait_v2 provenance to the asupersync 0.3.9 version pinned in Cargo.toml and Cargo.lock.",
+      "invariant": "Cargo.toml pins `asupersync = \"0.3.9\"` and Cargo.lock resolves the same version, so the hardcoded '0.3.4' string in the emitted link-probe evidence at line 19 is stale provenance.",
+      "note": ""
+    }
+  ],
+  "compile_risks": "No compile run yet. This batch adds route headers, an extra SECURITY DEFINER role-set call, serde field behavior, and uses DateTime/profile serialization; verify via scheduled cargo check. Tests are not run per task constraints."
+}

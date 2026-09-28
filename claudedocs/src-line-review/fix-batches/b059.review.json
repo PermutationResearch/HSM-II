@@ -1,0 +1,66 @@
+{
+  "batch": "b059",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/hitl_scheduler.rs:835",
+      "verdict": "OK",
+      "note": "The optional value is clamped identically to the POST path; absent value preserves the stored threshold."
+    },
+    {
+      "id": "src/company_os/hitl_scheduler.rs:99",
+      "verdict": "OK",
+      "note": "Context is documented as load-bearing and the unnecessary dead-code allowance and stale forward-compatibility comment are removed."
+    },
+    {
+      "id": "src/company_os/http_companies.rs:1098",
+      "verdict": "OK",
+      "note": "The receipt write error propagates before commit, so the transaction cannot return a successful DRI sync without the event."
+    },
+    {
+      "id": "src/company_os/http_companies.rs:2610",
+      "verdict": "OK",
+      "note": "Bootstrap failures are caller-visible in the response and no longer report imported: 0; the wording acknowledges earlier inserts may have succeeded."
+    },
+    {
+      "id": "src/company_os/http_companies.rs:3757",
+      "verdict": "OK",
+      "note": "The spend query now propagates its error rather than replacing it with zero."
+    },
+    {
+      "id": "src/company_os/http_companies.rs:3762",
+      "verdict": "OK",
+      "note": "The no-weekly-spend fallback uses a recent 30-day sum rather than lifetime spend, with the query inside the same tenant transaction."
+    },
+    {
+      "id": "src/company_os/http_companies.rs:4012",
+      "verdict": "OK",
+      "note": "The amount and count use matching 14-day windows; no operations serializes as null instead of a false zero. NEEDS_CROSS_FILE records the exact API type update, which is outside this batch's owned files."
+    },
+    {
+      "id": "src/company_os/http_companies.rs:2924",
+      "verdict": "OK",
+      "note": "The governance receipt failure propagates through bootstrap_company_skills and is exposed by the sole caller; partial completion is not presented as a full success."
+    },
+    {
+      "id": "src/company_os/http_companies.rs:3480",
+      "verdict": "OK",
+      "note": "Duplicate labels remain idempotent via ON CONFLICT; any other error returns with the slug before the transaction's final SELECT."
+    },
+    {
+      "id": "src/company_os/http_companies.rs:4010",
+      "verdict": "OK",
+      "note": "The denominator is named and its fixed historical intent and review condition are documented."
+    },
+    {
+      "id": "src/company_os/http_companies.rs:5060",
+      "verdict": "OK",
+      "note": "The fallback remains intentionally best-effort, but database errors now produce contextual tracing output."
+    },
+    {
+      "id": "src/company_os/http_companies.rs:5188",
+      "verdict": "OK",
+      "note": "The supplementary diagnostic write remains best-effort and now logs failure with tenant/thread context."
+    }
+  ]
+}

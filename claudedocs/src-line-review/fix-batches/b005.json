@@ -1,0 +1,129 @@
+{
+ "id": "b005",
+ "files": [
+  "src/auth.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/auth.rs:139",
+   "file": "src/auth.rs",
+   "line": 139,
+   "severity": "medium",
+   "category": "security",
+   "code": "let jwt_secret = std::env::var(\"JWT_SECRET\").unwrap_or_else(|_| {",
+   "explanation": "The random fallback only triggers when JWT_SECRET is unset, so JWT_SECRET=\"\" (or any short value) is accepted as the HMAC key. With an empty secret, anyone can forge tenant tokens with arbitrary permissions.",
+   "verify_note": "auth.rs:139's `std::env::var(\"JWT_SECRET\").unwrap_or_else(...)` only falls back when the var is unset (Err); JWT_SECRET=\"\" returns Ok(\"\") and is used verbatim as the HMAC key with no length/non-empty validation.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/auth.rs:200",
+   "file": "src/auth.rs",
+   "line": 200,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "// Extract key ID from prefix if present",
+   "explanation": "No key id is extracted: the loop below runs a full Argon2 verify against every stored key, which is O(N) password hashes per authentication.",
+   "verify_note": "validate_key (auth.rs:199-232) does no key-id extraction under the comment at line 200 and instead Argon2-verifies every active, unexpired key in sequence; this loop is live, not dead code \u2014 team_api.rs:200's get_token handler calls PersistentAuthManager::validate_key, which delegates straight to it (auth.rs:584-585) \u2014 so real deployments with many keys pay real O(N) Argon2 cost per auth request. ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/auth.rs:217",
+   "file": "src/auth.rs",
+   "line": 217,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "PasswordHash::new(&api_key.key_hash).map_err(|e| anyhow!(\"Invalid hash: {}\", e))?;",
+   "explanation": "A single malformed stored hash aborts the whole validation with an error, so every key that iterates after it (in HashMap order) can no longer authenticate.",
+   "verify_note": "`PasswordHash::new(&api_key.key_hash).map_err(...)?` at line 217 uses `?` (not `continue`), so the first malformed stored hash encountered in arbitrary HashMap order aborts validate_key entirely \u2014 reachable via the same live team_api::get_token path as 45/46, meaning one corrupted key row can deny authentication for every other key too. Severity raised from low given this is a real availability bu",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/auth.rs:219",
+   "file": "src/auth.rs",
+   "line": 219,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "if Argon2::default()",
+   "explanation": "CPU-heavy Argon2 verification runs inline on the async executor while holding the keys RwLock read guard, once per stored key. This blocks the worker thread and every key create or revoke writer.",
+   "verify_note": "The loop holds `let keys = self.keys.read().await` (line 201) across synchronous, CPU-heavy `Argon2::default().verify_password` calls at line 219 with no spawn_blocking, while create_key/create_tenant_key/revoke_key all take `self.keys.write().await`; this is on the same live path as finding 45 (team_api::get_token -> PersistentAuthManager::validate_key). Severity raised from low: a slow/loaded ve",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/auth.rs:267",
+   "file": "src/auth.rs",
+   "line": 267,
+   "severity": "medium",
+   "category": "security",
+   "code": "pub fn validate_jwt(&self, token: &str) -> Result<Claims> {",
+   "explanation": "JWT validation never re-checks the backing ApiKey's is_active or expires_at, and require_tenant_auth's check_rate_limit only checks that the key id exists. A revoked or expired key keeps authenticating for the full 24h token lifetime.",
+   "verify_note": "validate_jwt (auth.rs:267-274) only checks the JWT's own signature/exp and never looks up the backing ApiKey; require_tenant_auth (auth.rs:625-671) calls check_rate_limit, whose AuthManager impl (auth.rs:278-292) only checks `keys.get(key_id)` exists, so is_active/expires_at on the ApiKey are never rechecked and a revoked key's already-issued JWT keeps working for its full 24h.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/auth.rs:451",
+   "file": "src/auth.rs",
+   "line": 451,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "key_id: Uuid::new_v4().to_string(),",
+   "explanation": "create_api_key returns a freshly generated UUID instead of the id of the key it just created, and returns expires_at: None even when expires_days is set. Clients can never reference or revoke the key; the handler currently has no router callers.",
+   "verify_note": "create_api_key (auth.rs:417-452) discards the String returned by AuthManager::create_key (which is only key_plain, per auth.rs:161-193) and fabricates an unrelated `Uuid::new_v4()` as key_id at line 451, plus hardcodes expires_at:None regardless of req.expires_days; grep also confirms create_api_key has zero callers/router wiring anywhere in the repo.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/auth.rs:619",
+   "file": "src/auth.rs",
+   "line": 619,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "std::fs::write(self.storage_path.join(\"api_keys.json\"), json)?;",
+   "explanation": "The credential store is rewritten in place and non-atomically, using blocking IO inside an async fn. A crash mid-write corrupts api_keys.json; teamd then logs 'starting fresh' and the next persist() overwrites the file, losing every key.",
+   "verify_note": "persist() (auth.rs:613-619) does a plain, non-atomic `std::fs::write` inside an async fn; a crash mid-write leaves invalid JSON, which PersistentAuthManager::load's serde_json::from_str fails to parse, and teamd.rs:91-94 silently falls back to a fresh empty manager whose next persist() overwrites the corrupted file, losing all keys.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/auth.rs:38",
+   "file": "src/auth.rs",
+   "line": 38,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub last_used_at: Option<DateTime<Utc>>,",
+   "explanation": "last_used_at and usage_count are persisted but never updated on validation, so they always read None and 0.",
+   "verify_note": "last_used_at/usage_count are set only at ApiKey construction (auth.rs:183-184 and 565-566, both to None/0) and are never reassigned anywhere else in auth.rs, including inside validate_key, confirming they never advance past their initial values.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/auth.rs:348",
+   "file": "src/auth.rs",
+   "line": 348,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub async fn require_auth(",
+   "explanation": "require_auth, AuthState, AuthenticatedUser, has_permission, create_api_key and authenticate have no callers in src/, crates/ or tests/; teamd uses only require_tenant_auth.",
+   "verify_note": "Grepped require_auth, AuthState, AuthenticatedUser, has_permission, create_api_key, and this authenticate fn (auth.rs:459) across all of src/, crates/, and tests/: zero references outside auth.rs's own definitions. teamd.rs imports only require_tenant_auth/TenantAuthState/PersistentAuthManager, matching the finding exactly. Note this does not extend to AuthManager::validate_key (subject of 45-47),",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/auth.rs:439",
+   "file": "src/auth.rs",
+   "line": 439,
+   "severity": "low",
+   "category": "stub-or-fake",
+   "code": "\"default_owner\".to_string(), // TODO: Get from authenticated user",
+   "explanation": "Key ownership is hardcoded to a placeholder owner, marked by a TODO in auth core.",
+   "verify_note": "Exact match at auth.rs:439; create_api_key never extracts an authenticated caller (no Extension<AuthenticatedUser> or similar in its signature) and unconditionally hardcodes owner_id to \"default_owner\".",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/auth.rs:529",
+   "file": "src/auth.rs",
+   "line": 529,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "std::fs::create_dir_all(storage_path).ok();",
+   "explanation": "This is teamd's fallback constructor after a load failure, and it discards the directory-creation error. The failure only resurfaces later as a persist() error when the first tenant key is created.",
+   "verify_note": "teamd.rs:92-94 shows `PersistentAuthManager::load(...).unwrap_or_else(|e| { ...; PersistentAuthManager::new(&auth_dir) })`, confirming `new` (line 529) is exactly the post-load-failure fallback, and persist() (line 615-620, called from e.g. create_tenant_key) does propagate a real fs::write error via `?` if the directory is still missing, matching the claimed later resurfacing.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

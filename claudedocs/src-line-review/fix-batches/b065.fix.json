@@ -1,0 +1,70 @@
+{
+  "batch": "b065",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/mcp_registry.rs:538",
+      "status": "DECISION",
+      "change": "No credential-less OAuth transport was invented; the executor_namespace field is not consumed by this direct MCP session builder, so a valid OAuth bearer attachment path is absent.",
+      "invariant": "Do not open a supposedly authenticated OAuth MCP session without an OAuth credential or authenticated executor transport.",
+      "note": "Options: wire this connector through the executor's authenticated MCP transport, or require a stored credential reference and stop labeling this flow as external browser OAuth. Current path cannot safely reach an authenticated session."
+    },
+    {
+      "id": "src/company_os/mcp_registry.rs:687",
+      "status": "FIXED",
+      "change": "Propagated governed receipt errors with ? instead of logging and returning success.",
+      "invariant": "The trust update and its immutable receipt share the caller-owned transaction; receipt failure makes the operation fail and the transaction roll back rather than report success without a ledger record.",
+      "note": "Callers now receive the failure; no partial commit is claimed."
+    },
+    {
+      "id": "src/company_os/mcp_registry.rs:1250",
+      "status": "FIXED",
+      "change": "Recomputed endpoint source_digest in Rust via source_descriptor_digest using the locked connector descriptor row, then bound it into the update.",
+      "invariant": "All connector creation/install/patch paths use the same canonical digest formula and descriptor fields.",
+      "note": "The descriptor row is selected FOR UPDATE in the same transaction as the patch."
+    },
+    {
+      "id": "src/company_os/mcp_transport.rs:222",
+      "status": "FIXED",
+      "change": "Counted content bytes after removing LF and optional CRLF delimiters before enforcing the maximum line size.",
+      "invariant": "MCP_MAX_RESULT_BYTES bounds JSON content, not the wire newline delimiter.",
+      "note": "Both LF and CRLF framing are accepted at the exact content limit."
+    },
+    {
+      "id": "src/company_os/memory_engine.rs:689",
+      "status": "FIXED",
+      "change": "Buffered candidate tag text and restores it when a later '<' or end-of-input shows there was no closing '>' for that opener.",
+      "invariant": "An unmatched '<' must not latch tag suppression across the rest of fetched content.",
+      "note": "Recognized closed tag spans continue to be stripped; malformed spans recover at the next opener or EOF."
+    },
+    {
+      "id": "src/company_os/memory_review.rs:255",
+      "status": "FIXED",
+      "change": "Added contextual warning logging when best-effort refusal receipt persistence fails.",
+      "invariant": "A rejected review remains rejected; an audit insert failure is observable without masking the original refusal.",
+      "note": "Log includes company and candidate IDs."
+    },
+    {
+      "id": "src/company_os/models_api.rs:108",
+      "status": "FIXED",
+      "change": "Corrected the endpoint documentation and included actual_provider_family from the LlmResponse while preserving the caller's provider_key field.",
+      "invariant": "The response distinguishes the caller-supplied provider label from the configured provider family that answered through the failover chain.",
+      "note": "Failure responses still return the requested label because no provider answered."
+    },
+    {
+      "id": "src/company_os/news_digest_generation.rs:558",
+      "status": "FIXED",
+      "change": "Added a warning on poisoned receipt mutex instead of silently dropping the generation receipt.",
+      "invariant": "Telemetry receipt poisoning is best-effort but distinguishable from an intentionally absent receipt.",
+      "note": "The warning explains that this turn's receipt is dropped."
+    },
+    {
+      "id": "src/company_os/onboarding_contracts.rs:163",
+      "status": "DECISION",
+      "change": "Left the public find_contract signature and empty-slice behavior unchanged; returning a typed error requires changing a public API and all callers.",
+      "invariant": "An empty catalog is excluded by all current load_contracts_hot callers, but direct callers are not type-constrained to nonempty input.",
+      "note": "Options: change find_contract to return Result/Option and update callers, or replace the public function with a nonempty catalog wrapper. No panic behavior was changed pending owner decision."
+    }
+  ],
+  "compile_risks": "No compile run in this batch. MCP OAuth auth transport and public find_contract empty-input API are recorded as DECISION. No tests were run."
+}

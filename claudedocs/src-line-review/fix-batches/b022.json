@@ -1,0 +1,283 @@
+{
+ "id": "b022",
+ "files": [
+  "src/bin/personal_agent.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/bin/personal_agent.rs:554",
+   "file": "src/bin/personal_agent.rs",
+   "line": 554,
+   "severity": "high",
+   "category": "concurrency",
+   "code": "let mut il = intelligence_clone.lock().await;",
+   "explanation": "The heartbeat holds the agent Mutex (line 508) and the shared intelligence Mutex across many Postgres awaits (build_snapshot, evaluate_policy, check_direction_alignment, query_dri_memory_context, persist/sync). That blocks gateway message handling and the embedded console handlers that share the intelligence layer for the whole DB round-trip chain.",
+   "verify_note": "Both `ag` (agent Mutex guard) and `il` (intelligence Mutex guard) are held across build_snapshot, evaluate_policy, check_direction_alignment, query_dri_memory_context, persist_signals, sync_paperclip_goals/dris and ag.save() \u2014 all awaited Postgres round trips within one 60s tick \u2014 while the gateway-message task and (per shared intelligence Arc) console handlers also lock the same Mutexes.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:957",
+   "file": "src/bin/personal_agent.rs",
+   "line": 957,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "println!(\"Setting {} = {}\", key, value);",
+   "explanation": "`hsmii config set` prints that it is setting the value and then does nothing (`// TODO: Implement config setting`). The user is told a configuration change happened when it did not.",
+   "verify_note": "Code at line 957 is exactly `println!(\"Setting {} = {}\", key, value); // TODO: Implement config setting` \u2014 no actual state mutation occurs; classic claimed-but-undelivered.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:2051",
+   "file": "src/bin/personal_agent.rs",
+   "line": 2051,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "state.model = \"claude-3.5-sonnet\".to_string();",
+   "explanation": "Every `/model <name>` arm only rewrites the display string `state.model` and prints \"\u2713 Switched to ...\", but the agent's `llm` is never changed. Later messages still go to the original model, and the ANTHROPIC/OPENAI/MOONSHOT key hints in format_model_list are not wired to anything.",
+   "verify_note": "Every /model arm only assigns state.model (a TUI display string); the live LLM handle (agent.llm, set once at TUI startup from agent.lock().await.llm.model()) is never touched by any /model arm, confirmed via grep of `.llm` writes.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:400",
+   "file": "src/bin/personal_agent.rs",
+   "line": 400,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "// \u2500\u2500 3c. Embedded company console API (parity with `hsm_console`) \u2500\u2500\u2500\u2500\u2500\u2500\u2500",
+   "explanation": "The embedded console starts only the automation, TTSR and execution-controller workers. hsm_console also starts agent_chat_completion, wait_poller, daemon scheduler, OAuth refresh, replanner, reputation outbox and others, so console routes that depend on those workers stall despite the parity claim here and at lines 192-193 and 277.",
+   "verify_note": "The embedded console at line 400 starts only start_automation_worker, start_ttsr_worker and start_execution_controller_supervisor, while hsm_console.rs additionally starts agent_chat_completion, start_oauth_refresh_worker, reputation_outbox, start_daemon_scheduler, replanner, and wait_poller \u2014 the 'parity' doc comments at 192-193/277 overstate the embedded console's actual worker coverage.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:463",
+   "file": "src/bin/personal_agent.rs",
+   "line": 463,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "gateway_config.telegram_token = std::env::var(\"TELEGRAM_TOKEN\").ok();",
+   "explanation": "With `--telegram` or `--discord` but no token env var, the token is None and Gateway::start starts nothing. The binary still prints \"Gateway(s) started\" (line 467) and \"Telegram bot: active\" (line 746).",
+   "verify_note": "gateway_config.telegram_token/discord_token become None if the env var is unset; Gateway::start's `if let Some(token) = &self.config.discord_token {...}` (and the analogous telegram branch) simply no-ops when None and still returns Ok, yet personal_agent.rs unconditionally prints \"Gateway(s) started\" (line 467) and, in daemon mode, \"Telegram bot: active\"/\"Discord bot: active\" gated only on the CLI",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:492",
+   "file": "src/bin/personal_agent.rs",
+   "line": 492,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let _ = ag.save().await;",
+   "explanation": "World-state save failures are discarded here and at lines 711 and 729, while the daemon banner prints \"Auto-save: enabled\". Persistence can fail indefinitely with no signal.",
+   "verify_note": "`let _ = ag.save().await;` appears verbatim at lines 492, 711, and 729 (three separate background loops), while the daemon banner prints \"Auto-save: enabled\" unconditionally at line 762.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:514",
+   "file": "src/bin/personal_agent.rs",
+   "line": 514,
+   "severity": "medium",
+   "category": "security",
+   "code": "\"SELECT id FROM companies ORDER BY created_at LIMIT 1\",",
+   "explanation": "Without HSM_PRIMARY_COMPANY_ID, the heartbeat picks the oldest company in the whole database and writes signals, goals and DRIs into it, which is an arbitrary tenant choice on a multi-tenant DB. Query errors (and an unparsable HSM_PRIMARY_COMPANY_ID) are swallowed with .ok(), so the Postgres work silently stops.",
+   "verify_note": "Confirmed verbatim: absent HSM_PRIMARY_COMPANY_ID it runs `SELECT id FROM companies ORDER BY created_at LIMIT 1` (arbitrary oldest-tenant pick on a multi-tenant DB); both the query's .ok().flatten() and Uuid::parse_str(...).ok() on an unparsable env value silently yield None, quietly skipping all that iteration's Postgres work with no log.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:582",
+   "file": "src/bin/personal_agent.rs",
+   "line": 582,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "if let Ok(ref pd) = policy {",
+   "explanation": "If evaluate_policy errors, the goal is neither removed nor marked requires_human, and it is synced to Postgres anyway. The policy gate fails open.",
+   "verify_note": "`if let Ok(ref pd) = policy { ... }` has no Err arm, so an evaluate_policy error leaves the goal's metadata untouched; section 4b then calls sync_paperclip_goals over il.list_goals() unconditionally, syncing that goal regardless of the failed policy check \u2014 a real fail-open path.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:862",
+   "file": "src/bin/personal_agent.rs",
+   "line": 862,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "// ...implementation similar to cmd_start",
+   "explanation": "`hsmii chat` without --message is an empty branch: it does nothing, saves, and exits 0, although the comment says it is interactive mode.",
+   "verify_note": "cmd_chat's else branch (no --message) contains only the comment `// ...implementation similar to cmd_start` with no code, falling through directly to agent.save().await? and Ok(()) \u2014 a genuinely empty interactive-mode stub.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:1066",
+   "file": "src/bin/personal_agent.rs",
+   "line": 1066,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "|| hyper_stigmergy::embedded_graph_store::EmbeddedGraphStore::exists()",
+   "explanation": "EmbeddedGraphStore::exists() and load/save_world use cwd-relative files (world_state.ladybug.bincode), not the resolved home. `--profile` isolation (line 55) therefore does not cover the world graph, and bootstrap/onboard/ingest/predict/status give different answers depending on the cwd; the TUI instead checks home/SOUL.md.",
+   "verify_note": "EmbeddedGraphStore::save_world/load_world/exists() use bare relative filenames (Path::new(EMBEDDED_GRAPH_STORE_FILE), a plain \"world_state.ladybug.bincode\" constant) rather than any home-resolved path outside the optional 'lbug' primary-store feature, so results are CWD-dependent; the TUI start path instead checks home.join(\"SOUL.md\") (line 1640), confirming the inconsistency across subcommands.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:1314",
+   "file": "src/bin/personal_agent.rs",
+   "line": 1314,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let was_correct = parts[2].to_lowercase() == \"correct\";",
+   "explanation": "splitn(3, ' ') makes parts[2] everything after the second space. A multi-word result such as \"pred_1 revenue grew correct\" gives \"grew correct\" and is recorded as wrong, as is any verdict other than exactly \"correct\" (e.g. \"Correct.\").",
+   "verify_note": "`outcome_str.splitn(3, ' ')` makes parts[2] everything after the second space verbatim, so multi-word or punctuated verdicts (\"grew correct\", \"Correct.\") fail the exact `== \"correct\"` comparison and are recorded as wrong.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:1317",
+   "file": "src/bin/personal_agent.rs",
+   "line": 1317,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "store.record_outcome(pred_id, actual, was_correct);",
+   "explanation": "record_outcome silently does nothing for an unknown prediction id and swallows save errors. The command still prints \"\u2705 Recorded outcome\" for typos or nonexistent ids.",
+   "verify_note": "PredictionStore::record_outcome (mirofish.rs:1556) uses `if let Some(record) = self.records.iter_mut().find(...)` with no else and `let _ = self.save();`, silently no-oping on an unknown id and swallowing save errors, while the caller always prints \"\u2705 Recorded outcome...\" regardless.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:2074",
+   "file": "src/bin/personal_agent.rs",
+   "line": 2074,
+   "severity": "medium",
+   "category": "copy-paste",
+   "code": "state.model = \"qwen3.5-9b-q4km\".to_string();",
+   "explanation": "Selecting qwen3.5-35b-a3b sets the model to \"qwen3.5-9b-q4km\" while the message announces \"Qwen 3.5 35B A3B\". The value was not adapted from another arm.",
+   "verify_note": "The qwen3.5-35b-a3b arm sets state.model to \"qwen3.5-9b-q4km\" while announcing \"Qwen 3.5 35B A3B\" \u2014 confirmed verbatim, a clear copy-paste mismatch from the adjacent qwen3-8b arm's value.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:330",
+   "file": "src/bin/personal_agent.rs",
+   "line": 330,
+   "severity": "low",
+   "category": "misleading",
+   "code": "println!(\"   LadybugDB: \u2713 active\");",
+   "explanation": "\"LadybugDB: \u2713 active\" and \"Honcho inference: \u2713 enabled\" are printed unconditionally, even though startup succeeds when only home/config.json exists. The same pattern appears in bootstrap lines 1093-1096, which print Council/DKS/JouleWork as on regardless of config.",
+   "verify_note": "\"LadybugDB: \u2713 active\" and \"Honcho inference: \u2713 enabled\" print unconditionally while adjacent Council/CASS lines are gated on agent.config flags; the same unconditional pattern repeats for Council/DKS/JouleWork at cmd_bootstrap lines 1094-1096, confirmed at those exact line numbers.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:389",
+   "file": "src/bin/personal_agent.rs",
+   "line": 389,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "Err(e) => warn!(\"API server bind failed ({addr}): {e}\"),",
+   "explanation": "A bind failure of the REST API only logs a warning inside the detached task. Line 393 has already printed the API URL as live, and the process keeps running without its API.",
+   "verify_note": "The bind+serve logic runs inside a detached tokio::spawn with only a warn! on bind failure; println!(\" REST API: ...\") at line 393 executes right after spawning, independent of whether the bind inside the task actually succeeded.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:415",
+   "file": "src/bin/personal_agent.rs",
+   "line": 415,
+   "severity": "low",
+   "category": "misleading",
+   "code": "info!(\"Company OS automation worker started (embedded console)\");",
+   "explanation": "start_automation_worker and start_ttsr_worker return Option<JoinHandle> (None when disabled by env), but the result is dropped and \"started\" is logged regardless. Worker panics also go unobserved, unlike hsm_console, which keeps the handles.",
+   "verify_note": "start_automation_worker returns Option<JoinHandle<()>> (None when HSM_AUTOMATION_WORKER/company_db disabled) but the return value is discarded at the call site, and the following info! always logs \"started\" regardless \u2014 unlike hsm_console.rs which retains the handles in unattended_workers.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:449",
+   "file": "src/bin/personal_agent.rs",
+   "line": 449,
+   "severity": "low",
+   "category": "concurrency",
+   "code": "tokio::spawn(async move {",
+   "explanation": "sync_world spawns a detached task per turn to write the world snapshot, with no ordering. A slower earlier task can overwrite a newer world in the shared API state.",
+   "verify_note": "sync_world closure (line ~449) spawns a detached tokio::spawn per invocation with no join/ordering; multiple call sites (480, 502, 720, 814, 826) can race to overwrite shared.world with no guarantee of newest-wins.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:994",
+   "file": "src/bin/personal_agent.rs",
+   "line": 994,
+   "severity": "low",
+   "category": "misleading",
+   "code": "println!(\"# Vector search for: {}\\n\", query);",
+   "explanation": "get_relevant_beliefs is exact lowercase word matching over belief text, not a vector search.",
+   "verify_note": "get_relevant_beliefs (enhanced_agent.rs:4417) does exact lowercase word-membership filtering (to_lowercase/split_whitespace/contains), no embeddings, while the CLI labels the operation \"Vector search for: {query}\".",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:1002",
+   "file": "src/bin/personal_agent.rs",
+   "line": 1002,
+   "severity": "low",
+   "category": "misleading",
+   "code": "category: _,",
+   "explanation": "`memory add --category` is accepted by the CLI and silently discarded.",
+   "verify_note": "MemoryAction::Add has a real clap `#[arg(short, long)] category: Option<String>`, but the handler destructures it as `category: _` and never uses it when constructing the Belief.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:1656",
+   "file": "src/bin/personal_agent.rs",
+   "line": 1656,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "stdout.execute(EnterAlternateScreen)?;",
+   "explanation": "If EnterAlternateScreen or Terminal::new fails after enable_raw_mode, the `?` returns without disabling raw mode. That undermines the restore-always discipline later in the function.",
+   "verify_note": "cmd_start_tui calls enable_raw_mode() at 1653 then stdout.execute(EnterAlternateScreen)? at 1656 in the same function that only restores the terminal at line 1850+; a failure on that `?` returns early with raw mode still enabled.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:1827",
+   "file": "src/bin/personal_agent.rs",
+   "line": 1827,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "state.model = if state.model == \"compact\" {",
+   "explanation": "The \"toggle display mode\" handler writes \"compact\" or \"full\" into `state.model`, which holds the LLM model name shown in the UI and used by /model. It clobbers the model display.",
+   "verify_note": "CodexEvent::ChangeModel writes \"compact\"/\"full\" into state.model, the same field used to display and drive /model's current-model text, confirmed verbatim.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:1874",
+   "file": "src/bin/personal_agent.rs",
+   "line": 1874,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "const AVAILABLE_MODELS: &[ModelInfo] = &[",
+   "explanation": "This is a hardcoded model catalog with stale prices and specs (e.g. gpt-4 $30/$60, kimi-k1.5 \"2M tokens\", the \"QwEncoder\" typo) and no connection to any provider. It is shown to users as current model information.",
+   "verify_note": "Lines match exactly; AVAILABLE_MODELS at 1874 has gpt-4 $30/$60, kimi-k1.5 \"2M tokens\", and the \"QwEncoder\" typo, shown to users via format_current_model_info/format_model_list.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:1942",
+   "file": "src/bin/personal_agent.rs",
+   "line": 1942,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "m.name.eq_ignore_ascii_case(name) || m.name.to_lowercase().contains(&name.to_lowercase())",
+   "explanation": "The containment check is backwards: it asks whether the catalog name contains the current model, so an empty or short model name matches the first entry, and full Ollama paths never match. short_name is computed but not used for the lookup.",
+   "verify_note": "Line 1942 confirmed; get_model_info(current_model) checks m.name.contains(name) (catalog-name-contains-input, backwards), so empty/short names match the first entry and long Ollama paths never match; short_name (line 1948) is never passed to the lookup.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:2149",
+   "file": "src/bin/personal_agent.rs",
+   "line": 2149,
+   "severity": "low",
+   "category": "misleading",
+   "code": "// This will be handled by the main loop to exit",
+   "explanation": "The main loop never checks for /exit, so the command only prints a hint. /exit is still advertised as \"Exit the TUI\" in SLASH_COMMANDS and /help.",
+   "verify_note": "The \"/exit\" arm only pushes a hint message (\"Press Esc or Ctrl+C to exit.\"); the only call sites of handle_slash_command discard its return value with no post-check for an exit request, so /exit never actually terminates the TUI despite being advertised in SLASH_COMMANDS/help.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/personal_agent.rs:2212",
+   "file": "src/bin/personal_agent.rs",
+   "line": 2212,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "KeyCode::Char('m') if key.modifiers.contains(KeyModifiers::CONTROL) => {",
+   "explanation": "Without keyboard-enhancement flags, terminals send Ctrl+M as CR, which crossterm reports as KeyCode::Enter, so ChangeModel is effectively unreachable. The same applies in tui_codex_demo.rs:144.",
+   "verify_note": "Ctrl+M maps to KeyCode::Char('m')+CONTROL only if the terminal reports it distinctly from Enter; without crossterm's keyboard-enhancement-flags (absent anywhere in this codebase, confirmed by grep), terminals send Ctrl+M as a bare CR which crossterm reports as KeyCode::Enter (matched by an earlier, unconditional arm), making the Ctrl+M arm unreachable by default; the identical pattern is confirmed",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

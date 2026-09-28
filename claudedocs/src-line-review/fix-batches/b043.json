@@ -1,0 +1,163 @@
+{
+ "id": "b043",
+ "files": [
+  "src/company_os/coding_worker_runtime.rs",
+  "src/company_os/colgrep_bridge.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/coding_worker_runtime.rs:690",
+   "file": "src/company_os/coding_worker_runtime.rs",
+   "line": 690,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "/// For [`Containment::VendorCli`] writes are confined to the copy-on-write",
+   "explanation": "This doc says vendor-tier writes are confined to the clone. The profile built below grants the clone file-read* only; scratch_root is the only writable tree, and the Containment docs and tests at 4056/4131 say the same. The public function's doc describes the security boundary backwards.",
+   "verify_note": "Confirmed: the doc at line 690 says vendor-tier 'writes are confined to the copy-on-write clone,' but the code built two lines later (line ~789) and its own comment state 'The clone is READ-only; only the scratch tree is writable,' and the test vendor_cli_tier_makes_the_clone_readable_but_never_writable (line ~4056) asserts the clone is never file-write*. The public doc has the security boundary b",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/coding_worker_runtime.rs:1674",
+   "file": "src/company_os/coding_worker_runtime.rs",
+   "line": 1674,
+   "severity": "medium",
+   "category": "security",
+   "code": "if clone_root.is_dir() {",
+   "explanation": "Any existing directory at the derived clone path is reused without ledger, digest, owner, or symlink checks. is_dir follows symlinks, and bridge_root binds governed writes to this path, so a symlinked or stale clone would receive them. Only a fresh clone goes through the digest-verified vault path, which contradicts the 'crashed run can never cause a later attempt to reuse an unverified tree' reasoning at 2048-2050.",
+   "verify_note": "Confirmed at coding_worker_runtime.rs:1674-1677: `clone_root.is_dir()` (which follows symlinks) short-circuits straight to reuse with zero digest/owner/symlink verification, while bridge_root() binds governed ToolRegistry writes to exactly this clone_root; only the fresh-clone branch goes through vault.clone_published_workspace's digest-verified path. The tie to the specific comment at 2048-2050 i",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/coding_worker_runtime.rs:2167",
+   "file": "src/company_os/coding_worker_runtime.rs",
+   "line": 2167,
+   "severity": "medium",
+   "category": "magic-constant",
+   "code": "std::time::Duration::from_secs(10)",
+   "explanation": "The 10s cancellation drain budget equals the two sequential internal cleanup deadlines (5s Darwin EPERM retry at 958 plus 5s reap timeout at 3305) with no headroom. It also does not cover the unbounded child.wait at 3316, the stderr join, or the evidence DB writes, so on the slow path the future can be dropped before cleanup evidence is published, which contradicts the comment.",
+   "verify_note": "Confirmed: the two accounted deadlines (5s EPERM retry loop at line ~958, 5s reap timeout at line 3305) already sum to the full 10s budget, and the code has additional unbounded steps after that -- a second unbounded `child.wait()` in the post-timeout fallback (~3316), the unbounded stderr_tail join confirmed unbounded in finding 2 (~3323), and the evidence-DB writes in ingest_vendor_mcp_evidence ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/coding_worker_runtime.rs:3323",
+   "file": "src/company_os/coding_worker_runtime.rs",
+   "line": 3323,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "let stderr_text = stderr_tail.await.unwrap_or_default();",
+   "explanation": "The stderr drain task is awaited with no timeout after only the worker's process group was killed. The sandbox allows process-fork and does not stop setsid/setpgid, so a descendant that leaves the group and keeps stderr open blocks this await (and the run) forever, past the TTL deadline. The JoinError is also silently turned into an empty string.",
+   "verify_note": "Verified: the SBPL profile includes `(allow process-fork)` with no setsid/setpgid denial, terminate_worker_process_group only calls libc::kill(-process_group, SIGKILL) (owned_process.rs kill_process_group), and the stderr_tail task (spawned at ~2870) loops read() until EOF with no timeout anywhere, so a descendant that detaches from the group and holds the stderr fd open blocks `stderr_tail.await.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/coding_worker_runtime.rs:743",
+   "file": "src/company_os/coding_worker_runtime.rs",
+   "line": 743,
+   "severity": "low",
+   "category": "security",
+   "code": "if scratch_root.starts_with(&clone_root) {",
+   "explanation": "The nesting guard runs in one direction only. A clone_root inside scratch_root (or a workspace inside scratch_root) passes, and the scratch subpath's file-write* grant then silently makes the 'read-only to the CLI' clone writable.",
+   "verify_note": "Confirmed: the VendorCli branch (line 743) only checks `scratch_root.starts_with(&clone_root)`, never the reverse; if clone_root were ever nested inside scratch_root, the scratch file-write* SBPL rule would union with the clone's read-only rule and make the clone writable. Currently unreachable in practice since the only production caller derives scratch_root from `std::env::temp_dir()` and clone_",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/coding_worker_runtime.rs:830",
+   "file": "src/company_os/coding_worker_runtime.rs",
+   "line": 830,
+   "severity": "low",
+   "category": "security",
+   "code": "if clone_root == workspace_root || clone_root.starts_with(&workspace_root) {",
+   "explanation": "The comment above says the governed workspace must never be writable in the attended tier, but the guard only rejects a clone inside the workspace. A workspace nested inside the writable clone or scratch root is accepted, and the attended session could then write the governed workspace.",
+   "verify_note": "Confirmed: the AttendedPty guard at line 830 only rejects `clone_root == workspace_root || clone_root.starts_with(&workspace_root)`, never `workspace_root.starts_with(&clone_root)`, so a workspace nested inside the writable clone would pass despite the preceding comment's absolute claim. `Containment::AttendedPty` currently has zero production callers in the repo (only tests construct it; spawn_at",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/coding_worker_runtime.rs:1774",
+   "file": "src/company_os/coding_worker_runtime.rs",
+   "line": 1774,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// vendor tier: a weaker containment profile, a copy-on-write clone the CLI may",
+   "explanation": "This says the vendor CLI 'may write to' the clone, but the sandbox makes the clone read-only to the CLI, and only the out-of-process executor writes there. This is the same stale pre-split description as line 690.",
+   "verify_note": "Confirmed stale/duplicate of finding 3's issue: line 1775 says the CLI 'may write to' the clone, but the same code and tests (4056-4094) show the clone is read-only and only scratch_root is writable to the CLI.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/coding_worker_runtime.rs:2765",
+   "file": "src/company_os/coding_worker_runtime.rs",
+   "line": 2765,
+   "severity": "low",
+   "category": "misleading",
+   "code": "//   2. a disposable HOME inside the writable clone, because a vendor CLI",
+   "explanation": "The comment says HOME lives inside the writable clone and is 'thrown away with the clone'. The code a few lines later (and its own comment at 2772) puts HOME in scratch_root precisely because the clone is read-only, and the clone is kept while scratch is deleted.",
+   "verify_note": "Confirmed: the comment at 2765-2766 says HOME lives 'inside the writable clone... thrown away with the clone,' but the code two lines later (2772) puts `home = vendor.scratch_root.join(\"home\")`, and the adjacent comment at 2773-2776 explicitly says HOME is in the scratch tree because the clone is read-only -- directly contradicting the stale comment.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/coding_worker_runtime.rs:3990",
+   "file": "src/company_os/coding_worker_runtime.rs",
+   "line": 3990,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// `run_hardened_worker` reconstructs and validates this snapshot before it",
+   "explanation": "There is no `run_hardened_worker` anywhere in src (grep finds only this comment). The validation lives in execute_coding_worker_in_workspace.",
+   "verify_note": "Confirmed: `run_hardened_worker` does not exist anywhere in src, crates, tests, or benches -- the only hit is this doc comment. The actual function performing the described host-model-binding reconstruction/validation is `execute_coding_worker_in_workspace` (line 2617), which contains the exact 'host model binding is missing' refusal the comment describes.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/colgrep_bridge.rs:80",
+   "file": "src/company_os/colgrep_bridge.rs",
+   "line": 80,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "std::process::Command::new(&bin)",
+   "explanation": "The `--version` availability probe is a blocking process spawn plus wait with no timeout. workspace_search_status() calls it (and colgrep_on_path) directly from the async handler get_workspace_colgrep_status without spawn_blocking, as does the error path in post_workspace_colgrep. A slow or hung `zg`/`colgrep` binary therefore stalls a Tokio worker indefinitely.",
+   "verify_note": "Confirmed: `zvec_grep_on_path`/`colgrep_on_path` (lines 80/250) are synchronous `Command::new(...).status()` calls with no timeout, and `get_workspace_colgrep_status` (workspace_files.rs:532) calls `workspace_search_status()` directly from an async handler with no spawn_blocking, as does `workspace_search_available()` in `post_workspace_colgrep`'s error branch (workspace_files.rs:562) -- unlike th",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/colgrep_bridge.rs:134",
+   "file": "src/company_os/colgrep_bridge.rs",
+   "line": 134,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub fn workspace_search_bin() -> String {",
+   "explanation": "workspace_search_bin, workspace_search_enabled (117) and configured_workspace_search_backend_name (57) have no references anywhere in the repository. Their selection logic (for example returning colgrep_bin() on Auto/Err) is never exercised.",
+   "verify_note": "Confirmed dead code for all three: `configured_workspace_search_backend_name` (line 57), `workspace_search_enabled` (line 117), and `workspace_search_bin` (line 134) have zero callers in the snapshot src, live repo src, crates/, or tests/ -- only their own definitions and (for the two `pub` names shared with similarly-named sibling functions) no cross-references were found.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/colgrep_bridge.rs:308",
+   "file": "src/company_os/colgrep_bridge.rs",
+   "line": 308,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub fn run_colgrep_for_home(home: &Path, req: &ColgrepRequest) -> Result<Value, String> {",
+   "explanation": "The doc says it is retained 'for callers that still use the historical ColGREP name', but grep finds no caller in src, crates, tests, or benches. It is a pure forwarding wrapper with no users.",
+   "verify_note": "Confirmed dead code: `run_colgrep_for_home` (line 308) is a pure one-line forward to `run_workspace_search_for_home`, and grep across the snapshot src, live repo src, crates/, and tests/ finds zero callers anywhere outside its own definition.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/colgrep_bridge.rs:511",
+   "file": "src/company_os/colgrep_bridge.rs",
+   "line": 511,
+   "severity": "low",
+   "category": "security",
+   "code": "cmd.arg(\"-e\").arg(pat).arg(query);",
+   "explanation": "The caller-supplied query goes in as a bare positional argument with no `--` separator, here and in zvec_search_command at 623. A query starting with '-' is parsed as a backend option (for example overriding the `--refresh off` that the locking design relies on).",
+   "verify_note": "Confirmed as written: `cmd.arg(\"-e\").arg(pat).arg(query)` (line 511) and `cmd.arg(query)` in zvec_search_command (line 623) both append caller-controlled query text as a bare positional arg with no `--` separator before it. Whether a leading `-` actually gets parsed as a flag (e.g. overriding `--refresh off`) depends on the external `colgrep`/`zg` binaries' own argument parsers, which cannot be ve",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/colgrep_bridge.rs:808",
+   "file": "src/company_os/colgrep_bridge.rs",
+   "line": 808,
+   "severity": "low",
+   "category": "concurrency",
+   "code": "let _ = child.kill();",
+   "explanation": "On timeout only the direct child is killed, then the stdout/stderr reader threads are joined without a bound. If zg (a Node CLI) or colgrep left a grandchild holding the pipes, join blocks forever and the advertised timeout does not bound the request.",
+   "verify_note": "Confirmed: on timeout, `run_command` (line ~808) only calls `child.kill()` on the direct child (not a process-group kill), then unconditionally calls `stdout_reader.join()`/`stderr_reader.join()` with no bound; `drain_output` (line 842) loops until `read()` returns 0, so a grandchild holding the piped stdout/stderr fds open would hang both joins indefinitely, defeating the advertised timeout.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

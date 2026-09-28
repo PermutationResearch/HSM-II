@@ -1,0 +1,56 @@
+{
+  "batch": "b002",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/agent_core/loop_core.rs:36",
+      "verdict": "OK",
+      "note": "DECISION is appropriate: direct transport fails honestly, while wiring model configuration requires cross-file plumbing or default feature policy."
+    },
+    {
+      "id": "src/agent_core/loop_core.rs:164",
+      "verdict": "OK",
+      "note": "run() resets the per-run counter, while resume() continues the existing logical run. InvestigationEngine callers are not relying on cumulative lifetime turns."
+    },
+    {
+      "id": "src/agent_core/loop_core.rs:302",
+      "verdict": "OK",
+      "note": "The persistence failure is logged with run_id and surfaced as an event while the best-effort checkpoint contract keeps the in-flight turn running."
+    },
+    {
+      "id": "src/agent_core/loop_core.rs:55",
+      "verdict": "OK",
+      "note": "The stale doc comment is attached to add_tool and tool_names has an accurate description."
+    },
+    {
+      "id": "src/agent_core/loop_core.rs:183",
+      "verdict": "OK",
+      "note": "The transport-error and turn-limit exits clear is_processing and emit Error, closing the missing terminal-event paths."
+    },
+    {
+      "id": "src/agent_core/mod.rs:36",
+      "verdict": "OK",
+      "note": "DECISION is appropriate because pending_tool_calls is public and serialized; deletion or wiring changes are owner choices."
+    },
+    {
+      "id": "src/agent_core/mod.rs:73",
+      "verdict": "OK",
+      "note": "clear() clears the replay cache whose tool IDs restart per response; retaining run_id preserves checkpoint identity semantics."
+    },
+    {
+      "id": "src/agent_core/mod.rs:246",
+      "verdict": "OK",
+      "note": "DECISION is appropriate because changing the fallback model changes product behavior for all users without an environment override."
+    },
+    {
+      "id": "src/agent_core/transport.rs:47",
+      "verdict": "OK",
+      "note": "DECISION is justified: tool-call parsing contract is ambiguous, and tightening it risks dropping legitimate no-argument calls. Current false matches are gated by registered-tool execution and do not run unknown side effects."
+    },
+    {
+      "id": "src/agent_core/transport.rs:155",
+      "verdict": "OK",
+      "note": "The unchanged port is named and the ollama-rs overwrite behavior is documented; the feature-gated placement avoids default-build unused warnings."
+    }
+  ]
+}

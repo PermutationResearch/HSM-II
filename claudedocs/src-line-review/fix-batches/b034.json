@@ -1,0 +1,141 @@
+{
+ "id": "b034",
+ "files": [
+  "src/company_os/agent_runs.rs",
+  "src/company_os/agent_runs/feedback_learning.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/agent_runs.rs:209",
+   "file": "src/company_os/agent_runs.rs",
+   "line": 209,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "WHERE run.external_system='zeron-desktop'",
+   "explanation": "The orphan reconciler targets every running zeron-desktop row, but grants are issued only when execution_mode is worker|unattended (run_requires_desktop_capability). An attended or pending-mode desktop run never gets a grant, so the reconciler always cancels it grace_seconds (30 min in http_ops) after start as 'desktop_run_capability_grant_missing', whether or not it is alive.",
+   "verify_note": "`run_requires_desktop_capability` (lines 490-496) issues a grant only for worker|unattended mode, so a pending/attended zeron-desktop run never gets a `run_capability_grant_issued` event, and the reconciler's query at line 209 targets every running zeron-desktop row and treats a missing grant as expired after `grace_seconds`, called with `30 * 60` at http_ops.rs:2845.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_runs.rs:402",
+   "file": "src/company_os/agent_runs.rs",
+   "line": 402,
+   "severity": "medium",
+   "category": "dead-code",
+   "code": "fn resolve_admitted_model_affinity(",
+   "explanation": "This is a #[cfg(test)]-only function whose doc comment describes production admission ('Canonicalize caller-declared model identity into server-derived provenance'). Production never calls it, and its ledger_adopted/host_named/host_default vocabulary appears nowhere else in src; real admission goes through HostModelBinding::parse/attach_to_meta.",
+   "verify_note": "`resolve_admitted_model_affinity` is `#[cfg(test)]`-gated at line 401, so it cannot be reachable from production code at all, and its `ledger_adopted/host_named/host_default` vocabulary appears nowhere else in src; real admission runs through `HostModelBinding::parse` (line 1580).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_runs.rs:934",
+   "file": "src/company_os/agent_runs.rs",
+   "line": 934,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "| \"zeron_desktop\"",
+   "explanation": "The binding-required allowlist has the underscore spelling only, but the canonical external_system everywhere else (reconcilers, run_requires_desktop_capability, tests, binding_matches_run) is 'zeron-desktop'. A zeron-desktop run in a non-worker mode (e.g. the default 'pending') is therefore admitted without the host_model_binding attestation this list exists to enforce.",
+   "verify_note": "The real external_system value for Zeron Desktop is the hyphenated `zeron-desktop` everywhere else in this file (lines 69, 209, 280, 491, and every test fixture), but `to_ascii_lowercase()` never turns a hyphen into an underscore, so the underscored entry at line 934 never matches and a zeron-desktop run defaulting to execution_mode \"pending\" (line 1373) skips `binding_required` entirely.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_runs.rs:1315",
+   "file": "src/company_os/agent_runs.rs",
+   "line": 1315,
+   "severity": "medium",
+   "category": "security",
+   "code": "let run_capability_grant = if run_requires_desktop_capability(&r) {",
+   "explanation": "On an idempotent retry the code mints a fresh signed desktop capability grant for the existing run to whichever principal is retrying, and never checks that this principal admitted the run. Any SCOPE_TASKS principal in the company who knows another principal's external_run_id can get a live grant bound to that run.",
+   "verify_note": "The idempotent-retry branch looks the run up only by (company_id, external_system, external_run_id) and, at line 1315-1335, re-signs a capability grant with `principal: actor` bound to whoever is currently calling (from `revalidate_mutation_admission_tx`), with no check anywhere in this branch that `actor` matches the principal who originally admitted run `r`.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_runs.rs:2722",
+   "file": "src/company_os/agent_runs.rs",
+   "line": 2722,
+   "severity": "medium",
+   "category": "security",
+   "code": "let actor = row",
+   "explanation": "The audit actor for the task_created governance event is taken from the caller-supplied body.owner_persona (or 'company_os'), while the authenticated actor returned by revalidate_mutation_admission_tx at line 2624 is thrown away. Any SCOPE_TASKS caller can therefore attribute the promotion to an arbitrary principal in the governance ledger.",
+   "verify_note": "Every other call to `revalidate_mutation_admission_tx` in this file (lines 1260, 2004, 2284, 2493) binds and uses the returned authenticated actor, but the call at line 2624 discards the whole `(actor, governance)` tuple with a bare `.await?;`, and the governance actor at line 2722-2727 is instead sourced from caller-controlled `body.owner_persona`.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_runs.rs:3029",
+   "file": "src/company_os/agent_runs.rs",
+   "line": 3029,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "fn admitted_model_affinity_is_server_derived_and_never_trusts_caller_source() {",
+   "explanation": "This test and the malformed-identity test at line 3060 only exercise the test-only resolve_admitted_model_affinity, not post_agent_run or HostModelBinding. They look like coverage of admission-time model provenance but cannot catch a regression in the code that actually runs.",
+   "verify_note": "Both this test and the one at line 3060 call only the test-only `resolve_admitted_model_affinity` (confirmed dead in finding 5), never `post_agent_run` or `HostModelBinding::parse`/`attach_to_meta`, so neither test can catch a regression in the code that actually runs in production.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_runs.rs:1213",
+   "file": "src/company_os/agent_runs.rs",
+   "line": 1213,
+   "severity": "low",
+   "category": "security",
+   "code": "if !ensure_task_in_company(pool, company_id, tid)",
+   "explanation": "Task and agent existence are checked against the path company before admission.require_company(company_id) runs at line 1253. A principal from another company gets a distinguishable 'task_id not in company' 400 versus the 403, which is a cross-tenant existence oracle for UUIDs.",
+   "verify_note": "`ensure_task_in_company`/`ensure_agent_in_company` (lines 1213, 1229) query by the untrusted path `company_id` before `admission.require_company(company_id)` runs at line 1253 and returns 403 on mismatch, so a wrong-company caller gets a distinguishable 400 \"not in company\" vs. 403 depending on whether the guessed UUID exists.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_runs.rs:1929",
+   "file": "src/company_os/agent_runs.rs",
+   "line": 1929,
+   "severity": "low",
+   "category": "copy-paste",
+   "code": "\"history_present\": false,",
+   "explanation": "This fallback is copied from the no-history branch but sits inside the history_present==true branch, so an empty drift-function result is reported as history_present:false / drift_kind 'history_missing' even though history was just confirmed to exist. It still fails closed, but it misdiagnoses the cause.",
+   "verify_note": "This fallback object is reached only inside `if history_present {` (line 1892, with `history_present` already true per the EXISTS check at line 1884), yet it hardcodes `\"history_present\": false` / `drift_kind: \"history_missing\"` identical to the true no-history branch at lines 1934-1943.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_runs.rs:2141",
+   "file": "src/company_os/agent_runs.rs",
+   "line": 2141,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "claim.insert(\"replacement_run_id\".into(), json!(replacement_run_id));",
+   "explanation": "Resume completion cancels the source run and records resumed_into_run_id without checking that replacement_run_id exists, belongs to this company, or differs from run_id. The test uses a random Uuid::new_v4() for it, so a dangling or foreign run id is accepted as the successor.",
+   "verify_note": "`ResumePhase::Complete` writes caller-supplied `body.replacement_run_id` into `resumed_into_run_id`/`claim` with no lookup validating it exists, belongs to `company_id`, or differs from `run_id`; the file's own test at line 2860 uses a bare `Uuid::new_v4()` with no backing row and it is accepted without error.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_runs.rs:2434",
+   "file": "src/company_os/agent_runs.rs",
+   "line": 2434,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = self_improvement::record_failure_event(",
+   "explanation": "If writing the terminal-run failure-ledger row fails, the error is dropped with no log or metric, so self-improvement telemetry silently loses failures. The run update has already committed, so failing the request is not needed, but the error should at least be logged.",
+   "verify_note": "The call happens after `tx.commit()` at line 2427 already succeeded, so failing the request is correctly avoided, but the discarded `sqlx::Error` gets no log at the call site (only an internal `PhaseTimer` counter fires inside `record_failure_event` itself), so the specific reason a self-improvement record was lost is unobservable.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_runs.rs:3266",
+   "file": "src/company_os/agent_runs.rs",
+   "line": 3266,
+   "severity": "low",
+   "category": "misleading",
+   "code": "fn agent_run_waiting_status_is_visible_in_every_operator_inbox_query() {",
+   "explanation": "This test and agent_run_patch_supports_compare_and_set_status_updates (line 3287) include_str! the file and count substrings, so they check source text rather than behaviour. For example, the CAS test still passes if $7 is bound to the wrong value or the conflict branch is unreachable.",
+   "verify_note": "Both this test and `agent_run_patch_supports_compare_and_set_status_updates` (line 3287) `include_str!` the source and assert on literal substring counts/presence, never invoking a query or handler, so neither can detect a wrong parameter binding or an unreachable conflict branch.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agent_runs/feedback_learning.rs:15",
+   "file": "src/company_os/agent_runs/feedback_learning.rs",
+   "line": 15,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// Consume the earliest persisted blocker only after the authoritative run is",
+   "explanation": "Nothing is consumed or marked: the query re-reads the earliest blocker on every call. Its body is used only as a fallback when the run has no summary (line 57), so the derived failure is classified from the run's own summary rather than from the human blocker text.",
+   "verify_note": "`derive_for_published_run_tx` (lines 19-64) only SELECTs the earliest blocker under `FOR UPDATE OF run` and never updates or deletes the `run_feedback_events` row, so nothing is actually consumed; the blocker body is used only as the fallback at line 57 when `run.summary` is `None`.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

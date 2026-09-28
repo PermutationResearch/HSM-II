@@ -1,0 +1,17 @@
+{
+  "batch": "b099",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/rlm_v2/llm_bridge.rs:112","verdict":"OK","note":"New keys enter the deque once; replacements retain original insertion age; eviction removes the deque head and matching map entry; clear resets both."},
+    {"id":"src/rlm_v2/llm_bridge.rs:310","verdict":"OK","note":"The second cache_stats value is now the configured maximum, not HashMap allocator capacity."},
+    {"id":"src/rlm_v2/mod.rs:173","verdict":"OK","note":"Both lengths in the truncated-byte calculation are bytes, and the returned notice reflects the exact original bytes omitted by the character-bounded prefix."},
+    {"id":"src/rlm_v2/runtime.rs:412","verdict":"OK","note":"Failures remain best-effort but each one and the batch failure count are logged; successful sub-query responses are retained."},
+    {"id":"src/rlm_v2/runtime.rs:432","verdict":"OK","note":"The result name is recovered by call_id from the action; unmatched IDs say unknown instead of inventing a tool name."},
+    {"id":"src/rlm_v2/runtime.rs:466","verdict":"OK","note":"The raw LLM response is carried from query_llm_for_action and bounded before persistence; the parsed action remains separately stored."},
+    {"id":"src/rlm_v2/runtime.rs:436","verdict":"OK","note":"NEEDS_CROSS_FILE is justified: the current field still contains an estimate, and RlmToolResult lacks a measured call duration. The code comment now discloses this limitation, and the exact required executor/type changes are recorded."},
+    {"id":"src/rlm_v2/runtime.rs:446","verdict":"OK","note":"Responses retain their originating query_id, which is mapped back to the action's SubQuery to recover the correct chunk index."},
+    {"id":"src/rlm_v2/trajectory.rs:329","verdict":"OK","note":"The validated target is opened with O_NOFOLLOW on Unix, closing the final-component symlink substitution window described by the finding."},
+    {"id":"src/runtime_control.rs:705","verdict":"OK","note":"Both transport errors and non-success HTTP statuses are logged while completion delivery remains best-effort."},
+    {"id":"src/scenario_simulator.rs:124","verdict":"OK","note":"Branch simulations now execute concurrently in an order-preserving buffered stream. The concurrency limit of four bounds simultaneous requests even if num_branches is configured much higher; the default three branches still run in parallel."}
+  ]
+}

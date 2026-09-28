@@ -1,0 +1,77 @@
+{
+  "batch": "b068",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/operator_utilities.rs:498",
+      "status": "FIXED",
+      "change": "Extracted is_known_utility as the router's actual whitelist and made the existing test exercise it for known and unknown names.",
+      "invariant": "The test and request handler consult the same predicate.",
+      "note": "No new test function was added."
+    },
+    {
+      "id": "src/company_os/otel_projection.rs:550",
+      "status": "FIXED",
+      "change": "Queued pending tool starts FIFO per tool key and pops one start per completion; flattened remaining entries for orphan reporting.",
+      "invariant": "Events without call IDs pair starts/completions in arrival order without overwriting a same-name concurrent start.",
+      "note": "Call-ID keyed tools retain isolated queues."
+    },
+    {
+      "id": "src/company_os/pack_registry.rs:729",
+      "status": "FIXED",
+      "change": "Added uppercase variants for the accented French letters already folded by normalized_words.",
+      "invariant": "Uppercase and lowercase forms of the same supported French accent normalize to the same ASCII base letter.",
+      "note": "The normalization behavior for unaccented and non-target scripts is unchanged."
+    },
+    {
+      "id": "src/company_os/paperclip_parity.rs:517",
+      "status": "FIXED",
+      "change": "Propagated the migrated_agent_id linkage update failure through the transaction.",
+      "invariant": "Successful migration and its governance receipt require the adapter install-to-agent linkage update to persist.",
+      "note": "The shared transaction rolls back if the link update fails."
+    },
+    {
+      "id": "src/company_os/paperclip_parity.rs:607",
+      "status": "FIXED",
+      "change": "Set registered from migrated_agent_id.is_some() instead of a hardcoded true.",
+      "invariant": "The verification response only reports registration when an agent link was loaded.",
+      "note": "Other diagnostic and verified fields are unchanged."
+    },
+    {
+      "id": "src/company_os/patch_registry.rs:163",
+      "status": "FIXED",
+      "change": "Blocked canary start for REQUIRES_HUMAN scopes because the API has no human-approval attestation channel.",
+      "invariant": "A canary cannot proceed when required approval has not been represented to the handler.",
+      "note": "The response explicitly says an approval channel is not wired."
+    },
+    {
+      "id": "src/company_os/patch_registry.rs:29",
+      "status": "FIXED",
+      "change": "Applied NEVER_AUTO_APPLY in the same fail-closed canary guard so system_policy and access_control scopes cannot reach canary without an approval channel.",
+      "invariant": "Both policy lists must be enforced before changing promotion_state.",
+      "note": "The formerly dead public constant now drives production control flow."
+    },
+    {
+      "id": "src/company_os/reading_generation/tests.rs:224",
+      "status": "FIXED",
+      "change": "Renamed the test to runtime_requires_bounded_deadline and documented that it does not cover the separate projection-model guard.",
+      "invariant": "A test name describes only the assertions it actually performs.",
+      "note": "The test body is unchanged; no test was added."
+    },
+    {
+      "id": "src/company_os/region_runtime.rs:517",
+      "status": "FIXED",
+      "change": "Logged retire_current_region drain failures from Drop with region ID and error context.",
+      "invariant": "Drop remains best-effort but failures to stop an upstream worker are visible.",
+      "note": "The synchronous Drop contract is unchanged."
+    },
+    {
+      "id": "src/company_os/region_runtime.rs:648",
+      "status": "FIXED",
+      "change": "Converted event_seq to i64 with a protocol error on overflow instead of clamping to i64::MAX.",
+      "invariant": "Durable cursor persistence uses the same fail-closed BIGINT bound as replay snapshots.",
+      "note": "The validated value is then bound to SQL."
+    }
+  ],
+  "compile_risks": "No compile run in this batch. Policy checks occur before any canary state update; region event cursor now uses a checked conversion. No tests were run."
+}

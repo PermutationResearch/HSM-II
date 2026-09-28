@@ -1,0 +1,86 @@
+{
+  "batch": "b046",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:2199",
+      "verdict": "OK",
+      "note": "The built-in path now requires at least one finite parsed score before it returns a rerank result; a default embedding-only model that cannot answer /api/chat leaves the original order and reranked=false."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:988",
+      "verdict": "OK",
+      "note": "Both cache locks now cover only map access and timestamp/update operations. Fingerprint queries, corpus reads, and CPU index builds occur outside the global mutex; concurrent misses may duplicate work but do not serialize tenant searches."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:1791",
+      "verdict": "OK",
+      "note": "Unique seed ids are included before filler selection, and the filler query excludes them. A seed set larger than node_limit intentionally wins over the cap so the PPR seeds are not silently ignored."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:2024",
+      "verdict": "OK",
+      "note": "New summaries redact title and excerpt content before persistence. The fix record correctly leaves a cross-file follow-up: old rows under the same COMMUNITY_POLICY_VERSION are still stored raw, so a policy-version bump in memory_communities.rs is needed to mint a sanitized append-only version and permit retention pruning."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:2173",
+      "verdict": "OK",
+      "note": "The HTTP reranker output is filtered against submitted ids, and the caller merge filters/deduplicates again before final results; unknown ids cannot expand the candidate set."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:2454",
+      "verdict": "OK",
+      "note": "The unread weights vector and unused lexical/vector environment reads are removed; actual lexical/dense and temporal weighting paths remain intact."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:2764",
+      "verdict": "OK",
+      "note": "The route budget controls the rerank head, zero disables the channel, partial reranker responses restore omitted head ids in original order, and the untouched tail is appended."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:122",
+      "verdict": "OK",
+      "note": "The updated documentation names both configured embedding backends."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:1041",
+      "verdict": "OK",
+      "note": "Both maps track and evict the least recently used entry rather than relying on lexical BTreeMap order."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:1483",
+      "verdict": "OK",
+      "note": "The bound LIKE parameter now supplies a literal substring fallback in both surfaces. Its disjunction remains parenthesized inside all tenant/scope/date predicates, empty input cannot match the corpus, and both primary and expanded patterns escape backslashes before wildcard characters."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:1925",
+      "verdict": "OK",
+      "note": "The bounded community graph now orders query-matching nodes before recency filler, preventing UUID ordering from excluding query-relevant nodes first."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:2105",
+      "verdict": "OK",
+      "note": "The scoring text strips the citation marker from each line before token matching, so the generated label and UUID fragments do not contribute relevance."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:2186",
+      "verdict": "OK",
+      "note": "The comment now accurately describes zero-score ordering and the all-failed no-rerank result."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:2394",
+      "verdict": "OK",
+      "note": "Only GlobalSynthesis applies the plan's required L0L1 surface; other routes retain the requested surface and agree with the FTS fallback."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:2538",
+      "verdict": "OK",
+      "note": "Primary lexical failures now emit a warning while preserving the existing degraded-search response behavior."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:2739",
+      "verdict": "OK",
+      "note": "The hardcoded 80 is replaced by the route plan's rerank budget, with an explicit zero-budget guard."
+    }
+  ]
+}

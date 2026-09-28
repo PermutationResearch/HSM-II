@@ -1,0 +1,170 @@
+{
+ "id": "b095",
+ "files": [
+  "src/onboard.rs",
+  "src/optimize_anything/evaluator.rs",
+  "src/optimize_anything/mod.rs",
+  "src/optimize_anything/proposer.rs",
+  "src/optimizer.rs",
+  "src/ouroboros_compat/phase3_council_bridge.rs",
+  "src/outcome_inference.rs",
+  "src/paperclip/capability.rs",
+  "src/paperclip/intelligence.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/onboard.rs:709",
+   "file": "src/onboard.rs",
+   "line": 709,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "let rest = &html[html.find('<').unwrap_or(0)..];",
+   "explanation": "html.find('<') always returns the position of the very FIRST '<' in the whole document, not the current tag being processed in the char loop, so `rest` is the same fixed substring on every iteration; in_script only ever becomes true if the document literally begins with '<script'/'<style'. The matching '>' branch (line 719) has the identical bug with html.find('>'). As a result strip_html_tags almost never detects script/style blocks, so their contents leak into the 'readable' text that gets fed to belief extraction instead of being stripped.",
+   "verify_note": "Lines 709 and 719 of onboard.rs both call html.find('<')/html.find('>') on the whole `html` string inside the per-char loop, so `rest` is always the same fixed substring from the first '<' or '>' in the document regardless of loop position \u2014 in_script only ever triggers if the doc literally starts with '<script'/'<style'.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/onboard.rs:572",
+   "file": "src/onboard.rs",
+   "line": 572,
+   "severity": "medium",
+   "category": "copy-paste",
+   "code": "if belief.category == \"preference\"\n                || (belief.content.to_lowercase().contains(\"avoid\")\n                    || belief.content.to_lowercase().contains(\"don't\")\n                    || belief.content.to_lowercase().contains(\"ris",
+   "explanation": "Unlike the parallel logic in store_extracted_beliefs (lines 364-372), which only converts a \"preference\" belief into an avoid pattern when its content contains negative language (don't/avoid/never/not), this ingest_file loop converts EVERY \"preference\"-categorized belief into an avoid pattern unconditionally, so a positive preference extracted from a document would be misfiled as something to avoid.",
+   "verify_note": "Due to Rust's && binding tighter than ||, onboard.rs:572-577 evaluates to `category==\"preference\" || (content-has-negative-word && category==\"strategic\")`, so every preference belief is converted to an avoid pattern regardless of content, unlike the correctly-gated parallel logic at lines 364-372; this actively mis-files positive preferences as things to avoid, which is more than a harmless nit so",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/onboard.rs:151",
+   "file": "src/onboard.rs",
+   "line": 151,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// Keys: \"product\", \"market\", \"financial\", \"competitive\", \"advantage\",",
+   "explanation": "The doc comment lists \"competitive\" as an accepted answers-map key, but the mappings table at line 167 (and the test at line 887-889) actually reads the key \"competitors\"; \"competitive\" is only the belief *category*, never a lookup key, so a caller following the doc would supply the wrong key and silently get no belief created for that answer.",
+   "verify_note": "onboard.rs:151 doc comment lists \"competitive\" as a key, but the mappings table at line 179 and the test (using \"competitors\" at line ~886) actually key on \"competitors\"; \"competitive\" only appears as the belief category value, so a caller following the doc gets no belief created.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/optimize_anything/evaluator.rs:172",
+   "file": "src/optimize_anything/evaluator.rs",
+   "line": 172,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "Err(_) => {\n                    total_weight += weight;\n                }",
+   "explanation": "When a sub-evaluator fails (e.g. Ollama unreachable, timeout), CompositeEvaluator discards the error entirely and adds the weight to total_weight without adding anything to total_score, which silently drags the composite score down as if that evaluator had scored 0 \u2014 indistinguishable from a genuine low score, and the failure is never surfaced in all_feedback or logged.",
+   "verify_note": "evaluator.rs:170-174 confirmed verbatim: on Err(_) the error is dropped, total_weight is incremented but total_score is not, and no entry is pushed to all_feedback or logged \u2014 a failed evaluator silently counts as a zero score in the weighted average.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/optimize_anything/evaluator.rs:40",
+   "file": "src/optimize_anything/evaluator.rs",
+   "line": 40,
+   "severity": "low",
+   "category": "copy-paste",
+   "code": "let ollama = ollama_rs::Ollama::new(\"http://localhost\".to_string(), 11434);",
+   "explanation": "Hardcodes localhost:11434 instead of using OLLAMA_HOST/OLLAMA_PORT via the normalize_ollama_host_port helper that ollama_client.rs uses; this evaluator will silently fail to reach Ollama in any deployment where Ollama isn't on localhost, even though the rest of the codebase supports remote hosts. The same hardcoded literal is repeated in optimize_anything/mod.rs:97, mod.rs:368, and optimize_anything/proposer.rs:21.",
+   "verify_note": "evaluator.rs:40 hardcodes Ollama::new(\"http://localhost\",11434) exactly as quoted, while ollama_client.rs defines and uses normalize_ollama_host_port (lines 68-73, 271, 850) fed by OLLAMA_HOST/OLLAMA_PORT \u2014 this evaluator bypasses that entirely.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/optimize_anything/mod.rs:97",
+   "file": "src/optimize_anything/mod.rs",
+   "line": 97,
+   "severity": "low",
+   "category": "copy-paste",
+   "code": "let ollama = Ollama::new(\"http://localhost\".to_string(), 11434);",
+   "explanation": "Same hardcoded-localhost pattern as evaluator.rs:40 (see that finding); OptimizationSession::run ignores any OLLAMA_HOST/OLLAMA_PORT configuration.",
+   "verify_note": "mod.rs:97 confirmed as an identical hardcoded Ollama::new(\"http://localhost\",11434) call, same pattern as evaluator.rs:40.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/optimize_anything/mod.rs:368",
+   "file": "src/optimize_anything/mod.rs",
+   "line": 368,
+   "severity": "low",
+   "category": "copy-paste",
+   "code": "let ollama = Ollama::new(\"http://localhost\".to_string(), 11434);",
+   "explanation": "Same hardcoded-localhost pattern as evaluator.rs:40 (see that finding); evaluate_synthesis ignores any OLLAMA_HOST/OLLAMA_PORT configuration.",
+   "verify_note": "mod.rs:368 confirmed as another identical hardcoded Ollama::new(\"http://localhost\",11434) call in evaluate_synthesis.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/optimize_anything/proposer.rs:12",
+   "file": "src/optimize_anything/proposer.rs",
+   "line": 12,
+   "severity": "medium",
+   "category": "dead-code",
+   "code": "temperature: f32,",
+   "explanation": "LLMProposer stores a `temperature` field and exposes `with_temperature()` (lines 25-28) to configure it, but none of the three request builders (propose_improvement line 63, propose_seed line 98, propose_with_reflection line 148) call `.options(...)` to pass it into the ChatMessageRequest, so the configured temperature has no effect on generation; only the test at line 166-170 checks the stored field, not actual behavior.",
+   "verify_note": "None of propose_improvement, propose_seed, or propose_with_reflection in proposer.rs call `.options(...)` on their ChatMessageRequest, so self.temperature configured via with_temperature() never reaches the LLM call; only the builder test reads the stored field.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/optimizer.rs:24",
+   "file": "src/optimizer.rs",
+   "line": 24,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "pub fn find_optimal_assignment(\n        _world: &HyperStigmergicMorphogenesis,\n        _task: &TaskRequirements,\n    ) -> Assignment {\n        Assignment {\n            task_id: 0,\n            assigned_agents: vec![],\n            fitness_sco",
+   "explanation": "Both parameters are ignored (prefixed `_`) and the function unconditionally returns an empty/zero Assignment with a hardcoded task_id of 0 instead of `_task.task_id`; batch_optimal_assignment (line 35-40) likewise always returns an empty Vec. Confirmed via grep that TaskAssignmentOptimizer is only re-exported from lib.rs and never called anywhere in src/, crates/, tests/, or benches/, so this is a fake implementation that is also entirely dead.",
+   "verify_note": "optimizer.rs:24-40 is exactly as quoted: both params ignored, hardcoded task_id 0, empty vec, zero score; batch_optimal_assignment also returns vec![]. Grepped TaskAssignmentOptimizer/find_optimal_assignment/batch_optimal_assignment across snapshot src, live crates/ and tests/ (no benches/ dir exists) \u2014 only references are the definition and the lib.rs re-export, confirming it is dead.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/ouroboros_compat/phase3_council_bridge.rs:87",
+   "file": "src/ouroboros_compat/phase3_council_bridge.rs",
+   "line": 87,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "action.actor_id.parse::<u64>().unwrap_or(0),",
+   "explanation": "ProposedAction.actor_id is a free-text String (used elsewhere as \"creator\", \"not-creator\", \"agent\" in phase1_policy.rs tests), so any non-numeric actor id silently collapses to CouncilProposal's numeric actor id 0, merging distinct actors' identity in council proposals without any error or warning.",
+   "verify_note": "ouroboros_compat/mod.rs:37 confirms ProposedAction.actor_id is a free-text String (phase1_policy.rs test uses \"agent\"), while council::Proposal.proposer is AgentId=u64 (agent.rs:5); phase3_council_bridge.rs:87 parses actor_id as u64 with unwrap_or(0), so any non-numeric actor id silently becomes proposer id 0 with no error surfaced.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/outcome_inference.rs:103",
+   "file": "src/outcome_inference.rs",
+   "line": 103,
+   "severity": "medium",
+   "category": "dead-code",
+   "code": "SameRoleReuse,\n    ...\n    DomainActivity,",
+   "explanation": "SignalKind::SameRoleReuse and SignalKind::DomainActivity are scored in infer_from_signals (lines 464-467 and 472-475, contributing +0.4 and +0.15 respectively) but grep confirms no code anywhere in src/ ever constructs these variants \u2014 none of record_task_submitted/record_role_query/record_task_resubmission/record_brand_update/record_campaign_created ever pushes a SameRoleReuse or DomainActivity signal. These two documented behavioral-signal categories are permanently unreachable, silently making outcome inference less accurate than the module doc implies.",
+   "verify_note": "SignalKind::SameRoleReuse and DomainActivity are scored in infer_from_signals (lines 464, 472) but grepping all record_* methods (record_task_submitted/role_query/task_resubmission/brand_update/campaign_created) and the test module shows only RoleFollowUp, TaskResubmission, BrandChangeAfterTask, and CampaignInDomain are ever constructed anywhere in snapshot src or live tests/ \u2014 the two variants ar",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/paperclip/capability.rs:144",
+   "file": "src/paperclip/capability.rs",
+   "line": 144,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "pub fn meets_target(&self) -> bool {\n        self.metrics.reliability() >= self.target.reliability\n            && self.metrics.avg_latency_ms <= self.target.latency_p50_ms as f64\n    }",
+   "explanation": "Unlike health_score() just below it, which explicitly treats total_invocations == 0 as healthy ('Assume healthy until proven otherwise', returns 1.0), meets_target() has no such guard: reliability() returns 0.0 for a never-invoked capability, so 0.0 >= target.reliability (default 0.95) is false and every freshly-registered capability reports as not meeting its target. CapabilityRegistry::with_defaults() followed immediately by health() therefore reports 0% health even though nothing has ever failed.",
+   "verify_note": "capability.rs:144 meets_target has no total_invocations==0 guard while health_score() (line 149) explicitly treats 0 invocations as healthy (returns 1.0); reliability() returns 0.0 when total_invocations==0 (line 53-58), so a fresh capability fails meets_target. CapabilityRegistry::health() (line 256-264) filters on meets_target() across ALL capabilities with no invocation-count gate, so with_defa",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/paperclip/intelligence.rs:637",
+   "file": "src/paperclip/intelligence.rs",
+   "line": 637,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "self.stats.escalations += 1;",
+   "explanation": "This counter is bumped unconditionally before checking whether goal_id exists in self.goals; handle_stale_goal reaches here for Company-OS 'unlinked goal' ids from scan_world (snapshot.unlinked_goal_ids) that were never inserted into the local goal map, so escalate_goal no-ops but still inflates stats.escalations and logs 'escalation chain exhausted' for a goal that was never composed or escalated at all.",
+   "verify_note": "Confirmed at intelligence.rs:637; escalate_goal increments stats.escalations before any self.goals lookup. handle_stale_goal (382-419) is reached via SignalKind::GoalStale for snapshot.unlinked_goal_ids (postgres ids emitted at lines 269-287) that are never inserted into self.goals; with caps_needed defaulting to empty, capability::resolve (capability.rs:243-251) returns found=[] so the re-composi",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/paperclip/intelligence.rs:202",
+   "file": "src/paperclip/intelligence.rs",
+   "line": 202,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": ".unwrap_or(\"unknown\")",
+   "explanation": "When a failed task's capability_refs entry has a missing or non-string 'ref' field, this silently substitutes the literal 'unknown' as the capability_id and still emits a real CapabilityDegraded signal for it, masking malformed upstream data instead of logging or skipping it.",
+   "verify_note": "Confirmed at intelligence.rs:202; a missing/non-string capability_refs 'ref' silently becomes the literal \"unknown\" and the code still emits a CapabilityDegraded signal for capability_id \"unknown\" (and attempts self.capabilities.get_mut(\"unknown\")) with no warn/error log distinguishing this from a real degraded capability.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

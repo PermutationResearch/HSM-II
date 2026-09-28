@@ -1,0 +1,91 @@
+{
+  "batch": "b057",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/extension_platform.rs:284",
+      "status": "FIXED",
+      "change": "Added normalized secret, API-key, and client-secret spellings to recursive manifest redaction.",
+      "invariant": "Manifest values exposed through inspection surfaces may contain credentials under arbitrary nested keys; matching is case-insensitive after ASCII lowercasing.",
+      "note": "The named spellings secret, apikey, api_key, and clientSecret are covered; permissions fields remain unaffected."
+    },
+    {
+      "id": "src/company_os/extension_platform.rs:391",
+      "status": "FIXED",
+      "change": "Caret matching now parses numeric version components and checks both the inclusive lower bound and semver-compatible exclusive upper bound, including 0.x rules.",
+      "invariant": "Caret dependency versions are numeric semantic versions; malformed or prerelease candidate strings fail closed in this matcher.",
+      "note": "Existing partial constraints such as ^2.0 remain supported. No new dependency was added."
+    },
+    {
+      "id": "src/company_os/extension_platform.rs:1374",
+      "status": "FIXED",
+      "change": "OMP health now reports ok only when enabled and configured/root-backed.",
+      "invariant": "The doctor check treats a disabled or unconfigured OMP integration as not healthy.",
+      "note": "No caller relied on the hardcoded true value."
+    },
+    {
+      "id": "src/company_os/extension_transport.rs:1478",
+      "status": "FIXED",
+      "change": "Invocation errors and successful cancellation now retain a terminal Uncertain dedup entry instead of freeing the invocation id; retries with that id are rejected.",
+      "invariant": "An error or cancellation response cannot prove an external/database effect did not commit; terminal IDs remain reserved for the negotiated session, bounded by MAX_SESSION_INVOCATIONS and cleared when the session is renegotiated or removed.",
+      "note": "The terminal state is excluded from event, finalize, and resume operations. This deliberately favors no replay over reuse of an uncertain invocation id."
+    },
+    {
+      "id": "src/company_os/extension_trust.rs:376",
+      "status": "FIXED",
+      "change": "The transaction-scoped registration path now rejects non-string extension_id, version, and publisher fields before extracting them.",
+      "invariant": "Present manifest identity fields must have string JSON values in both registration APIs.",
+      "note": "Missing fields continue to be handled by the existing required-field validation."
+    },
+    {
+      "id": "src/company_os/extension_trust.rs:464",
+      "status": "FIXED",
+      "change": "The legacy registration path now rejects non-string extension_id, version, and publisher fields before persistence.",
+      "invariant": "Present manifest identity fields must have string JSON values in both registration APIs.",
+      "note": "No signature or schema was changed."
+    },
+    {
+      "id": "src/company_os/extension_trust.rs:693",
+      "status": "DECISION",
+      "change": "Kept the public authorize_invocation API because removing an unwired public API is an owner-facing compatibility decision.",
+      "invariant": "Public API removal requires confirmation that no downstream crate or external consumer depends on it.",
+      "note": "Option: verify downstream usage and remove in a separately owned API cleanup; otherwise retain it."
+    },
+    {
+      "id": "src/company_os/fleet_telemetry.rs:125",
+      "status": "FIXED",
+      "change": "Moved the rate check into the insert transaction and serialized same-install requests with a transaction-scoped advisory lock keyed by install_id.",
+      "invariant": "All ingest transactions acquire the same hash lock before reading the minute count and hold it through insert/commit.",
+      "note": "Lock scope is one install id; unrelated installs remain concurrent."
+    },
+    {
+      "id": "src/company_os/flywheel_calibration.rs:627",
+      "status": "FIXED",
+      "change": "Changed the uncomputed rankQualityPairs value from an empty array to null and added a report note explaining that paired rank observations are unavailable.",
+      "invariant": "Consumers treat null as unavailable data rather than an observed empty set.",
+      "note": "The report does not fabricate pair observations."
+    },
+    {
+      "id": "src/company_os/flywheel_context.rs:315",
+      "status": "FIXED",
+      "change": "Feature freshness now reports mixed only when some, but not all, memory items are stale; an all-stale set reports stale.",
+      "invariant": "Each item's freshness value is authoritative for deciding whether the aggregate is mixed or wholly stale.",
+      "note": "The existing regression assertion was updated to the corrected stale label."
+    },
+    {
+      "id": "src/company_os/flywheel_dynamics.rs:275",
+      "status": "FIXED",
+      "change": "Renamed the JSON key to eligibleCandidateDenominator to match its total-eligible-candidate value.",
+      "invariant": "The field represents the eligible denominator, not only returned candidates.",
+      "note": "Repository-wide source search found no source consumer of the old key; external consumers were not available to inspect."
+    },
+    {
+      "id": "src/company_os/flywheel_dynamics/outcome_attribution.rs:31",
+      "status": "FIXED",
+      "change": "Used transaction-stable now() for both outcome evaluation and the decision-window lower bound.",
+      "invariant": "The query's as-of instant is stable within its transaction and matches the sibling report window convention.",
+      "note": "This removes the volatile clock_timestamp() skew between the two boundaries."
+    }
+  ],
+  "compile_risks": "No compile run in this batch. Caret parsing uses standard-library numeric tuples; InvocationState adds a terminal variant but all state matching uses explicit Active/Suspended checks. No tests were run per handoff constraints."
+}

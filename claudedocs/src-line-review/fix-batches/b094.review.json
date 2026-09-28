@@ -1,0 +1,19 @@
+{
+  "batch": "b094",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/meta_graph.rs:189","verdict":"OK","note":"The change treats PreferA and Merge as a resolution of the entire incoming edge, updates the existing edge for Merge, and prevents the subsequent unconditional import. PreferB/KeepBoth still reach import."},
+    {"id":"src/metrics_dks_ext.rs:283","verdict":"OK","note":"DECISION is justified: this batch has no actual deposited-edge source or ownership of the exported metrics schema. The revised comments explicitly label the value as an estimate and list schema/measurement options."},
+    {"id":"src/metrics_dks_ext.rs:257","verdict":"OK","note":"DECISION is justified: the cited formula's inputs are absent from the local trait contract; the comment now clearly labels average persistence as a proxy without inventing a formula."},
+    {"id":"src/metrics_dks_ext.rs:293","verdict":"OK","note":"DECISION is justified for the same cross-file exported-field reason; the misleading rate was corrected to 2.5 and the fabricated estimate is disclosed."},
+    {"id":"src/metrics_dks_ext.rs:323","verdict":"OK","note":"The discarded calculation is removed while the existing trait method remains and its actual adaptive-coupling observation is documented. No state effect was lost."},
+    {"id":"src/mirofish.rs:1534","verdict":"OK","note":"Each formerly ignored persistence failure now emits a warning, preserving the unit-returning public API while surfacing the failure. In-memory behavior is unchanged."},
+    {"id":"src/mirofish.rs:1645","verdict":"OK","note":"Calibration excludes records with the reserved synthetic_ prefix and still requires an outcome. The prefix is the bootstrap marker, so synthetic records cannot distort evaluated statistics."},
+    {"id":"src/mirofish.rs:1842","verdict":"OK","note":"Appending a UUID prevents same-second prediction ID collisions while retaining the timestamp prefix used for readability."},
+    {"id":"src/mirofish.rs:3111","verdict":"OK","note":"The helper parameter type is checked by crate compilation and no longer advertises an assertion-free runtime test. Object safety is therefore still compile-checked."},
+    {"id":"src/navigation/indexer.rs:239","verdict":"OK","note":"The requested cluster count is clamped only after empty/zero guards; with embeddings available it now creates at most one centroid per embedding instead of leaving topics empty."},
+    {"id":"src/navigation/indexer.rs:420","verdict":"OK","note":"Returning no keywords is an honest unavailable result; the removed constant label did not convey topic-specific information."},
+    {"id":"src/navigation/indexer.rs:296","verdict":"OK","note":"The private wrapper had no callers; the implementation still uses the free compute_centroid function directly. No API is removed."},
+    {"id":"src/ollama_client.rs:1081","verdict":"OK","note":"The completion flag now reflects Ollama's response.done marker, matching the chat completion contract instead of claiming every response is terminal."}
+  ]
+}

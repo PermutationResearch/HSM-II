@@ -1,0 +1,98 @@
+{
+  "batch": "b035",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/agent_runtime.rs:149",
+      "status": "FIXED",
+      "change": "Match the provider precedence in LlmClient::slots_from_env: openai before openrouter, then sglang/vllm/xai/gemini/anthropic/ollama.",
+      "invariant": "`LlmClient::slots_from_env`'s real default order (src/llm/client.rs:645-701, used whenever `HSM_LLM_PROVIDER_ORDER` is unset) tries openai before openrouter, while `default_order()` here (line 149) pushes openrouter first, so `primary_provider` in th",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_runtime.rs:43",
+      "status": "FIXED",
+      "change": "Read OLLAMA_URL and use the same localhost default as the runtime client; stop reporting OLLAMA_HOST, which the client ignores.",
+      "invariant": "`ollama_endpoint()` in client.rs:509-513 reads only `OLLAMA_URL`, never `OLLAMA_HOST`, so when both are set to different values the health response's `ollama_host` (line 43) does not match the host the client actually contacts.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_runtime.rs:136",
+      "status": "FIXED",
+      "change": "If the configured provider override resolves to no available provider, fall back to the same default provider scan as LlmClient and report source=default.",
+      "invariant": "When env-order names only unavailable providers, `source` stays \"env_override\" while `chain` collapses to `vec![\"ollama\"]` at line 136; the real `slots_from_env` instead falls through to the full default-order scan (client.rs:641-710) in that case an",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_runtime.rs:151",
+      "status": "FIXED",
+      "change": "Only count OPENROUTER_API_KEY as runtime availability because try_openrouter reads that key.",
+      "invariant": "`try_openrouter` (client.rs:402-408) reads only `OPENROUTER_API_KEY`, so `HSM_OPENROUTER_API_KEY` alone makes line 151 (and the identical check at line 182) report openrouter as available/primary even though the runtime will never select it.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_transport_adapter.rs:22",
+      "status": "FIXED",
+      "change": "Correct the transport contract: only 429 is retryable rejection; 408 and 5xx are ambiguous because an intermediary may respond after provider acceptance.",
+      "invariant": "Code at lines 1148-1153 gives only 429 the transient ProviderRejected treatment; 408 and all 5xx fall into the else branch and become Ambiguous, contradicting the module doc at line 22 which promises transient ProviderRejected for '408/429/5xx'.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_transport_adapter.rs:695",
+      "status": "FIXED",
+      "change": "Run Ollama configuration through the same credential-boundary validation used by the OpenRouter and gateway paths.",
+      "invariant": "from_env's OpenRouter branch and both from_company_gateway branches call credential_boundary.validate_provider, but the Ollama branch (line 695-703) returns directly without it; validate_provider only admits provider==\"openrouter\" when the boundary i",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_transport_adapter.rs:1011",
+      "status": "FIXED",
+      "change": "Extract usage/cost immediately after parsing and charge/release the active capacity lease on model-identity, malformed-tool-call, and empty-response rejection paths.",
+      "invariant": "Confirmed at the exact line: reported_model.is_empty()/mismatch return path releases the lease and returns Ambiguous without ever calling charge_active_provider_response_budget, even though the provider's full JSON body (already read into `parsed`, i",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_transport_adapter.rs:183",
+      "status": "FIXED",
+      "change": "Upload each attempt through put_company_blob, which assigns it a unique object key, before opening the short locator-index transaction. After the upload, the transaction-scoped advisory lock rechecks the locator; a losing writer deletes only its own unindexed object. Confirmed rollbacks clean up the attempt object, while rollback or commit ambiguity retains it for reconciliation.",
+      "invariant": "Each attempt's object key is unique and cannot be referenced by another writer before its DB index transaction commits. The transaction lock serializes the single locator row decision without spanning object-store awaits.",
+      "note": "No DB transaction or advisory lock is held during S3 I/O. Cleanup is limited to the current attempt's unique object and follows a confirmed rollback or a committed read-only duplicate check."
+    },
+    {
+      "id": "src/company_os/agent_transport_adapter.rs:651",
+      "status": "DECISION",
+      "change": "DECISION: alias the public detached event constant to detached_work::LANDING_EVENT to prevent drift; owner should decide whether to deprecate/remove this public compatibility name or retain it for downstream consumers.",
+      "invariant": "grep across the entire snapshot and live repo (src/, crates/, tests/, benches/) shows DETACHED_TOOL_LANDING_EVENT_TYPE has exactly one occurrence -- its own declaration -- while the actual landing code path (detached_work.rs, background_jobs.rs) uses",
+      "note": "The constant is now an alias, eliminating the duplicate literal that could drift. Its public API removal is an owner decision."
+    },
+    {
+      "id": "src/company_os/agent_transport_adapter.rs:783",
+      "status": "FIXED",
+      "change": "Correct the test constructor comment: new is test-only and production uses with_company_gateway.",
+      "invariant": "with_journal's only callers in the whole tree are inside agent_transport_adapter.rs's own #[cfg(test)] mod (lines 1520-1742); production construction at http_companies.rs:5402 uses with_company_gateway, confirming the doc comment on the #[cfg(test)]-",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_transport_adapter.rs:985",
+      "status": "FIXED",
+      "change": "Replace discarded release results in unusable-response branches with a helper that appends lease-release errors to the primary failure.",
+      "invariant": "Verified all five cited discard sites (985, 996, 1013, 1028, 1035) against the two sites that do report failures (958 connect-error path, 1129 non-2xx path); the inconsistency is real, though impact is limited to losing a trace of a leaked capacity s",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_transport_adapter.rs:1092",
+      "status": "FIXED",
+      "change": "Record success metrics only after accepted-response and finish persistence succeeds, preventing one failed request from incrementing both success and failure metrics.",
+      "invariant": "metrics.observe_llm_request(true, ...) fires at line 1093, before persist_accepted_response/persist_finish which use `?` and can early-return Err; call()'s wrapper at line 1303 unconditionally records observe_llm_request(false, ...) on any Err from d",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_transport_adapter.rs:1824",
+      "status": "FIXED",
+      "change": "Make the test assert an explicit result when provider environment variables exist and assert the missing-config error otherwise, rather than silently skipping assertions.",
+      "invariant": "The `if` guard at line 1823 skips the assertion entirely when either env var is already set in the running process/CI, so the test silently passes without exercising the fail-closed behavior it claims to pin whenever a developer or CI environment hap",
+      "note": "When environment config is present, the test accepts either a valid supported config or a credential-boundary rejection, both meaningful results; no tests were run in this task."
+    }
+  ],
+  "compile_risks": "The spill path now calls the existing put_company_blob and delete_object APIs. No compile was run for this follow-up because free disk was below the 2 GiB handoff threshold (1.4 GiB available). Tests were not run per task constraints."
+}

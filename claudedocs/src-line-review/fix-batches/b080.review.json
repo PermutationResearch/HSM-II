@@ -1,0 +1,13 @@
+{
+  "batch": "b080",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/workspace_catalog.rs:4067","verdict":"OK","note":"The URL is validated and resolved under the public-internet policy, the client pins the vetted address and disables redirects, and redirect responses are explicitly rejected."},
+    {"id":"src/company_os/workspace_catalog.rs:1993","verdict":"OK","note":"The prefix helper limits UTF-8 output by bytes without splitting a code point, so the endpoint's byte budget is honored."},
+    {"id":"src/company_os/workspace_catalog.rs:3600","verdict":"OK","note":"The stored-profile branch no longer evaluates fallback inference, avoiding both extra queries and irrelevant fallback failures."},
+    {"id":"src/company_os/workspace_catalog.rs:4515","verdict":"OK","note":"Operator inbox profile inference is likewise lazy and only runs on a missing stored profile."},
+    {"id":"src/company_os/workspace_catalog.rs:3257","verdict":"OK","note":"Active-agent count failures now propagate instead of selecting the solo tier; successful zero remains supported."},
+    {"id":"src/company_os/workspace_effect.rs:941","verdict":"OK","note":"Both UTF-8 and base64 outputs report bytes_read from the actual file contents used for the response."},
+    {"id":"src/company_os/workspace_effect.rs:1275","verdict":"OK","note":"The post-rename digest reuses the verified source digest, consistent with byte-preserving rename semantics."}
+  ]
+}

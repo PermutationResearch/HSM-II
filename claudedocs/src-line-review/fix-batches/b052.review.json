@@ -1,0 +1,15 @@
+{
+  "batch": "b052",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/context_map_peek.rs:149","verdict":"OK","note":"notes_count is measured from the note collection before the vector is consumed; section count is no longer used as a proxy."},
+    {"id":"src/company_os/context_map_peek.rs:77","verdict":"OK","note":"Matching is now exact or underscore-segment based, so embedded read substrings in thread/spreadsheet no longer match while listed full tool names remain supported."},
+    {"id":"src/company_os/context_map_peek.rs:237","verdict":"OK","note":"DECISION is justified for an unused public wrapper. The code was not removed without an owner choice."},
+    {"id":"src/company_os/context_map_promotion.rs:78","verdict":"OK","note":"Verifier is the actor returned after mutation-admission revalidation and is consistently used for the proposal, provenance, and governance event."},
+    {"id":"src/company_os/context_policy.rs:633","verdict":"OK","note":"Create/update validate before persistence, and evaluation clamps legacy negative values before integer conversion; negative chunk sizing can no longer produce usize::MAX capacity."},
+    {"id":"src/company_os/context_policy.rs:301","verdict":"OK","note":"The loaded row's tenant now requires a company read principal before data is returned; 401/403 are masked to match absent-ID 404 responses."},
+    {"id":"src/company_os/context_policy.rs:782","verdict":"OK","note":"Only entries with no discard reason enter the kept top-k set, so ties and oversized top-k cannot include discard-tag chunks."},
+    {"id":"src/company_os/context_policy.rs:13","verdict":"OK","note":"Module docs now state the exact stacking behavior and hard-exclusion rule implemented by the evaluator."},
+    {"id":"src/company_os/context_policy.rs:804","verdict":"OK","note":"The iterator checks for a 121st Unicode scalar value after collecting 120; multibyte byte length no longer adds a false ellipsis."}
+  ]
+}

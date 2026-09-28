@@ -1,0 +1,76 @@
+{
+  "batch": "b012",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/bin/deep_test.rs:246",
+      "verdict": "OK",
+      "note": "The complete owned-file diff fixes the cited behavior and preserves the JSON-RPC/on-disk contract where applicable. Captured ids, response fields, and the Unix open flags match their consuming paths."
+    },
+    {
+      "id": "src/bin/deep_test.rs:365",
+      "verdict": "OK",
+      "note": "The complete owned-file diff fixes the cited behavior and preserves the JSON-RPC/on-disk contract where applicable. Captured ids, response fields, and the Unix open flags match their consuming paths."
+    },
+    {
+      "id": "src/bin/deep_test.rs:422",
+      "verdict": "OK",
+      "note": "The complete owned-file diff fixes the cited behavior and preserves the JSON-RPC/on-disk contract where applicable. Captured ids, response fields, and the Unix open flags match their consuming paths."
+    },
+    {
+      "id": "src/bin/deep_test.rs:881",
+      "verdict": "OK",
+      "note": "The complete owned-file diff fixes the cited behavior and preserves the JSON-RPC/on-disk contract where applicable. Captured ids, response fields, and the Unix open flags match their consuming paths."
+    },
+    {
+      "id": "src/bin/deep_test.rs:902",
+      "verdict": "OK",
+      "note": "The complete owned-file diff fixes the cited behavior and preserves the JSON-RPC/on-disk contract where applicable. Captured ids, response fields, and the Unix open flags match their consuming paths."
+    },
+    {
+      "id": "src/bin/hsm_a2a_adapter.rs:455",
+      "verdict": "OK",
+      "note": "The complete owned-file diff fixes the cited behavior and preserves the JSON-RPC/on-disk contract where applicable. Captured ids, response fields, and the Unix open flags match their consuming paths."
+    },
+    {
+      "id": "src/bin/hsm_a2a_adapter.rs:199",
+      "verdict": "OK",
+      "note": "The complete owned-file diff fixes the cited behavior and preserves the JSON-RPC/on-disk contract where applicable. Captured ids, response fields, and the Unix open flags match their consuming paths."
+    },
+    {
+      "id": "src/bin/hsm_a2a_adapter.rs:213",
+      "verdict": "OK",
+      "note": "The route is explicitly deprecated and no inbound authentication contract exists in this binary. Retiring it, binding it to loopback, or adding auth needs an operator choice; the options are clear."
+    },
+    {
+      "id": "src/bin/hsm_a2a_adapter.rs:358",
+      "verdict": "OK",
+      "note": "The complete owned-file diff fixes the cited behavior and preserves the JSON-RPC/on-disk contract where applicable. Captured ids, response fields, and the Unix open flags match their consuming paths."
+    },
+    {
+      "id": "src/bin/hsm_a2a_adapter.rs:208",
+      "verdict": "OK",
+      "note": "The route is explicitly deprecated and no inbound authentication contract exists in this binary. Retiring it, binding it to loopback, or adding auth needs an operator choice; the options are clear."
+    },
+    {
+      "id": "src/bin/hsm_a2a_adapter.rs:251",
+      "verdict": "OK",
+      "note": "The complete owned-file diff fixes the cited behavior and preserves the JSON-RPC/on-disk contract where applicable. Captured ids, response fields, and the Unix open flags match their consuming paths."
+    },
+    {
+      "id": "src/bin/hsm_a2a_adapter.rs:390",
+      "verdict": "OK",
+      "note": "The complete owned-file diff fixes the cited behavior and preserves the JSON-RPC/on-disk contract where applicable. Captured ids, response fields, and the Unix open flags match their consuming paths."
+    },
+    {
+      "id": "src/bin/hsm_a2a_adapter.rs:508",
+      "verdict": "OK",
+      "note": "The complete owned-file diff fixes the cited behavior and preserves the JSON-RPC/on-disk contract where applicable. Captured ids, response fields, and the Unix open flags match their consuming paths."
+    },
+    {
+      "id": "src/bin/hsm_a2a_adapter.rs:539",
+      "verdict": "OK",
+      "note": "The complete owned-file diff fixes the cited behavior and preserves the JSON-RPC/on-disk contract where applicable. Captured ids, response fields, and the Unix open flags match their consuming paths."
+    }
+  ]
+}

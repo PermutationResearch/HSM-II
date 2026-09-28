@@ -1,0 +1,18 @@
+{
+  "batch": "b101",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/tenant.rs:339","verdict":"INCOMPLETE","note":"The new manifest-first ordering prevents resurrection, but directory cleanup errors were logged and then reported as successful deletion despite the method promising complete deletion.","repair":"Now returns the filesystem error after logging it; tenants.json and in-memory registry remain consistent and the caller sees cleanup failure."},
+    {"id":"src/tools/api_tools.rs:14","verdict":"OK","note":"Chunked and unknown-length bodies are consumed incrementally and rejected at the cap; stream errors are returned without buffering the remaining body."},
+    {"id":"src/tools/api_tools.rs:695","verdict":"OK","note":"Leading ASCII hash runs are interpreted per line, so h2–h4 cannot be consumed as h1, and generated headings have matching close tags."},
+    {"id":"src/tools/api_tools.rs:701","verdict":"OK","note":"Paired bold and italic delimiters now receive opening and closing tags; each scan makes forward progress. This remains a deliberately simple formatter."},
+    {"id":"src/tools/api_tools.rs:894","verdict":"OK","note":"Present non-string JSON values retain their serialized text, while absent and null values use empty cells; the existing CSV writer handles quoting."},
+    {"id":"src/tools/api_tools.rs:446","verdict":"OK","note":"Non-numeric values fail integer validation and whole-valued JSON numbers pass, including floating representations such as 30.0."},
+    {"id":"src/tools/api_tools.rs:48","verdict":"OK","note":"The fallback that discarded no-redirect and timeout policy is removed. Tool construction callers use the existing infallible constructor; a builder failure stops startup rather than creating an unsafe client."},
+    {"id":"src/tools/api_tools.rs:722","verdict":"OK","note":"Removing the unreachable replacement is behavior-preserving because the preceding replacement deletes every backtick."},
+    {"id":"src/tools/apple_container_tool.rs:304","verdict":"OK","note":"Caller-controlled names no longer trigger host environment reads; only explicitly supplied env values can be forwarded."},
+    {"id":"src/tools/apple_container_tool.rs:51","verdict":"OK","note":"The unused public method is correctly recorded as an owner decision; removing public API or wiring a reaper would exceed this local safe fix."},
+    {"id":"src/tools/background_job_tool.rs:545","verdict":"OK","note":"The run ownership check happens before cancellation mutation. run_id is immutable on these rows, so a concurrent transition cannot turn the owned row into another run's row between lookup and update."},
+    {"id":"src/tools/bash_policy.rs:68","verdict":"OK","note":"Substitutions active inside double quotes are rejected while escaped dollar signs and the existing quote-state handling remain intact."}
+  ]
+}

@@ -1,0 +1,155 @@
+{
+ "id": "b016",
+ "files": [
+  "src/bin/hsm_dream_snapshot_dedupe.rs",
+  "src/bin/hsm_eval.rs",
+  "src/bin/hsm_full_blend_gate.rs",
+  "src/bin/hsm_hil_eval.rs",
+  "src/bin/hsm_inbox_ingest.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/bin/hsm_dream_snapshot_dedupe.rs:61",
+   "file": "src/bin/hsm_dream_snapshot_dedupe.rs",
+   "line": 61,
+   "severity": "low",
+   "category": "misleading",
+   "code": "WHERE source = 'dream_engine'",
+   "explanation": "The module says it retires duplicate \"Dream routing snapshot\" rows, but both queries delete every duplicate (title, body) row with source dream_engine, not only routing-snapshot titles.",
+   "verify_note": "Both queries (lines 61 and 105) filter only `source = 'dream_engine'` with no title predicate, while the module doc frames the tool as retiring \"Dream routing snapshot\" duplicates specifically \u2014 the SQL is provably broader than the documented scope, though no other writer of that source/table was found in the live repo to prove active over-deletion.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_eval.rs:177",
+   "file": "src/bin/hsm_eval.rs",
+   "line": 177,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "#[arg(long, default_value_t = true)]",
+   "explanation": "With clap 4, a bool field with default_value_t = true uses ArgAction::SetTrue, so write_runs_index is always true: the flag can only set true, and the runs index cannot be disabled.",
+   "verify_note": "clap_derive 4.5.55's `default_action` (item.rs:1148-1172) infers ArgAction::SetTrue for any bool field regardless of `default_value_t`, and no explicit `action` override or negation flag exists in this Cli, so write_runs_index is unconditionally true and cannot be disabled from the CLI.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_eval.rs:194",
+   "file": "src/bin/hsm_eval.rs",
+   "line": 194,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "filter_tasks(&mut s.tasks, cli.tasks.as_deref(), cli.limit);",
+   "explanation": "--limit truncates the task list before the --task-domain filter runs (line 205). So `--limit 5 --task-domain data_science` keeps the first 5 (software_engineering) tasks and then bails with \"suite empty\" instead of running 5 data_science tasks.",
+   "verify_note": "Confirmed at src/eval/suites.rs:71-77 and hsm_eval.rs:194-208: filter_tasks (limit via tasks.truncate(n)) runs per-suite before the separate --task-domain retain() loop, so --limit truncates the original-order list first and domain filtering afterward can empty it entirely.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_eval.rs:546",
+   "file": "src/bin/hsm_eval.rs",
+   "line": 546,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let hsm_metrics = if let Some(m) = paired {",
+   "explanation": "With --hsm-compaction-pairs-out, the paired metrics replace the HSM pass, so turns_hsm.jsonl, turns_baseline.jsonl, traces, memory_graph and calibration.json are never written, although the manifest still lists them. The paired collector also runs when --baseline-only is set, overriding that flag.",
+   "verify_note": "Confirmed at hsm_eval.rs:546-551: `if let Some(m) = paired { Some(m) }` short-circuits the whole `else if !cli.baseline_only` block that writes turns_hsm.jsonl/traces/memory_graph/calibration.json, while the manifest (line 706-718) unconditionally lists those paths. The paired branch (line 483) also has no check on cli.baseline_only, so it runs even with --baseline-only.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_eval.rs:600",
+   "file": "src/bin/hsm_eval.rs",
+   "line": 600,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if let Some(ref b) = baseline_metrics {",
+   "explanation": "Baseline turns are only persisted inside the `!cli.baseline_only` HSM branch, so `--baseline-only --artifacts` writes no turns_baseline.jsonl, even though the manifest (line 717) always claims it exists.",
+   "verify_note": "Confirmed at hsm_eval.rs:600-602: `write_turn_metrics_jsonl(turns_baseline.jsonl, ...)` is nested inside the `!cli.baseline_only` branch of hsm_metrics, so with --baseline-only it never runs even though baseline_metrics exists and the manifest (line 717) always claims turns_baseline_jsonl.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_full_blend_gate.rs:286",
+   "file": "src/bin/hsm_full_blend_gate.rs",
+   "line": 286,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "sqlx::query(\"DELETE FROM companies WHERE id = $1\")",
+   "explanation": "The gate creates a throwaway tenant in the real Company OS DB, and cleanup only runs on the normal return path, so a panic or kill strands the tenant and its ingested memories. A cleanup failure is also returned via `?`, which discards `result` and hides the gate outcome.",
+   "verify_note": "The DELETE at line 286 runs unconditionally after `.await` with no Drop/scopeguard, so a panic inside the `result` async block skips cleanup and strands the throwaway company row in the real DB; the DELETE's own `.await?` also discards `result` on failure, replacing the actual gate verdict with a cleanup error.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_full_blend_gate.rs:111",
+   "file": "src/bin/hsm_full_blend_gate.rs",
+   "line": 111,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "meets_reported_threshold(exact_metrics.recall_at_k[&10], 0.7315),",
+   "explanation": "The baseline thresholds 0.7315, 0.8360 and 0.7517 are repeated as literals (lines 111, 116, 256, 261, 266), while the auto floors are named constants. The whole main is also a copy of the library test in full_blend_bench.rs, which lacks the auto-route floors, so the two gates can drift apart.",
+   "verify_note": "0.7315/0.8360/0.7517 are repeated as raw literals at lines 111-117, 256-267 while AUTO_RECALL_AT_10_FLOOR/AUTO_HIT_AT_10_FLOOR are named constants; full_blend_bench.rs's own #[tokio::test] duplicates the same exact/semantic thresholds but has no auto-route floor checks, confirming the drift risk.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_hil_eval.rs:456",
+   "file": "src/bin/hsm_hil_eval.rs",
+   "line": 456,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let resp = client.post(url).json(&req).send().await?;",
+   "explanation": "The agent-chat and company-list calls (line 428) carry no Authorization bearer, but every /api/company/* route goes through require_company_api_transport, and hsm_console refuses to start without a bearer. Against any normally started server this eval therefore gets 401 on its first call.",
+   "verify_note": "Confirmed resolve_company_id/agent_chat_call (hsm_hil_eval.rs:419-456) send no Authorization header, while require_company_api_transport (http_ops.rs:101-142) demands a bearer for any non-exempt /api/company/* path once a token is configured \u2014 and hsm_console (console.rs:147-165) refuses to start without one. First call gets 401 against a normally started server.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_hil_eval.rs:468",
+   "file": "src/bin/hsm_hil_eval.rs",
+   "line": 468,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let (response, _ctx, _pt, _ct, _err) = runner",
+   "explanation": "The side-by-side baseline drops answer_query's error slot and returns Ok(response), so a failed run is recorded without the \"[ERROR: eval-runner failed\" marker. The real task prompt is also passed as session history, with the literal \"Answer the task.\" as user_prompt, so retrieval keys on that generic string.",
+   "verify_note": "run_eval_runner_baseline discards `_err` and always returns Ok(response) (line 468), so the literal \"[ERROR: eval-runner failed\" marker never fires for an internal LLM failure; separately, answer_query's retrieval/embedding path keys off `user_prompt` (verified in runner.rs answer_query), which is hardcoded to the generic \"Answer the task.\" rather than the real prompt sitting in session_history.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_hil_eval.rs:564",
+   "file": "src/bin/hsm_hil_eval.rs",
+   "line": 564,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "continue;",
+   "explanation": "A broad question costs a turn but is skipped before `total_questions += 1`, so question_precision counts only the questions that passed the specificity gate. Noisy askers are therefore never penalized in precision.",
+   "verify_note": "Line 564's `continue` fires whenever `!is_specific_question(...)`, before `total_questions += 1` at line 566, and `question_precision = relevant_questions/total_questions` (line 628-631) \u2014 so every broad/noisy question that costs a turn is excluded from the denominator, structurally defeating the metric's stated purpose.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_hil_eval.rs:628",
+   "file": "src/bin/hsm_hil_eval.rs",
+   "line": 628,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let precision = if total_questions == 0 {",
+   "explanation": "A task with no blockers where the agent correctly asks nothing gets precision 0.0 and recall 1.0, so ask_f1 = 0. Perfect no-ask behaviour is scored as total failure and drags ask_f1_mean down.",
+   "verify_note": "Confirmed hsm_hil_eval.rs:624-628: total_questions==0 gives precision=0.0, blockers_total==0 gives recall=1.0, and f1() (line 138-144) returns 0.0 whenever precision<=0.0 \u2014 so perfect no-ask behavior scores ask_f1=0.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_inbox_ingest.rs:177",
+   "file": "src/bin/hsm_inbox_ingest.rs",
+   "line": 177,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "let body = response.text().await.unwrap_or_default();",
+   "explanation": "The error body is read fully with no size cap and only then truncated. MAX_ERROR_BYTES is applied as a character count (`chars().take`), not bytes.",
+   "verify_note": "Line 177 reads the full response body via `.text().await` with no size limit before line 178 truncates it with `.chars().take(MAX_ERROR_BYTES)`, which counts Unicode scalar values, not bytes, so a multi-byte-heavy body could still yield up to ~4x MAX_ERROR_BYTES bytes despite the name.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/hsm_inbox_ingest.rs:237",
+   "file": "src/bin/hsm_inbox_ingest.rs",
+   "line": 237,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "let poll_interval = if cli.poll_interval == 30 {",
+   "explanation": "The env override is keyed on the value equalling the default, so an explicit `--poll-interval 30` is silently replaced by HSM_EMAIL_INGEST_POLL_INTERVAL. The CLI flag should be an Option.",
+   "verify_note": "Line 237 (`if cli.poll_interval == 30`) can't distinguish \"user didn't pass --poll-interval\" from \"user explicitly passed --poll-interval 30\", since clap's default_value_t sets the field to 30 either way and Cli.poll_interval is a plain u64, not an Option.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

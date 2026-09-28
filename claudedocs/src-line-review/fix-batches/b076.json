@@ -1,0 +1,74 @@
+{
+ "id": "b076",
+ "files": [
+  "src/company_os/vcs_broker.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/vcs_broker.rs:8795",
+   "file": "src/company_os/vcs_broker.rs",
+   "line": 8795,
+   "severity": "high",
+   "category": "misleading",
+   "code": ".custom_flags(libc::O_EVTONLY)",
+   "explanation": "The comments at lines 8791-8792 and 8812-8813 claim this proves the Seatbelt sandbox denies writes through an inherited directory fd, but the probe's write() on an O_EVTONLY descriptor fails with EBADF unconditionally per macOS open(2) semantics ('no data may be read or written using this descriptor'), independent of any sandbox rule. The shared probe's denied_or_closed() helper accepts EBADF as a pass, so this test would still pass even if the sandbox profile stopped restricting directory-fd access entirely, masking a real regression.",
+   "verify_note": "The probe's dir fd is opened `.read(true)` with `O_EVTONLY` (a directory can never be opened for write on POSIX \u2014 EISDIR forces read-only/event-only), so `write(inherited)` returns EBADF unconditionally at the fd-permission check, before any Seatbelt/MAC hook runs. `denied_or_closed()` accepts EBADF as a pass, so this assertion would hold identically even if the sandbox stopped restricting directo",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/vcs_broker.rs:319",
+   "file": "src/company_os/vcs_broker.rs",
+   "line": 319,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "let error_class = if error.contains(\"active shared-workspace lease\") {",
+   "explanation": "The client-visible error class (which `vcs_rewind.rs` maps to distinct HTTP status codes) is derived by substring-matching wording owned by unrelated files, including a `RAISE EXCEPTION` string in a SQL migration; only the `backend_unavailable` branch has a test in this file, so a routine rewording of any of the other three messages elsewhere would silently collapse them to the generic `provision_failed` class with no compiler or test failure.",
+   "verify_note": "Grep confirms the three unasserted substrings are owned elsewhere: \"active shared-workspace lease\" and \"generation drifted\"/\"rewind point is unavailable\" originate in migrations/20260722010000__vcs_rewind_points.sql RAISE EXCEPTION strings and are echoed in vcs_workspace_ledger.rs, and vcs_rewind.rs:143-148 does map error_class to CONFLICT/NOT_FOUND/fallback status codes; only \"Jujutsu executable ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/vcs_broker.rs:1286",
+   "file": "src/company_os/vcs_broker.rs",
+   "line": 1286,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "let _workspace_lock = acquire_broker_workspace_lock(pool, &envelope).await?;",
+   "explanation": "This advisory lock is held via an open `sqlx::Transaction` for the entire remainder of `provision_workspace` (import, `git`/`jj` subprocess execution bounded only by the 30s `VCS_BROKER_COMMAND_TIMEOUT`, then several more independent pool round-trips for the publication ledger), pinning one pool connection idle-in-transaction per concurrent request for tens of seconds with no comment addressing the resulting pressure against `VCS_BROKER_MAX_CONCURRENT_CONNECTIONS` (32).",
+   "verify_note": "acquire_broker_workspace_lock (line 4357) returns an open sqlx::Transaction holding pg_try_advisory_xact_lock, bound as _workspace_lock (line 1286) and never committed, so it stays checked out for the rest of provision_workspace: the async git/jj subprocess phase and then publish_initial_content_governed's several independent pool.begin() calls (begin/mark/record/complete_broker_publication_ledger",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/vcs_broker.rs:3015",
+   "file": "src/company_os/vcs_broker.rs",
+   "line": 3015,
+   "severity": "medium",
+   "category": "can1357-style",
+   "code": "let repositories_dir = std::fs::File::open(&self.repositories)",
+   "explanation": "Unlike every other pinned directory in this file (which uses `open_broker_directory` with O_NOFOLLOW/O_DIRECTORY and a dev/ino identity recheck), this dirfd for the fd-relative `renameat` is opened with a plain `std::fs::File::open` that follows symlinks and never revalidates identity, even though the adjacent comment explicitly claims it \"prevents TOCTOU races\".",
+   "verify_note": "Quoted code matches exactly at vcs_broker.rs:3015; unlike open_broker_directory (line 3462, used for every other pinned directory: O_NOFOLLOW|O_DIRECTORY open plus a post-open dev/ino identity recheck against symlink_metadata), this dirfd for the fd-relative renameat is obtained via a bare std::fs::File::open on self.repositories, which follows symlinks and is never revalidated, so the adjacent co",
+   "can1357_verdict": "unjustified"
+  },
+  {
+   "id": "src/company_os/vcs_broker.rs:1241",
+   "file": "src/company_os/vcs_broker.rs",
+   "line": 1241,
+   "severity": "low",
+   "category": "concurrency",
+   "code": "while std::fs::symlink_metadata(&release).is_err() {",
+   "explanation": "`acceptance_barrier` is an `async fn` that performs blocking `std::fs` I/O (file creation/`sync_all`, and this `symlink_metadata` poll every 5ms for up to 30s) directly on the tokio task instead of via `spawn_blocking`, contradicting the file's own documented rationale at lines 269-280 for why blocking socket/file I/O elsewhere in this same file is moved to the blocking pool.",
+   "verify_note": "acceptance_barrier (an async fn, gated on a real production config field acceptance_barrier_root, not test-only) does an inline create_new+sync_all and then the cited symlink_metadata poll every 5ms for up to 30s without spawn_blocking, while the file's only spawn_blocking usages (lines 289/303/311, documented at 269-279) are for socket I/O specifically; the finding's broader claim that file I/O i",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/vcs_broker.rs:3018",
+   "file": "src/company_os/vcs_broker.rs",
+   "line": 3018,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "std::ffi::CString::new(prepared.file_name().unwrap().as_encoded_bytes().to_owned())",
+   "explanation": "Uses `.unwrap()` on `Path::file_name()` (also at line 3026) instead of the `ok_or_else` pattern this same file uses for the identical purpose in `direct_child_c_string`, so an unexpected empty/root path here would panic the broker daemon on a live request instead of returning a normal `Result` error.",
+   "verify_note": "Both unwrap() calls exist exactly as cited (3018 and 3026) versus direct_child_c_string's ok_or_else pattern (line 3493+); tracing callers shows prepared and workspace.repository_root are always built via self.repositories.join(format!(\".import-{}\"/\"repository-{:x}\", ...)) with a guaranteed non-empty single component, so the unwrap cannot panic under current construction, but it is a real, avoidab",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

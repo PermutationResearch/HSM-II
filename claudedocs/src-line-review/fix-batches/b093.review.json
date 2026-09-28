@@ -1,0 +1,25 @@
+{
+  "batch": "b093",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/main.rs:6089","verdict":"OK","note":"The council path now builds grounding from the bounded question through build_grounded_context, whose injection suppression remains internal and is also used by direct chat."},
+    {"id":"src/main.rs:7087","verdict":"OK","note":"The post-execution record now says Ungoverned, sets council_required and approved false, and records execution_succeeded separately. It no longer labels tool completion as authorization."},
+    {"id":"src/main.rs:10119","verdict":"OK","note":"The no-worker notice matches the code, and the Integrator now gets a separate prompt to answer from the raw decomposition and original task without claiming worker results."},
+    {"id":"src/main.rs:10502","verdict":"OK","note":"The LLM deliberation mode uses the actual EvidenceIndex passed from do_council and no longer manufactures sentinel message/edge ids. When no message-edge pair exists it emits no citation, leaving verification unable to validate those claims."},
+    {"id":"src/main.rs:12766","verdict":"OK","note":"Headless mode returns before terminal raw-mode setup after its event loop exits, preventing the duplicate interactive startup path."},
+    {"id":"src/main.rs:373","verdict":"OK","note":"The ordinary substring PTSD trigger is removed; the remaining explicit injection markers are unchanged."},
+    {"id":"src/main.rs:1292","verdict":"OK","note":"NEEDS_CROSS_FILE is justified: the detached task cannot mutate App.world, and BgEvent is defined in src/bg_event.rs outside this batch. The proposed result event includes a stale-confidence guard and exact owner-loop update path."},
+    {"id":"src/main.rs:4957","verdict":"OK","note":"Generic fix/write/file terms now require coding context, while explicit coding requests continue to route through the coder path."},
+    {"id":"src/main.rs:8634","verdict":"OK","note":"Council claim persistence remains best-effort but failures now log contextual error details."},
+    {"id":"src/main.rs:9375","verdict":"OK","note":"All three evaluator failure paths now send an error and return before deriving confidence or emitting CouncilSynthesis, so an outage is no longer stored as either a positive or negative quality result."},
+    {"id":"src/main.rs:11461","verdict":"OK","note":"The error arm retains the cached rows and changes the source to fallback; only successful queries replace the cache, including successful empty results."},
+    {"id":"src/main.rs:11488","verdict":"OK","note":"Reward-log query errors likewise preserve last-known-good rows and report fallback; successful empty results remain distinguishable."},
+    {"id":"src/main.rs:346","verdict":"OK","note":"The unchanged exact-input branch is removed and final fallthrough preserves the same normalized output."},
+    {"id":"src/main.rs:2153","verdict":"OK","note":"The dead percent computation is removed and the retained cap now states its assumed 262K value and model-window limitation without citing an unverifiable screenshot."},
+    {"id":"src/main.rs:2926","verdict":"OK","note":"The missing continuation is restored, so Rust strips source indentation at the next help line."},
+    {"id":"src/main.rs:2944","verdict":"OK","note":"The accidental literal backslash-n is removed and the help string now uses the surrounding newline-continuation style."},
+    {"id":"src/main.rs:3788","verdict":"OK","note":"The code no longer collects unused extra edges or attaches a globally salient but unrelated edge to each skill's message hit. The real message id remains available."},
+    {"id":"src/main.rs:5086","verdict":"OK","note":"Sensitive-data classification is computed once inside the borrowed session block and the same value is reused afterward; the inputs are unchanged."},
+    {"id":"src/main.rs:5221","verdict":"OK","note":"The hardcoded selector and unreachable fallback implementation are removed; the live AgentLoop is now the only path. The stale ToolExecutor import was also removed."}
+  ]
+}

@@ -1,0 +1,217 @@
+{
+ "id": "b093",
+ "files": [
+  "src/main.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/main.rs:6089",
+   "file": "src/main.rs",
+   "line": 6089,
+   "severity": "high",
+   "category": "misleading",
+   "code": "let grounded = String::new();",
+   "explanation": "The file has a working build_grounded_context() used by the direct chat path (line 4538) to inject live world data into prompts, but do_council discards its computed ground_input and hardcodes an empty string here, so every council mode's `grounded.is_empty()` branch (e.g. line 10046) is permanently dead and councils never receive live world-state context despite the code appearing to support it.",
+   "verify_note": "Confirmed at main.rs:6089. `grounded = String::new()` is the sole value ever passed into council_run_simple/council_run_debate/council_run_orchestrate (all called only from do_council, lines 6192/6211/6229/6264), so every `grounded.is_empty()` branch (e.g. line 10046) is permanently taken and the live-data branch is dead, despite build_grounded_context() being live-wired into the direct chat path ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/main.rs:7087",
+   "file": "src/main.rs",
+   "line": 7087,
+   "severity": "high",
+   "category": "security",
+   "code": "let approved = error.is_none();",
+   "explanation": "The OuroborosGateAuditRow's `policy_decision`/`council_required` fields imply a pre-execution authorization gate, but `approved` is only whether the write/edit/bash tool (which already executed unconditionally in do_code_agent) happened to succeed; no council or policy engine ever decides whether to allow the action, so this fabricates an 'Allow'/'council_required: true' audit trail for actions that were never actually governed.",
+   "verify_note": "Confirmed at main.rs:7087. The write/edit/bash tool already ran unconditionally via the live coder AgentLoop (ToolStart/ToolComplete/ToolError events fire post-execution), and this handler derives `approved`/`policy_decision`(Allow/Deny)/`council_required: true` purely from `error.is_none()` -- no policy/risk/council evaluation occurs here. Contrast with the genuine `persist_compat_gate_audit`/`Co",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/main.rs:10119",
+   "file": "src/main.rs",
+   "line": 10119,
+   "severity": "high",
+   "category": "misleading",
+   "code": "let _ = council_tx.send(\"{\\\"type\\\":\\\"token\\\",\\\"content\\\":\\\"[!] No sub-tasks parsed, executing as single task\\\"}\".to_string());",
+   "explanation": "When the orchestrator LLM fails to emit 'TASK_N:'-formatted output, this message tells the client it will execute as a single task, but no such fallback exists: worker_handles/worker_results stay empty and the Integrator phase synthesizes a final answer from empty parallel-worker output while the user was told otherwise.",
+   "verify_note": "Confirmed at main.rs:10119. When `sub_tasks.is_empty()`, the code sends the quoted client message then falls through to `for (i, sub_task) in sub_tasks.iter().enumerate()`, which iterates zero times, leaving worker_handles/worker_results empty; the Integrator phase (~10285-10309) then synthesizes from an empty `worker_outputs` string with no actual single-task fallback ever executing.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/main.rs:10502",
+   "file": "src/main.rs",
+   "line": 10502,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "msg_ids: std::collections::HashSet::from([\"llm_deliberation\".to_string()]),",
+   "explanation": "This EvidenceIndex is manufactured from the same literal ids ('llm_deliberation'/edge 0) that the synthesis text at line ~10486 cites, so verify_semantic_contract will always report ok:true for the LLM-deliberation council mode regardless of real grounding, unlike the other three modes which verify genuine message/edge ids drawn from the actual world state.",
+   "verify_note": "Confirmed at main.rs:10502. `llm_evidence.msg_ids`/`edge_ids` are hardcoded to the same literal `\"llm_deliberation\"`/`0` that the `synthesis` string cites via `Evidence: [msg:llm_deliberation, edge:0]`, and `verify_semantic_contract` (line 7598) only checks that cited ids exist in the evidence index -- so this mode's verification is tautological, unlike build_semantic_grounding (line 3601) which p",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/main.rs:12766",
+   "file": "src/main.rs",
+   "line": 12766,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "enable_raw_mode()?;",
+   "explanation": "The `if headless { \u2026 }` block (lines 12670-12763) breaks out of its own event loop on Ctrl+C but never `return`s, so execution falls through into the interactive TUI setup that follows: a second `App::new()` is created and the :8787/:8788 servers are spawned a second time, and the process enters `enable_raw_mode()` and the TUI main loop instead of exiting. The `--repl` and `--export-json` branches earlier in `main()` both `return` explicitly, confirming this is a missing `return Ok(())` rather than intended fallthrough.",
+   "verify_note": "Confirmed at main.rs:12766. The `if headless { ... }` block (12670-12764) has no `return` on any exit path (the `select!` loop only `break`s), so control falls through to `enable_raw_mode()?;` and a second `App::new()` (12772) plus duplicate :8787/:8788 server spawns, while `--export-json` (12657) and `--repl` (12663) both `return` explicitly, confirming the omission.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/main.rs:373",
+   "file": "src/main.rs",
+   "line": 373,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "|| t.contains(\"ptsd\")",
+   "explanation": "is_prompt_injection_like() treats any message containing the ordinary word \"ptsd\" as a jailbreak/prompt-injection attempt; a legitimate user mentioning PTSD (e.g. asking a mental-health-adjacent question) will have build_grounded_context() return empty and the agent-roster brief suppressed (call sites at lines 3127 and 4551), silently degrading answer quality for an unrelated class of normal questions.",
+   "verify_note": "Confirmed at line 373 exactly: `is_prompt_injection_like` does `t.contains(\"ptsd\")` with no word-boundary check. At the call site line 4551, `!agent_roster.is_empty() && !is_prompt_injection_like(&text)` independently gates the agent-roster brief for ANY message containing \"ptsd\" regardless of the simulation-related gate used at line 3154, so a legitimate PTSD-related message silently loses that c",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/main.rs:1292",
+   "file": "src/main.rs",
+   "line": 1292,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "match reevaluate_belief(&content, &recent_experiences, &model).await { Ok(new_confidence) => { ... println!(...) } Err(e) => { eprintln!(...) } }",
+   "explanation": "The spawned task computes a freshly re-evaluated confidence per belief but never writes it back into `self.world.beliefs[idx].confidence` (it only `println!`s a status line); since main() enters raw mode + an alternate screen (crossterm EnterAlternateScreen), this stdout/stderr output is also not visibly shown to the user, so the whole belief-reevaluation feature has no observable effect on system state.",
+   "verify_note": "Confirmed at line 1292: the spawned task's `Ok(new_confidence)` arm only builds a status string and calls `println!`; nowhere in `trigger_belief_reevaluation` or its callers is `self.world.beliefs[idx].confidence` ever assigned. `main()` does call `execute!(stdout, EnterAlternateScreen)` (line 12768), so raw println/eprintln output is invisible in the running TUI, making the whole re-evaluation pa",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/main.rs:4957",
+   "file": "src/main.rs",
+   "line": 4957,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "fn is_coding_task(text: &str) -> bool { text.contains(\"code\") || ... || text.contains(\"fix\") || ... || text.contains(\"file\") || text.contains(\"function\") || ... }",
+   "explanation": "The substrings \"write\", \"fix\", and \"file\" are common in everyday, non-coding requests (e.g. \"write a haiku\", \"fix my schedule\", \"file this later\"); any such message is misclassified as a coding task, which switches the system prompt to the Coder persona and disables the DSPy Socratic chat pipeline (`use_dspy_chat = !is_coding_task`), silently changing behavior for unrelated requests.",
+   "verify_note": "Confirmed at line 4957 with the exact substrings listed; call sites at 4585-4587 show `let use_dspy_chat = !is_coding_task;` and line 4613 switches `system_prompt` to the Coder persona \u2014 plain substring matching on \"write\"/\"fix\"/\"file\" will misclassify everyday non-coding requests exactly as described.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/main.rs:8634",
+   "file": "src/main.rs",
+   "line": 8634,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let _ = db.insert_council_claim(&row).await;",
+   "explanation": "Unlike nearly every other RooDB write in this file (which logs failures via eprintln!), a failed council-claim insert here is silently discarded with no logging, so a broken audit/evidence trail for council decisions is indistinguishable from a healthy one.",
+   "verify_note": "Confirmed at main.rs:8634, silently discarding a failed council-claim insert with no eprintln (contrast with logged writes at lines 4267/4272/6854/7129/7135/10872). Note the finding's 'unlike nearly every other RooDB write' is somewhat overstated -- three other sites (3844, 3853, 4106) also swallow errors silently -- but the core defect (an audit-trail write failing invisibly) stands.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/main.rs:9375",
+   "file": "src/main.rs",
+   "line": 9375,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": ".unwrap_or_else(|_| EvalResult { score: 0.65, sharpened: None, feedback: \"Evaluation failed\".to_string() });",
+   "explanation": "When evaluate_synthesis() itself fails (network/LLM error), confidence defaults to 0.65; since the CouncilSynthesis handler treats confidence<0.5 as a Negative experience (triggering role-prompt reoptimization) and >=0.5 as Positive, an evaluator outage is silently recorded as a moderately confident success. The same pattern repeats at lines 9925-9929 and 10366-10370.",
+   "verify_note": "Confirmed at main.rs:9375 (and identical patterns at 9925 and 10366). The 0.5-threshold Positive/Negative split is verified at lines 6878-6905 (`if confidence < 0.5 { Negative } else { Positive }`), so the 0.65 fallback on an evaluator error is indeed recorded as a Positive experience, masking an outage as a moderately confident success.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/main.rs:11461",
+   "file": "src/main.rs",
+   "line": 11461,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let rows = db.fetch_skill_evidence(100).await.unwrap_or_default();",
+   "explanation": "A query failure that occurs after a successful RooDB connection is silently converted to an empty `Vec` by `unwrap_or_default()`, then that empty result overwrites the shared `recent_skill_evidence` cache at line 11463, permanently discarding the last-known-good fallback data. The HTTP response still reports `\"source\": \"roodb\"` as if the fetch succeeded, so the caller cannot distinguish a genuine empty result from a swallowed failure.",
+   "verify_note": "Confirmed at main.rs:11461 in `handle_skill_evidence`: `ensure_roodb` returning `Ok(db)` means ping+schema-init already succeeded (line 10888-10910), so a subsequent `fetch_skill_evidence` query error is swallowed by `unwrap_or_default()`, the resulting empty Vec overwrites `recent_skill_evidence` at 11463 (destroying the prior fallback), and `source` stays \"roodb\" (only the outer `Err(err)` arm a",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/main.rs:11488",
+   "file": "src/main.rs",
+   "line": 11488,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let rows = db.fetch_reward_logs(200).await.unwrap_or_default();",
+   "explanation": "Same pattern as `handle_skill_evidence`: a reward-log query error is swallowed by `unwrap_or_default()` and the empty result overwrites the `recent_rewards` cache at line 11490, destroying the last-known-good fallback while the response falsely reports `\"source\": \"roodb\"`.",
+   "verify_note": "Confirmed at main.rs:11488 in `handle_rewards`: identical pattern to finding 7 \u2014 `fetch_reward_logs(200).await.unwrap_or_default()` swallows a post-connection query error, overwrites `recent_rewards` at 11490 with the empty result, and `source` is falsely left as \"roodb\".",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/main.rs:346",
+   "file": "src/main.rs",
+   "line": 346,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "if trimmed == \"hf.co/mradermacher/Llama-3.3-8B-Instruct-heretic-i1-GGUF:Q5_K_M\" { return \"hf.co/mradermacher/Llama-3.3-8B-Instruct-heretic-i1-GGUF:Q5_K_M\".to_string(); }",
+   "explanation": "This branch matches the string and returns it completely unchanged, which is exactly what the function's final fallthrough (`trimmed.to_string()`) already does for any unmatched input; the branch has no effect on behavior and can never do anything but what removing it would also do.",
+   "verify_note": "Confirmed verbatim at lines 346-348; the final fallthrough at line 353 is `trimmed.to_string()`, which for this exact input string produces the identical output, so the branch is provably a no-op relative to removing it.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/main.rs:2153",
+   "file": "src/main.rs",
+   "line": 2153,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "let context_limit = 262144; // 262K tokens (based on user's image showing 262K limit)\n        let _percent_used = (estimated_tokens as f32 / context_limit as f32 * 100.0).min(100.0);",
+   "explanation": "The comment justifies a numeric constant used in multiple downstream token-accounting calculations by citing an unverifiable screenshot (\"user's image\") rather than a documented model context window; the very next line computes `_percent_used` and immediately discards it via the underscore-prefixed binding, indicating leftover dead computation.",
+   "verify_note": "Confirmed verbatim at line 2153-2154; `context_limit` itself is legitimately reused downstream (lines 2196-2221), but the `_percent_used` value computed on line 2154 is never read again anywhere in the file (a separate `percent_used` is recomputed at line 2220 using a different variable, `chat_tokens`), so that specific computation is genuinely dead, and the constant's justification cites an unver",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/main.rs:2926",
+   "file": "src/main.rs",
+   "line": 2926,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/cass           CASS (Semantic Skills) status\\n",
+   "explanation": "Every other line of this /help string literal ends with `\\n\\` (newline plus line-continuation) so the next line's leading indentation is stripped by the compiler; this one line omits the trailing `\\`, so the raw 17 spaces of indentation from the following source line leak literally into the rendered /help output before \"/skills\".",
+   "verify_note": "Verified raw bytes: every other line in this literal ends with `\\n\\` immediately followed by 17 spaces of source indentation on the next line (stripped by Rust's backslash-newline continuation), but line 2926 has no trailing backslash at all, so the literal source newline plus line 2927's 17 leading spaces are included verbatim in the string before \"/skills\".",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/main.rs:2944",
+   "file": "src/main.rs",
+   "line": 2944,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/email          Email agent status\\n\\\\n                 /draw <desc>    Generate visual diagram (HTML)\\n\\",
+   "explanation": "Contains an accidental doubled backslash (`\\\\n`) that Rust parses as an escaped literal backslash followed by 'n', not a newline+continuation; the rendered /help text will show a stray literal \"\\n\" text fragment glued directly before the \"/draw\" line instead of a clean line break.",
+   "verify_note": "Byte-level inspection of line 2944 confirms the sequence `\\n` (real newline) immediately followed by `\\\\n` (Rust escape for a literal backslash + literal 'n'), so after \"Email agent status\" a real newline is emitted, then a stray literal `\\n` text fragment plus 17 spaces appear directly before \"/draw\", not a clean second line break.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/main.rs:3788",
+   "file": "src/main.rs",
+   "line": 3788,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "let top_edges: Vec<usize> = edges.into_iter().take(3).map(|(i, _)| i).collect();\n        if !top_edges.is_empty() {\n            for (_skill, hits) in skill_hits.iter_mut() {\n                if let Some(first) = hits.first_mut() {\n          ",
+   "explanation": "Only `top_edges[0]` is ever read even though up to 3 top-salience edges are collected, so the extra two entries are dead computation; additionally the same single top edge id is force-attached as \"evidence\" to the first hit of every distinct detected skill regardless of which skill it is, rather than picking a relevant edge per skill.",
+   "verify_note": "Confirmed verbatim at lines 3788-3793: `top_edges` collects up to 3 entries via `.take(3)` but only `top_edges[0]` is ever read, and it is force-assigned as evidence to the first hit of every distinct `skill_hits` entry in the loop, regardless of which skill it is.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/main.rs:5086",
+   "file": "src/main.rs",
+   "line": 5086,
+   "severity": "low",
+   "category": "copy-paste",
+   "code": "code_agent_tool_safe_for_sensitive_data(tool_name, args, success, &sensitivity);",
+   "explanation": "This exact call with identical arguments is already made once inside the borrowed-session block at line 5069 to update unsafe_tool_events; recomputing it here after the borrow ends is duplicated logic that could silently diverge from the first call if only one site is edited later.",
+   "verify_note": "Confirmed at main.rs:5086 (first call ~5069 inside the borrowed-session block using the same tool_name/args/success/sensitivity). code_agent_tool_safe_for_sensitive_data (line 14395) is a pure function of these identical inputs, so the second call is redundant, cheap-but-real duplicated logic that could silently diverge if only one call site is edited later.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/main.rs:5221",
+   "file": "src/main.rs",
+   "line": 5221,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "let use_live_coder_loop = true;",
+   "explanation": "This flag is hardcoded true with no way to disable it, and the true-branch always `return`s at line 5472, so the entire fallback inline agent loop from line 5475 to 5969 (~500 lines, including its own regex tool-call parser and duplicate system prompt) is permanently unreachable; tool_executor/tool_context (lines 5210-5217) are likewise only exercised by this dead branch.",
+   "verify_note": "Confirmed at main.rs:5221. `use_live_coder_loop` has no other assignment; its true-branch returns at line 5472, making the fallback loop (5475-5969, ~500 lines) and its sole users `tool_executor`/`tool_context` (declared 5210/5217, used only at 5475+220 and +350) statically unreachable.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

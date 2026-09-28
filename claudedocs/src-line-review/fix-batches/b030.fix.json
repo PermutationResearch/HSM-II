@@ -1,0 +1,105 @@
+{
+  "batch": "b030",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/admission_control.rs:385",
+      "status": "FIXED",
+      "change": "Omitted/blank agent_ref is now represented as no agent scope and passed as None to rank_ready_tasks.",
+      "invariant": "No seed/migration creates a company agent literally named 'codex' (this is the only occurrence of that literal in company_os), and rank_ready_tasks_with_total returns an empty recommendation list whenever resolve_active_agent finds no match",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/admission_control.rs:389",
+      "status": "NEEDS_CROSS_FILE",
+      "change": "Align the decision window with the selector\u2019s 50-row cap; ordering still differs, so exact ID-scoped ranking coverage needs a selector API.",
+      "invariant": "rank_ready_tasks is called with a literal 50 (== flywheel_selector::MAX_RECOMMENDATIONS) while AdmissionQuery.limit defaults to 100 (clamped up to MAX_DECISIONS=200) in the same priority DESC/created_at ASC order, so any eligible task ranke",
+      "note": "The admission query and selector order candidates differently. A first-50 cap alone does not ensure every displayed candidate has a corresponding recommendation. Proposed cross-file change: add an ID-scoped selector API in src/company_os/flywheel_selector.rs that scores the admission page\u2019s task IDs, then use it here."
+    },
+    {
+      "id": "src/company_os/admission_control.rs:516",
+      "status": "FIXED",
+      "change": "Cap executableNow by policy.executable_slots(), matching policy_preview.",
+      "invariant": "The 'ready' state only requires policy.blocking_reason() to be None (a boolean gate on total capacity), never capped by remaining slots; executable_slots() (line 179) computes max_concurrent_runs-active_company_runs but counts['ready'] igno",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/admission_control.rs:558",
+      "status": "FIXED",
+      "change": "Move the before-policy snapshot into the transaction after the authority lock; compute the impact only after this authoritative snapshot is read. The recommendations remain pool-loaded before the lock to avoid a one-connection-pool deadlock.",
+      "invariant": "confirm_policy reads `before` and builds `impact` from the plain `pool` before `pool.begin()`/lock_mutation_authority_tx take the authority lock (lines ~557-580), so a second concurrent confirmation's governance receipt can record a 'before",
+      "note": "The pre-mutation snapshot is now transaction-local and follows the authority lock. The recommendations are deliberately computed before opening the transaction to avoid taking a pool connection while holding the transaction\u2019s connection; a transaction-aware selector would be needed for a fully same-snapshot impact preview."
+    },
+    {
+      "id": "src/company_os/admission_control.rs:657",
+      "status": "FIXED",
+      "change": "Derive governance origin from auth_mode: only principal_token is system; root_transport_recovery is external.",
+      "invariant": "All three sites (657, 1351, 1489) get `auth` only from require_company_admin -> resolve_admin_principal_tx, whose two branches both return `Some(...)` (root_transport_recovery or principal_token), so `auth.is_some()` is always true; the una",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/admission_control.rs:1124",
+      "status": "FIXED",
+      "change": "Correct the comment to describe the conditional claimed-name root_transport_recovery path and distinguish it via auth_mode.",
+      "invariant": "resolve_admin_principal_tx's no-header/no-admin-token branch (work_package_governance.rs:1038-1071) returns `redact_text(claimed)` as the actor with auth_mode `root_transport_recovery` \u2014 a caller-claimed name, not a DB-resolved principal \u2014 ",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/admission_control.rs:283",
+      "status": "FIXED",
+      "change": "Filter nonpositive monthly budget to None, matching flywheel_selector\u2019s budget_monthly_cents > 0 semantics.",
+      "invariant": "load_policy_snapshot keeps a 0 budget_monthly_cents as Some(0) (line 283), which blocking_reason() then treats as exhausted, while flywheel_selector's SQL filters `budget_monthly_cents > 0`, treating 0 identically to unset \u2014 the two paths d",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/admission_control.rs:357",
+      "status": "FIXED",
+      "change": "Map autonomy_disabled needs_setup to the configure_policy next action.",
+      "invariant": "next_action's 'needs_setup' guards only match capacity_policy_missing and bead_evidence_not_current (lines 357-362), but autonomy_disabled also produces state needs_setup (line 458-461) with no matching guard, so it falls through to the wil",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/admission_control.rs:1177",
+      "status": "FIXED",
+      "change": "Clarify that held_task_ids is test-only and production uses effective_override_rows.",
+      "invariant": "held_task_ids is `#[cfg(test)]`-only; the real admission read model derives held state from effective_override_rows/override_by_task, so the comment's claim that this function serves 'the admission read model' overstates a test-only helper'",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/admission_control.rs:1753",
+      "status": "FIXED",
+      "change": "Replace SQL-string assertions with a database-backed handler call proving an uncorrelated high-priority task does not consume the linked-only result limit.",
+      "invariant": "This is a plain `#[test]` (no sqlx runtime) doing only ADMISSION_TASK_SQL.contains/.find string checks at line 1753, so it verifies wording and clause ordering in the constant, never executes the query.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/admission_control.rs:1814",
+      "status": "FIXED",
+      "change": "Exercise admission_lease_conflicts itself and assert its active and conflict projections plus tenant isolation.",
+      "invariant": "The production admission_lease_conflicts handler (line 693) selects extra columns (mode, expires_at/created_at), and applies ORDER BY/LIMIT that the test's inline copies at line 1814 and its conflicts COUNT(*) omit entirely, so the test exe",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/adoption_packets.rs:444",
+      "status": "FIXED",
+      "change": "Align the assertion with PacketError::EmptyChecks display text containing singular \u201ccheck\u201d.",
+      "invariant": "PacketError::EmptyChecks Display text is 'packet must contain at least one check' (singular, line 30), which does not contain the substring 'checks'; this plain `#[test]` with no `#[ignore]` therefore panics deterministically whenever it ru",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/adoption_packets.rs:136",
+      "status": "FIXED",
+      "change": "Correct the comment: text is length/control checked, next_prompt is rendered verbatim as advisory text, and callers must keep credentials out.",
+      "invariant": "valid_text (line 39) only checks non-empty/length/control-chars, and render_markdown interpolates self.next_prompt verbatim into the output with no redaction anywhere in this type, so the doc's promise of 'never raw credentials or an instru",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/adoption_packets.rs:460",
+      "status": "FIXED",
+      "change": "Compare the full event payload to the expected schema/packet/digest/governance object rather than asserting an impossible allow property is absent.",
+      "invariant": "event_payload only ever emits {schema, packet, packet_digest, governance} (lines 177-182), and the test's own governance argument (`{\"actor_scope\":...}`) has no 'allow' key either, so `payload.get(\"allow\").is_none()` is a tautology that can",
+      "note": ""
+    }
+  ],
+  "compile_risks": "No compile run yet. The batch adds a transaction-local policy snapshot loader and database-backed SQLx tests; verify type/SQL integration at the scheduled compile only. Tests are not run per request."
+}

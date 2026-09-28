@@ -1,0 +1,164 @@
+{
+ "id": "b020",
+ "files": [
+  "src/bin/integration_test.rs",
+  "src/bin/investigate.rs",
+  "src/bin/kb_builder.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/bin/integration_test.rs:182",
+   "file": "src/bin/integration_test.rs",
+   "line": 182,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if passed >= 2 {",
+   "explanation": "The gate counts total passes, and the calculator step always contributes one. When Ollama is reachable but no model works (passed = ollama + calculator = 2), the prediction test runs anyway, contradicting its \"Skipping (Ollama or model unavailable)\" branch; the `passed >= 4` gate at line 260 is similarly brittle.",
+   "verify_note": "Traced the counters: passed=1 after Ollama-reachable (line 61-64) survives step 2's fallback failure (failed+=1 at line 155, passed unchanged), then the calculator at lines 172-175 (deterministic success for '2+2') brings passed to 2, so 'if passed >= 2' at line 182 is satisfied purely by ollama+calculator even when every model in the fallback chain (lines 94-145) failed \u2014 directly contradicting t",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/integration_test.rs:211",
+   "file": "src/bin/integration_test.rs",
+   "line": 211,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "std::env::set_var(\"OLLAMA_MODEL\", &working_model);",
+   "explanation": "This mutates the process environment inside a multi-threaded tokio runtime while other threads may call getenv. That is a data race: it was made `unsafe` in edition 2024, and it only compiles here because the crate is edition 2021.",
+   "verify_note": "Confirmed the crate is edition 2021 with tokio's 'rt-multi-thread' feature enabled (root Cargo.toml lines 4 and 80), so '#[tokio::main]' at line 33 is a genuine multi-thread runtime, and std::env::set_var/env::var is indeed non-unsafe only pre-2024-edition. However, no concrete concurrently-running task was traced actually calling getenv at the exact moment of this set_var call (EnhancedPersonalAg",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/integration_test.rs:250",
+   "file": "src/bin/integration_test.rs",
+   "line": 250,
+   "severity": "low",
+   "category": "stub-or-fake",
+   "code": "passed += 1; // Still counts as agent working",
+   "explanation": "The /tool bash check passes whether or not the tool output appears, and the success branch accepts any reply containing \"hello\". Only a hard Err can fail it.",
+   "verify_note": "Verified at lines 236-257: the Ok(r) branch either matches 'hello'/'hello_from_tool' (line 239) or falls to the else arm with 'passed += 1; // Still counts as agent working' (line 250) \u2014 both increment passed. Only the Err(e) arm (line 253-255) increments failed, so the check cannot detect a wrong/empty non-error response.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/integration_test.rs:291",
+   "file": "src/bin/integration_test.rs",
+   "line": 291,
+   "severity": "low",
+   "category": "stub-or-fake",
+   "code": "passed += 1; // Agent responded",
+   "explanation": "The natural-language tool-call check counts as passed even when no tool call happened, so it cannot fail except by a hard error.",
+   "verify_note": "Verified at lines 277-292: used_tool true prints a pass, used_tool false falls to 'passed += 1; // Agent responded' (line 291) \u2014 both paths increment passed. Any hard error from handle_message is propagated via '?' at line 276, which aborts the whole binary rather than being caught as a failure of this specific check.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/integration_test.rs:326",
+   "file": "src/bin/integration_test.rs",
+   "line": 326,
+   "severity": "low",
+   "category": "stub-or-fake",
+   "code": "println!(\"  \u2713 Telegram config and bot struct OK\");",
+   "explanation": "The Telegram check only constructs a struct from `TelegramConfig::default()` and unconditionally counts a pass; no behavior is exercised.",
+   "verify_note": "Verified at lines 322-327: TelegramConfig::default() and RealTelegramBot::new() are constructed, then the code unconditionally prints '\u2713 Telegram config and bot struct OK' and increments passed with no method called on the bot and no conditional at all.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/integration_test.rs:416",
+   "file": "src/bin/integration_test.rs",
+   "line": 416,
+   "severity": "low",
+   "category": "stub-or-fake",
+   "code": "passed += 1; // Rule-based, still counts",
+   "explanation": "The email classifier check passes whatever category is returned, so a misclassified newsletter is still reported as a pass.",
+   "verify_note": "Verified at lines 407-417: matching Category::Newsletter prints a pass, any other category falls to 'passed += 1; // Rule-based, still counts' (line 416) \u2014 both increment passed, so a misclassified email is still reported as a pass.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/investigate.rs:341",
+   "file": "src/bin/investigate.rs",
+   "line": 341,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "println!(\"\ud83d\udcca Loading dataset: {}\", path);",
+   "explanation": "The REPL `load <path>` command, advertised in help as \"Load a dataset\", prints a loading message and does nothing (\"Would implement dataset loading\").",
+   "verify_note": "Line 341 `load <path>` REPL arm only prints \"Loading dataset\" with the literal code comment \"// Would implement dataset loading\"; print_repl_help still advertises it as \"Load a dataset\".",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/investigate.rs:590",
+   "file": "src/bin/investigate.rs",
+   "line": 590,
+   "severity": "medium",
+   "category": "security",
+   "code": "html.push_str(&format!(",
+   "explanation": "The HTML export interpolates session.title, finding.title and finding.description (data- and LLM-derived) without HTML escaping. A finding containing <script> produces stored XSS in the exported report.",
+   "verify_note": "Line 590 block interpolates session.title/finding.title/finding.description into the HTML export via format! with no escaping (no HTML-encode helper used anywhere in the file), so a \"<script>\" in any of those fields lands unescaped in the exported report.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/investigate.rs:4",
+   "file": "src/bin/investigate.rs",
+   "line": 4,
+   "severity": "low",
+   "category": "misleading",
+   "code": "//!   investigate --new \"Campaign Finance Analysis\" --workspace ./cases/case_001",
+   "explanation": "The usage doc shows `--new`, `--list`, `--resume` and `--repl` flags, but the CLI defines subcommands (`new`, `list`, ...), so the documented invocations are rejected by clap.",
+   "verify_note": "Module doc (lines 3-7) shows `--new`/`--list`/`--resume`/`--repl` flag-style usage, but Cli defines `command: Option<Commands>` as a clap subcommand (New/List/Resume/...), so the documented invocations don't match the actual subcommand syntax.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/investigate.rs:173",
+   "file": "src/bin/investigate.rs",
+   "line": 173,
+   "severity": "low",
+   "category": "misleading",
+   "code": "persist_resume_alias(&session_id.0.to_string(), &session_id.0.to_string())?;",
+   "explanation": "This writes an identity mapping (id\u2192id) into the shared harness resume map that hsm_a2a_adapter uses for task\u2192resume lookups, which adds noise. A resume-map load or save error also fails `new`/`resume` after the session was already created.",
+   "verify_note": "Line 173 inserts an identity task_id->resume_id mapping into the shared ResumeSessionMap used by hsm_a2a_adapter; and because it runs via `?` after session.save().await? already succeeded, a resume-map load/save error fails cmd_new/cmd_resume despite the session already existing on disk.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/investigate.rs:414",
+   "file": "src/bin/investigate.rs",
+   "line": 414,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "eprintln!(\"Investigation failed: {}\", e);",
+   "explanation": "`investigate query` prints the failure and returns Ok(()), so scripts see exit code 0 on a failed investigation.",
+   "verify_note": "cmd_query's Err arm (line 414) only eprintln!s and falls through to `Ok(())` at the end of the function, so `investigate query` returns success (exit 0) even when engine.investigate() failed.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/kb_builder.rs:19",
+   "file": "src/bin/kb_builder.rs",
+   "line": 19,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "if path.exists() {",
+   "explanation": "Existing knowledge-base files are overwritten with fixtures after only a WARN line. The generated registry itself says it should be kept up to date by an admin workflow, so re-running the tool destroys maintained data.",
+   "verify_note": "write_file (line 19) always fs::write()s over an existing file after only a WARN println; client_registry.md's own text says to keep it up to date via an admin workflow, so a rerun destroys hand-maintained data.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/kb_builder.rs:34",
+   "file": "src/bin/kb_builder.rs",
+   "line": 34,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "| 001 | Acme Corp | FinTech | $12.0 | 0 | Active |",
+   "explanation": "Fabricated clients, KPI \"Current\" values and compliance owners, stamped with today's date, are written into company-files/. src/personal/kb_manifest.rs loads those files as the agent's company knowledge base.",
+   "verify_note": "Lines match; kb_builder writes fabricated client_registry.md (\"Acme Corp\"), kpi_dashboard_template.md (fake \"Current\" values), compliance_matrix.md (fake owners) plus a manifest.toml registering them, and src/personal/kb_manifest.rs (company-files/manifest.toml) loads exactly that manifest as the KB report.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/bin/kb_builder.rs:27",
+   "file": "src/bin/kb_builder.rs",
+   "line": 27,
+   "severity": "low",
+   "category": "misleading",
+   "code": "let kb_root = Path::new(\"company-files\");",
+   "explanation": "The output path is hardcoded relative to the cwd, and the binary ignores HSM_COMPANY_FILES_DIR, which scripts/kb-builder-via-srt.sh configures and allowlists.",
+   "verify_note": "kb_root = Path::new(\"company-files\") (line 27) is a cwd-relative literal; kb_builder never reads HSM_COMPANY_FILES_DIR, while scripts/kb-builder-via-srt.sh derives CF_DIR from that exact env var and allowlists it for the sandboxed run.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

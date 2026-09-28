@@ -1,0 +1,67 @@
+{
+  "batch": "b048",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/company_resilience/attractor.rs:481",
+      "verdict": "OK",
+      "note": "Per-company errors are logged with company_id and later companies still run; company-list query failures still propagate."
+    },
+    {
+      "id": "src/company_os/company_resilience/attractor.rs:257",
+      "verdict": "OK",
+      "note": "The code loads the prior window newest-first; first matching sample is nearest in time."
+    },
+    {
+      "id": "src/company_os/company_resilience/attractor.rs:352",
+      "verdict": "OK",
+      "note": "REPEATABLE READ is set before tenant context and any snapshot-establishing SELECT; the emitted pg_current_snapshot is read inside that same transaction."
+    },
+    {
+      "id": "src/company_os/company_resilience/commands.rs:296",
+      "verdict": "OK",
+      "note": "SQL function uses the mapped SQLSTATEs for its client domain failures. Other database errors remain on db_err."
+    },
+    {
+      "id": "src/company_os/company_resilience/commands.rs:410",
+      "verdict": "OK",
+      "note": "The validator accepts only the shared parser\u2019s supported operators, closing the comparator-only case."
+    },
+    {
+      "id": "src/company_os/company_resilience/commands.rs:534",
+      "verdict": "OK",
+      "note": "artifact is now accepted consistently with the DB check and producer."
+    },
+    {
+      "id": "src/company_os/company_resilience/commands.rs:639",
+      "verdict": "OK",
+      "note": "Validated normalized strings are the values persisted; duplicate detection uses the same normalized form."
+    },
+    {
+      "id": "src/company_os/company_resilience/commands.rs:853",
+      "verdict": "OK",
+      "note": "Policy identity fields, bounded exact integer comparison, and UTC-normalized timestamps are compared semantically; large integers cannot alias through f64 rounding."
+    },
+    {
+      "id": "src/company_os/company_resilience/commands.rs:964",
+      "verdict": "OK",
+      "note": "The per-proposal cap remains enforced during activation, independent of the number of actions a policy allows."
+    },
+    {
+      "id": "src/company_os/company_resilience/commands.rs:1478",
+      "verdict": "OK",
+      "note": "Episode JSON uses id; removing the nonexistent episode_id probe has no behavior loss."
+    },
+    {
+      "id": "src/company_os/company_resilience/definitions.rs:358",
+      "verdict": "COMPILE_RISK",
+      "note": "Removing the duplicate check leaves the private deserialized schema field unread, likely triggering dead_code; renamed it _schema with an explicit serde field rename and committed repair c4020e7a.",
+      "repair": "Renamed the unused deserialized field to _schema and added #[serde(rename = \"schema\")] so the accepted JSON contract is unchanged without an unused-field warning; committed c4020e7a."
+    },
+    {
+      "id": "src/company_os/company_resilience/definitions.rs:416",
+      "verdict": "OK",
+      "note": "This is a versioned config field that is still shape-validated by deserialization. Whether to make it affect evaluation or deprecate it is an owner/product-contract decision."
+    }
+  ]
+}

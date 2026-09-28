@@ -1,0 +1,131 @@
+{
+ "id": "b025",
+ "files": [
+  "src/coder_assistant/renderer.rs",
+  "src/coder_assistant/schemas.rs",
+  "src/coder_assistant/session.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/coder_assistant/renderer.rs:1",
+   "file": "src/coder_assistant/renderer.rs",
+   "line": 1,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "//! Differential Rendering for Flicker-Free Updates",
+   "explanation": "No code uses anything in this module (DifferentialRenderer and MarkdownRenderer are only re-exported; SynchronizedOutput, EditorComponent and ToolCallRenderer are never referenced). The \"differential\" flush re-renders the whole content every time, and last_render is written but never read.",
+   "verify_note": "Doc comment confirmed at line 1; grep finds no external callers for DifferentialRenderer (only constructed internally as an unread `_renderer` field of SynchronizedOutput), and zero references anywhere to SynchronizedOutput/EditorComponent/ToolCallRenderer outside this file. flush() (line ~112-126) rebuilds `output` from the full `self.content` every call, and last_render is assigned at line 126 b",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/renderer.rs:271",
+   "file": "src/coder_assistant/renderer.rs",
+   "line": 271,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "output.push_str(&format!(\"\\n{}}}\", rest));",
+   "explanation": "`}}` is an escaped literal brace, so every H1 renders with a stray \"}\", and the H1/H2/H3 arms emit no trailing newline, so the next line is glued onto the heading. Severity is low only because nothing calls MarkdownRenderer.",
+   "verify_note": "Line 271 matches; format!(\"\\n{}}}\", rest) appends a literal '}' via the {{}} escape, and none of the H1/H2/H3 arms append a trailing newline, so the next pushed line is glued onto the heading text. Confirmed dead: MarkdownRenderer has no callers anywhere in src/crates/tests/benches beyond re-exports.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/renderer.rs:307",
+   "file": "src/coder_assistant/renderer.rs",
+   "line": 307,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "let line = line.replace(\"**\", \"\").replace(\"*\", \"\").replace(\"`\", \"\");",
+   "explanation": "Every `*` is removed before the `\"* \"` bullet check at line 315, so that branch is unreachable and multiplication or glob text is mangled. The heading arms again drop the newline.",
+   "verify_note": "Line 307/315 match; line.replace(\"*\", \"\") strips every '*' before the strip_prefix(\"* \") bullet check, so that branch can never match (only \"- \" bullets still work), and the heading arms again omit a trailing newline.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/renderer.rs:390",
+   "file": "src/coder_assistant/renderer.rs",
+   "line": 390,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "self.cursor_pos -= 1;",
+   "explanation": "EditorComponent tracks the cursor in bytes but moves it by 1, so backspace or delete next to a multibyte character calls String::remove off a char boundary and panics.",
+   "verify_note": "Line 390 matches; cursor_pos is a byte offset into `content: String`; backspace() does cursor_pos -= 1 then content.remove(cursor_pos), and both String::remove and insert_str require a char boundary, so decrementing into the middle of a multibyte character panics.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/renderer.rs:449",
+   "file": "src/coder_assistant/renderer.rs",
+   "line": 449,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"pi_read\", \"pi_write\", \"pi_edit\", \"pi_bash\", \"pi_grep\", \"pi_find\", \"pi_ls\", \"function\",",
+   "explanation": "The completions offer stale pi-era tool names; the agent loop's built-in tools are now \"read\", \"write\", \"edit\" and so on (normalize_builtin_tool_name).",
+   "verify_note": "Line 449 matches; get_completions offers \"pi_read\"/\"pi_write\"/etc. while agent_loop.rs's normalize_builtin_tool_name (line 79) maps only \"read\"/\"write\"/\"edit\"/\"bash\"/\"grep\"/\"find\"/\"ls\" -- the completions are stale pi-era names, though get_completions is only reachable via the otherwise-dead EditorComponent.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/schemas.rs:302",
+   "file": "src/coder_assistant/schemas.rs",
+   "line": 302,
+   "severity": "low",
+   "category": "misleading",
+   "code": "description: \"Read file contents. Supports text files and images.\".to_string(),",
+   "explanation": "The read tool's executor (read_text_file_capped) rejects any non-UTF-8 file, so images are not supported despite the description.",
+   "verify_note": "schemas.rs:302 advertises image support, but read_text_file_capped's final step, String::from_utf8(out)... (tools.rs:1684-1685), rejects any non-UTF-8 byte sequence, which virtually all binary image formats are.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/schemas.rs:531",
+   "file": "src/coder_assistant/schemas.rs",
+   "line": 531,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub fn to_openai_functions(&self) -> Vec<serde_json::Value> {",
+   "explanation": "This has no callers anywhere. It would also emit function parameters without the `required` list, which lives on ToolSchema rather than ObjectSchema, and with a non-standard `enum_values` key instead of `enum`.",
+   "verify_note": "to_openai_functions (schemas.rs:531) has no callers anywhere in src/crates/tests; it serializes only tool.parameters (the ObjectSchema), never tool.required (which lives on the parent ToolSchema, lines 10-15), and ParameterSchema.enum_values (line 34) lacks #[serde(rename = \"enum\")], so it would emit a non-standard enum_values key.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/session.rs:284",
+   "file": "src/coder_assistant/session.rs",
+   "line": 284,
+   "severity": "medium",
+   "category": "security",
+   "code": "std::fs::write(&path, json).map_err(|e| SessionError::IoError(e.to_string()))?;",
+   "explanation": "The session JSON includes provider_config.api_key and is written in plaintext with default (umask) permissions and a non-atomic overwrite; the test at line 611 acknowledges the secret lives there. A crash mid-write also corrupts the file the code calls authoritative.",
+   "verify_note": "std::fs::write(&path, json) (session.rs:284) is a direct non-atomic write with no permission-hardening code anywhere in the file, serializing a Session whose provider_config.api_key: Option<String> (mod.rs:41, no serde skip) is written in plaintext; save()'s own doc comment calls this file \"authoritative,\" and the test at lines 599-611 explicitly notes \"The secret may live in the legacy JSON.\"",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/session.rs:249",
+   "file": "src/coder_assistant/session.rs",
+   "line": 249,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "std::fs::remove_file(path).ok();",
+   "explanation": "delete() discards failures removing the JSON and the dialogue sidecar yet returns true. A session whose file could not be removed silently reappears on the next load_all.",
+   "verify_note": "std::fs::remove_file(path).ok() (line 249) and remove_dir_all(...).ok() both discard errors while delete() still returns true; load_all (line 369) re-scans the directory for .json files, so a session whose file failed to delete reappears on the next load.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/session.rs:369",
+   "file": "src/coder_assistant/session.rs",
+   "line": 369,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = self.load(&session_id);",
+   "explanation": "load_all silently skips sessions that fail to parse, exceed the size cap or have mismatched ids, and still returns Ok. Corrupted sessions vanish from listings with no signal.",
+   "verify_note": "let _ = self.load(&session_id) (line 369) inside load_all discards load's IoError (size cap), SerializationError (parse failure), or id-mismatch error (lines 311/314/317), and load_all still returns Ok(self.sessions.values().collect()) unconditionally.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/coder_assistant/session.rs:481",
+   "file": "src/coder_assistant/session.rs",
+   "line": 481,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub struct ProjectContext {",
+   "explanation": "ProjectContext (load_from_dir, build_index, to_prompt) has no users in src, crates or tests. Its exclude check at line 525 also fails to match directory paths without a trailing slash, so it would still recurse through target/ and .git/.",
+   "verify_note": "grep -rn \"ProjectContext\" across the live repo's crates/tests and the snapshot's src finds only the struct's own definition, confirming zero external callers; the exclude check does cause one extra readdir into target/.git themselves (their own path lacks the trailing-slash substring) before every nested entry is filtered, so it wastes a listing but does not deep-recurse through their contents as ",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

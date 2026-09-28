@@ -1,0 +1,172 @@
+{
+ "id": "b084",
+ "files": [
+  "src/dks/stigmergic_entity.rs",
+  "src/dream/crystallize.rs",
+  "src/email/client.rs",
+  "src/email/ladybug_storage.rs",
+  "src/email/memory.rs",
+  "src/email/responder.rs",
+  "src/embed_cache.rs",
+  "src/embedded_graph_store.rs",
+  "src/embedding_index.rs",
+  "src/eval/compounding.rs",
+  "src/eval/memory_graph.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/dks/stigmergic_entity.rs:379",
+   "file": "src/dks/stigmergic_entity.rs",
+   "line": 379,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "// For now, return None - would be implemented with population access",
+   "explanation": "establish_cooperation and reinforce_cooperation are permanent no-op stubs that always return None, so the Exploiting cognitive state's cooperation branch and the entire Cooperating state never produce any action despite StigmergicAction and StigmergicEdgeType::Cooperation existing as if this were implemented.",
+   "verify_note": "Confirmed: establish_cooperation/reinforce_cooperation are unconditional None-returning stubs (lines 367-385), and act_stigmergic's Exploiting and Cooperating arms invoke exactly these; Exploiting is reachable (assigned in update_cognitive_state), so the cooperation branch genuinely never produces an action.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/dks/stigmergic_entity.rs:684",
+   "file": "src/dks/stigmergic_entity.rs",
+   "line": 684,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "let _ = coherence_bonus; // Placeholder",
+   "explanation": "StigmergicDKS::tick computes a coherence_bonus per entity under the comment \"Update entity energy based on coherence (stigmergic reward)\" but then discards it and never touches the entity (the loop variable is even named `_entity`), so the coherence_influence field documented as a \"World coherence influence factor\" has no effect at all \u2014 the reward mechanism is entirely fake.",
+   "verify_note": "Confirmed at the exact line: tick() computes coherence_bonus then discards it via `let _ = coherence_bonus; // Placeholder` inside a loop over `_entity` (deliberately unused binding), so coherence_influence never touches any entity's energy.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/dks/stigmergic_entity.rs:249",
+   "file": "src/dks/stigmergic_entity.rs",
+   "line": 249,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "let previous = self.positions.get(self.positions.len().saturating_sub(2))?;",
+   "explanation": "When positions.len() == 1, saturating_sub(2) yields 0, so `previous` resolves to the same single position as `current`; create_trail then builds a \"trail\" hyperedge with two identical participants instead of returning None for the (comment-documented) case where there is no distinct previous position.",
+   "verify_note": "Confirmed at the exact line: when positions.len()==1, saturating_sub(2) yields index 0 so previous equals current, producing a trail edge with two identical participants; the 'comment-documented' framing slightly overstates it (no literal comment states this intent), but the duplicate-participant bug is real.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/dks/stigmergic_entity.rs:454",
+   "file": "src/dks/stigmergic_entity.rs",
+   "line": 454,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "if danger_count > 0 {",
+   "explanation": "update_cognitive_state \u2014 the only place that mutates cognitive_state internally \u2014 only ever assigns Avoiding, Exploiting, or Exploring; CognitiveState::Cooperating and ::Signaling are never constructed anywhere in src/ (confirmed by grep), so the corresponding match arms in act_stigmergic (reinforce_cooperation and signal_selection) are unreachable in normal operation.",
+   "verify_note": "Confirmed: update_cognitive_state (danger_count check at line 454) only ever assigns Avoiding/Exploiting/Exploring, and grepping CognitiveState::Cooperating|Signaling across the snapshot src and the live repo's crates/tests/benches finds zero constructions of either variant.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/dream/crystallize.rs:110",
+   "file": "src/dream/crystallize.rs",
+   "line": 110,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let min_len = a.len().min(b.len());",
+   "explanation": "sequence_overlap divides matches by min_len only, so a short trace_sequence that matches just the first few steps of a much longer, otherwise-unrelated motif scores 1.0 overlap; find_matching_pattern then merges/reinforces the short motif into that longer, semantically different pattern because it never penalizes the length mismatch.",
+   "verify_note": "Confirmed at the exact line: sequence_overlap divides matches by a.len().min(b.len()) only, so a short trace matching just the first few steps of a much longer motif scores 1.0 and clears find_matching_pattern's 0.6 threshold, merging semantically unrelated, differently-sized motifs.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/email/client.rs:130",
+   "file": "src/email/client.rs",
+   "line": 130,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "tracing::info!(to = %email.to, \"SMTP send not implemented; configure relay separately\");",
+   "explanation": "EmailClient::send() (called from EmailAgent::send_email) never delivers the message and unconditionally returns Ok(()), so a caller checking `.await?` believes the email was sent when nothing was transmitted. This silently reports success for a communication action that matters.",
+   "verify_note": "Line 130 matches exactly; EmailClient::send only logs and returns Ok(()), and EmailAgent::send_email (email/mod.rs:166-171) calls it directly with no other transport path, so callers awaiting it believe delivery succeeded.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/email/ladybug_storage.rs:143",
+   "file": "src/email/ladybug_storage.rs",
+   "line": 143,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "let _belief_id = format!(\"email_{}\", email.id);",
+   "explanation": "store_email builds a full Belief struct (including two redundant derive_hierarchy calls) and a _belief_id, both prefixed with underscore and never persisted or used anywhere \u2014 the belief is discarded immediately, so despite the surrounding comments (\"Convert email to a belief for storage\", \"Create belief\") no belief is actually stored; only the raw JSON file write below has any effect.",
+   "verify_note": "Line 143 matches; `_belief` (line 157) and `_belief_id` are built with two derive_hierarchy calls (177-178) but never passed to any world/belief store in this 559-line file \u2014 only the raw JSON write (lines 184-186) has any persisted effect.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/email/memory.rs:58",
+   "file": "src/email/memory.rs",
+   "line": 58,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "pub async fn semantic_search(&self, query: &str) -> anyhow::Result<Vec<Email>> {",
+   "explanation": "\"semantic_search\"/generate_embedding produce a per-byte value histogram (byte % 384 bucket, normalized), which has no relationship to word meaning; two semantically unrelated emails with similar byte-value distributions score as similar while true paraphrases/synonyms score as unrelated, so the advertised semantic search is not semantic in any real sense on this production-reachable path (EmailAgent::semantic_search).",
+   "verify_note": "Line 58 matches; generate_embedding/generate_query_embedding (lines 96, 116) build a 384-bucket byte-value histogram with no tokenization or semantics, and EmailAgent::semantic_search (mod.rs:187) calls straight into it, so the advertised semantic search is a byte-frequency comparison.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/email/responder.rs:5",
+   "file": "src/email/responder.rs",
+   "line": 5,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "/// Response generator using local LLM\npub struct ResponseGenerator {",
+   "explanation": "The doc comment (and module comment \"Smart response generation\") claims LLM-based generation, but generate_response/quick_reply only pick from 4 hardcoded string templates via substring matching (select_template) \u2014 there is no LLM call anywhere in this file, so the documented behavior does not match what ships.",
+   "verify_note": "Line 5 doc comment matches; the entire 168-line file has no LLM/Ollama/model reference anywhere else (grep confirms), and generate_response/quick_reply only pick among 4 hardcoded templates via substring matching (select_template, line 55).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/embed_cache.rs:106",
+   "file": "src/embed_cache.rs",
+   "line": 106,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "map.insert(key_for(&text), embedding);",
+   "explanation": "save_to_disk stores the hex string of the cache key as the \"text\" field (line 118, since original text isn't recoverable), but load_from_disk re-hashes that hex string through key_for() instead of parsing it back to the original u64 key; every reloaded entry lands under a key that get(original_text) can never compute, so persistence silently produces 100% cache misses after a reload while still consuming capacity slots. (No current caller invokes load_from_disk/save_to_disk in this repo, but the bug is in the delivered code.)",
+   "verify_note": "Confirmed: save_to_disk stores hex(key) as the text field (line 118-119) but load_from_disk re-hashes that hex string via key_for() (line 106), producing a different key than key_for(original_text) would; grep across the snapshot's src and the live repo's crates/tests/benches shows load_from_disk/save_to_disk/init_persistence have zero callers, matching the finding's own caveat that the bug is rea",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/embedded_graph_store.rs:301",
+   "file": "src/embedded_graph_store.rs",
+   "line": 301,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "if Path::new(EMBEDDED_GRAPH_LOCK_FILE).exists() {\n            anyhow::bail!(\"Embedded graph store is already locked\");\n        }\n        fs::write(EMBEDDED_GRAPH_LOCK_FILE, b\"locked\")?;",
+   "explanation": "StoreLock::acquire is a check-then-write (TOCTOU) rather than an atomic exclusive create (e.g. OpenOptions::create_new); two concurrent save_world calls can both pass the exists() check before either writes the lock file, defeating the mutual-exclusion the lock exists to provide.",
+   "verify_note": "Code matches (quoted block starts at line 301, not 300 \u2014 `fn acquire()` is the line-300 signature); acquire() is a plain exists()-then-write with no atomic create-new, so two save_world calls racing between the check and the write can both proceed, defeating the mutual exclusion the lock is meant to provide.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/embedding_index.rs:129",
+   "file": "src/embedding_index.rs",
+   "line": 129,
+   "severity": "medium",
+   "category": "misleading",
+   "code": ".filter(|(_, sim)| sim.is_finite() && *sim > 0.5)",
+   "explanation": "`lsh_search` takes a `_threshold: f32` parameter (line 110) that its caller `fast_search` forwards from the user, but the parameter is never used \u2014 the similarity cutoff is hardcoded to 0.5, so any threshold the caller passes has zero effect. The function is also not actually LSH: it just takes the first 500 items in HashMap iteration order (line 124, `.take(500)`) and brute-forces cosine over that arbitrary prefix, which is not related to nearest-neighbor locality and can silently return few/no results on a large index depending on hash layout. `fast_search`/`lsh_search` currently have no callers anywhere in src, crates, tests, or benches, so the bug is latent.",
+   "verify_note": "Confirmed as described: _threshold (line 110) is unused by design (underscore prefix), .take(500) (line 124) grabs an arbitrary HashMap-iteration-order prefix before any similarity filtering (not LSH), and the cosine cutoff really is hardcoded to 0.5 at line 129. fast_search/lsh_search have zero callers anywhere in src, crates, tests, or benches, so the bug is latent.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/eval/compounding.rs:376",
+   "file": "src/eval/compounding.rs",
+   "line": 376,
+   "severity": "low",
+   "category": "misleading",
+   "code": "total_prompt_tokens: 0,",
+   "explanation": "`run_compounding_agent` always reports `total_prompt_tokens: 0` for every epoch, whereas the sibling `run_compounding` path (line 264) reports the real value from `m.total_prompt_tokens()`. Any CSV/table consumer reading the `prompt_tokens` column from the real-agent compounding run will always see 0 regardless of actual prompt token usage, because `agent.llm.usage_snapshot()` only exposes a combined (calls, tokens) pair with no prompt-only breakdown.",
+   "verify_note": "Confirmed: line 376 hardcodes total_prompt_tokens: 0 while sibling run_compounding (line 264) reports the real m.total_prompt_tokens(), and OllamaClient::usage_snapshot() (ollama_client.rs:1405) truly only accumulates (calls, completion tokens) via record_call with no cumulative prompt-token counter, despite per-call LlmResult.prompt_tokens existing for cloud calls. This path is live (called from ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/eval/memory_graph.rs:1154",
+   "file": "src/eval/memory_graph.rs",
+   "line": 1154,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "superseded.push(fact.clone());",
+   "explanation": "The doc comment on `MemoryDiff::superseded_facts` (line 118) says it holds 'facts that were superseded' after the checkpoint, but this code pushes the NEWER fact (the one that HAS a `supersedes_fact_id`, i.e. the fact doing the superseding) into that bucket, not the older fact that got superseded. Any caller of `entity_diff_since` following the doc would read the wrong fact out of `superseded_facts` (the replacement instead of the thing replaced); it is currently uncalled/untested anywhere in src, crates, or tests, so the inversion has not surfaced yet.",
+   "verify_note": "ReifiedFact.supersedes_fact_id (line 294) lives on the NEWER fact and stores the ID of the OLDER fact it replaces, so entity_diff_since's superseded_facts bucket (line 1153-1154, selecting supersedes_fact_id.is_some()) actually holds the newer replacing facts, not the older replaced ones the field doc (line 118-119) promises. Confirmed inversion, but MemoryDiff/entity_diff_since have zero callers ",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

@@ -1,0 +1,130 @@
+{
+ "id": "b036",
+ "files": [
+  "src/company_os/agents.rs",
+  "src/company_os/asupersync_region.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/agents.rs:1300",
+   "file": "src/company_os/agents.rs",
+   "line": 1300,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "if is_active_authority(&current.role, &current.status) && !is_active_authority(&role, &status) {",
+   "explanation": "The last-owner guard here and the counts at 1301-1305 and 1467-1471 ignore `adapter_type`, but authorize_agent_lifecycle_tx grants authority only when `adapter_type IS NULL` (finding AG-3). The last human owner can therefore demote or delete themselves while a model-backed 'admin' exists, or can have an adapter_type set without any check, which locks every human out of workforce lifecycle changes.",
+   "verify_note": "authorize_agent_lifecycle_tx (line 152) requires adapter_type IS NULL to grant owner/admin authority, but the last-owner counts at both patch_agent (1300-1305) and delete_agent (1467-1471) count `status='active' AND role IN (owner,admin)` with no adapter_type filter, so a model-backed 'admin' satisfies the guard while being unable to ever pass authorize_agent_lifecycle_tx itself -- letting the las",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agents.rs:1962",
+   "file": "src/company_os/agents.rs",
+   "line": 1962,
+   "severity": "high",
+   "category": "security",
+   "code": "async fn get_task_llm_context(",
+   "explanation": "The task is loaded by id alone with no company binding and no require_company_read_principal check. The response returns shared and agent memory, context notes, and the agent's adapter_config. The tenant-isolation inventory marks `tasks` and `company_agents` as structural_only (no RLS), so any transport-authenticated caller with a task UUID can read another company's context; operator-thread and inventory reads also skip the read-principal check.",
+   "verify_note": "get_task_llm_context (1962) loads the task by `WHERE id = $1` alone -- no company_id path param, no headers/admission parameter of any kind, unlike every other read handler in this file that uses require_company_read_principal. config/company-os-tenant-isolation-inventory.v1.json confirms both `tasks` and `company_agents` are coverage:\"structural_only\", rls_enabled:false, so this is a genuine cros",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agents.rs:335",
+   "file": "src/company_os/agents.rs",
+   "line": 335,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "/// receives or round-trips adapter configuration, which may contain secrets.",
+   "explanation": "The claim is false for this module: list_agents (AgentListItem flattens CompanyAgentRow), org_chart, get_agent_inventory (line 504), the create/patch responses and llm-context's agent_run_profile all serialize adapter_config verbatim. If adapter_config can hold secrets, these GET responses leak them.",
+   "verify_note": "Verified each contradiction: list_agents' AgentListItem #[serde(flatten)]s CompanyAgentRow (which serializes adapter_config: SqlxJson<Value>), org_chart returns raw CompanyAgentRow rows, get_agent_inventory serializes `agent.adapter_config.0.clone()` at line 504, create_agent/patch_agent return `{\"agent\": row}` with the full row, and AgentRunProfile.adapter_config has no skip_serializing_if. The d",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agents.rs:785",
+   "file": "src/company_os/agents.rs",
+   "line": 785,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let row = sqlx::query_as::<_, CompanyAgentRow>(",
+   "explanation": "create_agent inserts a caller-supplied role such as 'admin' directly. Migration 20260806180000's trigger rejects privileged-role INSERTs unless the caller is the table owner, and no definer create routine exists (patch_agent uses company_agent_role_set), so under the non-owner runtime role this likely fails and surfaces as a generic 500. The test at 3051 passes only if sqlx::test connects as the table owner (plausible, not verified).",
+   "verify_note": "Migration 20260806180000 installs a BEFORE INSERT/UPDATE trigger rejecting owner/admin role values unless current_user is the table owner, and create_agent's raw INSERT at line 785 takes role straight from the request body with no such definer routine. Whether this actually fails in production depends on whether hsm_company_runtime differs from the table owner at the DB layer, which cannot be veri",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agents.rs:1049",
+   "file": "src/company_os/agents.rs",
+   "line": 1049,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "pub title: Option<Value>,",
+   "explanation": "`title`, `capabilities`, `briefing` and `adapter_type` are plain `#[serde(default)] Option<Value>`, so serde maps JSON `null` to `None` (keep current) and the `Some(Value::Null)` arms in opt_str_patch and at line 1264 can never run. Clients cannot clear these fields; only `reports_to` and `budget_monthly_cents` use present_patch_value.",
+   "verify_note": "title/capabilities/briefing/adapter_type use plain #[serde(default)] Option<Value> (no present_patch_value), so serde maps JSON null to None indistinguishably from an absent field; opt_str_patch's Some(Value::Null) arm (used for title/capabilities/briefing at 1169/1179/1189) and the Value::Null arm at 1264 for adapter_type can never be reached from the wire, so clients cannot clear these fields.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agents.rs:139",
+   "file": "src/company_os/agents.rs",
+   "line": 139,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// same advisory lock before its row-level `FOR UPDATE` (agents.rs:135), so",
+   "explanation": "This is a stale line reference: line 135 is the function's return type, and the lock call lock_mutation_authority_tx is at line 139.",
+   "verify_note": "Line 135 of agents.rs is literally the `) -> Result<(String, Value), (StatusCode, Json<Value>)> {` return-type/brace line of authorize_agent_lifecycle_tx; the actual `lock_mutation_authority_tx` call is at line 139, exactly as the finding states.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agents.rs:537",
+   "file": "src/company_os/agents.rs",
+   "line": 537,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "model.contains(\"o1\") || model.contains(\"o3\")",
+   "explanation": "Detecting temperature-restricted models by bare substring misses newer reasoning families such as o4-mini and matches any model id that happens to contain 'o1' or 'o3'.",
+   "verify_note": "Exact line match; `model.contains(\"o1\") || model.contains(\"o3\")` is a bare substring test that misses o4-class reasoning models entirely and would also false-positive on any unrelated model id that happens to contain those two-character sequences.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agents.rs:1295",
+   "file": "src/company_os/agents.rs",
+   "line": 1295,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "status = t.to_string();",
+   "explanation": "PATCH accepts any non-empty status string, while create_agent restricts status to active|paused. A typo such as 'Paused' is persisted and then matches neither the exact `status='active'` checks nor the `<> 'terminated'` filter consistently.",
+   "verify_note": "patch_agent (line 1295) accepts any non-empty trimmed string for status, unlike create_agent's explicit `matches!(status, \"active\"|\"paused\")` gate a few hundred lines earlier, so a value like 'Paused' persists and satisfies neither the exact `status='active'` checks (is_active_authority, remaining_authorities counts) nor is excluded by `status <> 'terminated'` filters consistently.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agents.rs:1659",
+   "file": "src/company_os/agents.rs",
+   "line": 1659,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "let roots = children.get(&None).cloned().unwrap_or_default();",
+   "explanation": "org_chart filters out terminated agents, so an active agent whose reports_to names a terminated manager is neither a root nor anyone's child and silently disappears from `tree` while still appearing in `agents`.",
+   "verify_note": "Traced build_org_forest: since org_chart's query filters `status <> 'terminated'`, a terminated manager never appears in `by_id`/`agents`, so it's never pushed as a value into `children` and walk() is never invoked on it -- meaning an active agent reporting to it is neither in children[None] (a root) nor reachable via any walk() call, so it silently vanishes from `tree` while still present in the ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/agents.rs:1866",
+   "file": "src/company_os/agents.rs",
+   "line": 1866,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// Resolve persona: `checkout_ref` first (checked-out worker id), then task `owner_persona`.",
+   "explanation": "When checkout_ref is non-empty but matches no active roster agent, the function returns an empty profile without ever consulting owner_persona, so the documented fallback does not exist.",
+   "verify_note": "resolve_run_profile_for_task returns immediately inside the `if !cr.is_empty()` block regardless of whether load_active_agent_by_name_ci found a row (the None arm returns empty_run_profile() directly), so owner_persona is never consulted whenever checkout_ref is non-empty -- contradicting the doc's implied fallback chain.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/asupersync_region.rs:19",
+   "file": "src/company_os/asupersync_region.rs",
+   "line": 19,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"try_trait_v2_source\": \"asupersync 0.3.4 crate attribute\",",
+   "explanation": "The emitted link-probe evidence names asupersync 0.3.4, but Cargo.toml pins `asupersync = \"0.3.9\"`, so the reported provenance is stale.",
+   "verify_note": "Cargo.toml pins `asupersync = \"0.3.9\"` and Cargo.lock resolves the same version, so the hardcoded '0.3.4' string in the emitted link-probe evidence at line 19 is stale provenance.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

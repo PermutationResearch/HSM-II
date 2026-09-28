@@ -1,0 +1,18 @@
+{
+  "batch": "b087",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/harness/deontic_policies.rs:138","verdict":"INCOMPLETE","note":"The initial priority-only waiver comparison still ignored ConflictResolution: a broad waiver could beat a more-specific prohibition, and an earlier waiver could beat a later prohibition under MostRecent.","repair":"Compare the selected waiver and prohibition according to the configured strategy: prohibition wins Strictest and ties, MostSpecific compares specificity then priority, HighestPriority compares priority, and MostRecent compares their matching registration order. Committed as a047e923 (fix(src-review): repair b087)."},
+    {"id":"src/harness/deontic_policies.rs:157","verdict":"OK","note":"MostSpecific now scores exact subject/action matches and uses priority to break equal-specificity rules; it differs from HighestPriority when specificity differs."},
+    {"id":"src/harness/document_creation.rs:401","verdict":"OK","note":"Every inserted block ends with a paragraph break, and the caller's DocumentResult message discloses that supported styled blocks were inserted as plain text. The code does not claim styling succeeded."},
+    {"id":"src/harness/document_creation.rs:395","verdict":"OK","note":"Tables and code blocks are explicitly labeled unsupported; all-unsupported input reports success=false, while partial appends name the skipped types."},
+    {"id":"src/harness/easy_connectors.rs:29","verdict":"OK","note":"DECISION is justified: these types are publicly exposed, and repository-local absence cannot establish downstream non-use."},
+    {"id":"src/harness/email_management.rs:474","verdict":"OK","note":"Both public create_draft and send_email paths reject drafts with attachments before building or sending MIME, so success cannot silently omit them."},
+    {"id":"src/harness/email_management.rs:504","verdict":"OK","note":"Reply headers now precede MIME-Version and the blank line/body; no reply header text is appended after the body or closing multipart boundary."},
+    {"id":"src/harness/email_management.rs:483","verdict":"OK","note":"CR and LF are removed from all interpolated address, subject, and reply-header fields, closing header-line injection."},
+    {"id":"src/harness/eval_grader.rs:252","verdict":"OK","note":"End-of-input and common clause keywords terminate the FROM list; keyword matching checks identifier boundaries, and ASCII uppercasing preserves UTF-8 byte offsets. It remains intentionally a lightweight scorer parser."},
+    {"id":"src/harness/executable_memory.rs:180","verdict":"OK","note":"Active rules are stably sorted by descending priority before firing, preserving registration order for ties."},
+    {"id":"src/harness/executable_memory.rs:470","verdict":"OK","note":"The revised assertion checks ordered RuleFiring IDs, so registration order alone cannot make the old false-proof assertion pass."},
+    {"id":"src/harness/experiment_gate.rs:118","verdict":"OK","note":"When the indexed value changes, the entry index is removed from the old bucket and inserted into the new bucket; an unchanged value does not duplicate the index."}
+  ]
+}

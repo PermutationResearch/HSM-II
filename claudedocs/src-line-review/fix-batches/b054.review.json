@@ -1,0 +1,16 @@
+{
+  "batch": "b054",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/cxo_insights.rs:162","verdict":"OK","note":"Company existence is checked before transaction mutation work, matching both neighboring handlers."},
+    {"id":"src/company_os/dead_star.rs:609","verdict":"OK","note":"The contributor lookup is company-scoped and runs under the admitted transaction before the foreign-key insert; absent rows now return 404."},
+    {"id":"src/company_os/decision_calibration.rs:347","verdict":"OK","note":"The direct Option presence check preserves the prior early-return behavior without retaining an unused binding."},
+    {"id":"src/company_os/desktop_control.rs:654","verdict":"OK","note":"Accepted captured_at age is now 30 seconds while expiry remains 60 seconds, leaving up to 30 seconds of TTL headroom; the adapter consumes the same constant."},
+    {"id":"src/company_os/desktop_control.rs:966","verdict":"OK","note":"DECISION is justified: deleting a serialized field and database column is a compatibility/schema migration choice. The record lists retain-versus-deprecate options."},
+    {"id":"src/company_os/desktop_control/local_adapter.rs:189","verdict":"OK","note":"The stricter adapter check now shares the ingest age limit exactly; future tolerance remains unchanged."},
+    {"id":"src/company_os/dialogue_api.rs:893","verdict":"OK","note":"Fork receipt identity includes the new session and source event, so changed-source retries cannot replay the previous event's intent; repeated identical requests remain deterministic."},
+    {"id":"src/company_os/dialogue_migration.rs:88","verdict":"OK","note":"Legacy Tool-role call IDs now include stable message indices, separating messages while remaining repeatable for unchanged session order."},
+    {"id":"src/company_os/dialogue_migration.rs:127","verdict":"OK","note":"Malformed persisted session identity now fails rather than minting a fresh random identity on refresh; the owning error type is propagated."},
+    {"id":"src/company_os/eval_packs.rs:892","verdict":"OK","note":"firing_count is computed from the same rows before they are consumed and matches the returned item flags."}
+  ]
+}

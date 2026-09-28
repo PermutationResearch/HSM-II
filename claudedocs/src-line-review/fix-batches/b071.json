@@ -1,0 +1,102 @@
+{
+ "id": "b071",
+ "files": [
+  "src/company_os/run_fork_execution.rs",
+  "src/company_os/runtime_console.rs",
+  "src/company_os/runtime_mesh.rs",
+  "src/company_os/runtime_policy_activation.rs",
+  "src/company_os/runtime_policy_apply.rs",
+  "src/company_os/scenario_lab.rs",
+  "src/company_os/scenario_lab/economics_conversation.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/run_fork_execution.rs:987",
+   "file": "src/company_os/run_fork_execution.rs",
+   "line": 987,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "existing.branch_task_id,",
+   "explanation": "This call site feeds `existing.branch_task_id` as the `branch_task_id` argument to validate_intent, and validate_intent (line 838) checks `intent.branch_task_id != branch_task_id` where `intent` is that same `existing` row, so the comparison is always false and can never fire. Every other argument at this call site (fork_id, branch_id, parent_run_id, parent_task_id, fork_point_sequence, parent_event_count, parent_history_digest) is recomputed from the fresh fork/branch context and genuinely validates the retried preparation against it, so this one field silently contributes no protection despite reading like the rest of the identity check.",
+   "verify_note": "validate_intent has exactly one call site (run_fork_execution.rs:981-991), which passes `existing` as `intent` and `existing.branch_task_id` as the `branch_task_id` parameter, so the check at line 838 (`intent.branch_task_id != branch_task_id`) reduces to `existing.branch_task_id != existing.branch_task_id`, always false. Every other field compared in validate_intent (fork_id, branch_id, parent_ru",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/runtime_console.rs:307",
+   "file": "src/company_os/runtime_console.rs",
+   "line": 307,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": ".fetch_all(pool).await.unwrap_or_default();",
+   "explanation": "In the runtime health/operator console endpoint, a failed daemon-status query (and likewise the queue_counts, failures, and task_errors queries a few lines below) is silently converted into an empty list via unwrap_or_default(), so a genuine DB error looks identical to \"no daemons/queues/errors\" on a dashboard whose entire purpose is surfacing runtime problems to an operator.",
+   "verify_note": "The exact quoted text '.fetch_all(pool).await.unwrap_or_default();' is at line 307 (line 295 is the start of the same daemon_rows query builder); the identical pattern repeats at lines 347 (queue_counts), 363 (failures), and 376 (task_errors) exactly as described. No tracing/log/eprintln call exists anywhere in the file, so a DB error on any of these four queries is indistinguishable from a genuin",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/runtime_mesh.rs:145",
+   "file": "src/company_os/runtime_mesh.rs",
+   "line": 145,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "let online = row.status != \"offline\" && age <= 60;",
+   "explanation": "The 60-second online window is hardcoded here and duplicated again in two SQL literals (`interval '60 seconds'`, lines ~270 and ~342) in this same file instead of referencing `DAEMON_OFFLINE_AFTER_SECS` already defined for the same purpose in runtime_daemons.rs. A future change to the daemon offline threshold would silently desync the dashboard's 'online' definition from the mesh-pairing/dispatch 'online' definition.",
+   "verify_note": "DAEMON_OFFLINE_AFTER_SECS=60 is defined and used only in runtime_daemons.rs (lines 30, 423); runtime_mesh.rs independently hardcodes 60 three times (lines 145, 270, 342) with no shared reference.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/runtime_mesh.rs:229",
+   "file": "src/company_os/runtime_mesh.rs",
+   "line": 229,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub(crate) async fn dispatch_task_to_executor(",
+   "explanation": "This function (and its own pick_executor_daemon lookup / 409 'no online executor daemon' path) has zero callers anywhere in this crate; the preceding comment claims 'the focused mesh tests exercise it directly' but this file's tests call dispatch_task_inner directly and never reference dispatch_task_to_executor. Because `#[cfg_attr(not(test), allow(dead_code))]` only suppresses the lint outside test builds, a `cargo test` build of this exact commit would still emit an unused-function warning for it.",
+   "verify_note": "grep across the snapshot src/ and the live repo's crates/, tests/, benches/, src/ finds zero call sites for dispatch_task_to_executor besides its own definition; the file's test module calls dispatch_task_inner directly (9 sites), never this function, so the 'tests exercise it directly' comment is false for this item.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/runtime_policy_activation.rs:691",
+   "file": "src/company_os/runtime_policy_activation.rs",
+   "line": 691,
+   "severity": "medium",
+   "category": "security",
+   "code": "let review_receipt_id: Option<Uuid> = sqlx::query_scalar(",
+   "explanation": "This query only selects the review receipt's id; activate_runtime_policy_delta never extracts or validates the receipt's reviewer_principal_id against proposer_principal_id or verifier_principal_id, and never checks the activating actor against either, so activation adds no defense-in-depth against the self-review gap in runtime_policy_deltas.rs. Only the verifier is ever required to be a distinct identity anywhere in this pipeline; proposer, reviewer, and activator can all be the same principal.",
+   "verify_note": "activate_runtime_policy_delta (line 691) fetches only the review receipt's id, and promotion_gates.rs's require_activation_evidence (line 92) checks only proposer_principal_id==verifier_principal_id, never touching reviewer or activator identity. activated_by (lines 615-625) is checked for claim-match only, not distinctness.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/runtime_policy_apply.rs:140",
+   "file": "src/company_os/runtime_policy_apply.rs",
+   "line": 140,
+   "severity": "low",
+   "category": "misleading",
+   "code": "let max_depth = object.get(\"max_depth\").and_then(Value::as_i64).unwrap_or(1);",
+   "explanation": "The function's doc comment states 'malformed policy is an admission error instead of silently falling back to ambient process configuration,' but a wrong-typed max_depth or max_tree_spawns value (e.g. a JSON string instead of a number) is silently treated as absent via `unwrap_or` rather than rejected, unlike `enabled` and `allowed_roles` which do error on a type mismatch. The fallback happens to be the safe/narrow default so this is not exploitable, but it contradicts the stated fail-closed contract and can mask an operator's config typo with no surfaced error.",
+   "verify_note": "enabled (line 123-126) errors via ok_or_else on any non-bool/missing value, while max_depth (140) and max_tree_spawns (144-147) silently unwrap_or(1) on a type mismatch such as a JSON string, contradicting the doc comment's fail-closed claim even though the fallback is the safe default.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/scenario_lab.rs:1006",
+   "file": "src/company_os/scenario_lab.rs",
+   "line": 1006,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = sp.rollback().await;",
+   "explanation": "If the SAVEPOINT rollback itself fails (not just the snapshot read it is cleaning up after), the error is discarded here; the outer transaction can be left in whatever state the failed rollback left it in, and the next statement on tx then fails with an unrelated Postgres error instead of surfacing this rollback failure, defeating the isolation this SAVEPOINT was added to provide per the comment above it.",
+   "verify_note": "Line 1006 in scenario_lab.rs matches; `sp.rollback()`'s Result is discarded with no fallback, and `tx` is used again afterward in the same request (materialize_run calls economics::prepare_analysis_tx and later commits `tx`), so if the ROLLBACK TO SAVEPOINT itself failed the aborted-transaction state would surface only as an unrelated Postgres error on that later statement/commit, exactly defeatin",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/scenario_lab/economics_conversation.rs:543",
+   "file": "src/company_os/scenario_lab/economics_conversation.rs",
+   "line": 543,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "FixedDecimal::parse(&point.axis_value)\n    .ok_or_else(|| bad_request(\"sensitivity axis values must be base-10 decimals\"))?;",
+   "explanation": "normalize_sensitivity validates point.axis_value but discards the parsed FixedDecimal instead of writing back its canonical_string(), unlike value_override.decimal two lines below in the same loop which is explicitly rewritten to its canonical form. A non-canonical axis_value (e.g. \"1.0\", \"+5\", \"01\") therefore survives into the persisted WorkflowEconomicsScenarioSpec and its specification_digest/report_digest, breaking the normalize-everything intent of this function for that one field.",
+   "verify_note": "normalize_sensitivity (economics_conversation.rs:537-556) parses point.axis_value only to validate it and drops the FixedDecimal, while value_override.decimal two lines later is rewritten via .canonical_string(); a non-canonical axis_value (e.g. \"1.0\") is deserialized straight from the request (no canonical-form constraint on the field) and survives into the persisted WorkflowEconomicsScenarioSpec",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

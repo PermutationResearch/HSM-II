@@ -1,0 +1,19 @@
+{
+ "id": "b067",
+ "files": [
+  "src/company_os/operator_turn_routing_parity.json"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/operator_turn_routing_parity.json:5",
+   "file": "src/company_os/operator_turn_routing_parity.json",
+   "line": 5,
+   "severity": "high",
+   "category": "misleading",
+   "code": "\"web/company-console/app/lib/build-turn-plan.ts\"",
+   "explanation": "This fixture's \"source\" claims parity with build-turn-plan.ts's buildTurnSignals, but that function now calls isReceiptOnlyNoToolReport (added 2026-08-26, commit d9c46dff) and looksLikeCompanyEmailOperationalIntent (added 2026-09-16, commit df1fb9aa), neither of which is in boolean_predicates or exercised by any of the 126 cases here. Worse, scripts/operator-routing-parity-fixture.mjs's SLICES array never pulls in receipt-only-routing.mjs or company-email-turn-policy.mjs (where those two functions live), so re-running the regenerator today would throw a ReferenceError instead of updating the fixture \u2014 the \"regenerate whenever the TypeScript changes\" self-healing contract this module depends on is currently broken.",
+   "verify_note": "Verified: build-turn-plan.ts:32,38 call isReceiptOnlyNoToolReport (from receipt-only-routing.mjs) and looksLikeCompanyEmailOperationalIntent (from company-email-turn-policy.mjs), added in commits d9c46dff (2026-08-26) and df1fb9aa (2026-09-16) respectively \u2014 dates confirmed via git log. scripts/operator-routing-parity-fixture.mjs's SLICES array (unmodified since Aug 18) only pulls agent-chat-serve",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

@@ -1,0 +1,195 @@
+{
+ "id": "b046",
+ "files": [
+  "src/company_os/company_memory_hybrid.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/company_memory_hybrid.rs:2199",
+   "file": "src/company_os/company_memory_hybrid.rs",
+   "line": 2199,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "let model = std::env::var(\"HSM_MEMORY_RERANK_MODEL\").unwrap_or_else(|_| embed_model());",
+   "explanation": "The built-in reranker defaults to the embedding model (qwen3-embedding:0.6b), which cannot serve Ollama /api/chat. Every candidate then scores 0.0, the order stays the same, and line 2772 still reports `reranked = true`.",
+   "verify_note": "embed_model() defaults to \"qwen3-embedding:0.6b\" (line 58-59) and HSM_MEMORY_RERANK_MODEL falls back to it (line 2199); an embedding-only model cannot serve /api/chat so every candidate lands in the `_ => 0.0` arm (line 2251), yet `fused=re; reranked=true` still fires at line 2769-2770 because `re` is non-empty.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory_hybrid.rs:988",
+   "file": "src/company_os/company_memory_hybrid.rs",
+   "line": 988,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "let mut cache = bm25_corpus_cache().lock().await;",
+   "explanation": "A process-wide tokio Mutex is held from here through the fingerprint query, the full corpus load (up to 50k rows) and the spawn_blocking FTS5 index build, and is only released at line 1054. Every tenant's lexical search is serialized behind one tenant's DB round-trips and index rebuild. The dense cache has the same pattern at line 1163.",
+   "verify_note": "`cache` (a single process-wide BTreeMap Mutex) is locked at line 988 and not dropped until line 1054, spanning the fingerprint query, `load_bm25_corpus` (up to max_cached_documents, clamped to 50k, default 5k), and the spawn_blocking index build; same shape at dense_corpus_cache lines 1163-1231.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory_hybrid.rs:1791",
+   "file": "src/company_os/company_memory_hybrid.rs",
+   "line": 1791,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "ORDER BY id",
+   "explanation": "The PPR graph is built from the first HSM_MEMORY_PPR_NODE_LIMIT (default 2000) entries by UUID order, regardless of the seeds. personalized_pagerank silently ignores seeds that are not in the node set, so in a tenant with more than 2000 memories the graph channel mostly runs on an arbitrary subgraph without its seeds.",
+   "verify_note": "ppr_ranked_ids selects graph nodes via `ORDER BY id LIMIT node_limit` (default 2000, line 1791) with no reference to `seeds`, and memory_ppr.rs's own personalized_pagerank silently drops any seed not in `node_ids` (\"Unknown endpoints and seeds are ignored\"), so in tenants with >2000 memories the seeds are unlikely to survive the UUID-order cut.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory_hybrid.rs:2024",
+   "file": "src/company_os/company_memory_hybrid.rs",
+   "line": 2024,
+   "severity": "medium",
+   "category": "security",
+   "code": "let excerpt: String = summary.chars().take(320).collect();",
+   "explanation": "Community summaries persist raw title, summary and body excerpts without `redact_secret_text` (the BM25 path redacts the same fields). They go into an append-only table whose trigger forbids deleting the newest version, so an excerpt outlives erasure or redaction of the source memory.",
+   "verify_note": "The community-summary excerpt (line 2024) is built straight from raw title/summary/body with no `redact_secret_text` call (the file's only use of it, line 976, is in the separate BM25 lexical-text path), and the append-only trigger `memory_community_summaries_forbid_mutation` (migrations/20260804170000) only allows deleting a row once a *newer* version exists, so the current excerpt can never be p",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory_hybrid.rs:2173",
+   "file": "src/company_os/company_memory_hybrid.rs",
+   "line": 2173,
+   "severity": "medium",
+   "category": "security",
+   "code": "let mut pairs: Vec<(Uuid, f64)> = r.scores.into_iter().map(|s| (s.id, s.score)).collect();",
+   "explanation": "The external reranker's ids are never checked against the candidate set, so any UUID it returns becomes a search result (line 2771 `fused = re`). The caller `fetch_memory_rows_ordered` in company_memory.rs hydrates by id with no company or scope filter, so a misbehaving or shared reranker can inject out-of-scope or cross-tenant memory rows.",
+   "verify_note": "optional_http_rerank (line 2173) builds `pairs` straight from the external RerankScore JSON with no check that `s.id` is in `ids`/`id_to_text`, and the caller does `fused = re` unconditionally; fetch_memory_rows_ordered (company_memory.rs:257-267) hydrates by id with only `JOIN unnest($1::uuid[])`, no company_id predicate.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory_hybrid.rs:2454",
+   "file": "src/company_os/company_memory_hybrid.rs",
+   "line": 2454,
+   "severity": "medium",
+   "category": "dead-code",
+   "code": "let w_fts: f64 = std::env::var(\"HSM_MEMORY_RRF_WEIGHT_FTS\")",
+   "explanation": "w_fts and w_vec (HSM_MEMORY_RRF_WEIGHT_FTS/_VEC) are only pushed into `weights`, and nothing ever reads that Vec. Fusion uses min_max_fusion_scored with HSM_MEMORY_FUSION_WEIGHT_* and hardcoded 1.0/0.8 weights, so these two env knobs do nothing.",
+   "verify_note": "w_fts/w_vec are pushed into `weights` (lines 2620,2626) but `weights` is never read anywhere else in the file; actual fusion is `min_max_fusion_scored(&fts_scored_channels, &vec_scored, lexical_weight, dense_weight, rrf_out)` (line 2653) using HSM_MEMORY_FUSION_WEIGHT_LEXICAL/_DENSE instead, so the two RRF env vars are dead for that step.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory_hybrid.rs:2764",
+   "file": "src/company_os/company_memory_hybrid.rs",
+   "line": 2764,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "optional_http_rerank(&client, q_search, &fused, &fetch_text).await",
+   "explanation": "Texts are fetched only for the first 80 ids (`slice`), but the reranker gets the full `fused` list and its answer then replaces `fused` wholesale. Every candidate past 80, and any id the reranker leaves out, is silently dropped from the results, even though the default limit is 200.",
+   "verify_note": "id_to_text is built only from the first `take=min(fused.len(),80)` rows (line 2739-2749), but optional_http_rerank filters `ids` (the full `fused`) through `id_to_text.get`, so anything past 80 is never even sent to the reranker, and `fused = re` at line 2769 replaces the list with only what came back scored.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory_hybrid.rs:122",
+   "file": "src/company_os/company_memory_hybrid.rs",
+   "line": 122,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// Embed text via Ollama `/api/embeddings`.",
+   "explanation": "`ollama_embed_text` sends requests to an OpenAI-compatible `/v1/embeddings` endpoint whenever HSM_EMBED_BACKEND=openai/lmstudio. Both the doc comment and the function name say Ollama.",
+   "verify_note": "ollama_embed_text's doc comment (line 121-122) says \"Embed text via Ollama `/api/embeddings`\", but the function's first line is `if embed_backend() == \"openai\" { return openai_compatible_embed_text(...).await; }`, and embed_backend() (line 82-90) maps HSM_EMBED_BACKEND of \"openai\", \"lmstudio\", or \"lm_studio\" all to that branch.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory_hybrid.rs:1041",
+   "file": "src/company_os/company_memory_hybrid.rs",
+   "line": 1041,
+   "severity": "low",
+   "category": "misleading",
+   "code": "if let Some(oldest_key) = cache.keys().next().cloned() {",
+   "explanation": "A BTreeMap's first key is the lexicographically smallest cache key (effectively the smallest company UUID), not the oldest entry. Eviction is not LRU/FIFO: the same tenant is evicted over and over, and its cache thrashes. The same pattern is at line 1218.",
+   "verify_note": "bm25_cache_key (line 796) formats the key as `{company_id}|...`, so BTreeMap key order is effectively company-UUID order; `cache.keys().next()` at line 1041 (and 1218 for dense) therefore always evicts the same lexicographically-smallest tenant, not the actual oldest entry.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory_hybrid.rs:1483",
+   "file": "src/company_os/company_memory_hybrid.rs",
+   "line": 1483,
+   "severity": "low",
+   "category": "dead-code",
+   "code": ".bind(like_pat)",
+   "explanation": "Neither SQL variant in fts_scored_ids uses `$3`. The LIKE pattern that callers build and escape (lines 2351-2355 and 2492-2496) is bound and then ignored.",
+   "verify_note": "Both SQL variants in fts_scored_ids only reference $1,$2,$4-$17 (verified by inspection of both branches); `.bind(like_pat)` at line 1483 is the 3rd positional bind, i.e. $3, which never appears in either query text, so the escaped LIKE pattern callers build is bound and discarded.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory_hybrid.rs:1925",
+   "file": "src/company_os/company_memory_hybrid.rs",
+   "line": 1925,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "ORDER BY id LIMIT $8\"#,",
+   "explanation": "Community synthesis runs on the first 2000 latest entries by UUID order, an arbitrary subset unrelated to the query. In larger tenants the global-synthesis channel silently ignores most of the corpus.",
+   "verify_note": "lazy_community_ranked_ids's node_rows query (line 1911-1925) is `ORDER BY id LIMIT $8` with no relevance predicate, same arbitrary-UUID-order pattern as the PPR graph (finding 5), so community synthesis on large tenants only ever sees an arbitrary 2000-row slice.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory_hybrid.rs:2105",
+   "file": "src/company_os/company_memory_hybrid.rs",
+   "line": 2105,
+   "severity": "low",
+   "category": "logic-error",
+   "code": ".filter(|token| lower.contains(token.as_str()))",
+   "explanation": "Substring matching runs against summary text where every line starts with `[memory:<uuid>]`. A query token like \"memory\", or any hex fragment such as \"dead\" or \"face\", scores a point for unrelated communities.",
+   "verify_note": "summary_text is built as `\"[memory:{}] {}: {}\\n\"` per member (line ~2021), and the relevance score at line 2101-2106 is plain `lower.contains(token.as_str())`, so a query token like \"memory\" (present in every line's literal prefix) or a hex fragment matching part of an embedded UUID scores unrelated communities.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory_hybrid.rs:2186",
+   "file": "src/company_os/company_memory_hybrid.rs",
+   "line": 2186,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// candidate fails scoring it is kept at its original rank (score 0.0).",
+   "explanation": "Failed candidates get score 0.0 and are then sorted descending, so they drop below every candidate that scored successfully. They do not keep their original rank.",
+   "verify_note": "The doc comment at line 2186 says a failed candidate \"is kept at its original rank\", but builtin_ollama_rerank explicitly does `scored.sort_by(|a,b| b.1.partial_cmp(&a.1)...)` before returning, so a 0.0-scored candidate sinks below every positively-scored one rather than staying in place.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory_hybrid.rs:2394",
+   "file": "src/company_os/company_memory_hybrid.rs",
+   "line": 2394,
+   "severity": "low",
+   "category": "misleading",
+   "code": "routed_options.surface = route_plan.retrieval_surface;",
+   "explanation": "The caller-supplied `surface` (company_memory.rs:337 and memory_engine.rs:1938 set it from the `surface` query param) is always overwritten by the route plan, so `?surface=` has no effect on hybrid search. The company_memory FTS fallback still honors the requested surface, so the two paths disagree.",
+   "verify_note": "`routed_options.surface = route_plan.retrieval_surface` (line 2394) unconditionally overwrites whatever the caller set; build_adaptive_retrieval_plan computes retrieval_surface purely from classified intent (adaptive_retrieval.rs:160-163), independent of the caller's value, while company_memory.rs's FTS fallback (line 415-416) still branches on the caller's `search_options.surface` directly \u2014 conf",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory_hybrid.rs:2538",
+   "file": "src/company_os/company_memory_hybrid.rs",
+   "line": 2538,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let fts_scored_channels: Vec<Vec<ScoredCandidate>> = fts_channels_result.unwrap_or_else(|e| {",
+   "explanation": "A SQL failure in the primary lexical channel is logged only at debug level and becomes an empty channel, so the search returns Ok with whatever dense or recency results remain. Operators get no signal that lexical retrieval is broken.",
+   "verify_note": "Line 2538 confirmed verbatim: `fts_channels_result.unwrap_or_else(|e| { tracing::debug!(...); vec![] })` \u2014 a SQL failure in the primary lexical channel is only debug-logged and converted to an empty channel, letting hybrid search return Ok with degraded (or in the worst case, unremarked) results.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory_hybrid.rs:2739",
+   "file": "src/company_os/company_memory_hybrid.rs",
+   "line": 2739,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "let take = fused.len().min(80);",
+   "explanation": "The rerank slate is hardcoded to 80 while the route plan computes and reports `budgets.rerank_candidates` (at most 40), which nothing reads. Telemetry therefore shows a budget that execution does not follow.",
+   "verify_note": "`take = fused.len().min(80)` (line 2739) is hardcoded; `route_plan.budgets.rerank_candidates` is computed as `base.min(40)` for Semantic/Relational/Research intents (adaptive_retrieval.rs:407-410) but grep shows the field is never read anywhere in company_memory_hybrid.rs outside its own definition/construction.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_memory_hybrid.rs:2743",
+   "file": "src/company_os/company_memory_hybrid.rs",
+   "line": 2743,
+   "severity": "low",
+   "category": "security",
+   "code": "FROM company_memory_entries WHERE id = ANY($1::uuid[])\"#,",
+   "explanation": "This rerank text fetch is the only query in the module with no `company_id` predicate (it relies on ids already being scoped), and its error is dropped by `.unwrap_or_default()`. On failure, the builtin path scores every id 0.0 and still reports reranked=true.",
+   "verify_note": "Every other `company_memory_entries` query in this file carries a `company_id = $n` predicate (checked at lines 822,886,1089,1289,1441,1529,1587,1704,1770,1911,2010,2324); only the rerank text-fetch at line 2743 has none, and `.unwrap_or_default()` after `.fetch_all` silently turns any failure into an empty map.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

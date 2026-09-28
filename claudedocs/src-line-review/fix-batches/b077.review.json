@@ -1,0 +1,10 @@
+{
+  "batch": "b077",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/vcs_broker/workspace_clone/linux_reflink.rs:114","verdict":"OK","note":"The original clone error is retained when cleanup succeeds, and a failed cleanup is appended so a leftover destination is visible on retry."},
+    {"id":"src/company_os/wait_poller.rs:1064","verdict":"OK","note":"Park and pause use Axum parameter syntax. Wait-poller resume has a distinct `/wait-resume` path, and `http_ops.rs` admits it as a mutation route; it cannot overlap the durable task resume route."},
+    {"id":"src/company_os/webauthn.rs:267","verdict":"OK","note":"The expected credential fields no longer silently default to zero/false; registration and authentication call sites propagate shape/serialization failures."},
+    {"id":"src/company_os/webauthn_api.rs:196","verdict":"OK","note":"The common owner/admin authorization query now excludes adapters, protecting both registration stages before the key is labeled human-controlled."}
+  ]
+}

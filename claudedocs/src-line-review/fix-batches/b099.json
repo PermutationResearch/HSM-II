@@ -1,0 +1,134 @@
+{
+ "id": "b099",
+ "files": [
+  "src/rlm_v2/llm_bridge.rs",
+  "src/rlm_v2/mod.rs",
+  "src/rlm_v2/runtime.rs",
+  "src/rlm_v2/trajectory.rs",
+  "src/runtime_control.rs",
+  "src/scenario_simulator.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/rlm_v2/llm_bridge.rs:112",
+   "file": "src/rlm_v2/llm_bridge.rs",
+   "line": 112,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "// Remove oldest entry (simple FIFO)",
+   "explanation": "The comment claims FIFO eviction, but entries.keys().next() on a std HashMap has no relation to insertion order, so the entry removed when the cache is full is effectively arbitrary; a hot, just-cached query can be evicted while a stale one survives.",
+   "verify_note": "QueryCache.entries is a plain std HashMap<String, SubQueryResponse> (llm_bridge.rs:83) whose iteration order is unrelated to insertion order, so entries.keys().next() at line 112 (labeled \"simple FIFO\") evicts an arbitrary entry, not the oldest, which can discard a just-cached hot query while a stale one survives.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/rlm_v2/llm_bridge.rs:310",
+   "file": "src/rlm_v2/llm_bridge.rs",
+   "line": 310,
+   "severity": "low",
+   "category": "misleading",
+   "code": "(self.cache.len(), self.cache.entries.capacity())",
+   "explanation": "cache_stats() returns the HashMap's internal allocation capacity() instead of the configured max_size (1000 in LlmBridge::new), so any caller reading this as (used, limit) gets a meaningless, allocator-driven number instead of the real cache ceiling.",
+   "verify_note": "cache_stats() at llm_bridge.rs:309-310 returns (cache.len(), cache.entries.capacity()) \u2014 the HashMap's actual allocated capacity \u2014 rather than LlmBridge::new's configured max_size of 1000 (line 147), so the second element of the returned (used, limit) pair is an allocator artifact, not the real cache ceiling.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/rlm_v2/mod.rs:173",
+   "file": "src/rlm_v2/mod.rs",
+   "line": 173,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "output.len() - max_len + 100",
+   "explanation": "The truncation notice reports 'N bytes truncated' by mixing output.len() (a byte count) with max_len (a char-count limit used to compute keep_chars), so for multi-byte UTF-8 input the reported truncated-byte count is inaccurate (unit mismatch between bytes and chars).",
+   "verify_note": "truncate_for_llm derives keep_chars from max_len (a char-count limit) and truncates by chars, but the \"bytes truncated\" figure at mod.rs:173 computes output.len() (a byte count) minus max_len plus 100, mixing byte and char units so the reported count is wrong for multi-byte UTF-8 input.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/rlm_v2/runtime.rs:412",
+   "file": "src/rlm_v2/runtime.rs",
+   "line": 412,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let responses: Vec<SubQueryResponse> = results.into_iter().filter_map(|r| r.ok()).collect();",
+   "explanation": "Failed sub-query results are dropped with no logging and no error surfaced to the caller, so a partial or total sub-query failure is indistinguishable from 'no relevant sub-answers found'.",
+   "verify_note": "Line 412 matches exactly. Checked the full chain: query_parallel (llm_bridge.rs:218-255) has no error logging on HTTP/status failure, and the caller (runtime.rs loop, ~line 147) never logs or compares queries.len() vs responses.len() -- a partial or total sub-query failure produces zero diagnostic trace anywhere and is indistinguishable from a genuine empty result.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/rlm_v2/runtime.rs:432",
+   "file": "src/rlm_v2/runtime.rs",
+   "line": 432,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "tool_name: \"tool\".to_string(), // Would need to map from call_id",
+   "explanation": "Every persisted ToolResultSnapshot gets the hardcoded literal name 'tool' instead of the actual tool invoked, making any per-tool analysis of the saved trajectory meaningless.",
+   "verify_note": "Line 432 matches exactly. RlmToolResult (mod.rs) has only call_id, no name, but RlmToolCall (available via the `action` param already passed into create_iteration_snapshot) does carry tool_name keyed by call_id -- the map is buildable but simply isn't done, so every persisted ToolResultSnapshot.tool_name is literally 'tool'.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/rlm_v2/runtime.rs:466",
+   "file": "src/rlm_v2/runtime.rs",
+   "line": 466,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "response_preview: format!(\"{:?}\", action),",
+   "explanation": "The field is named response_preview and documented as '(truncated) LLM response', but it actually stores the Debug-formatted parsed RlmAction rather than the raw LLM text, misleading anyone reading the persisted trajectory.",
+   "verify_note": "Line 466 matches exactly: `response_preview: format!(\"{:?}\", action)` stores the Debug-formatted parsed RlmAction enum, not the raw LLM text, contradicting the field's name and its evident intent as an LLM-response preview.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/rlm_v2/runtime.rs:436",
+   "file": "src/rlm_v2/runtime.rs",
+   "line": 436,
+   "severity": "low",
+   "category": "misleading",
+   "code": "duration_ms: duration_ms / execution.tool_results.len().max(1) as u64,",
+   "explanation": "Each tool result's duration_ms is the whole iteration duration split evenly across tool calls, not a measured per-tool time, yet it is stored and later summed as if it were each tool's own duration.",
+   "verify_note": "Line 436 matches exactly: total iteration duration is divided evenly across tool_results.len(), an estimate rather than a per-tool measurement, and it is later persisted/summed as if it were real per-tool timing.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/rlm_v2/runtime.rs:446",
+   "file": "src/rlm_v2/runtime.rs",
+   "line": 446,
+   "severity": "low",
+   "category": "stub-or-fake",
+   "code": "chunk_index: 0, // Would need to track this",
+   "explanation": "Every sub-query result snapshot is hardcoded to chunk_index 0 regardless of which chunk was actually queried, per the admitting comment.",
+   "verify_note": "Line 446 matches exactly, comment included verbatim; every SubQueryResultSnapshot.chunk_index is hardcoded 0 with no tracking of the actual chunk queried.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/rlm_v2/trajectory.rs:329",
+   "file": "src/rlm_v2/trajectory.rs",
+   "line": 329,
+   "severity": "low",
+   "category": "concurrency",
+   "code": "let file = tokio::fs::File::open(path)",
+   "explanation": "The symlink/regular-file check runs via a separate symlink_metadata call earlier in the function, leaving a TOCTOU window where the path could be replaced with a symlink between the check and this open.",
+   "verify_note": "Line 329 matches exactly; symlink_metadata runs at line 308 in the same function and File::open follows symlinks by default, so a genuine TOCTOU window exists, but validate_trajectory_id constrains ids to internal alphanumeric/-/_ names so exploitation requires an attacker who already has write access to the trajectory storage directory, keeping real-world impact narrow.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/runtime_control.rs:705",
+   "file": "src/runtime_control.rs",
+   "line": 705,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": "let _ = client.post(url).json(&event).send().await;",
+   "explanation": "Any network failure or non-success response from the completion-callback POST is silently discarded with no logging, unlike the URL-validation and client-build failures a few lines above which do call tracing::warn!.",
+   "verify_note": "Line 705 matches exactly, and lines 698/702 immediately above it do call tracing::warn! on validate_outbound_url and client-build failure, making the asymmetry (silent discard only for the actual POST result) verifiably real.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/scenario_simulator.rs:124",
+   "file": "src/scenario_simulator.rs",
+   "line": 124,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "// Phase 2: Simulate each branch in parallel",
+   "explanation": "The module doc ('Runs multiple scenario branches in parallel') and this comment both claim parallel execution, but the loop below awaits simulate_branch sequentially for each variant, so N branches take roughly N times the latency of one instead of running concurrently.",
+   "verify_note": "Lines 124-128 match exactly: a plain `for variant in &variants { ...simulate_branch(...).await?... }` loop with no join_all/spawn/FuturesUnordered, directly contradicting both the module doc (line 3, 'Runs multiple scenario branches in parallel') and the Phase 2 comment. N branches take N sequential round-trips.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

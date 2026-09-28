@@ -1,0 +1,30 @@
+{
+ "id": "b105",
+ "files": [
+  "src/tools/registry.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/tools/registry.rs:570",
+   "file": "src/tools/registry.rs",
+   "line": 570,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "success: true,",
+   "explanation": "execute_tool_program_preflight's step-executor closure returns success:true unconditionally regardless of tool name or effect, so ProgramExecutor::execute (harness/tool_program.rs) can never produce a failing step for this call. The `if !program.success { return Err(\"runtime policy denied by ToolPro...\") }` check at ~line 2223 is therefore dead code that can never deny a call, giving the false impression of a real 'ToolPro' governance gate.",
+   "verify_note": "Verified: the closure at registry.rs:566-577 ignores step.tool/step.effect and always returns success:true; ProgramExecutor::execute_structured (harness/tool_program.rs) with a single always-succeeding step and no output_schema/conditions can never set ProgramResult.success=false, so the `if !program.success { ... denied by ToolPro }` check at line 2222-2226 is unreachable dead code. Real gating h",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/registry.rs:4025",
+   "file": "src/tools/registry.rs",
+   "line": 4025,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "let execution_id = uuid::Uuid::new_v4().to_string();",
+   "explanation": "A UUID is generated every time an auth-pause is detected on a failed tool call, then immediately discarded with `let _ = execution_id;` without being logged, returned, or passed to mark_tool_activity, unlike the analogous paused_execution_id used earlier in the human-approval wait loop (~line 3229) which is embedded in the error message; here the value is computed and thrown away for no purpose.",
+   "verify_note": "Verified at registry.rs:4025-4031: `execution_id` is generated, `mark_tool_activity(tool_name, call_id, \"paused_auth\")` is called (its signature at runtime_control.rs:618 takes no execution_id param), and the value is discarded via `let _ = execution_id;` with no logging or embedding anywhere, unlike `paused_execution_id` at line 3229 which is interpolated into the returned error string at line 32",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

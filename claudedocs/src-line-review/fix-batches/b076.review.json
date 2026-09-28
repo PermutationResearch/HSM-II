@@ -1,0 +1,12 @@
+{
+  "batch": "b076",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/vcs_broker.rs:8795","verdict":"OK","note":"The comments now explicitly state that O_EVTONLY's EBADF does not test Seatbelt policy, removing the false security claim. A true sandbox policy test is not added."},
+    {"id":"src/company_os/vcs_broker.rs:319","verdict":"OK","note":"DECISION is justified: stable error identity originates in migration-raised database errors and needs a migration-owned SQLSTATE/typed mapping contract."},
+    {"id":"src/company_os/vcs_broker.rs:1286","verdict":"OK","note":"DECISION is justified: cross-process serialization currently relies on a transaction advisory lock, and a non-pinned lease requires a schema/coordinator decision. The options and tradeoff are recorded."},
+    {"id":"src/company_os/vcs_broker.rs:3015","verdict":"OK","note":"The directory is now opened through the no-follow, identity-revalidating helper before renameat."},
+    {"id":"src/company_os/vcs_broker.rs:1241","verdict":"OK","note":"Barrier filesystem work now runs off Tokio workers, and the 30-second poll occupies one bounded blocking task instead of spawning hundreds of short blocking tasks per second."},
+    {"id":"src/company_os/vcs_broker.rs:3018","verdict":"OK","note":"Both unwraps were replaced by direct-child validation that returns errors rather than panicking."}
+  ]
+}

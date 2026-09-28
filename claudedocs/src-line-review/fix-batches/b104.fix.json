@@ -1,0 +1,56 @@
+{
+  "batch": "b104",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/tools/git_tools.rs:770",
+      "status": "FIXED",
+      "change": "Reject option-like clone URLs and the ext transport helper, which would execute arbitrary local commands.",
+      "invariant": "The URL is supplied as one argv element after the clone subcommand; dangerous option/command transport forms are rejected before spawning git.",
+      "note": "Normal supported Git transports remain available."
+    },
+    {
+      "id": "src/tools/git_tools.rs:327",
+      "status": "FIXED",
+      "change": "Split the documented space-separated path list and place `--` before all pathspecs passed to `git add`.",
+      "invariant": "The end-of-options marker protects leading-dash paths while preserving the tool’s documented space-separated path behavior.",
+      "note": "Paths containing spaces are outside the schema's space-separated input format."
+    },
+    {
+      "id": "src/tools/git_tools.rs:697",
+      "status": "FIXED",
+      "change": "Reject checkout branch names beginning with a dash before constructing git arguments.",
+      "invariant": "Branch input cannot be parsed as an option by git checkout.",
+      "note": ""
+    },
+    {
+      "id": "src/tools/harness_gate.rs:175",
+      "status": "FIXED",
+      "change": "Add registered write/edit names alongside legacy write_file/edit_file aliases in the isolated-subagent deny defaults.",
+      "invariant": "The default deny set covers the names exposed by current and compatibility tool registries.",
+      "note": "Explicit operator overrides remain supported."
+    },
+    {
+      "id": "src/tools/integrated_executor.rs:106",
+      "status": "DECISION",
+      "change": "Use the existing redactor and secret scanner to catch known patterns, but do not claim this proves arbitrary tool output is secret-free.",
+      "invariant": "A generic detector cannot identify every opaque or encoded credential; safe_for_sensitive_data is a binary metric and needs an owner-defined false-positive/false-negative policy.",
+      "note": "Options: conservatively mark non-empty outputs unsafe; add bounded entropy/base64 heuristics and accept false positives; or retain this known-pattern detector and define the field as best-effort. Current code implements the known-pattern detector."
+    },
+    {
+      "id": "src/tools/mcp_bridge.rs:510",
+      "status": "FIXED",
+      "change": "Return the concrete discovered MCP tool and attach connector metadata to it directly instead of rebuilding it.",
+      "invariant": "The constructed tool retains the exact discovered name, description, input schema, endpoint, and connector reference.",
+      "note": ""
+    },
+    {
+      "id": "src/tools/mod.rs:655",
+      "status": "FIXED",
+      "change": "Map read_operations, list_tickets, and skills_list to filesystem:read in canonical permission reporting.",
+      "invariant": "Read-only tools that access local files advertise the same read capability as sibling tools.",
+      "note": "Runtime read-only behavior is unchanged."
+    }
+  ],
+  "compile_risks": "No public tool interface change; MCP helper return type is private and its callers are updated. Compile checkpoint pending."
+}

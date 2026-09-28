@@ -1,0 +1,164 @@
+{
+ "id": "b037",
+ "files": [
+  "src/company_os/attended_session.rs",
+  "src/company_os/background_jobs.rs",
+  "src/company_os/bead_correlation.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/attended_session.rs:141",
+   "file": "src/company_os/attended_session.rs",
+   "line": 141,
+   "severity": "medium",
+   "category": "can1357-style",
+   "code": "let master_raw = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY) };",
+   "explanation": "The master fd is created without FD_CLOEXEC, and std/tokio Command does not close inherited descriptors, so every later child the process spawns inherits this session's pty master. Another session's sandboxed CLI could then read or inject keystrokes into this terminal, the same cross-session exposure the device-name lease reasoning at lines 34-44 is meant to prevent.",
+   "verify_note": "posix_openpt is called with O_RDWR|O_NOCTTY only, no O_CLOEXEC, and nothing in the codebase sets FD_CLOEXEC on the returned OwnedFd; std/tokio Command does not scrub arbitrary inherited fds, so any other child this process later spawns inherits the master. The rest of this codebase treats O_CLOEXEC as mandatory for exactly this reason (vcs_broker.rs, vcs_backend.rs, file_revision.rs, skill_library",
+   "can1357_verdict": "unjustified"
+  },
+  {
+   "id": "src/company_os/attended_session.rs:217",
+   "file": "src/company_os/attended_session.rs",
+   "line": 217,
+   "severity": "medium",
+   "category": "can1357-style",
+   "code": "let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_RDWR | libc::O_NOCTTY) };",
+   "explanation": "Slave descriptors, including the `_slave` retained for the session's lifetime, are opened without O_CLOEXEC, so every other process spawned meanwhile inherits write access to this tty. That bypasses the Seatbelt path-based grant of exactly one device per session.",
+   "verify_note": "open_slave_device's libc::open also omits O_CLOEXEC, and the retained `_slave` field lives for the session's whole lifetime, so the same fd-inheritance exposure as finding 11 applies to it as well, for the same reason (no CLOEXEC anywhere in this file).",
+   "can1357_verdict": "unjustified"
+  },
+  {
+   "id": "src/company_os/attended_session.rs:337",
+   "file": "src/company_os/attended_session.rs",
+   "line": 337,
+   "severity": "low",
+   "category": "concurrency",
+   "code": "let mut master = std::fs::File::from(",
+   "explanation": "write_input performs a blocking write_all on the pty master. If the child stops reading stdin and the pty input queue fills, the call blocks indefinitely, and it would stall a Tokio worker if invoked from an async handler.",
+   "verify_note": "write_input performs a blocking std::io::Write::write_all on a pty master File with no O_NONBLOCK, so a full pty input queue would block the calling thread indefinitely; currently moot in practice since (per finding 25) this method has no callers anywhere.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/attended_session.rs:427",
+   "file": "src/company_os/attended_session.rs",
+   "line": 427,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub fn spawn_attended(spec: &AttendedSpec<'_>) -> Result<AttendedSession, String> {",
+   "explanation": "spawn_attended, AttendedSpec, AttendedSession::write_input/resize, provision_attended_clone and reviewable_diff have no callers anywhere in src/, crates/, tests/ or native/. The module's containment guarantees are exercised only through open_pty/attach_to_pty in its own tests.",
+   "verify_note": "Grepped the full snapshot src/ and the live repo's crates/, tests/, benches/, native/: spawn_attended, AttendedSpec, provision_attended_clone and reviewable_diff each have exactly one occurrence (their own declaration); AttendedSession::write_input has zero call sites anywhere including this file's own tests, and AttendedSession::resize is likewise never invoked (only the underlying Pty::resize is",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/attended_session.rs:471",
+   "file": "src/company_os/attended_session.rs",
+   "line": 471,
+   "severity": "low",
+   "category": "concurrency",
+   "code": "std::thread::spawn(move || {",
+   "explanation": "The output pump is a detached, never-joined OS thread that exits silently on any read error (`Err(_) => break`). Its duplicated master fd also keeps the pty alive after the AttendedSession is dropped, so the session has no completion seam and no error signal.",
+   "verify_note": "The spawned std::thread::spawn's JoinHandle is discarded, the loop silently `break`s on any read error besides Interrupted with no signal to the caller, and its dup'd master fd (pump_master, cloned before the thread starts) keeps the pty's master side alive independently of the AttendedSession/Pty struct's own lifetime.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/attended_session.rs:570",
+   "file": "src/company_os/attended_session.rs",
+   "line": 570,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "assert!(first.starts_with(\"/dev/\"));",
+   "explanation": "The test named a_device_name_is_only_reserved_while_its_pty_lives only re-asserts the /dev/ prefix already covered by an_allocated_pty_names_a_real_device, so it cannot fail on the lease property it claims to pin.",
+   "verify_note": "an_allocated_pty_names_a_real_device (line 504) already asserts the /dev/ prefix and file existence; a_device_name_is_only_reserved_while_its_pty_lives's own body only re-asserts `first.starts_with(\"/dev/\")` on the already-dropped Pty's captured path, which cannot fail on any lease/reuse property despite the test's name and doc comment.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/attended_session.rs:594",
+   "file": "src/company_os/attended_session.rs",
+   "line": 594,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "assert!(pty.master_fd() >= 0);",
+   "explanation": "An OwnedFd can never hold a negative descriptor, so this assertion cannot fail. The doc comment says the master must be readable, but the test never reads it.",
+   "verify_note": "master_fd() returns `self.master.as_raw_fd()` where master is an OwnedFd constructed only after open_pty() checks for -1, so it can never be negative once a Pty value exists -- the assertion is a tautology, and the test never reads from the master to prove the doc comment's 'must be readable' claim.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/attended_session.rs:598",
+   "file": "src/company_os/attended_session.rs",
+   "line": 598,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// back off the master. This is what proves `pre_exec` runs without",
+   "explanation": "attach_to_pty deliberately does not use pre_exec (lines 237-242 explain that it hung the spawn), so this test proves nothing about pre_exec and the comment is stale.",
+   "verify_note": "attach_to_pty (lines 236-238 explain why) deliberately does not use pre_exec -- it only sets stdin/stdout/stderr to Stdio::from(slave) -- so the test at line 598 that calls attach_to_pty proves nothing about pre_exec; the doc comment is a leftover from before that approach was abandoned.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/background_jobs.rs:572",
+   "file": "src/company_os/background_jobs.rs",
+   "line": 572,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "super::run_execution_events::ensure_append_allowed_tx(",
+   "explanation": "If any single orphan fails here (run in settlement_pending, run/task mismatch, or the serde decode at line 608), the `?` aborts the whole batch and rolls back every settlement already made in it. Rows come back in the same ORDER BY run_id,id each time, so that one row blocks every later orphan for the company, and the agent_chat_completion tick sends the error on with `?`.",
+   "verify_note": "reconcile_orphans holds one transaction across its whole ORDER BY run_id,id loop; ensure_append_allowed_tx (run_execution_events.rs:480-515) returns Err on settlement_pending status or run/task mismatch, propagated via `?`, rolling back all prior settlements in that call. agent_chat_completion.rs's tick() re-propagates the resulting error with `?` per company, exactly as described.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/background_jobs.rs:13",
+   "file": "src/company_os/background_jobs.rs",
+   "line": 13,
+   "severity": "low",
+   "category": "misleading",
+   "code": "//! whose owner lease expired is reconciled to `lost` by [`reconcile_orphans`], never",
+   "explanation": "reconcile_orphans settles an expired job to `landed` or `failed` (not `lost`) when it finds an exact landing event already recorded. The module doc says every expired job becomes `lost`.",
+   "verify_note": "reconcile_orphans sets state=Lost only when execution.requires_reconciliation() is true; when an exact landing event is found and deserialized, a Succeeded/final-cleanup execution yields Landed and a Failed one yields Failed (background_jobs.rs ~600-620), contradicting the module doc's claim that expired jobs are always reconciled to 'lost'.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/background_jobs.rs:93",
+   "file": "src/company_os/background_jobs.rs",
+   "line": 93,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub fn job_id_from_call_id(call_id: &str) -> Option<Uuid> {",
+   "explanation": "Only this file's own unit test calls this pub function. Nothing in src/ or crates/ calls it, so the reverse mapping has no production use.",
+   "verify_note": "grep across the whole live repo (all *.rs) finds job_id_from_call_id used only in background_jobs.rs's own #[test] module; zero other callers in crates/, tests/, benches/, or src/.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/bead_correlation.rs:423",
+   "file": "src/company_os/bead_correlation.rs",
+   "line": 423,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "AND run.finished_at IS NOT NULL",
+   "explanation": "The reconciler picks up every finished run whatever its status, but company_runtime_stamp_bead_completion refuses anything outside success/error/cancelled (for example a public-API 'waiting' run with finished_at set). Refused rows are never stamped, so they come back every sweep ahead of newer rows in the oldest-first LIMIT 200 window; once 200 of them pile up, eligible completions are never reached and each tick logs 200 warnings.",
+   "verify_note": "pending_completion_stamps (bead_correlation.rs:423) selects on run.finished_at IS NOT NULL alone, but company_runtime_stamp_bead_completion (migration 20260728010000, line ~715) only accepts status IN ('success','error','cancelled') w/ finished_at, or 'settlement_pending' w/o it. run_status.rs confirms 'waiting' is terminal (is_finished=true, stamps finished_at), and http_worker.rs's NATIVE_WORKER",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/bead_correlation.rs:402",
+   "file": "src/company_os/bead_correlation.rs",
+   "line": 402,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// Stamp every finished-but-unstamped run on a linked task, across all",
+   "explanation": "The doc for reconcile_pending_completions (stamps, logs, returns a count) was merged onto the pending_completion_stamps selector, which stamps nothing. The same mis-merge happens at lines 135-143 (link_bead_to_task doc on the _tx variant) and 188-196 (stamp_completion doc on stamp_completion_tx).",
+   "verify_note": "The reconcile_pending_completions doc (402-408: stamps/logs/returns count) sits directly above pending_completion_stamps (a pure selector) at 409-412/413. Same pattern confirmed at 135-143 (link_bead_to_task doc merged onto link_bead_to_task_tx) and 188-196 (stamp_completion doc merged onto stamp_completion_tx).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/bead_correlation.rs:556",
+   "file": "src/company_os/bead_correlation.rs",
+   "line": 556,
+   "severity": "low",
+   "category": "misleading",
+   "code": "/// sweep is global and idempotent; tenant isolation is enforced per-row by",
+   "explanation": "The first doc paragraph still says the sweep is global and that exposing it per-company is safe for that reason. The next paragraph, and the code, say the route now reconciles only the path company because the old global sweep was a cross-tenant bug, so the two paragraphs contradict each other.",
+   "verify_note": "Lines 555-557 say the sweep is global/safe to expose per-company; lines 558-562 immediately say the route now reconciles only the path company because the old global sweep was a cross-tenant bug \u2014 directly contradictory doc paragraphs, code confirms the per-company behavior.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

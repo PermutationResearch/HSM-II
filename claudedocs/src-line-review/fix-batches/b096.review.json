@@ -1,0 +1,16 @@
+{
+  "batch": "b096",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/persistence/lbug_world_store.rs:75","verdict":"OK","note":"The destructive clear and all graph writes are inside the same explicit transaction. Every write error reaches the rollback branch, which preserves the original error; COMMIT occurs only after the full closure succeeds."},
+    {"id":"src/persistence/mod.rs:726","verdict":"OK","note":"The query now retains raw JSON strings and a fallible converter adds field-specific context, so malformed council records are no longer silently represented as null."},
+    {"id":"src/personal/business_pack.rs:390","verdict":"OK","note":"Policy output length is accumulated and checked before every chunk; the subsequent knowledge loop starts from the already-rendered output length, enforcing the shared file-excerpt budget."},
+    {"id":"src/personal/business_pack.rs:435","verdict":"OK","note":"The sync file read is gone from the per-turn prompt path. All in-repository callers were found and now await the public method; this is the required async API change for the blocking-I/O defect."},
+    {"id":"src/personal/business_pack.rs:137","verdict":"COMPILE_RISK","note":"The first committed version imported tokio::fs::OpenOptionsExt, while sibling uses call custom_flags directly on Tokio OpenOptions and no such import is needed. This could fail compilation.","repair":"Removed the unsupported extension-trait import; the Unix cfg block now calls Tokio OpenOptions::custom_flags directly, matching existing repository usage."},
+    {"id":"src/personal/enhanced_agent.rs:392","verdict":"OK","note":"The prompt exclusion list now matches the runtime-blocked registered tool names, replacing the stale rlm_query entry."},
+    {"id":"src/personal/enhanced_agent.rs:2578","verdict":"OK","note":"The shortcut now returns an error when finalization fails and returns its confident success response only after the tool reports success."},
+    {"id":"src/personal/enhanced_agent.rs:2604","verdict":"OK","note":"The collaborative-planning shortcut has the same fail-visible behavior on finalization failure."},
+    {"id":"src/personal/enhanced_agent.rs:1065","verdict":"OK","note":"Heartbeat persistence remains best-effort, but its failure now emits a contextual warning instead of disappearing."},
+    {"id":"src/personal/gateway.rs:238","verdict":"OK","note":"DECISION is appropriate: Slack configuration is public, but no Slack transport exists. Implementing a transport or removing/deprecating public fields and enum variants needs an owner-approved product/API choice."}
+  ]
+}

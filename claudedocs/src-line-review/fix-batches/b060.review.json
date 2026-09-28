@@ -1,0 +1,16 @@
+{
+  "batch": "b060",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/http_onboarding.rs:946",
+      "verdict": "OK",
+      "note": "Explicit and derived values now share lowercase ASCII kebab normalization, and values over 64 normalized ASCII bytes are rejected before the insert. Empty values safely fall back to the derived display-name slug/company fallback."
+    },
+    {
+      "id": "src/company_os/http_onboarding.rs:737",
+      "verdict": "OK",
+      "note": "Transcript defaults are inserted only when the vertical template lacks that case-insensitive action type; this preserves vertical-specific amount thresholds and also avoids duplicate legal_reply defaults."
+    }
+  ]
+}

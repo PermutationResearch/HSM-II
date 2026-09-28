@@ -1,0 +1,61 @@
+{
+  "batch": "b036",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/agents.rs:1300",
+      "verdict": "OK",
+      "note": "The guard helper and both SQL remaining-authority counts now use adapter_type IS NULL, matching authorize_agent_lifecycle_tx; target adapter_type is loaded before delete checks."
+    },
+    {
+      "id": "src/company_os/agents.rs:1962",
+      "verdict": "OK",
+      "note": "The task row is used only to learn its company id; require_company_read_principal runs before profile/context loads or response construction. Operator-thread, inventory, and roster GETs also authenticate."
+    },
+    {
+      "id": "src/company_os/agents.rs:335",
+      "verdict": "OK",
+      "note": "CompanyAgentRow skips adapter_config in every serde response, inventory no longer inserts it manually, and AgentRunProfile skips its internal copy."
+    },
+    {
+      "id": "src/company_os/agents.rs:785",
+      "verdict": "OK",
+      "note": "Privileged creation uses a worker insert then the existing SECURITY DEFINER routine; actor lookup requires active human owner/admin in the transaction."
+    },
+    {
+      "id": "src/company_os/agents.rs:1049",
+      "verdict": "OK",
+      "note": "The custom deserializer maps an explicit JSON null to Some(Value::Null) while a missing field remains None, making the clear branches reachable."
+    },
+    {
+      "id": "src/company_os/agents.rs:139",
+      "verdict": "OK",
+      "note": "The stale line number is corrected to match the actual helper call."
+    },
+    {
+      "id": "src/company_os/agents.rs:537",
+      "verdict": "OK",
+      "note": "The family parser recognizes versioned o1/o3/o4 names without matching those characters embedded in unrelated family names."
+    },
+    {
+      "id": "src/company_os/agents.rs:1295",
+      "verdict": "OK",
+      "note": "PATCH now rejects unknown/case-mismatched statuses before mutation."
+    },
+    {
+      "id": "src/company_os/agents.rs:1659",
+      "verdict": "OK",
+      "note": "Root candidates include null managers and managers absent from active by_id; children of terminated managers remain in tree."
+    },
+    {
+      "id": "src/company_os/agents.rs:1866",
+      "verdict": "OK",
+      "note": "A missing checkout match falls through to owner_persona; a matched active checkout still wins."
+    },
+    {
+      "id": "src/company_os/asupersync_region.rs:19",
+      "verdict": "OK",
+      "note": "The evidence string now matches the pinned crate version 0.3.9."
+    }
+  ]
+}

@@ -1,0 +1,88 @@
+{
+ "id": "b056",
+ "files": [
+  "src/company_os/execution_intent.rs",
+  "src/company_os/execution_log.rs",
+  "src/company_os/executor_bridge.rs",
+  "src/company_os/extension_host_dispatch.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/execution_intent.rs:173",
+   "file": "src/company_os/execution_intent.rs",
+   "line": 173,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "principal_subject_ref: format!(\"server:{origin:?}\"),",
+   "explanation": "`principal_subject_ref` is the `Debug` rendering of `origin`, whose own reference fields (`connector_ref`/`scheduler_ref`/`caller_ref`/`grant_ref`) are independently allowed up to `MAX_EXTERNAL_REFERENCE_BYTES` (1024 bytes) by `valid_origin`; the `server:{:?}` wrapper adds enough extra text that a near-maximum-length ref pushes `principal_subject_ref` past the same 1024-byte bound enforced on it in `validate_attestation`, so an otherwise-valid server-origin attestation can be rejected with `InvalidAttestation` purely from formatting overhead, not from any actual policy violation.",
+   "verify_note": "principal_subject_ref = format!(\"server:{origin:?}\") at line 173 is bounded to 1024 bytes by validate_attestation via bounded_identity, the same limit valid_origin independently lets each origin ref field reach; the Debug wrapper's fixed text (variant/field name, braces, quotes, \"server:\" prefix) adds >=30 bytes of overhead, so a max-length origin ref overflows the outer bound by construction. Cur",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/execution_intent.rs:638",
+   "file": "src/company_os/execution_intent.rs",
+   "line": 638,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "Ok(String::new())",
+   "explanation": "When an `OperationSpec` has `requires_idempotency: false`, the idempotency key normalizes to an empty string, which feeds directly into `intent_id`'s hash of `company_id + operation.key + idempotency_key`; every distinct non-idempotent call for the same company/operation would then collide on the same `intent_id`, making unrelated requests look like conflicting replays of one intent instead of separate intents. Currently latent: both defined `OperationSpec` constants set `requires_idempotency: true`, so no live caller reaches this branch today.",
+   "verify_note": "normalize_idempotency returns Ok(String::new()) exactly as quoted at line 638, and intent_id is sha256(company_id + operation.key + idempotency_key) at lines 487-490, so two non-idempotent calls for the same company/operation would collide. Both live OperationSpec constants (EXECUTE_WORKER_OPERATION, GATEWAY_INBOUND_OPERATION) set requires_idempotency: true, confirming the branch is real but curre",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/execution_log.rs:213",
+   "file": "src/company_os/execution_log.rs",
+   "line": 213,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub async fn append_plan_step_result(",
+   "explanation": "Never called anywhere in the repo; the scheduler runtime appends EXECUTABLE_PLAN_STEP_RESULT_EVENT directly via execution_log::append_tx inside its own shared transaction (executable_plan_runtime.rs:1806-1814) instead of using this wrapper.",
+   "verify_note": "Grep finds zero call sites for `append_plan_step_result` anywhere in `src/`, `crates/`, or `tests/`; `executable_plan_runtime.rs:1806-1814` appends `EXECUTABLE_PLAN_STEP_RESULT_EVENT` directly via `execution_log::append_tx` inside one shared transaction with the evidence event (the code comment explains this atomicity requirement is exactly why the pool-level wrapper is bypassed), confirming the f",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/execution_log.rs:231",
+   "file": "src/company_os/execution_log.rs",
+   "line": 231,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub async fn append_plan_step_evidence(",
+   "explanation": "Never called anywhere in the repo; the scheduler runtime appends EXECUTABLE_PLAN_STEP_EVIDENCE_EVENT directly via execution_log::append_tx (executable_plan_runtime.rs:1839-1847) instead of using this wrapper.",
+   "verify_note": "Grep finds zero call sites for `append_plan_step_evidence` anywhere in `src/`, `crates/`, or `tests/`; `executable_plan_runtime.rs:1839-1847` appends `EXECUTABLE_PLAN_STEP_EVIDENCE_EVENT` directly via `execution_log::append_tx` in the same shared transaction as the step result (lines 1806-1814), confirming the wrapper is dead for the same atomicity reason as finding 3.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/execution_log.rs:461",
+   "file": "src/company_os/execution_log.rs",
+   "line": 461,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub async fn next_seq(pool: &PgPool, task_id: Uuid) -> Result<i64, sqlx::Error> {",
+   "explanation": "Repo-wide grep finds zero call sites for this function (only next_seq_tx and next_seq_for_company_tx are used by callers); it is dead, untenant-scoped duplicate of the transactional sequence allocator.",
+   "verify_note": "Grep across the frozen snapshot's `src/` and the live repo's `crates/` and `tests/` finds zero call sites for `next_seq(pool, task_id)` (only `next_seq_tx` and `next_seq_for_company_tx` are used by callers), and its query (`WHERE id=$1`, no `company_id`) is indeed an untenant-scoped duplicate of `next_seq_for_company_tx` right below it.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/executor_bridge.rs:123",
+   "file": "src/company_os/executor_bridge.rs",
+   "line": 123,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "let mut cache = executor_mcp_cache().lock().await;",
+   "explanation": "This process-wide tokio Mutex guard is held across the subsequent connect_http_resolved(...).await (lines 139-147), which carries a 30s startup_timeout; every other concurrent caller of executor_mcp_connection (tool calls, status probe, connector sync, for every company) blocks behind one cold/slow handshake instead of the connect happening outside the lock.",
+   "verify_note": "The `cache` MutexGuard taken at executor_bridge.rs:123 is held unbroken through `connect_http_resolved(...).await` (lines 139-147, 30s startup_timeout) until line 148 repopulates it, and `EXECUTOR_MCP_CONNECTION` is one process-wide static shared by executor_call_tool/executor_list_tools/executor_sync for every company, so a cold or slow handshake serializes every other concurrent caller behind th",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/extension_host_dispatch.rs:28",
+   "file": "src/company_os/extension_host_dispatch.rs",
+   "line": 28,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "const EXTENSION_SANDBOX_IMAGE: &str = \"alpine:latest\";",
+   "explanation": "Every extension Exec invocation's sandbox image is pinned to the floating :latest tag rather than a digest or fixed version, so the actual sandbox contents can change silently between invocations of this security-sensitive execution boundary.",
+   "verify_note": "Quote matches exactly at line 28; EXTENSION_SANDBOX_IMAGE is used verbatim as the \"image\" parameter for every sandboxed Exec tool call (line 734, asserted by a test at line 2470), with no digest or version pin anywhere in the dispatch path, though the call is otherwise constrained by network:false and read_only:true.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

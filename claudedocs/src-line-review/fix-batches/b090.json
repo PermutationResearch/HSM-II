@@ -1,0 +1,195 @@
+{
+ "id": "b090",
+ "files": [
+  "src/investigation_tools.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/investigation_tools.rs:632",
+   "file": "src/investigation_tools.rs",
+   "line": 632,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "Ok(format!(\"Read file: {} (offset: {}, limit: {})\", path, offset, limit))",
+   "explanation": "ReadFileHandler never opens or reads the file; the preceding comment admits 'Actual implementation would read the file' yet it returns a formatted success string built only from the arguments, so an agent calling this tool believes it saw file contents that were never read.",
+   "verify_note": "Quote matches exactly at line 632; ReadFileHandler never touches std::fs. Confirmed live: InvestigationEngine::new wires tool_registry.into_tools() straight into agent_loop.with_tools() (investigation_engine.rs:358-360), so a real agent session is deceived.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/investigation_tools.rs:651",
+   "file": "src/investigation_tools.rs",
+   "line": 651,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "Ok(format!(\"Wrote {} bytes to {}\", content.len(), path))",
+   "explanation": "WriteFileHandler never touches the filesystem; it reports a plausible byte count and success without writing anything, so downstream logic (and the agent) will believe a write succeeded when the workspace is untouched.",
+   "verify_note": "Quote matches exactly at line 651; only content.len() is reported, no fs::write anywhere in the file. Same live agent-loop wiring as finding 0 applies.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/investigation_tools.rs:662",
+   "file": "src/investigation_tools.rs",
+   "line": 662,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "Ok(format!(\"Edited file: {}\", path))",
+   "explanation": "EditFileHandler ignores old_string/new_string entirely and reports a fake success for a file edit that never happens.",
+   "verify_note": "Quote matches exactly at line 662; old_string/new_string are never even read out of args. Live-wired via the same InvestigationToolRegistry -> agent_loop path.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/investigation_tools.rs:673",
+   "file": "src/investigation_tools.rs",
+   "line": 673,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "Ok(format!(\"Applied patch ({} bytes)\", patch.len()))",
+   "explanation": "ApplyPatchHandler never parses or applies the unified diff; it fabricates a success message from the patch's byte length only, so a caller cannot tell a real patch application from this no-op.",
+   "verify_note": "Quote matches exactly at line 673; only patch.len() is used, no diff parsing anywhere in the crate. Live-wired tool.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/investigation_tools.rs:686",
+   "file": "src/investigation_tools.rs",
+   "line": 686,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "// Actual implementation would run the command",
+   "explanation": "RunShellHandler never executes any process; it returns a fabricated 'Executed: ...' string for whatever command was requested, so an investigation agent believes shell commands ran when they did not.",
+   "verify_note": "Quote matches at line 686 (comment) with the fake success built at line 687; no process-spawning code (Command/tokio::process) exists in this handler. Live-wired tool.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/investigation_tools.rs:703",
+   "file": "src/investigation_tools.rs",
+   "line": 703,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "Ok(format!(\"Started background job {}: {}\", job_id, command))",
+   "explanation": "RunShellBgHandler never spawns any background process; it just echoes the job_id/command back as if the job were running.",
+   "verify_note": "Quote matches exactly at line 703; job_id/command are echoed with no job registry or spawn anywhere in the crate. Live-wired tool.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/investigation_tools.rs:741",
+   "file": "src/investigation_tools.rs",
+   "line": 741,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "Ok(format!(\"Searched web for '{}' ({} results)\", query, num_results))",
+   "explanation": "WebSearchHandler performs no HTTP request and fabricates a result count equal to the requested num_results, which will read as real search results to the calling agent.",
+   "verify_note": "Quote matches exactly at line 741; no HTTP client (reqwest or otherwise) appears in this handler, num_results is parroted straight from args. Live-wired tool.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/investigation_tools.rs:755",
+   "file": "src/investigation_tools.rs",
+   "line": 755,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "Ok(format!(\"Fetched URL: {}\", url))",
+   "explanation": "FetchUrlHandler never issues an HTTP request; it echoes the URL back as a fake 'fetched' confirmation with no content.",
+   "verify_note": "Quote matches exactly at line 755; no request is issued and no content is returned, just the input URL. Live-wired tool.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/investigation_tools.rs:810",
+   "file": "src/investigation_tools.rs",
+   "line": 810,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "Ok(format!(\"\\u{1F4CA} Loaded dataset '{}' from {}\", name, path))",
+   "explanation": "LoadDatasetHandler never opens or parses the referenced CSV/JSON/Parquet file; it claims a dataset load succeeded, which is dangerous for an investigation-engine tool whose entire purpose is dataset analysis.",
+   "verify_note": "Quote matches exactly at line 810; no file I/O of any kind in LoadDatasetHandler despite the name/path args. Live-wired tool.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/investigation_tools.rs:821",
+   "file": "src/investigation_tools.rs",
+   "line": 821,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "Ok(format!(\"\\u{1F50D} Inspected dataset: {}\", name))",
+   "explanation": "InspectDatasetHandler never computes schema/statistics/sample records; it returns a fixed success string for a dataset that was never inspected.",
+   "verify_note": "Quote matches exactly at line 821; no schema/statistics computation exists, just a fixed-format echo of name. Live-wired tool.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/investigation_tools.rs:559",
+   "file": "src/investigation_tools.rs",
+   "line": 559,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "Ok(\"Listed files\".to_string())",
+   "explanation": "ListFilesHandler ignores the path/recursive arguments entirely and returns a constant string instead of any real directory listing.",
+   "verify_note": "Quote matches exactly at line 559; the parameter is literally named `_args`, confirming it is never consulted.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/investigation_tools.rs:609",
+   "file": "src/investigation_tools.rs",
+   "line": 609,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "Ok(format!(\"Searched for files matching: {}\", pattern))",
+   "explanation": "SearchFilesHandler never searches the workspace; it just echoes the pattern back as if a search had run.",
+   "verify_note": "Quote matches exactly at line 609; pattern is extracted only to be echoed back, no directory walk in the file.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/investigation_tools.rs:617",
+   "file": "src/investigation_tools.rs",
+   "line": 617,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "Ok(format!(\"Generated repo map with depth {}\", depth))",
+   "explanation": "RepoMapHandler never traverses the workspace; it fabricates a success message referencing the requested depth with no actual map.",
+   "verify_note": "Quote matches exactly at line 617; depth is parsed only to be echoed, no traversal code exists.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/investigation_tools.rs:714",
+   "file": "src/investigation_tools.rs",
+   "line": 714,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "Ok(format!(\"Checked status of job: {}\", job_id))",
+   "explanation": "CheckShellBgHandler cannot report real status because RunShellBgHandler never tracked any job; it always claims to have 'checked' a job that was never started.",
+   "verify_note": "Quote matches exactly at line 714; correctly paired with finding 5 - there is no job-tracking struct anywhere in investigation_tools.rs, so 'checking' has nothing to check.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/investigation_tools.rs:725",
+   "file": "src/investigation_tools.rs",
+   "line": 725,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "Ok(format!(\"Killed job: {}\", job_id))",
+   "explanation": "KillShellBgHandler reports a job as killed even though no job registry or process exists to kill; it is a no-op presented as success.",
+   "verify_note": "Quote matches exactly at line 725; same absent-registry problem as findings 5-6, no process handle is ever stored to kill.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/investigation_tools.rs:784",
+   "file": "src/investigation_tools.rs",
+   "line": 784,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "Ok(\"Listed artifacts\".to_string())",
+   "explanation": "ListArtifactsHandler ignores subtask_id and returns a constant string instead of any real artifact listing.",
+   "verify_note": "Quote matches exactly at line 784; parameter is `_args`, subtask_id is never read.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/investigation_tools.rs:795",
+   "file": "src/investigation_tools.rs",
+   "line": 795,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "Ok(format!(\"Read artifact: {}\", artifact_id))",
+   "explanation": "ReadArtifactHandler never resolves or reads any stored artifact content; it echoes the id back as if content were retrieved.",
+   "verify_note": "Quote matches exactly at line 795; artifact_id is extracted only to be echoed, no storage lookup anywhere in the file.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

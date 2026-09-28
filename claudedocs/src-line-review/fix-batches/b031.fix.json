@@ -1,0 +1,133 @@
+{
+  "batch": "b031",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/agent_channel.rs:217",
+      "status": "FIXED",
+      "change": "Include attachment refs, task/run/attempt/bead scope, and caller-supplied deliver_at in the signed message payload at signing and verification sites.",
+      "invariant": "channel_message_signing_payload (line 217) covers only body/channel_id/idempotency_key/reply_to_message_id/sender, leaving attachment_refs, task/run/bead scope, and deliver_at (all caller-supplied params to the same send call) outside the signature. ",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:1284",
+      "status": "FIXED",
+      "change": "Exclude not-yet-visible future-delivery messages from the pending queue cap; visible unacked messages continue to apply bounded backpressure and can be explicitly expired by moderation.",
+      "invariant": "The pending-count query (lines ~1260-1283) has no deliver_at or age filter and counts any message with no ack row from any principal; no automatic expiry job was found (only a manual 'expire' moderation action), so unacked or far-future-dated sends c",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:1676",
+      "status": "FIXED",
+      "change": "Read channel next_seq and clamp delivered_through to the highest allocated sequence before upsert.",
+      "invariant": "advance_cursor_tx only applies `GREATEST($4,0)` (line 1676) with no upper bound against next_seq, and post_cursor (line 2566) passes client-supplied `body.through_seq: i64` straight through; admission_control.rs:793 does compute `GREATEST(head_sequen",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:1831",
+      "status": "FIXED",
+      "change": "Measure overdue age from deliver_at and still require that delivery time has arrived.",
+      "invariant": "overdue_acks_page (line 1831) compares `m.created_at < $3` (the cutoff) while separately gating visibility on `m.deliver_at <= clock_timestamp()`; a delayed message's created_at is stamped at send time, so if the delivery delay exceeds the overdue wi",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:2128",
+      "status": "FIXED",
+      "change": "Route read-only identity resolution through resolve_principal_read_only_tx so polling does not stamp token use.",
+      "invariant": "get_channels/get_messages/get_overdue/get_presence (lines 2205, 2525, 2711, 2807) all call resolve_actor -> resolve_principal_tx (line 2128), the stamping variant; work_package_governance.rs:840 documents resolve_principal_read_only_tx as existing 'w",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:2712",
+      "status": "FIXED",
+      "change": "Use ChronoDuration::try_seconds and checked_sub_signed, falling back to the earliest UTC instant for out-of-range query ages.",
+      "invariant": "Cargo.lock pins chrono 0.4.43, whose TimeDelta::seconds panics above i64::MAX/1000 (verified in vendored source) and whose `DateTime - TimeDelta` impl is documented to 'Panic if the resulting date would be out of range'; `older_than_secs` (line 2712)",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:186",
+      "status": "FIXED",
+      "change": "Clarify that created_at and deliver_at are stamped independently and can differ for immediate delivery.",
+      "invariant": "The migration defines `created_at TIMESTAMPTZ NOT NULL DEFAULT now()` (transaction-start time) while the INSERT binds deliver_at as `COALESCE($16, clock_timestamp())` (statement-execution time); several prior statements (advisory locks, rate-limit ch",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:660",
+      "status": "FIXED",
+      "change": "Correctly document that post_member is the existing separate HTTP owner/admin implementation and explain the receipt drift risk.",
+      "invariant": "add_named_channel_member's doc (line 660) anticipates an HTTP/admin wrapper; post_member (lines ~2340-2432) is exactly that wrapper but re-implements its own owner/admin authorization query, its own INSERT, and its own receipt rather than calling add",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:766",
+      "status": "DECISION",
+      "change": "DECISION: The unfiltered public list_channels API has no production repo caller and can enumerate tenant-private channels. Its misleading Console claim is corrected; owner must choose to retain for trusted external consumers or deprecate/remove it. The authenticated Console path remains list_channels_for_principal.",
+      "invariant": "grep across the live repo's src/crates/tests shows list_channels (line 766) is called only by its own module's tests (lines 3285, 3294); the Console route get_channels (line 2196) uses list_channels_for_principal instead, exactly as claimed.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:823",
+      "status": "FIXED",
+      "change": "Cap the full serialized attachment_refs array, including delimiters and item overhead, after validating each reference object.",
+      "invariant": "validate_attachments (line 823) only rejects items with a `bytes` or `data` key; the migration's only size-related constraint is `jsonb_array_length(attachment_refs) <= 32` (no octet/char length check anywhere), so an item like `{\"ref\":\"<huge string>",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:833",
+      "status": "DECISION",
+      "change": "DECISION: exact replay comparison cannot distinguish originally omitted deliver_at from a caller-supplied timestamp after storage resolves None to clock_timestamp(). Persist the requested option (schema migration) or explicitly accept asymmetric idempotency; owner must choose.",
+      "invariant": "idempotent_request_matches (line 833) and its call site (line 1219) never pass or compare `deliver_at`; a retry under the same idempotency_key with a different deliver_at matches on every other field and silently returns the original message (`Ok((ex",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:1249",
+      "status": "FIXED",
+      "change": "Correct the sequence-allocation comment: idempotency is resolved before allocation, while later cap/signature refusals roll the allocation back with the transaction.",
+      "invariant": "The idempotency-conflict check (fetch existing by idempotency_key, lines ~1211-1229) already returns/errors before reaching the sequence UPDATE at line 1249, so it can never be what 'undoes' that allocation; the actual post-allocation refusals are th",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:1890",
+      "status": "DECISION",
+      "change": "DECISION: this unused-in-repository helper is public and may be a downstream compatibility API; owner must choose to retain/deprecate it or remove it in a breaking release.",
+      "invariant": "overdue_acks (line 1890) has no callers anywhere in src/crates except this module's own tests (lines 4195, 4224, 4228); no HTTP route or other module references it.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:1940",
+      "status": "FIXED",
+      "change": "Have the pool heartbeat path consume receipt_needed and record first-appearance/return receipts before commit.",
+      "invariant": "heartbeat_tx (line 1931-1940) discards `HeartbeatMutation.receipt_needed`, keeping only expires_at; src/tools/agent_channel_tool.rs (the model-visible tool) imports and calls the pool `heartbeat()` at lines 338/389/446 (even as `let _ = heartbeat(...",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:2428",
+      "status": "FIXED",
+      "change": "Include principal_kind in the HTTP membership receipt to match the library receipt schema.",
+      "invariant": "post_member's receipt payload (line 2428) is `{schema, channel_id, member}` with no principal_kind, while add_named_channel_member_of_kind's receipt (line 737) includes `\"principal_kind\": principal_kind` under the identical `company_os.channel_member",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:2595",
+      "status": "FIXED",
+      "change": "Correct the route comment to state identity resolution and ack write use two transactions, with the ack itself in the authority-locked transaction.",
+      "invariant": "post_ack (line 2595) calls `resolve_actor(pool, ...)` before `begin_tenant_transaction`, and resolve_actor itself opens/commits its own separate `pool.begin()` transaction (line ~2125); this is a second connection/transaction ahead of and outside the",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:2750",
+      "status": "FIXED",
+      "change": "Remove the discarded separate actor-resolution transaction; compare a supplied body actor against the authenticated actor when a principal token is present.",
+      "invariant": "post_heartbeat (line 2750) computes `_body_actor` via a full resolve_actor call (its own transaction, stamping last_used_at per the mutating verify_principal_token_tx) and discards it, then attributes the heartbeat to the separately-derived `actor` f",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/agent_channel.rs:3637",
+      "status": "FIXED",
+      "change": "Rename the test and document that it asserts refusal only, without claiming receipt/sequence rollback behavior.",
+      "invariant": "queue_cap_refuses_before_receipt_or_sequence_promotion (line 3637) asserts only `matches!(err, Err(ChannelError::Refused(_)))`, with no assertion on receipt_count or next_seq; the code does allocate `seq` before the pending-cap check (line ~1249 vs 1",
+      "note": ""
+    }
+  ],
+  "compile_risks": "No compile run yet. channel_message_signing_payload gained fields and changed its public function signature; all in-repository callers were searched and updated. Chrono checked APIs and cursor query types need the scheduled compile. Tests are not run per task constraints."
+}

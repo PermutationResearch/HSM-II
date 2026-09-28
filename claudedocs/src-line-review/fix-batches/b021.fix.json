@@ -1,0 +1,28 @@
+{
+  "batch": "b021",
+  "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+  "results": [
+    {
+      "id": "src/bin/ouroboros_gate.rs:36",
+      "status": "DECISION",
+      "change": "Removed `default_value_t = 0.70` from `--council-confidence`, making it a required CLI arg (clap derive treats a plain `#[arg(long)]` f64 field as required, same pattern already used for `action_json`). Updated the doc comment to state it must come from a real completed council run.",
+      "invariant": "The only caller is a human operator invoking the compiled binary directly (grep confirmed no in-repo script or Rust code invokes `ouroboros_gate` programmatically with reliance on this default), so requiring the flag cannot silently break an automated caller; clap will now emit a clear \"required argument missing\" error instead of silently approving with a value that already clears CouncilBridgeConfig::default().min_confidence_for_approval (0.65).",
+      "note": "Removing the implicit confidence default prevents no-argument approval, but the supplied scalar is not tied to this invocation\u2019s council_plan or any completed deliberation evidence. Owner options: (a) add an auditable council-result input and derive approval confidence/outcome from it, or (b) explicitly accept a human-attested confidence flag as the policy contract. No council behavior is invented in this batch."
+    },
+    {
+      "id": "src/bin/ouroboros_gate.rs:50",
+      "status": "FIXED",
+      "change": "Removed `default_value_t` from `--coherence` (0.72), `--stability` (0.30), and `--mean-trust` (0.70), making all three required CLI args. Updated the doc comment to state there is no honest default for a value that is supposed to come from a real measured runtime snapshot.",
+      "invariant": "Same as above: no in-repo caller relies on these binary defaults (operator-only CLI), so making them required turns a silent trivial-pass into a visible, explicit failure (clap's missing-required-argument error) rather than fabricating or measuring runtime data, which is out of scope for this fix.",
+      "note": "This directly removes the described bug: RuntimeThresholds::default() = {0.70, 0.28, 0.65} could previously be cleared by doing nothing (letting CLI defaults 0.72/0.30/0.70 stand); now the SLO gate cannot evaluate at all without the caller supplying real numbers."
+    },
+    {
+      "id": "src/bin/ouroboros_gate.rs:60",
+      "status": "FIXED",
+      "change": "Changed `default_evidence()` (used only when `--evidence-json` is omitted) from a fabricated bundle (session id \"bootstrap-session\", coverage 1.0, chain/claim/evidence counts of 1) to an honest empty bundle: `investigation_session_id: None`, `evidence_chain_count/claim_count/evidence_count: 0`, `coverage: 0.0`. tool_calls stays `vec![]`.",
+      "invariant": "Nothing else in src/ constructs or depends on `default_evidence()`'s specific field values (grep confirmed the only two references are its definition and its one call site in the same file), so the change is self-contained. It relies on `EvidenceContract::validate` and `evaluate_runtime_slos`/`should_approve` treating missing/zero fields as failing, which their existing logic (in phase4_evidence_contract.rs and phase5_ops_memory.rs) already does for every field touched.",
+      "note": "Previously the fake bundle only failed the tool_calls check (0 < min_tool_calls) while passing session-id-present and coverage>=min_coverage; its coverage=1.0 also leaked into slo_report.evidence_coverage and should_approve's evidence_coverage argument as if real evidence existed. Now a missing evidence bundle fails validation on session id, chain count, claim count, evidence count, and coverage simultaneously, and correctly reports zero coverage downstream instead of a fabricated full-coverage value."
+    }
+  ],
+  "compile_risks": "Low. All three fixes only change #[arg(...)] attributes on already-f64-typed struct fields (removing default_value_t makes them clap-required rather than optional; the field types, downstream usages as args.council_confidence/coherence/stability/mean_trust, and every read site are unchanged) and change literal field values inside default_evidence() (types unchanged: Option<String>, usize, usize, usize, f64). No signature, import, trait, or type change. clap::Parser derive already requires a field like this for the pre-existing `action_json: String` (also a plain `#[arg(long)]` with no default), so the same pattern is proven to compile in this exact struct. No other file in the repo references default_evidence(), the CouncilBridgeConfig defaults, or these specific CLI flags (verified by grep across src/, docs/, scripts/, Cargo.toml), so no cross-file caller needs updating."
+}

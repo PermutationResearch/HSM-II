@@ -1,0 +1,105 @@
+{
+  "batch": "b053",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/context_repo.rs:529",
+      "status": "FIXED",
+      "change": "The publisher rejects symlinked context-repos container, repository root, notes root, and note files before publishing their contents.",
+      "invariant": "The lexical root is constructed beneath the configured company home; checks reject a symlink at its context-repos parent, root, notes directory, or final file component.",
+      "note": "The repository root and notes directory are explicitly rejected if symlinks; individual files use symlink_metadata plus O_NOFOLLOW|O_CLOEXEC on Unix and a bounded read."
+    },
+    {
+      "id": "src/company_os/context_repo.rs:180",
+      "status": "DECISION",
+      "change": "Filesystem side effects remain before mutation admission is revalidated; no database transaction or authority lock was held across filesystem I/O.",
+      "invariant": "The authorization decision and filesystem mutation need a defined cross-store atomicity/locking contract; ordinary preflight revalidation still leaves a revocation race after releasing the lock.",
+      "note": "Options: stage writes in an isolated temporary location and define a governed publish/rename protocol, or explicitly accept a narrow time-of-check/time-of-use window and revalidate immediately before finalization. Holding a database lock across blocking filesystem work would introduce pool starvation and cancellation risks."
+    },
+    {
+      "id": "src/company_os/context_repo.rs:235",
+      "status": "FIXED",
+      "change": "The ensure_layout governance insert now propagates failures and returns a database error instead of committing an empty transaction.",
+      "invariant": "Filesystem layout success cannot be reported as fully audited when its sole governance record failed.",
+      "note": "The committed result remains after filesystem side effects, but audit failure is visible to the caller."
+    },
+    {
+      "id": "src/company_os/context_repo.rs:401",
+      "status": "FIXED",
+      "change": "The prior publish is now queried inside the transaction after the company mutation-authority lock and admission revalidation.",
+      "invariant": "Concurrent publishes must observe the preceding committed session head before selecting the row to supersede.",
+      "note": "The same company-wide mutation lock serializes publish writers."
+    },
+    {
+      "id": "src/company_os/context_repo.rs:495",
+      "status": "FIXED",
+      "change": "Ensure, publish, and rollback governance events and provenance now use the actor returned by revalidate_mutation_admission_tx.",
+      "invariant": "Audit attribution must identify the revalidated governed principal, never a hard-coded subsystem or client-supplied identity.",
+      "note": "All three changed mutation paths bind the same actor used for the corresponding action."
+    },
+    {
+      "id": "src/company_os/context_repo.rs:555",
+      "status": "FIXED",
+      "change": "Rollback now reads under the mutation lock, requires the target to be the current live head for its session, and conditionally marks it rolled back only when still live.",
+      "invariant": "Only the latest non-rolled-back publish may be reversed, and one publish cannot be rolled back twice.",
+      "note": "The previous publish row is also read in the same transaction before restoring its memory."
+    },
+    {
+      "id": "src/company_os/context_repo.rs:145",
+      "status": "FIXED",
+      "change": "The manifest contract now explicitly says notes_globs is currently unused and every Markdown file under notes/ is published.",
+      "invariant": "A manifest field must not be presented as active behavior when the publisher ignores it.",
+      "note": "Globbing behavior remains an owner/product decision."
+    },
+    {
+      "id": "src/company_os/context_repo.rs:342",
+      "status": "FIXED",
+      "change": "post_ensure directory/file creation and post_publish repository scanning/reads now run in spawn_blocking helpers before any DB transaction opens.",
+      "invariant": "Synchronous filesystem work must not occupy Tokio executor workers or hold a database connection.",
+      "note": "The existing 400-file and 4 MiB caps remain in the blocking reader."
+    },
+    {
+      "id": "src/company_os/context_repo.rs:344",
+      "status": "FIXED",
+      "change": "WalkDir errors now fail the publish with an explicit error instead of silently omitting paths from the content hash.",
+      "invariant": "A publish hash must not claim complete input when any directory entry could not be read.",
+      "note": "Per-file read and size errors also remain surfaced."
+    },
+    {
+      "id": "src/company_os/context_repo.rs:449",
+      "status": "FIXED",
+      "change": "Memory-admission denial now returns HTTP 409 with code memory_admission_denied, matching the sibling context-map promotion route.",
+      "invariant": "Policy denial is a conflict result, not an internal database failure.",
+      "note": "The denial receipt is still persisted before returning the conflict."
+    },
+    {
+      "id": "src/company_os/context_repo.rs:475",
+      "status": "FIXED",
+      "change": "Changed the supersedes-edge write from RETURNING id/fetch_one plus discard to execute().",
+      "invariant": "A row identifier should only be fetched when a caller consumes it.",
+      "note": "The upsert behavior and transaction remain unchanged."
+    },
+    {
+      "id": "src/company_os/control_plane.rs:403",
+      "status": "FIXED",
+      "change": "eligibility_internal now maps Forbidden to NotAuthorized and BadRequest/NotFound/Conflict to Unavailable with their corresponding details.",
+      "invariant": "Omission reasons must distinguish authority denial from work that is not currently claimable.",
+      "note": "Internal errors continue to propagate as API errors."
+    },
+    {
+      "id": "src/company_os/control_plane/projection.rs:554",
+      "status": "NOT_REPRODUCED",
+      "change": "No code change; freshness remains false for this projection path.",
+      "invariant": "The work row is locked and the projection is read synchronously in the same transaction, so the current response is fresh at evaluated_at.",
+      "note": "A cached or asynchronous caller would need a real freshness calculation before reusing this serialized field."
+    },
+    {
+      "id": "src/company_os/cow_shell_adapter.rs:256",
+      "status": "FIXED",
+      "change": "Added ProcessSpawnFailed and used it for child.output I/O/spawn failures instead of NonZeroExit.",
+      "invariant": "A refusal code must distinguish a process that never produced an exit status from one that ran and exited nonzero.",
+      "note": "Repository-wide rg found no external exhaustive matches of CowShellRefusalCode."
+    }
+  ],
+  "compile_risks": "The final cargo check was attempted but stopped when free disk reached 456 MiB, below the handoff stop threshold of 700 MiB. It had emitted warnings only before interruption; this is not a completed compile result. The new context-repo container check is a synchronous symlink_metadata/type guard. Tests were not run."
+}

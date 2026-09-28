@@ -1,0 +1,49 @@
+{
+  "batch": "b064",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/http_worker/tests.rs:3608",
+      "status": "FIXED",
+      "change": "Replaced manual credential environment cleanup with the existing RestoredEnvVar drop guard for both key variables.",
+      "invariant": "Environment values are restored on normal return and panic; the existing async environment lock remains held for the test.",
+      "note": "No tests were run."
+    },
+    {
+      "id": "src/company_os/http_worker/tests.rs:2200",
+      "status": "FIXED",
+      "change": "Renamed the test to should_reject_terminal_replay_with_mismatched_content.",
+      "invariant": "The name describes the same-identity terminal content mismatch actually exercised by the body.",
+      "note": "Test behavior was not changed."
+    },
+    {
+      "id": "src/company_os/http_worker/tests/personal_recovery_tests.rs:8",
+      "status": "FIXED",
+      "change": "Used RestoredEnvVar guards for the credential key and id instead of tail-only manual cleanup; exposed the existing helper to its sibling test module.",
+      "invariant": "Credential environment is restored during unwinding and remains serialized by the existing lock.",
+      "note": "No tests were run."
+    },
+    {
+      "id": "src/company_os/intelligence_signals.rs:200",
+      "status": "FIXED",
+      "change": "Propagated governance receipt and composed-task link update failures through the transaction.",
+      "invariant": "If this public persistence operation is called, both task receipt and signal linkage must commit with the task.",
+      "note": "Repository search found no current callers; the public function is retained pending owner decision."
+    },
+    {
+      "id": "src/company_os/investor_demo.rs:265",
+      "status": "FIXED",
+      "change": "Aligned supported_tasks and risk_levels with the four workflow IDs actually exposed, including prepare_document and omitting nonexistent actions.",
+      "invariant": "Demo metadata only advertises workflows accepted by validate_workflow and implemented by demo_workflow_output.",
+      "note": "No workflow action behavior changed."
+    },
+    {
+      "id": "src/company_os/markdown_toc.rs:8",
+      "status": "FIXED",
+      "change": "Ignored ATX-like text in fenced code, tracked the opening fence character/length for closing, and required whitespace or line end after heading hashes.",
+      "invariant": "Only CommonMark-style block headings outside matching fenced code blocks enter the outline.",
+      "note": "Fence matching avoids closing a backtick block on a tilde run or a shorter delimiter."
+    }
+  ],
+  "compile_risks": "No compile run in this batch. The TOC parser uses ASCII fence delimiters and only indexes at the ASCII delimiter boundary. No tests were run."
+}

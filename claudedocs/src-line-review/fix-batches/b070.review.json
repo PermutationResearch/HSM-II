@@ -1,0 +1,11 @@
+{
+  "batch": "b070",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/company_os/review_calibration_store.rs:1046","verdict":"OK","note":"The authorization/binding existence query remains before search, while only the chunk-content materialization is skipped on paths that never consume it."},
+    {"id":"src/company_os/rlm_repl.rs:1276","verdict":"OK","note":"DECISION is justified: this executor explicitly rejects interaction without a durable resume owner, and setting waiting would introduce an unsupported continuation contract. The finding is accurately recorded for owner direction."},
+    {"id":"src/company_os/rlm_repl.rs:1679","verdict":"OK","note":"The log now emits the raw zero-based loop index used by the persisted receipt and tool event IDs."},
+    {"id":"src/company_os/run_capability_actions.rs:1129","verdict":"OK","note":"Denial replay is checked transactionally before writing another denial; matching bindings return the original receipt and changed bindings conflict. Existing eligible-action replay handling remains intact."},
+    {"id":"src/company_os/run_capability_grant.rs:36","verdict":"OK","note":"On Unix, O_NOFOLLOW is applied at open and the exact opened regular-file handle is read. Other platforms fail closed rather than using an unprotected reopen-by-path."}
+  ]
+}

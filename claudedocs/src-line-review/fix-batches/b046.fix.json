@@ -1,0 +1,119 @@
+{
+  "batch": "b046",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:2199",
+      "status": "FIXED",
+      "change": "The built-in reranker now reports no rerank when every candidate fails or returns invalid/non-finite scoring text; the caller leaves the original ordering and reranked=false.",
+      "invariant": "A configured reranker must not claim it reranked when the model produced no usable score.",
+      "note": "The embedding model remains a last-resort default; unavailable scoring is explicit in behavior."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:988",
+      "status": "FIXED",
+      "change": "Fingerprint queries, corpus loads, and blocking index builds run outside the process-wide cache mutex; the mutex protects only lookups/inserts. Concurrent same-key misses may duplicate rebuild work.",
+      "invariant": "No tenant may hold the global cache lock while doing database I/O or index construction.",
+      "note": "Both BM25 and dense caches use this short-lock pattern."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:1791",
+      "status": "FIXED",
+      "change": "PPR seed ids are inserted into the graph node set before filler nodes are selected, and filler selection excludes those seeds while respecting the remaining node budget.",
+      "invariant": "Every supplied seed must be present because personalized_pagerank ignores unknown seeds.",
+      "note": "If the unique seed set exceeds the configured node cap, all seeds are kept and the resulting node set can exceed that cap."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:2024",
+      "status": "NEEDS_CROSS_FILE",
+      "change": "Newly synthesized summary titles and excerpts are redacted before insertion. Existing append-only rows created under the same policy version can still contain raw text and cannot be superseded by this file while the version key is unchanged.",
+      "invariant": "A sanitized summary must use a new append-only version key before the prior raw row can be pruned.",
+      "note": "Exact follow-up outside this batch: bump COMMUNITY_POLICY_VERSION in src/company_os/memory_communities.rs to a redaction-aware version, then let this writer create sanitized rows and retention prune the older versions. That file is not owned by b046."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:2173",
+      "status": "FIXED",
+      "change": "External reranker scores are accepted only for ids in the exact submitted candidate slice; the result merger also rejects duplicates and unknown ids.",
+      "invariant": "An external reranker cannot expand the authorized candidate set.",
+      "note": "Final row hydration remains company-scoped in company_memory.rs."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:2454",
+      "status": "FIXED",
+      "change": "Removed the unread weights vector and the unused HSM_MEMORY_RRF_WEIGHT_FTS/_VEC configuration reads; live fusion weights remain in their actual consumers.",
+      "invariant": "Configuration that is not read by the scoring path must not imply control over ranking.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:2764",
+      "status": "FIXED",
+      "change": "Reranking now receives only the budgeted head with fetched text, preserves unreturned head candidates in original order, and appends the untouched tail.",
+      "invariant": "Reranking cannot drop candidates merely because they are outside the text slate or omitted from a partial response.",
+      "note": "Unknown and duplicate reranker ids are filtered before merge."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:122",
+      "status": "FIXED",
+      "change": "Updated the embedding function documentation to describe both Ollama and OpenAI-compatible backends.",
+      "invariant": "The function description must match its backend selection behavior.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:1041",
+      "status": "FIXED",
+      "change": "Added last_used timestamps to BM25 and dense cache entries and evict the least recently used entry by timestamp.",
+      "invariant": "Eviction order must reflect actual cache use, not BTreeMap key ordering.",
+      "note": "Cache locks are not held across the expensive rebuild operations."
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:1483",
+      "status": "FIXED",
+      "change": "Both lexical SQL variants now use the escaped LIKE pattern as a substring fallback alongside full-text matching, while keeping the condition inside the tenant/scope predicates and excluding empty queries.",
+      "invariant": "The bound pattern must affect candidate matching without allowing an empty query to return the full corpus or bypass row filters.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:1925",
+      "status": "FIXED",
+      "change": "Community-node selection prioritizes rows matching the query's full-text terms before using recency as the bounded filler order.",
+      "invariant": "The capped community graph must not be selected solely by UUID order and should include query-relevant rows first.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:2105",
+      "status": "FIXED",
+      "change": "Community relevance scoring strips each leading citation marker before matching query tokens.",
+      "invariant": "Scores must be based on community content, not the repeated `memory` label or UUID fragments.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:2186",
+      "status": "FIXED",
+      "change": "Corrected the reranker documentation: failed candidate scores sort below successful positive scores, and no successful score means no rerank is reported.",
+      "invariant": "Comments must describe the score ordering and fallback behavior actually implemented.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:2394",
+      "status": "FIXED",
+      "change": "The route-plan surface now overrides the caller's surface only for GlobalSynthesis, which requires L0L1 community summaries; other intents honor the requested surface.",
+      "invariant": "Hybrid search and its FTS fallback must honor the same caller-selected surface unless an intent-specific channel requires an override.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:2538",
+      "status": "FIXED",
+      "change": "Raised primary lexical-channel failures from debug to warning while retaining degraded-result behavior.",
+      "invariant": "A failed primary lexical channel must be visible to operators.",
+      "note": ""
+    },
+    {
+      "id": "src/company_os/company_memory_hybrid.rs:2739",
+      "status": "FIXED",
+      "change": "The rerank slate is bounded by route_plan.budgets.rerank_candidates and disabled when that budget is zero.",
+      "invariant": "Reranking may not exceed the route plan's candidate budget.",
+      "note": ""
+    }
+  ],
+  "compile_risks": "Not compiled per-batch. Check SQL grouping/ESCAPE syntax and placeholder binding in both FTS variants, community query $8/$9 bindings, HashSet result merge types, LRU Instant entry construction, and seed/filler SQL types. Tests were not run."
+}

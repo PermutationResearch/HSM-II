@@ -1,0 +1,155 @@
+{
+ "id": "b073",
+ "files": [
+  "src/company_os/tool_catalog.rs",
+  "src/company_os/tool_catalog/reconciliation.rs",
+  "src/company_os/trace2skill_bridge.rs",
+  "src/company_os/trace_derivation_reconciler.rs",
+  "src/company_os/trace_router.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/tool_catalog.rs:2116",
+   "file": "src/company_os/tool_catalog.rs",
+   "line": 2116,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "ON CONFLICT (company_id, name) DO UPDATE SET",
+   "explanation": "If a company already has a `company_tool_sources` row literally named `hsm_native` with a different `kind` or without `config->>'system_owned'='true'` (a name any caller of `create_tool_source` can pick), the `ON CONFLICT ... WHERE` guard is not satisfied, so the UPDATE is skipped, RETURNING yields zero rows, and the subsequent `.fetch_one` fails with a raw `RowNotFound`-style error surfaced as an opaque 500 to `/tools/seed-builtin` instead of a clear conflict message.",
+   "verify_note": "create_tool_source (line 623) lets a caller pick any `name` and any `kind` in {openapi, openapi_http, mcp, custom} plus arbitrary `config`, and uq_company_tool_sources_name is a (company_id, name) unique constraint, so a prior row literally named 'hsm_native' with a mismatched kind or missing config.system_owned defeats the WHERE guard on the ON CONFLICT at line 2116-2120. seed_builtin_tools (line",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/tool_catalog/reconciliation.rs:212",
+   "file": "src/company_os/tool_catalog/reconciliation.rs",
+   "line": 212,
+   "severity": "medium",
+   "category": "security",
+   "code": "descriptor[\"base_url\"] = row.meta.0.get(\"base_url\").cloned().unwrap_or(Value::Null);",
+   "explanation": "`descriptor` is `meta.reconciliation` cloned as an arbitrary `Value`; every other shape violation in this function returns a JSON `CONFLICT` error, but if `reconciliation` is present and non-null yet not a JSON object (e.g. a string, number or array), `serde_json::Value`'s `IndexMut` panics instead of erroring, crashing the request task rather than failing closed like the rest of `validate_pending_row`. No current writer populates `meta.reconciliation` (only this file's own tests do), but the HTTP route is live and nothing stops a future catalog writer from landing this shape.",
+   "verify_note": "reconciliation.rs:205-213: descriptor is an untyped `Value` cloned from row.meta.reconciliation; `.get(\"base_url\")` returns None for any non-object Value (String/Number/Array/Bool), so line 212's `descriptor[\"base_url\"] = ...` runs serde_json's IndexMut, which panics for any non-null, non-object Value (it only auto-promotes Value::Null to an object) instead of returning the CONFLICT errors used ev",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/trace2skill_bridge.rs:133",
+   "file": "src/company_os/trace2skill_bridge.rs",
+   "line": 133,
+   "severity": "medium",
+   "category": "copy-paste",
+   "code": "|| text.contains(\"npm err!\")",
+   "explanation": "Unlike the parallel pnpm branch on the next line (`text.contains(\"pnpm\") && text.contains(\"missing\")`), this disjunct fires on the mere presence of \"npm ERR!\" with no `&& contains(\"missing\")` guard, so any npm failure (network error, 403, peer-dep conflict, permission denied, etc.) gets mislabeled \"missing_script\". This taxonomy feeds the Reflex auto-proposal and the terminal-failure-class ledger, so the mislabel propagates into automated categorization.",
+   "verify_note": "trace2skill_bridge.rs:132-135: `text.contains(\"npm err!\")` (line 133) has no `&& contains(\"missing\")` guard unlike the pnpm disjunct on line 134, and `text` is lowercased in step_output_text (line 25), so any npm stderr (which always starts with the literal \"npm ERR!\" prefix on failure) is classified missing_script regardless of cause. build_error_taxonomy/failure_class_for_trace are live call sit",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/trace2skill_bridge.rs:78",
+   "file": "src/company_os/trace2skill_bridge.rs",
+   "line": 78,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "&& !text.contains(\"exit code 0\")",
+   "explanation": "This fallback failure-text check requires the text NOT contain \"exit code 0\" anywhere; if a multi-step tool output reports one successful sub-step (\"...exit code 0...\") alongside a later nonzero exit code in the same text blob, this term alone would (incorrectly) not flag the step as failed, though in most real outputs another disjunct (e.g. `tool_success == Some(false)` or a numeric `exit_code` field) still catches it.",
+   "verify_note": "Line 77-79's last `failed` disjunct is `text.contains(\"exit code\") && !text.contains(\"exit code 0\") && !text.contains(\"exit code: 0\")`; if the blob contains \"exit code 0\" anywhere (e.g. an earlier successful sub-step) this disjunct goes false regardless of a later nonzero code, exactly as described, though the exit_code and tool_success disjuncts (lines 74-75) independently catch most real cases.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/trace2skill_bridge.rs:152",
+   "file": "src/company_os/trace2skill_bridge.rs",
+   "line": 152,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "|| text.contains(\"endpoint\")",
+   "explanation": "A bare substring match on the word \"endpoint\" (with no error signal required) classifies almost any tool output that merely mentions an endpoint as `stale_endpoint`, and because this check runs before the `timeout` check further down, a genuine timeout whose message happens to mention \"endpoint\" is misclassified as stale rather than as a timeout.",
+   "verify_note": "classify_failure_text (lines 131-160): the stale_endpoint branch's bare `text.contains(\"endpoint\")` (line 152) is checked and returns before the timeout branch (lines 155-156), so any failure text containing both words (e.g. \"request to endpoint ... timed out\") is misclassified as stale_endpoint.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/trace_derivation_reconciler.rs:350",
+   "file": "src/company_os/trace_derivation_reconciler.rs",
+   "line": 350,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "+ LEAST(300, (1 << LEAST(attempt_count, 8))) * interval '1 second'",
+   "explanation": "The outer `LEAST(300, ...)` cap is unreachable dead weight: the inner `LEAST(attempt_count, 8)` already bounds the shift exponent to 8, so `1 << x` never exceeds 256, which is always less than 300. The effective max backoff is silently 256s, not the apparently-intended 300s.",
+   "verify_note": "trace_derivation_reconciler.rs:350: `1 << LEAST(attempt_count, 8)` tops out at 256 for any attempt_count >= 8, so the outer `LEAST(300, ...)` never binds and the real max backoff is 256s, not 300s.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/trace_router.rs:1146",
+   "file": "src/company_os/trace_router.rs",
+   "line": 1146,
+   "severity": "high",
+   "category": "concurrency",
+   "code": "match child.try_wait() {",
+   "explanation": "The training subprocess's stdout/stderr are piped but never read while this loop polls try_wait(); if the python training script writes more than the OS pipe buffer (commonly ~64KB combined) before exiting, it blocks on write and never terminates, so the call just stalls until the timeout fires. The MAX_TRAIN_OUTPUT_BYTES guard a few lines below is therefore unreachable for any script whose output actually needs bounding \u2014 it only ever sees output small enough to have fit in the pipe buffer.",
+   "verify_note": "Confirmed at trace_router.rs:1146-1165: cmd.stdout/stderr are Stdio::piped() but never drained inside the try_wait loop, only collected afterward via wait_with_output(); a script writing more than the OS pipe buffer (well under the 2MB MAX_TRAIN_OUTPUT_BYTES) blocks on write and the loop just idles until trace_router_train_timeout() (10-1800s) fires. Since the deadlock threshold is far below MAX_T",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/trace_router.rs:588",
+   "file": "src/company_os/trace_router.rs",
+   "line": 588,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "_ => (json!({}), None),",
+   "explanation": "This catch-all in route_worker_path treats a genuine database error from active_router_policy identically to \"no active policy configured\": it silently falls back to the empty/unlearned policy with no logging. Unlike log_decision and mirror_decision_on_trace elsewhere in this same file, which log a warning on DB failure, a sustained DB outage here would silently degrade every routing decision with no visible signal.",
+   "verify_note": "Confirmed at trace_router.rs:588: `match active_router_policy(...).await { Ok(Some(..)) => ..., _ => (json!({}), None) }` collapses Ok(None) and any Err(_) into the same silent fallback. log_decision (line ~688) and mirror_decision_on_trace (line ~735) both log `tracing::warn!` on DB failure in this same file, confirming the asymmetry the finding describes.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/trace_router.rs:969",
+   "file": "src/company_os/trace_router.rs",
+   "line": 969,
+   "severity": "medium",
+   "category": "swallowed-error",
+   "code": "let _ = w.flush();",
+   "explanation": "write_trace_export_file discards any error from the final BufWriter flush and still returns the full row count as if every line were durably written. Since small buffered writes may not touch the OS until this flush, a disk error here (e.g. ENOSPC) would make the caller record a successful export with an actually truncated/incomplete file on disk.",
+   "verify_note": "Confirmed at trace_router.rs:969: `let _ = w.flush();` discards the BufWriter's final flush error and the function still returns `Ok((path, count))` (line 970), which record_trace_export_tx then persists as the authoritative row_count. Since writeln! into a BufWriter can succeed into the userspace buffer before any OS-level write, a flush failure (e.g. ENOSPC) silently yields a truncated file repo",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/trace_router.rs:1157",
+   "file": "src/company_os/trace_router.rs",
+   "line": 1157,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "Ok(None) => std::thread::sleep(Duration::from_millis(100)),",
+   "explanation": "This synchronous poll-and-sleep loop runs directly inside the async fn train_and_propose_from_export, which is invoked from the async automation-job handler (run_trace_router_train_job in http_ops.rs) without tokio::task::spawn_blocking. A single stuck or slow training run can therefore occupy a Tokio worker thread for up to the full configured timeout (up to 1800s).",
+   "verify_note": "Confirmed: train_and_propose_from_export is `pub async fn` (line 1071) and calls the sleep-polling run_trace_router_train synchronously with no spawn_blocking (line ~1105); http_ops.rs's run_trace_router_train_job (line 4618) awaits it directly and is itself invoked with `.await` from process_due_automation_jobs (http_ops.rs:4494-4518), which runs on the shared Tokio runtime with no spawn_blocking",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/trace_router.rs:1974",
+   "file": "src/company_os/trace_router.rs",
+   "line": 1974,
+   "severity": "medium",
+   "category": "security",
+   "code": "let (path, count) = write_trace_export_file(pool, company_id, days)",
+   "explanation": "post_export_traces writes a JSONL export of up to 5000 traces' full context_snapshot to local disk before admission.require_company and the SCOPE_TRACE_PROMOTION authority revalidation (lines 1978-1991) run. If that later revalidation fails (e.g. the token lacks the trace-promotion scope), the request errors out but the sensitive export file has already been persisted with no governance receipt ever recorded for it.",
+   "verify_note": "Confirmed at trace_router.rs:1974-2001 (code even comments 'File writing happens first...outside any transaction'): write_trace_export_file (LIMIT 5000 rows including full context_snapshot, http_ops.rs/trace_router.rs:852-970) runs and creates the file before admission.require_company and revalidate_mutation_admission_tx run; lock_mutation_authority_tx (http_ops.rs:2007-2052) only takes advisory l",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/trace_router.rs:778",
+   "file": "src/company_os/trace_router.rs",
+   "line": 778,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "(\"thin_local\".into(), \"outcome_default\")",
+   "explanation": "Given tools = tool_step_count.max(total_tool_calls as i32) is always non-negative at the function's only call site, the three preceding branches (success&&tools==0, tools>0, outcome!=success) already exhaust every reachable combination, so this final fallback arm of label_from_unified_record can never execute.",
+   "verify_note": "Confirmed by exhaustive case analysis of trace_router.rs:759-777: tools = tool_step_count.max(total_tool_calls as i32) is >=0 at the sole production call site (line 921) because tool_step_count is a non-negative `.count() as i32`; branch 1 handles tools==0 && success, branch 2 handles tools>0, branch 3 handles outcome!=success, which together exhaust every (outcome, tools>=0) pair, leaving the lin",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/trace_router.rs:1734",
+   "file": "src/company_os/trace_router.rs",
+   "line": 1734,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "if body.evaluation_run_id == body.canary_run_id {",
+   "explanation": "The two preceding require_trace_router_eval_tx calls already require the same eval run's stored summary.evaluation_kind to equal \"held_out\" and then \"bounded_canary\" respectively; one eval_runs row can never satisfy both literal values at once, so if the two ids were equal one of those two calls would already have failed. This explicit \"distinct canary required\" guard can therefore never fire.",
+   "verify_note": "Confirmed: require_trace_router_eval_tx (lines 1289-1350) requires `summary.get(\"evaluation_kind\") == Some(kind)` for the exact `run_id` queried, called first with \"held_out\" for evaluation_run_id then \"bounded_canary\" for canary_run_id (lines 1714-1731). A single company_eval_runs row has one evaluation_kind value, so if evaluation_run_id == canary_run_id the second call must fail wherever the fi",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

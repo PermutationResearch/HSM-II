@@ -1,0 +1,20 @@
+{
+  "batch": "b107",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/tools/web_search.rs:478","verdict":"OK","note":"Unparseable/no-result DuckDuckGo responses now error instead of becoming an apparently real sourced hit."},
+    {"id":"src/tools/web_search.rs:370","verdict":"OK","note":"The supplied crawl URL is parsed and validated before reaching the Cloudflare backend; malformed and blocked destinations return a visible error."},
+    {"id":"src/tools/web_search.rs:37","verdict":"OK","note":"The unused incomplete Default implementation is removed; live backend selection remains in WebSearchTool::new."},
+    {"id":"src/tools/web_search.rs:482","verdict":"OK","note":"The query-recovery code disappeared with the fabricated fallback; parse errors no longer infer a query from response HTML."},
+    {"id":"src/transaction_layer.rs:10","verdict":"OK","note":"DECISION is appropriate for the publicly re-exported types; absence of internal callers does not prove downstream API is unused."},
+    {"id":"src/tui_agent_hub.rs:67","verdict":"OK","note":"DECISION is appropriate because the public drawing module is dormant and not compiled; deleting or activating it changes product/API scope."},
+    {"id":"src/tui_agent_hub.rs:138","verdict":"OK","note":"The hard-coded count exists only in the dormant module, and the record makes its treatment contingent on the owner decision to activate or remove that UI."},
+    {"id":"src/tui_codex_style.rs:329","verdict":"INCOMPLETE","note":"The initial chars().count() repair handles UTF-8 byte length but still counts an emoji as one column even when it renders two columns.","repair":"Use Ratatui Line::width() to calculate terminal display columns for wide and combining Unicode text."},
+    {"id":"src/typedb/agent_graph.rs:35","verdict":"OK","note":"The public typedb writer is a legitimate DECISION because the undeclared module and missing driver cannot be activated by a safe local edit."},
+    {"id":"src/typedb/client.rs:14","verdict":"OK","note":"The client follows the same whole-subsystem decision and should not be deleted independently."},
+    {"id":"src/typedb/memory_graph.rs:33","verdict":"OK","note":"The public graph API follows the typedb module/dependency decision."},
+    {"id":"src/typedb/mod.rs:56","verdict":"OK","note":"The module is indeed undeclared and the typedb driver dependency is absent; the record offers integration versus deliberate retirement, rather than claiming the subsystem is live."},
+    {"id":"src/typedb/promise_graph.rs:48","verdict":"OK","note":"The public graph API follows the typedb module/dependency decision."},
+    {"id":"src/typedb/schema.rs:181","verdict":"OK","note":"Schema application is unreachable and properly follows the typedb integration/retirement decision."}
+  ]
+}

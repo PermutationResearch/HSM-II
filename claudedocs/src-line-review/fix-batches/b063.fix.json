@@ -1,0 +1,63 @@
+{
+  "batch": "b063",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/http_worker.rs:106",
+      "status": "FIXED",
+      "change": "Worker-skill refusal codes now map to accurate user-facing messages, with a safe generic fallback.",
+      "invariant": "The SQL refusal prefix continues carrying the stable machine code while the HTTP message describes that code's cause.",
+      "note": "Existing status and code fields are unchanged."
+    },
+    {
+      "id": "src/company_os/http_worker.rs:1616",
+      "status": "DECISION",
+      "change": "No local string-matching change made; reliable classification requires the migration-owned SQL function to raise stable distinct SQLSTATEs or structured details.",
+      "invariant": "Business refusals must remain distinguishable from infrastructure failures without coupling to mutable error prose.",
+      "note": "Option: migration assigns separate stable SQLSTATEs for revoked and stale-base refusals, then Rust maps those codes; otherwise keep generic fail-closed lookup error."
+    },
+    {
+      "id": "src/company_os/http_worker.rs:2701",
+      "status": "FIXED",
+      "change": "Allowed missing host_model_binding only for the persisted compatibility schema v1; all other missing-binding envelopes fail closed.",
+      "invariant": "The settlement compatibility condition matches NativeWorkerExecutionEnvelope::validate's explicit v1 exception.",
+      "note": "Present bindings are still validated before receipt generation."
+    },
+    {
+      "id": "src/company_os/http_worker.rs:2735",
+      "status": "FIXED",
+      "change": "Only nonnegative token counts contribute to totals or mark the respective count as known.",
+      "invariant": "Malformed negative token values are excluded, matching cost_usd validation.",
+      "note": "Valid zero values remain known zeroes."
+    },
+    {
+      "id": "src/company_os/http_worker.rs:5383",
+      "status": "FIXED",
+      "change": "Resumed runs now restore workflow_definition_refs from their persisted execution envelope before selecting state-first execution context.",
+      "invariant": "A resumed worker reuses the original catalog decision bound into its execution envelope.",
+      "note": "Fresh runs continue resolving refs from current task capabilities."
+    },
+    {
+      "id": "src/company_os/http_worker.rs:4030",
+      "status": "FIXED",
+      "change": "HSM_CODEGRAPH_ENABLED now trims and case-folds values and disables for 0, false, no, or off.",
+      "invariant": "Feature-flag parsing matches the other worker flags in this module; missing env retains enabled default.",
+      "note": "No environment variable behavior changed for unset or other truthy values."
+    },
+    {
+      "id": "src/company_os/http_worker.rs:7846",
+      "status": "FIXED",
+      "change": "Replaced unchecked i32 cast with checked conversion that saturates above i32::MAX.",
+      "invariant": "Persisted latency_ms remains nonnegative and cannot wrap after long runs.",
+      "note": "No database type change was required."
+    },
+    {
+      "id": "src/company_os/http_worker.rs:8045",
+      "status": "FIXED",
+      "change": "Governance-event append errors at task completion and adjacent worker terminal/refusal event writes now emit contextual warning logs.",
+      "invariant": "Best-effort activity/governance projections remain visible when persistence fails.",
+      "note": "The durable worker terminal settlement path is unchanged."
+    }
+  ],
+  "compile_risks": "No compile run in this batch. The handbook refusal classification remains a DECISION pending a migration-owned stable error code. No tests were run."
+}

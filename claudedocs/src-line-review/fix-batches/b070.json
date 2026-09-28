@@ -1,0 +1,66 @@
+{
+ "id": "b070",
+ "files": [
+  "src/company_os/review_calibration_store.rs",
+  "src/company_os/rlm_repl.rs",
+  "src/company_os/run_capability_actions.rs",
+  "src/company_os/run_capability_grant.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/review_calibration_store.rs:1046",
+   "file": "src/company_os/review_calibration_store.rs",
+   "line": 1046,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "handbook_revision_chunks_tx(&mut auth, scope).await?;",
+   "explanation": "In get_handbook_revision_search, handbook_revision_chunks_tx is called twice (lines 1046 and 1077) purely for its side-effect NOT_FOUND check; each call executes a full SELECT of chunk_index/content/content_digest for every chunk of the revision and the returned Vec is discarded both times. This is a real (non-trivial) DB read whose result is computed and never used, run twice per search request; only the elsewhere-used variant in post_handbook_revision_index (line ~954) actually consumes the chunks.",
+   "verify_note": "Confirmed exactly: handbook_revision_chunks_tx (defined lines 822-855) does an EXISTS bound-check then unconditionally fetches chunk_index/content/content_digest for every chunk via company_handbook_chunks(), returning a Vec. Lines 1046 and 1077 in get_handbook_revision_search call it and discard the Vec with no let-binding (confirmed via grep, only 3 call sites total in src/crates/tests/benches);",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/rlm_repl.rs:1276",
+   "file": "src/company_os/rlm_repl.rs",
+   "line": 1276,
+   "severity": "medium",
+   "category": "dead-code",
+   "code": "run_status == \"waiting\",",
+   "explanation": "Nothing in execute_rlm_step_loop ever sets run_status to the literal \"waiting\" \u2014 the only place that observes an interaction (exec.status == \"waiting_for_interaction\", line ~1242) immediately converts it to run_status = \"error\" and breaks. So this comparison is always false, the \"waiting\" arm of classify_rlm_terminal is unreachable from this call site, and the RLM REPL backend can never actually surface a \"waiting\" run outcome even though settle_rlm_worker_run, its SQL, migrations, and several unit/sqlx tests are fully built to handle a \"waiting\" RlmWorkerRun.",
+   "verify_note": "Quoted code matches line 1276 exactly. run_status is initialized to \"error\" (line 915) and every in-loop assignment is either \"error\" or classify_rlm_terminal(..., false) (line ~1231-1236, waiting hardcoded false), and the waiting_for_interaction branch (line 1242) explicitly forces run_status=\"error\" -- so run_status can never equal \"waiting\" when line 1276 evaluates it, making that arm dead; set",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/rlm_repl.rs:1679",
+   "file": "src/company_os/rlm_repl.rs",
+   "line": 1679,
+   "severity": "low",
+   "category": "misleading",
+   "code": "step + 1,",
+   "explanation": "rlm_executor_step_log prints a 1-based \"step=\" number for the human-readable log_append, while the persisted step receipt (rlm_step_receipt_payload, same `step`) and the ToolCall/ToolResult event call_ids (emit_rlm_step_tool_events, format!(\"rlm-step-{step}-tool-{index}\")) for that exact same loop iteration use the raw 0-based `step`; correlating a log line against its own receipt or tool-call ids is off by one.",
+   "verify_note": "Quoted code matches line 1679 exactly inside rlm_executor_step_log's format!, which prints step+1 (1-based) for the same loop iteration whose rlm_step_receipt_payload(step,...) call (~line 1160) and emit_rlm_step_tool_events tool-call ids format!(\"rlm-step-{step}-tool-{index}\") (~line 1404) both use the raw 0-based `step` from `for step in 0..max_steps` (line 917) -- a genuine off-by-one between t",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/run_capability_actions.rs:1129",
+   "file": "src/company_os/run_capability_actions.rs",
+   "line": 1129,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let receipt_id = insert_run_capability_action_receipt(",
+   "explanation": "Unlike the eligible-action path a few lines below (the `existing` governance_events lookup at lines 1167-1227, which detects a prior decision for the same action_id and returns an idempotent replay), this ineligible/denied branch always inserts a brand-new `run_capability_action_denied` receipt on every call, so a caller that retries the same denied action_id (e.g. after a timeout) accumulates duplicate audit rows with a changing receipt_event_id instead of replaying the original decision.",
+   "verify_note": "Code matches exactly at line 1129: the Err(reason)/ineligible branch unconditionally calls insert_run_capability_action_receipt and returns, entirely bypassing the governance_events idempotent-replay lookup ('existing', lines ~1167-1227) that only runs after a successful eligible_action match. Since body.action_id is a client-supplied idempotency key reused across retries (per the surrounding door",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/run_capability_grant.rs:36",
+   "file": "src/company_os/run_capability_grant.rs",
+   "line": 36,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "let value = std::fs::read_to_string(path)",
+   "explanation": "The preceding `symlink_metadata`/`is_symlink()` check (lines 31-35) validates the path, but the file is then reopened by the same path here rather than read from an already-checked handle; an attacker able to write into the key file's directory can swap it for a symlink between the two calls (TOCTOU), defeating the exact protection this check exists to provide for the run-capability signing key.",
+   "verify_note": "Code matches exactly: symlink_metadata/is_symlink() at lines 31-35 stats the path by name, then std::fs::read_to_string(path) at line 36 reopens the same path fresh rather than reading via the already-checked handle (e.g. an fstat'd File), a textbook TOCTOU (CWE-367) that lets an attacker with write access to the key file's directory swap in a symlink between the two calls. This defeats the specif",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

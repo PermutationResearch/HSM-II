@@ -1,0 +1,86 @@
+{
+ "id": "b080",
+ "files": [
+  "src/company_os/workspace_catalog.rs",
+  "src/company_os/workspace_effect.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/workspace_catalog.rs:4067",
+   "file": "src/company_os/workspace_catalog.rs",
+   "line": 4067,
+   "severity": "high",
+   "category": "security",
+   "code": "let resp = client.get(spec_url).send().await.map_err(|_| {",
+   "explanation": "import_openapi_template makes the server issue an outbound GET to a caller-supplied spec_url with no scheme/host allowlist and no block on private/link-local/metadata addresses, and the platform's own mutation-gate inventory (src/company_os/http_ops.rs:1924) explicitly marks this route as having an external_effect while exempting it from company-scoped mutation authority. Any caller who can reach this endpoint can make the platform fetch internal-only hosts (e.g. a cloud metadata service or an internal admin endpoint) and have the parsed response (operation ids, summaries) returned to them \u2014 a classic SSRF.",
+   "verify_note": "workspace_catalog.rs:4067 does `client.get(spec_url).send()` on a raw reqwest::Client with no SSRF guard, while a parallel module (openapi_connector.rs) explicitly validates spec_url/base_url against RFC-1918/link-local before fetching -- proving a hardened path exists and this one bypasses it. http_ops.rs's NON_MUTATING_ADMISSION_ROUTES const (confirmed at line ~1924) lists the exact route `/api/",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workspace_catalog.rs:1993",
+   "file": "src/company_os/workspace_catalog.rs",
+   "line": 1993,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "skill.body.chars().take(remain).collect::<String>()",
+   "explanation": "max_body_bytes/emitted_body_bytes/remain are all byte budgets (compared against skill.body.len(), which is a byte count), but the truncation itself takes `remain` characters via .chars().take(remain), not bytes. For skill bodies with multi-byte UTF-8 text (accented French, emoji, etc.) this can emit up to ~4x the intended byte budget, defeating the max_body_bytes cap the endpoint advertises.",
+   "verify_note": "Line 1993 confirmed verbatim; max_body_bytes/emitted_body_bytes/remain are all byte counts compared against skill.body.len() (bytes), but the truncation branch calls `.chars().take(remain)` which counts characters, so multi-byte UTF-8 bodies can emit up to ~4x the intended byte budget for that entry.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workspace_catalog.rs:3600",
+   "file": "src/company_os/workspace_catalog.rs",
+   "line": 3600,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": ".unwrap_or(inferred_profile_row(pool, company_id).await?);",
+   "explanation": "unwrap_or (not unwrap_or_else) eagerly evaluates and awaits inferred_profile_row on every call regardless of whether fetch_optional returned Some, so this endpoint runs two extra queries even when a company_profiles row already exists. Worse, if inferred_profile_row itself errors (e.g. the companies row is momentarily unreachable), the whole handler fails with that error even though a perfectly valid stored profile was already fetched.",
+   "verify_note": "Line 3600 confirmed verbatim; `Option::unwrap_or(x)` eagerly evaluates its argument, so `inferred_profile_row(...).await?` (two extra queries, confirmed at lines 3251-3257, and a `?` that propagates its own errors) runs on every call regardless of whether fetch_optional returned Some.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workspace_catalog.rs:4515",
+   "file": "src/company_os/workspace_catalog.rs",
+   "line": 4515,
+   "severity": "medium",
+   "category": "copy-paste",
+   "code": ".unwrap_or(inferred_profile_row(pool, company_id).await?);",
+   "explanation": "Identical bug to get_workflow_packs (workspace_catalog.rs:3600), copy-pasted into get_operator_inbox: unwrap_or unconditionally awaits the fallback query, always paying for two extra DB round-trips and letting a transient error in the fallback override an already-successful profile fetch.",
+   "verify_note": "Line 4515 in get_operator_inbox is byte-for-byte the same `.unwrap_or(inferred_profile_row(pool, company_id).await?)` construct as line 3600 in get_workflow_packs, confirming the identical eager-evaluation bug is duplicated in a second handler.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workspace_catalog.rs:3257",
+   "file": "src/company_os/workspace_catalog.rs",
+   "line": 3257,
+   "severity": "low",
+   "category": "swallowed-error",
+   "code": ".unwrap_or(0);",
+   "explanation": "A failed COUNT(*) of active agents is silently treated as 0 rather than surfaced as an error, which skews the size_tier inference (agents_total <= 4 => \"solo\") to the smallest tier on a transient DB failure instead of failing the request.",
+   "verify_note": "Line 3257 confirmed verbatim inside inferred_profile_row: `fetch_one(pool).await.unwrap_or(0)` for the active-agents COUNT(*), and the very next lines (3258-3264) map `agents_total <= 4` to `\"solo\"`, so a transient DB error silently biases size_tier to the smallest tier instead of failing; low severity matches the original since it only skews an inferred tier label, not persisted data.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workspace_effect.rs:941",
+   "file": "src/company_os/workspace_effect.rs",
+   "line": 941,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"bytes\": metadata.len(),",
+   "explanation": "In execute_read's non-UTF8 branch, the reported byte count comes from metadata() captured before the read instead of bytes.len(), the actual number of bytes just read and base64-encoded (which the UTF-8 branch above correctly uses). If the file's size changes in the gap between the stat and the read, the reported 'bytes' field would not match the encoded content.",
+   "verify_note": "Confirmed at workspace_effect.rs:923-943: the UTF-8 branch reports bytes.len() (935) while the non-UTF8 branch reports metadata.len() (941), where metadata is symlink_metadata captured at line 928 before digest_file's fs::read at line 929 -- a real stat-vs-read mismatch source, though it needs a concurrent file-size change in a narrow window to actually diverge.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/workspace_effect.rs:1275",
+   "file": "src/company_os/workspace_effect.rs",
+   "line": 1275,
+   "severity": "low",
+   "category": "copy-paste",
+   "code": "let post_digest = hsm_hashline::file_digest(&source_bytes);",
+   "explanation": "post_digest is computed from the same source_bytes variable as source_digest on the line above, duplicating the same call under a different name rather than reflecting anything about the file's post-rename state. It is correct only because fs::rename never changes file bytes; the duplicate computation is dead weight and would silently report the wrong post digest if that assumption ever changed.",
+   "verify_note": "Confirmed at workspace_effect.rs:1274-1275: source_digest and post_digest are both hsm_hashline::file_digest(&source_bytes), a literal duplicate call on the same variable after an fs::rename that doesn't touch bytes, so it is currently correct but genuinely dead-weight copy-paste as described.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

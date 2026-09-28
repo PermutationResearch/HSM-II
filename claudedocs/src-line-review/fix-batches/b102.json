@@ -1,0 +1,109 @@
+{
+ "id": "b102",
+ "files": [
+  "src/tools/calculation_tools.rs",
+  "src/tools/coding_primitives_tools.rs",
+  "src/tools/company_goal_tools.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/tools/calculation_tools.rs:62",
+   "file": "src/tools/calculation_tools.rs",
+   "line": 62,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "if let Some(pos) = self.find_operator(expr, '-') {",
+   "explanation": "find_operator returns the FIRST '-' at top level, so a chain like \"10-3-4\" is split as 10-(3-4)=11 instead of the correct left-associative (10-3)-4=3; a leading unary minus makes it worse, e.g. \"-3-5\" negates the whole remainder and returns 2 instead of -8. Subtraction is not associative, so first-occurrence splitting silently gives wrong arithmetic results for any expression with two or more top-level '-' operators.",
+   "verify_note": "find_operator (calculation_tools.rs:217-229) scans left-to-right and returns the FIRST top-level '-', so parse_expression splits right-associatively: '10-3-4' -> left='10', right='3-4'=-1, giving 10-(-1)=11 instead of 3. The unary-minus branch (pos==0) compounds this: '-3-5' -> -(3-5)=2 instead of -8. CalculatorTool is registered live at src/tools/mod.rs:1516.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/calculation_tools.rs:80",
+   "file": "src/tools/calculation_tools.rs",
+   "line": 80,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "if let Some(pos) = self.find_operator(expr, '/') {",
+   "explanation": "Same first-occurrence splitting bug as the subtraction branch: \"20/5/2\" is parsed as 20/(5/2)=8 instead of the correct left-associative (20/5)/2=2. Division is not associative, so any expression with two or more top-level '/' operators produces a silently wrong numeric result.",
+   "verify_note": "Same first-occurrence splitting via find_operator applies to '/': '20/5/2' -> left='20', right=parse('5/2')=2.5, giving 20/2.5=8 instead of the correct (20/5)/2=2. Verified by tracing find_operator's left-to-right scan at calculation_tools.rs:217-229.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/calculation_tools.rs:589",
+   "file": "src/tools/calculation_tools.rs",
+   "line": 589,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "format!(\"{:016x}\", hasher.finish())",
+   "explanation": "HashTool::md5 (used for both the \"md5\" and \"simple\" algorithm options) does not compute MD5 at all; it hashes with std::collections::hash_map::DefaultHasher, a non-cryptographic, unspecified-algorithm hasher (SipHash) whose output is not interoperable with real MD5 and is not even guaranteed stable across Rust versions. Any caller comparing this against an externally computed MD5 (integrity check, dedup key, etc.) will get a value that looks like a hash but is not the algorithm it claims to be.",
+   "verify_note": "HashTool::md5 (line 582-590) hashes with std::collections::hash_map::DefaultHasher (SipHash) and the code's own comment admits 'Simple hash - for production, use proper md5 crate'; execute() dispatches both 'md5' and 'simple' algorithm options to this function (line 630-ish), and HashTool is registered live at mod.rs:1520.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/calculation_tools.rs:599",
+   "file": "src/tools/calculation_tools.rs",
+   "line": 599,
+   "severity": "medium",
+   "category": "copy-paste",
+   "code": "format!(\"{:016x}{:016x}\", hasher.finish(), hasher.finish())",
+   "explanation": "Hasher::finish() is a &self accessor that does not mutate state, so calling it twice on the same hasher without an intervening write returns the identical u64 both times, making the two halves of the \"sha256\" output byte-for-byte identical rather than two distinct pieces of hash material. This compounds the already-fake sha256_simple implementation by giving it even less entropy (64 bits duplicated) than a naive doubling would suggest.",
+   "verify_note": "sha256_simple (line 592-600) calls hasher.finish() twice with no intervening .hash() write in between; Hasher::finish(&self) is non-mutating so both {:016x} halves are byte-for-byte identical, exactly as claimed.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/calculation_tools.rs:170",
+   "file": "src/tools/calculation_tools.rs",
+   "line": 170,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "if expr.starts_with(\"e\") {",
+   "explanation": "Any leaf token that starts with the letter 'e' (a typo, a stray identifier) silently returns the constant e instead of failing with \"Cannot parse expression\", masking malformed input as a valid numeric result.",
+   "verify_note": "Line 170 `if expr.starts_with(\"e\")` (after lowercasing/whitespace-stripping in safe_eval) matches any leaf token beginning with 'e' -- e.g. a typo'd identifier -- and silently returns std::f64::consts::E instead of falling through to the 'Cannot parse expression' error at line 172-173.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/calculation_tools.rs:881",
+   "file": "src/tools/calculation_tools.rs",
+   "line": 881,
+   "severity": "low",
+   "category": "misleading",
+   "code": "diff, minutes, hours, days",
+   "explanation": "minutes/hours/days are derived from seconds = diff.abs(), but the displayed/returned \"seconds\" value is the raw signed diff, so for a negative interval the output mixes a negative seconds figure with positive minutes/hours/days (e.g. \"-3661 seconds (61 minutes, 1 hours, 0 days)\"), which is internally inconsistent and confusing.",
+   "verify_note": "calculation_tools.rs:864-881: seconds=diff.abs() feeds minutes/hours/days, but the format string's first placeholder and the 'seconds' metadata field both use the raw signed diff, so a negative interval prints e.g. '-3661 seconds (61 minutes, 1 hours, 0 days)' -- confirmed exactly as described, cosmetic only.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/coding_primitives_tools.rs:37",
+   "file": "src/tools/coding_primitives_tools.rs",
+   "line": 37,
+   "severity": "medium",
+   "category": "security",
+   "code": "fn safe_workspace_path(raw: &str) -> Result<PathBuf, String> {",
+   "explanation": "The guard only rejects absolute paths and literal \"..\" path components textually; it never canonicalizes or checks for symlinks, so a symlink planted inside the workspace (e.g. \"link -> /etc\") lets edit_preview_create/edit_resolve_apply read or write outside the intended tree despite passing this check.",
+   "verify_note": "safe_workspace_path (line 37-46) only rejects absolute paths and literal '..' components; it never canonicalizes, and the returned path is used directly by tokio::fs::read_to_string/write in edit_preview_create/edit_resolve_apply (lines 508-620) with no symlink check. Raising to medium (from low) because file_revision.rs elsewhere in the same crate explicitly guards against symlinks ('publication ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/coding_primitives_tools.rs:606",
+   "file": "src/tools/coding_primitives_tools.rs",
+   "line": 606,
+   "severity": "low",
+   "category": "concurrency",
+   "code": "if let Err(err) = tokio::fs::write(&path, next).await {",
+   "explanation": "edit_resolve_apply reads the file, verifies its hash, computes `next` from that in-memory content, and only then writes; a concurrent writer that modifies the file in the window between the read and this write is silently clobbered because the write is not conditioned on the file still matching the hash at write time.",
+   "verify_note": "EditResolveApplyTool (lines 581-616) reads content, verifies current_sha256==expected_sha256, computes `next` in memory, then writes at line 606 with no re-check or atomic compare-and-swap against the file's state at write time -- a genuine TOCTOU window, though narrow and requiring a concurrent external writer to the same path.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/company_goal_tools.rs:168",
+   "file": "src/tools/company_goal_tools.rs",
+   "line": 168,
+   "severity": "low",
+   "category": "magic-constant",
+   "code": "let text: String = text.chars().take(MAX_BODY_BYTES).collect();",
+   "explanation": "MAX_BODY_BYTES (1024*1024) is documented and named as a byte bound but is applied via chars().take(), so multi-byte UTF-8 response bodies can retain up to ~4x the intended byte budget before this truncation kicks in.",
+   "verify_note": "MAX_BODY_BYTES = 1024*1024 (line 16) is named/sized as a byte bound but applied via `text.chars().take(MAX_BODY_BYTES)` at line 168, which counts Unicode scalar values, not bytes, so a body of 4-byte UTF-8 chars can retain up to ~4x the intended byte budget.",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

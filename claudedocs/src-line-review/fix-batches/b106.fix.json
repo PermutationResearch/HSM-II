@@ -1,0 +1,105 @@
+{
+  "batch": "b106",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/tools/schema_catalog_tools.rs:76",
+      "status": "FIXED",
+      "change": "Percent-encode company_id in every schema catalog and SQL route URL path.",
+      "invariant": "Caller-provided path delimiters remain encoded as one path segment; query values continue to be encoded separately.",
+      "note": "Applied to all five occurrences in this batch file."
+    },
+    {
+      "id": "src/tools/secret_scanner.rs:212",
+      "status": "FIXED",
+      "change": "Read each matched source line and fingerprint its trimmed content with the detector name rather than its unique location.",
+      "invariant": "Same detector and same normalized line collide across files; unreadable/changed lines skip dedup rather than hashing a location.",
+      "note": ""
+    },
+    {
+      "id": "src/tools/secret_scanner.rs:127",
+      "status": "FIXED",
+      "change": "Parse database URL userinfo and flag only a nonempty password after a colon before the @ delimiter.",
+      "invariant": "Username-only userinfo and empty passwords are not treated as credentials.",
+      "note": ""
+    },
+    {
+      "id": "src/tools/security.rs:562",
+      "status": "FIXED",
+      "change": "Resolve nonexistent relative paths to an absolute lexical path before comparing against the home directory.",
+      "invariant": "New paths under home can be checked against sensitive-directory rules without requiring the leaf to exist.",
+      "note": ""
+    },
+    {
+      "id": "src/tools/system_tools.rs:126",
+      "status": "FIXED",
+      "change": "Use one redaction helper for env get and list; redact sensitive variable names, opaque token-shaped values, and shared secret-scanner matches.",
+      "invariant": "Environment values classified as secrets are not returned verbatim through either read path; non-sensitive variables remain visible.",
+      "note": "The helper also covers names such as AWS_SECRET_ACCESS_KEY even when the value does not match a content signature."
+    },
+    {
+      "id": "src/tools/system_tools.rs:711",
+      "status": "FIXED",
+      "change": "Skip search glob entries rejected by deny_untrusted_workspace_path before reading or returning them.",
+      "invariant": "Sensitive/untrusted workspace paths cannot be read through recursive file search.",
+      "note": ""
+    },
+    {
+      "id": "src/tools/system_tools.rs:987",
+      "status": "FIXED",
+      "change": "Resolve archive output and every input file through the shared tool path resolver before invoking zip/tar.",
+      "invariant": "Paths are checked against the active workspace and existing sensitive-path policy.",
+      "note": ""
+    },
+    {
+      "id": "src/tools/system_tools.rs:117",
+      "status": "FIXED",
+      "change": "Reject mutations to security-control environment variables even after the normal env-set approval gate.",
+      "invariant": "An approved env mutation must not disable the same sandbox/egress controls that govern later tool calls.",
+      "note": "The tool now blocks HSM_ALLOW_*, HSM_UNSAFE_*, HSM_BASH_*, HSM_DOCKER_BASH*, HSM_SUBPROCESS_*, HSM_THREAD_WORKSPACE* controls and named sensitive-path overrides before applying any part of a set request."
+    },
+    {
+      "id": "src/tools/system_tools.rs:263",
+      "status": "FIXED",
+      "change": "Route df through tokio_tool_cmd so it receives the shared minimal subprocess environment.",
+      "invariant": "df does not inherit arbitrary process environment values.",
+      "note": ""
+    },
+    {
+      "id": "src/tools/system_tools.rs:830",
+      "status": "FIXED",
+      "change": "Inspect archive member types and reject any symlink member before extraction.",
+      "invariant": "Archives that cannot be listed safely fail closed; symlink entries are not passed to extractors.",
+      "note": ""
+    },
+    {
+      "id": "src/tools/text_tools.rs:56",
+      "status": "FIXED",
+      "change": "Return an explicit error when regex=true because no regex engine is implemented.",
+      "invariant": "Callers are not told a literal split/join performed regex matching.",
+      "note": "No new dependency was introduced."
+    },
+    {
+      "id": "src/tools/text_tools.rs:66",
+      "status": "FIXED",
+      "change": "Report the first-occurrence count when all=false and full non-overlapping match count when all=true.",
+      "invariant": "Metadata count matches the replacement operation's cardinality.",
+      "note": ""
+    },
+    {
+      "id": "src/tools/text_tools.rs:557",
+      "status": "FIXED",
+      "change": "Read context (default 3) and retain only changed lines plus that many surrounding output lines, marking omitted gaps.",
+      "invariant": "Changing context changes the number of unchanged surrounding lines included.",
+      "note": "The context filter applies after line comparison; unchanged inputs retain the prior full unchanged rendering."
+    },
+    {
+      "id": "src/tools/web_run_transport.rs:112",
+      "status": "FIXED",
+      "change": "Validate the operator-configured endpoint using TrustedInfrastructure before sending and disable redirects.",
+      "invariant": "Malformed/credential-bearing endpoints fail before request; redirects cannot retarget an approved initial endpoint.",
+      "note": ""
+    }
+  ],
+  "compile_risks": "No public tool interface changes. Archive commands receive an explicit end-of-options marker. Compile checkpoint pending."
+}

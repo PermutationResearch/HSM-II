@@ -1,0 +1,71 @@
+{
+  "batch": "b035",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/company_os/agent_runtime.rs:149",
+      "verdict": "OK",
+      "note": "The runtime default scan now matches LlmClient::slots_from_env order."
+    },
+    {
+      "id": "src/company_os/agent_runtime.rs:43",
+      "verdict": "OK",
+      "note": "Health uses OLLAMA_URL and the exact localhost default observed in the runtime client."
+    },
+    {
+      "id": "src/company_os/agent_runtime.rs:136",
+      "verdict": "OK",
+      "note": "An empty env override now falls through to the same availability-filtered default chain and source label as the client."
+    },
+    {
+      "id": "src/company_os/agent_runtime.rs:151",
+      "verdict": "OK",
+      "note": "HSM_OPENROUTER_API_KEY is no longer treated as sufficient because try_openrouter does not read it."
+    },
+    {
+      "id": "src/company_os/agent_transport_adapter.rs:22",
+      "verdict": "OK",
+      "note": "The transport doc now matches the conservative status classifier: 429 transient, other non-408 4xx permanent, 408/5xx ambiguous, with Retry-After retained."
+    },
+    {
+      "id": "src/company_os/agent_transport_adapter.rs:695",
+      "verdict": "OK",
+      "note": "The Ollama branch now validates the resolved provider/base URL under the same boundary as other transports."
+    },
+    {
+      "id": "src/company_os/agent_transport_adapter.rs:1011",
+      "verdict": "OK",
+      "note": "Usage/cost are extracted before identity/content validation and charged/released for every parsed-response rejection path. Parse/unreadable bodies have no reliable charge data and are separately released."
+    },
+    {
+      "id": "src/company_os/agent_transport_adapter.rs:183",
+      "verdict": "OK",
+      "note": "S3 upload now uses a per-attempt unique object key before the DB transaction. The transaction-scoped advisory lock serializes only the locator recheck/index write; same-content losers delete only their own object, different-content losers clean up then report the locator conflict, and ambiguous commit/rollback paths retain their object. No lock spans network I/O."
+    },
+    {
+      "id": "src/company_os/agent_transport_adapter.rs:651",
+      "verdict": "OK",
+      "note": "The literal now aliases the canonical constant so the two names cannot drift; removal of a public compatibility constant remains a real owner choice."
+    },
+    {
+      "id": "src/company_os/agent_transport_adapter.rs:783",
+      "verdict": "OK",
+      "note": "The test-only constructor comment names the correct production constructor."
+    },
+    {
+      "id": "src/company_os/agent_transport_adapter.rs:985",
+      "verdict": "OK",
+      "note": "All five 200-response release paths use reporting logic; grep found no discarded `let _ = lease.release()` remaining."
+    },
+    {
+      "id": "src/company_os/agent_transport_adapter.rs:1092",
+      "verdict": "OK",
+      "note": "Success metrics occur after persistence, so a later persistence failure cannot first count success and then failure."
+    },
+    {
+      "id": "src/company_os/agent_transport_adapter.rs:1824",
+      "verdict": "OK",
+      "note": "The test now always asserts one branch based on present environment. No tests were run per task constraints."
+    }
+  ]
+}

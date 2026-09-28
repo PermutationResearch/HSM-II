@@ -1,0 +1,10 @@
+{
+  "batch": "b055",
+  "fixer": "codex",
+  "results": [
+    {"id":"src/company_os/executable_plan_runtime.rs:467","status":"FIXED","change":"Both plan execution paths now log advisory-lock rollback failures and return the already-computed execution result rather than replacing it with the cleanup error.","invariant":"Best-effort lock cleanup must not erase the actual plan outcome.","note":"A rollback failure is logged with context; execution errors and successes are preserved."},
+    {"id":"src/company_os/execution_controller.rs:1415","status":"FIXED","change":"Removed the uncalled private dispatch_harness_backend implementation and its now-unused environment helpers.","invariant":"Private code with zero production/test callers and a retired 410 route should not retain an unreachable execution path.","note":"Repository-wide rg found no uses of dispatch_harness_backend, harness_base_url, or harness_control_token; parse_harness_base_url remains used."},
+    {"id":"src/company_os/execution_controller.rs:3258","status":"DECISION","change":"Retained the source-order tests because they currently pin task/run lock order and transactional append ordering; no behavior tests were added under the handoff's no-new-tests rule.","invariant":"Removing structural checks is safe only when their concurrency invariants have equivalent observable-behavior coverage.","note":"Options: keep these checks as a temporary guard, or replace them with deterministic database concurrency/settlement behavior tests and then remove the include_str assertions. The current suite has behavioral coverage for expiry-after-lock, but not every asserted ordering."}
+  ],
+  "compile_risks": "No compile check run for this batch. `git diff --check` passed. The new warning path and removal of private async helpers were source-inspected; no tests were run."
+}

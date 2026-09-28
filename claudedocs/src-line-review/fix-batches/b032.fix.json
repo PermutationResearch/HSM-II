@@ -1,0 +1,98 @@
+{
+ "batch": "b032",
+ "fixer": "claude-sonnet-5 (workflow wf_07c1aa2c-a40)",
+ "results": [
+  {
+   "id": "src/company_os/agent_chat_completion.rs:189",
+   "status": "FIXED",
+   "change": "The orphan_companies loop now logs a warning and continues on a reconcile_orphans error instead of propagating it with `?`, so one company's reconcile failure can no longer abort the sweep for every other tenant or block the continuation-processing loop below it.",
+   "invariant": "Skipping a failed company just defers its reconciliation to the worker's existing 30s retry cadence; reconcile_orphans's own scan-based query is idempotent across ticks, so deferring one company's pass has no correctness cost.",
+   "note": "Matches the existing per-item error-handling pattern later in the same function (the obtain_completed_tool_input failure branch already logs/refuses per-source instead of aborting)."
+  },
+  {
+   "id": "src/company_os/agent_chat_completion.rs:211",
+   "status": "FIXED",
+   "change": "prepare(pool, company, source) errors inside the parents loop are now caught per (company, source), logged with tracing::warn!, and the loop continues to the next candidate instead of aborting the whole tick() via `?`.",
+   "invariant": "A persistently-erroring source is simply retried on the next 30s sweep rather than starving the other up-to-15 candidates in this LIMIT-16, ORDER BY company_id,run_id discovery batch; it is not marked refused, so it keeps resurfacing until it stops erroring or a downstream mechanism refuses it.",
+   "note": "Verified no other caller of prepare() exists (it is a private fn used only by tick())."
+  },
+  {
+   "id": "src/company_os/agent_chat_continuation.rs:210",
+   "status": "FIXED",
+   "change": "Fixed in the caller, agent_chat_completion.rs (both files are in this batch): moved acquisition of the company-wide SCOPE_TOOLS mutation-authority advisory lock to the top of prepare(), before the `agent_runs ... FOR UPDATE` row lock, matching the advisory-lock-then-row-lock order agent_runs.rs's HTTP handlers use. The call inside revalidate_tx at continuation.rs:210 is left as-is; it is now a harmless, idempotent re-acquisition of a lock this same transaction already holds.",
+   "invariant": "Verified in http_ops.rs that the advisory lock key is `hashtextextended(company_id::text, <fixed constant>)` and does not depend on the `scope` argument, so acquiring it once per transaction (for any scope) is equivalent for lock-ordering purposes to acquiring it again later for a different scope in the same transaction.",
+   "note": "Side effect: prepare()'s earlier mutations (queue publication, event append) are now also gated by the safe-mode check embedded in lock_mutation_authority_tx from the start of the transaction, closing a related gap where those writes previously could commit even while the company was in global safe mode (the old safe-mode check only ran deep inside revalidate_tx, after a SAVEPOINT that did not cover the earlier writes). Not runnable/verifiable beyond code reading under the no-build constraint."
+  },
+  {
+   "id": "src/company_os/agent_chat_skill_routing.rs:491",
+   "status": "FIXED",
+   "change": "build_episode_plan's option_key now derives from decision.selected_skills.first() (what was actually selected/loaded) instead of preferring decision.judge_choice, which selector.rs can leave set to a skill id even when the probability filter empties selected_skills (abstained).",
+   "invariant": "selected_guidance/selected_skills is already the field this module's own prompt_markdown/response_json treat as the source of truth for what was recommended or loaded; judge_choice remains a struct field used only by tests now, unaffected.",
+   "note": "Side effect: the confidence lookup right below (keyed by option_key against candidate_distribution) is now also correct for the abstained case, since it will look up the \"__none__\" entry instead of the specific skill's probability."
+  },
+  {
+   "id": "src/company_os/agent_chat_skill_routing.rs:243",
+   "status": "FIXED",
+   "change": "Both open_decision_episode's and record_terminal_outcome's #[cfg(not(feature = \"decision-calibration\"))] branches now return early when self.recommendation.is_none(), mirroring the feature-enabled branches' own early return, before pushing the \"unavailable\" warning or setting outcome_status = Some(\"feature_disabled\").",
+   "invariant": "self.recommendation is None exactly when there was no routing to report (mode Off, or selection_failed), regardless of whether decision-calibration is compiled in -- confirmed against prepare()'s construction of AgentChatSkillRouting for all three status branches.",
+   "note": "Fixed both functions since the finding's own explanation cites the identical defect pattern in record_terminal_outcome (\"likewise reports outcome_status 'feature_disabled'\"), even though the finding's anchor line is inside open_decision_episode only."
+  },
+  {
+   "id": "src/company_os/agent_chat_skill_routing.rs:556",
+   "status": "DECISION",
+   "change": "No code change.",
+   "invariant": "n/a",
+   "note": "outcome_horizon_at = now + 1ms is the minimum value that clears decision_episode.rs's `horizon > opened_at` guard, effectively disabling any maturity wait for this decision type; terminal_outcome always emits OutcomeStatus::Preliminary and nothing else in view depends on a specific horizon duration. Options: (a) this decision type genuinely has no maturation process, in which case the line-601 comment should be corrected instead of the constant, or (b) a real maturity window should be chosen, which needs new scheduled re-evaluation infrastructure not present in this crate. Either is a product/owner call, not a mechanical fix."
+  },
+  {
+   "id": "src/company_os/agent_chat_skill_routing.rs:586",
+   "status": "DECISION",
+   "change": "No code change.",
+   "invariant": "n/a",
+   "note": "DecisionMode (crates/company-os-core/src/decision_episode.rs, outside this batch) only has Automated | Human | Hybrid -- no variant for an advisory, never-applied recommendation. Fixing the mislabel needs either (a) a new DecisionMode variant in company-os-core (cross-crate schema change, outside this batch -- NEEDS_CROSS_FILE territory if attempted), or (b) skipping Resolve/ObserveOutcome for Recommend mode entirely, which the state machine forbids without first resolving (ObserveOutcome errors resolution_required if unresolved), i.e. a product decision about whether advisory-only turns should be tracked for calibration at all. No change made."
+  },
+  {
+   "id": "src/company_os/agent_definitions.rs:86",
+   "status": "DECISION",
+   "change": "No code change.",
+   "invariant": "n/a",
+   "note": "parse_agent_definition_markdown/CompanyAgentDefinition are pub with zero callers anywhere in src/, crates/, tests/, benches/ outside this file's own #[cfg(test)] module (confirmed by grep), while config/company-os-truth.json and docs/company-os/COMPLETE_COMPANY_OS.md document it as the live markdown-agent path. Per policy, unwired public API is DECISION not deletion: either (a) wire a runtime loader that calls this parser (new product behavior), or (b) correct the docs/truth file to stop claiming a capability with no runtime path. No change made."
+  },
+  {
+   "id": "src/company_os/agent_definitions.rs:152",
+   "status": "FIXED",
+   "change": "Rewrote split_frontmatter to scan line by line for a line equal to exactly \"---\" (stripping a trailing \\r) instead of searching for the fixed substring \"\\n---\\n\" / \"\\r\\n---\\r\\n\". This correctly closes frontmatter at end-of-file with no trailing newline after the delimiter, and correctly recognizes immediately-closed empty frontmatter (\"---\\n---\\n\").",
+   "invariant": "The closing delimiter is defined as a full line consisting of exactly \"---\"; traced by hand against all three existing test fixtures plus the two previously-broken cases and both parse identically (yaml/body content unchanged; yaml now keeps its own trailing newline, which serde_yaml ignores).",
+   "note": "Previously-rejected empty frontmatter now correctly reaches serde_yaml::from_str(\"\"), which still fails with a proper missing-field error since slug/name are required -- the right failure mode, not silent acceptance."
+  },
+  {
+   "id": "src/company_os/agent_file_leases.rs:522",
+   "status": "FIXED",
+   "change": "renew() now first reads the lease's path_key with a plain SELECT (no row lock), takes the per-path advisory lock via lock_path, and only then re-selects the row FOR UPDATE -- matching acquire/acquire_rename's lock-before-row-lock order instead of the reverse.",
+   "invariant": "path_key is immutable for an existing lease row (a rename creates new rows via acquire_rename rather than repathing in place), so reading it before the row lock and before taking the path lock is safe -- it cannot go stale between the two reads for the same fence.",
+   "note": "Removes the AB-BA deadlock window between a racing renew and acquire/acquire_rename on the same path at the TTL boundary described in the finding."
+  },
+  {
+   "id": "src/company_os/agent_file_leases.rs:5",
+   "status": "FIXED",
+   "change": "Corrected the module doc's concurrency claim to name which functions take the per-path advisory lock (acquire, acquire_rename, and now renew) versus release, which mutates by unique fence alone under a FOR UPDATE row lock and does not take the path lock.",
+   "invariant": "n/a (doc-only change).",
+   "note": "release()'s behavior (fence-scoped row lock only, no path lock) was left as-is per policy (\"change the comment, not the behaviour, unless the behaviour is the bug\") -- nothing indicated it as a correctness bug, only the doc's blanket claim."
+  },
+  {
+   "id": "src/company_os/agent_file_leases.rs:34",
+   "status": "FIXED",
+   "change": "Replaced the stale \"Not yet registered on a live agent tool surface\" paragraph with an accurate statement that the blocking gate has closed and acquire/acquire_rename/release/active_lease are called live from workspace_files (mounted into http_api's router) and workspace_hashline (consumed by vcs_broker).",
+   "invariant": "n/a (doc-only change).",
+   "note": "Verified live wiring via grep against workspace_files.rs, workspace_hashline.rs, and http_api.rs's router merge."
+  },
+  {
+   "id": "src/company_os/agent_file_leases.rs:297",
+   "status": "FIXED",
+   "change": "acquire, acquire_rename, and renew now compute expires_at in SQL as `now() + make_interval(secs => $n::double precision)` and read the result back via RETURNING, instead of computing it from the application's Utc::now(). Removed the now-unused chrono::Duration import.",
+   "invariant": "Every liveness check in this file (reap_expired, renew's own SELECTs, active_lease_tx) already compares expires_at against Postgres's now(); computing the new value on the same clock removes the app/DB clock-skew window. now() is fixed for the whole transaction, so acquire_rename's two rows still get an identical expires_at.",
+   "note": "Fixed renew's identical app-clock computation alongside acquire's (the finding's anchor line) since it is the same defect in the same file -- leaving one fixed and the other not would have been an incomplete fix of the stated root cause."
+  }
+ ],
+ "compile_risks": "Could not run cargo/rustc per HARD RULES; all confidence is from manual reading and cross-referencing existing patterns already compiling in this codebase. Specific risks: (1) agent_file_leases.rs -- three new runtime-checked (non-macro) queries using `now() + make_interval(secs => $n::double precision)` with `RETURNING id, expires_at` / `RETURNING expires_at`, decoded via sqlx::query_as/query_scalar into (Uuid, DateTime<Utc>) / DateTime<Utc>; the named-argument make_interval call and int64-to-float8 cast are standard Postgres but not executed here. (2) agent_chat_completion.rs -- new call `super::http_api::lock_mutation_authority_tx(&mut tx, company, super::work_package_governance::SCOPE_TOOLS).await.map_err(|(_, body)| sqlx::Error::Protocol(body.0.to_string()))?;` mirrors the exact pattern already used in agent_chat_continuation.rs (`.map_err(|(_, body)| invalid(body.0.to_string()))?`), so the (StatusCode, Json<Value>) error shape and Json<T>::0 accessor should line up, but not compiler-verified. (3) agent_definitions.rs -- rewritten split_frontmatter does byte-offset slicing on ASCII markers ('\\n', '\\r', \"---\") only, so no UTF-8 char-boundary risk, but not compiler-verified. (4) agent_chat_skill_routing.rs changes are guard additions and a shortened .or_else chain -- lowest risk of the five."
+}

@@ -1,0 +1,80 @@
+{
+  "batch": "b106",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/tools/schema_catalog_tools.rs:76",
+      "verdict": "OK",
+      "note": "All five company_id path interpolations now percent-encode one path segment; query fields retain their separate encoding."
+    },
+    {
+      "id": "src/tools/secret_scanner.rs:212",
+      "verdict": "OK",
+      "note": "Duplicate keys now use the detector and trimmed matched line content, allowing identical findings in distinct files to collide. If the source changes before reread, dedup is skipped while the original finding remains."
+    },
+    {
+      "id": "src/tools/secret_scanner.rs:127",
+      "verdict": "OK",
+      "note": "The database URL matcher requires a colon and a non-empty password before the first @; username-only and empty-password forms are excluded."
+    },
+    {
+      "id": "src/tools/security.rs:562",
+      "verdict": "OK",
+      "note": "Nonexistent relative paths are made absolute before home-prefix checks, closing the reported `.ssh/new_key` bypass without requiring the leaf to exist."
+    },
+    {
+      "id": "src/tools/system_tools.rs:126",
+      "verdict": "OK",
+      "note": "Final code applies the same redaction helper to env get and list, checking sensitive variable names, opaque token-shaped values, and secret-scanner matches. This covers AWS_SECRET_ACCESS_KEY even when its value has no recognized content signature.",
+      "repair": "Commit b5c62b95 added name/token checks shared by get and list; the scanner check remains in the helper."
+    },
+    {
+      "id": "src/tools/system_tools.rs:711",
+      "verdict": "OK",
+      "note": "Glob results rejected by the shared untrusted-path guard are skipped before file reads and result construction."
+    },
+    {
+      "id": "src/tools/system_tools.rs:987",
+      "verdict": "OK",
+      "note": "Output and input paths pass through the shared filesystem path resolver, and each zip/tar invocation places `--` before file arguments so a path cannot be parsed as an option.",
+      "repair": "Commit b5c62b95 added the end-of-options marker to zip, tar, and tar.gz commands."
+    },
+    {
+      "id": "src/tools/system_tools.rs:117",
+      "verdict": "OK",
+      "note": "EnvironmentTool rejects protected security-control names and configured HSM security-control prefixes before applying any key in a set request, so a mixed request cannot partially mutate state.",
+      "repair": "Commits b5c62b95 and 1900f43e expanded the protected variable policy, including case-insensitive prefix checks."
+    },
+    {
+      "id": "src/tools/system_tools.rs:263",
+      "verdict": "OK",
+      "note": "df now uses the same minimal-environment subprocess wrapper as the du fallback."
+    },
+    {
+      "id": "src/tools/system_tools.rs:830",
+      "verdict": "OK",
+      "note": "The preflight rejects symlink entries for supported zip/tar formats and fails closed if listing cannot be performed; extraction runs only after name and entry-type checks."
+    },
+    {
+      "id": "src/tools/text_tools.rs:56",
+      "verdict": "OK",
+      "note": "Regex requests fail explicitly; literal replacement remains available without adding a dependency or changing the false/omitted case."
+    },
+    {
+      "id": "src/tools/text_tools.rs:66",
+      "verdict": "OK",
+      "note": "Replacement count now matches first-only vs all replacement behavior."
+    },
+    {
+      "id": "src/tools/text_tools.rs:557",
+      "verdict": "OK",
+      "note": "The tool parses context (default 3) and retains changed lines with the requested number of neighboring output lines, inserting an ellipsis for omitted ranges. The unchanged-text case intentionally remains complete.",
+      "repair": "Commit b5c62b95 implemented context filtering around changed output."
+    },
+    {
+      "id": "src/tools/web_run_transport.rs:112",
+      "verdict": "OK",
+      "note": "Each request validates the operator-configured endpoint before sending, and redirect following is disabled so the validated endpoint cannot retarget through a 30x response."
+    }
+  ]
+}

@@ -1,0 +1,134 @@
+{
+ "id": "b049",
+ "files": [
+  "src/company_os/company_resilience/detector.rs",
+  "src/company_os/company_resilience/durable.rs",
+  "src/company_os/company_resilience/producers.rs",
+  "src/company_os/company_resilience/producers/output_lineage.rs",
+  "src/company_os/company_resilience/records.rs",
+  "src/company_os/company_resilience/thresholds.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/company_os/company_resilience/detector.rs:390",
+   "file": "src/company_os/company_resilience/detector.rs",
+   "line": 390,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "\"SELECT pg_advisory_xact_lock(hashtext('hsm.company-overshoot-detector.v1'),hashtext($1::text))\",",
+   "explanation": "The transaction is REPEATABLE READ, and the earlier `SELECT company_set_tenant_context` has already fixed the snapshot before this lock is taken. A second reconciler waiting on the lock therefore resumes with a stale snapshot and hits serialization failures on the state row's FOR UPDATE and ON CONFLICT instead of being cleanly serialized.",
+   "verify_note": "reconcile_company sets REPEATABLE READ then immediately runs SELECT company_set_tenant_context (a data-touching statement, fixing the snapshot per Postgres docs) before the advisory lock at line 390; reconcile_policy then does FOR UPDATE (line 187) and an ON CONFLICT DO UPDATE upsert (line 357) on company_overshoot_detector_state, which under REPEATABLE READ raises 'could not serialize access due ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/detector.rs:444",
+   "file": "src/company_os/company_resilience/detector.rs",
+   "line": 444,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "appended += reconcile_company(pool, company_id).await?;",
+   "explanation": "One company's error, such as a serialization failure or an episode-function exception, aborts the loop for every later company in id order. Because the list is a fixed `ORDER BY company_id LIMIT` with no cursor, a persistently failing company starves all companies after it on every tick.",
+   "verify_note": "reconcile_overshoot_observations (detector.rs) does `for company_id in company_ids { appended += reconcile_company(pool, company_id).await?; }` with `?` propagating any single company's error and aborting the loop; the source list is a deterministic `ORDER BY company_id LIMIT $1` re-run identically every tick, so a persistently failing company blocks all later ids on every subsequent tick too.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/detector.rs:67",
+   "file": "src/company_os/company_resilience/detector.rs",
+   "line": 67,
+   "severity": "low",
+   "category": "misleading",
+   "code": "\"run.failed_24h_count\" | \"run.terminal_7d_count\" => Some(\"company_run_lifecycle_events\"),",
+   "explanation": "These metrics are computed from the agent_runs table (load_work_pressure), not company_run_lifecycle_events. Yet this string is enforced as the required evidenceSource for approved detector conditions and shown as the 'authoritativeSource'.",
+   "verify_note": "load_work_pressure (company_resilience.rs:184-191) computes failed_runs_24h/terminal_runs_7d directly from `agent_runs`, and attractor.rs:160-161 maps metrics run.failed_24h_count/run.terminal_7d_count to those exact fields, yet canonical_metric_source at detector.rs:67 claims their evidenceSource is company_run_lifecycle_events, which commands.rs:691-692 enforces at registration and detector.rs:1",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/detector.rs:272",
+   "file": "src/company_os/company_resilience/detector.rs",
+   "line": 272,
+   "severity": "low",
+   "category": "misleading",
+   "code": "&& policy.missing_evidence_behavior == \"do_not_open\";",
+   "explanation": "'do_not_open' names what to do when evidence is missing, but here it gates opening at all, even with complete evidence. Registration only permits this value, so the check is a tautology today, and any future behavior value would silently disable the detector.",
+   "verify_note": "commands.rs:745 rejects any missing_evidence_behavior other than \"do_not_open\" at registration, and the DB CHECK company_overshoot_detector_policy_missing_chk enforces the same, so for every persisted policy the comparison at detector.rs:272 is always true today -- a tautology that would silently stop gating detection if a new value were ever added without updating this line.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/durable.rs:69",
+   "file": "src/company_os/company_resilience/durable.rs",
+   "line": 69,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "LIMIT 100\"#,",
+   "explanation": "explicit_state() decides 'collapsed' and 'recovering' only from the 100 most recently updated episodes. Once detector-opened overshoot episodes accumulate, an older confirmed collapse episode drops out of the window and the report stops showing the company as collapsed.",
+   "verify_note": "durable.rs's load() fetches all episode kinds/statuses together with `ORDER BY updated_at DESC,id LIMIT 100` (line 69), and explicit_state() only scans that Vec for 'collapse'/'confirmed' or 'recovery'/'confirmed'; accumulating detector-opened overshoot rows (which update updated_at) can push an older confirmed collapse episode out of the top-100 window with no separate lookup path for it.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/producers.rs:72",
+   "file": "src/company_os/company_resilience/producers.rs",
+   "line": 72,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "sqlx::query_scalar(\"SELECT id FROM companies ORDER BY id LIMIT $1\")",
+   "explanation": "The automation tick passes 1000, so the threshold reconciler only ever processes the first 1000 company ids and never uses a cursor; companies beyond that never get crossing history. The `?` at line 78 also lets one company's error, for example an unparseable prior boundary semantics, stop reconciliation for every later company.",
+   "verify_note": "producers.rs:71-79 confirms `SELECT id FROM companies ORDER BY id LIMIT $1` with no cursor and `appended += reconcile_company(pool, company_id).await?;` aborting on first error; http_ops.rs:2771 calls it from automation_tick with the literal 1_000, matching 'the automation tick passes 1000'.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/producers/output_lineage.rs:448",
+   "file": "src/company_os/company_resilience/producers/output_lineage.rs",
+   "line": 448,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "ON CONFLICT(company_id,output_kind,output_ref) DO NOTHING",
+   "explanation": "Lineage is deduplicated by output_ref alone: here, through the UNIQUE(company_id,output_kind,output_ref) constraint, and through the NOT EXISTS filter at lines 413-422. Any later frame or run that emits the same string ref (for example a reused path) is therefore never attributed, even though the idempotency key at line 467 is per frame.",
+   "verify_note": "The UNIQUE(company_id,output_kind,output_ref) constraint (migration 20260823031000) backs the `ON CONFLICT(...) DO NOTHING` at line 448, while the idempotency_key at line 467 is `format!(\"{PRODUCER}:{frame_id}:{digest}\")` (per-frame); a later frame emitting the same output_ref string gets `output_id = None` and `continue`s (line 470-472), so no new attribution/lineage is attached for the reused re",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/producers/output_lineage.rs:502",
+   "file": "src/company_os/company_resilience/producers/output_lineage.rs",
+   "line": 502,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "sqlx::query_scalar(\"SELECT id FROM companies ORDER BY id LIMIT $1\")",
+   "explanation": "This has the same fixed first-N company window as the threshold reconciler, with no cursor, so companies past the limit never receive output lineage. The `?` at line 508 aborts the whole pass on the first failing company.",
+   "verify_note": "output_lineage.rs:489-503 has the identical `SELECT id FROM companies ORDER BY id LIMIT $1` with no cursor, and the `reconcile_company(...).await?` call aborts the pass on the first company's error, exactly mirroring the producers.rs pattern.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/records.rs:72",
+   "file": "src/company_os/company_resilience/records.rs",
+   "line": 72,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "ORDER BY snapshot.evidence_as_of DESC,snapshot.recorded_at DESC",
+   "explanation": "provider_health is derived from the single most recent complete snapshot, but the broker producer (producers.rs:267) writes one-provider snapshots per run. A later 'ready' report from provider B therefore replaces an earlier 'quota_exhausted' from provider A, and resilience_state goes back to healthy although A is still unavailable.",
+   "verify_note": "record_provider_observation (producers.rs:264-267) inserts a fresh snapshot with `expected_provider_count` hardcoded to 1 and exactly one company_provider_observations row per snapshot; records.rs:72's query then picks the single most-recent complete (count==expected_count) snapshot by evidence_as_of, so a newer one-provider 'ready' snapshot fully replaces an older one-provider 'quota_exhausted' s",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/records.rs:115",
+   "file": "src/company_os/company_resilience/records.rs",
+   "line": 115,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "r#\"SELECT DISTINCT ON (event.threshold_key,event.threshold_version)",
+   "explanation": "The registry's 'lastCrossing' is keyed on (key, version) without threshold_owner, while the producer tracks sides per (owner, key, version). A manual crossing recorded under another owner with the same key and version can therefore be shown as the registry entry's last crossing.",
+   "verify_note": "records.rs:115's `DISTINCT ON (event.threshold_key,event.threshold_version)` omits threshold_owner even though threshold_owner is tracked per-event and append_observation scopes prior-side lookups by (owner,key,version); the consumer latest_threshold_crossing (records.rs:611-614) also matches only on key+version, so a manual crossing recorded under a different owner sharing the same key/version ca",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/company_os/company_resilience/thresholds.rs:551",
+   "file": "src/company_os/company_resilience/thresholds.rs",
+   "line": 551,
+   "severity": "low",
+   "category": "misleading",
+   "code": ") VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$13,$15,$16)\"#,",
+   "explanation": "Both `source` and `actor` are bound to $13 (threshold.producer), so the threshold's authoritative source (e.g. 'company_autonomy_policies.max_concurrent_runs') is never persisted. Crossing history then reports the reconciler name as the source.",
+   "verify_note": "Counting the 17-column INSERT list against the VALUES list at thresholds.rs:551 shows position 13 (source) and position 15 (actor) both use placeholder $13, which the .bind() sequence binds to `threshold.producer` (the constant RECONCILER); ActiveThreshold.source carries distinct authoritative strings like \"company_autonomy_policies.max_concurrent_runs\" (line 166) that are never bound to any place",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

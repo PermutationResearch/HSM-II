@@ -1,0 +1,171 @@
+{
+ "id": "b107",
+ "files": [
+  "src/tools/web_search.rs",
+  "src/transaction_layer.rs",
+  "src/tui_agent_hub.rs",
+  "src/tui_codex_style.rs",
+  "src/typedb/agent_graph.rs",
+  "src/typedb/client.rs",
+  "src/typedb/memory_graph.rs",
+  "src/typedb/mod.rs",
+  "src/typedb/promise_graph.rs",
+  "src/typedb/schema.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/tools/web_search.rs:478",
+   "file": "src/tools/web_search.rs",
+   "line": 478,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "title: \"Search results available\".to_string(),",
+   "explanation": "When the DuckDuckGo HTML regex finds zero results, instead of returning an error the tool fabricates a fake `SearchResult` ('Search results available', url `https://duckduckgo.com`) and returns it as a normal successful result via `ToolOutput::success`. The caller/agent has no way to distinguish this placeholder from a real search hit, i.e. a parsing failure is silently presented as a completed, sourced search.",
+   "verify_note": "The quoted line is at 478, not 477 (477 is the `results.push(SearchResult {` opener immediately above it); substance confirmed \u2014 `parse_duckduckgo_html` returns `Ok(results)` with this fabricated entry when the regex finds nothing, and `execute()` only distinguishes success/error via `Err`, so this reaches the caller via `ToolOutput::success`.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/web_search.rs:370",
+   "file": "src/tools/web_search.rs",
+   "line": 370,
+   "severity": "medium",
+   "category": "security",
+   "code": "let url = if query.starts_with(\"http\") {",
+   "explanation": "When the model-supplied `query` starts with `http`, it is sent directly to the Cloudflare crawl API as the URL to fetch, with none of the `validate_outbound_url`/`governed_outbound_client` SSRF vetting used pervasively elsewhere in this codebase for outbound URLs. The immediate SSRF blast radius is smaller because Cloudflare's infrastructure does the fetching, but an attacker-influenced destination still reaches a paid third-party crawl API unchecked.",
+   "verify_note": "Confirmed exact line; when `query` starts with `http` it is used verbatim as the crawl target sent to Cloudflare's API body with no `validate_outbound_url`/`governed_outbound_client` call anywhere in web_search.rs (grep confirms zero uses in this file), unlike security.rs's pattern used elsewhere in the codebase.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/web_search.rs:37",
+   "file": "src/tools/web_search.rs",
+   "line": 37,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "if std::env::var(\"CF_ACCOUNT_ID\").is_ok() && std::env::var(\"CF_API_TOKEN\").is_ok() {",
+   "explanation": "`impl Default for SearchBackend` is never called anywhere (`WebSearchTool::new()` recomputes the backend inline instead), and it is already incomplete relative to `new()`'s real precedence chain (it never considers `BRAVE_API_KEY`/`SERPER_API_KEY`). It is dead code that duplicates and could silently drift from the real selection logic.",
+   "verify_note": "Confirmed exact line; grepped for `SearchBackend::default()`/`Default::default()` in web_search.rs and for bare `SearchBackend` outside this file across the live repo's crates/tests \u2014 zero hits, so the impl is dead, and it is indeed missing the `BRAVE_API_KEY`/`SERPER_API_KEY` branches that `WebSearchTool::new()` has.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tools/web_search.rs:482",
+   "file": "src/tools/web_search.rs",
+   "line": 482,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "html.split(\"q=\")",
+   "explanation": "`parse_duckduckgo_html` is never given the original search `query` (its signature is `(html, max_results)`), so the fallback text tries to recover the query by scanning the DuckDuckGo *response page's own HTML* for a `q=` substring, which is fragile and generally unrelated to the actual search term the user typed. This is a secondary defect inside the already-fake fallback result reported separately above.",
+   "verify_note": "Confirmed exact line and signature `fn parse_duckduckgo_html(html: &str, max_results: usize)` \u2014 no `query` parameter exists, and its sole caller (line 228) does not pass the search term, so the fallback text can only scrape `q=` out of DuckDuckGo's own response HTML, not the user's actual query.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/transaction_layer.rs:10",
+   "file": "src/transaction_layer.rs",
+   "line": 10,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub struct TransactionManager {",
+   "explanation": "TransactionManager/Transaction are re-exported from src/lib.rs (`pub use transaction_layer::{Transaction, TransactionManager};`) but nothing outside this file's own test module ever constructs or calls them.",
+   "verify_note": "Line 10 is exactly `pub struct TransactionManager {`; lib.rs re-exports it (`pub use transaction_layer::{Transaction, TransactionManager};`) but grep across the whole live repo finds no constructor call outside this file's own `#[cfg(test)] mod tests`.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tui_agent_hub.rs:67",
+   "file": "src/tui_agent_hub.rs",
+   "line": 67,
+   "severity": "medium",
+   "category": "dead-code",
+   "code": "pub fn draw_agent_hub<B: Backend>(f: &mut Frame<B>, area: Rect, persona: &Persona, memory: &PersonalMemory) {",
+   "explanation": "This entire 352-line file is never referenced by a `mod tui_agent_hub;` declaration anywhere in the crate (src/lib.rs only declares tui_codex_style behind the tui-surfaces feature), so it does not compile into any binary and every function in it (draw_agent_hub, draw_sidebar, draw_quick_actions, etc.) is unreachable.",
+   "verify_note": "Line 67 is exactly the cited signature; the file is 352 lines and `tui_agent_hub` appears nowhere in lib.rs's mod list (only `tui_codex_style` is declared, behind `tui-surfaces`) nor anywhere else in the snapshot, live crates/, tests/, benches/, or src/bin/.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tui_agent_hub.rs:138",
+   "file": "src/tui_agent_hub.rs",
+   "line": 138,
+   "severity": "low",
+   "category": "stub-or-fake",
+   "code": "(\"Skills\", 12, theme.accent), // Placeholder",
+   "explanation": "The header's status panel shows a hardcoded \"12\" for the Skills count next to real counts drawn from memory data, explicitly marked as a placeholder rather than a real value.",
+   "verify_note": "The `(\"Skills\", 12, theme.accent), // Placeholder` line sits inside the same status_items vec as real counts (facts.len(), projects.len()); it is one line earlier than cited (line 138, not 139) but otherwise accurate. Note it is moot at runtime since this whole file is unreachable per finding 6.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/tui_codex_style.rs:329",
+   "file": "src/tui_codex_style.rs",
+   "line": 329,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let cursor_x = inner.x + 2 + input_text.len() as u16;",
+   "explanation": "input_text.len() is a byte count, not a character/column count, so the cursor block is drawn at the wrong x-position as soon as input_text contains any multi-byte UTF-8 character (accented letters, emoji, etc.), drifting further right than the actual glyph position with every such character.",
+   "verify_note": "Line 329 matches exactly; `input_text: &str` and `.len()` is byte length while ratatui's Paragraph renders by character/grapheme width, so cursor_x overshoots for any multi-byte UTF-8 input. Only compiled under the `tui-surfaces` feature, which is not in the default `full` feature set \u2014 doesn't affect correctness of the bug, just its default-build exposure.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/typedb/agent_graph.rs:35",
+   "file": "src/typedb/agent_graph.rs",
+   "line": 35,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub async fn upsert_agent(",
+   "explanation": "Part of the orphaned src/typedb subtree; upsert_agent and the other agent-ontology writers/readers in this file have no caller anywhere in the compiled crate.",
+   "verify_note": "Line 35 is exactly `pub async fn upsert_agent(`; no caller exists anywhere reachable, consistent with the orphaned subtree.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/typedb/client.rs:14",
+   "file": "src/typedb/client.rs",
+   "line": 14,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub struct TypeDbClient {",
+   "explanation": "Part of the orphaned src/typedb subtree (see src/typedb/mod.rs finding): TypeDbClient is never constructed anywhere outside this module's own code/tests since the module isn't declared in the crate.",
+   "verify_note": "Line 14 is exactly `pub struct TypeDbClient {`; grep for `TypeDbClient` across the snapshot and live crates/tests/benches finds only this module's own definitions and the unreachable-doc example.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/typedb/memory_graph.rs:33",
+   "file": "src/typedb/memory_graph.rs",
+   "line": 33,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub async fn upsert_memory(",
+   "explanation": "Part of the orphaned src/typedb subtree; upsert_memory and the rest of this file's hypergraph operations have no caller anywhere in the compiled crate.",
+   "verify_note": "Line 33 is exactly `pub async fn upsert_memory(`; no caller exists anywhere reachable, consistent with the orphaned subtree.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/typedb/mod.rs:56",
+   "file": "src/typedb/mod.rs",
+   "line": 56,
+   "severity": "medium",
+   "category": "dead-code",
+   "code": "pub mod agent_graph;",
+   "explanation": "Nothing in the crate declares `mod typedb;` (checked src/lib.rs and the whole repo) and `typedb_driver` is not a Cargo.toml dependency at all, so this file and its five submodules (client.rs, schema.rs, agent_graph.rs, memory_graph.rs, promise_graph.rs \u2014 roughly 1,470 lines) are entirely unreachable and would not even compile if wired in. The elaborate architecture doc comment above (lines 1-54) describes it as if it were live production infrastructure alongside Postgres.",
+   "verify_note": "Line 56 is exactly `pub mod agent_graph;`; `lib.rs` has no `mod typedb;` anywhere and `typedb_driver` is absent from Cargo.toml, and no `src/bin/*.rs` or other file references the tree either. The five files total 1471 lines (client 125 + schema 201 + agent_graph 367 + memory_graph 326 + promise_graph 390 + mod 62), matching \"roughly 1,470\".",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/typedb/promise_graph.rs:48",
+   "file": "src/typedb/promise_graph.rs",
+   "line": 48,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub async fn upsert_promise(",
+   "explanation": "Part of the orphaned src/typedb subtree; upsert_promise and the rest of this file's promise-theory operations have no caller anywhere in the compiled crate.",
+   "verify_note": "Line 48 is exactly `pub async fn upsert_promise(`; no caller exists anywhere reachable, consistent with the orphaned subtree.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/typedb/schema.rs:181",
+   "file": "src/typedb/schema.rs",
+   "line": 181,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub async fn apply_schema(",
+   "explanation": "Part of the orphaned src/typedb subtree; HSM_SCHEMA and apply_schema are never invoked by anything reachable from the crate's declared modules.",
+   "verify_note": "Line 181 is exactly `pub async fn apply_schema(` and `HSM_SCHEMA` is only referenced inside this same function; part of the confirmed orphaned subtree (finding 0).",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

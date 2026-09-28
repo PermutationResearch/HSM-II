@@ -1,0 +1,167 @@
+{
+ "id": "b097",
+ "files": [
+  "src/personal/heartbeat.rs",
+  "src/personal/hypergraph_client.rs",
+  "src/personal/integrated_agent.rs",
+  "src/personal/md_hygiene.rs",
+  "src/personal/memory.rs",
+  "src/personal/mod.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/personal/heartbeat.rs:209",
+   "file": "src/personal/heartbeat.rs",
+   "line": 209,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "Ok(\"3 active tasks, 1 overdue\".to_string())",
+   "explanation": "ReviewTasks never inspects any actual task list; it unconditionally returns this specific fabricated count, which tick() logs and reports to the operator as a successful heartbeat action.",
+   "verify_note": "Line 209 verified verbatim: ReviewTasks unconditionally returns the fabricated string with a `// TODO: Review todo/ directory` comment directly above it, inspecting no actual task list.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/heartbeat.rs:213",
+   "file": "src/personal/heartbeat.rs",
+   "line": 213,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "Ok(\"Synced with 2 peers\".to_string())",
+   "explanation": "SyncFederation performs no federation sync at all; it always fabricates \"Synced with 2 peers\" and reports it as a successful, specific result.",
+   "verify_note": "Line 213 verified verbatim: SyncFederation unconditionally returns the fabricated peer count with a `// TODO: Sync with federation peers` comment above it, performing no sync.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/heartbeat.rs:230",
+   "file": "src/personal/heartbeat.rs",
+   "line": 230,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "Ok(format!(\"Executed: {}\", task))",
+   "explanation": "execute_cron never runs `task`; it just echoes the task string back inside a synthetic \"Executed:\" success message, so every cron job is reported as successfully completed regardless of whether any work happened.",
+   "verify_note": "Line 230 verified verbatim: execute_cron takes `task: &str` but never runs it (a `// TODO: Execute the actual task` comment sits above), just echoes it into a synthetic success message.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/heartbeat.rs:236",
+   "file": "src/personal/heartbeat.rs",
+   "line": 236,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "\"summarized recent promises and delivery outcomes\".to_string()",
+   "explanation": "execute_routine performs no real summarization, audit, compression, or sync for any RoutineAction; every arm just returns a canned descriptive sentence that tick() logs and returns as if the maintenance routine had actually run.",
+   "verify_note": "The quoted string is real but sits at line 236, not 235 (off by one). Confirmed every RoutineAction arm in execute_routine (SummarizePromises/AuditDelegations/CompressMemory/SyncFederation/ReviewTasks) returns a canned descriptive sentence with zero real work performed.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/heartbeat.rs:340",
+   "file": "src/personal/heartbeat.rs",
+   "line": 340,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "\"- routine: {} | {} | {}{}\\n\",",
+   "explanation": "to_markdown() never serializes `last_run` for routines or cron jobs, and parse()/the default constructors always set last_run: None; since maybe_run_heartbeat_tick() calls Heartbeat::load() fresh every tick instead of caching the struct on the agent, every routine's IntervalMinutes throttle (30/60/1440 min) is defeated and every enabled routine looks newly due on every tick.",
+   "verify_note": "Line 340 verified verbatim: to_markdown's routine line format omits last_run, parse() always sets `last_run: None` (line 69), and Routine::should_run's IntervalMinutes arm treats `None` as always-due (line ~490); since maybe_run_heartbeat_tick calls Heartbeat::load fresh every tick rather than caching the struct, every routine's own interval throttle is defeated regardless of its configured minute",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/hypergraph_client.rs:253",
+   "file": "src/personal/hypergraph_client.rs",
+   "line": 253,
+   "severity": "low",
+   "category": "misleading",
+   "code": "// self.hypergraph = Some(client);",
+   "explanation": "connect_hypergraph() checks reachability and returns Ok(true) implying a live connection is established, but the line that would retain the client is commented out, so nothing is actually stored for later use; the function (and council_decide(), which always returns None) is never called anywhere else in the repository.",
+   "verify_note": "Line 253 verified verbatim; `grep` confirms connect_hypergraph and council_decide are called nowhere else in the snapshot or live repo (only their own definitions), so the commented-out assignment and always-None council_decide are dead code, not an active misleading path in practice, but the description of the code itself is accurate.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/integrated_agent.rs:693",
+   "file": "src/personal/integrated_agent.rs",
+   "line": 693,
+   "severity": "high",
+   "category": "logic-error",
+   "code": "let args_str = &input[paren_pos + 1..input.len() - 1];",
+   "explanation": "Assumes the input always ends with ')'; a query like `/prolog foo(` (paren_pos = last-char-index) makes the slice start index exceed the end index (e.g. input[4..3]), which panics ('slice index starts at 4 but ends at 3'). Reachable directly via the user-facing `/prolog <query>` command and via `process_symbolic_query`'s LLM-rewritten query.",
+   "verify_note": "Line 693 matches exactly; query_str = msg.content.trim_start_matches(\"/prolog\").trim() (line 603) so `/prolog foo(` yields input \"foo(\", paren_pos=3, input.len()=4, producing input[4..3] which panics (start > end). Reachable directly via the user-facing /prolog command (line 598) and via process_symbolic_query's LLM-rewritten query (line 665) with no prior validation that the input ends in ')'.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/integrated_agent.rs:548",
+   "file": "src/personal/integrated_agent.rs",
+   "line": 548,
+   "severity": "medium",
+   "category": "stub-or-fake",
+   "code": "if let Some(_fed_client) = &self.components.federation {\n            let content = if args.is_empty() || args == \"status\" {\n                ...\n            } else if args == \"sync\" {\n                \"\ud83c\udf10 **Federation Sync**\\n\\nKnowledge synch",
+   "explanation": "`_fed_client` is bound with an underscore (unused) and neither the 'sync' nor 'query' branch calls any FederationClient method; both report canned success text ('initiated', 'Querying peer nodes...') at confidence 0.9 even though no federation action actually occurred.",
+   "verify_note": "Line 548 matches exactly; `_fed_client` is unused and neither the 'sync' nor 'query' arm calls any FederationClient method \u2014 both just return canned strings at confidence 0.9, so the command reports success without performing any federation action.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/integrated_agent.rs:341",
+   "file": "src/personal/integrated_agent.rs",
+   "line": 341,
+   "severity": "low",
+   "category": "copy-paste",
+   "code": "if self.config.enable_gardening\n            && self.last_gardening.elapsed().as_secs() > self.config.gardening_interval_secs\n        {\n            self.garden_hypergraph().await?;\n            self.last_gardening = Instant::now();\n        }",
+   "explanation": "This is one of four near-identical gardening-trigger blocks in the file; unlike the other three (lines ~331-337, ~674-680, ~760-766), it omits the immediate `self.core.save().await?;` after gardening, so pruned edges/beliefs on this code path depend on the interval-gated `maybe_save()` inside the subsequent `finalize_integration_turn` call to persist, unlike the other three paths which save right away.",
+   "verify_note": "Lines 341-345 match exactly and omit `self.core.save().await?`, unlike the sibling blocks at 331-336, 674-679, and 760-765 which all call it immediately after garden_hypergraph(). finalize_integration_turn (enhanced_agent.rs:4494) is called right after (line 347) and ends with maybe_save() (line 4532), which only persists if config.save_interval_secs has elapsed (line 4544-4547), confirming persis",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/md_hygiene.rs:617",
+   "file": "src/personal/md_hygiene.rs",
+   "line": 617,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "let bytes_saved: i64 = file_results.iter().map(|r| r.bytes_saved).sum();",
+   "explanation": "Every FileHygieneResult pushed throughout run_hygiene_inner hardcodes `bytes_saved: 0` (lines 493,522,538,550,575,588,601) instead of computing `bytes_before as i64 - bytes_after as i64`, so this sum \u2014 and the HygieneReport.bytes_saved field the doc comment describes as 'Positive = bytes saved' \u2014 is always 0 even when a distillation successfully shrank a file.",
+   "verify_note": "Line 617 matches exactly; every FileHygieneResult push in run_hygiene_inner (lines 464,493,522,538,550,575,588,601) hardcodes bytes_saved:0 instead of bytes_before - bytes_after, even at line 549/574 where bytes_after reflects real shrinkage, so the summed HygieneReport.bytes_saved documented as 'Positive = bytes saved' (line 135) is always 0.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/md_hygiene.rs:609",
+   "file": "src/personal/md_hygiene.rs",
+   "line": 609,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "let files_distilled = file_results\n        .iter()\n        .filter(|r| r.action == \"distilled\")\n        .count();",
+   "explanation": "No branch in run_hygiene_inner ever sets `action` to the literal \"distilled\" (actual values are \"proposed\", \"proposal_invalid\", \"dry_run\", \"skipped*\", \"error*\") so `files_distilled` is always 0 in the returned HygieneReport, misreporting hygiene activity to callers/logs.",
+   "verify_note": "Line 609 matches exactly; grepping all `action:`/`action =` assignments in the file (lines 494,523,539,551,576,589,602) shows only \"skipped\", \"skipped_expanded\", \"skipped_too_small\", \"dry_run\", \"proposed\"/\"proposal_invalid\", \"proposal_error\", \"error\" are ever set \u2014 the literal \"distilled\" never appears, so files_distilled is always 0.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/memory.rs:249",
+   "file": "src/personal/memory.rs",
+   "line": 249,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "pub fn parse(_content: &str) -> Result<Self> {\n        // Simple parser - in production, use a proper MD parser\n        let facts = Vec::new();\n        let projects = Vec::new();\n        let preferences = Vec::new();\n        // TODO: Implem",
+   "explanation": "MemoryMd::parse ignores the file content entirely and always returns an empty struct, so every fact/project/preference ever written via `save()`/`to_markdown()` is silently lost on the next `PersonalMemory::load()` \u2014 directly contradicting the module doc comment 'Persistent, structured memory that survives restarts'.",
+   "verify_note": "Line 249 matches exactly; MemoryMd::parse ignores `_content` and always returns empty Vecs, and PersonalMemory::load (line 60) calls it on every successful MEMORY.md read, so all previously saved facts/projects/preferences are discarded on restart, contradicting the module doc's 'survives restarts' claim (line 3).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/memory.rs:344",
+   "file": "src/personal/memory.rs",
+   "line": 344,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "pub fn parse(_content: &str) -> Result<Self> {\n        // TODO: Proper parsing\n        Ok(Self::default())\n    }",
+   "explanation": "UserMd::parse ignores USER.md content and always returns Default (empty name/expertise/goals/preferences), so the user profile collected during bootstrap is discarded on every restart.",
+   "verify_note": "Line 344 matches exactly; UserMd::parse ignores content and returns Self::default(), and PersonalMemory::load (line 67) calls it on every successful USER.md read, so the bootstrap-collected user profile is discarded on every restart.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/personal/mod.rs:359",
+   "file": "src/personal/mod.rs",
+   "line": 359,
+   "severity": "high",
+   "category": "dead-code",
+   "code": "let _system_prompt = format!(\n            \"You are an AI assistant that can use tools to complete tasks.\\n\\n...\",\n            tools_description\n        );\n\n        // Generate response from LLM\n        let llm_result = self.llm.generate(tas",
+   "explanation": "The tool catalog and JSON tool-call instructions are built into `_system_prompt` (underscore-prefixed, i.e. deliberately unused) but never passed to `self.llm.generate`; only the bare `task` string is sent. This silently defeats `execute_with_tools`'s entire tool-calling mechanism since the model is never told which tools exist or the expected JSON format.",
+   "verify_note": "Line 359 matches exactly; `_system_prompt` (with the tool catalog and JSON-call format) is built and then discarded, while line 369 calls `self.llm.generate(task)` with only the bare task string (OllamaClient::generate takes a single prompt, no separate system param). execute_with_tools is genuinely reachable (called at mod.rs:209), so this silently defeats the tool-calling contract exactly as cla",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

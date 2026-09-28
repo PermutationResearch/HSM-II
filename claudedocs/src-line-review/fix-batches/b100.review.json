@@ -1,0 +1,20 @@
+{
+  "batch": "b100",
+  "reviewer": "codex",
+  "verdicts": [
+    {"id":"src/scheduler/gardening.rs:122","verdict":"OK","note":"DECISION is justified: persisted task name and public result/stat fields retain legacy names, but code comments, runtime logs, and job messages accurately say low-confidence beliefs are removed. Renaming/migrating or implementing real similarity consolidation is left to the owner."},
+    {"id":"src/scheduler/gardening.rs:182","verdict":"OK","note":"The no-op leaves storage_vacuumed false and warns; when run through the scheduled JobHandler it now returns JobResult::failure instead of reporting a successful daily vacuum."},
+    {"id":"src/scheduler/gardening.rs:176","verdict":"OK","note":"The no-op leaves embeddings_optimized false and warns; the JobHandler exposes the unsupported operation as a failed job."},
+    {"id":"src/scheduler/gardening.rs:222","verdict":"OK","note":"The values remain 10 and 20, are named, and the comments no longer invent a reason for the discrepancy. DECISION records the policy choice."},
+    {"id":"src/scheduler/worker.rs:10","verdict":"OK","note":"DECISION is justified because this is a publicly re-exported but unused job-routing API; wiring it or removing it changes an integration contract. Options are recorded."},
+    {"id":"src/scheduler/worker.rs:146","verdict":"OK","note":"The handler no longer says the system is healthy. Its success means the heartbeat method ran, and its message explicitly says no health checks were implemented."},
+    {"id":"src/skill.rs:1453","verdict":"OK","note":"NEEDS_CROSS_FILE is justified: Experience has no skill identity and the evolve caller supplies global failures. The record specifies adding attribution and grouping at the event producers/callers before per-skill mining."},
+    {"id":"src/skill_markdown.rs:160","verdict":"OK","note":"Catalog loading remains resilient, while every skipped invalid file now emits a path and error warning."},
+    {"id":"src/skill_markdown.rs:29","verdict":"OK","note":"The alias that duplicated the serde kebab-case field name is removed; accepted field names are unchanged."},
+    {"id":"src/social_memory_demo.rs:73","verdict":"OK","note":"The demo heading, doc comment, and inline note now identify an illustrative formula and explicitly disclaim calling production scoring. The asserted walkthrough is no longer presented as production regression coverage."},
+    {"id":"src/social_memory_demo.rs:466","verdict":"OK","note":"The former real-delegation claim is replaced by an illustrative walkthrough label; the local FastCoder penalty is explicitly test-only and not a production rule."},
+    {"id":"src/team_api.rs:767","verdict":"OK","note":"The save error now maps to HTTP 500, so the endpoint no longer returns success after persistence failure."},
+    {"id":"src/team_api.rs:684","verdict":"OK","note":"The route resolves the requested ID and filters by the extractor's campaign-name key. Since duplicate names are allowed and the extractor cannot distinguish IDs, the new conflict response prevents cross-campaign pattern leakage in the ambiguous case."},
+    {"id":"src/team_api.rs:822","verdict":"OK","note":"Section labels are sequential after inserting Parsing helpers as section 10 and Tests as section 11."}
+  ]
+}

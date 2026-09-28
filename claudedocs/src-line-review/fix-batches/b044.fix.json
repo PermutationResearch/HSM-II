@@ -1,0 +1,91 @@
+{
+  "batch": "b044",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/compaction_guidelines.rs:344",
+      "status": "DECISION",
+      "change": "No route was added. The current generic self-improvement apply route expects a string `rule`, while this proposal stores a serialized GuidelineRule object; wiring it requires a cross-service product contract.",
+      "invariant": "The local apply helpers are not production-reachable and must not be presented as a governed lifecycle until a route owns their authority and patch schema.",
+      "note": "Owner options: add an authenticated compaction-specific apply/revert route with an explicit patch contract, or leave the public helpers dormant and revise the lifecycle documentation. Public helpers were retained."
+    },
+    {
+      "id": "src/company_os/compaction_guidelines.rs:145",
+      "status": "FIXED",
+      "change": "Replay now strips the role prefix, splits evidence into trimmed lines, filters by the rule on each line, and applies the same per-line evidence cap used by inventory.",
+      "invariant": "Replay must construct the same evidence unit and cap as the real inventory path.",
+      "note": "Multi-line spans and keywords beyond an earlier line's cap no longer create a mismatched replay marker."
+    },
+    {
+      "id": "src/company_os/compaction_guidelines.rs:237",
+      "status": "FIXED",
+      "change": "Transcript-derived text is passed through redact_secret_text; all persisted narrative fields are length-bounded, keyword arrays are redacted/capped, and task identifiers are prefix-redacted/capped in both the stored pair and rationale. Secret-shaped candidate rule keywords are skipped.",
+      "invariant": "No transcript-derived or unbounded identifier/keyword content should be persisted in governance rows; replayable rule patterns cannot be redacted in place without changing their meaning.",
+      "note": "Unsafe candidate patterns are refused by derive_rule so the raw secret cannot leak through proposed_patch.rule or the applied guideline."
+    },
+    {
+      "id": "src/company_os/compaction_guidelines.rs:333",
+      "status": "DECISION",
+      "change": "No verifier identity was fabricated or accepted from an untrusted caller. The current dormant wrapper still uses the surface tag as approved_by.",
+      "invariant": "approved_by must represent an authenticated verifier, which the disconnected compaction helper currently does not receive.",
+      "note": "Owner options: provide the authenticated principal through a governed compaction apply route, or define a system-verifier identity for an explicitly automated route. Until then these helpers remain dormant."
+    },
+    {
+      "id": "src/company_os/compaction_guidelines.rs:415",
+      "status": "DECISION",
+      "change": "Corrected comments to say the apply row is governance traceability only; the generic effectiveness sweep cannot identify a failure class because these proposals have no failure_event_id.",
+      "invariant": "A span count is not a measured pre-apply failure baseline and cannot support an effectiveness score or automatic rollback claim.",
+      "note": "Owner options: define and persist a compaction failure event/baseline contract (potentially requiring a migration), or keep compaction rollback manual and remove the effectiveness claim. No scoring behavior was invented."
+    },
+    {
+      "id": "src/company_os/compaction_guidelines.rs:490",
+      "status": "FIXED",
+      "change": "When an active guideline is deactivated, transactionally mark every applied duplicate proposal whose apply evidence points to that guideline as rolled_back, in addition to the owning proposal.",
+      "invariant": "All proposals that converged on a now-inactive guideline must leave applied state so the failure class is not treated as still adopted.",
+      "note": "The update is scoped by company, target surface, applied status, and exact guideline id."
+    },
+    {
+      "id": "src/company_os/compaction_guidelines.rs:230",
+      "status": "FIXED",
+      "change": "Needed spans are persisted as a bounded window around a matching line's derived keyword; dropped spans remain prefix-bounded.",
+      "invariant": "The stored pair replay must retain the same keyword evidence that made the original pair derivable.",
+      "note": "The window starts before the match and is bounded to MAX_PERSISTED_SPAN_CHARS."
+    },
+    {
+      "id": "src/company_os/compaction_guidelines.rs:242",
+      "status": "FIXED",
+      "change": "Redacts/caps failing_step, compacted_response, dropped_spans, needed_spans, expected_keywords, missed_keywords, and task_id; added an assertion fixture with an unprefixed high-entropy secret and an oversized response.",
+      "invariant": "Every free-text or identifier field persisted from the input pair is bounded and appropriately redacted.",
+      "note": "The candidate rule is separately rejected when its pattern would be redacted."
+    },
+    {
+      "id": "src/company_os/compaction_guidelines.rs:337",
+      "status": "FIXED",
+      "change": "Snapshot-refresh failures after a committed apply or deactivation now return an error that explicitly states the database mutation committed and warns against retrying the same transition.",
+      "invariant": "A post-commit projection failure must not be mistaken for a rolled-back database transaction.",
+      "note": "The underlying refresh error remains visible with the committed proposal/guideline identity."
+    },
+    {
+      "id": "src/company_os/compaction_guidelines.rs:504",
+      "status": "DECISION",
+      "change": "Retained the public helper; no production caller was added.",
+      "invariant": "A public rollback helper with no repository callers may have external consumers, and wiring it changes rollback ownership.",
+      "note": "Owner options: connect it to the generic effectiveness sweep under a defined compaction baseline contract, or deprecate/remove the public helper after an external-consumer review."
+    },
+    {
+      "id": "src/company_os/compaction_guidelines.rs:1048",
+      "status": "FIXED",
+      "change": "Replaced the repeated-character test fixture with a high-entropy unprefixed secret embedded in an oversized response and asserted the secret is absent and the field is capped.",
+      "invariant": "The assertion must fail if entropy-aware redaction is removed or the response cap is bypassed.",
+      "note": "The test was edited but not run, per the handoff."
+    },
+    {
+      "id": "src/company_os/company_capacity.rs:16",
+      "status": "FIXED",
+      "change": "CompanyCapacityGuard now includes current daily spend, admission_refusal rejects exhausted budgets, and the spend query runs only when a limit is configured.",
+      "invariant": "Every canonical writer using admission_refusal must enforce the same configured daily budget; no configured limit means no spend query/refusal.",
+      "note": "Uses the spend_events amount-to-cents calculation and company policy row lock already held by the guard loader."
+    }
+  ],
+  "compile_risks": "Not compiled per-batch. Inspect inference/type compatibility for bounded keyword serialization, Unicode-safe keyword-window offsets, SQLx query scalar type, changed comments, and exact public helper calls at the next scheduled compile. Tests were not run."
+}

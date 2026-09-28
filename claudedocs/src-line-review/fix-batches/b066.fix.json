@@ -1,0 +1,28 @@
+{
+  "batch": "b066",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/operator_turn_routing.rs:6",
+      "status": "DECISION",
+      "change": "No wiring/deletion performed. The module is public but has no production callers; turning the 1,038-line port into the live router or removing its API requires an owner decision.",
+      "invariant": "A duplicate public policy implementation must not be silently promoted or removed without deciding which runtime owns routing.",
+      "note": "Options: wire it into the governed Rust runtime and define cross-language parity ownership, or remove the port and fixture after confirming no external consumer."
+    },
+    {
+      "id": "src/company_os/operator_turn_routing.rs:569",
+      "status": "FIXED",
+      "change": "Ported the receipt-only/no-tools gate and operational company-email intent predicate and incorporated them into pure-answer/actionable signal derivation.",
+      "invariant": "Rust signal derivation preserves the current TypeScript policy: receipt-only reports suppress execution/tooling and operational email requests remain actionable.",
+      "note": "Predicate patterns were checked against the current TypeScript implementations; module remains unwired pending the separate owner decision."
+    },
+    {
+      "id": "src/company_os/operator_turn_routing.rs:701",
+      "status": "FIXED",
+      "change": "Documented actionable_coding_work as unreachable under signals produced by build_turn_signals and added it to the existing unreachable-cascade parity guard.",
+      "invariant": "looks_like_coding_tool_intent sets both coding and execution, and execution precedes actionable_coding_work in the cascade.",
+      "note": "No lane order or runtime policy behavior changed."
+    }
+  ],
+  "compile_risks": "No compile run in this batch. The port remains unwired as a DECISION; no tests were run."
+}

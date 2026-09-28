@@ -1,0 +1,175 @@
+{
+ "id": "b085",
+ "files": [
+  "src/eval/metrics.rs",
+  "src/eval/runner.rs",
+  "src/eval/tasks.rs",
+  "src/external_connectors.rs",
+  "src/federation/server.rs",
+  "src/federation/state_sync.rs",
+  "src/federation/trust.rs",
+  "src/fs_atomic.rs",
+  "src/gateways/discord.rs",
+  "src/gateways/telegram.rs",
+  "src/graph_runtime.rs",
+  "src/harness/anti_sycophancy.rs",
+  "src/harness/approval.rs",
+  "src/harness/beads_ledger.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/eval/metrics.rs:583",
+   "file": "src/eval/metrics.rs",
+   "line": 583,
+   "severity": "low",
+   "category": "copy-paste",
+   "code": "\"{:<40} {:>+10.1} ({:>+.0} extra reqs)\",",
+   "explanation": "Both format arguments are the same field (`llm_http_requests_delta`) printed twice \u2014 once as if it were a percentage and again as the 'extra reqs' count \u2014 unlike every other row in this report which pairs a percent delta with a separate absolute value, indicating a copy-paste that dropped the intended percentage field.",
+   "verify_note": "Lines 582-587 pass `report.improvement.llm_http_requests_delta` for both format arguments, and `ImprovementMetrics` (defined ~303-328) has no paired `llm_http_requests_pct` field even though every other row in this report (keyword, recall, tokens, calls, latency) pairs a `_pct` field with a `_delta`/count field \u2014 confirming the missing-percentage copy-paste. Cosmetic report-output bug only, no dow",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/eval/runner.rs:1885",
+   "file": "src/eval/runner.rs",
+   "line": 1885,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "if chosen.iter().any(|(chosen_idx, _)| chosen_idx == idx) {",
+   "explanation": "After the first pass enforces `max_beliefs_per_session` and skips a belief because its session already hit the cap, this second fallback pass re-considers the exact same ranked list and adds that same skipped belief anyway (it only checks 'already chosen', not the per-session cap), so whenever the diverse first pass does not fill `top_k` on its own the diversity cap is silently bypassed and multiple beliefs from the same session get injected despite the documented `max_beliefs_per_session` guarantee.",
+   "verify_note": "Pass one (src/eval/runner.rs ~1864-1878) enforces the per-session cap via `session_counts`/`allow`, but pass two at line 1885 (`if chosen.iter().any(|(chosen_idx, _)| chosen_idx == idx)`) only checks prior-selection membership, not the cap, so any belief skipped in pass one for exceeding `max_beliefs_per_session` is re-added unconditionally whenever pass one leaves `chosen.len() < r.top_k`. No tes",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/eval/tasks.rs:1",
+   "file": "src/eval/tasks.rs",
+   "line": 1,
+   "severity": "low",
+   "category": "misleading",
+   "code": "//! Evaluation task suite \u2014 20 multi-session tasks across domains.",
+   "explanation": "The module doc (and the matching ASCII diagram in eval/mod.rs, 'SE\u00d75 \u00b7 DS\u00d75 \u00b7 Biz\u00d75 \u00b7 Research\u00d72 \u00b7 Stress\u00d72') claims 20 tasks, but `load_eval_suite()` actually defines 19 tasks and the file's own test `test_suite_has_expected_task_count` asserts `suite.len() == 19`.",
+   "verify_note": "`grep -c '^ EvalTask {'` on tasks.rs returns 19 (se\u00d75, ds\u00d75, biz\u00d75, rw\u00d72, stress\u00d72), matching `test_suite_has_expected_task_count`'s `assert_eq!(suite.len(), 19)`, while tasks.rs:1 and eval/mod.rs (lines 3 and 12-13, whose own SE5/DS5/Biz5/Research2/Stress2 breakdown also sums to 19) still say \"20 tasks\" \u2014 a stale doc, not a logic bug.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/external_connectors.rs:201",
+   "file": "src/external_connectors.rs",
+   "line": 201,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "for (header, value) in headers.iter().zip(line.split(',')) {",
+   "explanation": "This CSV parser splits every line on a bare `,` with no quote/escape handling, but `PostgresCliConnector` feeds it output from `COPY (...) TO STDOUT WITH CSV HEADER`, which quotes any field containing a comma or quote per RFC4180/psql CSV rules; any text column with an embedded comma will silently shift values into the wrong columns instead of erroring.",
+   "verify_note": "`table_from_csv`'s bare `line.split(',')` at external_connectors.rs:201 is fed directly by `PostgresCliConnector::scan` from `psql -c \"COPY (...) TO STDOUT WITH CSV HEADER\"` (lines 78-89), and psql's CSV output quotes any field containing a comma/quote per RFC4180, so such fields shift columns; the only test (`csv_parser_scans_rows`) uses comma-free data, and the connector is reachable (constructe",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/federation/server.rs:120",
+   "file": "src/federation/server.rs",
+   "line": 120,
+   "severity": "medium",
+   "category": "misleading",
+   "code": "let accepted = i < result.imported;",
+   "explanation": "Per-edge accept/reject status is derived purely from the request index being less than the total imported count, assuming the first N requested edges (in submission order) are exactly the ones `import_remote_edges` accepted; if any edge in the middle of the batch is rejected (duplicate/conflict) while a later one is accepted, this reports the wrong edges as accepted/rejected and can also index into `mg.shared_edges` at the wrong offset, silently returning an empty `edge_id` for a truly-imported edge.",
+   "verify_note": "`MetaGraph::import_remote_edges` (src/meta_graph.rs ~126-249) rejects or merges requests in submission order based on trust/scope/conflict outcome, and a `ConflictResolution::Merge` counts as \"imported\" without pushing a new element onto `shared_edges`; the handler's `accepted = i < result.imported` plus its `shared_edges.len() - result.imported + i` offset (server.rs:120) both wrongly assume the ",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/federation/state_sync.rs:129",
+   "file": "src/federation/state_sync.rs",
+   "line": 129,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": "belief_hash: Self::hash_pair(belief_count as u64, tick),",
+   "explanation": "The \"digest\" used for anti-entropy comparison only hashes item counts and the tick, never actual content, so two peers with identical counts but different underlying beliefs/skills/trust data will show zero diffs and never sync \u2014 defeating the stated purpose of detecting and reconciling state divergence.",
+   "verify_note": "state_sync.rs:129 belief_hash (and skill_hash/trust_hash/world_hash) are `Self::hash_pair(count, tick)` \u2014 the doc comment at line 118 itself says 'simple hash combining count + tick' \u2014 so diff() at lines 145-158 can only ever detect count/tick differences, never content divergence, defeating anti-entropy's stated purpose.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/federation/trust.rs:145",
+   "file": "src/federation/trust.rs",
+   "line": 145,
+   "severity": "medium",
+   "category": "dead-code",
+   "code": "pub fn apply_respec_noise(agents: &mut [Agent]) {",
+   "explanation": "This function's doc comment claims \"This is called by the CorrelationMonitor when bid correlation is too high,\" but it has zero callers anywhere in the crate; the actual re-specialization path is the separate, differently-implemented `CorrelationMonitor::apply_respec` in consensus.rs, called from conductor.rs \u2014 so this is dead code with a factually wrong doc comment pointing future readers at the wrong implementation.",
+   "verify_note": "grep across the snapshot's src/ and the live repo's src/crates/tests/benches finds zero callers of `TrustGraph::apply_respec_noise` (trust.rs:145) besides its own definition; the real path is `CorrelationMonitor::apply_respec` (consensus.rs:1135) called from conductor.rs:307, exactly as the finding states, making the doc comment factually wrong.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/fs_atomic.rs:46",
+   "file": "src/fs_atomic.rs",
+   "line": 46,
+   "severity": "low",
+   "category": "concurrency",
+   "code": "let _ = std::fs::remove_file(to);",
+   "explanation": "On non-unix platforms the fallback path removes the destination file and then renames into place as two separate operations, so a reader in that narrow window can see neither the old nor the new file, contradicting the module's \"atomic file writes\" doc comment (the unix path via rename() is genuinely atomic).",
+   "verify_note": "fs_atomic.rs:46 `let _ = std::fs::remove_file(to);` followed by a separate rename is exactly the non-unix (`#[cfg(not(unix))]`) fallback at lines 45-48, two non-atomic syscalls versus the genuinely atomic unix `std::fs::rename` at lines 40-42, contradicting the module's 'atomic file writes' doc comment (line 1) on that platform.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/gateways/discord.rs:122",
+   "file": "src/gateways/discord.rs",
+   "line": 122,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "info!(\"Discord send_message called (implementation needs http client storage)\");",
+   "explanation": "send_message is a no-op that only logs and returns Ok(()) without contacting Discord, yet it is invoked from the real outbound dispatch path (personal/gateway.rs: `discord.send_message(channel, &sanitized).await?`), so any outgoing message routed to Discord silently vanishes while the caller sees success.",
+   "verify_note": "discord.rs:119-123 send_message only calls info!() and returns Ok(()), never touching the network; personal/gateway.rs:165 calls `discord.send_message(channel, &sanitized).await?` from the real outbound dispatch path with `?` on a result that is always Ok.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/gateways/telegram.rs:197",
+   "file": "src/gateways/telegram.rs",
+   "line": 197,
+   "severity": "medium",
+   "category": "dead-code",
+   "code": "pub fn escape_markdown(text: &str) -> String {",
+   "explanation": "escape_markdown is never called from any production path (only from its own unit test), even though send_message/send_reply default to ParseMode::MarkdownV2 and send raw, unescaped content; any message containing MarkdownV2 special characters (very common in LLM output: `.`, `-`, `!`, parentheses) will fail to parse on the first send attempt and always requires the plain-text fallback retry.",
+   "verify_note": "telegram.rs escape_markdown (line 197) is referenced only by its own test at line 322-324 in both the snapshot and live repo; send_message/send_reply call redact_secrets but never escape_markdown, while ParseMode::MarkdownV2 is the config default (line 42).",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/graph_runtime.rs:139",
+   "file": "src/graph_runtime.rs",
+   "line": 139,
+   "severity": "high",
+   "category": "stub-or-fake",
+   "code": "let query = [1.0, 0.5, 1.0];",
+   "explanation": "The VectorAnn branch ignores `plan.rewritten_query` (which is set to the user's actual input text for this tool kind) and always searches the same hardcoded 3D point, so a \"find agents similar to X\" request returns the same canned nearest-neighbor result regardless of what X is.",
+   "verify_note": "graph_runtime.rs:139 `let query = [1.0, 0.5, 1.0];` is used verbatim in `index.search(&query, 3)` while `plan.rewritten_query` (set to the raw user input at line 58) is never read in the VectorAnn arm, so every similarity search returns neighbors of the same fixed point regardless of query text.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/anti_sycophancy.rs:102",
+   "file": "src/harness/anti_sycophancy.rs",
+   "line": 102,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "let mut stopped_reason = \"max_rounds\".to_string();",
+   "explanation": "Every path through the for-loop (accept, low-risk, or the r+1>=max check on the very last iteration) overwrites stopped_reason before any break, and the loop can never exit without hitting one of those breaks, so this initial value is unreachable dead code that never appears in a returned AntiSycophancyRunResult.",
+   "verify_note": "anti_sycophancy.rs:102 initializes stopped_reason to 'max_rounds', but every break in the for-loop (accept branch at line 122, or the `r+1>=max` branch at line 132, which is guaranteed true on the loop's final iteration since max=cfg.max_rounds.max(1)) reassigns it first, so the initial value can never reach the returned AntiSycophancyRunResult.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/approval.rs:101",
+   "file": "src/harness/approval.rs",
+   "line": 101,
+   "severity": "medium",
+   "category": "concurrency",
+   "code": "let mut store = self.load()?;",
+   "explanation": "decide() (and evaluate_or_queue()) does a full load-mutate-save cycle on the JSON file with no locking; two concurrent calls (e.g. deciding two different approval keys at once) can both load the same pre-update snapshot and the second save silently overwrites the first, losing an approval/deny decision for a store explicitly meant to gate sensitive tool actions.",
+   "verify_note": "approval.rs:101 decide() (and evaluate_or_queue() at line 74) does plain fs::read_to_string + fs::write with no flock/mutex anywhere in the module; ApprovalService is freshly constructed per call-site (e.g. api/mod.rs:715,735, an async HTTP handler context), so two concurrent decide() calls can load the same snapshot and the second save overwrites the first's decision.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/harness/beads_ledger.rs:351",
+   "file": "src/harness/beads_ledger.rs",
+   "line": 351,
+   "severity": "medium",
+   "category": "logic-error",
+   "code": ".filter(|e| e.edge_type == \"blocks\" || e.edge_type == \"depends_on\")",
+   "explanation": "work_queue() treats a bead's own \"blocks\" edge the same as its \"depends_on\" edge, i.e. it marks a bead that BLOCKS another bead as itself being blocked_by that other bead \u2014 the opposite of the conventional meaning of a \"blocks\" edge (source blocks target, not source blocked-by target) \u2014 which is consistent with the same inversion in beads_viewer.rs's bottleneck detection.",
+   "verify_note": "beads_ledger.rs:351 work_queue() reads a bead's own typed_edges and treats any 'blocks' edge the same as 'depends_on', marking the bead itself as blocked_by the edge's target \u2014 backwards for 'blocks' edges where the bead holding the edge is the blocker, not the blocked party (same inversion as finding 11, consistent with add_edge's from-blocks-to semantics seen in flat_intake.rs:239).",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

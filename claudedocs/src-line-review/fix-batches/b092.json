@@ -1,0 +1,31 @@
+{
+ "id": "b092",
+ "files": [
+  "src/llm/tokenizer.rs",
+  "src/loop_main.rs"
+ ],
+ "findings": [
+  {
+   "id": "src/llm/tokenizer.rs:41",
+   "file": "src/llm/tokenizer.rs",
+   "line": 41,
+   "severity": "low",
+   "category": "dead-code",
+   "code": "pub fn decode(&self, tokens: &[usize]) -> String { tokens.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(\" \") }",
+   "explanation": "`TokenEncoder`, `ChatTemplate`, `count_tokens`, and `EncodingOptions` are exported from `llm::mod`/`lib.rs` but have zero callers anywhere in the codebase (dead code); even if used, `decode` does not invert `encode` \u2014 it just stringifies the numeric hash IDs, so `decode(encode(x)) != x`, contradicting the doc comment 'Decode token IDs to text'.",
+   "verify_note": "Line and quoted body match exactly (tokenizer.rs:41). encode() hashes each word into a numeric id via wrapping_mul/wrapping_add, and decode() just stringifies the numeric ids, so decode(encode(x)) never reconstructs x, contradicting the doc comment; grep confirms TokenEncoder/ChatTemplate/EncodingOptions/count_tokens have no callers anywhere in snapshot src/ or live crates/tests/.",
+   "can1357_verdict": "n/a"
+  },
+  {
+   "id": "src/loop_main.rs:64",
+   "file": "src/loop_main.rs",
+   "line": 64,
+   "severity": "low",
+   "category": "logic-error",
+   "code": "\" \".repeat(24 - format!(\"{:?}\", self.config.tick_interval).len())",
+   "explanation": "`tick_interval` is a public, unvalidated `Duration` field; std's Debug format for a Duration near u64::MAX seconds (with nanos) can exceed 24 characters, making `24 - len()` underflow (panics in debug, wraps to a huge usize in release causing a giant allocation) instead of just skipping the padding.",
+   "verify_note": "Line matches exactly (loop_main.rs:64). Duration's Debug format can reach 31 chars (u64::MAX secs + nanos = \"18446744073709551615.999999999s\"), so `24 - len()` underflows; tick_interval is a public unvalidated field on LoopConfig. No current caller constructs a config with an unusual duration (LoopRuntime has zero callers found anywhere in src/crates/tests), so it's latent in the public API rather",
+   "can1357_verdict": "n/a"
+  }
+ ]
+}

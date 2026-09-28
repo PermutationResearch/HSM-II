@@ -1,0 +1,61 @@
+{
+  "batch": "b029",
+  "reviewer": "codex",
+  "verdicts": [
+    {
+      "id": "src/communication/swarm.rs:205",
+      "verdict": "OK",
+      "note": "Separate alignment/cohesion counts now match their distinct radius filters; zero-neighbor cases leave the corresponding force at its default."
+    },
+    {
+      "id": "src/communication/swarm.rs:77",
+      "verdict": "OK",
+      "note": "Nonmatching messages are preserved, targeted messages are consumed by their recipient, and Broadcast/Swarm messages are cloned back for later recipients. limit=0 leaves the queue untouched; work remains bounded by scanned entries until limit matches or queue exhaustion."
+    },
+    {
+      "id": "src/communication/swarm.rs:184",
+      "verdict": "OK",
+      "note": "Comment accurately says the branch is a tighter position centroid rather than heading/velocity alignment; no behavior was invented."
+    },
+    {
+      "id": "src/communication/swarm.rs:301",
+      "verdict": "OK",
+      "note": "Comment now matches the 3x3x3 inverse-distance weighting implementation."
+    },
+    {
+      "id": "src/communication/swarm.rs:342",
+      "verdict": "OK",
+      "note": "Decay documentation no longer claims diffusion and explicitly calls out that the stored rate is unused."
+    },
+    {
+      "id": "src/communication/swarm.rs:395",
+      "verdict": "OK",
+      "note": "floor() before cast fixes negative grid-cell mapping and remains type-correct for the f64 axes."
+    },
+    {
+      "id": "src/company_os/acp_refusal_recorder.rs:75",
+      "verdict": "OK",
+      "note": "DECISION is appropriate because the upstream fact carries only one reason and the v1 ledger payload is versioned; removing code or adding an upstream code would alter schema/contract. Options and test dependency are recorded."
+    },
+    {
+      "id": "src/company_os/adapter_protocol.rs:17",
+      "verdict": "OK",
+      "note": "The revised docs distinguish the coarse execution_backend family from catalog adapter IDs, consistent with the observed callers and persistence purpose."
+    },
+    {
+      "id": "src/company_os/adaptive_retrieval.rs:363",
+      "verdict": "OK",
+      "note": "The helper now requires matching outer quotes and rejects an interior occurrence of the same quote, so joined quoted phrases are not treated as one phrase; other quote type inside remains allowed."
+    },
+    {
+      "id": "src/company_os/adaptive_retrieval.rs:373",
+      "verdict": "OK",
+      "note": "Identifier recognition now requires a digit and an actual separator, removing the broad letter disjunct. The tradeoff of no longer recognizing separator-less alphanumeric IDs is stated in the fix record."
+    },
+    {
+      "id": "src/company_os/adaptive_retrieval.rs:504",
+      "verdict": "OK",
+      "note": "Temporal phrase-only reporting follows resolved intent, while actual channel enablement remains gated on an explicit temporal filter; the reason string now describes that gate."
+    }
+  ]
+}

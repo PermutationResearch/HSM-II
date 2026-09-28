@@ -1,0 +1,105 @@
+{
+  "batch": "b043",
+  "fixer": "codex",
+  "results": [
+    {
+      "id": "src/company_os/coding_worker_runtime.rs:690",
+      "status": "FIXED",
+      "change": "Updated the public containment documentation to say the vendor CLI reads the clone while its writable tree is the sibling scratch root; governed mutations go through the out-of-process executor.",
+      "invariant": "The VendorCli sandbox grants file-write access to scratch_root and keeps the published clone read-only to the CLI.",
+      "note": "Documentation now matches the sandbox rules and their existing test."
+    },
+    {
+      "id": "src/company_os/coding_worker_runtime.rs:1674",
+      "status": "FIXED",
+      "change": "Opened and validated the broker vault before deriving the clone target, canonicalized the parent workspace under the vault's published root, and failed closed on every pre-existing clone because this caller has no durable lineage receipt or digest to attest it.",
+      "invariant": "A run-id slug and private-directory metadata alone do not prove clone provenance; only a newly broker-cloned target is trusted here.",
+      "note": "Retries encountering an existing clone now require operator cleanup/reconciliation. This is safer than binding governed writes to an unattested tree."
+    },
+    {
+      "id": "src/company_os/coding_worker_runtime.rs:2167",
+      "status": "DECISION",
+      "change": "Revised the timeout comments so the 19-second budget claims only bounded process cleanup and local bookkeeping. Persistence is explicitly excluded.",
+      "invariant": "Vendor MCP ingestion permits up to 512 independent database appends; a 5-second headroom cannot guarantee completion when each append has a longer pool/statement timeout.",
+      "note": "Owner options: define a bounded batch persistence contract compatible with cancellation drain, or explicitly choose a larger grace policy and its maximum evidence volume. No persistence semantics were changed in this batch."
+    },
+    {
+      "id": "src/company_os/coding_worker_runtime.rs:3323",
+      "status": "FIXED",
+      "change": "Bounded stderr-task waiting, aborts the task on timeout, and logs task errors instead of silently converting every JoinError to an empty tail.",
+      "invariant": "The stderr tail is diagnostic output; failure to collect it must not block cleanup or claim that the tail was collected.",
+      "note": "A timed-out tail is abandoned with a warning and an empty diagnostic tail."
+    },
+    {
+      "id": "src/company_os/coding_worker_runtime.rs:743",
+      "status": "FIXED",
+      "change": "Rejects scratch/clone nesting in either direction for VendorCli containment.",
+      "invariant": "A writable scratch grant must not cover any part of the read-only clone.",
+      "note": "Both lexical containment directions are checked before building the sandbox profile."
+    },
+    {
+      "id": "src/company_os/coding_worker_runtime.rs:830",
+      "status": "FIXED",
+      "change": "Rejects clone/workspace nesting in either direction for AttendedPty containment.",
+      "invariant": "The writable clone must not contain or be contained by the governed workspace.",
+      "note": "The existing equality and clone-inside-workspace checks remain; the reverse direction is now refused too."
+    },
+    {
+      "id": "src/company_os/coding_worker_runtime.rs:1774",
+      "status": "FIXED",
+      "change": "Corrected the vendor-tier function documentation to describe a read-only clone and separate writable scratch tree.",
+      "invariant": "The VendorCli filesystem profile remains read-only for the clone.",
+      "note": "The function doc now matches the containment implementation."
+    },
+    {
+      "id": "src/company_os/coding_worker_runtime.rs:2765",
+      "status": "FIXED",
+      "change": "Moved the HOME description to the writable scratch tree and corrected its cleanup lifetime.",
+      "invariant": "The vendor process needs a writable HOME, while the clone remains read-only and is retained separately.",
+      "note": "Documentation now agrees with the vendor HOME path construction."
+    },
+    {
+      "id": "src/company_os/coding_worker_runtime.rs:3990",
+      "status": "FIXED",
+      "change": "Replaced the nonexistent run_hardened_worker reference with execute_coding_worker_in_workspace.",
+      "invariant": "The comment names the function that reconstructs and validates the host model binding.",
+      "note": "The linked function exists and contains the described refusal."
+    },
+    {
+      "id": "src/company_os/colgrep_bridge.rs:80",
+      "status": "NEEDS_CROSS_FILE",
+      "change": "Replaced unbounded status() probes with a three-second child-process bound. The probe is still synchronous, so it can block an async handler for up to three seconds.",
+      "invariant": "workspace_files.rs is owned by b081 and the affected routes call these synchronous availability projections directly.",
+      "note": "Exact follow-up for b081: run workspace_search_status() and workspace_search_available() from the async workspace_files handlers inside tokio::task::spawn_blocking (or make the probe API async with a subprocess timeout), so the bounded probe does not occupy a Tokio worker."
+    },
+    {
+      "id": "src/company_os/colgrep_bridge.rs:134",
+      "status": "DECISION",
+      "change": "Restored configured_workspace_search_backend_name, workspace_search_enabled, and workspace_search_bin; no public API was removed.",
+      "invariant": "Zero in-repository callers do not establish that these public entry points have no external consumers.",
+      "note": "Owner options: retain the public compatibility surface, or identify/deprecate external consumers before a later removal."
+    },
+    {
+      "id": "src/company_os/colgrep_bridge.rs:308",
+      "status": "DECISION",
+      "change": "Restored run_colgrep_for_home as a public forwarding API.",
+      "invariant": "A zero-caller compatibility wrapper may still be consumed outside this repository.",
+      "note": "Owner options: retain it, or establish a deprecation window and external-consumer check before removal."
+    },
+    {
+      "id": "src/company_os/colgrep_bridge.rs:511",
+      "status": "FIXED",
+      "change": "Added `--` before caller-supplied query arguments for both colgrep and zg command construction.",
+      "invariant": "The selected CLI parsers honor the conventional end-of-options delimiter.",
+      "note": "The command-construction expectation now includes the delimiter."
+    },
+    {
+      "id": "src/company_os/colgrep_bridge.rs:808",
+      "status": "FIXED",
+      "change": "Kept reader joins bounded and gave Unix subprocesses their own process group, terminating residual descendants before reader joins.",
+      "invariant": "Search commands are foreground operations and must not leave helpers holding inherited output pipes after the direct child exits.",
+      "note": "A detached process that deliberately leaves the process group is still bounded by the join timeout; its reader thread is abandoned rather than blocking the request."
+    }
+  ],
+  "compile_risks": "Not compiled per-batch. Check cfg(unix) CommandExt/process-group setup, ProcessGroupGuard use on Unix, VcsBrokerVault canonical-path types, and the restored public wrapper signatures at the next scheduled compile. No tests run."
+}
