@@ -29,6 +29,8 @@ test("Company OS path filters cover the workspace and desktop boundaries", () =>
       "config/company-os-runtime-grant-classifications.json",
       "scripts/company-skill-functional-fixture-runner.mjs",
       "scripts/imported-hermes-skill-proof.mjs",
+      "scripts/check-skill-catalog.mjs",
+      "scripts/check-skill-catalog.test.mjs",
       "web/company-console-desktop/**",
       "web_interface/**",
       "**/Makefile",
@@ -98,5 +100,12 @@ test("Company OS CI rejects stale imported Hermes skill proof", () => {
   assert.match(
     read(".github/workflows/company-os.yml"),
     /node scripts\/imported-hermes-skill-proof\.mjs --check/,
+  );
+});
+
+test("Company OS CI rejects divergent portable skill mirrors", () => {
+  assert.match(
+    read(".github/workflows/company-os.yml"),
+    /node scripts\/check-skill-catalog\.mjs/,
   );
 });

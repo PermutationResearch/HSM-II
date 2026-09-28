@@ -40,6 +40,8 @@ on:
       - "scripts/company-os*"
       - "scripts/company-skill-functional-fixture-runner.mjs"
       - "scripts/imported-hermes-skill-proof.mjs"
+      - "scripts/check-skill-catalog.mjs"
+      - "scripts/check-skill-catalog.test.mjs"
       - "src/company_os/**"
       - "src/bin/hsm_console.rs"
       - "src/console/**"
@@ -105,6 +107,8 @@ on:
       - "scripts/company-os*"
       - "scripts/company-skill-functional-fixture-runner.mjs"
       - "scripts/imported-hermes-skill-proof.mjs"
+      - "scripts/check-skill-catalog.mjs"
+      - "scripts/check-skill-catalog.test.mjs"
       - "src/company_os/**"
       - "src/bin/hsm_console.rs"
       - "src/console/**"
@@ -238,6 +242,8 @@ jobs:
         run: bash scripts/company-os-infra-contracts.sh
       - name: Imported Hermes skill proof drift
         run: node scripts/imported-hermes-skill-proof.mjs --check
+      - name: Skill catalog canonical-source check
+        run: node scripts/check-skill-catalog.mjs
       - name: Workspace metadata
         run: cargo metadata --no-deps --format-version 1
       - name: Rust workspace compile (all packages and targets)
