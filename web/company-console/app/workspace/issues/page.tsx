@@ -34,6 +34,7 @@ import { cn } from "@/app/lib/utils";
 import { companyScopedAgentHref } from "@/app/lib/company-scoped-routes";
 import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 import type { JsonValue } from "@/app/lib/json-value";
+import { suggestWorkGroups } from "@/app/lib/task-work-groups";
 
 /* ─── Filter matching ─────────────────────────────────────────────────────── */
 
@@ -593,6 +594,7 @@ function IssuesContent() {
   );
 
   const issues = useMemo(() => filtered.map((t) => taskToPcIssue(t, prefix)), [filtered, prefix]);
+  const suggestedGroups = useMemo(() => suggestWorkGroups(filtered), [filtered]);
 
   // Stats on all tasks (not filtered)
   const totalActive = useMemo(() => tasks.filter(isTaskActive).length, [tasks]);
@@ -691,6 +693,23 @@ function IssuesContent() {
           Board
         </button>
       </div>
+
+      {suggestedGroups.length > 0 ? (
+        <section aria-labelledby="suggested-work-groups-title" className="rounded-lg border border-[color:var(--apple-separator)] bg-white p-4" data-testid="suggested-work-groups">
+          <h2 id="suggested-work-groups-title" className="text-[13px] font-semibold text-[color:var(--apple-label)]">Related work</h2>
+          <p className="mt-1 text-[12px] text-[color:var(--apple-secondary-label)]">Suggestions from shared projects or exact workspace attachments. Review the tasks before planning work; these links do not establish dependencies.</p>
+          <div className="mt-3 grid gap-2 md:grid-cols-2">
+            {suggestedGroups.map((group) => <details key={group.key} className="rounded-md border border-[color:var(--apple-separator)] px-3 py-2">
+              <summary className="cursor-pointer text-[12px] font-medium text-[color:var(--apple-label)]">{group.tasks.length} tasks · {group.basis}</summary>
+              <ul className="mt-2 space-y-1 border-t border-[color:var(--apple-separator)] pt-2">
+                {group.tasks.map((task) => <li key={task.id}>
+                  <button type="button" className="text-left text-[12px] text-primary hover:underline" onClick={() => setPropertiesSelection({ kind: "task", id: task.id, title: task.title })}>{task.title}</button>
+                </li>)}
+              </ul>
+            </details>)}
+          </div>
+        </section>
+      ) : null}
 
       {/* Filter tabs */}
       <div className="flex items-center gap-1 overflow-x-auto border-b border-[color:var(--apple-separator)] scrollbar-none" role="tablist" aria-label="Task status">
