@@ -866,7 +866,7 @@ async fn safe_sql_query(
         return Err((
             StatusCode::FORBIDDEN,
             Json(json!({
-                "error": "raw SQL is disabled by the Governed Analytics deployment profile",
+                "error": "raw SQL is disabled; use an exact approved analytics query version",
                 "required_endpoint": "governed-analytics/query",
             })),
         ));

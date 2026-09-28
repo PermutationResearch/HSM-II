@@ -1,6 +1,6 @@
 # Schema catalog (agent tools)
 
-Agents get a **persisted catalog** of Postgres schemas/tables/columns with **business semantics**, plus **safe read-only SQL** and **schema evolution** context.
+Agents get a **persisted catalog** of Postgres schemas/tables/columns with **business semantics**, plus **versioned approved analytics queries** and **schema evolution** context.
 
 ## Agent tools
 
@@ -9,7 +9,7 @@ Agents get a **persisted catalog** of Postgres schemas/tables/columns with **bus
 | `company_schema_catalog` | List sources (`company_os`, optional `external`) and table counts |
 | `company_schema_search` | Search tables/columns by name or business text |
 | `company_schema_describe` | Full structure + semantic fields for one table |
-| `company_sql_query` | `SELECT` / `WITH` / `EXPLAIN` only; auto-`LIMIT`, 30s timeout |
+| `company_sql_query` | Execute an exact approved `query_key` + `query_version`; typed validation, bounded results, and an immutable receipt |
 | `company_schema_evolution` | Migration changelog + catalog fingerprint snapshots |
 
 First call to `company_schema_catalog` **auto-syncs** the Company OS ledger (`public` schema).
@@ -19,7 +19,8 @@ First call to `company_schema_catalog` **auto-syncs** the Company OS ledger (`pu
 - `GET/POST /api/company/companies/:id/schema-catalog/sources` — list / sync
 - `GET …/schema-catalog/search?q=`
 - `GET …/schema-catalog/describe?table_schema=&table_name=`
-- `POST …/schema-catalog/query` — `{ "sql": "SELECT …", "limit": 100 }`
+- `POST …/schema-catalog/query` — disabled compatibility endpoint; raw SQL is always refused
+- `POST …/governed-analytics/query` — exact approved query version plus governed parameters
 - `GET …/schema-catalog/evolution`
 
 ### Sync external DB (preview, not stored URL)
@@ -33,7 +34,7 @@ POST …/schema-catalog/sources
 }
 ```
 
-External sources are cataloged for search/describe; inline SQL is **company_os only** today.
+External sources are cataloged for search/describe. Agent-facing arbitrary SQL is not supported.
 
 ## Semantic metadata
 
@@ -48,15 +49,15 @@ Operators can extend semantics later via API (future) or `context_map` memory ar
 1. **`schema_migration_changelog`** — ingested from repo `migrations/*.sql` (version, title, summary).
 2. **`schema_catalog_snapshots`** — fingerprint when table/column set changes after sync.
 
-Use `company_schema_evolution` before writing queries that depend on new columns.
+Use `company_schema_evolution` before proposing a new approved query version that depends on new columns.
 
 ## Safeguards (`company_sql_query`)
 
-- Single statement; no `;` batches
-- Only `SELECT` / `WITH` / `EXPLAIN`
-- Blocks `INSERT`, `UPDATE`, `DELETE`, DDL, etc.
-- Default `LIMIT 100` (max 500)
-- 30s query timeout
+- Raw SQL is refused in every deployment profile
+- The request names an exact approved query key and positive version
+- SQL digest and parameter contracts are checked against the immutable registry definition
+- Execution uses the database-enforced tenant read-only lane with bounded rows and timeout
+- Typed result validation and an immutable execution receipt are required before publication
 
 ## Code
 

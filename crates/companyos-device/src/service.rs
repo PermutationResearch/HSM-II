@@ -1,4 +1,4 @@
-use crate::{DaemonHealth, DevicePaths, daemon_runtime::shutdown_daemon, probe_daemon};
+use crate::{daemon_runtime::shutdown_daemon, probe_daemon, DaemonHealth, DevicePaths};
 use std::{
     env,
     fs::OpenOptions,
