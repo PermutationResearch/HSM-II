@@ -21,6 +21,8 @@
 #   HSM_EXECUTE_WORKER_BACKEND    — default `hsm_native_worker` (HSM-II native ReAct worker)
 #   HSM_OPENROUTER_FREE_MODEL       — when using OpenRouter, default for `DEFAULT_LLM_MODEL` /
 #                                   `HSM_AGENT_CHAT_MODEL` / uniform `HSM_MODEL_ROUTING_JSON` if those are unset
+#   HSM_COMPANY_OS_MODEL_PRESET=cache — opt into a pinned paid OpenRouter model with measured prompt-cache hits
+#   HSM_OPENROUTER_CACHE_MODEL     — model for that preset (default openai/gpt-4.1-mini)
 #   HSM_MODEL_ROUTING_JSON / DEFAULT_LLM_MODEL / HSM_AGENT_CHAT_MODEL — optional overrides (not overwritten when set)
 #   HSM_SRT / HSM_TOOL_SANDBOX    — SRT is optional; set `HSM_SRT=1 HSM_TOOL_SANDBOX=srt` to enable it
 #   HSM_COMPANY_OS_ALLOW_DEGRADED=1 — allow the UI/API to start without the selected provider credential
@@ -208,6 +210,10 @@ if [[ "${HSM_OPENROUTER_STACK:-0}" == "1" && -z "${HSM_COMPANY_OS_CHAT_PROVIDER_
   export HSM_MODEL_ROUTING_JSON="{\"low\":\"$_or_free\",\"medium\":\"$_or_free\",\"high\":\"$_or_free\"}"
   unset _or_free
 fi
+
+# shellcheck source=scripts/company-os-cache-model-preset.sh
+source "$ROOT/scripts/company-os-cache-model-preset.sh"
+apply_company_os_cache_model_preset || exit 1
 
 ollama_model_exists() {
   local target="$1"
