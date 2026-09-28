@@ -92,8 +92,8 @@ pub mod skill_library;
 // The single authority for run-status terminality. Every Rust and SQL site that
 // decides whether a status stamps `finished_at` derives from `RunStatus::is_finished`
 // (bead `hsm-run-lifecycle-terminality-authority-u2q.1`).
-pub mod run_status;
 pub mod prompt_prefix;
+pub mod run_status;
 pub mod run_steer;
 pub mod run_tree_budget;
 // The single authority for task-state vocabulary and transitions. Raw
