@@ -338,14 +338,38 @@ impl Tool for WriteTool {
                 } else {
                     ""
                 };
-                ToolOutput::success(format!("{} file: {}{}", action, path_str, via)).with_metadata(
-                    serde_json::json!({
+                let old_file_digest = current.as_deref().map(hsm_hashline::file_digest);
+                // Re-read through the held publication guard so the receipt describes
+                // the bytes that actually landed, not the bytes this caller intended.
+                // A failed re-read makes no digest claim instead of an unverified one.
+                let new_file_digest = guard
+                    .read(MAX_FILE_SIZE)
+                    .ok()
+                    .flatten()
+                    .map(|published| hsm_hashline::file_digest(&published));
+                ToolOutput::success(format!(
+                    "{} file: {}{}{}",
+                    action,
+                    path_str,
+                    via,
+                    match &new_file_digest {
+                        Some(digest) => format!("\n\n[write_receipt new_file_digest={digest}]"),
+                        None => String::new(),
+                    }
+                ))
+                .with_metadata(serde_json::json!({
+                    "path": path_str,
+                    "bytes_written": content.len(),
+                    "existed": existed,
+                    "srt": crate::harness::srt_sandbox_enabled(),
+                    "write_receipt": {
+                        "schema": "company_os.file_write_receipt.v1",
                         "path": path_str,
-                        "bytes_written": content.len(),
-                        "existed": existed,
-                        "srt": crate::harness::srt_sandbox_enabled(),
-                    }),
-                )
+                        "old_file_digest": old_file_digest,
+                        "new_file_digest": new_file_digest,
+                        "digest_verified": new_file_digest.is_some(),
+                    },
+                }))
             }
             Err(e) => ToolOutput::error(format!("Failed to write file: {}", e)),
         }
@@ -364,6 +388,16 @@ impl Default for WriteTool {
 
 pub struct EditTool;
 
+/// Digest evidence for one successful edit publication, returned to the caller
+/// so that "the edit" and "the evidence row" are the same object.
+struct EditPublication {
+    message: String,
+    old_file_digest: String,
+    /// Digest of the bytes verified on disk after publication; `None` when the
+    /// post-publication re-read did not confirm them.
+    new_file_digest: Option<String>,
+}
+
 impl EditTool {
     pub fn new() -> Self {
         Self
@@ -375,12 +409,13 @@ impl EditTool {
         old_string: &str,
         new_string: &str,
         expected: Option<&str>,
-    ) -> Result<String, String> {
+    ) -> Result<EditPublication, String> {
         let guard = PublicationGuard::acquire(path).map_err(|e| e.to_string())?;
         let bytes = guard
             .read(MAX_EDIT_SIZE as u64)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "file_revision_conflict: file no longer exists".to_owned())?;
+        let old_file_digest = hsm_hashline::file_digest(&bytes);
         require_revision(Some(&bytes), expected).map_err(|e| e.to_string())?;
         let content = String::from_utf8(bytes).map_err(|e| format!("Cannot read file: {e}"))?;
         let path = guard.path();
@@ -409,15 +444,28 @@ impl EditTool {
                 .map_err(|e| format!("Failed to write file: {}", e))?;
         }
 
-        Ok(format!(
-            "Successfully edited file: {}{}",
-            path.display(),
-            if crate::harness::srt_sandbox_enabled() {
-                " (via srt cp)"
-            } else {
-                ""
-            }
-        ))
+        let new_file_digest = guard
+            .read(MAX_EDIT_SIZE as u64)
+            .ok()
+            .flatten()
+            .map(|published| hsm_hashline::file_digest(&published));
+        Ok(EditPublication {
+            message: format!(
+                "Successfully edited file: {}{}{}",
+                path.display(),
+                if crate::harness::srt_sandbox_enabled() {
+                    " (via srt cp)"
+                } else {
+                    ""
+                },
+                match &new_file_digest {
+                    Some(digest) => format!("\n\n[edit_receipt new_file_digest={digest}]"),
+                    None => String::new(),
+                }
+            ),
+            old_file_digest,
+            new_file_digest,
+        })
     }
 }
 
@@ -491,7 +539,24 @@ impl Tool for EditTool {
         );
 
         match self.edit_file_internal(&path, old_string, new_string, expected) {
-            Ok(msg) => ToolOutput::success(msg),
+            Ok(publication) => {
+                let EditPublication {
+                    message,
+                    old_file_digest,
+                    new_file_digest,
+                } = publication;
+                let digest_verified = new_file_digest.is_some();
+                ToolOutput::success(message).with_metadata(serde_json::json!({
+                    "path": path_str,
+                    "edit_receipt": {
+                        "schema": "company_os.file_edit_receipt.v1",
+                        "path": path_str,
+                        "old_file_digest": old_file_digest,
+                        "new_file_digest": new_file_digest,
+                        "digest_verified": digest_verified,
+                    },
+                }))
+            }
             Err(e) => {
                 let code = e.split(':').next().unwrap_or("").to_owned();
                 if code.starts_with("file_revision_") {
@@ -726,5 +791,47 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(names, vec![std::ffi::OsString::from("open-in-editor.txt")]);
+    }
+
+    /// A successful publication must describe what landed on disk, so that "the
+    /// edit" and "the evidence" are one object instead of two things that agree by
+    /// convention. The digest is re-read through the held publication guard, so it
+    /// reports the published bytes rather than the bytes the caller intended.
+    #[tokio::test]
+    async fn write_and_edit_receipts_carry_verified_content_digests() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.md");
+
+        let created = WriteTool
+            .execute(json!({"path": path, "content": "first revision\n"}))
+            .await;
+        assert!(created.success, "{created:?}");
+        let created_digest = hsm_hashline::file_digest(b"first revision\n");
+        let created_receipt = created.metadata.unwrap()["write_receipt"].clone();
+        assert_eq!(
+            created_receipt["schema"],
+            "company_os.file_write_receipt.v1"
+        );
+        assert_eq!(created_receipt["new_file_digest"], created_digest);
+        assert_eq!(created_receipt["digest_verified"], true);
+        assert_eq!(created_receipt["old_file_digest"], serde_json::Value::Null);
+
+        let edited = EditTool
+            .execute(json!({
+                "path": path,
+                "old_string": "first",
+                "new_string": "second",
+                "expected_file_digest": created_digest,
+            }))
+            .await;
+        assert!(edited.success, "{edited:?}");
+        let edited_receipt = edited.metadata.unwrap()["edit_receipt"].clone();
+        assert_eq!(edited_receipt["schema"], "company_os.file_edit_receipt.v1");
+        assert_eq!(edited_receipt["old_file_digest"], created_digest);
+        assert_eq!(
+            edited_receipt["new_file_digest"],
+            hsm_hashline::file_digest(b"second revision\n")
+        );
+        assert_eq!(edited_receipt["digest_verified"], true);
     }
 }
