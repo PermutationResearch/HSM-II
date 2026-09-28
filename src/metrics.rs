@@ -56,9 +56,12 @@ pub struct TickSnapshot {
 
     // DKS metrics
     pub dks_population_size: usize,
-    pub dks_mean_stability: f64,
-    pub dks_multifractal_width: f64,
-    pub dks_stigmergic_edges: usize,
+    #[serde(alias = "dks_mean_stability")]
+    pub dks_average_persistence: f64,
+    #[serde(alias = "dks_multifractal_width")]
+    pub dks_population_width_proxy: f64,
+    #[serde(alias = "dks_stigmergic_edges")]
+    pub dks_estimated_stigmergic_edges: usize,
 
     // Federation metrics (if applicable)
     pub federation_trust_scores: HashMap<String, f64>,
@@ -106,7 +109,8 @@ pub struct FinalStats {
     pub council_proposals_resolved: usize,
     pub council_approve_rate: f64,
     pub optimize_anything_best_score: f64,
-    pub dks_mean_stability: f64,
+    #[serde(alias = "dks_mean_stability")]
+    pub dks_average_persistence: f64,
 }
 
 /// Metrics collector that accumulates data during a run
@@ -219,7 +223,7 @@ impl MetricsCollector {
         let mut file = File::create(path)?;
 
         // Header
-        writeln!(file, "tick,timestamp,global_coherence,edge_density,emergent_coverage,ontological_consistency,belief_convergence,skills_harvested,skills_promoted,council_proposals_total,council_approved,council_rejected,council_deferred,mean_agent_reward,grpo_entropy,dks_population_size,dks_mean_stability,dks_multifractal_width,dks_stigmergic_edges")?;
+        writeln!(file, "tick,timestamp,global_coherence,edge_density,emergent_coverage,ontological_consistency,belief_convergence,skills_harvested,skills_promoted,council_proposals_total,council_approved,council_rejected,council_deferred,mean_agent_reward,grpo_entropy,dks_population_size,dks_average_persistence,dks_population_width_proxy,dks_estimated_stigmergic_edges")?;
 
         // Data
         for snap in &self.snapshots {
@@ -242,9 +246,9 @@ impl MetricsCollector {
                 snap.mean_agent_reward,
                 snap.grpo_entropy,
                 snap.dks_population_size,
-                snap.dks_mean_stability,
-                snap.dks_multifractal_width,
-                snap.dks_stigmergic_edges,
+                snap.dks_average_persistence,
+                snap.dks_population_width_proxy,
+                snap.dks_estimated_stigmergic_edges,
             )?;
         }
 
@@ -346,7 +350,7 @@ impl MetricsCollector {
                 "grpo_entropy": last.grpo_entropy,
                 "council_proposals_resolved": total_council,
                 "council_approve_rate": if total_council > 0 { approved as f64 / total_council as f64 } else { 0.0 },
-                "dks_mean_stability": last.dks_mean_stability,
+                "dks_average_persistence": last.dks_average_persistence,
                 "dks_final_population": last.dks_population_size,
             });
 
@@ -370,7 +374,7 @@ impl BatchAggregator {
         let mut coherence_growths: Vec<f64> = Vec::new();
         let mut skills_promoted: Vec<usize> = Vec::new();
         let mut council_approve_rates: Vec<f64> = Vec::new();
-        let mut dks_stabilities: Vec<f64> = Vec::new();
+        let mut dks_persistence_values: Vec<f64> = Vec::new();
         let mut credit_deltas: HashMap<String, Vec<f64>> = HashMap::new();
 
         for dir in run_dirs {
@@ -405,8 +409,11 @@ impl BatchAggregator {
                     if let Some(rate) = summary["council_approve_rate"].as_f64() {
                         council_approve_rates.push(rate);
                     }
-                    if let Some(stab) = summary["dks_mean_stability"].as_f64() {
-                        dks_stabilities.push(stab);
+                    if let Some(value) = summary["dks_average_persistence"]
+                        .as_f64()
+                        .or_else(|| summary["dks_mean_stability"].as_f64())
+                    {
+                        dks_persistence_values.push(value);
                     }
                 }
             }
@@ -496,8 +503,8 @@ impl BatchAggregator {
             skills_promoted_std: Self::std_usize(&skills_promoted),
             council_approve_rate_mean: Self::mean(&council_approve_rates),
             council_approve_rate_std: Self::std(&council_approve_rates),
-            dks_stability_mean: Self::mean(&dks_stabilities),
-            dks_stability_std: Self::std(&dks_stabilities),
+            dks_average_persistence_mean: Self::mean(&dks_persistence_values),
+            dks_average_persistence_std: Self::std(&dks_persistence_values),
             credit_delta_mean,
             credit_delta_std,
         })
@@ -555,8 +562,8 @@ pub struct AggregatedStats {
     pub skills_promoted_std: f64,
     pub council_approve_rate_mean: f64,
     pub council_approve_rate_std: f64,
-    pub dks_stability_mean: f64,
-    pub dks_stability_std: f64,
+    pub dks_average_persistence_mean: f64,
+    pub dks_average_persistence_std: f64,
     pub credit_delta_mean: HashMap<String, f64>,
     pub credit_delta_std: HashMap<String, f64>,
 }

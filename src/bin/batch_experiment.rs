@@ -365,7 +365,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     }
     if let Some(weights) = credit_weights {
         config.credit_weights.global_coherence = weights[0];
-        config.credit_weights.dks_mean_stability = weights[1];
+        config.credit_weights.dks_average_persistence = weights[1];
         config.credit_weights.mean_agent_reward = weights[2];
         config.credit_weights.skills_promoted = weights[3];
     }
@@ -546,9 +546,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         config.credit_replay_samples, config.credit_horizon_ticks
     );
     println!(
-        "  Credit wts:    coherence={:.2} stability={:.2} reward={:.2} skills={:.2}",
+        "  Credit wts:    coherence={:.2} persistence={:.2} reward={:.2} skills={:.2}",
         config.credit_weights.global_coherence,
-        config.credit_weights.dks_mean_stability,
+        config.credit_weights.dks_average_persistence,
         config.credit_weights.mean_agent_reward,
         config.credit_weights.skills_promoted
     );

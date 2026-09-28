@@ -197,14 +197,14 @@ pub trait DKSMetrics {
     /// Current population size (number of entities)
     fn population_size(&self) -> usize;
 
-    /// Mean stability Σ_e across all entities
-    fn mean_stability(&self) -> f64;
+    /// Observed average persistence of the current DKS population
+    fn average_persistence(&self) -> f64;
 
-    /// Multifractal spectral width (compositionality diversity measure)
-    fn multifractal_width(&self) -> f64;
+    /// Population-size heuristic, not a measured multifractal spectrum
+    fn population_width_proxy(&self) -> f64;
 
-    /// Count of stigmergic hyperedges deposited by entities
-    fn stigmergic_edge_count(&self) -> usize;
+    /// Estimated edge count derived from population size, not observed edges
+    fn estimated_stigmergic_edges(&self) -> usize;
 
     /// Update stigmergic edges based on world coherence (feedback loop)
     /// Uses adaptive ηC learning when enabled
@@ -245,26 +245,24 @@ impl DKSMetrics for DKSSystem {
         self.stats().size
     }
 
-    fn mean_stability(&self) -> f64 {
+    fn average_persistence(&self) -> f64 {
         let stats = self.stats();
         if stats.size == 0 {
             return 0.0;
         }
 
-        // The DKS formula (r / (d + ε) - 1) is not implemented here.
-        // Use the average persistence as a proxy instead.
         // Persistence = ability to maintain structure over time
         stats.average_persistence
     }
 
-    fn multifractal_width(&self) -> f64 {
+    fn population_width_proxy(&self) -> f64 {
         // NOTE: this is not a real multifractal spectrum computation. It is a
         // fixed function of population size alone (0.12 to 0.38) and does not
         // measure any actual compositionality/diversity signal from the
         // population's energy distribution. `mean_energy` below is only used
         // as a near-empty-population guard, not as an input to the width.
-        // Treat `dks_multifractal_width` in recorded metrics as a population
-        // proxy, not a measured diversity value.
+        // The exported width proxy is based on population size; it is not a
+        // measured diversity value.
         let stats = self.stats();
         if stats.size == 0 {
             return 0.0;
@@ -284,11 +282,10 @@ impl DKSMetrics for DKSSystem {
         base_width + (population_factor * max_additional)
     }
 
-    fn stigmergic_edge_count(&self) -> usize {
+    fn estimated_stigmergic_edges(&self) -> usize {
         // NOTE: this is not a real count of stigmergic edges deposited by
         // entities; it is a fabricated estimate `size * avg_edges_per_entity
-        // * saturation`. Treat `dks_stigmergic_edges` in recorded metrics as
-        // an estimate, not a measured count.
+        // * saturation`. The exported value is explicitly an estimate.
         let stats = self.stats();
 
         // Each entity deposits ~2.5 edges per tick on average (saturating
@@ -306,9 +303,9 @@ impl DKSMetrics for DKSSystem {
 
         // Record observation for adaptive coupling learning
         let population = self.population_size();
-        let stability = self.mean_stability();
+        let persistence = self.average_persistence();
         self.adaptive_coupling
-            .observe(coherence, population, stability);
+            .observe(coherence, population, persistence);
 
         // The feedback loop (entity fitness modulated by coherence via η_C:
         // Σ_e' = Σ_e * (1 + η_C * (C_local - C̄))) is not wired into entity
@@ -391,34 +388,6 @@ impl TrustGraphMetrics for TrustGraph {
 // ========================================================================
 // Additional helper structs for metrics
 // ========================================================================
-
-/// Real-time DKS state snapshot for metrics
-#[derive(Clone, Debug)]
-pub struct DKSStateSnapshot {
-    pub population_size: usize,
-    pub mean_stability: f64,
-    pub multifractal_width: f64,
-    pub stigmergic_edges: usize,
-    pub total_energy: f64,
-    pub generation: u64,
-}
-
-impl DKSStateSnapshot {
-    pub fn from_system(system: &DKSSystem) -> Self {
-        use crate::metrics_dks_ext::DKSMetrics;
-
-        let stats = system.stats();
-
-        Self {
-            population_size: system.population_size(),
-            mean_stability: system.mean_stability(),
-            multifractal_width: system.multifractal_width(),
-            stigmergic_edges: system.stigmergic_edge_count(),
-            total_energy: stats.total_energy,
-            generation: 0, // Would need to track in DKSSystem
-        }
-    }
-}
 
 /// Real-time federation state snapshot for metrics
 #[derive(Clone, Debug)]

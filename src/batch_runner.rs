@@ -197,7 +197,7 @@ pub struct CreditFeedback {
 #[derive(Clone, Debug)]
 pub struct CompositeWeights {
     pub global_coherence: f64,
-    pub dks_mean_stability: f64,
+    pub dks_average_persistence: f64,
     pub mean_agent_reward: f64,
     pub skills_promoted: f64,
 }
@@ -206,7 +206,7 @@ impl Default for CompositeWeights {
     fn default() -> Self {
         Self {
             global_coherence: 0.40,
-            dks_mean_stability: 0.25,
+            dks_average_persistence: 0.25,
             mean_agent_reward: 0.25,
             skills_promoted: 0.10,
         }
@@ -1170,22 +1170,22 @@ impl BatchRunner {
                     d.population_size()
                 })
                 .unwrap_or(0),
-            dks_mean_stability: dks
+            dks_average_persistence: dks
                 .map(|d| {
                     use crate::metrics_dks_ext::DKSMetrics;
-                    d.mean_stability()
+                    d.average_persistence()
                 })
                 .unwrap_or(0.0),
-            dks_multifractal_width: dks
+            dks_population_width_proxy: dks
                 .map(|d| {
                     use crate::metrics_dks_ext::DKSMetrics;
-                    d.multifractal_width()
+                    d.population_width_proxy()
                 })
                 .unwrap_or(0.0),
-            dks_stigmergic_edges: dks
+            dks_estimated_stigmergic_edges: dks
                 .map(|d| {
                     use crate::metrics_dks_ext::DKSMetrics;
-                    d.stigmergic_edge_count()
+                    d.estimated_stigmergic_edges()
                 })
                 .unwrap_or(0),
             federation_trust_scores: trust_graph
@@ -2111,17 +2111,17 @@ impl BatchRunner {
         config: &CreditConfig,
     ) -> f64 {
         let coherence = world.global_coherence();
-        let stability = dks
+        let persistence = dks
             .map(|d| {
                 use crate::metrics_dks_ext::DKSMetrics;
-                d.mean_stability()
+                d.average_persistence()
             })
             .unwrap_or(0.0);
         let mean_reward = Self::calculate_mean_reward(world);
         let skills_norm = (skills_promoted_total as f64 / config.skills_promoted_scale).min(1.0);
 
         (config.weights.global_coherence * coherence)
-            + (config.weights.dks_mean_stability * stability)
+            + (config.weights.dks_average_persistence * persistence)
             + (config.weights.mean_agent_reward * mean_reward)
             + (config.weights.skills_promoted * skills_norm)
     }
@@ -2389,9 +2389,9 @@ impl BatchRunner {
                 "mean": stats.council_approve_rate_mean,
                 "std": stats.council_approve_rate_std,
             },
-            "dks_stability": {
-                "mean": stats.dks_stability_mean,
-                "std": stats.dks_stability_std,
+            "dks_average_persistence": {
+                "mean": stats.dks_average_persistence_mean,
+                "std": stats.dks_average_persistence_std,
             },
             "credit_delta": {
                 "mean": stats.credit_delta_mean,
@@ -2556,8 +2556,8 @@ mod tests {
             skills_promoted_std: 0.0,
             council_approve_rate_mean: 0.0,
             council_approve_rate_std: 0.0,
-            dks_stability_mean: 0.0,
-            dks_stability_std: 0.0,
+            dks_average_persistence_mean: 0.0,
+            dks_average_persistence_std: 0.0,
             credit_delta_mean,
             credit_delta_std: HashMap::new(),
         };
