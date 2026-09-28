@@ -39,6 +39,20 @@ export interface HostModelBinding {
   readonly metadata?: { readonly [key: string]: JsonValue };
 }
 
+export type EditFormat = 'apply_patch' | 'str_replace' | 'hashline_anchored';
+
+/** Host-selected model-facing syntax. Publication remains governed Hashline. */
+export interface EditFormatSelection {
+  readonly schema: 'hsm.company_os.edit_format_selection.v1';
+  readonly selector_version: string;
+  readonly format: EditFormat;
+  readonly requested_format?: EditFormat | null;
+  readonly publication_backend: 'governed_hashline' | string;
+  readonly reason: string;
+  readonly binding_digest: string;
+  readonly selection_digest: string;
+}
+
 export type TerminalOutcome = 'succeeded' | 'failed' | 'cancelled' | 'timed_out';
 
 export type WorkerFrame =
@@ -91,6 +105,7 @@ export interface RunManifest {
   expires_at_epoch_ms: number;
   prompt: string;
   host_model_binding?: HostModelBinding;
+  edit_format_selection?: EditFormatSelection;
   provider?: ManifestProvider;
 }
 

@@ -25,6 +25,7 @@
  */
 
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -36,6 +37,7 @@ import { codexAdapter } from './providers/codex.js';
 import { geminiAdapter } from './providers/gemini.js';
 import { opencodeAdapter } from './providers/opencode.js';
 import type {
+  EditFormatSelection,
   HostModelBinding,
   McpServerSpec,
   ProviderAdapter,
@@ -44,6 +46,91 @@ import type {
   SequencedFrame,
   TerminalOutcome,
 } from './types.js';
+
+export function buildModelFacingPrompt(
+  prompt: string,
+  selection: EditFormatSelection,
+  binding: HostModelBinding,
+): string {
+  if (selection.schema !== 'hsm.company_os.edit_format_selection.v1') {
+    throw new Error('edit format selection schema is unsupported');
+  }
+  if (selection.selector_version !== 'model-family-v1') {
+    throw new Error('edit format selector version is unsupported');
+  }
+  if (selection.publication_backend !== 'governed_hashline') {
+    throw new Error('edit format publication backend must be governed_hashline');
+  }
+  if (!['apply_patch', 'str_replace', 'hashline_anchored'].includes(selection.format)) {
+    throw new Error('edit format selection is unsupported');
+  }
+  const digest = /^sha256:[0-9a-f]{64}$/u;
+  if (!digest.test(selection.binding_digest) || !digest.test(selection.selection_digest)) {
+    throw new Error('edit format selection digests are invalid');
+  }
+  const canonicalBinding: Record<string, unknown> = {
+    schema: binding.schema,
+    provider: binding.provider,
+    model: binding.model,
+    source: binding.source,
+    attestation: binding.attestation,
+    fallback_policy: binding.fallback_policy,
+  };
+  if (binding.fallback_reason != null) canonicalBinding.fallback_reason = binding.fallback_reason;
+  if (binding.requested_model != null) canonicalBinding.requested_model = binding.requested_model;
+  canonicalBinding.effective_model = binding.effective_model;
+  const bindingDigest = `sha256:${createHash('sha256')
+    .update(JSON.stringify(canonicalBinding))
+    .digest('hex')}`;
+  if (selection.binding_digest !== bindingDigest) {
+    throw new Error('edit format selection binding digest contradicts host model binding');
+  }
+
+  const leaf = binding.effective_model.trim().toLowerCase().split('/').at(-1) ?? '';
+  const expectedFormat = leaf.includes('claude')
+    ? 'str_replace'
+    : leaf.includes('codex') || leaf.startsWith('gpt-') || /^(?:o1|o3|o4)(?:-|$)/u.test(leaf)
+      ? 'apply_patch'
+      : 'hashline_anchored';
+  if (selection.format !== expectedFormat) {
+    throw new Error('edit format selection format contradicts bound model family');
+  }
+  const selectionDigest = `sha256:${createHash('sha256')
+    .update(JSON.stringify({
+      schema: selection.schema,
+      selector_version: selection.selector_version,
+      format: selection.format,
+      requested_format: selection.requested_format ?? null,
+      publication_backend: selection.publication_backend,
+      reason: selection.reason,
+      binding_digest: selection.binding_digest,
+    }))
+    .digest('hex')}`;
+  if (selection.selection_digest !== selectionDigest) {
+    throw new Error('edit format selection digest contradicts selection receipt');
+  }
+
+  const modelFacingSyntax = {
+    apply_patch: 'Plan the change as patch-style hunks, then translate each hunk into an exact old_string/new_string replacement.',
+    str_replace: 'Plan the change as exact old_string/new_string replacements, checking that each old_string uniquely matches the latest governed read.',
+    hashline_anchored: 'Plan the change using line-anchored context from the latest governed read, then translate each edit into an exact old_string/new_string replacement.',
+  }[selection.format];
+
+  return [
+    '[Company OS model-specific edit contract]',
+    `selected edit format: ${selection.format}`,
+    `selector: ${selection.selector_version}; publication backend: ${selection.publication_backend}`,
+    modelFacingSyntax,
+    'The admitted tool wire format is an exact old_string/new_string replacement plus expected_file_digest from the latest governed read.',
+    'The selected format is a model preference receipt; this endpoint does not accept patch syntax.',
+    'Never use a native filesystem mutator, native apply_patch, or shell redirection.',
+    'Publish only through executor code calling tools.call("edit", { path, old_string, new_string, expected_file_digest }).',
+    'The host will acquire the lease, synthesize Hashline anchors, revalidate digest/generation/fence, and receipt the publication.',
+    '[/Company OS model-specific edit contract]',
+    '',
+    prompt,
+  ].join('\n');
+}
 
 export function validateHostModelBinding(binding: HostModelBinding, providerName: string): void {
   const token = (name: string, value: unknown): string => {
@@ -239,6 +326,21 @@ async function main(): Promise<number> {
     diagnostic(`shim: host model binding refused: ${error}`);
     return 2;
   }
+  if (!manifest.edit_format_selection) {
+    diagnostic('shim: manifest carries no model-specific edit format selection');
+    return 2;
+  }
+  let modelFacingPrompt: string;
+  try {
+    modelFacingPrompt = buildModelFacingPrompt(
+      manifest.prompt,
+      manifest.edit_format_selection,
+      manifest.host_model_binding,
+    );
+  } catch (error) {
+    diagnostic(`shim: edit format selection refused: ${error}`);
+    return 2;
+  }
   process.stdout.write(`${JSON.stringify({ type: 'handshake', run_token: manifest.run_token })}\n`);
 
   const writer = new FrameWriter(manifest.identity);
@@ -248,7 +350,7 @@ async function main(): Promise<number> {
   // ── 2. Configure and launch ──────────────────────────────────────────────
   const launch: ProviderLaunch = {
     binary: provider.binary,
-    prompt: manifest.prompt,
+    prompt: modelFacingPrompt,
     ...(manifest.host_model_binding ? { hostModelBinding: manifest.host_model_binding } : {}),
     // The host sets HOME to a disposable directory inside the clone. Providers
     // whose config lives in the home directory write there, so their settings
@@ -283,7 +385,7 @@ async function main(): Promise<number> {
 
   // The prompt is the first user turn for streaming-input CLIs.
   if (adapter.promptOnStdin && child.stdin) {
-    const opening = adapter.encodeUserTurn(manifest.prompt);
+    const opening = adapter.encodeUserTurn(modelFacingPrompt);
     if (opening) child.stdin.write(`${opening}\n`);
   }
 

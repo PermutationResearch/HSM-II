@@ -62,6 +62,7 @@ pub(crate) mod company_capacity;
 mod company_memory;
 pub(crate) mod company_navigator;
 mod company_resilience;
+pub mod edit_format_selection;
 // `pub` (not `pub(crate)`): the hsm_console bin crate starts the canary daemon.
 pub mod company_skills;
 pub mod config_contract;

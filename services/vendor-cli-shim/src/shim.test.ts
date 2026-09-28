@@ -7,6 +7,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { test } from 'node:test';
 import { PassThrough } from 'node:stream';
@@ -15,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { FrameWriter, readBoundedLines } from './frames.js';
-import { validateHostModelBinding } from './index.js';
+import { buildModelFacingPrompt, validateHostModelBinding } from './index.js';
 import { claudeCodeAdapter, mcpToolName } from './providers/claude-code.js';
 import { codexAdapter, configPath as codexConfigPath } from './providers/codex.js';
 import { geminiAdapter, settingsPath } from './providers/gemini.js';
@@ -24,6 +25,7 @@ import type {
   FrameIdentity,
   HostModelBinding,
   ProviderLaunch,
+  EditFormatSelection,
   SequencedFrame,
 } from './types.js';
 
@@ -37,6 +39,55 @@ const CODEX_BINDING: HostModelBinding = {
   requested_model: 'openai/gpt-5.3-codex',
   effective_model: 'openai/gpt-5.3-codex',
 };
+const CODEX_BINDING_DIGEST = `sha256:${createHash('sha256')
+  .update(JSON.stringify(CODEX_BINDING))
+  .digest('hex')}`;
+const APPLY_PATCH_SELECTION_DIGEST = `sha256:${createHash('sha256')
+  .update(JSON.stringify({
+    schema: 'hsm.company_os.edit_format_selection.v1',
+    selector_version: 'model-family-v1',
+    format: 'apply_patch',
+    requested_format: null,
+    publication_backend: 'governed_hashline',
+    reason: 'codex_family',
+    binding_digest: CODEX_BINDING_DIGEST,
+  }))
+  .digest('hex')}`;
+const APPLY_PATCH_SELECTION: EditFormatSelection = {
+  schema: 'hsm.company_os.edit_format_selection.v1',
+  selector_version: 'model-family-v1',
+  format: 'apply_patch',
+  publication_backend: 'governed_hashline',
+  reason: 'codex_family',
+  binding_digest: CODEX_BINDING_DIGEST,
+  selection_digest: APPLY_PATCH_SELECTION_DIGEST,
+};
+
+function selectionFor(
+  binding: HostModelBinding,
+  format: EditFormatSelection['format'],
+  reason: string,
+): EditFormatSelection {
+  const binding_digest = `sha256:${createHash('sha256')
+    .update(JSON.stringify(binding))
+    .digest('hex')}`;
+  const selection = {
+    schema: 'hsm.company_os.edit_format_selection.v1',
+    selector_version: 'model-family-v1',
+    format,
+    requested_format: null,
+    publication_backend: 'governed_hashline',
+    reason,
+    binding_digest,
+  } as const;
+  return {
+    ...selection,
+    selection_digest: `sha256:${createHash('sha256')
+      .update(JSON.stringify(selection))
+      .digest('hex')}`,
+  };
+}
+
 const IDENTITY: FrameIdentity = {
   company_id: '00000000-0000-0000-0000-0000000000c0',
   task_id: '00000000-0000-0000-0000-0000000000ta',
@@ -67,7 +118,7 @@ test('invalid provider evidence makes the launched shim fail even when CLI exits
   try {
     child.stdin.end(`${JSON.stringify({ protocol_major: 1, identity: IDENTITY,
       agent_id: 'fixture', run_token: 'fixture', capabilities: [], expires_at_epoch_ms: Date.now() + 10000,
-      prompt: 'fixture', host_model_binding: CODEX_BINDING,
+      prompt: 'fixture', host_model_binding: CODEX_BINDING, edit_format_selection: APPLY_PATCH_SELECTION,
       provider: { name: 'codex', clone_root: root, binary, disallowed_native_tools: [] },
     })}\n`);
     const code = await exit;
@@ -83,7 +134,6 @@ test('invalid provider evidence makes the launched shim fail even when CLI exits
     await rm(root, { recursive: true, force: true });
   }
 });
-
 
 /**
  * Captures frames synchronously. A real stream's `data` events are async, which
@@ -135,6 +185,86 @@ async function launchFixture(overrides: Partial<ProviderLaunch> = {}): Promise<P
     ...overrides,
   };
 }
+
+test('selected edit format becomes an explicit model-facing contract', () => {
+  const prompt = buildModelFacingPrompt(
+    'Change the greeting.',
+    APPLY_PATCH_SELECTION,
+    CODEX_BINDING,
+  );
+
+  assert.match(prompt, /selected edit format: apply_patch/);
+  assert.match(prompt, /Plan the change as patch-style hunks/);
+  assert.match(prompt, /tools\.call\("edit"/);
+  assert.match(prompt, /governed_hashline/);
+  assert.match(prompt, /Change the greeting\./);
+});
+
+test('Claude and unknown families receive their selected planning syntax', () => {
+  const claudeBinding: HostModelBinding = {
+    ...CODEX_BINDING,
+    model: 'anthropic/claude-opus-5',
+    effective_model: 'anthropic/claude-opus-5',
+    source: 'claude_host',
+    attestation: { authority: 'claude', reference: 'sha256:edit-format-test' },
+  };
+  const claudePrompt = buildModelFacingPrompt(
+    'Change it.',
+    selectionFor(claudeBinding, 'str_replace', 'claude_family'),
+    claudeBinding,
+  );
+  assert.match(claudePrompt, /Plan the change as exact old_string\/new_string replacements/);
+
+  const unknownBinding: HostModelBinding = {
+    ...CODEX_BINDING,
+    model: 'research/novel-model-v1',
+    effective_model: 'research/novel-model-v1',
+  };
+  const fallbackPrompt = buildModelFacingPrompt(
+    'Change it.',
+    selectionFor(unknownBinding, 'hashline_anchored', 'unknown_model_family_fallback'),
+    unknownBinding,
+  );
+  assert.match(fallbackPrompt, /Plan the change using line-anchored context/);
+});
+
+test('model-facing edit contract rejects a publication backend substitution', () => {
+  assert.throws(
+    () => buildModelFacingPrompt(
+      'Change it.',
+      { ...APPLY_PATCH_SELECTION, publication_backend: 'raw_filesystem' },
+      CODEX_BINDING,
+    ),
+    /publication backend must be governed_hashline/,
+  );
+});
+
+test('model-facing edit contract rejects a binding or model-family substitution', () => {
+  assert.throws(
+    () => buildModelFacingPrompt(
+      'Change it.',
+      { ...APPLY_PATCH_SELECTION, binding_digest: `sha256:${'c'.repeat(64)}` },
+      CODEX_BINDING,
+    ),
+    /binding digest contradicts/,
+  );
+  assert.throws(
+    () => buildModelFacingPrompt(
+      'Change it.',
+      { ...APPLY_PATCH_SELECTION, format: 'str_replace' },
+      CODEX_BINDING,
+    ),
+    /format contradicts bound model family/,
+  );
+  assert.throws(
+    () => buildModelFacingPrompt(
+      'Change it.',
+      { ...APPLY_PATCH_SELECTION, selection_digest: `sha256:${'d'.repeat(64)}` },
+      CODEX_BINDING,
+    ),
+    /selection digest contradicts/,
+  );
+});
 
 test('frames carry a gapless sequence the host validator accepts', () => {
   const capture = new Capture();
