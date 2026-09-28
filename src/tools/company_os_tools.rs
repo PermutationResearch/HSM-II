@@ -5702,8 +5702,22 @@ impl Tool for CompanyWorkspaceSessionRunTool {
                         "company_workspace_session_run create refused: requested session scope does not match the caller's company/task scope",
                     );
                 }
-                if let Err(e) = std::fs::create_dir_all(&uploads)
-                    .and_then(|_| std::fs::create_dir_all(&artifacts))
+                // A caller-selected stable id must never reopen an existing
+                // workspace and replace its scope metadata. `create_dir` is
+                // exclusive, so concurrent creates with the same id cannot
+                // race through an exists-then-write check.
+                if let Err(e) = std::fs::create_dir_all(workspace_session_root()) {
+                    return ToolOutput::error(format!(
+                        "company_workspace_session_run create failed: {e}"
+                    ));
+                }
+                if let Err(e) = std::fs::create_dir(&root) {
+                    return ToolOutput::error(format!(
+                        "company_workspace_session_run create failed: {e}"
+                    ));
+                }
+                if let Err(e) = std::fs::create_dir(&uploads)
+                    .and_then(|_| std::fs::create_dir(&artifacts))
                 {
                     return ToolOutput::error(format!(
                         "company_workspace_session_run create failed: {e}"
