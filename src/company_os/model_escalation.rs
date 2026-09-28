@@ -423,7 +423,7 @@ pub async fn fork_pending_escalation(
         _ => {
             return Err(EscalationError::Invalid(
                 "successor fork returned fewer than two branches".into(),
-            ))
+            ));
         }
     };
 

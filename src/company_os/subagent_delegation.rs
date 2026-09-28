@@ -871,10 +871,13 @@ pub async fn prepare_subagent_spawn_with_approval(
             .map_err(|error| format!("subagent tree ceiling lookup failed: {error}"))?
             .or(limits.max_tree_spend_micros);
     if let Some(max_tree_spend_micros) = tree_ceiling {
-        let spent_micros =
-            company_os_core::guardrail_contract::tree_spend_micros_tx(&mut tx, company_id, root_run_id)
-                .await
-                .map_err(|error| format!("subagent tree spend lookup failed: {error}"))?;
+        let spent_micros = company_os_core::guardrail_contract::tree_spend_micros_tx(
+            &mut tx,
+            company_id,
+            root_run_id,
+        )
+        .await
+        .map_err(|error| format!("subagent tree spend lookup failed: {error}"))?;
         if spent_micros >= max_tree_spend_micros {
             return Err(format!(
                 "subagent tree spend budget exhausted: run tree {root_run_id} has spent \

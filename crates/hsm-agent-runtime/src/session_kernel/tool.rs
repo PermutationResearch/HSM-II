@@ -177,21 +177,46 @@ impl ToolLifecycleState {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ToolLifecycleEventKind {
-    Declared { invocation: ToolInvocation },
-    InputChunk { chunk: String },
-    Preview { text: String },
-    Started { job_id: Option<JobId> },
-    Output { chunk: String },
-    Diagnostic { diagnostic: ToolDiagnostic },
-    Usage { usage: ToolUsage },
-    CancelRequested { reason: String },
-    KillRequested { reason: String },
+    Declared {
+        invocation: ToolInvocation,
+    },
+    InputChunk {
+        chunk: String,
+    },
+    Preview {
+        text: String,
+    },
+    Started {
+        job_id: Option<JobId>,
+    },
+    Output {
+        chunk: String,
+    },
+    Diagnostic {
+        diagnostic: ToolDiagnostic,
+    },
+    Usage {
+        usage: ToolUsage,
+    },
+    CancelRequested {
+        reason: String,
+    },
+    KillRequested {
+        reason: String,
+    },
     /// Running → Detached: the turn stops waiting; the work continues.
-    Detached { reason: String },
+    Detached {
+        reason: String,
+    },
     /// Detached → Running: the turn waits on the call again (foreground).
     Reattached,
-    Completed { output: Value, truncated: bool },
-    Failed { error: String },
+    Completed {
+        output: Value,
+        truncated: bool,
+    },
+    Failed {
+        error: String,
+    },
     Cancelled,
     Killed,
 }
@@ -803,7 +828,9 @@ mod tests {
                 truncated: false,
             })
             .is_err());
-        assert!(lifecycle.apply(&ToolLifecycleEventKind::Reattached).is_err());
+        assert!(lifecycle
+            .apply(&ToolLifecycleEventKind::Reattached)
+            .is_err());
     }
 
     #[test]
@@ -811,7 +838,9 @@ mod tests {
         let mut lifecycle =
             ToolLifecycle::from_declared(invocation(), ToolLimits::default()).unwrap();
         assert!(
-            lifecycle.apply(&ToolLifecycleEventKind::Reattached).is_err(),
+            lifecycle
+                .apply(&ToolLifecycleEventKind::Reattached)
+                .is_err(),
             "only a detached call can be reattached"
         );
         lifecycle
@@ -822,7 +851,9 @@ mod tests {
                 reason: "slow".into(),
             })
             .unwrap();
-        lifecycle.apply(&ToolLifecycleEventKind::Reattached).unwrap();
+        lifecycle
+            .apply(&ToolLifecycleEventKind::Reattached)
+            .unwrap();
         assert_eq!(lifecycle.state, ToolLifecycleState::Running);
         lifecycle
             .apply(&ToolLifecycleEventKind::Failed {
@@ -831,7 +862,10 @@ mod tests {
             .unwrap();
         let receipt = lifecycle.receipt().unwrap();
         assert_eq!(receipt.status, ToolReceiptStatus::Failed);
-        assert!(receipt.detached, "a reattached call still records it was detached");
+        assert!(
+            receipt.detached,
+            "a reattached call still records it was detached"
+        );
         let ordinary_receipt = {
             let mut plain =
                 ToolLifecycle::from_declared(invocation(), ToolLimits::default()).unwrap();
