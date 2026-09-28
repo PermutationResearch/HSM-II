@@ -105,6 +105,7 @@ impl From<&StoredUsage> for Usage {
             prompt_tokens: u.prompt_tokens,
             completion_tokens: u.completion_tokens,
             total_tokens: u.total_tokens,
+            ..Default::default()
         }
     }
 }
@@ -526,6 +527,7 @@ mod tests {
                 prompt_tokens: 10,
                 completion_tokens: 1,
                 total_tokens: 11,
+                ..Default::default()
             },
             provider: LlmProvider::Ollama,
             latency_ms: 42,

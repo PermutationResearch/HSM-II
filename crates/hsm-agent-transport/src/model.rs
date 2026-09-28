@@ -59,9 +59,10 @@ mod tests {
                 message: "ok".to_owned(),
                 tool_calls: Vec::new(),
                 total_tokens: None,
-                usage: None,
+                provider_usage: None,
                 time_to_first_token_ms: None,
                 reasoning: Vec::new(),
+                usage: Default::default(),
             }))
         }
     }

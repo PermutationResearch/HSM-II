@@ -49,7 +49,7 @@ pub use tower;
 
 pub use attempt::{
     BoundaryOutcome, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall,
-    ProviderUsage, ReasoningItem, TraceContext, TransportError,
+    ProviderUsage, ReasoningItem, TokenUsage, TraceContext, TransportError,
 };
 pub use cache_identity::CacheRequestIdentity;
 pub use detach::{

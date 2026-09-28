@@ -36,7 +36,7 @@ use async_trait::async_trait;
 use hsm_agent_core::AgentEventKind;
 use hsm_agent_transport::{
     tower::Service, CacheRequestIdentity, ChatResponse, ChatRole, ProviderAttempt,
-    ProviderToolCall, ProviderUsage, RecoveryCapability, SpillStore, ToolAdmission,
+    ProviderToolCall, ProviderUsage, RecoveryCapability, SpillStore, TokenUsage, ToolAdmission,
     ToolExecutionJournal, TransportError,
 };
 use serde_json::{json, Value};
@@ -864,7 +864,7 @@ async fn dispatch(
     inner: Arc<Inner>,
     attempt: ProviderAttempt,
 ) -> Result<ChatResponse, TransportError> {
-    let body = json!({
+    let mut body = json!({
         "model": inner.config.model,
         "messages": attempt
             .messages
@@ -881,6 +881,12 @@ async fn dispatch(
         })).collect::<Vec<_>>(),
         "stream": false,
     });
+    if let Some(marker) = super::model_gateway::openrouter_prompt_cache_marker(
+        &inner.config.base_url,
+        &inner.config.model,
+    ) {
+        body["cache_control"] = marker;
+    }
 
     // 1. Journal-before-dispatch. A failure here means the request never
     //    left: NotDispatched, safely retryable by any capability.
@@ -1145,7 +1151,7 @@ async fn dispatch(
             message,
             tool_calls,
             total_tokens: reported_total_tokens,
-            usage: Some(ProviderUsage {
+            provider_usage: Some(ProviderUsage {
                 input_tokens: usage.get("prompt_tokens").and_then(Value::as_u64),
                 output_tokens: usage.get("completion_tokens").and_then(Value::as_u64),
                 cached_input_tokens: usage
@@ -1164,6 +1170,7 @@ async fn dispatch(
             }),
             time_to_first_token_ms: None,
             reasoning: Vec::new(),
+            usage: TokenUsage::from_openai_chat(&usage),
         });
     }
 

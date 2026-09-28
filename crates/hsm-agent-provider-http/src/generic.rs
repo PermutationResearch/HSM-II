@@ -10,7 +10,7 @@ use std::{
 use hsm_agent_core::AgentEventKind;
 use hsm_agent_transport::{
     tower::Service, CacheRequestIdentity, ChatResponse, ProviderAttempt, ProviderToolCall,
-    ProviderUsage, ReasoningItem, TransportError,
+    ProviderUsage, ReasoningItem, TokenUsage, TransportError,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -59,7 +59,10 @@ pub enum ProviderStreamEvent {
         content: String,
         signature: Option<String>,
     },
+    /// Usage normalized into billing classes by the codec. Fields the event
+    /// does not report stay `None` and do not overwrite earlier reports.
     Usage {
+        usage: TokenUsage,
         input_tokens: Option<u64>,
         output_tokens: Option<u64>,
         total_tokens: Option<u64>,
@@ -449,6 +452,7 @@ struct StreamAccumulator {
     message: String,
     tool_calls: BTreeMap<usize, ToolCallAccumulator>,
     reasoning: BTreeMap<usize, ReasoningAccumulator>,
+    usage: TokenUsage,
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
     total_tokens: Option<u64>,
@@ -516,6 +520,7 @@ impl StreamAccumulator {
                 Ok(None)
             }
             ProviderStreamEvent::Usage {
+                usage,
                 input_tokens,
                 output_tokens,
                 total_tokens,
@@ -524,6 +529,7 @@ impl StreamAccumulator {
                 cache_creation_input_tokens,
                 reported_cost_usd,
             } => {
+                self.usage.merge(usage);
                 if input_tokens.is_some() {
                     self.input_tokens = input_tokens;
                 }
@@ -572,11 +578,7 @@ impl StreamAccumulator {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let total_tokens = self.total_tokens.or_else(|| {
-            self.input_tokens
-                .zip(self.output_tokens)
-                .and_then(|(input, output)| input.checked_add(output))
-        });
+        let total_tokens = self.total_tokens.or_else(|| self.usage.total_tokens());
         let reasoning = self
             .reasoning
             .into_values()
@@ -591,7 +593,7 @@ impl StreamAccumulator {
             message: self.message,
             tool_calls,
             total_tokens,
-            usage: Some(ProviderUsage {
+            provider_usage: Some(ProviderUsage {
                 input_tokens: self.input_tokens,
                 output_tokens: self.output_tokens,
                 cached_input_tokens: self.cached_input_tokens,
@@ -601,6 +603,7 @@ impl StreamAccumulator {
             }),
             time_to_first_token_ms: self.time_to_first_token_ms,
             reasoning,
+            usage: self.usage,
         })
     }
 }

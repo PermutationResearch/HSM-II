@@ -123,6 +123,104 @@ pub struct ProviderToolCall {
     pub arguments: String,
 }
 
+/// Provider-reported token usage for one model call, split by billing class.
+///
+/// Providers price uncached input, cache reads, cache writes, and output
+/// differently, so a single total cannot express cost. `input_tokens` is the
+/// uncached input only; the prompt size is the sum of the three input fields.
+/// Each adapter normalizes its wire format into these classes and leaves a
+/// field `None` when the provider did not report it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenUsage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_creation_input_tokens: Option<u64>,
+    /// All generated tokens, including reasoning tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    /// The reasoning share of `output_tokens`, when the provider reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_output_tokens: Option<u64>,
+}
+
+impl TokenUsage {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Overwrites each field `other` reports. Streaming providers report
+    /// usage across several events; later reports are cumulative.
+    pub fn merge(&mut self, other: Self) {
+        let Self {
+            input_tokens,
+            cache_read_input_tokens,
+            cache_creation_input_tokens,
+            output_tokens,
+            reasoning_output_tokens,
+        } = other;
+        self.input_tokens = input_tokens.or(self.input_tokens);
+        self.cache_read_input_tokens = cache_read_input_tokens.or(self.cache_read_input_tokens);
+        self.cache_creation_input_tokens =
+            cache_creation_input_tokens.or(self.cache_creation_input_tokens);
+        self.output_tokens = output_tokens.or(self.output_tokens);
+        self.reasoning_output_tokens = reasoning_output_tokens.or(self.reasoning_output_tokens);
+    }
+
+    /// Full prompt size: uncached input plus cache reads and writes. `None`
+    /// when the provider reported no input class at all.
+    #[must_use]
+    pub fn prompt_tokens(&self) -> Option<u64> {
+        let classes = [
+            self.input_tokens,
+            self.cache_read_input_tokens,
+            self.cache_creation_input_tokens,
+        ];
+        if classes.iter().all(Option::is_none) {
+            return None;
+        }
+        classes
+            .into_iter()
+            .flatten()
+            .try_fold(0u64, u64::checked_add)
+    }
+
+    /// Prompt plus output, when both are known.
+    #[must_use]
+    pub fn total_tokens(&self) -> Option<u64> {
+        self.prompt_tokens()?.checked_add(self.output_tokens?)
+    }
+
+    /// Normalizes an OpenAI-compatible chat-completions `usage` object.
+    /// `prompt_tokens` includes cached input there, so cache reads
+    /// (`prompt_tokens_details.cached_tokens`) and OpenRouter's cache writes
+    /// (`cache_write_tokens`) are split out of it.
+    #[must_use]
+    pub fn from_openai_chat(usage: &serde_json::Value) -> Self {
+        let details = &usage["prompt_tokens_details"];
+        let cache_read = details["cached_tokens"].as_u64();
+        let cache_write = details["cache_write_tokens"]
+            .as_u64()
+            .or_else(|| usage["cache_write_tokens"].as_u64());
+        let input = usage["prompt_tokens"].as_u64().map(|prompt| {
+            prompt
+                .saturating_sub(cache_read.unwrap_or(0))
+                .saturating_sub(cache_write.unwrap_or(0))
+        });
+        Self {
+            input_tokens: input,
+            cache_read_input_tokens: cache_read,
+            cache_creation_input_tokens: cache_write,
+            output_tokens: usage["completion_tokens"].as_u64(),
+            reasoning_output_tokens: usage["completion_tokens_details"]["reasoning_tokens"]
+                .as_u64(),
+        }
+    }
+}
+
 /// Final provider response for one model call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatResponse {
@@ -130,19 +228,22 @@ pub struct ChatResponse {
     /// Empty for a terminal assistant response. Non-empty requests one or more
     /// registered tool calls and requires another model call with results.
     pub tool_calls: Vec<ProviderToolCall>,
-    /// Provider-reported total token usage for this call, when available.
-    /// Feeds the context manager's accounting; `None` falls back to local
-    /// estimates.
+    /// Provider-reported total token usage for this call, when available,
+    /// including cached input. Feeds the context manager's accounting; `None`
+    /// falls back to local estimates.
     pub total_tokens: Option<u64>,
     /// Provider-reported usage. Missing fields remain unknown rather than zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage: Option<ProviderUsage>,
+    pub provider_usage: Option<ProviderUsage>,
     /// Elapsed time from dispatch start to the first streamed output item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_to_first_token_ms: Option<u64>,
     /// Private reasoning continuation items returned by the provider.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning: Vec<ReasoningItem>,
+    /// Per-billing-class usage behind `total_tokens`.
+    #[serde(default, skip_serializing_if = "TokenUsage::is_empty")]
+    pub usage: TokenUsage,
 }
 
 /// Cache and token counters as reported by the provider, with no inferred hits.
