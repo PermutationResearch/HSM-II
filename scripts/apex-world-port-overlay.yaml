@@ -1,0 +1,11 @@
+# Harbor compose overlay for APEX-Agents tasks run with
+# scripts/apex_claude_sdk_agent.py: the agent runs on the host, so the
+# task's world MCP server (http://world:8000/mcp on the trial network)
+# is published on the loopback interface.  One trial at a time (-n 1);
+# the agent kwarg `world_url` must point at this port.
+#
+#   --ek extra_docker_compose='["<repo>/scripts/apex-world-port-overlay.yaml"]'
+services:
+  world:
+    ports:
+      - "127.0.0.1:18000:8000"

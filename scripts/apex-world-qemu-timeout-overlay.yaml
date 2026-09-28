@@ -1,0 +1,15 @@
+# Harbor compose overlay for APEX-Agents world containers running amd64 under
+# QEMU (Colima on Apple Silicon): the world image hard-codes a five-minute MCP
+# warm-up, which emulation overruns, so the world exits(1) before the agent
+# starts.  Extends the warm-up to ~23 min (the compose healthcheck gives up at 25) via env + a sitecustomize hook.
+# ${APEX_RUNS_DIR} must be a directory the Colima VM mounts (the run script
+# exports <repo>/runs/apex and syncs the hook there).
+services:
+  world:
+    environment:
+      PYTHONPATH: /app
+      MCP_GATEWAY_SSE_READ_TIMEOUT_SECONDS: "900"
+      WORLD_APPS_TIMEOUT_SEC: "1500"
+      WORLD_HEALTH_TIMEOUT_SEC: "1400"
+    volumes:
+      - "${APEX_RUNS_DIR}/_overlays/apex-world-timeout-sitecustomize.py:/app/sitecustomize.py:ro"
