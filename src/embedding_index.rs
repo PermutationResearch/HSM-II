@@ -99,50 +99,15 @@ impl InMemoryEmbeddingIndex {
         index
     }
 
-    /// Approximate search with a similarity threshold for large datasets.
+    /// Exact cosine search with a similarity threshold.
     ///
-    /// Despite the name, `lsh_search` below is not true locality-sensitive
-    /// hashing: it takes a bounded prefix of the index in arbitrary HashMap
-    /// iteration order rather than hashing into locality-preserving buckets,
-    /// so it has no guarantee of finding the query's true nearest neighbors
-    /// and can return few or no results depending on hash layout. Callers
-    /// needing real recall guarantees should use [`Self::search`] instead.
+    /// This scans the full index at every size; callers needing faster search must
+    /// provide a real ANN index rather than sampling arbitrary map entries.
     pub fn fast_search(&self, query: &[f32], k: usize, threshold: f32) -> Vec<(usize, f32)> {
-        if self.vectors.len() < 1000 {
-            return self
-                .search(query, self.vectors.len())
-                .into_iter()
-                .filter(|(_, similarity)| *similarity > threshold)
-                .take(k)
-                .collect();
-        }
-        self.lsh_search(query, k, threshold)
-    }
-
-    fn lsh_search(&self, query: &[f32], k: usize, threshold: f32) -> Vec<(usize, f32)> {
-        if query.len() != self.dim || query.iter().any(|x| !x.is_finite()) {
-            return Vec::new();
-        }
-        let norm = query.iter().map(|x| x * x).sum::<f32>().sqrt();
-        let query_norm: Vec<f32> = if norm > 0.0 {
-            query.iter().map(|x| x / norm).collect()
-        } else {
-            query.to_vec()
-        };
-
-        let mut candidates: Vec<(usize, f32)> = self
-            .vectors
-            .iter()
-            .take(500)
-            .map(|(&id, vec)| {
-                let sim = cosine_similarity(&query_norm, vec);
-                (id, sim)
-            })
-            .filter(|(_, sim)| sim.is_finite() && *sim > threshold)
-            .collect();
-
-        candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
-        candidates.into_iter().take(k).collect()
+        self.search(query, k)
+            .into_iter()
+            .filter(|(_, similarity)| *similarity > threshold)
+            .collect()
     }
 }
 

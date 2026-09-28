@@ -4,7 +4,8 @@
 //! artifact collection, and success criteria validation.
 
 use std::collections::HashMap;
-use tokio::time::Instant;
+use std::time::Duration;
+use tokio::time::{timeout, Instant};
 use tracing::debug;
 
 use crate::ollama_client::OllamaClient;
@@ -83,21 +84,28 @@ impl PlaybookHarness {
                     );
                 }
 
-                match self.execute_step(step, tool_registry, llm, context).await {
-                    Ok(artifact) => {
-                        // Check success criteria
-                        if self.check_success_criteria(step, &artifact, llm).await {
-                            artifacts.push(artifact);
-                            succeeded = true;
-                            break;
-                        } else {
-                            last_error =
-                                Some(format!("Step {} success criteria not met", step.index));
-                            artifacts.push(artifact);
-                        }
+                let attempt_result =
+                    timeout(Duration::from_secs(self.step_timeout_secs.max(1)), async {
+                        let artifact = self.execute_step(step, tool_registry, llm, context).await?;
+                        let passed = self.check_success_criteria(step, &artifact, llm).await;
+                        Ok::<_, anyhow::Error>((artifact, passed))
+                    })
+                    .await;
+                match attempt_result {
+                    Ok(Ok((artifact, true))) => {
+                        artifacts.push(artifact);
+                        succeeded = true;
+                        break;
                     }
-                    Err(e) => {
-                        last_error = Some(format!("Step {} failed: {}", step.index, e));
+                    Ok(Ok((artifact, false))) => {
+                        last_error = Some(format!("Step {} success criteria not met", step.index));
+                        artifacts.push(artifact);
+                    }
+                    Ok(Err(error)) => {
+                        last_error = Some(format!("Step {} failed: {}", step.index, error));
+                    }
+                    Err(_) => {
+                        last_error = Some(format!("Step {} timed out", step.index));
                     }
                 }
             }
@@ -142,6 +150,11 @@ impl PlaybookHarness {
         context: &HashMap<String, String>,
     ) -> anyhow::Result<RunArtifact> {
         if let Some(ref tool_name) = step.tool_name {
+            if crate::company_os::model_gateway::peek_active().is_none()
+                && !matches!(tool_name.as_str(), "read" | "grep" | "find" | "glob" | "ls")
+            {
+                anyhow::bail!("AutoContext tool {tool_name} requires an active governed gateway");
+            }
             // Tool step: execute via ToolRegistry
             let params = self.resolve_params(step.tool_params.as_ref(), context);
             let call = ToolCall {

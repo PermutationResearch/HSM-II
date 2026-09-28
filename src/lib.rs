@@ -31,7 +31,6 @@ pub mod memory;
 pub mod meta_graph;
 pub mod model_config;
 pub mod object_storage;
-pub mod optimizer;
 pub mod prolog_embedding_bridge;
 pub mod prolog_engine;
 pub mod property_graph;
@@ -222,7 +221,6 @@ pub use memory::{
     ToolContext, ToolRegistry, ToolResult, ToolSideEffect,
 };
 pub use meta_graph::MetaGraph;
-pub use optimizer::{Assignment, AssignmentMetrics, TaskAssignmentOptimizer, TaskRequirements};
 pub use prolog_embedding_bridge::{
     EmbeddedFact, EmbeddingAwareProlog, FactCategory, FactEmbeddingIndex, NeuralQueryResult,
     NeuralSymbolicBraid, PrologEmbeddingBridge,

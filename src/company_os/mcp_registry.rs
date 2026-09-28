@@ -239,7 +239,7 @@ fn public_connector(row: &McpConnectorRow) -> Value {
         "source_version": row.source_version,
         "source_digest": row.source_digest,
         "trust_state": row.trust_state,
-        "auth_state": row.auth_state,
+        "auth_state": if row.auth_mode == "oauth2" { "unsupported" } else { row.auth_state.as_str() },
         "connection_state": row.connection_state,
         "auth_header": row.auth_header,
         "trusted_by": row.trusted_by,
@@ -468,6 +468,16 @@ fn connector_source_digest(connector: &McpConnectorRow) -> Result<&str, String> 
         .ok_or_else(|| "connector has no pinned source digest".to_string())
 }
 
+fn oauth_adapter_unavailable() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(json!({
+            "error": "browser OAuth transport is unavailable",
+            "reason_code": "mcp_oauth_adapter_unavailable",
+        })),
+    )
+}
+
 fn connector_config(connector: &McpConnectorRow) -> Result<McpServer, (StatusCode, Json<Value>)> {
     if connector.trust_state != "trusted" {
         return Err((
@@ -478,6 +488,9 @@ fn connector_config(connector: &McpConnectorRow) -> Result<McpServer, (StatusCod
                 "source_digest": connector.source_digest,
             })),
         ));
+    }
+    if connector.auth_mode == "oauth2" {
+        return Err(oauth_adapter_unavailable());
     }
     if !matches!(
         connector.auth_state.as_str(),
@@ -535,7 +548,7 @@ fn connector_config(connector: &McpConnectorRow) -> Result<McpServer, (StatusCod
             let header = connector.auth_header.as_deref().unwrap_or("X-API-Key");
             config = config.header(header.to_owned(), resolve_credential_reference(reference)?);
         }
-        "bearer" | "oauth2" => {
+        "bearer" => {
             let reference = connector.credential_ref.as_deref().ok_or_else(|| {
                 bad_request("authenticated connector has no credential reference")
             })?;
@@ -550,6 +563,9 @@ async fn open_registry_session(
     company_id: Uuid,
     connector: &McpConnectorRow,
 ) -> Result<RegistrySession, (StatusCode, Json<Value>)> {
+    if connector.auth_mode == "oauth2" {
+        return Err(oauth_adapter_unavailable());
+    }
     let source_digest = connector_source_digest(connector)
         .map_err(|error| bad_request(&error))?
         .to_owned();
@@ -1039,9 +1055,12 @@ async fn add_registry_connector(
         .as_deref()
         .map(normalized_key)
         .unwrap_or_else(|| "none".to_string());
-    if !matches!(auth_mode.as_str(), "none" | "bearer" | "api_key" | "oauth2") {
+    if auth_mode == "oauth2" {
+        return Err(oauth_adapter_unavailable());
+    }
+    if !matches!(auth_mode.as_str(), "none" | "bearer" | "api_key") {
         return Err(bad_request(
-            "auth_mode must be one of none, bearer, api_key, oauth2",
+            "auth_mode must be one of none, bearer, api_key",
         ));
     }
     let credential_ref = body
@@ -1062,11 +1081,6 @@ async fn add_registry_connector(
     if matches!(auth_mode.as_str(), "bearer" | "api_key") && credential_ref.is_none() {
         return Err(bad_request(
             "credential_ref is required for bearer and api_key authentication",
-        ));
-    }
-    if auth_mode == "oauth2" && executor_namespace.is_none() {
-        return Err(bad_request(
-            "oauth2 connectors require executor_namespace; generic browser OAuth is not represented as a bearer environment variable",
         ));
     }
     let auth_header = match body.auth_header.as_deref() {
@@ -1558,15 +1572,7 @@ async fn authenticate_registry_connector(
             }
             ("ready", false)
         }
-        "oauth2" if row.executor_namespace.is_some() => ("external", true),
-        "oauth2" => {
-            return Err((
-                StatusCode::NOT_IMPLEMENTED,
-                Json(
-                    json!({"error":"OAuth connector has no Executor namespace","reason_code":"mcp_oauth_adapter_unavailable"}),
-                ),
-            ));
-        }
+        "oauth2" => return Err(oauth_adapter_unavailable()),
         _ => return Err(bad_request("unsupported connector authentication mode")),
     };
     sqlx::query(

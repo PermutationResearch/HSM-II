@@ -34,7 +34,6 @@ use tokio::sync::{mpsc, RwLock};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AgentState {
     pub conversation: Vec<Message>,
-    pub pending_tool_calls: Vec<ToolCall>,
     pub is_processing: bool,
     pub turn_count: u32,
     pub metadata: std::collections::HashMap<String, serde_json::Value>,
@@ -53,7 +52,6 @@ impl AgentState {
     pub fn new() -> Self {
         Self {
             conversation: Vec::new(),
-            pending_tool_calls: Vec::new(),
             is_processing: false,
             turn_count: 0,
             metadata: std::collections::HashMap::new(),
@@ -79,7 +77,6 @@ impl AgentState {
             .cloned()
             .collect();
         self.conversation = system_msgs;
-        self.pending_tool_calls.clear();
         self.turn_count = 0;
         // Drop the replay guard too: transport.rs's tool-call parser restarts its id
         // counter at "tool_1" for every response, so without this a tool call in the
