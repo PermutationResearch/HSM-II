@@ -262,6 +262,143 @@ fn format_tool_output_for_agent(output: &crate::tools::ToolOutput) -> String {
     }
 }
 
+/// Tool-loop guard strikes before the worker spends its next turn on the
+/// final answer instead of running out the turn cap.
+const WORKER_LOOP_STRIKES_BEFORE_FINALIZE: usize = 2;
+
+/// Event type carrying why the worker loop ended (see [`publish_agent_loop_stop`]).
+pub(crate) const AGENT_LOOP_STOP_EVENT: &str = "agent_loop_stop";
+
+/// Failure class for a failed or cancelled run from why its worker loop
+/// ended, as `agent_loop_<reason>`. A loop that produced an answer
+/// (`finalize_tool`, `plain_answer`) did not cause the failure.
+pub(crate) fn agent_loop_failure_class(
+    run_status: &str,
+    stop_reason: Option<&str>,
+) -> Option<String> {
+    if !matches!(run_status, "error" | "cancelled") {
+        return None;
+    }
+    stop_reason
+        .filter(|reason| !matches!(*reason, "finalize_tool" | "plain_answer"))
+        .map(|reason| format!("agent_loop_{reason}"))
+}
+
+/// Refuses repeated no-progress tool calls: an identical call with an
+/// identical result, repeated failures of one call, or a short cycle.
+/// `finalize_response` is exempt so answering is never blocked.
+/// `HSM_WORKER_LOOP_GUARD=0|false|off` disables it.
+fn worker_loop_guard() -> Option<hsm_agent_transport::ToolLoopGuard> {
+    if std::env::var("HSM_WORKER_LOOP_GUARD")
+        .is_ok_and(|value| matches!(value.trim(), "0" | "false" | "off"))
+    {
+        return None;
+    }
+    let mut policy = hsm_agent_transport::ToolLoopPolicy::default();
+    policy.exempt_tools.insert("finalize_response".to_owned());
+    hsm_agent_transport::ToolLoopGuard::new(policy).ok()
+}
+
+/// Publishes why the worker loop ended, for the run trace and failure class:
+/// `finalize_tool`, `plain_answer`, `turn_cap`, `loop_guard`,
+/// `provider_unavailable`, `provider_reconciliation`, or `harness_checkpoint`.
+fn publish_agent_loop_stop(
+    reason: &str,
+    turns_used: usize,
+    max_turns: usize,
+    tool_calls: usize,
+    loop_strikes: usize,
+) {
+    let mut event = crate::runtime_control::CompletionEvent::model_call(
+        true,
+        format!("agent loop stopped: {reason}"),
+    );
+    event.event_type = AGENT_LOOP_STOP_EVENT.into();
+    event.input = Some(serde_json::json!({
+        "reason": reason,
+        "turns_used": turns_used,
+        "max_turns": max_turns,
+        "tool_calls": tool_calls,
+        "loop_strikes": loop_strikes,
+    }));
+    crate::runtime_control::publish_completion(event);
+}
+
+/// One finished exchange for the next call's history, carrying the reasoning
+/// the provider returned with `assistant` so it is replayed rather than lost.
+fn completed_turn(
+    user: &str,
+    assistant: &str,
+    result: &crate::ollama_client::LlmResult,
+) -> crate::ollama_client::ChatTurn {
+    crate::ollama_client::ChatTurn {
+        user: user.to_owned(),
+        assistant: assistant.to_owned(),
+        reasoning_details: result.reasoning_details.clone(),
+    }
+}
+
+/// Characters of a large tool result shown on each side of the offload preview.
+const TOOL_OUTPUT_PREVIEW_EDGE_CHARS: usize = 1_500;
+
+/// Returns `output` unchanged when it fits the spill budget
+/// (`HSM_TOOL_SPILL_PREVIEW_BYTES`, default 12 KiB). Larger results are
+/// written in full to the tool workspace and the model receives the path,
+/// size, and first and last lines instead. The loop resends every earlier
+/// result on each later call, so one directory listing or grep dump would
+/// otherwise be paid for again on every remaining turn. If the file cannot
+/// be written the full output is returned: never a silent truncation.
+fn offload_large_tool_output(output: String, tool_name: &str, call_id: &str) -> String {
+    if output.len() <= crate::company_os::agent_transport_adapter::governed_spill_preview_bytes() {
+        return output;
+    }
+    let dir = crate::harness::current_root()
+        .map(|root| root.join(".hsm-tool-results"))
+        .unwrap_or_else(|| std::env::temp_dir().join("hsm-tool-results"));
+    let file_name = format!(
+        "{}-{}.txt",
+        crate::harness::sanitize_thread_id(tool_name),
+        crate::harness::sanitize_thread_id(call_id)
+    );
+    let path = dir.join(file_name);
+    match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, &output)) {
+        Ok(()) => tool_output_preview(&output, tool_name, &path, TOOL_OUTPUT_PREVIEW_EDGE_CHARS),
+        Err(error) => {
+            warn!(
+                "tool output offload for {tool_name} to {} failed: {error}; sending it inline",
+                path.display()
+            );
+            output
+        }
+    }
+}
+
+/// Model-facing stand-in for a tool result saved at `path`.
+fn tool_output_preview(
+    output: &str,
+    tool_name: &str,
+    path: &std::path::Path,
+    edge_chars: usize,
+) -> String {
+    let char_count = output.chars().count();
+    let head: String = output.chars().take(edge_chars).collect();
+    let tail: String = output
+        .chars()
+        .skip(char_count.saturating_sub(edge_chars).max(edge_chars))
+        .collect();
+    let mut preview = format!(
+        "[{tool_name} output: {} bytes, {} lines. The full text is saved at {}; read line ranges with `read` (offset, limit) or search it with `grep`.]\n--- first lines ---\n{head}",
+        output.len(),
+        output.lines().count(),
+        path.display()
+    );
+    if !tail.is_empty() {
+        preview.push_str("\n--- last lines ---\n");
+        preview.push_str(&tail);
+    }
+    preview
+}
+
 /// A replay identity must not depend on a generated UUID or JSON object order.
 /// `cycle_id` is the durable incoming-message/run boundary; `ordinal` is the
 /// native agent loop turn that produced this tool request.
@@ -595,9 +732,6 @@ pub struct EnhancedPersonalAgent {
     pub honcho_memory: std::sync::Arc<tokio::sync::RwLock<crate::memory::HybridMemory>>,
     /// How many turns have been processed this process lifetime (drives inference cadence).
     honcho_turn_count: u32,
-    /// Pre-rendered peer context block injected into the system prompt.
-    /// Refreshed at session start and after each inference pass.
-    pub honcho_peer_repr: Option<String>,
     /// On-disk SKILL.md catalog (`<home>/skills`, `HSM_SKILL_EXTERNAL_DIRS`); tools `skills_list` / `skill_md_read`.
     pub skill_md_catalog: Arc<RwLock<SkillMdCatalog>>,
     last_skill_md_reload: Instant,
@@ -846,8 +980,14 @@ impl EnhancedPersonalAgent {
 
         // ── Honcho: load or create shared HybridMemory ──────────────────────
         let honcho_home = base_path.join("honcho");
-        let honcho_hybrid_mem =
-            crate::honcho::HonchoInferenceWorker::load_or_create_memory(&honcho_home).await;
+        let honcho_hybrid_mem = if crate::plugins::memory::honcho::enabled() {
+            crate::plugins::memory::honcho::HonchoInferenceWorker::load_or_create_memory(
+                &honcho_home,
+            )
+            .await
+        } else {
+            crate::memory::HybridMemory::new()
+        };
         let honcho_memory = std::sync::Arc::new(tokio::sync::RwLock::new(honcho_hybrid_mem));
 
         Ok(Self {
@@ -885,7 +1025,6 @@ impl EnhancedPersonalAgent {
             sft_capture: None,
             honcho_memory,
             honcho_turn_count: 0,
-            honcho_peer_repr: None,
             skill_md_catalog,
             last_skill_md_reload: Instant::now(),
         })
@@ -1152,7 +1291,7 @@ impl EnhancedPersonalAgent {
 
     /// Markdown from `AGENTS.md` / `USER.md` / `MEMORY.md` at agent home (human-editable, survives restarts).
     ///
-    /// Order: **AGENTS** first (stable repo rules), then user profile and Honcho, then a **small** MEMORY excerpt
+    /// Order: **AGENTS** first (stable repo rules), then user profile and a **small** MEMORY excerpt
     /// so long-running notes do not drown out instructions.
     fn persistent_memory_addon(&self) -> String {
         let mut out = String::new();
@@ -1165,14 +1304,6 @@ impl EnhancedPersonalAgent {
             out.push_str("\n\n## User profile (USER.md)\n\n");
             out.push_str(u);
             out.push('\n');
-        }
-        // ── Honcho: inferred cross-session peer representation ─────────────
-        if let Some(ref repr) = self.honcho_peer_repr {
-            if !repr.is_empty() {
-                out.push_str("\n\n");
-                out.push_str(repr);
-                out.push('\n');
-            }
         }
         if let Some(ref m) = self.memory_md_excerpt {
             out.push_str("\n\n## Persistent memory (MEMORY.md)\n\n");
@@ -2194,38 +2325,16 @@ impl EnhancedPersonalAgent {
         // Runs an async inference pass over today's journal every N turns,
         // extracting a psychological profile of the user and upserting it into
         // the EntitySummary network of the shared HybridMemory.
-        if std::env::var("HSM_HONCHO")
-            .map(|v| {
-                let s = v.trim();
-                s == "1" || s.eq_ignore_ascii_case("true")
-            })
-            .unwrap_or(false)
-        {
+        if crate::plugins::memory::honcho::enabled() {
             self.honcho_turn_count = self.honcho_turn_count.saturating_add(1);
             let interval: u32 = std::env::var("HSM_HONCHO_INTERVAL")
                 .ok()
                 .and_then(|v| v.trim().parse().ok())
                 .unwrap_or(10);
 
-            // Load peer representation on the first turn of a session
-            if self.honcho_turn_count == 1 || self.honcho_peer_repr.is_none() {
-                let worker = crate::honcho::HonchoInferenceWorker::new(
-                    &self.base_path,
-                    std::sync::Arc::clone(&self.honcho_memory),
-                );
-                let peer_id = msg.user_id.clone();
-                match worker.load_peer_context(&peer_id).await {
-                    Ok(repr) => {
-                        let block = repr.render_context(4096);
-                        self.honcho_peer_repr = if block.is_empty() { None } else { Some(block) };
-                    }
-                    Err(e) => warn!("honcho: load_peer_context failed: {e}"),
-                }
-            }
-
             // Every N turns: fire-and-forget inference pass
             if self.honcho_turn_count % interval == 0 {
-                let worker = crate::honcho::HonchoInferenceWorker::new(
+                let worker = crate::plugins::memory::honcho::HonchoInferenceWorker::new(
                     &self.base_path,
                     std::sync::Arc::clone(&self.honcho_memory),
                 );
@@ -2570,7 +2679,7 @@ impl EnhancedPersonalAgent {
             cap.push_user(task).await;
         }
 
-        let mut conversation: Vec<(String, String)> = Vec::new();
+        let mut conversation: Vec<crate::ollama_client::ChatTurn> = Vec::new();
         let mut current_query = task.to_string();
         let mut final_content = String::new();
         let mut tools_executed: Vec<String> = Vec::new();
@@ -2665,12 +2774,19 @@ impl EnhancedPersonalAgent {
         let mut create_intent_enforce_attempts: u32 = 0;
         let mut task_fields_satisfied = false;
 
+        let mut loop_guard = worker_loop_guard();
+        let mut loop_strikes = 0usize;
+        let mut force_finalization = false;
+        let mut stop_reason: Option<&'static str> = None;
+        let mut turns_used = 0usize;
         for turn in 0..max_turns {
             // Reserve the last available provider turn for synthesis once the
             // worker has gathered evidence. Previously the model could spend
             // every turn on tools and fall through to a raw JSON recovery
             // record, leaving the operator with no readable answer.
-            let finalization_turn = turn + 1 == max_turns && !tools_executed.is_empty();
+            turns_used = turn + 1;
+            let finalization_turn =
+                (turn + 1 == max_turns || force_finalization) && !tools_executed.is_empty();
             let provider_query = if finalization_turn {
                 "FINAL RESPONSE TURN. Use the evidence already gathered in this conversation. \
                  Do not call any research or workspace tools now. Call finalize_response exactly once \
@@ -2699,12 +2815,14 @@ impl EnhancedPersonalAgent {
                     crate::company_os::provider_recovery::RecoveredProviderTurn::ReconciliationRequired,
                 )) => {
                     final_content = "Company OS provider recovery requires reconciliation; the prior provider outcome is ambiguous and no new provider request was sent.".to_string();
+                    stop_reason = Some("provider_reconciliation");
                     break;
                 }
                 Err(error) => {
                     final_content = format!(
                         "Company OS provider request was not started because private recovery validation failed: {error}"
                     );
+                    stop_reason = Some("harness_checkpoint");
                     break;
                 }
             };
@@ -2723,6 +2841,7 @@ impl EnhancedPersonalAgent {
                         cached: true,
                         timed_out: false,
                         provider_finished: true,
+                        reasoning_details: None,
                     },
                     0u32,
                     true,
@@ -2738,6 +2857,7 @@ impl EnhancedPersonalAgent {
                         final_content = format!(
                                 "Company OS provider request was not started because its private dispatch checkpoint failed: {error}"
                             );
+                        stop_reason = Some("harness_checkpoint");
                         break;
                     }
                 };
@@ -2747,7 +2867,7 @@ impl EnhancedPersonalAgent {
                 let turn0_attempts = provider_turn_max_attempts(private_scope_active, turn);
                 let mut llm_result = self
                     .llm
-                    .chat(&system_prompt, &provider_query, &conversation)
+                    .chat_turns(&system_prompt, &provider_query, &conversation)
                     .await;
                 let mut attempt = 1u32;
                 while (llm_result.timed_out
@@ -2769,7 +2889,7 @@ impl EnhancedPersonalAgent {
                     attempt += 1;
                     llm_result = self
                         .llm
-                        .chat(&system_prompt, &provider_query, &conversation)
+                        .chat_turns(&system_prompt, &provider_query, &conversation)
                         .await;
                 }
                 (llm_result, attempt, false)
@@ -2789,6 +2909,7 @@ impl EnhancedPersonalAgent {
                         final_content = format!(
                             "Company OS provider response was not accepted because its private response checkpoint failed: {error}"
                         );
+                        stop_reason = Some("harness_checkpoint");
                         break;
                     }
                 }
@@ -2800,6 +2921,7 @@ impl EnhancedPersonalAgent {
                     final_content = format!(
                         "Company OS provider response was not accepted because its private resume checkpoint failed: {error}"
                     );
+                    stop_reason = Some("harness_checkpoint");
                     break;
                 }
             }
@@ -2817,6 +2939,7 @@ impl EnhancedPersonalAgent {
                         preview
                     );
                 }
+                stop_reason = Some("provider_unavailable");
                 break;
             }
 
@@ -2844,6 +2967,11 @@ impl EnhancedPersonalAgent {
                     if json_candidate.is_none() && response_text.len() >= 40 {
                         final_content = response_text;
                     }
+                    stop_reason = Some(if force_finalization {
+                        "loop_guard"
+                    } else {
+                        "turn_cap"
+                    });
                     break;
                 }
             }
@@ -2898,7 +3026,11 @@ impl EnhancedPersonalAgent {
                             "System: Tool '{}' is not available. Use workspace tools like bash, list_directory, read, grep, or finalize_response.",
                             tool_name
                         );
-                        conversation.push((current_query.clone(), response_text.clone()));
+                        conversation.push(completed_turn(
+                            &current_query,
+                            &response_text,
+                            &llm_result,
+                        ));
                         current_query = nudge;
                         continue;
                     }
@@ -2919,7 +3051,11 @@ impl EnhancedPersonalAgent {
                              (themes, priorities, suggested owners/dates) via finalize_response. \
                              Ask: \"Want me to file any of these as tasks?\""
                             .to_string();
-                        conversation.push((current_query.clone(), response_text.clone()));
+                        conversation.push(completed_turn(
+                            &current_query,
+                            &response_text,
+                            &llm_result,
+                        ));
                         current_query = nudge;
                         continue;
                     }
@@ -2955,7 +3091,11 @@ impl EnhancedPersonalAgent {
                                 if missing_due { "due_at " } else { "" },
                                 if missing_prio { "priority" } else { "" },
                             );
-                            conversation.push((current_query.clone(), response_text.clone()));
+                            conversation.push(completed_turn(
+                                &current_query,
+                                &response_text,
+                                &llm_result,
+                            ));
                             current_query = nudge;
                             continue;
                         }
@@ -2990,7 +3130,11 @@ impl EnhancedPersonalAgent {
                              `company_tool_call` (or `company_tools_batch`) to run the right one. \
                              Do not use bash/find/list_directory for tool discovery."
                                 .to_string();
-                        conversation.push((current_query.clone(), response_text.clone()));
+                        conversation.push(completed_turn(
+                            &current_query,
+                            &response_text,
+                            &llm_result,
+                        ));
                         current_query = nudge;
                         continue;
                     }
@@ -3021,7 +3165,11 @@ impl EnhancedPersonalAgent {
                              priority is an integer (urgent/high ⇒ ≥70); due_at is a concrete \
                              ISO-8601 timestamp (resolve any relative deadline). Emit ONLY that JSON."
                                 .to_string();
-                        conversation.push((current_query.clone(), response_text.clone()));
+                        conversation.push(completed_turn(
+                            &current_query,
+                            &response_text,
+                            &llm_result,
+                        ));
                         current_query = nudge;
                         continue;
                     }
@@ -3073,7 +3221,11 @@ impl EnhancedPersonalAgent {
                             cap.push_tool_result(tool_name, &tool_output, batch_output.success)
                                 .await;
                         }
-                        conversation.push((current_query.clone(), response_text.clone()));
+                        conversation.push(completed_turn(
+                            &current_query,
+                            &response_text,
+                            &llm_result,
+                        ));
                         current_query = format!(
                             "Tool batch result:\n{}\n\nContinue with your task or call finalize_response when done.",
                             tool_output
@@ -3094,13 +3246,45 @@ impl EnhancedPersonalAgent {
                                 tool_name,
                                 error
                             );
-                            conversation.push((current_query.clone(), response_text.clone()));
+                            conversation.push(completed_turn(
+                                &current_query,
+                                &response_text,
+                                &llm_result,
+                            ));
                             current_query = format!(
                                 "Tool '{}' was not executed because its private Company OS checkpoint binding failed: {}",
                                 tool_name, error
                             );
                             continue;
                         }
+                        let loop_token = match loop_guard
+                            .as_ref()
+                            .map(|guard| guard.admit(tool_name, &params.to_string()))
+                        {
+                            Some(Err(loop_error)) => {
+                                loop_strikes += 1;
+                                warn!(
+                                    "Agent Loop turn {}: {loop_error} ({tool_name}, strike {loop_strikes})",
+                                    turn + 1
+                                );
+                                // The second strike spends the next turn on the
+                                // answer instead of running out the turn cap.
+                                force_finalization =
+                                    loop_strikes >= WORKER_LOOP_STRIKES_BEFORE_FINALIZE;
+                                conversation.push(completed_turn(
+                                    &current_query,
+                                    &response_text,
+                                    &llm_result,
+                                ));
+                                current_query = format!(
+                                    "Tool '{tool_name}' was not run: {loop_error}. That call already returned the same result. \
+                                     Use the evidence you have: try a different approach, or give your final answer."
+                                );
+                                continue;
+                            }
+                            Some(Ok(token)) => Some(token),
+                            None => None,
+                        };
                         Self::publish_tool_input_deltas(tool_name, &call_id, params);
                         let call = ToolCallEntry {
                             name: tool_name.to_string(),
@@ -3142,6 +3326,9 @@ impl EnhancedPersonalAgent {
                         } else {
                             format_tool_output_for_agent(&result.output)
                         };
+                        if let (Some(guard), Some(token)) = (loop_guard.as_mut(), loop_token) {
+                            guard.complete(token, result.output.success, &tool_output);
+                        }
 
                         // ── SFT capture: record tool result ────────────────
                         if let Some(ref cap) = self.sft_capture {
@@ -3151,6 +3338,13 @@ impl EnhancedPersonalAgent {
 
                         if tool_name == "finalize_response" {
                             final_content = tool_output;
+                            stop_reason = Some(if !finalization_turn {
+                                "finalize_tool"
+                            } else if force_finalization {
+                                "loop_guard"
+                            } else {
+                                "turn_cap"
+                            });
                             break;
                         }
 
@@ -3158,8 +3352,13 @@ impl EnhancedPersonalAgent {
                         // Push both sides of the exchange so the model retains
                         // full task context (including the original instruction) on
                         // every subsequent turn.
-                        conversation.push(("user".to_string(), current_query.clone()));
-                        conversation.push(("assistant".to_string(), response_text.clone()));
+                        conversation.push(completed_turn(
+                            &current_query,
+                            &response_text,
+                            &llm_result,
+                        ));
+                        let tool_output =
+                            offload_large_tool_output(tool_output, tool_name, &call_id);
                         current_query = format!(
                             "Tool '{}' returned:\n{}\n\nContinue with the task or provide the final answer.",
                             tool_name, tool_output
@@ -3167,8 +3366,11 @@ impl EnhancedPersonalAgent {
                         continue;
                     } else {
                         warn!("Agent Loop turn {}: unknown tool '{}'", turn + 1, tool_name);
-                        conversation.push(("user".to_string(), current_query.clone()));
-                        conversation.push(("assistant".to_string(), response_text.clone()));
+                        conversation.push(completed_turn(
+                            &current_query,
+                            &response_text,
+                            &llm_result,
+                        ));
                         current_query = format!(
                             "Tool '{}' does not exist. Pick from the available tools list.",
                             tool_name
@@ -3187,8 +3389,7 @@ impl EnhancedPersonalAgent {
                     "Agent Loop turn {}: prose or non-tool output before any tool call; nudging JSON tool (company OS worker)",
                     turn + 1
                 );
-                conversation.push(("user".to_string(), current_query.clone()));
-                conversation.push(("assistant".to_string(), response_text.clone()));
+                conversation.push(completed_turn(&current_query, &response_text, &llm_result));
                 current_query = "INVALID RESPONSE. You MUST output ONLY a JSON object to call a tool. No text, no markdown, no explanation.\n\n\
                      Your response must start with { and end with }. Nothing else.\n\n\
                      Pick the most relevant tool for the task. Examples:\n\
@@ -3215,8 +3416,7 @@ impl EnhancedPersonalAgent {
                     turn + 1,
                     create_intent_enforce_attempts
                 );
-                conversation.push(("user".to_string(), current_query.clone()));
-                conversation.push(("assistant".to_string(), response_text.clone()));
+                conversation.push(completed_turn(&current_query, &response_text, &llm_result));
                 current_query =
                     "System: Do not answer in prose yet. A notes-only company_update_task does NOT \
                      count. Do ONE of these, emitting ONLY the JSON:\n\
@@ -3230,8 +3430,17 @@ impl EnhancedPersonalAgent {
 
             // No tool call detected — this is the final answer
             final_content = response_text;
+            stop_reason = Some("plain_answer");
             break;
         }
+
+        publish_agent_loop_stop(
+            stop_reason.unwrap_or("turn_cap"),
+            turns_used,
+            max_turns,
+            tools_executed.len(),
+            loop_strikes,
+        );
 
         if final_content.is_empty()
             && !tools_executed.is_empty()
@@ -3249,7 +3458,7 @@ impl EnhancedPersonalAgent {
             };
             let llm_result = self
                 .llm
-                .chat(&system_prompt, &finalize_query, &conversation)
+                .chat_turns(&system_prompt, &finalize_query, &conversation)
                 .await;
             if !llm_result.timed_out && !llm_result.text.is_empty() {
                 let response_text = Self::clean_response(&llm_result.text);
@@ -4719,10 +4928,99 @@ pub struct ChannelMessageHandler {
 )]
 mod telemetry_contract_tests {
     use super::{
-        build_visible_tool_lines, provider_turn_max_attempts, stable_tool_call_identity,
-        EnhancedPersonalAgent,
+        agent_loop_failure_class, build_visible_tool_lines, offload_large_tool_output,
+        provider_turn_max_attempts, stable_tool_call_identity, tool_output_preview,
+        worker_loop_guard, EnhancedPersonalAgent,
     };
+
+    #[test]
+    fn worker_loop_guard_stops_repeats_but_never_the_final_answer() {
+        let mut guard = worker_loop_guard().expect("guard is on by default");
+        for _ in 0..3 {
+            let token = guard.admit("read", r#"{"path":"a"}"#).expect("admitted");
+            guard.complete(token, true, "unchanged");
+        }
+        assert!(
+            guard.admit("read", r#"{"path":"a"}"#).is_err(),
+            "a fourth identical call with an identical result is a loop"
+        );
+        for _ in 0..5 {
+            let token = guard
+                .admit("finalize_response", r#"{"message":"done"}"#)
+                .expect("answering is exempt");
+            guard.complete(token, true, "done");
+        }
+    }
+
+    #[test]
+    fn loop_stop_reason_classifies_only_failed_runs_it_explains() {
+        assert_eq!(
+            agent_loop_failure_class("error", Some("turn_cap")).as_deref(),
+            Some("agent_loop_turn_cap")
+        );
+        assert_eq!(
+            agent_loop_failure_class("cancelled", Some("loop_guard")).as_deref(),
+            Some("agent_loop_loop_guard")
+        );
+        assert_eq!(
+            agent_loop_failure_class("error", Some("plain_answer")),
+            None
+        );
+        assert_eq!(agent_loop_failure_class("success", Some("turn_cap")), None);
+        assert_eq!(agent_loop_failure_class("error", None), None);
+    }
     use serde_json::json;
+
+    #[test]
+    fn small_tool_output_reaches_the_model_unchanged() {
+        let output = "src\nCargo.toml\n".to_string();
+        assert_eq!(
+            offload_large_tool_output(output.clone(), "list_directory", "call-small"),
+            output
+        );
+    }
+
+    #[test]
+    fn large_tool_output_is_saved_whole_and_previewed_by_path() {
+        let output: String = (0..20_000).map(|line| format!("entry-{line}\n")).collect();
+        let call_id = format!("offload-test-{}", std::process::id());
+
+        let preview = offload_large_tool_output(output.clone(), "list_directory", &call_id);
+
+        // Other tests may activate a workspace root, so read the path the
+        // preview names rather than assuming the temp-dir fallback.
+        let path = preview
+            .split_once("saved at ")
+            .and_then(|(_, rest)| rest.split_once("; read line ranges"))
+            .map(|(path, _)| std::path::PathBuf::from(path))
+            .expect("preview names the saved file");
+        let saved = std::fs::read_to_string(&path).expect("full output is written to disk");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(saved, output, "the file holds the complete result");
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        assert!(
+            name.starts_with("list_directory-")
+                && name.contains(&call_id)
+                && name.ends_with(".txt"),
+            "{name}"
+        );
+        assert!(preview.contains("entry-0\n") && preview.contains("entry-19999"));
+        assert!(preview.len() < 4_000, "preview is {} bytes", preview.len());
+    }
+
+    #[test]
+    fn tool_output_preview_names_size_path_and_both_ends() {
+        let preview = tool_output_preview(
+            "a\nb\nc\nd\n",
+            "grep",
+            std::path::Path::new("/w/.hsm-tool-results/grep-1.txt"),
+            2,
+        );
+        assert_eq!(
+            preview,
+            "[grep output: 8 bytes, 4 lines. The full text is saved at /w/.hsm-tool-results/grep-1.txt; read line ranges with `read` (offset, limit) or search it with `grep`.]\n--- first lines ---\na\n\n--- last lines ---\nd\n"
+        );
+    }
     use tokio::time::{timeout, Duration};
 
     #[test]

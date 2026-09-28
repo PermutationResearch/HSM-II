@@ -12,7 +12,7 @@ import { RunStoryNodeTree } from "@/app/components/console/RunStoryNodeTree";
 import { RunStoryOperatorVocabulary } from "@/app/components/console/RunStoryOperatorVocabulary";
 import { RunStoryRawEvidence } from "@/app/components/console/RunStoryRawEvidence";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
-import { fetchOperatorVocabulary, fetchRunStory, frameForSelection, type RunTrustAxis } from "@/app/lib/run-story";
+import { evidenceLabel, fetchOperatorVocabulary, fetchRunStory, frameForSelection, partialStoryWindows, resolveStoryEvidence, type RunStory, type RunStoryEvidenceRef, type RunTrustAxis } from "@/app/lib/run-story";
 
 function statusVariant(outcome: string): "default" | "secondary" | "destructive" | "outline" {
   // Lifecycle success is deliberately neutral. Only the two independent trust
@@ -41,6 +41,20 @@ function TrustAxisCard({ title, axis }: { title: string; axis: RunTrustAxis }) {
       <p className="mt-1 text-[10px] text-muted-foreground">{axis.evidence_refs.length} evidence reference{axis.evidence_refs.length === 1 ? "" : "s"}</p>
     </article>
   );
+}
+
+function EvidenceDetails({ story, refs }: { story: RunStory; refs: RunStoryEvidenceRef[] }) {
+  if (refs.length === 0) return <p className="text-[10px] text-muted-foreground">No individual evidence reference is available.</p>;
+  return <ul className="space-y-2">{refs.map((ref) => {
+    const evidence = resolveStoryEvidence(story, ref);
+    return <li key={`${ref.kind}-${ref.id}-${ref.event_seq ?? ""}`} className="min-w-0">
+      <details className="rounded border border-admin-border/60 p-2">
+        <summary className="cursor-pointer break-all font-mono text-[10px] text-foreground">{evidenceLabel(ref)}</summary>
+        {evidence ? <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all font-mono text-[9px] text-muted-foreground">{JSON.stringify(evidence, null, 2)}</pre>
+          : <p className="mt-2 text-[10px] text-amber-100">Source is outside this bounded story view.</p>}
+      </details>
+    </li>;
+  })}</ul>;
 }
 
 export function VerifiedRunTimeline({ runId, companyId }: { runId: string; companyId: string }) {
@@ -72,6 +86,7 @@ export function VerifiedRunTimeline({ runId, companyId }: { runId: string; compa
   const frame = frameForSelection(story, selectedFrameId);
   const effectiveFrameId = frame?.id ?? null;
   const usage = story.economics.usage;
+  const partialWindows = partialStoryWindows(story.projection.completeness ?? story.projection.windows);
 
   return (
     <div className="space-y-4" data-testid="verified-run-timeline" aria-busy={storyQuery.isFetching}>
@@ -108,7 +123,28 @@ export function VerifiedRunTimeline({ runId, companyId }: { runId: string; compa
           </div>
         </section>
         {story.projection.degraded ? <p role="note" className="mt-3 border-l-2 border-amber-300/60 pl-3 text-xs text-amber-100">Degraded projection: {story.projection.reasons.join(", ")}</p> : null}
+        {partialWindows.length > 0 ? <div role="note" className="mt-3 border-l-2 border-amber-300/60 pl-3 text-xs text-amber-100" data-testid="run-story-partial">
+          <p>This story is a bounded view. Some evidence is outside the returned page:</p>
+          <ul className="mt-1 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px]">
+            {partialWindows.map((window) => <li key={window.section}>{window.section.replaceAll("_", " ")} {window.returned}/{window.total}</li>)}
+          </ul>
+        </div> : null}
       </header>
+
+      <section aria-labelledby="run-story-claim-checks-title" className="border-t border-admin-border pt-3" data-testid="run-story-claim-checks">
+        <h2 id="run-story-claim-checks-title" className="text-sm font-medium text-foreground">Claim checks</h2>
+        <p className="mt-1 text-xs text-muted-foreground">These checks cover fixed ledger propositions. Summary wording is not independently verified.</p>
+        <ul className="mt-3 grid gap-2 md:grid-cols-2">
+          {(story.claim_checks ?? []).map((claim) => <li key={claim.code} className="rounded border border-admin-border/70 bg-black/10 p-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <p className="max-w-md text-xs text-foreground">{claim.statement}</p>
+              <Badge variant={claim.status === "contradicted" ? "destructive" : claim.status === "supported" ? "default" : "outline"} className="font-mono text-[9px]">{claim.status}</Badge>
+            </div>
+            <p className="mt-1 font-mono text-[9px] text-muted-foreground">{claim.reason_code.replaceAll("_", " ")}</p>
+            <div className="mt-2"><EvidenceDetails story={story} refs={claim.evidence_refs} /></div>
+          </li>)}
+        </ul>
+      </section>
 
       <RunStoryOperatorVocabulary
         vocabulary={vocabularyQuery.data ?? null}
@@ -127,7 +163,7 @@ export function VerifiedRunTimeline({ runId, companyId }: { runId: string; compa
       <section aria-labelledby="run-story-conclusions-title" className="border-t border-admin-border pt-3">
         <h2 id="run-story-conclusions-title" className="mb-2 text-sm font-medium text-foreground">Ledger conclusions</h2>
         <ul className="grid gap-2 md:grid-cols-2">
-          {story.conclusions.map((conclusion) => <li key={conclusion.code} className="border-l-2 border-foreground/30 pl-3 text-xs text-muted-foreground"><span className="text-foreground">{conclusion.label}</span><span className="ml-2 font-mono text-[9px]">{conclusion.evidence_refs.length} refs</span></li>)}
+          {story.conclusions.map((conclusion) => <li key={conclusion.code} className="border-l-2 border-foreground/30 pl-3 text-xs text-muted-foreground"><span className="text-foreground">{conclusion.label}</span><span className="ml-2 font-mono text-[9px]">{conclusion.state}</span><div className="mt-2"><EvidenceDetails story={story} refs={conclusion.evidence_refs} /></div></li>)}
         </ul>
       </section>
 

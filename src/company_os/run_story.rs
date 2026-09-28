@@ -146,6 +146,15 @@ struct StoryConclusion {
 }
 
 #[derive(Debug, Serialize)]
+struct StoryClaimCheck {
+    code: &'static str,
+    statement: &'static str,
+    status: &'static str,
+    reason_code: &'static str,
+    evidence_refs: Vec<EvidenceRef>,
+}
+
+#[derive(Debug, Serialize)]
 struct StoryBlocker {
     code: &'static str,
     label: String,
@@ -216,6 +225,9 @@ struct RunStory {
     economics: Value,
     receipts: Value,
     conclusions: Vec<StoryConclusion>,
+    /// Fixed propositions checked against this snapshot's canonical run and
+    /// quality evidence. The free-text summary is deliberately not certified.
+    claim_checks: Vec<StoryClaimCheck>,
     legal_actions: Vec<LegalAction>,
     /// Disposable diagnostics folded from the authoritative
     /// `run_execution_events` rows. This never changes run status or
@@ -1139,6 +1151,51 @@ fn build_trust_verdict(
     }
 }
 
+fn checked_proposition(
+    code: &'static str,
+    statement: &'static str,
+    axis: &TrustAxis,
+) -> StoryClaimCheck {
+    let (status, reason_code) = match axis.state {
+        "pass" if !axis.evidence_refs.is_empty() => ("supported", "canonical_evidence_passed"),
+        "pass" => ("unverified", "passing_axis_has_no_evidence_ref"),
+        "fail" => ("contradicted", "canonical_evidence_failed"),
+        _ => ("unverified", "canonical_evidence_incomplete"),
+    };
+    StoryClaimCheck {
+        code,
+        statement,
+        status,
+        reason_code,
+        evidence_refs: axis.evidence_refs.clone(),
+    }
+}
+
+fn claim_checks(trust: &TrustVerdict, has_summary: bool) -> Vec<StoryClaimCheck> {
+    let mut checks = vec![
+        checked_proposition(
+            "execution_integrity",
+            "This run has verified execution integrity.",
+            &trust.execution_integrity,
+        ),
+        checked_proposition(
+            "outcome_quality",
+            "This run passed its outcome quality evaluation.",
+            &trust.outcome_quality,
+        ),
+    ];
+    if has_summary {
+        checks.push(StoryClaimCheck {
+            code: "summary_accuracy",
+            statement: "The free-text run summary accurately describes the evidence.",
+            status: "unverified",
+            reason_code: "summary_semantics_not_checked",
+            evidence_refs: Vec::new(),
+        });
+    }
+    checks
+}
+
 fn build_story(company_id: Uuid, row: StorySnapshotRow) -> Result<RunStory, ApiError> {
     let status = RunStatus::parse_agent_run(&row.status).map_err(|message| {
         internal_message(format!(
@@ -1154,6 +1211,7 @@ fn build_story(company_id: Uuid, row: StorySnapshotRow) -> Result<RunStory, ApiE
         &row.terminal_run_receipts.0,
         row.quality_verdict.as_ref().map(|value| &value.0),
     );
+    let claim_checks = claim_checks(&trust, row.summary.is_some() && !settlement_pending);
     let mut frames = json_array(row.frames.0);
     let mut events = json_array(row.events.0);
     let decisions = json_array(row.decisions.0);
@@ -1320,6 +1378,8 @@ fn build_story(company_id: Uuid, row: StorySnapshotRow) -> Result<RunStory, ApiE
         economics: json!({"usage":row.usage.0,"spend_events":spend_events}),
         receipts: json!({
             "governed_execution_admission":row.governed_execution_admission.map(|value| value.0),
+            "terminal_run_receipts":row.terminal_run_receipts.0,
+            "quality_verdict":row.quality_verdict.map(|value| value.0),
             "snapshots":snapshots,
             "rewind_points":rewind_points,
             "forks":forks,
@@ -1328,6 +1388,7 @@ fn build_story(company_id: Uuid, row: StorySnapshotRow) -> Result<RunStory, ApiE
             "bead_correlations":bead_correlations,
         }),
         conclusions,
+        claim_checks,
         legal_actions,
         diagnostics,
     })
@@ -1729,6 +1790,56 @@ fn internal_message(message: String) -> ApiError {
 mod tests {
     use super::*;
     use sqlx::PgPool;
+
+    #[test]
+    fn claim_checks_do_not_certify_an_unchecked_summary() {
+        let row = snapshot("success", json!([]), json!([]));
+        let story = build_story(Uuid::new_v4(), row).expect("story");
+        let summary = story
+            .claim_checks
+            .iter()
+            .find(|claim| claim.code == "summary_accuracy")
+            .expect("summary check");
+        assert_eq!(summary.status, "unverified");
+        assert_eq!(summary.reason_code, "summary_semantics_not_checked");
+    }
+
+    #[test]
+    fn claim_checks_follow_canonical_axes_and_expose_their_source_envelopes() {
+        let story = build_story(Uuid::new_v4(), settled_snapshot("pass")).expect("story");
+        assert!(story
+            .claim_checks
+            .iter()
+            .filter(|claim| claim.code != "summary_accuracy")
+            .all(|claim| claim.status == "supported" && !claim.evidence_refs.is_empty()));
+        assert_eq!(
+            story.receipts["terminal_run_receipts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            story.receipts["quality_verdict"]["payload"]["state"],
+            "pass"
+        );
+
+        let mut failed = settled_snapshot("fail");
+        failed.terminal_run_receipts.0[0]["status"] = json!("error");
+        let story = build_story(Uuid::new_v4(), failed).expect("story");
+        assert!(story
+            .claim_checks
+            .iter()
+            .filter(|claim| claim.code != "summary_accuracy")
+            .all(|claim| claim.status == "contradicted"));
+
+        let story =
+            build_story(Uuid::new_v4(), snapshot("running", json!([]), json!([]))).expect("story");
+        assert!(story
+            .claim_checks
+            .iter()
+            .all(|claim| claim.status == "unverified"));
+    }
 
     fn snapshot(status: &str, frames: Value, events: Value) -> StorySnapshotRow {
         StorySnapshotRow {

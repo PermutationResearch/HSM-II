@@ -119,6 +119,15 @@ before Company OS will accept model-aware execution receipts for it.
 Run metadata patches strip the binding and its duplicated affinity fields, so a
 model change requires a new run/turn admission.
 
+The same immutable binding drives the versioned model-specific edit selector.
+Known Codex and Claude model families receive their preferred model-facing
+syntax; unknown families receive an explicit Hashline-anchored fallback. The
+selection and binding digests are copied into the coding-worker manifest and
+validated by the vendor shim before launch. This is presentation affinity, not
+mutation authority: every profile is normalized into the existing governed
+`edit` call and lease/fence/digest/Hashline publication boundary, and an
+incompatible caller override is refused.
+
 Run execution receipts project requested/effective model, provider, source,
 fallback reason, token usage, cost, and the complete non-secret binding into
 typed columns plus the original payload. The versioned runtime event/control

@@ -36,13 +36,15 @@ use uuid::Uuid;
 
 use crate::company_os::adaptive_retrieval::RetrievalIntent;
 use crate::company_os::company_memory_hybrid::{
-    hybrid_search_memory_ids_with_options, normalize_embed_dims, store_chunk_embedding,
-    store_embedding_json, store_embedding_vec, HybridSearchOptions,
+    hybrid_search_memory_ids_with_options, load_chunk_embedding_source,
+    load_entry_embedding_source, store_chunk_embedding_if_current,
+    store_entry_embedding_if_current, HybridSearchOptions,
 };
 use crate::company_os::memory_arbitrator::{
     rollback_and_persist_memory_denial, write_memory_tx, MemoryWriteRequest, MemoryWriteTxOutcome,
 };
 use crate::company_os::memory_engine::{chunk_overlap_chars, chunk_text, max_chunk_chars};
+use crate::company_os::memory_retrieval::RetrievalSurface;
 use crate::company_os::memory_summaries::derive_summary_l0_l1;
 use crate::company_os::work_package_governance::redact_secret_text;
 use crate::eval::longmemeval_bench::{
@@ -103,9 +105,20 @@ pub async fn ingest_pooled_corpus(
         let embedding = session_embeddings
             .get(&session.session_id)
             .ok_or_else(|| anyhow::anyhow!("missing embedding for {}", session.session_id))?;
-        let normalized_embedding = normalize_embed_dims(embedding.clone());
-        store_embedding_json(pool, memory_id, embedding).await?;
-        store_embedding_vec(pool, memory_id, &normalized_embedding).await?;
+        let source = load_entry_embedding_source(pool, memory_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("new memory disappeared before embedding"))?;
+        anyhow::ensure!(
+            store_entry_embedding_if_current(
+                pool,
+                memory_id,
+                &source,
+                RetrievalSurface::Full,
+                embedding
+            )
+            .await?,
+            "memory source changed before embedding"
+        );
 
         // The blend's FTS channel is CHUNK-based (memory_chunks joined to the
         // entry) — an entry without chunks is invisible to it. Mirror the
@@ -168,7 +181,13 @@ pub async fn ingest_pooled_corpus(
             // embedding on each production chunk so this benchmark measures the
             // SQL/fusion route rather than spending ~34 minutes regenerating a
             // different embedding corpus through the live service.
-            store_chunk_embedding(pool, chunk_id, embedding).await?;
+            let source = load_chunk_embedding_source(pool, chunk_id)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("new chunk disappeared before embedding"))?;
+            anyhow::ensure!(
+                store_chunk_embedding_if_current(pool, chunk_id, &source, embedding).await?,
+                "chunk source changed before embedding"
+            );
         }
         memory_to_session.insert(memory_id, session.session_id.clone());
     }

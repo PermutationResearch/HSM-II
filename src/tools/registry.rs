@@ -3216,103 +3216,205 @@ impl ToolRegistry {
                     "tool={} params={}{}",
                     call.name, telemetry_parameters, reputation_summary
                 ));
-                let approval_wait_ms = self
-                    .config_value("HSM_TOOL_APPROVAL_WAIT_MS")
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .unwrap_or(120_000)
-                    .min(30 * 60 * 1000);
-                let approval_poll_ms = self
-                    .config_value("HSM_TOOL_APPROVAL_POLL_MS")
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .unwrap_or(1_500)
-                    .clamp(1, 30_000);
-                let paused_execution_id = uuid::Uuid::new_v4().to_string();
-                let mut first_pause_emitted = false;
-                let wait_deadline = Instant::now() + Duration::from_millis(approval_wait_ms);
-
-                loop {
-                    match self
-                        .evaluate_approval(&appr, &key, &summary, deadline)
-                        .await
-                    {
-                        Ok(crate::harness::ApprovalOutcome::Allow) => {
+                if let Some(gateway) = crate::company_os::model_gateway::peek_active() {
+                    // A Company run records the request in its tenant's approval
+                    // ledger and returns at once: a separate human decides it and
+                    // the identical call retries (company_os::tool_call_approvals).
+                    // Nothing polls, and no approval is shared across tenants.
+                    use crate::company_os::tool_call_approvals::ToolCallApproval;
+                    let admitted = tokio::time::timeout_at(
+                        deadline,
+                        crate::company_os::tool_call_approvals::admit_tool_call(
+                            &gateway.pool,
+                            gateway.company_id,
+                            gateway.run_id,
+                            gateway.task_id,
+                            &key,
+                            &call.name,
+                            &summary,
+                        ),
+                    )
+                    .await;
+                    match admitted {
+                        Ok(Ok(ToolCallApproval::Allowed { .. })) => {
                             resolved_tool_policy =
                                 approval_decision.clone().resolve_prompt_with_approval(
                                     "tool_registry.human_approval",
                                     "human_approval_allowed",
-                                    "the approval store allowed this exact tool request",
+                                    "a separate human approved this exact tool request once",
                                     Some(key.clone()),
                                 );
-                            if first_pause_emitted {
-                                crate::runtime_control::mark_tool_activity(
-                                    &call.name,
-                                    &call.call_id,
-                                    "resumed_approval",
-                                );
-                            }
-                            break;
                         }
-                        Ok(crate::harness::ApprovalOutcome::Deny) => {
+                        Ok(Ok(ToolCallApproval::Rejected {
+                            approval_request_id,
+                            ..
+                        })) => {
                             let denied = ToolPolicyDecision::compose([
                                 approval_decision.clone(),
                                 ToolPolicyDecision::deny(
                                     "tool_registry.human_approval",
                                     "human_approval_denied",
-                                    "the approval store denied this exact tool request",
+                                    "a human rejected this exact tool request",
                                 ),
                             ]);
                             return ToolCallResult {
                                 call,
-                                output: ToolOutput::error(
-                                    "Tool denied by approval store".to_string(),
-                                )
+                                output: ToolOutput::error(format!(
+                                    "Tool denied: a human rejected this exact call \
+                                     (approval_request_id={approval_request_id})"
+                                ))
                                 .with_metadata(json!({"tool_policy": denied})),
                                 duration_ms: start.elapsed().as_millis() as u64,
                                 timestamp,
                             };
                         }
-                        Err(e) => {
-                            let err = e.to_string();
-                            if !first_pause_emitted {
-                                first_pause_emitted = true;
-                                crate::runtime_control::mark_tool_activity(
-                                    &call.name,
-                                    &call.call_id,
-                                    "paused_approval",
-                                );
+                        Ok(Ok(ToolCallApproval::Pending {
+                            approval_request_id,
+                        })) => {
+                            crate::runtime_control::mark_tool_activity(
+                                &call.name,
+                                &call.call_id,
+                                "paused_approval",
+                            );
+                            return ToolCallResult {
+                                call,
+                                output: ToolOutput::error(format!(
+                                    "approval pending (approval_request_id={approval_request_id} \
+                                     approval_key={key}): a separate human must approve this exact \
+                                     call; retry the identical call after the decision"
+                                ))
+                                .with_metadata(json!({
+                                    "tool_policy": approval_decision,
+                                    "approval_request_id": approval_request_id,
+                                })),
+                                duration_ms: start.elapsed().as_millis() as u64,
+                                timestamp,
+                            };
+                        }
+                        Ok(Err(error)) => {
+                            return ToolCallResult {
+                                call,
+                                output: ToolOutput::error(format!(
+                                    "Tool not run: the approval ledger is unavailable ({error})"
+                                ))
+                                .with_metadata(json!({"tool_policy": approval_decision})),
+                                duration_ms: start.elapsed().as_millis() as u64,
+                                timestamp,
+                            };
+                        }
+                        Err(_) => {
+                            return ToolCallResult {
+                                call,
+                                output: ToolOutput::error(format!(
+                                    "Tool not run: the approval ledger did not answer within the \
+                                     {} ms whole-call deadline",
+                                    effective_timeout.as_millis()
+                                ))
+                                .with_metadata(json!({"tool_policy": approval_decision})),
+                                duration_ms: start.elapsed().as_millis() as u64,
+                                timestamp,
+                            };
+                        }
+                    }
+                } else {
+                    let approval_wait_ms = self
+                        .config_value("HSM_TOOL_APPROVAL_WAIT_MS")
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .unwrap_or(120_000)
+                        .min(30 * 60 * 1000);
+                    let approval_poll_ms = self
+                        .config_value("HSM_TOOL_APPROVAL_POLL_MS")
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .unwrap_or(1_500)
+                        .clamp(1, 30_000);
+                    let paused_execution_id = uuid::Uuid::new_v4().to_string();
+                    let mut first_pause_emitted = false;
+                    let wait_deadline = Instant::now() + Duration::from_millis(approval_wait_ms);
+
+                    loop {
+                        match self
+                            .evaluate_approval(&appr, &key, &summary, deadline)
+                            .await
+                        {
+                            Ok(crate::harness::ApprovalOutcome::Allow) => {
+                                resolved_tool_policy =
+                                    approval_decision.clone().resolve_prompt_with_approval(
+                                        "tool_registry.human_approval",
+                                        "human_approval_allowed",
+                                        "the approval store allowed this exact tool request",
+                                        Some(key.clone()),
+                                    );
+                                if first_pause_emitted {
+                                    crate::runtime_control::mark_tool_activity(
+                                        &call.name,
+                                        &call.call_id,
+                                        "resumed_approval",
+                                    );
+                                }
+                                break;
                             }
-                            if approval_wait_ms == 0
-                                || Instant::now() >= wait_deadline
-                                || Instant::now() >= deadline
-                            {
+                            Ok(crate::harness::ApprovalOutcome::Deny) => {
+                                let denied = ToolPolicyDecision::compose([
+                                    approval_decision.clone(),
+                                    ToolPolicyDecision::deny(
+                                        "tool_registry.human_approval",
+                                        "human_approval_denied",
+                                        "the approval store denied this exact tool request",
+                                    ),
+                                ]);
                                 return ToolCallResult {
                                     call,
-                                    output: ToolOutput::error(format!(
+                                    output: ToolOutput::error(
+                                        "Tool denied by approval store".to_string(),
+                                    )
+                                    .with_metadata(json!({"tool_policy": denied})),
+                                    duration_ms: start.elapsed().as_millis() as u64,
+                                    timestamp,
+                                };
+                            }
+                            Err(e) => {
+                                let err = e.to_string();
+                                if !first_pause_emitted {
+                                    first_pause_emitted = true;
+                                    crate::runtime_control::mark_tool_activity(
+                                        &call.name,
+                                        &call.call_id,
+                                        "paused_approval",
+                                    );
+                                }
+                                if approval_wait_ms == 0
+                                    || Instant::now() >= wait_deadline
+                                    || Instant::now() >= deadline
+                                {
+                                    return ToolCallResult {
+                                        call,
+                                        output: ToolOutput::error(format!(
                                         "approval pending (execution_id={} approval_key={}): {}",
                                         paused_execution_id, key, err
                                     ))
-                                    .with_metadata(json!({"tool_policy": approval_decision})),
-                                    duration_ms: start.elapsed().as_millis() as u64,
-                                    timestamp,
-                                };
-                            }
-                            if tokio::time::timeout_at(
-                                deadline.min(wait_deadline),
-                                sleep(Duration::from_millis(approval_poll_ms)),
-                            )
-                            .await
-                            .is_err()
-                            {
-                                return ToolCallResult {
-                                    call,
-                                    output: ToolOutput::error(format!(
+                                        .with_metadata(json!({"tool_policy": approval_decision})),
+                                        duration_ms: start.elapsed().as_millis() as u64,
+                                        timestamp,
+                                    };
+                                }
+                                if tokio::time::timeout_at(
+                                    deadline.min(wait_deadline),
+                                    sleep(Duration::from_millis(approval_poll_ms)),
+                                )
+                                .await
+                                .is_err()
+                                {
+                                    return ToolCallResult {
+                                        call,
+                                        output: ToolOutput::error(format!(
                                         "approval timed out within the {} ms whole-call deadline",
                                         effective_timeout.as_millis()
                                     ))
-                                    .with_metadata(json!({"tool_policy": approval_decision})),
-                                    duration_ms: start.elapsed().as_millis() as u64,
-                                    timestamp,
-                                };
+                                        .with_metadata(json!({"tool_policy": approval_decision})),
+                                        duration_ms: start.elapsed().as_millis() as u64,
+                                        timestamp,
+                                    };
+                                }
                             }
                         }
                     }

@@ -142,9 +142,9 @@ pub use srt_sandbox::{
 pub use store::HarnessStore;
 pub use thread_workspace::{
     activate_thread_workspace, activate_thread_workspace_at, appliance_home, current_root,
-    deactivate_thread_workspace, ensure_thread_workspace_on_disk, resolve_tool_fs_path,
-    sanitize_thread_id, thread_workspace_enabled, with_tool_workspace_root, workspace_dirs,
-    HarnessTurnCleanup,
+    deactivate_thread_workspace, ensure_thread_workspace_on_disk, require_tool_workspace_root,
+    resolve_tool_fs_path, sanitize_thread_id, thread_workspace_enabled, with_tool_workspace_root,
+    workspace_dirs, HarnessTurnCleanup,
 };
 pub use tool_checkpoint::append_tool_checkpoint;
 pub use types::{ErrorClass, HarnessState, HarnessStepKey, ResumeToken, TaskOutcome};

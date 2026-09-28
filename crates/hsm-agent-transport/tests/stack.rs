@@ -91,7 +91,10 @@ fn ok(message: &str) -> Result<ChatResponse, TransportError> {
         message: message.to_owned(),
         tool_calls: Vec::new(),
         total_tokens: None,
+        provider_usage: None,
+        time_to_first_token_ms: None,
         reasoning: Vec::new(),
+        usage: Default::default(),
     })
 }
 
@@ -104,7 +107,10 @@ fn tool_call(id: &str, name: &str, arguments: &str) -> Result<ChatResponse, Tran
             arguments: arguments.to_owned(),
         }],
         total_tokens: None,
+        provider_usage: None,
+        time_to_first_token_ms: None,
         reasoning: Vec::new(),
+        usage: Default::default(),
     })
 }
 
@@ -119,12 +125,15 @@ async fn reasoning_items_survive_a_tool_continuation_without_becoming_visible_te
                 arguments: r#"{"value":21}"#.into(),
             }],
             total_tokens: None,
+            provider_usage: None,
+            time_to_first_token_ms: None,
             reasoning: vec![ReasoningItem {
                 provider: "anthropic".into(),
                 kind: "thinking".into(),
                 content: "private continuation".into(),
                 signature: Some("sig".into()),
             }],
+            usage: Default::default(),
         }),
         ok("done"),
     ]);
@@ -544,13 +553,19 @@ async fn executor_threads_history_and_reported_tokens_through_context_manager() 
             message: "first".to_owned(),
             tool_calls: Vec::new(),
             total_tokens: Some(1_234),
+            provider_usage: None,
+            time_to_first_token_ms: None,
             reasoning: Vec::new(),
+            usage: Default::default(),
         }),
         Ok(ChatResponse {
             message: "second".to_owned(),
             tool_calls: Vec::new(),
             total_tokens: None,
+            provider_usage: None,
+            time_to_first_token_ms: None,
             reasoning: Vec::new(),
+            usage: Default::default(),
         }),
     ]);
     let mut executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly);

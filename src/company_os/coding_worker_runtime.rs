@@ -313,13 +313,19 @@ impl LaneConfig {
     /// Add lane metadata to the worker manifest.  This helper is deliberately
     /// shared by hardened and vendor lanes so a new lane cannot accidentally
     /// omit host authority from its child admission frame.
-    fn attach_manifest_metadata(&self, manifest: &mut Value) {
+    fn attach_manifest_metadata(&self, manifest: &mut Value) -> Result<(), String> {
         if let Some(binding) = self.effective_host_model_binding() {
+            let parsed: super::host_model_binding::HostModelBinding =
+                serde_json::from_value(binding.clone())
+                    .map_err(|error| format!("host model binding is malformed: {error}"))?;
+            super::edit_format_selection::attach_edit_format_selection(manifest, &parsed, None)
+                .map_err(|error| format!("edit format selection failed: {error:?}"))?;
             manifest["host_model_binding"] = binding;
         }
         if let Some(provider) = self.manifest_provider() {
             manifest["provider"] = provider;
         }
+        Ok(())
     }
 
     /// Root the governed ToolRegistry scope binds to.
@@ -2895,7 +2901,13 @@ async fn execute_coding_worker_in_workspace(
     // Both lanes carry the same immutable host authority. Vendor metadata is
     // additive (provider/CLI details); the hardened worker is equally bound
     // and must not be allowed to resolve an ambient model on its own.
-    lane.attach_manifest_metadata(&mut manifest);
+    if let Err(error) = lane.attach_manifest_metadata(&mut manifest) {
+        let _ = child.kill().await;
+        return error_run(
+            format!("{label}: manifest metadata rejected: {error}\n"),
+            format!("{label} rejected the run manifest metadata."),
+        );
+    }
     if stdin
         .write_all(format!("{manifest}\n").as_bytes())
         .await
@@ -4019,8 +4031,14 @@ int main(void) {
         });
         let lane = LaneConfig::hardened().with_host_model_binding(Some(binding.clone()));
         let mut manifest = json!({"protocol_major": 1});
-        lane.attach_manifest_metadata(&mut manifest);
+        lane.attach_manifest_metadata(&mut manifest)
+            .expect("valid model-specific manifest metadata");
         assert_eq!(manifest["host_model_binding"], binding);
+        assert_eq!(manifest["edit_format_selection"]["format"], "apply_patch");
+        assert_eq!(
+            manifest["edit_format_selection"]["publication_backend"],
+            super::super::edit_format_selection::GOVERNED_HASHLINE_BACKEND
+        );
     }
 
     #[test]

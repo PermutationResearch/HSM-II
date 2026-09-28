@@ -347,7 +347,7 @@ async fn sse_emits_first_delta_before_completion_and_orders_journal_evidence() {
                 ));
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 yield Ok::<Bytes, Infallible>(Bytes::from_static(
-                    b"data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1,\"total_tokens\":3}}\n\ndata: [DONE]\n\n",
+                    b"data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1,\"total_tokens\":3,\"prompt_tokens_details\":{\"cached_tokens\":2},\"cost\":0.0003}}\n\ndata: [DONE]\n\n",
                 ));
             };
             (
@@ -362,6 +362,15 @@ async fn sse_emits_first_delta_before_completion_and_orders_journal_evidence() {
     let (attempt, mut events) = observed_attempt();
     let call = tokio::spawn(async move { model.call(attempt).await });
 
+    let encoded = tokio::time::timeout(Duration::from_secs(1), events.recv())
+        .await
+        .expect("encoded request event should arrive")
+        .expect("event stream should remain open");
+    assert_eq!(encoded.kind, AgentEventKind::ModelRequestEncoded);
+    assert_eq!(
+        encoded.decode_payload::<Value>().unwrap()["cache_identity"]["tool_count"],
+        0
+    );
     let first = tokio::time::timeout(Duration::from_secs(1), events.recv())
         .await
         .expect("first delta should arrive")
@@ -376,6 +385,20 @@ async fn sse_emits_first_delta_before_completion_and_orders_journal_evidence() {
     let response = call.await.unwrap().unwrap();
     assert_eq!(response.message, "hello");
     assert_eq!(response.total_tokens, Some(3));
+    assert_eq!(
+        response.provider_usage.as_ref().unwrap().cached_input_tokens,
+        Some(2)
+    );
+    assert_eq!(
+        response
+            .provider_usage
+            .as_ref()
+            .unwrap()
+            .reported_cost_usd
+            .as_deref(),
+        Some("0.0003")
+    );
+    assert!(response.time_to_first_token_ms.is_some());
     assert_eq!(
         *journal.records.lock().unwrap(),
         ["intent", "accepted", "finish"]
@@ -473,4 +496,34 @@ async fn sse_finish_marker_completes_without_waiting_for_connection_eof() {
         .unwrap();
 
     assert_eq!(response.message, "done");
+}
+
+#[tokio::test]
+async fn usage_splits_cached_prompt_tokens_into_billing_classes() {
+    let base_url = serve(Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            Json(json!({
+                "choices": [{"message": {"content": "hello back"}}],
+                "usage": {
+                    "prompt_tokens": 1000,
+                    "completion_tokens": 50,
+                    "total_tokens": 1050,
+                    "prompt_tokens_details": {"cached_tokens": 800, "cache_write_tokens": 150},
+                    "completion_tokens_details": {"reasoning_tokens": 20}
+                }
+            }))
+        }),
+    ))
+    .await;
+    let mut model = OpenAiCompatibleModel::new(config(base_url)).unwrap();
+
+    let response = model.call(attempt()).await.unwrap();
+
+    assert_eq!(response.usage.input_tokens, Some(50));
+    assert_eq!(response.usage.cache_read_input_tokens, Some(800));
+    assert_eq!(response.usage.cache_creation_input_tokens, Some(150));
+    assert_eq!(response.usage.output_tokens, Some(50));
+    assert_eq!(response.usage.reasoning_output_tokens, Some(20));
+    assert_eq!(response.total_tokens, Some(1050));
 }

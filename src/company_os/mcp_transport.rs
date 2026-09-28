@@ -948,9 +948,8 @@ struct ConfiguredMcpStarter {
     servers: Vec<(String, McpServer)>,
 }
 
-#[async_trait]
-impl McpDiscoveryStarter for ConfiguredMcpStarter {
-    async fn start(&self, discovery: &McpDiscovery) {
+impl ConfiguredMcpStarter {
+    async fn discover(&self, discovery: &McpDiscovery, refresh: bool) {
         let attempts = self.servers.iter().map(|(name, server_config)| {
             let name = name.clone();
             let server_config = server_config.clone();
@@ -978,11 +977,38 @@ impl McpDiscoveryStarter for ConfiguredMcpStarter {
         for (name, connected) in futures::future::join_all(attempts).await {
             match connected {
                 Ok((entries, caller)) => {
-                    discovery.complete_server_connected(&name, entries, caller);
+                    if refresh {
+                        if let Err(error) =
+                            discovery.refresh_server_connected(&name, entries, caller)
+                        {
+                            tracing::warn!(server = %name, %error, "MCP schema refresh could not be applied");
+                        }
+                    } else {
+                        discovery.complete_server_connected(&name, entries, caller);
+                    }
                 }
-                Err(error) => discovery.complete_server_failed(&name, error),
+                Err(error) => {
+                    if refresh {
+                        if let Err(error) = discovery.refresh_server_failed(&name, error) {
+                            tracing::warn!(server = %name, %error, "MCP schema refresh failure could not be applied");
+                        }
+                    } else {
+                        discovery.complete_server_failed(&name, error);
+                    }
+                }
             }
         }
+    }
+}
+
+#[async_trait]
+impl McpDiscoveryStarter for ConfiguredMcpStarter {
+    async fn start(&self, discovery: &McpDiscovery) {
+        self.discover(discovery, false).await;
+    }
+
+    async fn refresh(&self, discovery: &McpDiscovery) {
+        self.discover(discovery, true).await;
     }
 }
 

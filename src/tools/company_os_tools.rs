@@ -4122,10 +4122,15 @@ impl Tool for WorkspaceColgrepTool {
     }
 
     fn description(&self) -> &str {
-        "Semantic and hybrid workspace search over the company's hsmii_home using the local \
+        "Company-scoped workspace evidence over the company's hsmii_home. Use action=research \
+         for unfamiliar, multi-file behavior questions: it returns a bounded JSON packet with \
+         agent instructions, ranked source excerpts, line citations, and search provenance. \
+         Follow the agent-research skill to use those leads and verify the owning source. \
+         Use action=search for a focused semantic/hybrid lookup; use grep for exact literals. \
+         Research uses indexed zg when enabled and available, otherwise lexical rg. \
+         The search action uses the local \
          backend selected by HSM_WORKSPACE_SEARCH_BACKEND (auto prefers zvec-grep/zg and can \
-         fall back to ColGREP). Prefer this over plain grep when you need 'where is X implemented' \
-         or cross-file behavior by meaning. Actions: search (default), init (build index), status. \
+         fall back to ColGREP). Actions: search (default), research, init, status. \
          zvec-grep supports semantic_only, include, path, and k; pattern and code_only require \
          the ColGREP backend. Use company_memory_search for ingested docs/PDFs; use grep for exact \
          literal matches only."
@@ -4137,18 +4142,20 @@ impl Tool for WorkspaceColgrepTool {
             "properties": {
                 "company_id": { "type": "string" },
                 "task_id": { "type": "string" },
-                "query": { "type": "string", "description": "Natural-language search (required for search)." },
+                "query": { "type": "string", "description": "Natural-language question or search query (required for research and search)." },
                 "pattern": { "type": "string", "description": "Optional regex pre-filter (ColGREP only; zvec-grep rejects it explicitly)." },
                 "action": {
                     "type": "string",
-                    "enum": ["search", "init", "status"],
-                    "description": "search (default), init (index hsmii_home), status."
+                    "enum": ["search", "research", "init", "status"],
+                    "description": "search (default), research (cited agent packet), init (index hsmii_home), status."
                 },
                 "k": { "type": "integer", "description": "Max results (default 15)." },
                 "include": { "type": "string", "description": "Glob filter e.g. *.rs or src/**/*.ts." },
                 "semantic_only": { "type": "boolean" },
                 "code_only": { "type": "boolean", "description": "ColGREP-only code filter; zvec-grep rejects it explicitly." },
-                "path": { "type": "string", "description": "Relative subdir under workspace to scope search." }
+                "path": { "type": "string", "description": "Relative subdir under workspace to scope search." },
+                "research_scope": { "type": "string", "enum": ["code", "all"], "description": "Research only: source/config files (default) or all indexed text." },
+                "research_backend": { "type": "string", "enum": ["auto", "rg", "zg"], "description": "Research only: system choice (default), lexical rg, or indexed zg." }
             },
             "required": []
         })
@@ -4179,6 +4186,8 @@ impl Tool for WorkspaceColgrepTool {
             "semantic_only": p.get("semantic_only").and_then(|v| v.as_bool()).unwrap_or(false),
             "code_only": p.get("code_only").and_then(|v| v.as_bool()).unwrap_or(false),
             "path": p.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+            "research_scope": p.get("research_scope").and_then(|v| v.as_str()),
+            "research_backend": p.get("research_backend").and_then(|v| v.as_str()),
         });
         let url = format!(
             "{}/api/company/companies/{company_id}/workspace/colgrep",
@@ -4747,6 +4756,15 @@ impl CompanyRetrievalProgramRunTool {
         base_params["company_id"] = json!(company_id);
         let query = query.to_string();
         let goal = goal.to_string();
+        let workspace_action = if params
+            .get("workspace_research")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            "research"
+        } else {
+            "search"
+        };
         let goal_for_worker = goal.clone();
         let run_for_worker = run_id.clone();
         let memory_search = &self.memory_search;
@@ -4805,14 +4823,22 @@ impl CompanyRetrievalProgramRunTool {
                                 }
                                 memory_search.execute(memory_request).await
                             } else {
-                                workspace_colgrep
-                                    .execute(json!({
-                                        "company_id": params.get("company_id").cloned().unwrap_or(Value::Null),
-                                        "task_id": params.get("task_id").cloned().unwrap_or(Value::Null),
-                                        "query": query,
-                                        "k": max_evidence_items
-                                    }))
-                                    .await
+                                let mut workspace_request = json!({
+                                    "company_id": params.get("company_id").cloned().unwrap_or(Value::Null),
+                                    "task_id": params.get("task_id").cloned().unwrap_or(Value::Null),
+                                    "query": query,
+                                    "k": max_evidence_items,
+                                    "action": workspace_action
+                                });
+                                if let Some(include) = params
+                                    .get("workspace_include")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|value| !value.is_empty())
+                                {
+                                    workspace_request["include"] = json!(include);
+                                }
+                                workspace_colgrep.execute(workspace_request).await
                             };
                             if !out.success {
                                 return Err(WorkerFailure::new(
@@ -5065,7 +5091,7 @@ impl Tool for CompanyRetrievalProgramRunTool {
     }
 
     fn description(&self) -> &str {
-        "Run a bounded retrieval program for Company OS knowledge work. It composes cheap memory search and optional workspace search, then persists a shared evidence artifact. Use before finalizing research_brief, repo_diagnosis, decision_memo, or document_extract work modes when evidence is needed."
+        "Run a bounded retrieval program for Company OS knowledge work. It composes cheap memory search and optional workspace evidence, then persists a shared evidence artifact. Set workspace_research=true for unfamiliar, multi-file repo diagnosis to get a cited agent packet. Focused workspace search remains the default. Use before finalizing research_brief, repo_diagnosis, decision_memo, or document_extract when evidence is needed."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -5085,6 +5111,7 @@ impl Tool for CompanyRetrievalProgramRunTool {
                 "artifact_type": { "type": "string", "description": "Optional company memory artifact type filter." },
                 "intent": { "type": "string", "enum": ["auto", "exact_factual", "semantic", "temporal", "relational", "global_synthesis", "research"], "description": "Adaptive retrieval intent. Research is the only route that executes a worker DAG." },
                 "include_workspace": { "type": "boolean", "description": "Also run workspace_colgrep when true." },
+                "workspace_research": { "type": "boolean", "description": "Use bounded cited agent research for the workspace step (default false). Best for unfamiliar, multi-file repo diagnosis." },
                 "workspace_include": { "type": "string", "description": "Optional workspace glob filter." },
                 "max_evidence_items": { "type": "integer", "description": "Bound evidence items, default 6, max 12." },
                 "persist": { "type": "boolean", "description": "Persist evidence artifact to shared memory, default true. Research intent requires true because verification rereads durable evidence." }
@@ -5122,10 +5149,14 @@ impl Tool for CompanyRetrievalProgramRunTool {
             .and_then(|v| v.as_u64())
             .unwrap_or(6)
             .clamp(1, 12) as usize;
+        let workspace_research = p
+            .get("workspace_research")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let include_workspace = p
             .get("include_workspace")
             .and_then(|v| v.as_bool())
-            .unwrap_or(matches!(work_mode, "repo_diagnosis"));
+            .unwrap_or(matches!(work_mode, "repo_diagnosis") || workspace_research);
         let persist = p.get("persist").and_then(|v| v.as_bool()).unwrap_or(true);
         let intent_override =
             match RetrievalIntent::parse_override(p.get("intent").and_then(Value::as_str)) {
@@ -5193,7 +5224,8 @@ impl Tool for CompanyRetrievalProgramRunTool {
                 "company_id": p.get("company_id").cloned().unwrap_or(Value::Null),
                 "task_id": p.get("task_id").cloned().unwrap_or(Value::Null),
                 "query": query,
-                "k": max_evidence_items
+                "k": max_evidence_items,
+                "action": if workspace_research { "research" } else { "search" }
             });
             if let Some(v) = p
                 .get("workspace_include")

@@ -13,7 +13,6 @@ pub struct AnalyticsQueryRequest<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryAuthority<'a> {
-    OperationalRawSql(&'a str),
     Approved {
         query_key: &'a str,
         query_version: i32,
@@ -31,7 +30,7 @@ pub enum QueryAuthorityError {
 impl<'a> AnalyticsQueryRequest<'a> {
     pub fn resolve(
         self,
-        profile: CompanyOsDeploymentProfile,
+        _profile: CompanyOsDeploymentProfile,
     ) -> Result<QueryAuthority<'a>, QueryAuthorityError> {
         let raw_sql = self
             .raw_sql
@@ -59,12 +58,8 @@ impl<'a> AnalyticsQueryRequest<'a> {
             });
         }
 
-        match (profile, raw_sql) {
-            (CompanyOsDeploymentProfile::Operational, Some(sql)) => {
-                Ok(QueryAuthority::OperationalRawSql(sql))
-            }
-            _ => Err(QueryAuthorityError::ApprovedQueryRequired),
-        }
+        let _ = raw_sql;
+        Err(QueryAuthorityError::ApprovedQueryRequired)
     }
 }
 
@@ -464,10 +459,10 @@ mod tests {
     }
 
     #[test]
-    fn operational_mode_preserves_the_existing_raw_sql_path() {
+    fn operational_mode_requires_an_approved_query() {
         assert_eq!(
             raw("SELECT 1").resolve(CompanyOsDeploymentProfile::Operational),
-            Ok(QueryAuthority::OperationalRawSql("SELECT 1"))
+            Err(QueryAuthorityError::ApprovedQueryRequired)
         );
     }
 

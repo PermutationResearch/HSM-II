@@ -8,14 +8,14 @@ use std::{
 
 use hsm_agent_transport::{
     tower::Service, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall,
-    TransportError,
+    ProviderUsage, ReasoningItem, TokenUsage, TransportError,
 };
 use serde_json::{json, Value};
 
 use crate::generic::{
-    GenericHttpConfig, GenericHttpModel, HttpCodec, HttpResponseMode, ProviderDispatchJournal,
-    ProviderStreamEvent, DEFAULT_MAX_ERROR_PREVIEW_BYTES, DEFAULT_MAX_REQUEST_BODY_BYTES,
-    DEFAULT_MAX_RESPONSE_BODY_BYTES,
+    reported_cost_usd, GenericHttpConfig, GenericHttpModel, HttpCodec, HttpResponseMode,
+    ProviderDispatchJournal, ProviderStreamEvent, DEFAULT_MAX_ERROR_PREVIEW_BYTES,
+    DEFAULT_MAX_REQUEST_BODY_BYTES, DEFAULT_MAX_RESPONSE_BODY_BYTES,
 };
 
 /// Configuration for the OpenAI Responses API.
@@ -112,6 +112,7 @@ impl HttpCodec for ResponsesCodec {
                 "parameters": tool.parameters,
             })).collect::<Vec<_>>(),
             "reasoning": { "effort": self.reasoning_effort },
+            "include": ["reasoning.encrypted_content"],
             "prompt_cache_options": { "ttl": "30m" },
             "stream": true,
             "store": false,
@@ -130,10 +131,12 @@ impl HttpCodec for ResponsesCodec {
             .ok_or_else(|| "Responses payload has no output array".to_owned())?;
         let mut message = String::new();
         let mut tool_calls = Vec::new();
+        let mut reasoning = Vec::new();
         for item in output {
             match item.get("type").and_then(Value::as_str) {
                 Some("message") => message.push_str(&output_text(item)),
                 Some("function_call") => tool_calls.push(parse_function_call(item)?),
+                Some("reasoning") => reasoning.push(reasoning_item(item)?),
                 _ => {}
             }
         }
@@ -141,7 +144,19 @@ impl HttpCodec for ResponsesCodec {
             message,
             tool_calls,
             total_tokens: parsed["usage"]["total_tokens"].as_u64(),
-            reasoning: Vec::new(),
+            provider_usage: Some(ProviderUsage {
+                input_tokens: parsed["usage"]["input_tokens"].as_u64(),
+                output_tokens: parsed["usage"]["output_tokens"].as_u64(),
+                cached_input_tokens: parsed["usage"]["input_tokens_details"]["cached_tokens"]
+                    .as_u64(),
+                cache_miss_input_tokens: parsed["usage"]["prompt_cache_miss_tokens"].as_u64(),
+                cache_creation_input_tokens: parsed["usage"]["cache_creation_input_tokens"]
+                    .as_u64(),
+                reported_cost_usd: reported_cost_usd(&parsed["usage"]),
+            }),
+            time_to_first_token_ms: None,
+            reasoning,
+            usage: responses_usage(&parsed["usage"]),
         })
     }
 
@@ -190,11 +205,36 @@ impl HttpCodec for ResponsesCodec {
             "response.completed" | "response.done" => {
                 let usage = &parsed["response"]["usage"];
                 let mut events = Vec::new();
+                // The completed response carries every output item in full,
+                // so reasoning items are captured once here rather than
+                // reassembled from deltas.
+                let items = parsed["response"]["output"]
+                    .as_array()
+                    .into_iter()
+                    .flatten();
+                for (index, item) in items.enumerate() {
+                    if item["type"].as_str() == Some("reasoning") {
+                        let item = reasoning_item(item)?;
+                        events.push(ProviderStreamEvent::ReasoningDelta {
+                            index,
+                            provider: item.provider,
+                            kind: item.kind,
+                            content: item.content,
+                            signature: None,
+                        });
+                    }
+                }
                 if usage.is_object() {
                     events.push(ProviderStreamEvent::Usage {
+                        usage: responses_usage(usage),
                         input_tokens: usage["input_tokens"].as_u64(),
                         output_tokens: usage["output_tokens"].as_u64(),
                         total_tokens: usage["total_tokens"].as_u64(),
+                        cached_input_tokens: usage["input_tokens_details"]["cached_tokens"]
+                            .as_u64(),
+                        cache_miss_input_tokens: usage["prompt_cache_miss_tokens"].as_u64(),
+                        cache_creation_input_tokens: usage["cache_creation_input_tokens"].as_u64(),
+                        reported_cost_usd: reported_cost_usd(usage),
                     });
                 }
                 events.push(ProviderStreamEvent::Done);
@@ -205,6 +245,44 @@ impl HttpCodec for ResponsesCodec {
     }
 }
 
+/// Responses `input_tokens` includes cached input; the cached share is
+/// reported in `input_tokens_details.cached_tokens`.
+fn responses_usage(usage: &Value) -> TokenUsage {
+    let cache_read = usage["input_tokens_details"]["cached_tokens"].as_u64();
+    TokenUsage {
+        input_tokens: usage["input_tokens"]
+            .as_u64()
+            .map(|input| input.saturating_sub(cache_read.unwrap_or(0))),
+        cache_read_input_tokens: cache_read,
+        cache_creation_input_tokens: None,
+        output_tokens: usage["output_tokens"].as_u64(),
+        reasoning_output_tokens: usage["output_tokens_details"]["reasoning_tokens"].as_u64(),
+    }
+}
+
+const RESPONSES_REASONING_PROVIDER: &str = "openai-responses";
+
+/// Keeps a stateless (`store: false`) reasoning item verbatim — id, summary
+/// and `encrypted_content` — so the next request can replay it unchanged.
+fn reasoning_item(item: &Value) -> Result<ReasoningItem, String> {
+    Ok(ReasoningItem {
+        provider: RESPONSES_REASONING_PROVIDER.into(),
+        kind: "reasoning".into(),
+        content: serde_json::to_string(item).map_err(|error| error.to_string())?,
+        signature: None,
+    })
+}
+
+/// Reasoning items this codec produced, in their original order. Without
+/// them a reasoning model rebuilds its plan from scratch on every call.
+fn replayed_reasoning(message: &ChatMessage) -> impl Iterator<Item = Value> + '_ {
+    message
+        .reasoning
+        .iter()
+        .filter(|item| item.provider == RESPONSES_REASONING_PROVIDER && item.kind == "reasoning")
+        .filter_map(|item| serde_json::from_str(&item.content).ok())
+}
+
 fn responses_message(message: &ChatMessage) -> Vec<Value> {
     match message.role {
         ChatRole::Tool => vec![json!({
@@ -213,7 +291,7 @@ fn responses_message(message: &ChatMessage) -> Vec<Value> {
             "output": message.content,
         })],
         ChatRole::Assistant if !message.tool_calls.is_empty() => {
-            let mut items = Vec::new();
+            let mut items = replayed_reasoning(message).collect::<Vec<_>>();
             if !message.content.is_empty() {
                 items.push(json!({
                     "role": "assistant",
@@ -234,12 +312,20 @@ fn responses_message(message: &ChatMessage) -> Vec<Value> {
             "role": "developer",
             "content": message.content,
         })],
-        ChatRole::User | ChatRole::Assistant => vec![json!({
-            "role": match message.role {
-                ChatRole::User => "user",
-                ChatRole::Assistant => "assistant",
-                _ => unreachable!(),
-            },
+        ChatRole::Assistant => {
+            let mut items = replayed_reasoning(message).collect::<Vec<_>>();
+            // Committed history stores a tool turn's reasoning as its own
+            // content-less assistant item; it needs no message of its own.
+            if !message.content.is_empty() || items.is_empty() {
+                items.push(json!({
+                    "role": "assistant",
+                    "content": message.content,
+                }));
+            }
+            items
+        }
+        ChatRole::User => vec![json!({
+            "role": "user",
             "content": message.content,
         })],
     }
@@ -377,6 +463,87 @@ mod tests {
         assert_eq!(response.total_tokens, Some(12));
         assert_eq!(response.tool_calls[0].id, "call-1");
         assert_eq!(response.tool_calls[0].arguments, r#"{"q":"x"}"#);
+    }
+
+    fn encode(messages: Vec<ChatMessage>) -> Value {
+        let (events, _) = hsm_agent_core::EventSink::noop("test".into());
+        serde_json::from_slice(
+            &codec()
+                .encode(&ProviderAttempt {
+                    messages,
+                    tools: Vec::new(),
+                    detached_call_ids: Vec::new(),
+                    recovery_capability: hsm_agent_transport::RecoveryCapability::ReconcileOnly,
+                    idempotency_key: "session:1".into(),
+                    attempt: 1,
+                    max_attempts: 1,
+                    events,
+                    trace: Default::default(),
+                })
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn stateless_reasoning_items_are_replayed_verbatim_before_their_calls() {
+        let response = codec()
+            .decode(br#"{
+                "output": [
+                    {"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque-state"},
+                    {"type":"function_call","call_id":"call-1","name":"lookup","arguments":"{}"}
+                ]
+            }"#)
+            .unwrap();
+        let prior = ChatMessage::assistant_response("", response.tool_calls, response.reasoning);
+
+        let request = encode(vec![
+            ChatMessage::text(ChatRole::User, "go"),
+            prior,
+            ChatMessage::tool_result("call-1", "found"),
+        ]);
+
+        assert_eq!(request["include"], json!(["reasoning.encrypted_content"]));
+        assert_eq!(
+            request["input"][1],
+            json!({"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque-state"}),
+            "the reasoning item must precede the call it produced, byte for byte"
+        );
+        assert_eq!(request["input"][2]["type"], "function_call");
+    }
+
+    #[test]
+    fn completed_stream_event_captures_reasoning_items() {
+        let events = codec()
+            .decode_sse(
+                Some("response.completed"),
+                r#"{"response":{"output":[{"type":"reasoning","id":"rs_2","summary":[],"encrypted_content":"e"}],"usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":8},"output_tokens":3,"total_tokens":13}}}"#,
+            )
+            .unwrap();
+
+        let ProviderStreamEvent::ReasoningDelta {
+            provider, content, ..
+        } = &events[0]
+        else {
+            panic!("expected a reasoning item first, got {events:?}");
+        };
+        assert_eq!(provider, RESPONSES_REASONING_PROVIDER);
+        assert_eq!(
+            serde_json::from_str::<Value>(content).unwrap()["id"],
+            "rs_2"
+        );
+        assert!(matches!(
+            events[1],
+            ProviderStreamEvent::Usage {
+                usage: TokenUsage {
+                    input_tokens: Some(2),
+                    cache_read_input_tokens: Some(8),
+                    ..
+                },
+                ..
+            }
+        ));
+        assert_eq!(events[2], ProviderStreamEvent::Done);
     }
 
     #[test]

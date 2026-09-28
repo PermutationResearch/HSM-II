@@ -30,14 +30,37 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use hsm_agent_tools::mcp_protocol::McpToolCallResult;
 use hsm_agent_tools::tool_search::{DeferredCatalog, DeferredToolEntry, SearchResponse};
 use hsm_agent_tools::ToolDefinition;
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use tokio::sync::{watch, OnceCell};
+
+const SCHEMA_CATALOG_VERSION: &str = "mcp-discovery-v1";
+
+#[derive(Clone)]
+enum ServerSnapshot {
+    Connected {
+        revision: String,
+        entries: Vec<DeferredToolEntry>,
+    },
+    Failed(String),
+}
+
+fn schema_revision(entries: &[DeferredToolEntry]) -> String {
+    let mut schemas = entries
+        .iter()
+        .map(|entry| (&entry.canonical_name, &entry.remote_name, &entry.definition))
+        .collect::<Vec<_>>();
+    schemas.sort_by(|left, right| left.0.cmp(right.0));
+    let bytes =
+        serde_json::to_vec(&(SCHEMA_CATALOG_VERSION, schemas)).expect("tool definitions serialize");
+    format!("{:x}", Sha256::digest(bytes))
+}
 
 /// A governed transport able to call one server's remote MCP tools.
 #[async_trait]
@@ -61,16 +84,23 @@ pub trait McpToolCaller: Send + Sync {
 #[async_trait]
 pub(crate) trait McpDiscoveryStarter: Send + Sync {
     async fn start(&self, discovery: &McpDiscovery);
+
+    async fn refresh(&self, _discovery: &McpDiscovery) {}
 }
 
 /// Shared async discovery state over the deferred catalog.
 pub struct McpDiscovery {
     catalog: Mutex<DeferredCatalog>,
     callers: Mutex<HashMap<String, Arc<dyn McpToolCaller>>>,
+    servers: Mutex<HashMap<String, ServerSnapshot>>,
+    server_order: Mutex<Vec<String>>,
+    native_definitions: Mutex<Vec<ToolDefinition>>,
     remaining: watch::Sender<usize>,
     discovery_timeout: Duration,
     starter: Option<Arc<dyn McpDiscoveryStarter>>,
     started: OnceCell<()>,
+    refresh_interval: Duration,
+    next_refresh: tokio::sync::Mutex<Instant>,
 }
 
 impl McpDiscovery {
@@ -82,10 +112,15 @@ impl McpDiscovery {
         Arc::new(Self {
             catalog: Mutex::new(DeferredCatalog::new(server_count)),
             callers: Mutex::new(HashMap::new()),
+            servers: Mutex::new(HashMap::new()),
+            server_order: Mutex::new(Vec::new()),
+            native_definitions: Mutex::new(Vec::new()),
             remaining,
             discovery_timeout,
             starter: None,
             started: OnceCell::new(),
+            refresh_interval: Duration::from_secs(300),
+            next_refresh: tokio::sync::Mutex::new(Instant::now() + Duration::from_secs(300)),
         })
     }
 
@@ -99,19 +134,37 @@ impl McpDiscovery {
         starter: Arc<dyn McpDiscoveryStarter>,
     ) -> Arc<Self> {
         let (remaining, _) = watch::channel(server_count);
+        let refresh_interval = std::env::var("HSM_MCP_SCHEMA_REFRESH_SECS")
+            .ok()
+            .and_then(|raw| raw.parse::<u64>().ok())
+            .map(|seconds| Duration::from_secs(seconds.clamp(1, 86_400)))
+            .unwrap_or_else(|| Duration::from_secs(300));
         Arc::new(Self {
             catalog: Mutex::new(DeferredCatalog::new(server_count)),
             callers: Mutex::new(HashMap::new()),
+            servers: Mutex::new(HashMap::new()),
+            server_order: Mutex::new(Vec::new()),
+            native_definitions: Mutex::new(Vec::new()),
             remaining,
             discovery_timeout,
             starter: Some(starter),
             started: OnceCell::new(),
+            refresh_interval,
+            next_refresh: tokio::sync::Mutex::new(Instant::now() + refresh_interval),
         })
     }
 
     /// Records one server's failed discovery. The failure surfaces in every
     /// later search response; no caller is registered.
     pub fn complete_server_failed(&self, server_name: &str, error: String) {
+        self.record_server_order(server_name);
+        self.servers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                server_name.to_owned(),
+                ServerSnapshot::Failed(error.clone()),
+            );
         self.catalog().complete_server(server_name, Err(error));
         self.decrement();
     }
@@ -125,6 +178,18 @@ impl McpDiscovery {
         server_name: &str,
         entries: Vec<DeferredToolEntry>,
     ) {
+        self.record_server_order(server_name);
+        let revision = schema_revision(&entries);
+        self.servers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                server_name.to_owned(),
+                ServerSnapshot::Connected {
+                    revision,
+                    entries: entries.clone(),
+                },
+            );
         self.catalog().complete_server(server_name, Ok(entries));
         self.decrement();
     }
@@ -137,6 +202,18 @@ impl McpDiscovery {
         entries: Vec<DeferredToolEntry>,
         caller: Arc<dyn McpToolCaller>,
     ) {
+        self.record_server_order(server_name);
+        let revision = schema_revision(&entries);
+        self.servers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                server_name.to_owned(),
+                ServerSnapshot::Connected {
+                    revision,
+                    entries: entries.clone(),
+                },
+            );
         self.callers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -145,9 +222,128 @@ impl McpDiscovery {
         self.decrement();
     }
 
+    /// Replace a previously discovered server after a governed re-discovery.
+    /// A changed schema clears remote activations; callers must search the
+    /// rebuilt catalog before dispatch. Native activations remain available.
+    /// Returns whether the schema revision changed.
+    pub fn refresh_server_connected(
+        &self,
+        server_name: &str,
+        entries: Vec<DeferredToolEntry>,
+        caller: Arc<dyn McpToolCaller>,
+    ) -> Result<bool, String> {
+        let revision = schema_revision(&entries);
+        let mut servers = self
+            .servers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(previous) = servers.get(server_name) else {
+            return Err(format!("server {server_name} was not discovered"));
+        };
+        let changed = !matches!(previous, ServerSnapshot::Connected { revision: old, .. } if old == &revision);
+        if changed {
+            servers.insert(
+                server_name.to_owned(),
+                ServerSnapshot::Connected { revision, entries },
+            );
+            self.rebuild_catalog(&servers);
+        }
+        self.callers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(server_name.to_owned(), caller);
+        Ok(changed)
+    }
+
+    /// A failed re-discovery removes both old metadata and its live caller.
+    pub fn refresh_server_failed(&self, server_name: &str, error: String) -> Result<(), String> {
+        let mut servers = self
+            .servers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !servers.contains_key(server_name) {
+            return Err(format!("server {server_name} was not discovered"));
+        }
+        servers.insert(server_name.to_owned(), ServerSnapshot::Failed(error));
+        self.rebuild_catalog(&servers);
+        self.callers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(server_name);
+        Ok(())
+    }
+
+    fn rebuild_catalog(&self, servers: &HashMap<String, ServerSnapshot>) {
+        let old_active = self
+            .catalog()
+            .available_definitions()
+            .into_iter()
+            .map(|definition| definition.name)
+            .collect::<Vec<_>>();
+        let pending = self.pending_servers();
+        let mut catalog = DeferredCatalog::new(pending + servers.len());
+        let native = self
+            .native_definitions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        catalog.insert_static_source(
+            "native",
+            native
+                .iter()
+                .cloned()
+                .map(DeferredToolEntry::native)
+                .collect(),
+        );
+        let names = self
+            .server_order
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for name in names.iter() {
+            match &servers[name] {
+                ServerSnapshot::Connected { entries, .. } => {
+                    catalog.complete_server(&name, Ok(entries.clone()))
+                }
+                ServerSnapshot::Failed(error) => catalog.complete_server(&name, Err(error.clone())),
+            }
+        }
+        for name in old_active {
+            if native.iter().any(|definition| definition.name == name) {
+                let _ = catalog.search(&name, Some(1));
+            }
+        }
+        *self.catalog() = catalog;
+    }
+
+    fn record_server_order(&self, server_name: &str) {
+        let mut order = self
+            .server_order
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !order.iter().any(|name| name == server_name) {
+            order.push(server_name.to_owned());
+        }
+    }
+
+    #[must_use]
+    pub fn server_schema_revision(&self, server_name: &str) -> Option<String> {
+        match self
+            .servers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(server_name)
+        {
+            Some(ServerSnapshot::Connected { revision, .. }) => Some(revision.clone()),
+            _ => None,
+        }
+    }
+
     /// Adds native in-process tool metadata to the same deferred search index
     /// without pretending a remote MCP handshake completed.
     pub fn insert_native_definitions(&self, definitions: Vec<ToolDefinition>) {
+        self.native_definitions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(definitions.iter().cloned());
         let entries = definitions
             .into_iter()
             .map(DeferredToolEntry::native)
@@ -175,6 +371,7 @@ impl McpDiscovery {
             return Err("limit must be greater than zero".to_owned());
         }
         self.ensure_started().await;
+        self.refresh_if_due().await;
         self.wait_for_discovery().await;
         self.catalog().search(query, limit)
     }
@@ -183,6 +380,28 @@ impl McpDiscovery {
     #[must_use]
     pub fn active_entry(&self, name: &str) -> Option<Arc<DeferredToolEntry>> {
         self.catalog().active_entry(name)
+    }
+
+    /// Atomically bind the active schema to its current transport across a
+    /// concurrent remote refresh. The outer `None` means not activated; the
+    /// inner `None` means metadata exists without a governed caller.
+    #[must_use]
+    pub fn active_binding(
+        &self,
+        name: &str,
+    ) -> Option<(Arc<DeferredToolEntry>, Option<Arc<dyn McpToolCaller>>)> {
+        let _servers = self
+            .servers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = self.catalog().active_entry(name)?;
+        let caller = self
+            .callers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&entry.server_name)
+            .cloned();
+        Some((entry, caller))
     }
 
     /// Definitions of ACTIVE tools only (the deferred-prompt contract).
@@ -229,8 +448,32 @@ impl McpDiscovery {
             return;
         };
         self.started
-            .get_or_init(|| async { starter.start(self).await })
+            .get_or_init(|| async {
+                starter.start(self).await;
+                *self.next_refresh.lock().await = Instant::now() + self.refresh_interval;
+            })
             .await;
+    }
+
+    async fn refresh_if_due(&self) {
+        let Some(starter) = &self.starter else {
+            return;
+        };
+        let mut next = self.next_refresh.lock().await;
+        if Instant::now() >= *next {
+            starter.refresh(self).await;
+            *next = Instant::now() + self.refresh_interval;
+        }
+    }
+
+    /// Force a governed re-discovery, for explicit invalidation and probes.
+    pub async fn refresh_now(&self) {
+        self.ensure_started().await;
+        if let Some(starter) = &self.starter {
+            let mut next = self.next_refresh.lock().await;
+            starter.refresh(self).await;
+            *next = Instant::now() + self.refresh_interval;
+        }
     }
 
     fn decrement(&self) {
@@ -293,6 +536,33 @@ mod tests {
         release: Arc<Notify>,
     }
 
+    struct RevisionStarter;
+
+    #[async_trait]
+    impl McpDiscoveryStarter for RevisionStarter {
+        async fn start(&self, discovery: &McpDiscovery) {
+            discovery.complete_server_connected(
+                "fixture",
+                vec![entry("fixture", "echo")],
+                Arc::new(FixedCaller(false)),
+            );
+        }
+
+        async fn refresh(&self, discovery: &McpDiscovery) {
+            let changed = DeferredToolEntry::new(
+                "fixture",
+                "echo",
+                None,
+                "Changed remote schema",
+                &Map::new(),
+                None,
+            );
+            discovery
+                .refresh_server_connected("fixture", vec![changed], Arc::new(FixedCaller(false)))
+                .unwrap();
+        }
+    }
+
     #[async_trait]
     impl McpDiscoveryStarter for ControlledStarter {
         async fn start(&self, discovery: &McpDiscovery) {
@@ -336,6 +606,71 @@ mod tests {
         assert_eq!(first.await.unwrap().unwrap().pending_servers, 0);
         assert_eq!(second.await.unwrap().unwrap().pending_servers, 0);
         assert_eq!(starts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn changed_remote_schema_requires_new_activation() {
+        let discovery = McpDiscovery::new(1, Duration::ZERO);
+        let caller: Arc<dyn McpToolCaller> = Arc::new(FixedCaller(false));
+        discovery.complete_server_connected(
+            "fixture",
+            vec![entry("fixture", "echo")],
+            Arc::clone(&caller),
+        );
+        let name = canonical_tool_name("fixture", "echo");
+        discovery.search(&name, Some(1)).await.unwrap();
+        assert!(discovery.active_entry(&name).is_some());
+        assert!(
+            !discovery
+                .refresh_server_connected(
+                    "fixture",
+                    vec![entry("fixture", "echo")],
+                    Arc::clone(&caller)
+                )
+                .unwrap(),
+            "identical metadata keeps the revision"
+        );
+        assert!(discovery.active_entry(&name).is_some());
+        let first_revision = discovery.server_schema_revision("fixture").unwrap();
+
+        let mut changed = Map::new();
+        changed.insert("type".into(), Value::String("object".into()));
+        changed.insert("required".into(), serde_json::json!(["message"]));
+        let refreshed =
+            DeferredToolEntry::new("fixture", "echo", None, "Echo a message", &changed, None);
+        assert!(discovery
+            .refresh_server_connected("fixture", vec![refreshed], caller)
+            .unwrap());
+        assert_ne!(
+            discovery.server_schema_revision("fixture").unwrap(),
+            first_revision
+        );
+        assert!(
+            discovery.active_entry(&name).is_none(),
+            "old activation must not authorize changed schema"
+        );
+        discovery.search(&name, Some(1)).await.unwrap();
+        assert!(discovery.active_entry(&name).is_some());
+        discovery
+            .refresh_server_failed("fixture", "schema endpoint unavailable".into())
+            .unwrap();
+        assert!(discovery.active_entry(&name).is_none());
+        assert!(discovery.caller_for("fixture").is_none());
+    }
+
+    #[tokio::test]
+    async fn governed_refresh_path_rechecks_a_live_remote_schema() {
+        let discovery = McpDiscovery::new_dormant(1, Duration::ZERO, Arc::new(RevisionStarter));
+        let name = canonical_tool_name("fixture", "echo");
+        discovery.search(&name, Some(1)).await.unwrap();
+        assert!(discovery.active_binding(&name).is_some());
+        discovery.refresh_now().await;
+        assert!(
+            discovery.active_binding(&name).is_none(),
+            "old schema activation must be revoked"
+        );
+        let result = discovery.search(&name, Some(1)).await.unwrap();
+        assert_eq!(result.tools[0].description, "Changed remote schema");
     }
 
     #[tokio::test]

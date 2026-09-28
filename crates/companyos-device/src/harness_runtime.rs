@@ -1,6 +1,6 @@
-use crate::{DevicePaths, built_in_adapters, executable_on_path, read_policy};
+use crate::{built_in_adapters, executable_on_path, read_policy, DevicePaths};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     env,
@@ -9,8 +9,8 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -85,7 +85,9 @@ impl SessionManager {
             "harness.launch" => self.launch(params),
             "harness.attach" => self.attach(required_session_id(params)?),
             "harness.events" => self.events(required_session_id(params)?),
-            "harness.input" => self.input(required_session_id(params)?, required_str(params, "text")?),
+            "harness.input" => {
+                self.input(required_session_id(params)?, required_str(params, "text")?)
+            }
             "harness.pause" => self.control(required_session_id(params)?, "paused"),
             "harness.resume" => self.control(required_session_id(params)?, "running"),
             "harness.stop" => self.control(required_session_id(params)?, "stopped"),
@@ -221,7 +223,12 @@ impl SessionManager {
         let exited = Arc::new(AtomicBool::new(false));
         #[cfg(unix)]
         if let Some(pty) = &pty {
-            spawn_pty_reader(pty.clone(), exited.clone(), events.clone(), sequence.clone());
+            spawn_pty_reader(
+                pty.clone(),
+                exited.clone(),
+                events.clone(),
+                sequence.clone(),
+            );
         }
         if let Some(stdout) = child.stdout.take() {
             spawn_reader(stdout, "stdout", events.clone(), sequence.clone());
@@ -293,7 +300,10 @@ impl SessionManager {
         #[cfg(not(unix))]
         {
             let _ = text;
-            Err("operator input requires a terminal, which this platform build does not allocate".into())
+            Err(
+                "operator input requires a terminal, which this platform build does not allocate"
+                    .into(),
+            )
         }
     }
 

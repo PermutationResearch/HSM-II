@@ -1,0 +1,67 @@
+{
+  "schema": "hsm.agent_research_agent_eval_result.v1",
+  "protocol": "v2",
+  "max_model_turns": 5,
+  "model": "/Users/cno/hyper-stigmergic-morphogenesisII/.cache/openjev/model",
+  "model_identity": {
+    "model_repo": "mlx-community/Qwen3-4B-Instruct-2507-8bit",
+    "model_revision": "0e42af58449718de7931ee04f28191fbe6c43a56",
+    "artifact_sha256": "a6d98b6b22bd3928f0a9e38aea84c085e678bba1e03d028f21cbf6e0f6ed9f2c",
+    "conversion_note": "Community conversion of the same base model and 8-bit configuration; distinct from OpenJev frozen artifact."
+  },
+  "fixture_sha256": "d2dd1f64c5f577d41917dda15a57b53c7eed9a3dbf980a6e677d40330acb343d",
+  "skill_sha256": "0c9ffb936a90671cc3028ead8537bd9696ddc99f803d455cfe27731251890c0f",
+  "runner_sha256": "91511d2eae400bee42f05c5d2c1104050007c8ec19a3579f9517930cba652efb",
+  "research_cli_sha256": "6e818bcc35e7f8cde5415002a2af42a7b6390e93b3d4cd965417dd3f38f3d1fd",
+  "conditions": {
+    "research_compact": "agent-research skill + compact CLI packet with rg backend; no OpenJev judge"
+  },
+  "aggregate": {
+    "research_compact": {
+      "cases": 1,
+      "passed": 0,
+      "input_tokens": 12549,
+      "output_tokens": 254,
+      "tool_calls": 4,
+      "wall_seconds": 62.949
+    }
+  },
+  "runs": [
+    {
+      "case_id": "openjev_scoring",
+      "mode": "research_compact",
+      "score": {
+        "passed": false,
+        "source_cited": true,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "seven candidates per group",
+            "passed": false
+          },
+          {
+            "label": "none anchor",
+            "passed": false
+          },
+          {
+            "label": "relative odds formula",
+            "passed": false
+          }
+        ],
+        "forbidden": []
+      },
+      "usage": {
+        "input_tokens": 12549,
+        "output_tokens": 254
+      },
+      "tool_calls": 4,
+      "wall_seconds": 62.949
+    }
+  ],
+  "limitations": [
+    "Small, repository-specific answer fixture.",
+    "One run per case and condition; no uncertainty interval.",
+    "Local Qwen base model, not Company OS's production agent runtime.",
+    "Regex fact checks are a screen; inspect raw answers for semantic correctness."
+  ]
+}

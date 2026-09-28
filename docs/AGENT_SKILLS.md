@@ -26,6 +26,15 @@ for the native-spine contract.
 - Validated skills can be imported or promoted into `company_skills`; once
   promoted, Company OS governance and eval evidence are authoritative.
 
+## Canonical Source Precedence
+
+The first configured root wins when more than one `SKILL.md` has the same
+runtime slug. `scripts/company-os-up.sh` orders repository roots as `skills/`,
+`.agents/skills/`, then `.claude/skills/`; `<HSMII_HOME>/skills` still precedes
+all external roots. Mirrors are allowed only when byte-identical. Run
+`node scripts/check-skill-catalog.mjs` before changing a portable pack; CI
+rejects divergent duplicate runtime slugs and declared names.
+
 ## Upstream Tooling
 
 To validate portable packs against the Agent Skills reference rules, use the

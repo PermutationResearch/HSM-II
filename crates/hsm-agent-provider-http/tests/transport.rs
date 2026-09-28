@@ -109,7 +109,10 @@ impl HttpCodec for BufferedCodec {
             message: String::from_utf8(response.to_vec()).map_err(|error| error.to_string())?,
             tool_calls: Vec::new(),
             total_tokens: None,
+            provider_usage: None,
+            time_to_first_token_ms: None,
             reasoning: Vec::new(),
+            usage: Default::default(),
         })
     }
 }

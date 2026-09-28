@@ -50,6 +50,30 @@ jobs:
 
   lib-tests:
     runs-on: ubuntu-latest
+    # The library holds ~1,400 #[sqlx::test] functions (jobs, file leases,
+    # approvals, memory review, task state). Each one panics on a missing
+    # DATABASE_URL, so without this service none of them ever executed; the
+    # only other Postgres job runs a name-filtered slice.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: hsm
+          POSTGRES_PASSWORD: hsm
+          POSTGRES_DB: hsm_company_os
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U hsm -d hsm_company_os"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      HSM_COMPANY_OS_DATABASE_URL: postgres://hsm:hsm@127.0.0.1:5432/hsm_company_os
+      DATABASE_URL: postgres://hsm:hsm@127.0.0.1:5432/hsm_company_os
+      # Same floor scripts/cargo-reliable.sh exports: the fresh-dispatch future
+      # overflows libtest's 2 MiB thread stack and SIGABRTs the whole run.
+      RUST_MIN_STACK: "8388608"
     steps:
       # The command ratchet compares its ceilings with the base revision so a
       # branch cannot raise the baseline and hide new debt in the same change.

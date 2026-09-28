@@ -1,0 +1,33 @@
+{
+  "schema": "hsm.agent_research_eval_result.v1",
+  "date": "2026-09-27",
+  "command": "node scripts/agent-research-eval.mjs --root . --backend rg --judge-bin scripts/agent-research-openjev-judge.mjs --judge-mode research",
+  "backend": "rg",
+  "limit": 6,
+  "judge": "external_research",
+  "judge_id_env": "local-mlx-guided-eval",
+  "model_repo": "mlx-community/Qwen3-4B-Instruct-2507-8bit",
+  "model_revision": "0e42af58449718de7931ee04f28191fbe6c43a56",
+  "artifact_sha256": "a6d98b6b22bd3928f0a9e38aea84c085e678bba1e03d028f21cbf6e0f6ed9f2c",
+  "protocol_sha256": "dad529b413631cae93ffe2082aa61a17e0672415dc8a08c4f32f9356e6c51b8e",
+  "model_identity_source": "Local OpenJev /report returned these values after the evaluation.",
+  "model_note": "Community MLX conversion, distinct from the frozen evaluated OpenJev artifact.",
+  "recall_at_k": 0.8,
+  "min_recall_at_k": 1,
+  "retrieval_gate_passed": false,
+  "latency_ms": { "p50": 32810, "p95": 34541 },
+  "cases": [
+    { "question": "Where is workspace colgrep research action handled?", "rank": 5, "hit": true, "latency_ms": 33482 },
+    { "question": "Where does the retrieval program persist workspace evidence?", "rank": 1, "hit": true, "latency_ms": 30073 },
+    { "question": "Where is agent research declaration extraction implemented?", "rank": 6, "hit": true, "latency_ms": 29409 },
+    { "question": "Where is the company workspace search request validated and dispatched?", "rank": null, "hit": false, "latency_ms": 32810 },
+    { "question": "Where does the OpenJev adapter convert choice probabilities into ranking scores?", "rank": 2, "hit": true, "latency_ms": 34541 }
+  ],
+  "comparison": {
+    "lexical_command": "node scripts/agent-research-eval.mjs --root . --backend rg --gate",
+    "lexical_recall_at_k": 1,
+    "lexical_p50_latency_ms": 683,
+    "lexical_p95_latency_ms": 1250
+  },
+  "scope": "Expected-path retrieval only. No final-answer correctness or agent token comparison was measured in this run."
+}

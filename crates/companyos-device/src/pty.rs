@@ -70,7 +70,11 @@ impl Pty {
                 return Err(errno("name pty slave"));
             }
             // SAFETY: `ptsname` returns a NUL-terminated string.
-            PathBuf::from(unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned())
+            PathBuf::from(
+                unsafe { CStr::from_ptr(name) }
+                    .to_string_lossy()
+                    .into_owned(),
+            )
         };
         let slave = open_slave_device(&slave_path)?;
         let pty = Self {
@@ -155,7 +159,8 @@ impl Pty {
     pub fn write_all(&self, mut bytes: &[u8]) -> Result<(), String> {
         while !bytes.is_empty() {
             // SAFETY: `bytes` is valid for reads of `bytes.len()` bytes.
-            let n = unsafe { libc::write(self.master.as_raw_fd(), bytes.as_ptr().cast(), bytes.len()) };
+            let n =
+                unsafe { libc::write(self.master.as_raw_fd(), bytes.as_ptr().cast(), bytes.len()) };
             if n >= 0 {
                 bytes = &bytes[n as usize..];
                 continue;

@@ -638,7 +638,7 @@ async fn execute_approved_query(
     if !profile.requires_approved_analytics_queries() {
         return Err(api_error(
             StatusCode::NOT_FOUND,
-            "the Governed Analytics query surface is inactive in the operational deployment profile",
+            "the approved analytics query surface is inactive",
         ));
     }
     let Some(ref read_only_pool) = st.company_db_read_only else {

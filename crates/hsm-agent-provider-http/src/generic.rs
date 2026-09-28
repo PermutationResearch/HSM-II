@@ -4,13 +4,15 @@ use std::{
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use hsm_agent_core::AgentEventKind;
 use hsm_agent_transport::{
-    tower::Service, ChatResponse, ProviderAttempt, ProviderToolCall, ReasoningItem, TransportError,
+    tower::Service, CacheRequestIdentity, ChatResponse, ProviderAttempt, ProviderToolCall,
+    ProviderUsage, ReasoningItem, TokenUsage, TransportError,
 };
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{HttpDispatchBoundary, HttpRequest, HttpResponse, StreamingHttpTransport};
@@ -18,6 +20,17 @@ use crate::{HttpDispatchBoundary, HttpRequest, HttpResponse, StreamingHttpTransp
 pub const DEFAULT_MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_MAX_RESPONSE_BODY_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_MAX_ERROR_PREVIEW_BYTES: usize = 2 * 1024;
+
+pub(crate) fn reported_cost_usd(usage: &Value) -> Option<String> {
+    let value = usage.get("cost_usd").or_else(|| usage.get("cost"))?;
+    let text = match value {
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.clone(),
+        _ => return None,
+    };
+    let parsed = text.parse::<f64>().ok()?;
+    (parsed.is_finite() && parsed >= 0.0).then_some(text)
+}
 
 /// Response framing selected by a provider wire codec.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -46,10 +59,17 @@ pub enum ProviderStreamEvent {
         content: String,
         signature: Option<String>,
     },
+    /// Usage normalized into billing classes by the codec. Fields the event
+    /// does not report stay `None` and do not overwrite earlier reports.
     Usage {
+        usage: TokenUsage,
         input_tokens: Option<u64>,
         output_tokens: Option<u64>,
         total_tokens: Option<u64>,
+        cached_input_tokens: Option<u64>,
+        cache_miss_input_tokens: Option<u64>,
+        cache_creation_input_tokens: Option<u64>,
+        reported_cost_usd: Option<String>,
     },
     Done,
 }
@@ -268,6 +288,28 @@ async fn dispatch<C: HttpCodec>(
             inner.config.max_request_body_bytes
         )));
     }
+    let cache_identity = CacheRequestIdentity::from_wire_request(
+        &payload,
+        &inner.config.endpoint,
+        attempt.trace.company_id.as_deref(),
+    )
+    .map_err(|error| {
+        TransportError::not_dispatched(format!("cache request identity failed: {error}"))
+    })?;
+    attempt
+        .events
+        .emit_lazy(AgentEventKind::ModelRequestEncoded, || {
+            serde_json::json!({
+                "cache_identity": cache_identity,
+                "trace": attempt.trace.to_json(),
+                "attempt": attempt.attempt,
+            })
+        })
+        .map_err(|error| {
+            TransportError::not_dispatched(format!(
+                "cache request identity could not be recorded: {error}"
+            ))
+        })?;
     let (session_id, turn) = split_cycle_key(&attempt.idempotency_key)?;
     let session_id = session_id.to_owned();
     let request_sha256 = digest_bytes(&payload);
@@ -296,6 +338,7 @@ async fn dispatch<C: HttpCodec>(
     for (name, value) in &inner.config.headers {
         headers.push((name.clone(), value.clone()));
     }
+    let dispatch_started = Instant::now();
     let response = inner
         .transport
         .dispatch(HttpRequest {
@@ -315,7 +358,15 @@ async fn dispatch<C: HttpCodec>(
             .header("content-type")
             .is_some_and(|value| value.to_ascii_lowercase().contains("text/event-stream"));
         if inner.codec.response_mode() == HttpResponseMode::ServerSentEvents && is_sse {
-            return read_streaming_response(inner, attempt, response, session_id, turn).await;
+            return read_streaming_response(
+                inner,
+                attempt,
+                response,
+                session_id,
+                turn,
+                dispatch_started,
+            )
+            .await;
         }
         let bytes = read_response_limited(response, inner.config.max_response_body_bytes)
             .await
@@ -401,9 +452,15 @@ struct StreamAccumulator {
     message: String,
     tool_calls: BTreeMap<usize, ToolCallAccumulator>,
     reasoning: BTreeMap<usize, ReasoningAccumulator>,
+    usage: TokenUsage,
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
     total_tokens: Option<u64>,
+    cached_input_tokens: Option<u64>,
+    cache_miss_input_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
+    reported_cost_usd: Option<String>,
+    time_to_first_token_ms: Option<u64>,
     done: bool,
 }
 
@@ -463,10 +520,16 @@ impl StreamAccumulator {
                 Ok(None)
             }
             ProviderStreamEvent::Usage {
+                usage,
                 input_tokens,
                 output_tokens,
                 total_tokens,
+                cached_input_tokens,
+                cache_miss_input_tokens,
+                cache_creation_input_tokens,
+                reported_cost_usd,
             } => {
+                self.usage.merge(usage);
                 if input_tokens.is_some() {
                     self.input_tokens = input_tokens;
                 }
@@ -475,6 +538,18 @@ impl StreamAccumulator {
                 }
                 if total_tokens.is_some() {
                     self.total_tokens = total_tokens;
+                }
+                if cached_input_tokens.is_some() {
+                    self.cached_input_tokens = cached_input_tokens;
+                }
+                if cache_miss_input_tokens.is_some() {
+                    self.cache_miss_input_tokens = cache_miss_input_tokens;
+                }
+                if cache_creation_input_tokens.is_some() {
+                    self.cache_creation_input_tokens = cache_creation_input_tokens;
+                }
+                if reported_cost_usd.is_some() {
+                    self.reported_cost_usd = reported_cost_usd;
                 }
                 Ok(None)
             }
@@ -503,11 +578,7 @@ impl StreamAccumulator {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let total_tokens = self.total_tokens.or_else(|| {
-            self.input_tokens
-                .zip(self.output_tokens)
-                .and_then(|(input, output)| input.checked_add(output))
-        });
+        let total_tokens = self.total_tokens.or_else(|| self.usage.total_tokens());
         let reasoning = self
             .reasoning
             .into_values()
@@ -522,7 +593,17 @@ impl StreamAccumulator {
             message: self.message,
             tool_calls,
             total_tokens,
+            provider_usage: Some(ProviderUsage {
+                input_tokens: self.input_tokens,
+                output_tokens: self.output_tokens,
+                cached_input_tokens: self.cached_input_tokens,
+                cache_miss_input_tokens: self.cache_miss_input_tokens,
+                cache_creation_input_tokens: self.cache_creation_input_tokens,
+                reported_cost_usd: self.reported_cost_usd,
+            }),
+            time_to_first_token_ms: self.time_to_first_token_ms,
             reasoning,
+            usage: self.usage,
         })
     }
 }
@@ -534,6 +615,7 @@ async fn read_streaming_response<C: HttpCodec>(
     mut response: HttpResponse,
     session_id: String,
     turn: u64,
+    dispatch_started: Instant,
 ) -> Result<ChatResponse, TransportError> {
     if response
         .content_length
@@ -568,6 +650,21 @@ async fn read_streaming_response<C: HttpCodec>(
                 .decode_sse(frame.event.as_deref(), &frame.data)
                 .map_err(stream_decode_error)?
             {
+                if accumulator.time_to_first_token_ms.is_none()
+                    && matches!(
+                        &event,
+                        ProviderStreamEvent::TextDelta(_)
+                            | ProviderStreamEvent::ToolCallDelta { .. }
+                            | ProviderStreamEvent::ReasoningDelta { .. }
+                    )
+                {
+                    accumulator.time_to_first_token_ms = Some(
+                        dispatch_started
+                            .elapsed()
+                            .as_millis()
+                            .min(u128::from(u64::MAX)) as u64,
+                    );
+                }
                 if let Some(text) = accumulator.apply(event).map_err(stream_decode_error)? {
                     attempt
                         .events

@@ -151,6 +151,7 @@ export async function POST(req: NextRequest) {
       send(`[eval] Starting eval for: ${pack.company.name}`);
       send(`[eval] Pack: ${pack.tasks.length} tasks, personas: ${pack.personas.join(", ")}`);
       send(`[eval] Python: ${python}`);
+      send("[eval] Evidence: scores are stored outside Company OS (meta-harness data dir; Supabase when configured), not as governed quality verdicts.");
 
       const child = spawn(python, args, {
         cwd: repoRoot,

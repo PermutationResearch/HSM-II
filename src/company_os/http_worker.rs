@@ -5512,6 +5512,33 @@ async fn execute_worker_inner_for_surface_timed(
                         .as_ref()
                         .map(|lease| lease.canonical_root.to_string_lossy().into_owned())
                 };
+                // A sub-agent without a workspace lease gets an empty scratch
+                // workspace of its own for native and REPL tool calls: never the
+                // parent's checkout, and never the rootless host paths hsm_console
+                // refuses. (Coding lanes still require a real leased workspace.)
+                let subagent_scratch_root =
+                    if isolated_workspace_root.is_none() && subagent_runtime_bg.is_some() {
+                        match crate::harness::ensure_thread_workspace_on_disk(
+                            &crate::harness::appliance_home(),
+                            &format!("subagent-{run_id}"),
+                        )
+                        .await
+                        {
+                            Ok(root) => Some(root.to_string_lossy().into_owned()),
+                            Err(error) => {
+                                tracing::warn!(
+                                    target: "hsm_worker_receipts",
+                                    %task_id,
+                                    %run_id,
+                                    %error,
+                                    "sub-agent scratch workspace unavailable; its file tools stay refused"
+                                );
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
 
                 if operator_planning_bg {
                     let snapshot = fetch_open_tasks_for_planning(&pool_bg, task_company_id).await;
@@ -5803,7 +5830,7 @@ async fn execute_worker_inner_for_surface_timed(
                     if rlm_repl::executor_reachable().await {
                         let workspace_root = isolated_workspace_root.clone().or_else(|| {
                             if subagent_runtime_bg.is_some() {
-                                None
+                                subagent_scratch_root.clone()
                             } else {
                                 std::env::current_dir()
                                     .ok()
@@ -6018,6 +6045,9 @@ async fn execute_worker_inner_for_surface_timed(
                 // gate firing is usually a consequence of the earliest refusal. This
                 // reaches the terminal receipt, so `status: "error"` is never mute.
                 let mut failure_reason: Option<String> = None;
+                // Why the worker loop ended (turn cap, loop guard, provider...),
+                // from the agent's `agent_loop_stop` event.
+                let mut agent_loop_stop_reason: Option<String> = None;
                 let mut tool_calls: i32 = 0;
                 let mut log_append = String::new();
                 let mut agent_reply: Option<String> = None;
@@ -6459,7 +6489,7 @@ async fn execute_worker_inner_for_surface_timed(
                                 thread_workspace_root: isolated_workspace_root.clone().or_else(
                                     || {
                                         if subagent_runtime_bg.is_some() {
-                                            None
+                                            subagent_scratch_root.clone()
                                         } else {
                                             std::env::current_dir()
                                                 .ok()
@@ -6647,6 +6677,31 @@ async fn execute_worker_inner_for_surface_timed(
                                             }
                                         }
                                         trace_turn = trace_turn.saturating_add(1);
+                                    } else if evt.event_type
+                                        == crate::personal::enhanced_agent::AGENT_LOOP_STOP_EVENT
+                                    {
+                                        if let Some(reason) = evt
+                                            .input
+                                            .as_ref()
+                                            .and_then(|input| input["reason"].as_str())
+                                        {
+                                            agent_loop_stop_reason = Some(reason.to_owned());
+                                        }
+                                        if let Some(ref mut tw) = trace_writer {
+                                            if let Err(error) = tw
+                                                .record_step_durable(trace_store::TraceStep {
+                                                    turn: trace_turn,
+                                                    step_kind: "decision".into(),
+                                                    tool_name: None,
+                                                    input: evt.input.clone(),
+                                                    output: None,
+                                                    latency_ms: None,
+                                                })
+                                                .await
+                                            {
+                                                tracing::error!(target: "hsm.trace_store", %error, %task_id, %run_id, "failed to durably record agent loop stop trace step");
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -7113,6 +7168,14 @@ async fn execute_worker_inner_for_surface_timed(
                 } else {
                     None
                 };
+                // A failed run that the failure ledger could not classify still
+                // says why its worker loop ended (turn cap, loop guard, provider).
+                let terminal_failure_class = terminal_failure_class.or_else(|| {
+                    crate::personal::enhanced_agent::agent_loop_failure_class(
+                        &projected_run_status,
+                        agent_loop_stop_reason.as_deref(),
+                    )
+                });
 
                 // ── Flush trace to DB ──────────────────────────────────────────────────
                 let elapsed_ms = (Utc::now().timestamp_millis() - start_ms) as i32;

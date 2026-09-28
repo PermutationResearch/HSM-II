@@ -1,0 +1,9 @@
+{
+  "schema": "hsm.agent_research_agent_eval_trace_review.v1",
+  "method": "Inspect saved final answers and tool trajectories against the cited implementation files. This is a review by the evaluating agent, not an independent human or blinded judge.",
+  "results": [
+    {"case_id": "source_safety", "baseline": "fail", "research": "fail", "reason": "The baseline cited symbol preview limits from a different module. The research agent used all four actions without a final answer. Neither stated the CLI's canonical containment and 24-line/4,000-character excerpt bounds."},
+    {"case_id": "declaration_units", "baseline": "fail", "research": "fail", "reason": "The baseline discussed an unrelated agent binding crate. The research agent found extractUnits and described the language patterns, but asserted that an @js binding is skipped. The code skips indented local JavaScript variable bindings; there is no @js binding in that implementation."},
+    {"case_id": "openjev_scoring", "baseline": "fail", "research": "pass", "reason": "The baseline inferred behavior from a test and gave an incorrect 8-option/equal-share account. The research agent cited the adapter and correctly stated seven candidates per group plus none and probability/(probability+none). Its claim of comparability is stronger than the code comment's 'roughly comparable' qualifier; the core requested mechanism is correct."}
+  ]
+}

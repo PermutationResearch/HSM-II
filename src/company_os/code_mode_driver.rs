@@ -819,7 +819,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
 
         if name.starts_with("mcp__") {
             // Deferred contract: only a search-activated tool may be called.
-            let Some(entry) = self.discovery.active_entry(name) else {
+            let Some((entry, caller)) = self.discovery.active_binding(name) else {
                 if let Err(error) = self
                     .receipt(
                         cell_id,
@@ -841,7 +841,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             // Activated, but the server has no registered governed transport
             // (its discovery failed, or none was configured). Fail closed and
             // say so — never pretend the call ran.
-            let Some(caller) = self.discovery.caller_for(&entry.server_name) else {
+            let Some(caller) = caller else {
                 if let Err(error) = self
                     .receipt(
                         cell_id,

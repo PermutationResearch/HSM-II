@@ -1,0 +1,43 @@
+{
+  "mode": "live",
+  "model": "openrouter/free",
+  "prefix_digests": [
+    "sha256:99592f500747cb25b7c1d363c45331529c0fae6bdf8aae0bd0fdd8c41fe6e26a",
+    "sha256:99592f500747cb25b7c1d363c45331529c0fae6bdf8aae0bd0fdd8c41fe6e26a",
+    "sha256:a942555d940fe09608722c0ea7067d9bc38c91eecfa7188b7cf1a9bae6c28d0b"
+  ],
+  "calls": [
+    {
+      "input_tokens": 2723,
+      "output_tokens": 8,
+      "cache_hit_tokens": 0,
+      "cache_miss_tokens": null,
+      "reported_cost_usd": 0,
+      "reported_model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+      "time_to_first_token_ms": 1078,
+      "total_latency_ms": 2302
+    },
+    {
+      "input_tokens": 2723,
+      "output_tokens": 8,
+      "cache_hit_tokens": 0,
+      "cache_miss_tokens": null,
+      "reported_cost_usd": 0,
+      "reported_model": "nvidia/nemotron-3-super-120b-a12b:free",
+      "time_to_first_token_ms": 484,
+      "total_latency_ms": 548
+    },
+    {
+      "input_tokens": 2618,
+      "output_tokens": 8,
+      "cache_hit_tokens": 0,
+      "cache_miss_tokens": null,
+      "reported_cost_usd": 0,
+      "reported_model": "dots-studio/dots-3-note-preview:free",
+      "time_to_first_token_ms": 853,
+      "total_latency_ms": 1173
+    }
+  ],
+  "same_underlying_model_for_repeated_prefix": false,
+  "cache_hit_observed": false
+}

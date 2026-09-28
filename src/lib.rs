@@ -121,8 +121,8 @@ pub mod persistence;
 // Benchmark suite for HSM-II subsystems
 pub mod bench;
 
-// Honcho-inspired cross-session user inference and peer memory
-pub mod honcho;
+// Optional memory integrations and legacy memory experiments.
+pub mod plugins;
 
 // Paperclip Intelligence Layer — company-as-intelligence experiment. Optional
 // plugin: the canonical `hsm_console` composition never links it. The Postgres

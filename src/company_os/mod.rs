@@ -62,6 +62,7 @@ pub(crate) mod company_capacity;
 mod company_memory;
 pub(crate) mod company_navigator;
 mod company_resilience;
+pub mod edit_format_selection;
 // `pub` (not `pub(crate)`): the hsm_console bin crate starts the canary daemon.
 pub mod company_skills;
 pub mod config_contract;
@@ -91,8 +92,8 @@ pub mod skill_library;
 // The single authority for run-status terminality. Every Rust and SQL site that
 // decides whether a status stamps `finished_at` derives from `RunStatus::is_finished`
 // (bead `hsm-run-lifecycle-terminality-authority-u2q.1`).
-pub mod run_status;
 pub mod prompt_prefix;
+pub mod run_status;
 pub mod run_steer;
 pub mod run_tree_budget;
 // The single authority for task-state vocabulary and transitions. Raw
@@ -331,6 +332,7 @@ pub(crate) mod task_admission;
 pub(crate) mod task_evidence;
 pub(crate) mod task_terminal_settlement;
 pub mod tenant;
+pub(crate) mod tool_call_approvals;
 mod tool_catalog;
 pub mod tool_cycle_journal;
 pub mod tool_cycle_resume;

@@ -1,0 +1,247 @@
+{
+  "schema": "hsm.agent_research_agent_eval_reviewed.v1",
+  "provenance": "rescored saved agent answers; model and tools were not rerun",
+  "original_summary_sha256": "753e42c99cd3d4ea1fdf0dc84032382240057f54b0269958ad0d5b4844e371c3",
+  "review_fixture_sha256": "d2dd1f64c5f577d41917dda15a57b53c7eed9a3dbf980a6e677d40330acb343d",
+  "review_runner_sha256": "6128716694c557c93a84d016468cf4c88dc981a78bc0aac2ea3ff8a4df022068",
+  "aggregate": {
+    "baseline": {
+      "cases": 3,
+      "passed": 0,
+      "input_tokens": 18431,
+      "output_tokens": 552,
+      "tool_calls": 10,
+      "wall_seconds": 110.886
+    },
+    "research": {
+      "cases": 3,
+      "passed": 2,
+      "input_tokens": 36135,
+      "output_tokens": 635,
+      "tool_calls": 8,
+      "wall_seconds": 201.393
+    }
+  },
+  "runs": [
+    {
+      "case_id": "source_safety",
+      "mode": "baseline",
+      "answer": "The agent research CLI does not explicitly define or enforce excerpt size limits in the provided source files. While the implementation in `scripts/lib/agent-research-discovery.mjs` manages caching and source path filtering (e.g., restricting paths to `src`, `crates`, `services`, `web`, `scripts`, `config`), there is no mention of excerpt size constraints, such as character limits or line limits, for the returned source excerpts. The workspace is bounded by the local file system and path filtering rules, but the actual size of returned excerpts is not specified. Therefore, excerpt size limits cannot be determined from the available source.",
+      "score": {
+        "passed": false,
+        "source_cited": false,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "canonical path containment",
+            "passed": false
+          },
+          {
+            "label": "workspace root boundary",
+            "passed": true
+          },
+          {
+            "label": "sensitive path exclusion",
+            "passed": false
+          },
+          {
+            "label": "24 line limit",
+            "passed": false
+          },
+          {
+            "label": "4000 character limit",
+            "passed": false
+          }
+        ],
+        "forbidden": []
+      },
+      "usage": {
+        "input_tokens": 8942,
+        "output_tokens": 210
+      },
+      "tool_calls": 4,
+      "wall_seconds": 46.111
+    },
+    {
+      "case_id": "source_safety",
+      "mode": "research",
+      "answer": "The agent research CLI keeps source excerpts inside the workspace by using a scoped path resolution mechanism, enforced through tests like `zvec_globs_keep_a_scoped_include_inside_the_workspace` in `src/company_os/colgrep_bridge.rs`, which ensures that only paths within the workspace root are included. Excerpt size is limited by `MAX_SOURCE_BYTES = 1_000_000` bytes (1 MB), defined in `scripts/lib/agent-research-discovery.mjs`. This limit is enforced during the retrieval and processing of source files via the `rg` tool with buffer constraints, ensuring that excerpts remain within the workspace and are bounded in size.",
+      "score": {
+        "passed": false,
+        "source_cited": false,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "canonical path containment",
+            "passed": false
+          },
+          {
+            "label": "workspace root boundary",
+            "passed": true
+          },
+          {
+            "label": "sensitive path exclusion",
+            "passed": false
+          },
+          {
+            "label": "24 line limit",
+            "passed": false
+          },
+          {
+            "label": "4000 character limit",
+            "passed": false
+          }
+        ],
+        "forbidden": []
+      },
+      "usage": {
+        "input_tokens": 22231,
+        "output_tokens": 237
+      },
+      "tool_calls": 4,
+      "wall_seconds": 113.477
+    },
+    {
+      "case_id": "declaration_units",
+      "mode": "baseline",
+      "answer": "Agent research does not extract local JavaScript variable declarations because the implementation in `scripts/lib/agent-research-symbols.mjs` explicitly omits them by stating: \"Local variables are not useful navigation units. Keep module-level bindings while retaining nested functions, classes, and Rust items.\" This rule is applied during declaration unit extraction in JavaScript. The implementation file is `scripts/lib/agent-research-symbols.mjs`.",
+      "score": {
+        "passed": false,
+        "source_cited": true,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "Python handling",
+            "passed": false
+          },
+          {
+            "label": "Rust handling",
+            "passed": true
+          },
+          {
+            "label": "JavaScript handling",
+            "passed": true
+          },
+          {
+            "label": "local binding exclusion",
+            "passed": true
+          }
+        ],
+        "forbidden": [
+          {
+            "label": "invented @js binding",
+            "present": false
+          }
+        ]
+      },
+      "usage": {
+        "input_tokens": 4485,
+        "output_tokens": 150
+      },
+      "tool_calls": 3,
+      "wall_seconds": 24.833
+    },
+    {
+      "case_id": "declaration_units",
+      "mode": "research",
+      "answer": "The agent research system extracts declaration units by parsing source files based on their extension. For Python, it matches `def` or `class` declarations; for Rust, it matches `fn`, `struct`, `enum`, `trait`, `impl`, `mod`, `type`, `const`, or `static` declarations; and for JavaScript, it matches `function`, `class`, `interface`, `type`, `enum`, `namespace`, `export`, `default`, `declare`, `abstract`, or `async` declarations. In JavaScript, it deliberately omits variable declarations (using `var`, `let`, or `const`) that are local and start with a space, as indicated by the condition `if (js && match[2] && /^\\s/.test(masked[index])) continue;`. This behavior is implemented in `scripts/lib/agent-research-symbols.mjs`.",
+      "score": {
+        "passed": true,
+        "source_cited": true,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "Python handling",
+            "passed": true
+          },
+          {
+            "label": "Rust handling",
+            "passed": true
+          },
+          {
+            "label": "JavaScript handling",
+            "passed": true
+          },
+          {
+            "label": "local binding exclusion",
+            "passed": true
+          }
+        ],
+        "forbidden": [
+          {
+            "label": "invented @js binding",
+            "present": false
+          }
+        ]
+      },
+      "usage": {
+        "input_tokens": 6459,
+        "output_tokens": 250
+      },
+      "tool_calls": 2,
+      "wall_seconds": 38.389
+    },
+    {
+      "case_id": "openjev_scoring",
+      "mode": "baseline",
+      "answer": "The OpenJev research adapter groups candidates by enforcing a limit of 8 options per question (via validation in the test) and maps candidate probabilities into a ranking score by assigning equal probability to each option (e.g., 0.8 divided by the number of options). The test shows that the score for the last candidate is 0.8, while others are distributed proportionally (e.g., 0.36\u20130.37 for the first), indicating a direct mapping from probability to score. This behavior is implemented in `scripts/agent-research-openjev-judge.test.mjs`.",
+      "score": {
+        "passed": false,
+        "source_cited": false,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "seven candidates per group",
+            "passed": false
+          },
+          {
+            "label": "none anchor",
+            "passed": false
+          },
+          {
+            "label": "relative odds formula",
+            "passed": false
+          }
+        ],
+        "forbidden": []
+      },
+      "usage": {
+        "input_tokens": 5004,
+        "output_tokens": 192
+      },
+      "tool_calls": 3,
+      "wall_seconds": 39.942
+    },
+    {
+      "case_id": "openjev_scoring",
+      "mode": "research",
+      "answer": "The OpenJev research adapter groups candidates in batches of 7 per group and maps their probabilities into a ranking score by computing a normalized probability using the formula: score = probability / (probability + none), where 'none' is the probability assigned to the 'none' option. This normalization ensures the scores are comparable across groups. The implementation is in `scripts/agent-research-openjev-judge.mjs`.",
+      "score": {
+        "passed": true,
+        "source_cited": true,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "seven candidates per group",
+            "passed": true
+          },
+          {
+            "label": "none anchor",
+            "passed": true
+          },
+          {
+            "label": "relative odds formula",
+            "passed": true
+          }
+        ],
+        "forbidden": []
+      },
+      "usage": {
+        "input_tokens": 7445,
+        "output_tokens": 148
+      },
+      "tool_calls": 2,
+      "wall_seconds": 49.527
+    }
+  ]
+}

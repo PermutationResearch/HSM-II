@@ -8,14 +8,33 @@ const read = (path) => readFileSync(resolve(root, path), "utf8");
 
 test("Company OS image contains a checksum-pinned RTK binary and license", () => {
   const dockerfile = read("infrastructure/docker/Dockerfile");
+  const builderStageStart = dockerfile.indexOf(" AS rust-builder");
   const runtimeStageStart = dockerfile.indexOf(" AS runtime");
-  assert.ok(runtimeStageStart >= 0, "runtime stage must exist");
+  assert.ok(builderStageStart >= 0, "rust-builder stage must exist");
+  assert.ok(runtimeStageStart > builderStageStart, "runtime stage must follow the builder stage");
+  const builderStage = dockerfile.slice(builderStageStart, runtimeStageStart);
   const runtimeStage = dockerfile.slice(runtimeStageStart);
 
-  assert.match(runtimeStage, /releases\/download\/v0\.49\.0/);
-  assert.match(runtimeStage, /7278231dfd7e6a730a4ab7f847b195bcf02289c2d57622b0dab75a6411100c8f/);
-  assert.match(runtimeStage, /c8ea4b6560841e73157c134fd4a3293914c6ede42e786ee985cf491fde691ba7/);
-  assert.match(runtimeStage, /4044ade9c21d8b084d3d16a03375cf3b7e166b946a327bb37a3fbbdb53287cfd/);
+  // amd64: the upstream static musl release, verified by SHA-256.
+  assert.match(builderStage, /releases\/download\/v0\.49\.0\/rtk-x86_64-unknown-linux-musl\.tar\.gz/);
+  assert.match(
+    builderStage,
+    /7278231dfd7e6a730a4ab7f847b195bcf02289c2d57622b0dab75a6411100c8f {2}\/tmp\/rtk\.tar\.gz' \\\s*\| sha256sum --check --strict/,
+  );
+  // arm64: no usable upstream release, so the tagged source is pinned to its commit and lockfile.
+  assert.match(builderStage, /rev-parse HEAD\)" = b1c0dc00649c50fbe8930f849c800d4d6ca12091/);
+  assert.match(builderStage, /cargo install --quiet --locked --path \/tmp\/rtk-src/);
+  // Both paths: verified license and version.
+  assert.match(
+    builderStage,
+    /4044ade9c21d8b084d3d16a03375cf3b7e166b946a327bb37a3fbbdb53287cfd {2}\/opt\/rtk\/licenses\/LICENSE' \\\s*\| sha256sum --check --strict/,
+  );
+  assert.match(builderStage, /\/opt\/rtk\/bin\/rtk --version \| grep -F 'rtk 0\.49\.0'/);
+
+  // The runtime stage copies the verified artifact and never downloads RTK itself.
+  assert.match(runtimeStage, /COPY --from=rust-builder \/opt\/rtk\/bin\/rtk \/usr\/local\/bin\/rtk/);
+  assert.match(runtimeStage, /COPY --from=rust-builder \/opt\/rtk\/licenses\/LICENSE \/usr\/share\/licenses\/rtk\/LICENSE/);
+  assert.doesNotMatch(runtimeStage, /github\.com\/rtk-ai\/rtk/);
   assert.match(runtimeStage, /rtk --version \| grep -F 'rtk 0\.49\.0'/);
   assert.match(runtimeStage, /RTK_TELEMETRY_DISABLED=1/);
 });
@@ -57,6 +76,8 @@ test("Zeron bundles pinned RTK and hands its absolute path to Company OS", () =>
   assert.match(desktopMain, /const COMPANY_OS_RTK_RECALL_DB_ENV: &str = "HSM_RTK_RECALL_DB"/);
   assert.match(desktopMain, /join\("Resources\/bin\/rtk"\)/);
   assert.match(desktopMain, /join\("lib\/company-os-desktop\/rtk"\)/);
+  // Current Linux packages put rtk beside the binary in app/<version>/.
+  assert.match(desktopMain, /executable_dir\.join\("rtk"\)/);
   assert.match(desktopMain, /data_dir\.join\("rtk\/recall\.db"\)/);
 
   assert.match(fetchRtk, /readonly RTK_VERSION="0\.49\.0"/);
@@ -71,8 +92,8 @@ test("Zeron bundles pinned RTK and hands its absolute path to Company OS", () =>
   assert.match(packageMacos, /Contents\/Resources\/bin\/rtk/);
   assert.match(packageMacos, /Contents\/Resources\/licenses\/rtk\/LICENSE/);
   assert.match(packageLinux, /scripts\/fetch-rtk\.sh/);
-  assert.match(packageLinux, /\.local\/lib\/company-os-desktop\/rtk/);
-  assert.match(packageLinux, /\.local\/share\/licenses\/company-os-desktop\/RTK-LICENSE/);
+  assert.match(packageLinux, /install -m 755 "\$BIN" "\$STAGE\/company-os-desktop"/);
+  assert.match(packageLinux, /scripts\/fetch-rtk\.sh" "\$STAGE\/rtk" "\$STAGE\/RTK-LICENSE"/);
   assert.match(installer, /Contents\/Resources\/bin\/rtk/);
   assert.match(installer, /Contents\/Resources\/licenses\/rtk\/LICENSE/);
   assert.match(installer, /rtk 0\.49\.0/);

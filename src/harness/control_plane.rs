@@ -33,7 +33,12 @@ impl RuntimeConfig {
     pub fn from_env() -> Self {
         let state_dir = std::env::var("HSM_RUNTIME_STATE_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(".hsmii/runtime"));
+            .unwrap_or_else(|_| {
+                default_state_dir(
+                    std::env::var_os("HSMII_HOME").map(PathBuf::from),
+                    std::env::var_os("HOME").map(PathBuf::from),
+                )
+            });
         let checkpoint_dir = std::env::var("HSM_HARNESS_CHECKPOINT_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| state_dir.join("checkpoints"));
@@ -67,5 +72,51 @@ impl RuntimeConfig {
             },
             state_dir,
         }
+    }
+}
+
+/// Runtime state (the approval store, plugin manifests, resume maps) lives in
+/// `<HSMII_HOME>/runtime`, else `~/.hsmii/runtime`. It was the relative path
+/// `.hsmii/runtime`, which resolved against the process working directory: the
+/// same directory the worker uses as its default workspace root and the host
+/// sandbox grants read/write, so an agent could write its own approval rules.
+/// The relative path remains only when neither home is an absolute path.
+fn default_state_dir(hsmii_home: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    hsmii_home
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            home.filter(|path| path.is_absolute())
+                .map(|path| path.join(".hsmii"))
+        })
+        .unwrap_or_else(|| PathBuf::from(".hsmii"))
+        .join("runtime")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_state_dir;
+    use std::path::PathBuf;
+
+    #[test]
+    fn state_dir_follows_hsmii_home() {
+        assert_eq!(
+            default_state_dir(
+                Some(PathBuf::from("/srv/hsmii")),
+                Some(PathBuf::from("/home/operator"))
+            ),
+            PathBuf::from("/srv/hsmii/runtime"),
+            "HSMII_HOME must own the runtime state"
+        );
+    }
+
+    #[test]
+    fn state_dir_defaults_under_home_not_the_working_directory() {
+        let state_dir = default_state_dir(None, Some(PathBuf::from("/home/operator")));
+        assert_eq!(
+            state_dir,
+            PathBuf::from("/home/operator/.hsmii/runtime"),
+            "without HSMII_HOME the approval store must live under the home directory, \
+             not relative to whatever directory the process was started from"
+        );
     }
 }

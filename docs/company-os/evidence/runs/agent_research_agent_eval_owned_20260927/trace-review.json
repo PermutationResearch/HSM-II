@@ -1,0 +1,9 @@
+{
+  "schema": "hsm.agent_research_agent_eval_trace_review.v1",
+  "method": "Inspect saved final answers and tool trajectories against implementation source. This is evaluating-agent review, not an independent human or blinded judge.",
+  "results": [
+    {"case_id": "source_safety", "baseline": "fail", "research": "fail", "reason": "The baseline cited symbol-preview limits in another module; the research agent exhausted all four actions without a final answer."},
+    {"case_id": "declaration_units", "baseline": "fail", "research": "fail", "reason": "The baseline discussed an unrelated binding crate; the research agent found extractUnits but exhausted all four actions without a final answer."},
+    {"case_id": "openjev_scoring", "baseline": "fail", "research": "pass", "reason": "The baseline gave an incorrect eight-option/equal-share explanation. The research agent cited the implementation and correctly reported seven candidates plus a none anchor and probability/(probability+none); its comparability wording exceeded the source's 'roughly comparable' qualifier."}
+  ]
+}

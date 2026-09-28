@@ -575,8 +575,14 @@ pub fn deny_sensitive_tool_path(p: &Path) -> Result<(), String> {
         ".aws",
         ".docker",
         ".config/gcloud",
+        ".config/gh",
         ".azure",
         ".local/share/keyrings",
+        ".gnupg",
+        ".hsmii/release-signing",
+        ".hsmii/release-lane",
+        // Approval store, plugin manifests and resume maps (harness::RuntimeConfig).
+        ".hsmii/runtime",
     ];
     if blocked_prefixes
         .iter()
@@ -601,6 +607,24 @@ pub fn deny_sensitive_tool_path(p: &Path) -> Result<(), String> {
     }
     if rel_s == ".netrc" || rel_s.ends_with("/.netrc") {
         return Err(format!("refusing .netrc: {}", canon.display()));
+    }
+    // Local bearer and principal token files (e.g. ~/.hsmii/company-os-api.bearer).
+    if rel_s.ends_with(".bearer") || rel_s.ends_with(".token") {
+        return Err(format!(
+            "refusing credential token file under home: {}",
+            canon.display()
+        ));
+    }
+    // Operator secret, credential and signing keys kept directly in ~/.hsmii
+    // (company-os-operator.secret lets its holder decide approvals).
+    if rel_s.starts_with(".hsmii/")
+        && !rel_s[".hsmii/".len()..].contains('/')
+        && (rel_s.ends_with(".secret") || rel_s.ends_with(".key"))
+    {
+        return Err(format!(
+            "refusing Company OS secret under home: {}",
+            canon.display()
+        ));
     }
     Ok(())
 }
@@ -661,6 +685,43 @@ pub fn validate_archive_member_path(entry: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod sensitive_path_tests {
+    use super::*;
+
+    #[test]
+    fn host_fallback_refuses_local_credential_stores() {
+        if sensitive_paths_allowed() {
+            return;
+        }
+        let Some(home) = dirs::home_dir() else {
+            return;
+        };
+        for relative in [
+            ".config/gh/hosts.yml",
+            ".gnupg/pubring.kbx",
+            ".hsmii/release-signing/cos-release-dev.key",
+            ".hsmii/release-lane/lane.env",
+            ".hsmii/company-os-api.bearer",
+            ".hsmii/company-os-platform-principal.token",
+            ".hsmii/runtime/approvals.json",
+            ".hsmii/company-os-operator.secret",
+            ".hsmii/company-credentials.key",
+            ".hsmii/company-os-run-capability-signing.key",
+        ] {
+            assert!(
+                deny_sensitive_tool_path(&home.join(relative)).is_err(),
+                "{relative} must be refused"
+            );
+        }
+        assert!(deny_sensitive_tool_path(&home.join("projects/notes.md")).is_ok());
+        assert!(
+            deny_sensitive_tool_path(&home.join(".hsmii/workspaces/agent-chat-t/notes.md")).is_ok(),
+            "AgentChat workspaces live under ~/.hsmii/workspaces and must stay usable"
+        );
+    }
 }
 
 #[cfg(test)]

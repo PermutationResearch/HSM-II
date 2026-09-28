@@ -20,7 +20,7 @@ use futures_util::Stream;
 use futures_util::StreamExt;
 use serde_json::Value;
 
-use super::client::{LlmProvider, Usage};
+use super::client::{anthropic_usage, LlmProvider, PromptTokensDetails, Usage};
 
 /// One chunk from an upstream streaming chat completion.
 #[derive(Clone, Debug)]
@@ -96,6 +96,7 @@ fn usage_from_openai_json(u: &Value) -> Usage {
         prompt_tokens: u["prompt_tokens"].as_u64().unwrap_or(0) as usize,
         completion_tokens: u["completion_tokens"].as_u64().unwrap_or(0) as usize,
         total_tokens: u["total_tokens"].as_u64().unwrap_or(0) as usize,
+        prompt_tokens_details: PromptTokensDetails::from_openai_usage(u),
     }
 }
 
@@ -239,7 +240,7 @@ where
         let mut buf = String::new();
         let mut bytes = std::pin::pin!(bytes);
         let mut model = String::new();
-        let mut input_tokens = 0usize;
+        let mut start_usage = Value::Null;
         let mut output_tokens = 0usize;
         let mut saw_usage = false;
         let mut pending_event: Option<String> = None;
@@ -307,8 +308,8 @@ where
                             if let Some(m) = v["message"]["model"].as_str() {
                                 model = m.to_string();
                             }
-                            if let Some(n) = v["message"]["usage"]["input_tokens"].as_u64() {
-                                input_tokens = n as usize;
+                            if v["message"]["usage"]["input_tokens"].as_u64().is_some() {
+                                start_usage = v["message"]["usage"].clone();
                                 saw_usage = true;
                             }
                         }
@@ -319,11 +320,8 @@ where
                             }
                         }
                         Some("message_stop") => {
-                            let usage = saw_usage.then_some(Usage {
-                                prompt_tokens: input_tokens,
-                                completion_tokens: output_tokens,
-                                total_tokens: input_tokens + output_tokens,
-                            });
+                            let usage = saw_usage
+                                .then(|| anthropic_usage(&start_usage, output_tokens));
                             yield LlmStreamEvent::Done {
                                 model: model.clone(),
                                 usage,
@@ -403,6 +401,7 @@ where
                             prompt_tokens: p,
                             completion_tokens: c,
                             total_tokens: p + c,
+                            ..Default::default()
                         })
                     } else {
                         None

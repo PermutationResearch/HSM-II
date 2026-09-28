@@ -278,6 +278,42 @@ async fn canonical_agent_chat_route_preserves_authority_journals_and_settlement(
     assert_eq!(provider_hits.load(Ordering::SeqCst), 3);
     assert_eq!(requests.len(), 3);
     assert!(requests.iter().all(|request| request["model"] == MODEL));
+
+    // Prompt-vs-wire contract. The system prompt must describe the tool surface the
+    // provider actually receives: AgentChat runs deferred tool discovery, so the
+    // first turn exposes exactly the `tool_search` schema and the prompt has to name
+    // that mechanism. Flipping deferred discovery without updating the prompt fails
+    // here instead of silently stranding the model with no route to any tool.
+    let first_turn_messages = requests[0]["messages"]
+        .as_array()
+        .expect("first provider messages");
+    assert_eq!(
+        first_turn_messages[0]["role"], "system",
+        "the system prompt must lead the first provider request"
+    );
+    let system_prompt = first_turn_messages[0]["content"]
+        .as_str()
+        .expect("system prompt content is text");
+    assert!(
+        system_prompt.contains("`tool_search`"),
+        "AgentChat system prompt must name the deferred discovery tool: {system_prompt}"
+    );
+    assert!(
+        !system_prompt.contains("no separate tool_search tool"),
+        "AgentChat system prompt must not deny the discovery tool the wire exposes: {system_prompt}"
+    );
+    let first_turn_tools: Vec<&str> = requests[0]["tools"]
+        .as_array()
+        .expect("first provider tools array")
+        .iter()
+        .filter_map(|tool| tool["function"]["name"].as_str())
+        .collect();
+    assert_eq!(
+        first_turn_tools,
+        vec!["tool_search"],
+        "deferred discovery must expose exactly the tool_search schema on the first turn"
+    );
+
     let search_message = requests[1]["messages"]
         .as_array()
         .expect("second provider messages")

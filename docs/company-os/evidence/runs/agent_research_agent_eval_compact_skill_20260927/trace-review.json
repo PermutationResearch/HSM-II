@@ -1,0 +1,9 @@
+{
+  "schema": "hsm.agent_research_agent_eval_trace_review.v1",
+  "method": "Inspect saved final answers and tool trajectories against implementation source. This is evaluating-agent review, not an independent human or blinded judge.",
+  "results": [
+    {"case_id": "source_safety", "baseline": "fail", "research": "fail", "reason": "The baseline answered from symbol-preview limits in another module; the research agent used all four actions without a final answer. Neither established the CLI's canonical workspace containment and 24-line/4,000-character excerpt limits."},
+    {"case_id": "declaration_units", "baseline": "fail", "research": "fail", "reason": "The baseline discussed an unrelated binding crate. The research agent cited extractUnits but invented a skipped browser JavaScript binding; the implementation actually filters indented local JavaScript const/let/var bindings."},
+    {"case_id": "openjev_scoring", "baseline": "fail", "research": "pass", "reason": "The baseline inferred an incorrect eight-option/equal-share mechanism from a test. The research agent cited the adapter and correctly reported seven candidates plus a none anchor and probability/(probability+none). Its claim of comparability is stronger than the source comment's 'roughly comparable' qualifier, so it should not be read as calibrated confidence."}
+  ]
+}

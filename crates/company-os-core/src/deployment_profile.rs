@@ -58,7 +58,10 @@ impl CompanyOsDeploymentProfile {
     }
 
     pub const fn requires_approved_analytics_queries(self) -> bool {
-        matches!(self, Self::GovernedAnalytics)
+        // The operational profile keeps its mutation and provider capabilities, but arbitrary
+        // SQL is not one of them: ordinary company tables rely on explicit tenant predicates
+        // rather than universal RLS. Both profiles therefore use the exact approved-query lane.
+        true
     }
 
     /// Whether a model-facing runtime registry may expose this tool.
@@ -85,7 +88,7 @@ mod tests {
         assert_eq!(profile, CompanyOsDeploymentProfile::Operational);
         assert!(profile.permits_operational_mutations());
         assert!(profile.permits_automatic_provider_failover());
-        assert!(!profile.requires_approved_analytics_queries());
+        assert!(profile.requires_approved_analytics_queries());
         assert!(profile.permits_model_tool("bash"));
         assert!(profile.permits_model_tool("company_create_task"));
         assert!(profile.permits_model_tool("company_sql_query"));
@@ -113,6 +116,19 @@ mod tests {
             assert!(
                 !profile.permits_model_tool(forbidden),
                 "Governed Analytics must hide and refuse {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_deployment_profile_requires_approved_analytics_queries() {
+        for profile in [
+            CompanyOsDeploymentProfile::Operational,
+            CompanyOsDeploymentProfile::GovernedAnalytics,
+        ] {
+            assert!(
+                profile.requires_approved_analytics_queries(),
+                "{profile:?} must never expose caller-provided SQL"
             );
         }
     }
