@@ -1,4 +1,4 @@
-use crate::{DevicePaths, POLICY_SCHEMA, harness_runtime::SessionManager, read_policy};
+use crate::{harness_runtime::SessionManager, read_policy, DevicePaths, POLICY_SCHEMA};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{

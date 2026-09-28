@@ -1,6 +1,6 @@
 use crate::{
-    DaemonAction, DevicePaths, built_in_adapters, control_daemon, executable_on_path, read_policy,
-    write_default_policy,
+    built_in_adapters, control_daemon, executable_on_path, read_policy, write_default_policy,
+    DaemonAction, DevicePaths,
 };
 use serde::Serialize;
 use std::{env, fs, process::Command};

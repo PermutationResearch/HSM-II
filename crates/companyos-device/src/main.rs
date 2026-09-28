@@ -1,7 +1,7 @@
 use companyos_device::{
-    DaemonAction, DevicePaths, DoctorSeverity, approved_telemetry_events, built_in_adapters,
-    call_daemon, control_daemon, probe_daemon, read_or_create_device_identity, read_policy,
-    rejected_telemetry_terms, run_doctor,
+    approved_telemetry_events, built_in_adapters, call_daemon, control_daemon, probe_daemon,
+    read_or_create_device_identity, read_policy, rejected_telemetry_terms, run_doctor,
+    DaemonAction, DevicePaths, DoctorSeverity,
 };
 use std::{
     env, fs,
@@ -400,7 +400,11 @@ fn telemetry(paths: &DevicePaths, args: &[String]) -> ExitCode {
     );
     println!(
         "Sink: {}",
-        policy.telemetry.sink.as_deref().unwrap_or("none configured")
+        policy
+            .telemetry
+            .sink
+            .as_deref()
+            .unwrap_or("none configured")
     );
     println!(
         "Local/personal mode is off by default; a company-managed policy visibly selects off, minimal, standard, or diagnostics."

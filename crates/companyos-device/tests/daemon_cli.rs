@@ -401,18 +401,33 @@ fn harness_sessions_get_a_terminal_and_accept_operator_input() {
         String::from_utf8_lossy(&launch.stderr)
     );
     let launch: Value = serde_json::from_slice(&launch.stdout).expect("launch JSON");
-    assert_eq!(launch["transport"], "pty", "interactive adapters get a terminal");
-    let session_id = launch["session_id"].as_str().expect("session id").to_owned();
+    assert_eq!(
+        launch["transport"], "pty",
+        "interactive adapters get a terminal"
+    );
+    let session_id = launch["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
 
     let before = wait_for_event(home.path(), &session_id, "prompt> ");
-    assert!(before.contains("tty:yes"), "child must see a terminal: {before}");
+    assert!(
+        before.contains("tty:yes"),
+        "child must see a terminal: {before}"
+    );
     assert!(
         before.contains("prompt> "),
         "a partial line without a newline must still be emitted: {before}"
     );
 
     let input = companyos(home.path())
-        .args(["harness", "input", &session_id, "hello from the operator", "--json"])
+        .args([
+            "harness",
+            "input",
+            &session_id,
+            "hello from the operator",
+            "--json",
+        ])
         .output()
         .expect("send input");
     assert!(
@@ -423,7 +438,10 @@ fn harness_sessions_get_a_terminal_and_accept_operator_input() {
 
     let after = wait_for_event(home.path(), &session_id, "exited:0");
     assert!(after.contains("got:hello from the operator"), "{after}");
-    assert!(after.contains("exited:0"), "exit is recorded without a further command: {after}");
+    assert!(
+        after.contains("exited:0"),
+        "exit is recorded without a further command: {after}"
+    );
     // The terminal echoes keystrokes as any terminal does; the daemon's own
     // record of the input carries only its size.
     let after: Value = serde_json::from_str(&after).expect("events JSON");

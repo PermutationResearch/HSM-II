@@ -271,7 +271,7 @@ impl Tool for CompanySqlQueryTool {
                 "Execute an exact approved analytical query/version with governed parameters. \
                  Returns only validated typed results plus a canonical receipt; raw SQL is forbidden.",
             Ok(false) => "Read-only SQL on Company OS Postgres (SELECT/WITH/EXPLAIN; row limit + timeout). \
-                          Use company_schema_search/describe first. POST …/schema-catalog/query.",
+                          This compatibility mode is disabled; use an approved query version.",
             Err(_) => "Unavailable: the Company OS deployment profile is invalid and must be corrected.",
         }
     }
@@ -321,9 +321,7 @@ impl Tool for CompanySqlQueryTool {
                 .and_then(Value::as_str)
                 .filter(|value| !value.trim().is_empty())
             else {
-                return ToolOutput::error(
-                    "company_sql_query: query_key required in Governed Analytics",
-                );
+                return ToolOutput::error("company_sql_query: approved query_key required");
             };
             let Some(query_version) = p
                 .get("query_version")
@@ -331,13 +329,11 @@ impl Tool for CompanySqlQueryTool {
                 .filter(|value| *value > 0)
             else {
                 return ToolOutput::error(
-                    "company_sql_query: positive query_version required in Governed Analytics",
+                    "company_sql_query: positive approved query_version required",
                 );
             };
             if p.get("sql").is_some() {
-                return ToolOutput::error(
-                    "company_sql_query: raw SQL forbidden in Governed Analytics",
-                );
+                return ToolOutput::error("company_sql_query: raw SQL is forbidden");
             }
             (
                 json!({

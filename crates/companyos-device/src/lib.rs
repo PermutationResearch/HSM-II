@@ -22,10 +22,10 @@ mod harness_runtime;
 mod pty;
 mod service;
 
-pub use daemon_runtime::{DaemonHealth, DaemonState, call_daemon, probe_daemon, run_daemon};
-pub use doctor::{DoctorCheck, DoctorReport, DoctorSeverity, run_doctor};
+pub use daemon_runtime::{call_daemon, probe_daemon, run_daemon, DaemonHealth, DaemonState};
+pub use doctor::{run_doctor, DoctorCheck, DoctorReport, DoctorSeverity};
 pub use harness_runtime::{HarnessEvent, HarnessSession};
-pub use service::{DaemonAction, control_daemon};
+pub use service::{control_daemon, DaemonAction};
 
 pub const POLICY_SCHEMA: &str = "companyos.device-policy.v1";
 pub const TELEMETRY_SCHEMA: &str = "companyos.telemetry.v1";
@@ -194,7 +194,10 @@ fn device_hostname() -> String {
         // SAFETY: `buffer` is valid for writes of its full length.
         let rc = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) };
         if rc == 0 {
-            let end = buffer.iter().position(|byte| *byte == 0).unwrap_or(buffer.len());
+            let end = buffer
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(buffer.len());
             if let Ok(name) = std::str::from_utf8(&buffer[..end]) {
                 let name = name.trim();
                 if !name.is_empty() {
@@ -360,7 +363,10 @@ impl DevicePolicy {
         if self.telemetry.level != TelemetryLevel::Off && self.telemetry.sink.is_none() {
             return Err("telemetry.sink is required when telemetry.level is not off".into());
         }
-        match (&self.require_company_gateway, self.company_gateway_url.as_deref()) {
+        match (
+            &self.require_company_gateway,
+            self.company_gateway_url.as_deref(),
+        ) {
             (true, None) => {
                 return Err(
                     "company_gateway_url is required when require_company_gateway is true".into(),
@@ -709,7 +715,10 @@ mod tests {
             require_company_gateway: true,
             ..DevicePolicy::default()
         };
-        assert!(policy.validate().unwrap_err().contains("company_gateway_url"));
+        assert!(policy
+            .validate()
+            .unwrap_err()
+            .contains("company_gateway_url"));
         let policy = DevicePolicy {
             require_company_gateway: true,
             company_gateway_url: Some("ftp://gateway".into()),
@@ -740,8 +749,14 @@ mod tests {
             policy.allowed_harnesses.iter().any(|id| id == "devin"),
             "the default allow-list names devin, so only the deny-list can refuse it"
         );
-        assert!(!policy.allows_harness("devin"), "deny-list must override the allow-list");
-        assert!(policy.allows_harness("claude-code"), "unrelated harnesses stay allowed");
+        assert!(
+            !policy.allows_harness("devin"),
+            "deny-list must override the allow-list"
+        );
+        assert!(
+            policy.allows_harness("claude-code"),
+            "unrelated harnesses stay allowed"
+        );
     }
 
     #[test]
@@ -785,11 +800,9 @@ mod tests {
             occurred_at: "2026-01-01T00:00:00Z".into(),
             attributes,
         };
-        assert!(
-            validate_telemetry_event(&event, &TelemetryLevel::Standard)
-                .unwrap_err()
-                .contains("not approved")
-        );
+        assert!(validate_telemetry_event(&event, &TelemetryLevel::Standard)
+            .unwrap_err()
+            .contains("not approved"));
     }
 
     #[test]
