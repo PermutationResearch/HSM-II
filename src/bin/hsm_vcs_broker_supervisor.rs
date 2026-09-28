@@ -91,8 +91,8 @@ fn main() -> anyhow::Result<()> {
     if encoded.0.is_empty() || encoded.0.len() > MAX_REQUEST_BYTES {
         return Err(anyhow!("VCS supervisor request size is invalid"));
     }
-    let value = serde_json::from_slice(&encoded.0)
-        .context("VCS supervisor request is invalid JSON")?;
+    let value =
+        serde_json::from_slice(&encoded.0).context("VCS supervisor request is invalid JSON")?;
     let request = VcsBrokerRequest::from_json(value).map_err(|error| anyhow!(error))?;
 
     let response_stream = connected_stdout()?;
