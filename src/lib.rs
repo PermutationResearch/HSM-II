@@ -313,7 +313,7 @@ pub use dks::{
 };
 
 pub use cass::{
-    context::{ContextManager, ContextSnapshot, RelevanceScorer},
+    context::{ContextManager, ContextSnapshot},
     embedding::{EmbeddingEngine, SimilarityMetric, SkillEmbedding},
     semantic_graph::{EdgeType, SemanticGraph, SkillNode},
     RelatedSkill, SemanticSkillMatch, SkillChain, CASS,

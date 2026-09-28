@@ -18,8 +18,6 @@ pub struct SemanticGraph {
 pub struct SkillNode {
     pub skill_id: String,
     pub embedding: SkillEmbedding,
-    pub usage_count: u64,
-    pub success_rate: f64,
     pub centrality: f64, // PageRank-style importance
 }
 
@@ -58,12 +56,6 @@ impl SemanticGraph {
         let node = SkillNode {
             skill_id: skill.id.clone(),
             embedding,
-            usage_count: skill.usage_count,
-            success_rate: if skill.usage_count > 0 {
-                skill.success_count as f64 / skill.usage_count as f64
-            } else {
-                0.5
-            },
             centrality: 0.0,
         };
 
@@ -160,15 +152,6 @@ impl SemanticGraph {
             .get(skill_id)
             .map(|n| n.centrality)
             .unwrap_or(0.0)
-    }
-
-    /// Boost a skill's importance after successful use
-    pub fn boost_skill(&mut self, skill_id: &str) {
-        if let Some(node) = self.nodes.get_mut(skill_id) {
-            node.success_rate = (node.success_rate * node.usage_count as f64 + 1.0)
-                / (node.usage_count as f64 + 1.0);
-            node.usage_count += 1;
-        }
     }
 
     /// Find a path of skills from start to goal

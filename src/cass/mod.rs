@@ -15,7 +15,7 @@ pub mod context;
 pub mod embedding;
 pub mod semantic_graph;
 
-pub use context::{ContextManager, ContextSnapshot, RelevanceScorer};
+pub use context::{ContextManager, ContextSnapshot};
 pub use embedding::{EmbeddingEngine, SimilarityMetric, SkillEmbedding};
 pub use semantic_graph::{EdgeType, SemanticGraph, SkillNode};
 
@@ -93,10 +93,7 @@ impl CASS {
                 0.5 // Neutral if no context
             };
 
-            // Graph proximity: PageRank-style centrality over the
-            // embedding-similarity graph. Note this is unrelated to prior
-            // success — `SemanticGraph::boost_skill` records success_rate
-            // and usage_count on the node, but centrality never reads them.
+            // Graph proximity: PageRank-style centrality over embedding similarities.
             let graph_score = self.semantic_graph.centrality_score(skill_id);
 
             // Combined score used only for ranking
@@ -209,9 +206,6 @@ impl CASS {
     pub fn record_usage(&mut self, skill_id: &str, success: bool, context: ContextSnapshot) {
         self.context_manager
             .record_usage(skill_id, success, context);
-        if success {
-            self.semantic_graph.boost_skill(skill_id);
-        }
     }
 
     /// Persist CASS state to RooDB
