@@ -3,7 +3,7 @@
  *
  * FreeFlow-inspired operator dictation for Company OS agent-chat:
  * - JSON body with `transcript` (browser STT), or
- * - multipart form with `audio` (Groq whisper STT fallback)
+ * - multipart form with `audio` (local Parakeet Redux by default, or configured Groq STT)
  * - optional Ollama cleanup with company vocabulary
  */
 import { NextRequest, NextResponse } from "next/server";
@@ -15,7 +15,7 @@ import { asObject } from "@/app/lib/runtime-contract";
 import { isStringValue } from "@/app/lib/json-value";
 import type { JsonObject } from "@/app/lib/json-value";
 
-export const maxDuration = 60;
+export const maxDuration = 180;
 
 const MAX_DICTATION_REQUEST_BYTES = 32 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024;

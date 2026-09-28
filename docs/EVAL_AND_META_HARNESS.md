@@ -247,6 +247,56 @@ meta_harness.py / evaluate_turn.py
 
 That path is now implemented for live Company OS agent-chat observations. It remains **review-only** until a later integration safely maps approved deltas into the runtime prompt policy, skill dispatch, context/memory policy, or worker loop guards.
 
+The current refiner artifact chooses one primary failure signature and emits at
+most one proposed change. When the source result includes its prompt and company
+identity, it also emits one trace/run-linked
+`hsm.company_os.sdk_eval_experiment.v1` draft. The draft is not runnable until
+an operator adds expected-state or deterministic KPI assertions. The
+meta-harness converts the draft into eval-pack YAML for review. Other
+patch surfaces in the delta are explicitly deferred, so one failing window does
+not fan out into unrelated edits.
+
+Filled deltas preserve the single-surface selection. A candidate-local proposal
+requires a passing paired runtime release report, candidate and baseline
+RuntimePolicy bytes that match the observed policy digests, a complete governed
+child-run report, and independent PR review evidence from two distinct
+reviewers. `--approved-by` is rejected; authenticated Company OS governance
+handles verification, human review, held-out/canary evidence, and activation.
+The review schema requires every
+finding to be closed with evidence or rejected with a reason and evidence. A
+fixed finding must include a passing test's argv command, exit code, captured
+output and SHA-256 digest, all bound to the reviewed PR head commit. Re-run
+review on the final tested head before preparing promotion evidence.
+
+When fixing a finding changes the PR head, finalize that round with
+`company_os_harness_review.py finalize --repo .`, then rerun independent
+reviewers on the new HEAD with `run --prior-review-report <previous-report>`.
+The final report carries the earlier resolved findings, and the promotion gate
+checks that their tested commits are ancestors of the paired candidate head.
+
+Trace-derived SDK experiments carry observed tool sequences and KPI evidence
+into the refiner prompt. In LLM mode, the refiner may propose `expected_tools`,
+an end-state, and deterministic state assertions only when those facts are
+supported by trace evidence; the proposal remains a draft for human curation.
+`company_eval_experiment_to_pack.py` turns expected tools into deterministic
+tool-sequence checks, and the voice-scenario converter refuses cases without
+an end-state rubric and deterministic KPI. Trace-derived SDK experiments can be converted to reviewed eval packs and then
+to scenario fixtures with semantic judge criteria and deterministic end-state
+KPIs. `company_os_voice_eval_matrix.py` runs each fixture through the cascaded
+Company OS path or configured speech-to-speech caller adapter, saving
+digest-bound traces, scorer evidence, and results. The paired gate compares
+every scenario across both runtimes and against the baseline. Provider-specific
+speech-to-speech transport is supplied through
+`HSM_SPEECH_TO_SPEECH_CALLER_COMMAND`.
+
+`company_os_harness_review.py run` launches independent reviewer commands
+against the same frozen PR diff and candidate RuntimePolicy JSON. `finalize`
+refuses unresolved findings and emits the report checked by the review gate.
+`company_os_promote_delta.py` writes an inert local proposal. Submit it with
+`company_os_promote_runtime_policy.py --harness-proposal --post` to create a
+review-only RuntimePolicyDelta; the server's separate authenticated verifier,
+reviewer, held-out/canary, rollback, and activation gates remain required.
+
 | Symbol | Suggested value | Meaning |
 |--------|-----------------|--------|
 | **W** | **10** | Warm-up lines: accumulate τ only; **no** Refiner (enough records for tool names / errors to appear). |

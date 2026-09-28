@@ -99,6 +99,23 @@ run_eval_release_matrix() {
     --json
 }
 
+run_paired_voice_release_matrix() {
+  local candidate="${HSM_PAIRED_RUNTIME_RELEASE_CANDIDATE:-}"
+  local baseline="${HSM_PAIRED_RUNTIME_RELEASE_BASELINE:-}"
+  if [[ -z "$candidate" || -z "$baseline" ]]; then
+    printf '%s\n' \
+      "error: paired voice runtime evidence is required; set HSM_PAIRED_RUNTIME_RELEASE_CANDIDATE and HSM_PAIRED_RUNTIME_RELEASE_BASELINE to hsm.paired_runtime_release_bundle.v1 artifacts" >&2
+    return 1
+  fi
+  . "$ROOT/scripts/meta-harness/ensure_venv.sh"
+  local python
+  python="$(meta_harness_python "$ROOT")"
+  "$python" "$ROOT/scripts/meta-harness/paired_runtime_release_gate.py" \
+    --candidate "$candidate" \
+    --baseline "$baseline" \
+    --json
+}
+
 # The Gestion Velora board-minutes lighthouse is the reference pack's
 # independent evidence. The scorecard tool never infers a missing measurement,
 # so this gate can only pass on operator-collected result records; pointing it
@@ -177,6 +194,9 @@ run_step "Mutation-auth inventory" \
 
 run_step "Fixed-budget eval release matrix" \
   run_eval_release_matrix
+
+run_step "Paired voice runtime release matrix" \
+  run_paired_voice_release_matrix
 
 run_step "Velora lighthouse evidence" \
   run_velora_lighthouse

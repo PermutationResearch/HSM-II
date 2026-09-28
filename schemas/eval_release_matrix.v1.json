@@ -19,6 +19,7 @@
   "properties": {
     "schema_version": { "const": "hsm.eval_release_matrix.v1" },
     "candidate_id": { "type": "string", "minLength": 1 },
+    "runtime_mode": { "enum": ["speech_to_speech", "cascaded"] },
     "generated_at": { "type": "string", "format": "date-time" },
     "provenance": { "$ref": "#/$defs/provenance" },
     "matrix": { "$ref": "#/$defs/matrix" },

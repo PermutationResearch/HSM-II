@@ -23,7 +23,7 @@ manual paste and the in-browser mic path are first-class fallbacks.
 
 ## FluidVoice in-console dictation (browser)
 
-**Flow:** browser STT (Web Speech API) or Groq whisper → optional Ollama cleanup (FreeFlow-style prompt) → append to composer.
+**Flow:** browser STT (Web Speech API) or local Moondream Parakeet Redux → optional Ollama cleanup (FreeFlow-style prompt) → append to composer.
 
 | Step | Component |
 |------|-----------|
@@ -32,17 +32,27 @@ manual paste and the in-browser mic path are first-class fallbacks.
 | API | `POST /api/operator-dictation` |
 | Cleanup | `web/company-console/app/lib/operator-dictation-server.ts` → Ollama `/api/chat` |
 
+Install `ffmpeg` and the optional Python dependency in the runtime's Python environment:
+
+```bash
+python3 -m pip install -r web/company-console/scripts/requirements-parakeet-redux.txt
+```
+
+The first local inference downloads about 178 MB of weights from Hugging Face.
+Use `HSM_PARKEET_PYTHON=/path/to/python` to select another Python environment
+or `HSM_PARKEET_DEVICE=cpu|mps|cuda` to select a device.
+
 **Env (Next / `.env`):**
 
 ```bash
-# Optional — server STT when browser SpeechRecognition is unavailable
-GROQ_API_KEY=gsk_...
+HSM_DICTATION_STT_PROVIDER=parakeet-redux
 
 # Defaults: cleanup on, Ollama at OLLAMA_URL, model = HSM_AGENT_CHAT_MODEL
 HSM_DICTATION_CLEANUP=1
 HSM_DICTATION_CLEANUP_MODEL=<explicit-installed-local-model>
 HSM_DICTATION_STT_MODEL=whisper-large-v3
 HSM_DICTATION_GROQ_BASE_URL=https://api.groq.com/openai/v1
+# Optional hosted fallback: set HSM_DICTATION_STT_PROVIDER=groq and GROQ_API_KEY
 ```
 
 With Company OS up (`bash scripts/company-os-up.sh`), click **Dictate with FluidVoice** in agent-chat, speak, click again to stop. Cleaned text lands in the message box; send as usual.
@@ -75,9 +85,11 @@ bash scripts/ollama-pull-chat-model.sh
 
 Use the same stack as agent-chat: `config/qwen3-ollama.env`.
 
-### 3. STT (Groq default in FreeFlow)
+### 3. STT (FreeFlow or local Company OS)
 
-FreeFlow defaults to **Groq** for whisper STT. Use a [Groq API key](https://groq.com/) in FreeFlow settings, or configure another OpenAI-compatible transcription endpoint.
+FreeFlow itself may use its configured provider. Company Console's server audio path defaults to **Parakeet Redux**, a local ASR model run through Moondream Photon. It is transcription only; AgentChat remains responsible for conversation and task execution. The model supports 25 languages and is CC-BY-4.0. For details, see [the model card](https://huggingface.co/moondream/parakeet-redux).
+
+The Company Console server needs `ffmpeg` and `moondream>=2.4.0`. Install the optional dependency with `python3 -m pip install -r web/company-console/scripts/requirements-parakeet-redux.txt`. The first audio request downloads about 178 MB of model weights into the Hugging Face cache. `HSM_PARKEET_DEVICE` may be `cpu`, `mps`, or `cuda`; leave it unset for Photon device selection. To use Groq instead, set `HSM_DICTATION_STT_PROVIDER=groq` and `GROQ_API_KEY`.
 
 ### 4. Import Company OS vocabulary
 
@@ -119,7 +131,7 @@ FreeFlow reads nearby app context so task titles, persona names, and visible UI 
 }
 ```
 
-**Multipart** (server STT via Groq):
+**Multipart** (server STT via Parakeet Redux by default, or Groq when configured):
 
 - `companyId`, `audio` (webm), optional `persona`, `taskTitle`, `context`
 
@@ -143,10 +155,10 @@ Query: `companyId` (required), `format=text` (optional plain list).
 ## Privacy
 
 - **FreeFlow (macOS):** no FreeFlow server; only your STT/LLM providers see audio/text.
-- **In-console dictation:** audio stays in-browser unless MediaRecorder fallback posts to Next → Groq; cleanup calls local Ollama when enabled.
+- **In-console dictation:** browser-recognized transcripts stay in-browser. MediaRecorder audio is sent to the Company Console server, normalized locally with ffmpeg, transcribed by local Parakeet Redux by default (or Groq if configured), and removed from its temporary directory after processing. Cleanup calls local Ollama when enabled. The first Parakeet Redux use fetches model weights from Hugging Face.
 
 ---
 
 ## License note
 
-Cleanup prompt adapted from [zachlatta/freeflow](https://github.com/zachlatta/freeflow) (MIT). Company OS integration code is part of this repo.
+Cleanup prompt adapted from [zachlatta/freeflow](https://github.com/zachlatta/freeflow) (MIT). Parakeet Redux weights are [CC-BY-4.0](https://huggingface.co/moondream/parakeet-redux). Company OS integration code is part of this repo.

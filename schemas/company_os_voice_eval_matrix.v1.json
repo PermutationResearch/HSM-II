@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsmii.local/schemas/company_os_voice_eval_matrix.v1.json",
+  "title": "Company OS paired voice scenario evaluation matrix",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "candidate_id", "runtime_mode", "generated_at", "provenance", "thresholds", "scenarios"],
+  "properties": {
+    "schema_version": { "const": "hsm.company_os.voice_eval_matrix.v1" },
+    "candidate_id": { "type": "string", "minLength": 1 },
+    "runtime_mode": { "enum": ["speech_to_speech", "cascaded"] },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "provenance": { "$ref": "#/$defs/provenance" },
+    "thresholds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["minimum_score", "minimum_deterministic_score", "minimum_judge_score", "maximum_score_drop"],
+      "properties": {
+        "minimum_score": { "type": "number", "minimum": 0, "maximum": 1 },
+        "minimum_deterministic_score": { "type": "number", "minimum": 0, "maximum": 1 },
+        "minimum_judge_score": { "type": "number", "minimum": 0, "maximum": 1 },
+        "maximum_score_drop": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "scenarios": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/scenario" }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["git_commit", "harness_digest", "task_pack_digest", "runner_version", "active_runtime_policy_digest"],
+      "properties": {
+        "git_commit": { "type": "string", "pattern": "^[a-f0-9]{40,64}$" },
+        "harness_digest": { "$ref": "#/$defs/sha256" },
+        "task_pack_digest": { "$ref": "#/$defs/sha256" },
+        "runner_version": { "type": "string", "minLength": 1 },
+        "active_runtime_policy_digest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" }
+      }
+    },
+    "artifact_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scenario_id", "scenario_sha256", "scenario_artifact", "active_runtime_policy_digest", "result_artifact", "trace_artifact", "trace_sha256", "outcome", "score", "finalized", "tool_calls", "latency_s", "kpi_evidence", "judge_provenance"],
+      "properties": {
+        "scenario_id": { "type": "string", "minLength": 1 },
+        "scenario_sha256": { "$ref": "#/$defs/sha256" },
+        "scenario_artifact": { "$ref": "#/$defs/artifact_ref" },
+        "audio_fixture_artifact": { "$ref": "#/$defs/artifact_ref" },
+        "active_runtime_policy_digest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+        "input_audio_sha256": { "$ref": "#/$defs/sha256" },
+        "result_artifact": { "$ref": "#/$defs/artifact_ref" },
+        "trace_artifact": { "$ref": "#/$defs/artifact_ref" },
+        "trace_sha256": { "$ref": "#/$defs/sha256" },
+        "outcome": { "enum": ["success", "failure"] },
+        "score": { "type": "number", "minimum": 0, "maximum": 1 },
+        "finalized": { "type": "boolean" },
+        "tool_calls": { "type": "integer", "minimum": 0 },
+        "latency_s": { "type": "number", "minimum": 0 },
+        "stt_provider": { "type": "string", "minLength": 1 },
+        "stt_model": { "type": "string", "minLength": 1 },
+        "kpi_evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "category", "score"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "category": { "enum": ["deterministic", "semantic"] },
+              "score": { "type": "number", "minimum": 0, "maximum": 1 }
+            }
+          }
+        },
+        "judge_provenance": { "type": "object" },
+        "error": { "type": "string" }
+      }
+    }
+  }
+}

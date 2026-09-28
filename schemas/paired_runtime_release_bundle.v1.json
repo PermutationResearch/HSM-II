@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsmii.local/schemas/paired_runtime_release_bundle.v1.json",
+  "title": "Company OS paired runtime release bundle",
+  "description": "Digest-bound candidate and baseline eval-release matrices for both speech-to-speech and cascaded voice runtimes.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "bundle_role", "candidate_id", "generated_at", "task_pack_digest", "runtimes"],
+  "properties": {
+    "schema_version": { "const": "hsm.paired_runtime_release_bundle.v1" },
+    "bundle_role": { "enum": ["candidate", "baseline"] },
+    "candidate_id": { "type": "string", "minLength": 1 },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "task_pack_digest": { "$ref": "#/$defs/sha256" },
+    "runtimes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["speech_to_speech", "cascaded"],
+      "properties": {
+        "speech_to_speech": { "$ref": "#/$defs/pair" },
+        "cascaded": { "$ref": "#/$defs/pair" }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "artifact_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "pair": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["matrix"],
+      "properties": {
+        "matrix": { "$ref": "#/$defs/artifact_ref" }
+      }
+    }
+  }
+}

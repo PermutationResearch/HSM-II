@@ -90,7 +90,7 @@ export function useOperatorDictation(options: UseOperatorDictationOptions) {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaChunksRef = useRef<BlobPart[]>([]);
   const browserFinalRef = useRef("");
-  const modeRef = useRef<"browser" | "media">("browser");
+  const modeRef = useRef<"browser" | "media">("media");
 
   const reportError = useCallback(
     (message: string) => {
@@ -214,10 +214,16 @@ export function useOperatorDictation(options: UseOperatorDictationOptions) {
     modeRef.current = "media";
     mediaChunksRef.current = [];
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-      ? "audio/webm;codecs=opus"
-      : "audio/webm";
-    const recorder = new MediaRecorder(stream, { mimeType: mime });
+    let recorder: MediaRecorder;
+    try {
+      const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : MediaRecorder.isTypeSupported("audio/mp4") ? "audio/mp4" : "";
+      recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    } catch (error) {
+      stream.getTracks().forEach((track) => track.stop());
+      throw error;
+    }
     mediaRecorderRef.current = recorder;
     recorder.ondataavailable = (ev) => {
       if (ev.data.size > 0) mediaChunksRef.current.push(ev.data);
@@ -276,9 +282,10 @@ export function useOperatorDictation(options: UseOperatorDictationOptions) {
   const startListening = useCallback(async () => {
     if (disabled || listening || processing) return;
     try {
-      const started = startBrowserRecognition();
-      if (!started) {
+      if (typeof MediaRecorder !== "undefined" && typeof navigator.mediaDevices !== "undefined") {
         await startMediaRecording();
+      } else if (!startBrowserRecognition()) {
+        throw new Error("Microphone capture is not available in this browser.");
       }
     } catch (error) {
       setListening(false);

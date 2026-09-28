@@ -357,6 +357,7 @@ def _validate_sample(
     budget: dict[str, Any],
     evaluation: GateEvaluation,
     label: str,
+    runtime_mode: Any,
     bundle: ArtifactBundle,
     result_schema: dict[str, Any],
     cost_schema: dict[str, Any],
@@ -397,6 +398,8 @@ def _validate_sample(
         "model_config_digest": cell.get("model_config_digest"),
         "provenance": matrix_provenance,
     }
+    if runtime_mode is not None:
+        expected_bindings["runtime_mode"] = runtime_mode
     valid = True
     for field, expected in expected_bindings.items():
         if result.get(field) != expected:
@@ -582,6 +585,7 @@ def _validate_cells(
                 budget,
                 evaluation,
                 label,
+                document.get("runtime_mode"),
                 bundle,
                 result_schema,
                 cost_schema,

@@ -2,7 +2,7 @@
 
 use axum::{
     body::Body,
-    extract::{Extension, Path, Query, State},
+    extract::{DefaultBodyLimit, Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::Response,
     routing::{get, post},
@@ -21,7 +21,10 @@ use super::{db_err, no_db};
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
-        .route("/api/company/blob-store", post(post_blob_store))
+        .route(
+            "/api/company/blob-store",
+            post(post_blob_store).layer(DefaultBodyLimit::max(24 * 1024 * 1024)),
+        )
         .route(
             "/api/company/companies/:company_id/blob-artifacts",
             get(list_blob_artifacts),
@@ -260,6 +263,8 @@ struct ListBlobQuery {
     #[serde(default)]
     artifact_type: Option<String>,
     #[serde(default)]
+    artifact_id: Option<Uuid>,
+    #[serde(default)]
     limit: Option<i64>,
 }
 
@@ -276,11 +281,12 @@ pub(crate) const LIST_BLOB_ARTIFACTS_SQL: &str = r#"SELECT row_to_json(b)::jsonb
            FROM company_blob_artifacts b
            WHERE b.company_id = $1
              AND ($2::text = '' OR b.artifact_type = $2)
+             AND ($3::uuid IS NULL OR b.id = $3)
              AND COALESCE(
                    b.created_at > company_retention_cutoff($1, 'artifacts'),
                    TRUE)
            ORDER BY b.created_at DESC
-           LIMIT $3"#;
+           LIMIT $4"#;
 
 async fn list_blob_artifacts(
     State(st): State<ConsoleState>,
@@ -305,6 +311,7 @@ async fn list_blob_artifacts(
     let rows = sqlx::query_scalar::<_, SqlxJson<Value>>(LIST_BLOB_ARTIFACTS_SQL)
         .bind(company_id)
         .bind(q.artifact_type.as_deref().unwrap_or(""))
+        .bind(q.artifact_id)
         .bind(limit)
         .fetch_all(&mut *tx)
         .await
@@ -460,6 +467,7 @@ mod tests {
         let rows = sqlx::query_scalar::<_, SqlxJson<Value>>(LIST_BLOB_ARTIFACTS_SQL)
             .bind(company_id)
             .bind("")
+            .bind(None::<Uuid>)
             .bind(500_i64)
             .fetch_all(pool)
             .await

@@ -1,0 +1,2 @@
+# Local Parakeet Redux inference through Moondream Photon.
+moondream>=2.4.0,<3

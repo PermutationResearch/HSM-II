@@ -1,6 +1,6 @@
 /**
  * FreeFlow-inspired operator dictation for Company OS agent-chat.
- * Pipeline: STT (Groq whisper or browser-provided transcript) → optional Ollama cleanup.
+ * Pipeline: STT (local Parakeet Redux, Groq, or browser transcript) → optional Ollama cleanup.
  * @see config/FREEFLOW_COMPANY_OS.md
  */
 
@@ -8,6 +8,12 @@ import { UPSTREAM, readTextCapped, safeFetch } from "@/app/lib/agent-chat-server
 import { createStructuredLogger } from "@/app/lib/structured-logger";
 import { asObject } from "@/app/lib/runtime-contract";
 import { isStringValue } from "@/app/lib/json-value";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 
 const log = createStructuredLogger("operator-dictation");
 
@@ -49,13 +55,15 @@ const DEFAULT_CLEANUP_MODEL =
   process.env.OLLAMA_MODEL?.trim() ||
   "qwen3.5:4b";
 
-export type DictationSttProvider = "groq" | "browser" | "none";
+export type DictationSttProvider = "parakeet-redux" | "groq" | "browser" | "none";
+const execFileAsync = promisify(execFile);
 
 export function readDictationSttProvider(): DictationSttProvider {
-  const raw = (process.env.HSM_DICTATION_STT_PROVIDER ?? "auto").trim().toLowerCase();
+  const raw = (process.env.HSM_DICTATION_STT_PROVIDER ?? "parakeet-redux").trim().toLowerCase();
+  if (raw === "parakeet-redux" || raw === "parakeet") return "parakeet-redux";
   if (raw === "groq") return "groq";
   if (raw === "browser" || raw === "none") return raw;
-  return process.env.GROQ_API_KEY?.trim() ? "groq" : "browser";
+  return "parakeet-redux";
 }
 
 export function dictationCleanupEnabled(): boolean {
@@ -236,6 +244,67 @@ export async function transcribeAudioWithGroq(params: {
   return (isStringValue(json?.text) ? json.text : "").trim();
 }
 
+/** Run Moondream Photon locally; the model weights stay on this machine. */
+async function runParakeetRedux(params: {
+  audio: Buffer;
+}): Promise<string> {
+  const scriptPath = process.env.HSM_PARKEET_RUNNER_PATH?.trim() || [
+    resolve(process.cwd(), "scripts/parakeet-redux-stt.py"),
+    resolve(process.cwd(), "web/company-console/scripts/parakeet-redux-stt.py"),
+  ].find(existsSync);
+  if (!scriptPath) throw new Error("Parakeet Redux runner is missing from the Company Console deployment.");
+  const workDir = await mkdtemp(join(tmpdir(), "company-os-parakeet-"));
+  const sourcePath = join(workDir, "input-audio");
+  const wavPath = join(workDir, "input.wav");
+  const python = process.env.HSM_PARKEET_PYTHON?.trim() || process.env.HSM_PYTHON?.trim() || "python3";
+  const timeout = Number(process.env.HSM_DICTATION_STT_TIMEOUT_MS ?? 120_000);
+
+  try {
+    await writeFile(sourcePath, params.audio, { mode: 0o600, flag: "wx" });
+    await execFileAsync(process.env.HSM_FFMPEG_PATH?.trim() || "ffmpeg", [
+      "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", sourcePath,
+      "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath,
+    ], { timeout, maxBuffer: 64 * 1024, windowsHide: true });
+    const { stdout } = await execFileAsync(python, [scriptPath, wavPath], {
+      timeout,
+      maxBuffer: 64 * 1024,
+      windowsHide: true,
+      env: process.env,
+    });
+    const payload = JSON.parse(stdout) as unknown;
+    const transcript = typeof payload === "object" && payload !== null && "text" in payload
+      ? (payload as { text?: unknown }).text
+      : undefined;
+    if (typeof transcript !== "string" || !transcript.trim()) {
+      throw new Error("Parakeet Redux returned an empty transcript.");
+    }
+    return transcript.trim();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    const stderr = typeof error === "object" && error !== null && "stderr" in error
+      ? String((error as { stderr?: unknown }).stderr ?? "")
+      : "";
+    const diagnostic = `${detail}\n${stderr}`;
+    if (diagnostic.includes("ENOENT") && diagnostic.includes("ffmpeg")) {
+      throw new Error("Parakeet Redux audio input needs ffmpeg. Install ffmpeg or select another HSM_DICTATION_STT_PROVIDER.");
+    }
+    if (diagnostic.includes("No module named 'moondream'") || diagnostic.includes("Install moondream")) {
+      throw new Error("Parakeet Redux needs moondream 2.4 or later in HSM_PARKEET_PYTHON (see config/FREEFLOW_COMPANY_OS.md).");
+    }
+    throw new Error(`Parakeet Redux transcription failed: ${diagnostic.slice(0, 500)}`);
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+}
+
+let parakeetInferenceQueue = Promise.resolve();
+
+export function transcribeAudioWithParakeetRedux(params: { audio: Buffer }): Promise<string> {
+  const result = parakeetInferenceQueue.then(() => runParakeetRedux(params));
+  parakeetInferenceQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
+
 export async function processOperatorDictation(params: {
   companyId: string;
   transcript?: string;
@@ -247,29 +316,37 @@ export async function processOperatorDictation(params: {
   persona?: string;
   taskTitle?: string;
   skipCleanup?: boolean;
-}): Promise<{ transcript: string; rawTranscript: string; cleaned: boolean; sttProvider: string }> {
+}): Promise<{ transcript: string; rawTranscript: string; cleaned: boolean; sttProvider: string; sttModel: string }> {
   let raw = (params.transcript ?? "").trim();
   const configuredProvider = readDictationSttProvider();
   let sttProvider: DictationSttProvider = raw ? "browser" : configuredProvider;
+  let sttModel = raw ? "browser-provided" : "none";
 
   if (!raw && params.audio?.length) {
-    if (configuredProvider !== "groq") {
-      throw new Error(
-        configuredProvider === "none"
-          ? "Server speech-to-text is disabled by HSM_DICTATION_STT_PROVIDER=none."
-          : "Server audio transcription requires HSM_DICTATION_STT_PROVIDER=groq or browser SpeechRecognition transcript input.",
-      );
+    if (configuredProvider === "none" || configuredProvider === "browser") {
+      throw new Error(configuredProvider === "none"
+        ? "Server speech-to-text is disabled by HSM_DICTATION_STT_PROVIDER=none."
+        : "Server audio transcription is disabled for browser-only STT; send a browser transcript or configure a server provider.");
     }
-    sttProvider = "groq";
-    raw = await transcribeAudioWithGroq({
-      audio: params.audio,
-      fileName: params.audioFileName ?? "dictation.webm",
-      mimeType: params.audioMimeType,
-    });
+    if (configuredProvider === "parakeet-redux") {
+      sttProvider = "parakeet-redux";
+      sttModel = process.env.HSM_PARKEET_MODEL?.trim() || "moondream/parakeet-redux";
+      raw = await transcribeAudioWithParakeetRedux({
+        audio: params.audio,
+      });
+    } else {
+      sttProvider = "groq";
+      sttModel = process.env.HSM_DICTATION_STT_MODEL?.trim() || "whisper-large-v3";
+      raw = await transcribeAudioWithGroq({
+        audio: params.audio,
+        fileName: params.audioFileName ?? "dictation.webm",
+        mimeType: params.audioMimeType,
+      });
+    }
   }
 
   if (!raw) {
-    return { transcript: "", rawTranscript: "", cleaned: false, sttProvider };
+    return { transcript: "", rawTranscript: "", cleaned: false, sttProvider, sttModel };
   }
 
   const vocabulary = await fetchCompanyDictationVocabulary(params.companyId);
@@ -279,7 +356,7 @@ export async function processOperatorDictation(params: {
   const context = contextParts.filter(Boolean).join("\n");
 
   if (params.skipCleanup || !dictationCleanupEnabled()) {
-    return { transcript: raw, rawTranscript: raw, cleaned: false, sttProvider };
+    return { transcript: raw, rawTranscript: raw, cleaned: false, sttProvider, sttModel };
   }
 
   try {
@@ -294,9 +371,10 @@ export async function processOperatorDictation(params: {
       rawTranscript: raw,
       cleaned: Boolean(cleaned && cleaned !== raw),
       sttProvider,
+      sttModel,
     };
   } catch (error) {
     log.warn("cleanup_failed_returning_raw_stt", { error: String(error) });
-    return { transcript: raw, rawTranscript: raw, cleaned: false, sttProvider };
+    return { transcript: raw, rawTranscript: raw, cleaned: false, sttProvider, sttModel };
   }
 }

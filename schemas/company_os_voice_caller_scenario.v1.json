@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsmii.local/schemas/company_os_voice_caller_scenario.v1.json",
+  "title": "Company OS voice caller scenario fixture",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "case_id", "company_id", "persona"],
+  "oneOf": [
+    { "required": ["transcript"], "not": { "required": ["audio_fixture"] } },
+    { "required": ["audio_fixture"], "not": { "required": ["transcript"] } }
+  ],
+  "properties": {
+    "schema_version": { "const": "hsm.company_os.voice_caller_scenario.v1" },
+    "case_id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$" },
+    "company_id": { "type": "string", "minLength": 1 },
+    "persona": { "type": "string", "minLength": 1 },
+    "caller_id": { "type": "string", "maxLength": 240 },
+    "phone_call_id": { "type": "string", "maxLength": 240 },
+    "transcript": { "type": "string", "minLength": 1, "maxLength": 50000 },
+    "audio_fixture": { "type": "string", "minLength": 1 },
+    "context": { "type": "string", "maxLength": 10000 },
+    "judge_rubric": { "type": "string", "minLength": 1, "maxLength": 12000 },
+    "expected": { "type": "string", "maxLength": 12000 },
+    "kpis": { "type": "object" },
+    "process_weight": { "type": "number", "minimum": 0, "maximum": 1 },
+    "kpi_weight": { "type": "number", "minimum": 0, "maximum": 1 }
+  }
+}

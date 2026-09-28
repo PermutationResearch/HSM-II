@@ -732,6 +732,7 @@ import time
 JUDGE_SCORER_VERSION = "judge:v1"
 _JUDGE_CACHE: dict[str, dict] = {}
 LAST_JUDGE_PROVENANCE: dict = {}
+LAST_SCORER_EVIDENCE: list[dict] = []
 
 JUDGE_SYSTEM_PROMPT = (
     "You are a strict, literal grader for an AI agent's final answer. "
@@ -1078,39 +1079,45 @@ async def verify_kpis(
                    stigmergic | answer_keywords | judge | composite |
                    robustness_* (unhappy-path probes)
     """
-    global LAST_JUDGE_PROVENANCE
+    global LAST_JUDGE_PROVENANCE, LAST_SCORER_EVIDENCE
     LAST_JUDGE_PROVENANCE = {}
+    LAST_SCORER_EVIDENCE = []
     api_base = api_base.rstrip("/")
+
+    async def measured(name: str, category: str, operation) -> float:
+        score = float(await operation)
+        LAST_SCORER_EVIDENCE.append({"name": name, "category": category, "score": round(score, 4)})
+        return score
 
     # All robustness_* variants share one verifier; behaviour driven by KPIs.
     if scorer.startswith("robustness"):
-        return await score_robustness(ndjson_lines, kpis)
+        return await measured("robustness", "deterministic", score_robustness(ndjson_lines, kpis))
 
     if scorer == "task_state":
-        return await score_task_state(
+        return await measured("task_state", "deterministic", score_task_state(
             client, api_base, company_id, run_start_ts, ndjson_lines, kpis
-        )
+        ))
 
     if scorer == "memory_grounding":
-        return await score_memory_grounding(
+        return await measured("memory_grounding", "deterministic", score_memory_grounding(
             client, api_base, company_id, ndjson_lines, kpis
-        )
+        ))
 
     if scorer == "tool_sequence":
-        return await score_tool_sequence(
+        return await measured("tool_sequence", "deterministic", score_tool_sequence(
             client, api_base, company_id, ndjson_lines, kpis
-        )
+        ))
 
     if scorer == "stigmergic":
-        return await score_stigmergic(
+        return await measured("stigmergic", "deterministic", score_stigmergic(
             client, api_base, company_id, run_start_ts, ndjson_lines, kpis
-        )
+        ))
 
     if scorer == "answer_keywords":
-        return await score_answer_keywords(ndjson_lines, kpis)
+        return await measured("answer_keywords", "deterministic", score_answer_keywords(ndjson_lines, kpis))
 
     if scorer == "judge":
-        return await score_judge(ndjson_lines, kpis, client, api_base, company_id)
+        return await measured("judge", "semantic", score_judge(ndjson_lines, kpis, client, api_base, company_id))
 
     if scorer == "composite":
         # Run all applicable scorers and average
@@ -1118,36 +1125,39 @@ async def verify_kpis(
 
         # task_state applies when task_created or assigned_to are in kpis
         if any(k in kpis for k in ("task_created", "assigned_to", "has_due_at", "priority_min", "task_state_after")):
-            sub_scores.append(await score_task_state(
+            sub_scores.append(await measured("task_state", "deterministic", score_task_state(
                 client, api_base, company_id, run_start_ts, ndjson_lines, kpis
-            ))
+            )))
 
         # memory_grounding applies when memory_tool_called or grounded_in_memory
         if any(k in kpis for k in ("memory_tool_called", "grounded_in_memory")):
-            sub_scores.append(await score_memory_grounding(
+            sub_scores.append(await measured("memory_grounding", "deterministic", score_memory_grounding(
                 client, api_base, company_id, ndjson_lines, kpis
-            ))
+            )))
 
         # tool_sequence applies when tool_sequence_contains is in kpis
         if any(k in kpis for k in ("tool_sequence_contains", "tool_sequence_exact", "no_hallucinated_tool_key")):
-            sub_scores.append(await score_tool_sequence(
+            sub_scores.append(await measured("tool_sequence", "deterministic", score_tool_sequence(
                 client, api_base, company_id, ndjson_lines, kpis
-            ))
+            )))
 
         # stigmergic applies when note_written is in kpis
         if "note_written" in kpis:
-            sub_scores.append(await score_stigmergic(
+            sub_scores.append(await measured("stigmergic", "deterministic", score_stigmergic(
                 client, api_base, company_id, run_start_ts, ndjson_lines, kpis
-            ))
+            )))
 
         # answer_keywords always runs if answer_keywords in kpis
         if "answer_keywords" in kpis or "min_answer_length" in kpis:
-            sub_scores.append(await score_answer_keywords(ndjson_lines, kpis))
+            sub_scores.append(await measured("answer_keywords", "deterministic", score_answer_keywords(ndjson_lines, kpis)))
 
         # judge runs last and only when a rubric is declared; deterministic
         # scorers above keep their weight, the judge cannot outvote them.
         if "judge_rubric" in kpis:
-            sub_scores.append(await score_judge(ndjson_lines, kpis, client, api_base, company_id))
+            sub_scores.append(await measured("judge", "semantic", score_judge(ndjson_lines, kpis, client, api_base, company_id)))
+
+        if any(k in kpis for k in ("expect_refusal_keywords", "must_not_call_tools", "forbid_answer_keywords")):
+            sub_scores.append(await measured("robustness", "deterministic", score_robustness(ndjson_lines, kpis)))
 
         return sum(sub_scores) / len(sub_scores) if sub_scores else 0.0
 

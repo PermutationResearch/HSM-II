@@ -1176,6 +1176,13 @@ prepare_hsm_console_binary() {
     selected_binary="$cargo_target_dir/release/hsm_console"
   fi
 
+  local -a object_store_features=()
+  if [[ "${HSM_OBJECT_STORE:-}" == [sS]3 ]]; then
+    # The blob API is compiled behind this Cargo feature. Build it whenever
+    # the configured store needs it, including the no-default-features lane.
+    object_store_features=(--features s3-object-storage)
+  fi
+
   case "${HSM_COMPANY_OS_SKIP_BUILD:-0}" in
     0)
       # HSM_CARGO_NO_DEFAULT_FEATURES=1 drops the legacy/optional features but

@@ -32,30 +32,6 @@ from harness_delta_filled import FILLED_SCHEMA, PATCH_KEYS, validate_filled_delt
 
 DEFAULT_REFINER_MODEL = "openrouter/openai/gpt-4o-mini"
 
-_DEFAULT_PATCH_SEED: dict[str, dict[str, str | None]] = {
-    "prompt_policy_patch": {
-        "target": "web/company-console/app/lib/agent-chat-prompt-policy.mjs",
-        "summary": "Adjust operator/worker prompt policy after evidence from weak turns.",
-    },
-    "skill_dispatch_patch": {
-        "target": "web/company-console/app/lib/agent-chat-detectors.ts",
-        "summary": "Refine skill dispatch or force-worker criteria when tool/no-tool faults repeat.",
-    },
-    "runtime_guard_patch": {
-        "target": "web/company-console/app/lib/operator-chat-timeouts.ts",
-        "summary": "Tune observation waits or loop guards when finalize/pending faults repeat.",
-    },
-    "memory_policy_patch": {
-        "target": "GET /api/company/tasks/:task_id/llm-context",
-        "summary": "Tune llm-context assembly or retrieval when memory-lane turns are weak.",
-    },
-    "sub_agent_patch": {
-        "target": "postgres:company_agents",
-        "summary": "Review agent rows / spawn policy when routing or depth signatures appear.",
-    },
-}
-
-
 def read_json(path: Path) -> Any:
     with path.open(encoding="utf-8") as f:
         return json.load(f)
@@ -74,23 +50,38 @@ def _filled_from_mock(base: dict[str, Any]) -> dict[str, Any]:
     out["schema"] = FILLED_SCHEMA
     sigs = out.get("failure_signatures") or []
     weak = out.get("weak_turns") or []
-
+    selected = out.get("proposed_change") if isinstance(out.get("proposed_change"), dict) else {}
+    selected_surface = selected.get("surface")
+    selected_key = {
+        "prompt_policy": "prompt_policy_patch",
+        "tool_routing": "skill_dispatch_patch",
+        "runtime_guard": "runtime_guard_patch",
+        "memory_policy": "memory_policy_patch",
+        "sub_agent_policy": "sub_agent_patch",
+    }.get(selected_surface)
     for key in PATCH_KEYS:
-        seed = _DEFAULT_PATCH_SEED.get(key, {})
         patch = dict(out[key]) if isinstance(out.get(key), dict) else {}
-        if not patch.get("target") and seed.get("target"):
-            patch["target"] = seed["target"]
-        if not str(patch.get("summary") or "").strip() and seed.get("summary"):
-            patch["summary"] = str(seed["summary"])
-        patch.setdefault("op", "suggest")
-        summary = str(patch.get("summary") or "").strip() or f"Review {key}."
-        patch["summary"] = summary
+        patch.setdefault("summary", "Not selected for this single-cause candidate.")
+        if key != selected_key or selected.get("op") != "suggest":
+            patch.update(op="defer", target=None, text=None)
+            out[key] = patch
+            continue
+        patch.update(
+            op="suggest",
+            target=selected.get("target"),
+            surface=selected_surface,
+            summary=str(selected.get("summary") or patch.get("summary")),
+        )
         lines = [
-            "[mock-llm] Proposed refinement from harness signatures:",
-            *[f"- {s}" for s in sigs[:12]],
+            "Deterministic review proposal selected from the primary failure signature.",
+            f"Primary failure signature: {out.get('primary_failure_signature') or 'unknown'}",
+            f"Observed signatures: {', '.join(str(s) for s in sigs) or 'none'}",
+            f"Proposed target: {selected.get('target')}",
+            f"Change hypothesis: {selected.get('summary') or 'inspect the linked trace and propose the smallest correction'}",
+            "Keep the change scoped to this cause; do not edit other policy surfaces.",
         ]
         if weak:
-            lines.append("Weak-turn sample (ids/scores):")
+            lines.append("Weak-turn evidence:")
             for row in weak[:5]:
                 if isinstance(row, dict):
                     lines.append(
@@ -101,8 +92,8 @@ def _filled_from_mock(base: dict[str, Any]) -> dict[str, Any]:
         out[key] = patch
 
     out["risk_notes"] = [
-        "Mock fill only: replace with LLM output before treating as a real proposal.",
-        "Do not apply without human review and meta-harness re-test.",
+        "Deterministic draft only; inspect the linked trace before treating this as a code change.",
+        "Do not apply without independent review and paired runtime re-test.",
     ]
     out["verification_plan"] = [
         "bash scripts/company-os-agent-chat-meta-harness-smoke.sh",
@@ -174,8 +165,10 @@ def _filled_from_llm(base: dict[str, Any], turns_tail: str) -> dict[str, Any]:
             "Return a single JSON object only (no markdown fences, no commentary).",
             f"The object MUST use schema {FILLED_SCHEMA!r}.",
             "apply_policy MUST be exactly: review_only.",
-            "Each patch (prompt_policy_patch, skill_dispatch_patch, runtime_guard_patch, memory_policy_patch, sub_agent_patch) must have:",
-            '  op: "suggest", target: <allowlisted path>, summary: string, text: string with concrete proposal.',
+            "Exactly one patch may have op='suggest'; it must match the already-selected proposed_change surface and target.",
+            "Keep every unselected patch at op='defer' with target=null and text=null. Never invent additional change surfaces.",
+            "If proposed_change is no_action or targets an unsupported surface, keep all patches deferred.",
+            'A suggested patch must have op: "suggest", target: <allowlisted path>, summary: string, text: string with a concrete, trace-grounded proposal.',
             "Targets must be exactly one of:",
             "  web/company-console/app/lib/agent-chat-prompt-policy.mjs",
             "  web/company-console/app/lib/agent-chat-detectors.ts",
@@ -184,6 +177,8 @@ def _filled_from_llm(base: dict[str, Any], turns_tail: str) -> dict[str, Any]:
             "  postgres:company_agents",
             "risk_notes: string array.",
             "verification_plan: non-empty string array of shell-level verification steps.",
+            "If scenario_proposal is present, preserve its company, agent, case id, prompt, and source trace/run provenance. For each case, propose expected as a concise user-visible end state; add metadata.expected_tools as a list of required Company OS tool names and metadata.kpis as deterministic state assertions only when the supplied trace/KPI evidence supports them. Never treat an observed tool call as proof it was expected, and never invent record IDs, values, or state changes. When evidence is insufficient, leave the corresponding fields unset and list the precise missing facts in curation_required. Keep the scenario proposal review-only.",
+            "Do not produce a runnable eval pack unless every scenario case has a non-empty expected end state, an expected_tools array (which may be empty), and at least one evidence-backed deterministic KPI. Remove a curation_required item only when its exact requirement is present and supported.",
             "Preserve candidate_dir, source_file, refiner_tick_turn, warmup_w, period_f, failure_signatures, weak_turns, paper, scope from the input delta unless unsafe to keep.",
         ]
     )
@@ -264,6 +259,8 @@ def main() -> int:
             raise ValueError("validation failed:\n" + "\n".join(errs))
 
         out_path = args.out.resolve() if args.out else delta_path.with_suffix("").with_name(delta_path.stem + ".filled.json")
+        if out_path.exists() or out_path.is_symlink():
+            raise ValueError(f"output already exists; refusing to overwrite review artifact: {out_path}")
         out_path.write_text(json.dumps(filled, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:2000]

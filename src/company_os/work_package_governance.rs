@@ -407,7 +407,8 @@ async fn delegation_for_scope_with_lock_tx(
     scope: &str,
     lock: bool,
 ) -> Result<Value, sqlx::Error> {
-    // One SQL definition serves both callers, with the lock as an argument.
+    // One SQL definition serves both callers. The read-only role uses a
+    // fixed nonlocking wrapper so it cannot request FOR SHARE by passing true.
     //
     // These used to be two hand-copied predicates: the definer routine and a literal
     // here. That is the shape 20260806190000 called "the fourth instance of the same
@@ -420,16 +421,27 @@ async fn delegation_for_scope_with_lock_tx(
     // privilege, which hsm-7pr8 slice 1 revoked from the runtime role. When `lock` is
     // set the routine pins every link in the chain so none can be revoked between the
     // authorization decision and the mutation that decision permits.
-    let row = sqlx::query(
-        r#"SELECT id, grantor, action_scope, expires_at
-           FROM company_active_delegation($1, $2, $3, $4)"#,
-    )
-    .bind(company_id)
-    .bind(actor)
-    .bind(scope)
-    .bind(lock)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let row = if lock {
+        sqlx::query(
+            r#"SELECT id, grantor, action_scope, expires_at
+               FROM company_active_delegation($1, $2, $3, true)"#,
+        )
+        .bind(company_id)
+        .bind(actor)
+        .bind(scope)
+        .fetch_optional(&mut **tx)
+        .await?
+    } else {
+        sqlx::query(
+            r#"SELECT id, grantor, action_scope, expires_at
+               FROM company_active_delegation_read($1, $2, $3)"#,
+        )
+        .bind(company_id)
+        .bind(actor)
+        .bind(scope)
+        .fetch_optional(&mut **tx)
+        .await?
+    };
     Ok(match row {
         Some(row) => json!({
             "mode": "delegated",

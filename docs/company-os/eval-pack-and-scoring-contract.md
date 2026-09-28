@@ -94,6 +94,26 @@ python3 scripts/meta-harness/pack_loader.py docs/company-os/examples/company-eva
 python3 scripts/meta-harness/meta_harness.py --pack docs/company-os/examples/company-eval-pack.example.yaml --iterations 1
 ```
 
+### Importing agent-generated eval cases
+
+The TypeScript and Python SDKs can turn agent, company-policy, correction, and
+past-failure signals into an `hsm.company_os.sdk_eval_experiment.v1` proposal.
+Convert that proposal into a runnable draft pack with:
+
+```bash
+python3 scripts/meta-harness/company_eval_experiment_to_pack.py experiment.json \
+  --output runs/eval-proposals/company-quality.draft.yaml
+```
+
+The converter records the source experiment digest, gives each case a semantic
+judge rubric, preserves any supplied deterministic KPI assertions, and checks
+the result with the production pack loader. The output is an inert file marked
+`draft_requires_review`; it does not write to the company eval-pack table or
+change live agent behavior. Review the task prompts and expected-state checks,
+then run the normal pack harness for evidence. Keep tenant-specific prompts
+and KPIs in that company's pack; keep shared harness code and judge behavior in
+the repository.
+
 ## Field semantics
 
 | Field | Meaning | Current implementation |
@@ -208,8 +228,8 @@ Promotion flow:
 2. Write `results.json`, `summary.json`, per-task NDJSON, and refiner artifacts.
 3. Score deterministic KPIs and record failure tags.
 4. Compare against baseline and current frontier.
-5. If hard gates pass, run shadow or limited rollout according to `scoring.promotion.shadow_runs`.
-6. Promote only through `company_os_promote_delta.py` or a successor service that writes a promotion record and rollback condition.
+5. If hard gates pass, collect held-out and bounded-canary evidence under the canonical runtime-policy gates.
+6. Prepare a candidate-local proposal with `company_os_promote_delta.py`, submit its exact policy through `company_os_promote_runtime_policy.py --harness-proposal`, and use Company OS's authenticated verifier, reviewer, and activation routes. A local proposal does not activate anything.
 
 The safety invariant from `docs/EVAL_AND_META_HARNESS.md` still applies: eval-side winners do not change live runtime behavior until an explicit integration maps them into runtime prompt policy, skill dispatch, memory policy, or guarded Company OS configuration.
 
@@ -276,6 +296,191 @@ gate and fails closed when either artifact is absent. Set
 paths. This is intentionally a shipping blocker: an unavailable hosted model,
 local model, cost source, or compaction cell is missing evidence, not a skipped
 pass.
+
+### Paired voice-runtime release gate
+
+The paired voice path uses `schemas/company_os_voice_caller_scenario.v1.json`,
+`scripts/meta-harness/company_os_voice_eval_matrix.py`, and
+`scripts/meta-harness/paired_runtime_release_gate.py`. It executes each scenario
+against both `speech_to_speech` and `cascaded` callers, stores trace and result
+artifacts beside the matrix, and hashes the scenario, result, and trace bytes.
+The paired gate checks the candidate against its baseline per scenario, then
+requires both runtimes to use the same scenario bytes, score thresholds, task
+pack, source commit, harness digest, and runner version. Every candidate case
+must meet its score and finalization thresholds; score regressions beyond the
+declared allowance fail the pair. At least one scenario must show a positive
+candidate score delta across the two runtimes; a passing candidate with no
+measured gain is rejected for pruning.
+
+Set `CANDIDATE_POLICY_DIGEST` to the exact `sha256:` digest returned by the
+candidate deployment's `/runtime-policy/active` endpoint. Run each candidate
+mode against the same scenario directory:
+
+```bash
+python3 scripts/meta-harness/company_os_voice_eval_matrix.py \
+  --scenario-dir runs/voice-pack/scenarios \
+  --runtime-mode cascaded \
+  --candidate-id candidate-abc \
+  --expected-policy-digest "$CANDIDATE_POLICY_DIGEST" \
+  --api-base http://127.0.0.1:3847 \
+  --console-base http://127.0.0.1:3050 \
+  --output runs/voice-release/candidate/cascaded.json
+
+python3 scripts/meta-harness/company_os_voice_eval_matrix.py \
+  --scenario-dir runs/voice-pack/scenarios \
+  --runtime-mode speech_to_speech \
+  --candidate-id candidate-abc \
+  --expected-policy-digest "$CANDIDATE_POLICY_DIGEST" \
+  --api-base http://127.0.0.1:3847 \
+  --console-base http://127.0.0.1:3050 \
+  --output runs/voice-release/candidate/speech_to_speech.json
+```
+
+Run the baseline against its own deployment and active policy digest, with the
+same scenario and audio bytes. The matrix reads `/runtime-policy/active`
+before and after every case and refuses a different policy digest. The digest
+identifies the active policy document; it does not identify the deployed code
+build or prove that candidate and baseline have separate state snapshots.
+
+The cascaded driver calls `/api/operator-dictation` and the deployed Company OS
+AgentChat worker. Server audio uses local `moondream/parakeet-redux` through
+Photon by default; set `HSM_DICTATION_STT_PROVIDER=groq` to opt into hosted
+Groq STT. Browser-provided transcripts continue to bypass server ASR. The
+cascaded result stores the transcript, STT provider/model, trace, deterministic
+KPI results, and semantic judge provenance. Scenarios with text-only
+`transcript` fixtures exercise AgentChat but do not measure ASR; use an
+`audio_fixture` to exercise Parakeet Redux. The speech-to-speech driver invokes the
+configured realtime caller adapter in `HSM_SPEECH_TO_SPEECH_CALLER_COMMAND`, a
+JSON argv array. The adapter receives a JSON request on stdin using protocol
+`hsm.company_os.voice_call_request.v1` and returns a JSON response using
+`hsm.company_os.voice_call_result.v1` with `result` fields for `score`,
+`finalized`, `tool_calls`, `latency_s`, and structured `trace`. Credentials stay
+in the adapter process environment; they do not belong in scenarios or
+artifacts. Each scenario pack digest includes referenced audio file bytes; the
+matrix retains digest-bound copies of the scenario JSON and any audio fixture.
+
+Convert a trace-derived SDK experiment into a draft Company OS pack with
+`company_eval_experiment_to_pack.py`; after review and completion of the
+expected-state KPIs, turn that pack into caller fixtures:
+
+```bash
+python3 scripts/meta-harness/company_os_eval_pack_to_voice_scenarios.py \
+  runs/voice-pack/reviewed-pack.yaml \
+  --output-dir runs/voice-pack/scenarios
+```
+
+The converter refuses cases without both semantic judge criteria and at least
+one deterministic end-state KPI.
+
+Build candidate and baseline bundles with `paired_runtime_bundle.py`, using
+matrices for both modes under each bundle root. Set
+`HSM_PAIRED_RUNTIME_RELEASE_CANDIDATE` and
+`HSM_PAIRED_RUNTIME_RELEASE_BASELINE`. The canonical
+`scripts/company-os-market-readiness.sh` invokes this gate as a required
+release check. The gate validates evidence but does not activate runtime policy;
+publish its report through `validation_broker` before governed promotion.
+
+The meta-harness converts each trace-derived SDK experiment into a draft
+eval-pack YAML and fills a single selected patch surface. A trace-derived case
+must have a concrete expected end state, an explicit expected-tools array
+(empty only when no tool is required), and at least one evidence-backed
+deterministic KPI before conversion. Incomplete proposals remain review-only
+and cannot become runnable packs. Generated artifacts remain review-only and
+existing artifacts are preserved on repeat runs. The filled-delta validator
+rejects multiple suggested surfaces and requires every unselected surface to
+remain deferred or unchanged.
+
+For a governed child-agent pass, run the Company OS meta-harness with
+`--delegate-improvement-workflow`. The meta-harness starts a task-bound
+orchestrator turn after trace proposal generation. That live parent dispatches
+the harness and simulator as worker children and the grader as an independent
+reviewer through `company_delegate_subagent`, waits for each child run, and
+records their terminal summaries in
+`<candidate>/delegated_improvement_workflow.json`; its exact input packet is
+saved as `<candidate>/delegated_improvement_input.json`. The packet binds the
+source trace bytes. After the parent turn, the harness reads the parent run
+story and each child run from Company OS and saves
+`<candidate>/delegated_improvement_authority.json`. The gate compares the
+recorded parent task/run, dispatch events, spawn lineage, child run status,
+and exact child summaries with those API results. It also verifies the packet,
+trace, and candidate-local matrix file bytes. Each waited call returns a
+machine-readable receipt with the child task/run IDs and exact terminal
+summary. The report remains blocked unless each child returns a matching input
+digest, the harness returns one root cause/fix and a scenario card with an
+expected end state, expected tools, and deterministic evidence, both voice
+runtimes pass with matrix digests, and the grader returns scenario-level
+deterministic evidence plus judge provenance. The runtime's delegation policy,
+scoped admission, and any human approval remain authoritative; a refusal,
+pending approval, timeout, or incomplete child report does not pass this stage.
+The authority lookup needs the operator credential and a reachable Company OS
+API. The simulator child uploads each matrix plus its referenced scenario,
+audio, result, and trace files with `delegated_matrix_artifacts.py`. The blob
+upload is bound to the child task and run. The parent checks the tenant blob
+index by artifact ID, downloads the exact bytes, and materializes them under
+`<candidate>/delegated-matrices/`. The report retains a transfer receipt and
+the downloaded archives; promotion rechecks their digests and child lineage.
+The artifact ID lookup avoids losing an older child upload when the tenant has
+more than 500 indexed artifacts. Matrix bundles and expanded files are bounded,
+and the archive manifest and paths are checked before materialization.
+This path requires a configured Company OS object store and authenticated
+artifact read/write credentials. Missing storage or credentials block the
+workflow rather than turning a child summary into artifact evidence.
+
+Build the candidate's exact RuntimePolicy from a saved active baseline and a
+single selected prompt patch:
+
+```bash
+python3 scripts/meta-harness/company_os_harness_candidate_policy.py \
+  --base-policy runs/candidate/baseline-policy.json \
+  --filled-delta runs/candidate/change.filled.json \
+  --output runs/candidate/candidate-policy.json
+```
+
+The builder refuses selected surfaces without a live RuntimePolicy mapping.
+The candidate and baseline deployments must execute these policy documents,
+as checked by the paired matrix policy digests. The `run` command in
+`company_os_harness_review.py` takes `--candidate-policy` and gives two or more reviewer
+processes the same frozen PR diff and candidate policy JSON. It records the
+reviewer commands, their execution receipts, the exact diff, and findings.
+`finalize` consumes dispositions and refuses unresolved findings or reports
+that fail `harness_review_gate.py`. A finding marked fixed must cite the tested
+PR-head commit and include a successful test receipt. Re-run review on the
+final tested head.
+
+`company_os_promote_delta.py` then requires `--filled-delta`, `--policy-path`,
+`--baseline-policy`, `--before-metrics`, `--after-metrics`,
+`--paired-runtime-candidate`, `--paired-runtime-baseline`, and
+`--review-report`, plus a complete candidate-local delegated workflow report.
+It rechecks the source, policy, paired run, and review evidence and writes only
+`<candidate>/proposals/proposal_*.json`. `--approved-by` is rejected because a
+CLI string is not authenticated human approval. Submit the proposal's exact
+policy to the review-only Company OS inbox with:
+
+```bash
+python3 scripts/meta-harness/company_os_promote_runtime_policy.py \
+  --company-id "$COMPANY_ID" \
+  --harness-proposal runs/candidate/proposals/proposal_YYYYMMDD.json \
+  --post
+```
+
+The POST requires `HSM_COMPANY_API_BEARER` and
+`HSM_COMPANY_PRINCIPAL_TOKEN` (or `HSM_PRINCIPAL_TOKEN`) and fences against
+the observed active baseline policy digest. The server records the
+authenticated proposer and leaves the delta inert. A distinct authenticated
+verifier and reviewer, held-out evaluation, bounded canary, and rollback plan
+are still required by the canonical activation route. The local proposal and
+these file hashes are not substitutes for the server's own evidence receipts.
+
+Parakeet Redux is an ASR model, not a speech-to-speech model. The separate
+speech-to-speech runtime therefore remains a provider adapter; the paired
+cascaded runtime uses Parakeet Redux on its audio transcription path.
+
+The SDK's `RealtimeVoiceAgent` declares provider/runtime capabilities but does
+not itself implement a provider transport. Company OS includes the cascaded
+conversation simulator; a deployment supplies the realtime caller adapter
+command for its selected speech-to-speech provider. The adapter calls the
+deployed recipient and returns trace and end-state evidence under the protocol
+above. The matrix runner creates digest-bound artifacts for the paired gate.
 
 ## Failure taxonomy
 

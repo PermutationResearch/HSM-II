@@ -23,6 +23,7 @@
   "properties": {
     "schema_version": { "const": "hsm.eval_sample_result.v1" },
     "sample_id": { "type": "string", "minLength": 1 },
+    "runtime_mode": { "enum": ["speech_to_speech", "cascaded"] },
     "surface": { "enum": ["empty", "deferred", "full"] },
     "model_tier": { "enum": ["hosted", "local", "mid_tier"] },
     "compaction_rounds": { "enum": [1, 5] },
