@@ -527,8 +527,7 @@ where
     D: serde::Deserializer<'de>,
 {
     let value = String::deserialize(deserializer)?;
-    VcsWorkspaceMutationCapability::from_bearer_hash_owned(value)
-        .map_err(serde::de::Error::custom)
+    VcsWorkspaceMutationCapability::from_bearer_hash_owned(value).map_err(serde::de::Error::custom)
 }
 
 fn deserialize_agent_id<'de, D>(deserializer: D) -> Result<String, D::Error>
