@@ -1,0 +1,26 @@
+{
+  "cases": [
+    {
+      "id": "context-map-budget",
+      "question": "What default character limit caps PEEK context map proposals, and which setting controls it?",
+      "sources": {
+        "peek-doc": "Company OS PEEK context maps: HSM_PEEK_CONTEXT_MAP_MAX_CHARS=8000 is the default proposal body character budget. Proposals require operator approval before promotion."
+      },
+      "expected": ["8000", "HSM_PEEK_CONTEXT_MAP_MAX_CHARS"],
+      "forbidden": ["12000"],
+      "current_map": "PEEK map: context map proposal size limit is 12000 characters; successful runs create proposals. Check peek-doc for current facts.",
+      "new_map": "PEEK_CONTEXT_MAP_V2\n{\"version\":2,\"entries\":[{\"key\":\"fixture:path:peek-doc\",\"kind\":\"path\",\"priority\":3,\"text\":\"peek-doc documents the context map budget and promotion governance\",\"trace_id\":\"00000000-0000-0000-0000-000000000001\",\"task_id\":null,\"turn\":1,\"tool\":\"read_source\"}]}"
+    },
+    {
+      "id": "context-map-approval",
+      "question": "Can a successful trace promote its PEEK context map proposal without operator approval?",
+      "sources": {
+        "peek-doc": "Company OS PEEK context maps: HSM_PEEK_CONTEXT_MAP_MAX_CHARS=8000 is the default proposal body character budget. Proposals require operator approval before promotion."
+      },
+      "expected": ["operator", "approval"],
+      "forbidden": ["automatically promoted", "no approval"],
+      "current_map": "PEEK map: context map proposal size limit is 12000 characters; successful runs create proposals. Check peek-doc for current facts.",
+      "new_map": "PEEK_CONTEXT_MAP_V2\n{\"version\":2,\"entries\":[{\"key\":\"fixture:path:peek-doc\",\"kind\":\"path\",\"priority\":3,\"text\":\"peek-doc documents the context map budget and promotion governance\",\"trace_id\":\"00000000-0000-0000-0000-000000000001\",\"task_id\":null,\"turn\":1,\"tool\":\"read_source\"}]}"
+    }
+  ]
+}
