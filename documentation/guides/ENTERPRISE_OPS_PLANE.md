@@ -11,7 +11,7 @@ This document defines an **operational model** for running multiple specialist a
 | **Org chart** | Roles, reporting lines, tool/policy scopes | `TeamOrchestrator` + `BusinessRole` / `team_members.json` under tenant home |
 | **Budget** | Caps on spend (LLM, APIs, ads) per company / role / period | **Gap:** central ledger; today use external billing + env limits per process |
 | **Ticket** | Unit of work: title, owner role, state, links | Suggested: `operations/tickets/*.json` or external issue tracker; **partial:** campaigns/tasks in autonomous team layer |
-| **Delegation** | Handoff to another process (Hermes, sub-agent) with id + logs | `hsm_a2a_adapter` `delegate_task`, `delegations/` artifacts |
+| **Delegation** | Governed handoff to another worker with receipts | `subagent_delegation` capability grants and spawn receipts |
 | **Approval** | Human or rule gate before sensitive tools | `harness` `ApprovalStore` (`approvals.json`), `/approve` flow |
 | **Heartbeat** | Scheduled tick: review queue, nudge stale tickets, sync | `HEARTBEAT.md` + `Heartbeat::tick`, `HSM_HEARTBEAT_INTERVAL_SECS` on enhanced agent |
 | **Governance** | Policy bundles: what may run, who can approve, retention | Combine tool firewall (`HSM_TOOL_ALLOW` / block prefixes), approvals, Ouroboros gate (coder path) |
@@ -42,7 +42,7 @@ flowchart LR
 
 - **Org + routing:** `TeamOrchestrator` — members by `BusinessRole`, `route_task`, `system_prompt_for`, persisted `team_members.json`.
 - **Multi-tenant teams:** `tenant.rs` + `team_api.rs` — load/save orchestrator per `tenant_id`.
-- **Delegation:** `src/bin/hsm_a2a_adapter.rs` — structured `delegate_task`, stdout/stderr and JSON result under `state_dir/delegations/`.
+- **Delegation:** `src/company_os/subagent_delegation.rs` — capability grants, spawn trees, and governed receipts.
 - **Approvals:** `src/harness/approval.rs` — durable rules + pending queue.
 - **Heartbeat:** `src/personal/heartbeat.rs` — checklist, cron-style jobs, routines; integrated with `EnhancedPersonalAgent` heartbeat tick.
 - **Audit:** `src/personal/task_trail.rs` — JSONL turn/tool/denial events.

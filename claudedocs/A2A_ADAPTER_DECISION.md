@@ -1,12 +1,12 @@
 # Decision record: retire the a2a_adapter sidecar
 
 **Bead:** hsm-a2a-adapter-decision-o8vq
-**Status:** decided — deprecate now, delete after one quiet cycle (operator ratifies the deletion)
-**Date:** 2026-08-27
+**Status:** retired — sidecar, route, and schemas removed after the quiet cycle
+**Date:** 2026-09-28
 
 ## What it is
 
-`src/bin/hsm_a2a_adapter.rs` (803 lines): a standalone JSON-RPC 2.0 sidecar implementing a homegrown "A2A Minimal v1" protocol (documentation/guides/A2A_MESSAGE_CONTRACTS.md + documentation/references/a2a_schemas/) — NOT the Linux Foundation/Google Agent2Agent spec. Methods: discover_capabilities, delegate_task, status_update, handoff_artifact, close_task, heartbeat_tick. It farms tasks to the external `hermes` CLI and keeps all state as flat files under `.hsmii/a2a_adapter/`.
+The retired `src/bin/hsm_a2a_adapter.rs` was an 803-line standalone JSON-RPC 2.0 sidecar implementing a homegrown "A2A Minimal v1" protocol — NOT the Linux Foundation/Google Agent2Agent spec. It farmed tasks to the external `hermes` CLI and kept state as flat files under `.hsmii/a2a_adapter/`.
 
 ## Why retire
 
@@ -16,6 +16,6 @@
 
 ## Decision
 
-1. **Now:** mark deprecated (doc header on the bin + this record). No new work binds to it. The request/reply gap it might have served is landing on agent_channel instead (hsm-agent-request-reply-gvvy).
-2. **After one quiet cycle with no discovered caller:** delete the bin target and schemas; keep A2A_MESSAGE_CONTRACTS.md as a historical reference. Deletion is operator-ratified since eval-loop tooling (transcript indexer) reads its old output directory — the indexer keeps working on existing files either way.
+1. The sidecar binary, unauthenticated `/rpc` endpoint, and schemas are removed. The multi-agent demo no longer starts the sidecar.
+2. `A2A_MESSAGE_CONTRACTS.md` remains as a historical reference, and `hsm-transcript-indexer` continues reading existing output files.
 3. **If external interop with the *public* A2A spec ever matters,** that is a new bead with a real spec target, built on the governed substrate — not a revival of this sidecar.

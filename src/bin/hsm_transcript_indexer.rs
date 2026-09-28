@@ -1,4 +1,4 @@
-//! Index `hsm_a2a_adapter` filesystem output into the bitemporal `BipartiteMemoryGraph` + SQLite.
+//! Index archived output from the retired A2A adapter into the bitemporal `BipartiteMemoryGraph` + SQLite.
 //!
 //! Reads from `{state_dir}/delegations/*.json` (DelegationRecord files),
 //! `{state_dir}/delegations/*_close.json` (close records),
@@ -47,9 +47,9 @@ const MAX_TRANSCRIPT_INDEX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Parser, Debug)]
 #[command(name = "hsm-transcript-indexer")]
-#[command(about = "Index hsm_a2a_adapter filesystem output into the temporal memory graph")]
+#[command(about = "Index archived A2A adapter output into the temporal memory graph")]
 struct Cli {
-    /// Root directory written by hsm_a2a_adapter (--state-dir).
+    /// Root directory containing archived adapter output.
     #[arg(long, default_value = ".hsmii/a2a_adapter")]
     state_dir: PathBuf,
 
@@ -68,7 +68,7 @@ struct Cli {
 
 // ── Wire types for files on disk ─────────────────────────────────────────────
 
-/// Mirror of `DelegationRecord` written by `hsm_a2a_adapter::delegate_task`.
+/// Archived wire type for delegation records written by the retired adapter.
 #[derive(Debug, Deserialize, Serialize)]
 struct DelegationRecord {
     delegation_id: String,
@@ -84,7 +84,7 @@ struct DelegationRecord {
     created_unix: u64,
 }
 
-/// Mirror of the JSON written by `hsm_a2a_adapter::close_task`.
+/// Archived wire type for close records written by the retired adapter.
 #[derive(Debug, Deserialize, Serialize)]
 struct CloseRecord {
     task_id: String,

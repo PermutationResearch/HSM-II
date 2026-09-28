@@ -511,14 +511,17 @@ async fn apply_action(
     AxumJson(req): AxumJson<ApplyActionRequest>,
 ) -> Result<AxumJson<ApplyActionResponse>, StatusCode> {
     let mut world = state.world.write().await;
+    let previous_snapshot = WorldSnapshot::from(&*world);
     world.apply_action_with_agent(&req.action, req.agent_id);
+    let snapshot = WorldSnapshot::from(&*world);
     let line = format!("[t={}] action {:?}", world.tick_count, req.action);
     drop(world);
     persist_world_with_vault(&state).await;
     push_event(&state, line).await;
     let _ = state.reload_tx.send("reload".to_string());
     Ok(AxumJson(ApplyActionResponse {
-        snapshot: WorldSnapshot::from(&*state.world.read().await),
+        previous_snapshot: Some(previous_snapshot),
+        snapshot,
     }))
 }
 

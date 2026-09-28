@@ -61,6 +61,10 @@ pub struct ApplyActionRequest {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ApplyActionResponse {
+    /// State immediately before applying the action. `None` keeps responses
+    /// from older hypergraphd versions compatible with newer conductord builds.
+    #[serde(default)]
+    pub previous_snapshot: Option<WorldSnapshot>,
     pub snapshot: WorldSnapshot,
 }
 

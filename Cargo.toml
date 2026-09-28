@@ -435,11 +435,6 @@ path = "src/bin/hsm_trace2skill.rs"
 test = false
 
 [[bin]]
-name = "hsm_a2a_adapter"
-path = "src/bin/hsm_a2a_adapter.rs"
-test = false
-
-[[bin]]
 name = "hsm_daemon"
 path = "src/bin/hsm_daemon.rs"
 test = true

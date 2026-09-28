@@ -259,14 +259,17 @@ async fn decide_internal(
 
     // Report `chosen` only when the action actually applied; otherwise the
     // caller would be told a bid was applied when it was not.
-    let (chosen, snapshot) = match apply_action(state, &best).await {
-        Ok(resp) => (Some(best.clone()), Some(resp.snapshot)),
+    let (chosen, snapshot, observed_reward) = match apply_action(state, &best).await {
+        Ok(resp) => {
+            let reward = resp
+                .previous_snapshot
+                .as_ref()
+                .map(|before| observed_coherence_reward(before.coherence, resp.snapshot.coherence));
+            (Some(best.clone()), Some(resp.snapshot), reward)
+        }
         Err(err) => {
-            eprintln!(
-                "apply_action failed for agent {}: {err}",
-                best.agent_id
-            );
-            (None, None)
+            eprintln!("apply_action failed for agent {}: {err}", best.agent_id);
+            (None, None, None)
         }
     };
 
@@ -282,8 +285,10 @@ async fn decide_internal(
         false
     };
 
-    if let Err(err) = apply_grpo_update(state, &bids).await {
-        eprintln!("grpo update failed (rewards for this cycle are lost): {err}");
+    if let Some(reward) = observed_reward {
+        if let Err(err) = apply_grpo_update(state, &bids, best.agent_id, reward).await {
+            eprintln!("grpo update failed (observed reward for this cycle is lost): {err}");
+        }
     }
 
     DecisionResult {
@@ -317,15 +322,26 @@ async fn tick_world(state: &AppState) -> anyhow::Result<TickResponse> {
     read_json_limited(resp).await
 }
 
-async fn apply_grpo_update(state: &AppState, bids: &[BidSubmission]) -> anyhow::Result<()> {
+async fn apply_grpo_update(
+    state: &AppState,
+    bids: &[BidSubmission],
+    selected_agent_id: u64,
+    observed_reward: f64,
+) -> anyhow::Result<()> {
     if bids.is_empty() {
         return Ok(());
     }
+    let mut seen = std::collections::HashSet::new();
     let rewards: Vec<GrpoReward> = bids
         .iter()
-        .map(|b| GrpoReward {
-            agent_id: b.agent_id,
-            reward: reward_from_bid(b),
+        .filter(|bid| seen.insert(bid.agent_id))
+        .map(|bid| GrpoReward {
+            agent_id: bid.agent_id,
+            reward: if bid.agent_id == selected_agent_id {
+                observed_reward
+            } else {
+                0.0
+            },
         })
         .collect();
 
@@ -340,12 +356,10 @@ async fn apply_grpo_update(state: &AppState, bids: &[BidSubmission]) -> anyhow::
     Ok(())
 }
 
-fn reward_from_bid(bid: &BidSubmission) -> f64 {
-    let o = &bid.objectives;
-    let reward = finite_unit(o.coherence, 0.0) * 0.5
-        + finite_unit(o.novelty, 0.0) * 0.3
-        + finite_unit(o.safety, 0.0) * 0.2;
-    finite_unit(reward, 0.0)
+/// Use only measured change in the world-level coherence metric. Expected
+/// objectives supplied by bidders are untrusted and are not training rewards.
+fn observed_coherence_reward(before: f64, after: f64) -> f64 {
+    finite_unit(after, 0.0) - finite_unit(before, 0.0)
 }
 
 async fn select_bid(
