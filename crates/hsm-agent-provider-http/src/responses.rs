@@ -8,14 +8,14 @@ use std::{
 
 use hsm_agent_transport::{
     tower::Service, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall,
-    ReasoningItem, TokenUsage, TransportError,
+    ProviderUsage, ReasoningItem, TokenUsage, TransportError,
 };
 use serde_json::{json, Value};
 
 use crate::generic::{
-    GenericHttpConfig, GenericHttpModel, HttpCodec, HttpResponseMode, ProviderDispatchJournal,
-    ProviderStreamEvent, DEFAULT_MAX_ERROR_PREVIEW_BYTES, DEFAULT_MAX_REQUEST_BODY_BYTES,
-    DEFAULT_MAX_RESPONSE_BODY_BYTES,
+    reported_cost_usd, GenericHttpConfig, GenericHttpModel, HttpCodec, HttpResponseMode,
+    ProviderDispatchJournal, ProviderStreamEvent, DEFAULT_MAX_ERROR_PREVIEW_BYTES,
+    DEFAULT_MAX_REQUEST_BODY_BYTES, DEFAULT_MAX_RESPONSE_BODY_BYTES,
 };
 
 /// Configuration for the OpenAI Responses API.
@@ -144,6 +144,17 @@ impl HttpCodec for ResponsesCodec {
             message,
             tool_calls,
             total_tokens: parsed["usage"]["total_tokens"].as_u64(),
+            provider_usage: Some(ProviderUsage {
+                input_tokens: parsed["usage"]["input_tokens"].as_u64(),
+                output_tokens: parsed["usage"]["output_tokens"].as_u64(),
+                cached_input_tokens: parsed["usage"]["input_tokens_details"]["cached_tokens"]
+                    .as_u64(),
+                cache_miss_input_tokens: parsed["usage"]["prompt_cache_miss_tokens"].as_u64(),
+                cache_creation_input_tokens: parsed["usage"]["cache_creation_input_tokens"]
+                    .as_u64(),
+                reported_cost_usd: reported_cost_usd(&parsed["usage"]),
+            }),
+            time_to_first_token_ms: None,
             reasoning,
             usage: responses_usage(&parsed["usage"]),
         })
@@ -216,7 +227,14 @@ impl HttpCodec for ResponsesCodec {
                 if usage.is_object() {
                     events.push(ProviderStreamEvent::Usage {
                         usage: responses_usage(usage),
+                        input_tokens: usage["input_tokens"].as_u64(),
+                        output_tokens: usage["output_tokens"].as_u64(),
                         total_tokens: usage["total_tokens"].as_u64(),
+                        cached_input_tokens: usage["input_tokens_details"]["cached_tokens"]
+                            .as_u64(),
+                        cache_miss_input_tokens: usage["prompt_cache_miss_tokens"].as_u64(),
+                        cache_creation_input_tokens: usage["cache_creation_input_tokens"].as_u64(),
+                        reported_cost_usd: reported_cost_usd(usage),
                     });
                 }
                 events.push(ProviderStreamEvent::Done);

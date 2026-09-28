@@ -54,6 +54,8 @@ impl HttpCodec for EchoCodec {
             message: value["answer"].as_str().unwrap_or_default().into(),
             tool_calls: Vec::new(),
             total_tokens: None,
+            provider_usage: None,
+            time_to_first_token_ms: None,
             reasoning: Vec::new(),
             usage: Default::default(),
         })

@@ -33,9 +33,11 @@ use std::{
 };
 
 use async_trait::async_trait;
+use hsm_agent_core::AgentEventKind;
 use hsm_agent_transport::{
-    tower::Service, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall, RecoveryCapability,
-    SpillStore, TokenUsage, ToolAdmission, ToolExecutionJournal, TransportError,
+    tower::Service, CacheRequestIdentity, ChatResponse, ChatRole, ProviderAttempt,
+    ProviderToolCall, ProviderUsage, RecoveryCapability, SpillStore, TokenUsage, ToolAdmission,
+    ToolExecutionJournal, TransportError,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -896,6 +898,28 @@ async fn dispatch(
             "provider request body exceeds {MAX_PROVIDER_REQUEST_BODY_BYTES} bytes"
         )));
     }
+    let cache_identity = CacheRequestIdentity::from_wire_request(
+        &payload,
+        &inner.config.provider,
+        attempt.trace.company_id.as_deref(),
+    )
+    .map_err(|error| {
+        TransportError::not_dispatched(format!("cache request identity failed: {error}"))
+    })?;
+    attempt
+        .events
+        .emit_lazy(AgentEventKind::ModelRequestEncoded, || {
+            json!({
+                "cache_identity": cache_identity,
+                "trace": attempt.trace.to_json(),
+                "attempt": attempt.attempt,
+            })
+        })
+        .map_err(|error| {
+            TransportError::not_dispatched(format!(
+                "cache request identity could not be recorded: {error}"
+            ))
+        })?;
     let cycle = split_cycle_key(&attempt.idempotency_key)?;
     let operation_id = format!("chat:{}:a{}", attempt.idempotency_key, attempt.attempt);
     super::model_gateway::assert_tokens_per_run_before_llm_call()
@@ -1127,6 +1151,24 @@ async fn dispatch(
             message,
             tool_calls,
             total_tokens: reported_total_tokens,
+            provider_usage: Some(ProviderUsage {
+                input_tokens: usage.get("prompt_tokens").and_then(Value::as_u64),
+                output_tokens: usage.get("completion_tokens").and_then(Value::as_u64),
+                cached_input_tokens: usage
+                    .pointer("/prompt_tokens_details/cached_tokens")
+                    .and_then(Value::as_u64)
+                    .or_else(|| usage.get("prompt_cache_hit_tokens").and_then(Value::as_u64)),
+                cache_miss_input_tokens: usage
+                    .get("prompt_cache_miss_tokens")
+                    .and_then(Value::as_u64),
+                cache_creation_input_tokens: usage
+                    .get("cache_creation_input_tokens")
+                    .and_then(Value::as_u64),
+                reported_cost_usd: cost
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+                    .map(|value| value.to_string()),
+            }),
+            time_to_first_token_ms: None,
             reasoning: Vec::new(),
             usage: TokenUsage::from_openai_chat(&usage),
         });

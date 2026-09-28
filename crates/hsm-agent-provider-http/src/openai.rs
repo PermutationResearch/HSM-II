@@ -8,14 +8,14 @@ use std::{
 
 use hsm_agent_transport::{
     tower::Service, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall,
-    ReasoningItem, TokenUsage, TransportError,
+    ProviderUsage, ReasoningItem, TokenUsage, TransportError,
 };
 use serde_json::json;
 
 use crate::generic::{
-    GenericHttpConfig, GenericHttpModel, HttpCodec, HttpResponseMode, ProviderDispatchJournal,
-    ProviderStreamEvent, DEFAULT_MAX_ERROR_PREVIEW_BYTES, DEFAULT_MAX_REQUEST_BODY_BYTES,
-    DEFAULT_MAX_RESPONSE_BODY_BYTES,
+    reported_cost_usd, GenericHttpConfig, GenericHttpModel, HttpCodec, HttpResponseMode,
+    ProviderDispatchJournal, ProviderStreamEvent, DEFAULT_MAX_ERROR_PREVIEW_BYTES,
+    DEFAULT_MAX_REQUEST_BODY_BYTES, DEFAULT_MAX_RESPONSE_BODY_BYTES,
 };
 
 #[derive(Clone)]
@@ -114,6 +114,18 @@ impl HttpCodec for OpenAiCodec {
                 .to_owned(),
             tool_calls: parse_tool_calls(&parsed)?,
             total_tokens: parsed["usage"]["total_tokens"].as_u64(),
+            provider_usage: Some(ProviderUsage {
+                input_tokens: parsed["usage"]["prompt_tokens"].as_u64(),
+                output_tokens: parsed["usage"]["completion_tokens"].as_u64(),
+                cached_input_tokens: parsed["usage"]["prompt_tokens_details"]["cached_tokens"]
+                    .as_u64()
+                    .or_else(|| parsed["usage"]["prompt_cache_hit_tokens"].as_u64()),
+                cache_miss_input_tokens: parsed["usage"]["prompt_cache_miss_tokens"].as_u64(),
+                cache_creation_input_tokens: parsed["usage"]["cache_creation_input_tokens"]
+                    .as_u64(),
+                reported_cost_usd: reported_cost_usd(&parsed["usage"]),
+            }),
+            time_to_first_token_ms: None,
             usage: TokenUsage::from_openai_chat(&parsed["usage"]),
             reasoning: parsed["choices"][0]["message"]["reasoning_content"]
                 .as_str()
@@ -184,7 +196,16 @@ impl HttpCodec for OpenAiCodec {
         if let Some(total_tokens) = parsed["usage"]["total_tokens"].as_u64() {
             events.push(ProviderStreamEvent::Usage {
                 usage: TokenUsage::from_openai_chat(&parsed["usage"]),
+                input_tokens: parsed["usage"]["prompt_tokens"].as_u64(),
+                output_tokens: parsed["usage"]["completion_tokens"].as_u64(),
                 total_tokens: Some(total_tokens),
+                cached_input_tokens: parsed["usage"]["prompt_tokens_details"]["cached_tokens"]
+                    .as_u64()
+                    .or_else(|| parsed["usage"]["prompt_cache_hit_tokens"].as_u64()),
+                cache_miss_input_tokens: parsed["usage"]["prompt_cache_miss_tokens"].as_u64(),
+                cache_creation_input_tokens: parsed["usage"]["cache_creation_input_tokens"]
+                    .as_u64(),
+                reported_cost_usd: reported_cost_usd(&parsed["usage"]),
             });
         }
         Ok(events)

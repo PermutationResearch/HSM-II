@@ -1,0 +1,69 @@
+{
+  "schema": "hsm.agent_research_fix_evidence.v1",
+  "date": "2026-09-27",
+  "question": "Where is agent research declaration extraction implemented?",
+  "code_sha256": {
+    "scripts/agent-research.mjs": "e04427b3166862de03d7243977d9fd3640e9fcaf87d8c36873da4b467707ce43",
+    "scripts/lib/agent-research-discovery.mjs": "fc1bad9749c8209d4e958f030a630874f46cde781025ca0786cd9e98539d8f2c",
+    "scripts/agent-research-openjev-judge.mjs": "963b7cd3af5705aa23e1a2257324b45d9840b2c2550a8050dc1999f82ec049a1",
+    "scripts/agent-research-eval.mjs": "7645a5669d6c0c8369f78e752dd9b67ac911f03d5140fc3eeb43ee71fed526b2"
+  },
+  "model": {
+    "repo": "mlx-community/Qwen3-4B-Instruct-2507-8bit",
+    "revision": "0e42af58449718de7931ee04f28191fbe6c43a56",
+    "artifact_sha256": "a6d98b6b22bd3928f0a9e38aea84c085e678bba1e03d028f21cbf6e0f6ed9f2c",
+    "note": "Community conversion, distinct from OpenJev frozen evaluated artifact."
+  },
+  "single_question": {
+    "lexical": {
+      "wall_seconds": 0.77,
+      "rank": 4,
+      "line": 95,
+      "previewed_files": 113
+    },
+    "openjev": {
+      "wall_seconds": 2.62,
+      "rank": 2,
+      "line": 95,
+      "previewed_files": 113
+    }
+  },
+  "five_case_fixture": {
+    "lexical": {
+      "recall_at_6": 1,
+      "p50_ms": 649,
+      "p95_ms": 807,
+      "ranks": [
+        4,
+        1,
+        4,
+        4,
+        4
+      ]
+    },
+    "openjev": {
+      "recall_at_6": 1,
+      "p50_ms": 2568,
+      "p95_ms": 2742,
+      "ranks": [
+        3,
+        2,
+        2,
+        1,
+        4
+      ]
+    }
+  },
+  "limitations": [
+    "Small repository-specific retrieval fixture; no agent answer quality or token savings measured.",
+    "OpenJev only reranks lexical declaration leads; it cannot change which files are included.",
+    "Measured wall times depend on cache and model warmth; single question and five-case runs used separate cache directories.",
+    "Scores remain relative ranking signals, not calibrated correctness."
+  ],
+  "files": [
+    "lexical.json",
+    "openjev.json",
+    "lexical-eval.json",
+    "openjev-eval.json"
+  ]
+}

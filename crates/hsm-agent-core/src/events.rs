@@ -92,6 +92,10 @@ pub enum AgentEventKind {
     ToolResult,
     #[serde(rename = "model.call.started")]
     ModelCallStarted,
+    /// Provider adapter encoded the exact wire request and its stable cache
+    /// identity. A digest is identity evidence, never proof of a cache hit.
+    #[serde(rename = "model.request.encoded")]
+    ModelRequestEncoded,
     #[serde(rename = "model.call.completed")]
     ModelCallCompleted,
     #[serde(rename = "model.call.failed")]
@@ -449,6 +453,10 @@ mod tests {
             (AgentEventKind::ToolResult, "\"tool.result\""),
             (AgentEventKind::ModelCallStarted, "\"model.call.started\""),
             (
+                AgentEventKind::ModelRequestEncoded,
+                "\"model.request.encoded\"",
+            ),
+            (
                 AgentEventKind::ModelCallCompleted,
                 "\"model.call.completed\"",
             ),
@@ -473,6 +481,7 @@ mod tests {
             AgentEventKind::ToolCall,
             AgentEventKind::ToolResult,
             AgentEventKind::ModelCallStarted,
+            AgentEventKind::ModelRequestEncoded,
             AgentEventKind::ModelCallCompleted,
             AgentEventKind::ModelCallFailed,
             AgentEventKind::ModelAttemptRetrying,

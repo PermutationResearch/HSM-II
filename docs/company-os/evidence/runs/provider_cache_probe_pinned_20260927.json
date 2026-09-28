@@ -1,0 +1,43 @@
+{
+  "mode": "live",
+  "model": "nvidia/nemotron-3-super-120b-a12b:free",
+  "prefix_digests": [
+    "sha256:dbeede5338630795a8e1ff9c5c47ba22d11130082584e110b536741d577c6407",
+    "sha256:dbeede5338630795a8e1ff9c5c47ba22d11130082584e110b536741d577c6407",
+    "sha256:1c3ccba8db54b039dc1350334af541a711f5a77715512dc4c0378cfb349f11cb"
+  ],
+  "calls": [
+    {
+      "input_tokens": 2723,
+      "output_tokens": 8,
+      "cache_hit_tokens": 0,
+      "cache_miss_tokens": null,
+      "reported_cost_usd": 0,
+      "reported_model": "nvidia/nemotron-3-super-120b-a12b:free",
+      "time_to_first_token_ms": 739,
+      "total_latency_ms": 873
+    },
+    {
+      "input_tokens": 2723,
+      "output_tokens": 8,
+      "cache_hit_tokens": 0,
+      "cache_miss_tokens": null,
+      "reported_cost_usd": 0,
+      "reported_model": "nvidia/nemotron-3-super-120b-a12b:free",
+      "time_to_first_token_ms": 502,
+      "total_latency_ms": 561
+    },
+    {
+      "input_tokens": 2725,
+      "output_tokens": 8,
+      "cache_hit_tokens": 0,
+      "cache_miss_tokens": null,
+      "reported_cost_usd": 0,
+      "reported_model": "nvidia/nemotron-3-super-120b-a12b:free",
+      "time_to_first_token_ms": 484,
+      "total_latency_ms": 533
+    }
+  ],
+  "same_underlying_model_for_repeated_prefix": true,
+  "cache_hit_observed": false
+}

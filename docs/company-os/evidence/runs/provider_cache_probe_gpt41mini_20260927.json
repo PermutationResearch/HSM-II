@@ -1,0 +1,46 @@
+{
+  "mode": "live",
+  "model": "openai/gpt-4.1-mini",
+  "prefix_digests": [
+    "sha256:dab2034361f63f6d4eddb3f3417993618388f1ba5c1def2d9efbe951bce4de9c",
+    "sha256:dab2034361f63f6d4eddb3f3417993618388f1ba5c1def2d9efbe951bce4de9c",
+    "sha256:5b899bb305891142ea6611ac2711e2877c410c4db6b659e2f1c7940b402478df"
+  ],
+  "calls": [
+    {
+      "input_tokens": 2506,
+      "output_tokens": 3,
+      "cache_hit_tokens": 0,
+      "cache_miss_tokens": null,
+      "reported_cost_usd": 0.0010072,
+      "reported_model": "openai/gpt-4.1-mini",
+      "time_to_first_token_ms": 950,
+      "total_latency_ms": 995
+    },
+    {
+      "input_tokens": 2506,
+      "output_tokens": 3,
+      "cache_hit_tokens": 2432,
+      "cache_miss_tokens": null,
+      "reported_cost_usd": 0.0002776,
+      "reported_model": "openai/gpt-4.1-mini",
+      "time_to_first_token_ms": 760,
+      "total_latency_ms": 804
+    },
+    {
+      "input_tokens": 2506,
+      "output_tokens": 3,
+      "cache_hit_tokens": 0,
+      "cache_miss_tokens": null,
+      "reported_cost_usd": 0.0010072,
+      "reported_model": "openai/gpt-4.1-mini",
+      "time_to_first_token_ms": 655,
+      "total_latency_ms": 697
+    }
+  ],
+  "same_underlying_model_for_repeated_prefix": true,
+  "cache_hit_observed": true,
+  "comparable_usage_for_cost_delta": true,
+  "observed_reported_cost_delta_usd": 0.0007296,
+  "observed_reported_cost_reduction_ratio": 0.724384
+}
