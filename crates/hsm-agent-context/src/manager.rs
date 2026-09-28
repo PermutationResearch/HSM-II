@@ -205,6 +205,13 @@ pub fn pinned_block_lines(item: &TranscriptItem) -> Option<Vec<String>> {
     )
 }
 
+fn is_unresolved_effect_handoff(evidence: &str) -> bool {
+    evidence
+        .trim_start()
+        .to_ascii_lowercase()
+        .starts_with("handoff: unresolved effect")
+}
+
 /// The text a compaction leaves in the model's view: the pinned sink block
 /// (when any) followed by the summary or eviction receipt. This is what the
 /// admission gate scores, because it is exactly what survives.
@@ -622,9 +629,9 @@ impl ContextManager {
                 call_id: call_id.to_owned(),
             });
         };
-        let Some(item) = self.items.iter_mut().find(|item| {
-            matches!(item, TranscriptItem::ToolOutput { call_id: id, .. } if id == call_id)
-        }) else {
+        let Some(item) = self.items.iter_mut().find(
+            |item| matches!(item, TranscriptItem::ToolOutput { call_id: id, .. } if id == call_id),
+        ) else {
             // Compacted away since it was cleared: nothing to restore into.
             let cleared = self.cleared_outputs.remove(position);
             return Err(ContextError::OutputNotCleared {
@@ -758,30 +765,55 @@ impl ContextManager {
     /// new evidence is appended, the configured token budget is applied,
     /// and the merged block becomes the first canonical-context item so it
     /// is installed ahead of the summary and survives every later
-    /// compaction as contextual (non-turn) history. Returns the number of
-    /// lines pinned.
+    /// compaction as contextual (non-turn) history. Tagged unresolved-effect
+    /// handoffs are also pinned when pinning is enabled, after configured
+    /// sink kinds so they cannot displace critical evidence. Returns the
+    /// number of lines pinned.
     pub fn pin_sinks(&self, plan: &mut CompactionPlan, markers: &[GateMarker]) -> usize {
         let mut lines: Vec<String> = Vec::new();
+        let mut unresolved_effects: Vec<String> = Vec::new();
         for line in plan
             .canonical_context
             .iter()
             .filter_map(pinned_block_lines)
             .flatten()
         {
-            if !lines.contains(&line) {
-                lines.push(line);
+            let supplemental = !self
+                .config
+                .pinned_sink_kinds
+                .contains(&GateMarkerKind::HandoffFact)
+                && is_unresolved_effect_handoff(&line);
+            let destination = if supplemental {
+                &mut unresolved_effects
+            } else {
+                &mut lines
+            };
+            if !destination.contains(&line) {
+                destination.push(line);
             }
         }
         for marker in markers {
-            if !self.config.pinned_sink_kinds.contains(&marker.kind) {
+            let configured = self.config.pinned_sink_kinds.contains(&marker.kind);
+            let supplemental = !configured
+                && !self.config.pinned_sink_kinds.is_empty()
+                && marker.kind == GateMarkerKind::HandoffFact
+                && is_unresolved_effect_handoff(&marker.evidence);
+            if !configured && !supplemental {
                 continue;
             }
             let evidence = marker.evidence.trim();
-            if evidence.is_empty() || lines.iter().any(|line| line == evidence) {
+            let destination = if supplemental {
+                &mut unresolved_effects
+            } else {
+                &mut lines
+            };
+            if evidence.is_empty() || destination.iter().any(|line| line == evidence) {
                 continue;
             }
-            lines.push(evidence.to_owned());
+            destination.push(evidence.to_owned());
         }
+        unresolved_effects.retain(|line| !lines.contains(line));
+        lines.extend(unresolved_effects);
         let mut budget = self.config.pinned_sink_token_budget;
         lines.retain(|line| {
             let tokens = line.len().div_ceil(estimate::APPROX_BYTES_PER_TOKEN).max(1);
