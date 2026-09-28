@@ -43,7 +43,6 @@ pub mod skill_markdown;
 pub mod trace2skill;
 pub mod transaction_layer;
 pub mod worker_intent;
-pub mod world_controller;
 pub mod world_guardrails;
 
 // New modules
@@ -279,7 +278,6 @@ pub use stigmergic_policy::{
 };
 pub use telemetry::{TelemetryCategory, TelemetryClient, TelemetryConfig, TelemetryConsent};
 pub use transaction_layer::{Transaction, TransactionManager};
-pub use world_controller::WorldController;
 
 // Re-export new modules
 pub use council::{
