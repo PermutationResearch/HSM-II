@@ -82,8 +82,17 @@ impl Agent {
                 break;
             }
 
-            for msg in messages {
-                self.loop_core.run(msg, &self.model_config).await?;
+            match self.queue_mode {
+                QueueMode::OneAtATime => {
+                    for msg in messages {
+                        self.loop_core.run(msg, &self.model_config).await?;
+                    }
+                }
+                QueueMode::AllAtOnce => {
+                    self.loop_core
+                        .run_batch(messages, &self.model_config)
+                        .await?;
+                }
             }
         }
 

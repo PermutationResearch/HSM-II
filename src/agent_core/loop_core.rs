@@ -100,9 +100,27 @@ impl AgentLoop {
 
     /// Run the agent loop with a user message.
     pub async fn run(&self, user_message: Message, config: &ModelConfig) -> Result<(), AgentError> {
+        self.run_batch(vec![user_message], config).await
+    }
+
+    /// Run one model turn with a batch of queued messages.
+    ///
+    /// Messages remain separate conversation entries, preserving their roles,
+    /// timestamps, and attachments while letting the model consider the batch
+    /// together before responding.
+    pub async fn run_batch(
+        &self,
+        user_messages: Vec<Message>,
+        config: &ModelConfig,
+    ) -> Result<(), AgentError> {
+        if user_messages.is_empty() {
+            return Ok(());
+        }
         {
             let mut state = self.state.write().await;
-            state.add_message(user_message);
+            for user_message in user_messages {
+                state.add_message(user_message);
+            }
             state.is_processing = true;
             // Bound MAX_TURNS to this run's tool-call loop, not to the state's whole
             // lifetime. Without this reset, a caller that invokes `run` repeatedly on
