@@ -29,4 +29,8 @@ RLM REPL steps use `LlmClient` / company gateway → the configured provider and
 
 ## Tools
 
-Inside the REPL: `tools.call('company_*', …)`, `bash`, read/grep on workspace. Do not register ColGREP/OfficeMD as chat-native tools — call via bash or `tools.call` bridges.
+Inside the REPL: `tools.call('company_*', …)`, read/grep, and typed workspace
+effects. `write` and `edit` lower to the governed workspace-effect/Hashline
+path with an explicit write set and receipt; raw `bash` is not an RLM workspace
+mutation surface. Do not register ColGREP/OfficeMD as chat-native tools — use
+read-only adapters or a governed `tools.call` bridge.

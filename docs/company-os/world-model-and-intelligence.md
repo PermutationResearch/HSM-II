@@ -57,6 +57,7 @@ Repository inspection on 2026-09-09 found these concrete foundations:
 - [Task-state migration](../../migrations/20260809100000__task_state_event_sourcing_foundation.sql): versioned events with actor, reason, source revision, and an explicit baseline that does not invent earlier history.
 - [Prompt receipts](../../src/company_os/prompt_receipts.rs): effective-input and instruction-component digests bound into a receipt. This establishes a content-identity mechanism, not universal source retention or capture coverage.
 - [Run story](../../src/company_os/run_story.rs): a bounded, company-scoped composition of existing execution evidence from one database snapshot, not a new ledger.
+- [Governed execution admission](./GOVERNED_EXECUTION_ADMISSION.md): one append-only receipt atomically joins tenant, replayed task state, accountability, human gating, budget policy, provenance, context disposition, and economics-stream identity for fresh canonical native-worker runs. It is a conformance record, not a replacement for the source ledgers or proof of external-effect finality.
 - [Knowledge representation](./knowledge-representation.md): operational entities and typed memory relationships with a shared vocabulary. This is not evidence of a complete finance ontology spanning invoices, inventory, tax, suppliers, and plants.
 
 These are source and contract observations, not a live deployment certification.
