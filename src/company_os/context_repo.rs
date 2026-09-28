@@ -49,6 +49,24 @@ struct PublishContent {
 }
 
 fn load_publish_content(root: PathBuf, session_key: String) -> Result<PublishContent, (StatusCode, Json<Value>)> {
+    let repo_container = root.parent().ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "context repo root has no parent directory" })),
+        )
+    })?;
+    let container_meta = std::fs::symlink_metadata(repo_container).map_err(|error| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": format!("context repo container metadata failed: {error}")})),
+        )
+    })?;
+    if container_meta.file_type().is_symlink() || !container_meta.is_dir() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "context repo container must be a real directory" })),
+        ));
+    }
     let root_meta = std::fs::symlink_metadata(&root).map_err(|error| {
         (
             StatusCode::BAD_REQUEST,
