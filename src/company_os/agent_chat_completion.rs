@@ -177,15 +177,13 @@ async fn tick(state: &ConsoleState) -> Result<(), sqlx::Error> {
     let Some(pool) = state.company_db.as_ref() else {
         return Ok(());
     };
-    let discovery = state.company_db_reconciliation.as_ref().unwrap_or(pool);
-    let orphan_companies: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT DISTINCT company_id FROM company_os_background_jobs
-         WHERE state IN ('scheduled','running') AND owner_instance_id IS NOT NULL
-           AND lease_expires_at <= clock_timestamp() LIMIT 16",
-    )
-    .fetch_all(discovery)
-    .await?;
-    for company in orphan_companies {
+    // Background jobs are tenant-isolated. Discover companies from the public
+    // registry, then let each reconciliation read jobs with tenant context.
+    // A global query against this table cannot see rows under its forced RLS.
+    let companies: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM companies ORDER BY id")
+        .fetch_all(pool)
+        .await?;
+    for company in companies {
         super::background_jobs::reconcile_orphans(pool, company)
             .await
             .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
@@ -206,7 +204,7 @@ async fn tick(state: &ConsoleState) -> Result<(), sqlx::Error> {
                  AND claim.event_type='tool_result_delivery_claimed' AND claim.payload->>'landing_event_id'=event.id::text
                  AND claim.payload->>'delivery'='queued_input' AND input.state='pending')))
          ORDER BY event.company_id,event.run_id LIMIT 16",
-    ).bind(REFUSED).fetch_all(discovery).await?;
+    ).bind(REFUSED).fetch_all(pool).await?;
     for (company, source) in parents {
         if let Some((thread, authority)) = prepare(pool, company, source).await? {
             let response = super::http_companies::obtain_completed_tool_input(
