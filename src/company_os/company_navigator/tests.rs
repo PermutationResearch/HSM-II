@@ -563,6 +563,86 @@ async fn approved_action_surfaces_in_radar_and_accept_executes_once(pool: PgPool
         .all(|o| o["id"] != radar_id));
 }
 
+/// Review finding AG-3: `role` on a model-backed agent is a job title, not
+/// authority. An approver wired to an adapter whose role reads `admin` is
+/// refused exactly where `actor_is_owner_or_admin_tx` gates approval.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_model_backed_admin_cannot_approve_navigator_action(pool: PgPool) {
+    let company_id = company(&pool, "navigator-ag3-approve").await;
+    let planner = task_actor(&pool, company_id, "ag3-planner", "agent").await;
+    let approver = task_actor(&pool, company_id, "ag3-approver", "admin").await;
+    sqlx::query(
+        "UPDATE company_agents SET adapter_type='claude_code' WHERE company_id=$1 AND name=$2",
+    )
+    .bind(company_id)
+    .bind(approver.name.as_str())
+    .execute(&pool)
+    .await
+    .expect("wire the admin-titled approver to a model adapter");
+    let app = app(&pool);
+    let base = base(company_id);
+
+    let (status, planned) = post(
+        &app,
+        &format!("{base}/actions/plan"),
+        &planner,
+        json!({
+            "capability_id": "property.maintenance.triage",
+            "input": {"property_ref": "velora-12", "unit_ref": "4B", "intent": "Leak under the kitchen sink"}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{planned}");
+    let action_id = planned["action_id"].as_str().unwrap().to_owned();
+
+    let (status, refused) = post(
+        &app,
+        &format!("{base}/actions/{action_id}/approve"),
+        &approver,
+        json!({"decision":"approve"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(
+        refused["error"],
+        "active owner/admin principal required to approve a navigator action"
+    );
+    let refusal_reason: String = sqlx::query_scalar(
+        "SELECT payload->>'reason' FROM governance_events
+         WHERE company_id=$1 AND action='navigator_action_approval_refused'
+           AND subject_id=$2 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(company_id)
+    .bind(&action_id)
+    .fetch_one(&pool)
+    .await
+    .expect("navigator approval refusal receipt");
+    assert_eq!(refusal_reason, "owner_admin_authority_required");
+    let actions = receipt_actions(&pool, company_id).await;
+    assert!(
+        !actions.iter().any(|a| a == super::RECEIPT_APPROVED),
+        "a refused approval must not write an approval receipt: {actions:?}"
+    );
+
+    // Positive control: the identical approver principal, once no longer
+    // model-backed, clears this exact gate.
+    sqlx::query("UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name=$2")
+        .bind(company_id)
+        .bind(approver.name.as_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, approved) = post(
+        &app,
+        &format!("{base}/actions/{action_id}/approve"),
+        &approver,
+        json!({"decision":"approve"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    assert_eq!(approved["status"], "approved");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn capability_gaps_deduplicate_and_become_radar_work(pool: PgPool) {
     let company_id = company(&pool, "navigator-gaps").await;

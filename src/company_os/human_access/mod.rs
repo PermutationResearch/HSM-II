@@ -794,14 +794,36 @@ async fn adopt_owner_device(
                 "Owner approval is required",
             )
         })?;
-    let owner_id: Uuid = sqlx::query_scalar(
+    let owner_id: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT agent.id FROM company_principal_tokens token
              JOIN company_agents agent ON agent.company_id=token.company_id AND agent.id=token.principal_id
             WHERE token.company_id=$1 AND token.id=$2 AND token.principal_kind='company_agent'
-              AND agent.status='active' AND lower(agent.role) IN ('owner','admin')"#,
+              AND agent.status='active' AND lower(agent.role) IN ('owner','admin')
+              AND agent.adapter_type IS NULL"#,
     ).bind(company_id).bind(token_id).fetch_optional(&mut *tx).await
-      .map_err(|db| db_err("human access owner adoption role", db))?
-      .ok_or_else(|| error(StatusCode::FORBIDDEN, "owner_approval_required", "An owner or administrator must approve this device"))?;
+      .map_err(|db| db_err("human access owner adoption role", db))?;
+    let Some(owner_id) = owner_id else {
+        let refusal = error(
+            StatusCode::FORBIDDEN,
+            "owner_approval_required",
+            "An owner or administrator must approve this device",
+        );
+        if let Err(db) = tx.rollback().await {
+            tracing::warn!(%company_id, %db, "owner device adoption refusal rollback failed");
+        }
+        super::http_worker::record_governance_refusal(
+            &st,
+            company_id,
+            &principal,
+            "human_owner_device_adoption_refused",
+            "device",
+            device.device_id.to_string(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
+    };
     let membership_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO company_human_memberships(company_id,human_identity_id,role,approved_by_principal_kind,approved_by_principal_id)
            VALUES($1,$2,'owner','company_agent',$3)
@@ -954,6 +976,7 @@ async fn authenticated_company_admin(
              JOIN company_agents agent ON agent.company_id=token.company_id AND agent.id=token.principal_id
             WHERE token.company_id=$1 AND token.id=$2 AND token.principal_kind='company_agent'
               AND agent.status='active' AND lower(agent.role) IN ('owner','admin')
+              AND agent.adapter_type IS NULL
            UNION ALL
            SELECT 'human_membership',membership.id FROM company_principal_tokens token
              JOIN company_human_memberships membership ON membership.company_id=token.company_id AND membership.id=token.principal_id
@@ -963,11 +986,44 @@ async fn authenticated_company_admin(
       .map_err(|db| db_err("human access admin role",db))? {
         return Ok((principal,row.get("kind"),row.get("id")));
     }
-    Err(error(
+    Err((
         StatusCode::FORBIDDEN,
-        "owner_approval_required",
-        "An owner or administrator must approve this action",
+        Json(json!({
+            "code":"owner_approval_required",
+            "error":"An owner or administrator must approve this action",
+            "verified_principal":principal,
+        })),
     ))
+}
+
+async fn record_admin_refusal(
+    st: &ConsoleState,
+    tx: Transaction<'_, Postgres>,
+    company_id: Uuid,
+    subject_type: &str,
+    subject_id: String,
+    refusal: (StatusCode, Json<Value>),
+) -> (StatusCode, Json<Value>) {
+    if let Err(db) = tx.rollback().await {
+        tracing::warn!(%company_id, %db, "human access admin refusal rollback failed");
+    }
+    if refusal.0.is_client_error() {
+        let actor = refusal.1 .0["verified_principal"]
+            .as_str()
+            .unwrap_or("unknown");
+        super::http_worker::record_governance_refusal(
+            st,
+            company_id,
+            actor,
+            "human_access_admin_refused",
+            subject_type,
+            subject_id,
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+    }
+    refusal
 }
 
 async fn list_access_requests(
@@ -982,7 +1038,17 @@ async fn list_access_requests(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|db| db_err("human access request list begin", db))?;
-    authenticated_company_admin(&mut tx, company_id, &headers).await?;
+    if let Err(refusal) = authenticated_company_admin(&mut tx, company_id, &headers).await {
+        return Err(record_admin_refusal(
+            &st,
+            tx,
+            company_id,
+            "company",
+            company_id.to_string(),
+            refusal,
+        )
+        .await);
+    }
     let rows = sqlx::query(
         r#"SELECT request.id,request.requested_role,request.note,request.created_at::text,
                   identity.display_name,device.display_name AS device_name
@@ -1044,8 +1110,21 @@ async fn create_invitation(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|db| db_err("human access invitation begin", db))?;
-    let (actor, kind, actor_id) =
-        authenticated_company_admin(&mut tx, company_id, &headers).await?;
+    let admin = authenticated_company_admin(&mut tx, company_id, &headers).await;
+    let (actor, kind, actor_id) = match admin {
+        Ok(admin) => admin,
+        Err(refusal) => {
+            return Err(record_admin_refusal(
+                &st,
+                tx,
+                company_id,
+                "company",
+                company_id.to_string(),
+                refusal,
+            )
+            .await)
+        }
+    };
     let code = mint_principal_token().replacen("hsmp_", "hsmi_", 1);
     let invitation_id:Uuid=sqlx::query_scalar(
       "INSERT INTO company_membership_invitations(company_id,invite_code_hash,target_human_identity_id,target_normalized_email,proposed_role,created_by_principal_kind,created_by_principal_id,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp()+($8*interval '1 hour')) RETURNING id"
@@ -1081,8 +1160,21 @@ async fn decide_access_request(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|db| db_err("human access decision begin", db))?;
-    let (actor, kind, actor_id) =
-        authenticated_company_admin(&mut tx, company_id, &headers).await?;
+    let admin = authenticated_company_admin(&mut tx, company_id, &headers).await;
+    let (actor, kind, actor_id) = match admin {
+        Ok(admin) => admin,
+        Err(refusal) => {
+            return Err(record_admin_refusal(
+                &st,
+                tx,
+                company_id,
+                "access_request",
+                request_id.to_string(),
+                refusal,
+            )
+            .await)
+        }
+    };
     let request=sqlx::query("SELECT human_identity_id,device_id,requested_role FROM company_access_requests WHERE id=$1 AND company_id=$2 AND status='pending' FOR UPDATE")
       .bind(request_id).bind(company_id).fetch_optional(&mut *tx).await
       .map_err(|db|db_err("human access decision request",db))?
@@ -1394,6 +1486,282 @@ mod tests {
             )
         );
         assert_eq!(authorization_count, 1);
+    }
+
+    fn owner_device_adoption_request(
+        device: &TestDevice,
+        company_id: Uuid,
+        principal_token: &str,
+        timestamp: i64,
+        nonce: Uuid,
+    ) -> Request<Body> {
+        let path = format!("/api/company/companies/{company_id}/human-access/adopt-owner-device");
+        let canonical = canonical_device_proof(
+            device.device_id,
+            timestamp,
+            nonce,
+            "POST",
+            &path,
+            &body_digest(b""),
+        );
+        let signature = device.signing_key.sign(canonical.as_bytes());
+        Request::builder()
+            .method("POST")
+            .uri(path)
+            .header(DEVICE_ID_HEADER, device.device_id.to_string())
+            .header(DEVICE_TIME_HEADER, timestamp.to_string())
+            .header(DEVICE_NONCE_HEADER, nonce.to_string())
+            .header(DEVICE_SIGNATURE_HEADER, BASE64.encode(signature.to_bytes()))
+            .header(PRINCIPAL_TOKEN_HEADER, principal_token)
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    /// Review finding AG-3: `role` on a model-backed agent is a job title,
+    /// not authority. A company_agent wired to an adapter whose role reads
+    /// `admin` must not be able to approve a device into the owner
+    /// membership, even with a fully valid device signature and token.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_model_backed_admin_cannot_adopt_an_owner_device(pool: sqlx::PgPool) {
+        let device = seed_test_device(&pool, None, false).await;
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$2) RETURNING id",
+        )
+        .bind("ag3-owner-device-adoption")
+        .bind("AG3 Owner Device Adoption")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let principal = "model-admin";
+        let principal_token = format!("hsmp_owner_adopt_model_admin_{company_id}");
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'admin','active') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(principal)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,$2,$3,'test','company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(principal)
+        .bind(hash_principal_token(&principal_token))
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE company_agents SET adapter_type='claude_code' WHERE id=$1")
+            .bind(principal_id)
+            .execute(&pool)
+            .await
+            .expect("wire the admin-titled agent to a model adapter");
+
+        let app = router().with_state(ConsoleState::new(
+            "/tmp/hsm-ag3-owner-device-adoption".into(),
+            Some(pool.clone()),
+        ));
+        let refused = app
+            .clone()
+            .oneshot(owner_device_adoption_request(
+                &device,
+                company_id,
+                &principal_token,
+                Utc::now().timestamp(),
+                Uuid::new_v4(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        let refused_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(refused.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(refused_body["code"], "owner_approval_required");
+        assert_eq!(
+            refused_body["error"],
+            "An owner or administrator must approve this device"
+        );
+
+        let membership_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_human_memberships WHERE company_id=$1 AND human_identity_id=$2",
+        )
+        .bind(company_id)
+        .bind(device.human_identity_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(membership_count, 0);
+        let adoption_receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='human_owner_device_adopted'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(adoption_receipts, 0);
+        let refusal_reason: String = sqlx::query_scalar(
+            "SELECT payload->>'reason' FROM governance_events
+             WHERE company_id=$1 AND action='human_owner_device_adoption_refused'
+               AND subject_id=$2 ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .bind(device.device_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("owner device adoption refusal receipt");
+        assert_eq!(refusal_reason, "owner_approval_required");
+
+        // Positive control: the identical device signature and principal
+        // token, once the principal is no longer model-backed, clear this
+        // exact gate and adopt the device into the owner membership.
+        sqlx::query("UPDATE company_agents SET adapter_type=NULL WHERE id=$1")
+            .bind(principal_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let approved = app
+            .oneshot(owner_device_adoption_request(
+                &device,
+                company_id,
+                &principal_token,
+                Utc::now().timestamp(),
+                Uuid::new_v4(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(approved.status(), StatusCode::OK);
+        let approved_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(approved.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(approved_body["state"], "member");
+        let membership_count_after: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_human_memberships WHERE company_id=$1 AND human_identity_id=$2 AND role='owner' AND status='active'",
+        )
+        .bind(company_id)
+        .bind(device.human_identity_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(membership_count_after, 1);
+    }
+
+    /// Review finding AG-3: `role` on a model-backed agent is a job title,
+    /// not authority. The company_agent branch of `authenticated_company_admin`
+    /// — shared by every human-access admin endpoint — must exclude an agent
+    /// wired to a model adapter.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_model_backed_admin_cannot_list_access_requests(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$2) RETURNING id",
+        )
+        .bind("ag3-admin-helper")
+        .bind("AG3 Admin Helper")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let principal = "model-admin";
+        let principal_token = format!("hsmp_admin_helper_model_admin_{company_id}");
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'admin','active') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(principal)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,$2,$3,'test','company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(principal)
+        .bind(hash_principal_token(&principal_token))
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE company_agents SET adapter_type='claude_code' WHERE id=$1")
+            .bind(principal_id)
+            .execute(&pool)
+            .await
+            .expect("wire the admin-titled agent to a model adapter");
+
+        let uri = format!("/api/company/companies/{company_id}/human-access/requests");
+        let app = router().with_state(ConsoleState::new(
+            "/tmp/hsm-ag3-admin-helper".into(),
+            Some(pool.clone()),
+        ));
+        let refused = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(&uri)
+                    .header(PRINCIPAL_TOKEN_HEADER, &principal_token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        let refused_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(refused.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(refused_body["code"], "owner_approval_required");
+        assert_eq!(
+            refused_body["error"],
+            "An owner or administrator must approve this action"
+        );
+        let refusal_reason: String = sqlx::query_scalar(
+            "SELECT payload->>'reason' FROM governance_events
+             WHERE company_id=$1 AND action='human_access_admin_refused'
+               AND subject_id=$2 ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .bind(company_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("human access admin refusal receipt");
+        assert_eq!(refusal_reason, "owner_approval_required");
+
+        // Positive control: the identical token, once the principal is no
+        // longer model-backed, clears this exact gate.
+        sqlx::query("UPDATE company_agents SET adapter_type=NULL WHERE id=$1")
+            .bind(principal_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let cleared = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(&uri)
+                    .header(PRINCIPAL_TOKEN_HEADER, &principal_token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cleared.status(), StatusCode::OK);
+        let cleared_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(cleared.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cleared_body["ok"], true);
+        assert_eq!(cleared_body["requests"], json!([]));
     }
 
     fn proxy_refusal_request(

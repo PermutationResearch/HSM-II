@@ -303,10 +303,10 @@ pub(crate) struct VerifiedTurnContext {
 }
 
 /// Convert the immutable governance projection produced by admission into the
-/// envelope reference used by tool dispatch. Owner/admin and platform
-/// principals receive the known scope catalog; delegated principals receive
-/// only the exact active action scope. Unknown/blank scopes never expand
-/// authority.
+/// envelope reference used by tool dispatch. Active, human-backed owner/admin
+/// principals and platform principals receive the known scope catalog;
+/// delegated principals receive only the exact active action scope.
+/// Unknown/blank scopes never expand authority.
 pub(crate) fn verified_turn_context_from_governance(
     actor: &str,
     governance: &Value,
@@ -318,32 +318,44 @@ pub(crate) fn verified_turn_context_from_governance(
         .and_then(Value::as_str)
         .map(str::trim)
         .map(str::to_ascii_lowercase);
+    // Owner/admin standing needs an active registry row that is not model-backed:
+    // model-backed agents are exactly the principals that dispatch tools, and
+    // they hold no owner/admin authority whatever their role says (review
+    // finding AG-3). A projection missing either field fails closed.
+    let human_owner_admin = matches!(identity_role.as_deref(), Some("owner" | "admin"))
+        && governance
+            .pointer("/identity/status")
+            .and_then(Value::as_str)
+            == Some("active")
+        && governance
+            .pointer("/identity/model_backed")
+            .and_then(Value::as_bool)
+            == Some(false);
     let delegated = governance
         .pointer("/delegation/mode")
         .and_then(Value::as_str)
         == Some("delegated");
-    let mut scopes: Vec<String> =
-        if platform_authority || matches!(identity_role.as_deref(), Some("owner" | "admin")) {
-            super::work_package_governance::known_scopes()
-                .into_iter()
-                .filter(|scope| *scope != super::work_package_governance::SCOPE_ANY)
-                .map(str::to_string)
-                .collect()
-        } else if delegated {
-            governance
-                .pointer("/delegation/action_scope")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|scope| {
-                    !scope.is_empty()
-                        && *scope != super::work_package_governance::SCOPE_ANY
-                        && super::work_package_governance::known_scopes().contains(scope)
-                })
-                .map(|scope| vec![scope.to_string()])
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+    let mut scopes: Vec<String> = if platform_authority || human_owner_admin {
+        super::work_package_governance::known_scopes()
+            .into_iter()
+            .filter(|scope| *scope != super::work_package_governance::SCOPE_ANY)
+            .map(str::to_string)
+            .collect()
+    } else if delegated {
+        governance
+            .pointer("/delegation/action_scope")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|scope| {
+                !scope.is_empty()
+                    && *scope != super::work_package_governance::SCOPE_ANY
+                    && super::work_package_governance::known_scopes().contains(scope)
+            })
+            .map(|scope| vec![scope.to_string()])
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     scopes.sort();
     scopes.dedup();
 
@@ -6456,13 +6468,14 @@ mod company_health_supervision_tests {
 #[cfg(test)]
 mod verified_turn_context_tests {
     use super::*;
+    use crate::company_os::work_package_governance::{governance_context_tx, SCOPE_TOOLS};
 
     #[test]
     fn owner_context_gets_known_scopes_without_wildcard() {
         let context = verified_turn_context_from_governance(
             "owner",
             &json!({
-                "identity": {"role": "owner"},
+                "identity": {"role": "owner", "status": "active", "model_backed": false},
                 "delegation": {"mode": "unscoped_bearer"},
                 "principal_token_id": "token-1"
             }),
@@ -6476,6 +6489,91 @@ mod verified_turn_context_tests {
         assert!(!context.principal.scopes.contains(&"*".to_string()));
         assert_eq!(context.principal.token_id.as_deref(), Some("token-1"));
         assert!(context.principal.on_behalf_of.is_none());
+    }
+
+    #[test]
+    fn owner_admin_scopes_require_an_active_human_backed_identity() {
+        for (label, identity) in [
+            (
+                "model-backed admin",
+                json!({"role": "admin", "status": "active", "model_backed": true}),
+            ),
+            (
+                "paused owner",
+                json!({"role": "owner", "status": "paused", "model_backed": false}),
+            ),
+            (
+                "projection without model_backed",
+                json!({"role": "owner", "status": "active"}),
+            ),
+        ] {
+            let context = verified_turn_context_from_governance(
+                "agent",
+                &json!({"identity": identity, "delegation": {"mode": "unscoped_bearer"}}),
+                false,
+                true,
+            );
+            assert!(
+                context.principal.scopes.is_empty(),
+                "{label} must not receive the owner/admin scope catalog, got {:?}",
+                context.principal.scopes
+            );
+        }
+    }
+
+    /// AG-3 through the real projection: the identity `governance_context_tx`
+    /// stamps for a model-backed admin yields no scopes, and the same agent
+    /// with its adapter cleared receives the owner/admin catalog.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn model_backed_admin_turn_context_gets_no_owner_admin_scopes(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('ag3-turn-context','AG-3 turn context') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        sqlx::query(
+            "INSERT INTO company_agents(company_id,name,role,status,adapter_type) VALUES($1,'model-admin','admin','active','claude_code')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("seed model-backed admin");
+
+        async fn scopes_for(pool: &sqlx::PgPool, company_id: Uuid) -> (Value, Vec<String>) {
+            let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+                .await
+                .expect("tenant transaction");
+            let governance =
+                governance_context_tx(&mut tx, company_id, "model-admin", SCOPE_TOOLS, None)
+                    .await
+                    .expect("governance projection");
+            tx.rollback().await.expect("rollback projection");
+            let context =
+                verified_turn_context_from_governance("model-admin", &governance, false, true);
+            (governance, context.principal.scopes)
+        }
+
+        let (governance, scopes) = scopes_for(&pool, company_id).await;
+        assert_eq!(governance["identity"]["role"], json!("admin"));
+        assert_eq!(governance["identity"]["model_backed"], json!(true));
+        assert!(
+            scopes.is_empty(),
+            "a model-backed admin must not receive owner/admin scopes, got {scopes:?}"
+        );
+
+        // Positive control: the same row, human-backed, passes the gate.
+        sqlx::query("UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'")
+            .bind(company_id)
+            .execute(&pool)
+            .await
+            .expect("clear adapter");
+        let (governance, scopes) = scopes_for(&pool, company_id).await;
+        assert_eq!(governance["identity"]["model_backed"], json!(false));
+        assert!(
+            scopes.contains(&SCOPE_TOOLS.to_string()),
+            "a human-backed admin receives the owner/admin catalog, got {scopes:?}"
+        );
     }
 
     #[test]

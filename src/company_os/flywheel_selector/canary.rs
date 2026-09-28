@@ -436,7 +436,7 @@ async fn require_admin_tx(
         ));
     }
     let is_admin: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
     )
     .bind(company_id)
     .bind(&actor)
@@ -446,9 +446,11 @@ async fn require_admin_tx(
     if !is_admin {
         return Err((
             StatusCode::FORBIDDEN,
-            Json(
-                json!({"error":"owner or admin authority required for exploration canary control"}),
-            ),
+            Json(json!({
+                "error":"owner or admin authority required for exploration canary control",
+                "code":"owner_admin_authority_required",
+                "verified_actor":actor,
+            })),
         ));
     }
     let token = headers
@@ -494,13 +496,35 @@ async fn mutate_control(
         crate::company_os::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    let (_actor, principal_token) = require_admin_tx(
+    let admin = require_admin_tx(
         &mut tx,
         company_id,
         &headers,
         body.actor.as_deref().unwrap_or(""),
     )
-    .await?;
+    .await;
+    let (_actor, principal_token) = match admin {
+        Ok(admin) => admin,
+        Err(refusal) if refusal.0 == StatusCode::FORBIDDEN => {
+            if let Err(error) = tx.rollback().await {
+                tracing::warn!(%company_id, %error, "canary authority refusal rollback failed");
+            }
+            let actor = refusal.1 .0["verified_actor"].as_str().unwrap_or("unknown");
+            super::super::http_worker::record_governance_refusal(
+                &st,
+                company_id,
+                actor,
+                "flywheel_canary_control_refused",
+                "company",
+                company_id.to_string(),
+                refusal.0,
+                &refusal.1 .0,
+            )
+            .await;
+            return Err(refusal);
+        }
+        Err(refusal) => return Err(refusal),
+    };
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut *tx)
         .await

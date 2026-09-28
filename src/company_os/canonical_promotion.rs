@@ -516,7 +516,7 @@ async fn promote_memory_to_canonical(
             .await
             .map_err(db_err)?;
     let is_admin: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
     )
     .bind(company_id)
     .bind(&actor)
@@ -528,10 +528,28 @@ async fn promote_memory_to_canonical(
         .and_then(Value::as_str)
         == Some("delegated");
     if !is_admin && !is_delegated {
-        return Err((
+        let refusal = (
             StatusCode::FORBIDDEN,
-            Json(json!({ "error": "active owner/admin or company_os:memory delegation required" })),
-        ));
+            Json(json!({
+                "error": "active owner/admin or company_os:memory delegation required",
+                "code": "owner_admin_or_memory_delegation_required",
+            })),
+        );
+        if let Err(error) = tx.rollback().await {
+            tracing::warn!(%company_id, %entry_id, %error, "canonical promotion refusal rollback failed");
+        }
+        super::http_worker::record_governance_refusal(
+            &st,
+            company_id,
+            &actor,
+            "canonical_promotion_refused",
+            "company_memory_entry",
+            entry_id.to_string(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
     }
 
     // Lock only while validating and claiming the durable operation. Git I/O
@@ -1215,6 +1233,145 @@ mod governance_tests {
             denied.expect_err("authentication required").0,
             StatusCode::UNAUTHORIZED
         );
+    }
+
+    /// AG-3: `role` on a model-backed agent is a job title, not authority.
+    /// An authenticated `admin`-titled agent wired to a model adapter, and
+    /// holding no `company_os:memory` delegation, is refused with the
+    /// admin-or-delegated message before any git side effect -- the same
+    /// shape as the unauthenticated case above, but past authentication and
+    /// at the authority check itself.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_model_backed_admin_cannot_promote_without_delegation(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies (slug,display_name) VALUES ('canonical-model-admin','Canonical model admin') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let admin_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents (company_id,name,role) VALUES ($1,'model-admin','admin') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let token = "hsm_canonical_model_admin";
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES ($1,'model-admin',$2,'test','company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            token,
+        ))
+        .bind(admin_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE company_agents SET adapter_type='claude_code' WHERE id=$1")
+            .bind(admin_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let entry_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_memory_entries
+               (company_id,scope,title,body,source)
+               VALUES ($1,'shared','Decision','Body','test') RETURNING id"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-canonical-model-admin"),
+            Some(pool.clone()),
+        );
+
+        let refused = promote_memory_to_canonical(
+            State(state.clone()),
+            Path((company_id, entry_id)),
+            headers.clone(),
+            Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "model-admin".to_string(),
+                platform_authority: false,
+            }),
+            Json(PromoteToCanonicalBody {
+                promoted_by: "model-admin".into(),
+                kind: None,
+                force: false,
+            }),
+        )
+        .await
+        .expect_err(
+            "a model-backed agent carries no admin authority and holds no memory delegation",
+        );
+        assert_eq!(refused.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            refused.1 .0["error"],
+            "active owner/admin or company_os:memory delegation required"
+        );
+        let reason: String = sqlx::query_scalar(
+            "SELECT payload->>'reason' FROM governance_events
+             WHERE company_id=$1 AND action='canonical_promotion_refused'
+               AND subject_id=$2 ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .bind(entry_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("canonical promotion refusal receipt");
+        assert_eq!(reason, "owner_admin_or_memory_delegation_required");
+
+        // Positive control: stripping the adapter binding passes this exact
+        // gate. The call still fails downstream -- no governance_event exists
+        // yet for this entry -- but with a different, later-stage refusal
+        // text, proving the AG-3 gate specifically no longer blocks this
+        // identity once `adapter_type` is cleared.
+        sqlx::query("UPDATE company_agents SET adapter_type=NULL WHERE id=$1")
+            .bind(admin_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let past_the_gate = promote_memory_to_canonical(
+            State(state),
+            Path((company_id, entry_id)),
+            headers,
+            Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "model-admin".to_string(),
+                platform_authority: false,
+            }),
+            Json(PromoteToCanonicalBody {
+                promoted_by: "model-admin".into(),
+                kind: None,
+                force: false,
+            }),
+        )
+        .await
+        .expect_err("no governance_event exists for this entry yet");
+        assert_eq!(past_the_gate.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            past_the_gate.1 .0["error"],
+            "promote_to_canonical requires a governance_event for this entry; use force:true for operator override"
+        );
+
+        // The refused model-backed call never claimed the promotion.
+        let promotion_state: String = sqlx::query_scalar(
+            "SELECT canonical_promotion_state FROM company_memory_entries WHERE id=$1",
+        )
+        .bind(entry_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_ne!(promotion_state, "running");
     }
 
     #[sqlx::test(migrations = "./migrations")]

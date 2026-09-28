@@ -1352,6 +1352,7 @@ async fn get_review_artifact_http(
                 WHERE token.company_id=$1 AND token.id=$2
                   AND token.principal=$3 AND token.status='active'
                   AND agent.status='active' AND lower(agent.role) IN ('owner','admin')
+                  AND agent.adapter_type IS NULL
              ) OR EXISTS(
                SELECT 1
                  FROM company_principal_tokens token
@@ -1369,6 +1370,7 @@ async fn get_review_artifact_http(
                   AND delegation.expires_at > clock_timestamp()
                   AND delegation.action_scope IN ('company_os:tasks','*')
                   AND grantor.status='active' AND lower(grantor.role) IN ('owner','admin')
+                  AND grantor.adapter_type IS NULL
              )"#,
     )
     .bind(company_id)
@@ -1383,10 +1385,34 @@ async fn get_review_artifact_http(
         )
     })?;
     if !authorized {
-        return Err((
+        let refusal = (
             StatusCode::FORBIDDEN,
-            Json(json!({"error":"active owner/admin or company_os:tasks delegation required"})),
-        ));
+            Json(json!({
+                "error":"active owner/admin or company_os:tasks delegation required",
+                "code":"owner_admin_or_tasks_delegation_required",
+            })),
+        );
+        if let Err(error) = tx.rollback().await {
+            tracing::warn!(%company_id, %task_id, %error, "review artifact refusal rollback failed");
+        }
+        if let Err(error) = super::execution_log::append(
+            pool,
+            task_id,
+            company_id,
+            "dispatch_refused",
+            &principal,
+            json!({
+                "reason_code": "owner_admin_or_tasks_delegation_required",
+                "surface": "review_artifact_read",
+                "run_id": run_id,
+                "artifact_id": artifact_id,
+            }),
+        )
+        .await
+        {
+            tracing::warn!(%company_id, %task_id, %error, "review artifact refusal receipt failed");
+        }
+        return Err(refusal);
     }
     let artifact = get_review_artifact_tx(&mut tx, company_id, task_id, run_id, artifact_id).await;
     tx.commit().await.map_err(|error| {
@@ -1524,6 +1550,128 @@ mod tests {
                 .unwrap_err()
                 .contains("cannot carry line anchors"));
         }
+    }
+
+    /// Review finding AG-3, delegation clause: a `company_os:tasks` delegation
+    /// whose grantor is (or became) model-backed confers nothing, because the
+    /// grantor never held owner/admin authority. The worker grantee has no
+    /// standing of its own, so the delegation is its only route through the
+    /// gate, which runs before any artifact lookup.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_delegation_from_a_model_backed_admin_cannot_read_review_artifacts(pool: PgPool) {
+        let company_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO companies(id,slug,display_name) VALUES($1,$2,$2)")
+            .bind(company_id)
+            .bind(format!("review-artifact-ag3-grantor-{company_id}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let grantor_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status,adapter_type) VALUES($1,'model-admin','admin','active','claude_code') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let grantee = "review-worker";
+        let grantee_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(grantee)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let grantee_token = format!("hsmp_review_worker_{company_id}");
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,$2,$3,'test','company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(grantee)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            &grantee_token,
+        ))
+        .bind(grantee_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES($1,'model-admin',$2,'company_os:tasks',now()+interval '1 hour',
+                      'company_agent',$3,'company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(grantee)
+        .bind(grantor_id)
+        .bind(grantee_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let task_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO tasks(id,company_id,title,display_number) VALUES($1,$2,'review artifact guard',1)",
+        )
+        .bind(task_id)
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let uri = format!(
+            "/api/company/companies/{company_id}/tasks/{task_id}/runs/{}/review-artifacts/{}",
+            Uuid::new_v4(),
+            Uuid::new_v4()
+        );
+        let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+        let read = |state: ConsoleState| {
+            router().with_state(state).oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(&uri)
+                    .header(
+                        super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                        &grantee_token,
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+
+        let refused = read(state.clone()).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        let refused_body: Value =
+            serde_json::from_slice(&to_bytes(refused.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(
+            refused_body["error"],
+            "active owner/admin or company_os:tasks delegation required"
+        );
+        let reason: String = sqlx::query_scalar(
+            "SELECT payload->>'reason_code' FROM task_events
+             WHERE company_id=$1 AND task_id=$2 AND event_type='dispatch_refused'
+             ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("review artifact refusal receipt");
+        assert_eq!(reason, "owner_admin_or_tasks_delegation_required");
+
+        // Positive control: the same delegation, once its grantor is human-backed,
+        // clears the gate and the request reaches the (empty) artifact lookup.
+        sqlx::query("UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(grantor_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let cleared = read(state).await.unwrap();
+        assert_eq!(cleared.status(), StatusCode::NOT_FOUND);
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2517,5 +2665,146 @@ mod tests {
         assert!(record_review_artifact(&pool, &capability, &draft)
             .await
             .is_err());
+    }
+
+    /// Review finding AG-3: `role` on a model-backed agent is a job title,
+    /// not authority. The token-principal clause of the review-artifact read
+    /// gate must exclude an agent wired to a model adapter, even though it
+    /// holds no delegation and would otherwise pass on role alone. The
+    /// authorization check runs before any artifact lookup, so no seeded
+    /// artifact is needed to exercise it.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_model_backed_admin_cannot_read_review_artifacts(pool: PgPool) {
+        let company_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO companies(id,slug,display_name) VALUES($1,$2,$2)")
+            .bind(company_id)
+            .bind(format!("review-artifact-ag3-{company_id}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let principal = "review-model-admin";
+        let principal_token = format!("hsmp_review_model_admin_{company_id}");
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status,budget_monthly_cents) VALUES($1,$2,'admin','active',100000) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(principal)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,$2,$3,'test','company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(principal)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            &principal_token,
+        ))
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        // No delegation is granted: the only route to authorization is the
+        // token-principal's own agent row, i.e. exactly the clause the AG-3
+        // fix guarded.
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type='claude_code' WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .expect("wire the admin-titled agent to a model adapter");
+
+        let task_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO tasks(id,company_id,title,display_number) VALUES($1,$2,'review artifact guard',1)",
+        )
+        .bind(task_id)
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let run_id = Uuid::new_v4();
+        let artifact_id = Uuid::new_v4();
+        let uri = format!(
+            "/api/company/companies/{company_id}/tasks/{task_id}/runs/{run_id}/review-artifacts/{artifact_id}"
+        );
+        let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+
+        let refused = router()
+            .with_state(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(&uri)
+                    .header(
+                        super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                        &principal_token,
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        let refused_body: Value =
+            serde_json::from_slice(&to_bytes(refused.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(
+            refused_body["error"],
+            "active owner/admin or company_os:tasks delegation required"
+        );
+        assert!(
+            refused_body.get("artifact").is_none(),
+            "a refused read must never carry artifact data: {refused_body}"
+        );
+        let reason: String = sqlx::query_scalar(
+            "SELECT payload->>'reason_code' FROM task_events
+             WHERE company_id=$1 AND task_id=$2 AND event_type='dispatch_refused'
+             ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("review artifact refusal receipt");
+        assert_eq!(reason, "owner_admin_or_tasks_delegation_required");
+
+        // Positive control: the identical principal, once no longer
+        // model-backed, clears this exact gate — the request now reaches the
+        // artifact lookup instead (there is none seeded, so 404, never the
+        // authorization error above).
+        sqlx::query("UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(principal_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let cleared = router()
+            .with_state(state)
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(&uri)
+                    .header(
+                        super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                        &principal_token,
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cleared.status(), StatusCode::NOT_FOUND);
+        let cleared_body: Value =
+            serde_json::from_slice(&to_bytes(cleared.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        assert_ne!(
+            cleared_body["error"],
+            "active owner/admin or company_os:tasks delegation required"
+        );
     }
 }

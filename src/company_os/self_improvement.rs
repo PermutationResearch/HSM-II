@@ -1172,7 +1172,10 @@ async fn replay_proposal_core_tx(
 
     // A legacy passed report may lack retained output bytes. Re-evaluation
     // appends fresh evidence without rewriting the earlier result.
-    if !matches!(row.status.as_str(), "proposed" | "replay_failed" | "replay_passed") {
+    if !matches!(
+        row.status.as_str(),
+        "proposed" | "replay_failed" | "replay_passed"
+    ) {
         return Err(SiError::http(
             StatusCode::CONFLICT,
             json!({"error": format!("cannot replay proposal in status '{}'", row.status)}),
@@ -1528,7 +1531,7 @@ async fn post_apply_proposal(
     };
     admit_apply_proposal(&st, &headers, &admission, company_id).await?;
     let claimed_approver = body.approved_by.as_deref().unwrap_or("").trim();
-    apply_proposal_core(
+    let result = apply_proposal_core(
         pool,
         company_id,
         proposal_id,
@@ -1536,9 +1539,26 @@ async fn post_apply_proposal(
         body.force.unwrap_or(false),
         Some(&headers),
     )
-    .await
-    .map(Json)
-    .map_err(SiError::into_response)
+    .await;
+    if let Err(SiError::Http(status, body)) = &result {
+        if *status == StatusCode::FORBIDDEN
+            && body.get("error").and_then(Value::as_str)
+                == Some("force apply requires an authenticated owner/admin")
+        {
+            super::http_worker::record_governance_refusal(
+                &st,
+                company_id,
+                claimed_approver,
+                "self_improvement_apply_refused",
+                "self_improvement_proposal",
+                proposal_id.to_string(),
+                *status,
+                body,
+            )
+            .await;
+        }
+    }
+    result.map(Json).map_err(SiError::into_response)
 }
 
 /// Release the central middleware connection before the apply path performs
@@ -1982,7 +2002,7 @@ async fn authenticate_apply_principal_tx(
             r#"SELECT EXISTS(
                  SELECT 1 FROM company_agents
                  WHERE company_id=$1 AND name=$2 AND status='active'
-                   AND lower(role) IN ('owner','admin')
+                   AND lower(role) IN ('owner','admin') AND adapter_type IS NULL
                )"#,
         )
         .bind(company_id)

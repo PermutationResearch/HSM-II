@@ -737,3 +737,169 @@ async fn approval_inbox_is_company_scoped_bounded_and_never_exposes_raw_request_
     assert_eq!(filtered["approvals"].as_array().unwrap().len(), 1);
     assert_eq!(filtered["page"]["limit"], 1);
 }
+
+#[test]
+fn model_backed_agents_never_hold_owner_admin_approval_authority() {
+    let allowed = workflow_approval_authority_allowed;
+    // DRI approvals fall back to owner/admin standing, which a model-backed
+    // admin does not hold; the same human-backed admin does.
+    assert!(!allowed(
+        "dri",
+        "model-admin",
+        Some("approver-a"),
+        Some("admin"),
+        true
+    ));
+    assert!(allowed(
+        "dri",
+        "model-admin",
+        Some("approver-a"),
+        Some("admin"),
+        false
+    ));
+    // An authority naming a privileged role, matched by role or by name.
+    assert!(!allowed("admin", "model-admin", None, Some("admin"), true));
+    assert!(allowed("admin", "model-admin", None, Some("admin"), false));
+    assert!(!allowed("owner", "owner", None, Some("worker"), true));
+    assert!(allowed("owner", "owner", None, Some("worker"), false));
+    // Naming a model-backed agent explicitly is not role-derived authority.
+    assert!(allowed(
+        "dri",
+        "model-dri",
+        Some("Model-DRI"),
+        Some("worker"),
+        true
+    ));
+    assert!(allowed(
+        "release-bot",
+        "release-bot",
+        None,
+        Some("worker"),
+        true
+    ));
+    // A blank authority never matches an actor that has no active role.
+    assert!(!allowed("", "anyone", None, None, false));
+}
+
+async fn advance_to_ship_approval(
+    pool: &PgPool,
+    fixture: &WorkflowServiceFixture,
+) -> (Uuid, Value) {
+    for (node, agent_id) in [
+        ("implement", fixture.producer_id),
+        ("review", fixture.reviewer_id),
+    ] {
+        let admitted = admit_from_fresh_service(pool, fixture).await;
+        assert_eq!(admitted["node"]["nodeId"], node);
+        let task_id =
+            Uuid::parse_str(admitted["progress"]["node_task_id"].as_str().unwrap()).unwrap();
+        let condition_id =
+            Uuid::parse_str(admitted["progress"]["wait_condition_id"].as_str().unwrap()).unwrap();
+        settle_child_run(pool, fixture, task_id, agent_id, None).await;
+        satisfy_condition(pool, fixture, condition_id).await;
+        let done = admit_from_fresh_service(pool, fixture).await;
+        assert_eq!(done["progress"]["state"], "succeeded", "{node} settles");
+    }
+    let approval = admit_from_fresh_service(pool, fixture).await;
+    assert_eq!(approval["node"]["nodeId"], "ship");
+    let approval_id = Uuid::parse_str(
+        approval["progress"]["approval_request_id"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let request_payload: SqlxJson<Value> = sqlx::query_scalar(
+        "SELECT request_payload FROM company_approval_requests WHERE company_id=$1 AND id=$2",
+    )
+    .bind(fixture.company_id)
+    .bind(approval_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    (approval_id, request_payload.0["decision_envelope"].clone())
+}
+
+/// AG-3 through the handler: a model-backed admin that is not the DRI cannot
+/// decide a DRI approval on owner/admin standing; with its adapter cleared the
+/// same agent and the same request are admitted.
+#[sqlx::test(migrations = "./migrations")]
+async fn model_backed_admin_cannot_decide_dri_approval_as_owner_admin(pool: PgPool) {
+    let fixture = seed_service_fixture(&pool).await;
+    let (approval_id, envelope) = advance_to_ship_approval(&pool, &fixture).await;
+    let (model_headers, model_admission, _) =
+        seed_task_scope_admission(&pool, fixture.company_id, "model-admin", "admin").await;
+    sqlx::query(
+        "UPDATE company_agents SET adapter_type='claude_code' WHERE company_id=$1 AND name='model-admin'",
+    )
+    .bind(fixture.company_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let refused = decide_approval(
+        State(ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-workflow-ag3-model-admin"),
+            Some(pool.clone()),
+        )),
+        Path((fixture.company_id, approval_id)),
+        model_headers.clone(),
+        Extension(model_admission.clone()),
+        Json(bound_approval_body(
+            &envelope,
+            "approved",
+            "ag3-model-admin",
+        )),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        refused.1 .0["error"],
+        "workflow_approval_authority_required"
+    );
+    let receipt: Value = sqlx::query_scalar(
+        "SELECT payload FROM task_events WHERE company_id=$1 AND event_type='dispatch_refused' AND payload->>'approval_request_id'=$2 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(fixture.company_id)
+    .bind(approval_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("workflow approval refusal receipt");
+    assert_eq!(receipt["reason"], "workflow_approval_authority_required");
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM company_approval_requests WHERE id=$1")
+            .bind(approval_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        status, "pending",
+        "a refused decision must not settle the approval"
+    );
+
+    // Positive control: the same agent, human-backed, passes the authority gate.
+    sqlx::query(
+        "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'",
+    )
+    .bind(fixture.company_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let approved = decide_approval(
+        State(ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-workflow-ag3-human-admin"),
+            Some(pool.clone()),
+        )),
+        Path((fixture.company_id, approval_id)),
+        model_headers,
+        Extension(model_admission),
+        Json(bound_approval_body(
+            &envelope,
+            "approved",
+            "ag3-human-admin",
+        )),
+    )
+    .await
+    .unwrap();
+    assert_eq!(approved.0["status"], "approved");
+}

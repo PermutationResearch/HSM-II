@@ -1466,7 +1466,7 @@ async fn rewrap_credentials(
     )
     .await?;
     let is_admin: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
     )
     .bind(company_id)
     .bind(&actor)
@@ -1631,6 +1631,126 @@ mod credential_governance_tests {
         assert!(decrypt_company_secret_stored_for(&context, "enc:v2:test-key:bad:bad").is_err());
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY_ID");
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
+    }
+
+    /// Review finding AG-3: credential rewrap requires owner/admin authority,
+    /// and a model-backed agent must be excluded even when its `role` reads
+    /// `admin`. The principal is self-delegated for `company_os:connectors`
+    /// so admission's own revalidation (already adapter-excluded elsewhere)
+    /// is not what refuses this request — the unconditional `is_admin` check
+    /// immediately below admission is. No credential rows exist, so no
+    /// `HSM_COMPANY_CREDENTIALS_KEY` is needed; the gate is reached and
+    /// decided before the rewrap loop ever runs.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_model_backed_admin_cannot_rewrap_credentials(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name,metadata) VALUES('credential-rewrap-model-admin','Credential rewrap model admin','{\"work_package_policy\":{\"enforce_delegation\":true}}') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let model_admin_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'model-admin','admin','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let raw_token = "hsmp_workspace_credential_model_admin_test";
+        sqlx::query("INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'model-admin',$2,'model-admin','company_agent',$3)")
+            .bind(company_id)
+            .bind(super::super::work_package_governance::hash_principal_token(raw_token))
+            .bind(model_admin_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // A `company_os:connectors` delegation from a separate human owner
+        // clears the admission revalidation layer, so the refusal below can
+        // only come from the owner/admin check. The grant is not
+        // self-issued: a self-grant's standing would depend on this agent's
+        // own adapter wiring, which the test deliberately flips.
+        let grantor_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'delegation-root','owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO company_delegations(company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id) VALUES($1,'delegation-root','model-admin',$2,now()+interval '1 hour','company_agent',$3,'company_agent',$4)")
+            .bind(company_id)
+            .bind(super::super::work_package_governance::SCOPE_CONNECTORS)
+            .bind(grantor_id)
+            .bind(model_admin_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type='claude_code' WHERE company_id=$1 AND name='model-admin'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            raw_token.parse().unwrap(),
+        );
+        let state = ConsoleState::new(
+            "/tmp/hsm-credential-rewrap-model-admin".into(),
+            Some(pool.clone()),
+        );
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "model-admin".into(),
+            platform_authority: false,
+        };
+
+        let error = rewrap_credentials(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Extension(admission.clone()),
+        )
+        .await
+        .expect_err("a model-backed admin carries no credential-rewrap authority");
+        assert_eq!(error.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            error.1 .0["error"],
+            "credential rewrap requires an authenticated owner/admin"
+        );
+        let receipted: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM governance_events WHERE company_id=$1 AND action='credential_rewrap_completed')",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            !receipted,
+            "the refused rewrap must not commit its completion receipt"
+        );
+
+        // Positive control: strip the adapter wiring from the identical,
+        // identically-delegated admin-titled principal and the same request
+        // now clears the gate.
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let Json(rewrapped) = rewrap_credentials(
+            State(state),
+            Path(company_id),
+            headers,
+            Extension(admission),
+        )
+        .await
+        .expect("a human admin without a model adapter clears the credential-rewrap guard");
+        assert_eq!(rewrapped["ok"], true);
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -3008,7 +3128,8 @@ async fn import_legacy_agent_data(
                 super::memory_arbitrator::MemoryWriteTxOutcome::Denied { denial } => {
                     memory_candidate_ids.push(
                         super::memory_arbitrator::retain_memory_candidate_tx(&mut tx, &denial)
-                            .await.map_err(|e| db_err("import_legacy_agent_data.candidate", &e))?,
+                            .await
+                            .map_err(|e| db_err("import_legacy_agent_data.candidate", &e))?,
                     );
                 }
             }
