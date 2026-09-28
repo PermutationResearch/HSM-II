@@ -512,7 +512,7 @@ export default function WorkspaceQualityPage() {
                   </span>
                 </div>
                 <p className="mt-2 text-[11px] leading-5 text-[color:var(--apple-secondary-label)]">
-                  This score is outcome-quality evidence only. It does not certify execution settlement; inspect the exact run story for the separate execution-integrity verdict.
+                  This score is outcome-quality evidence only. It does not certify execution settlement; inspect the exact run story for the separate execution-integrity verdict. The score comes from the meta-harness run stream and is stored outside Company OS (the meta-harness data directory, plus Supabase when configured), so it is not a governed Company OS quality verdict.
                 </p>
                 <div className="mt-3 divide-y divide-[color:var(--apple-separator)] border-y border-[color:var(--apple-separator)]">
                   <RunStoryRow

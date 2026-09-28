@@ -18,6 +18,43 @@ export function evidenceLabel(ref: {
   return `${ref.kind.replaceAll("_", " ")} · ${suffix}`;
 }
 
+type EvidenceRow = { id?: string; event_id?: string };
+
+export function resolveStoryEvidence(
+  story: {
+    run: { id: string; task: unknown };
+    events: EvidenceRow[];
+    frames: EvidenceRow[];
+    decisions: EvidenceRow[];
+    receipts: {
+      terminal_run_receipts: EvidenceRow[];
+      quality_verdict: EvidenceRow | null;
+      bead_correlations: EvidenceRow[];
+    };
+  },
+  ref: { kind: string; id: string },
+): unknown | null {
+  if (ref.kind === "agent_run" && story.run.id === ref.id) return story.run;
+  if (ref.kind === "task" && story.run.task && typeof story.run.task === "object"
+    && "id" in story.run.task && story.run.task.id === ref.id) return story.run.task;
+  const rows = ref.kind === "task_terminal_event" ? story.receipts.terminal_run_receipts
+    : ref.kind === "outcome_quality_verdict" ? story.receipts.quality_verdict ? [story.receipts.quality_verdict] : []
+      : ref.kind === "workflow_frame" ? story.frames
+        : ref.kind === "bead_correlation" ? story.receipts.bead_correlations
+          : ref.kind === "trace_router_decision" ? story.decisions
+            : ref.kind === "run_event" ? story.events : [];
+  return rows.find((row) => row.id === ref.id || row.event_id === ref.id) ?? null;
+}
+
+export function partialStoryWindows(
+  windows: Record<string, { truncated: boolean; returned: number; authoritative_total?: number; total: number }>,
+): Array<{ section: string; returned: number; total: number }> {
+  return Object.entries(windows)
+    .filter(([, window]) => window.truncated)
+    .map(([section, window]) => ({ section, returned: window.returned, total: window.authoritative_total ?? window.total }))
+    .sort((a, b) => a.section.localeCompare(b.section));
+}
+
 export type DecisionCardView = {
   probability: number | null;
   changedByGate: boolean;

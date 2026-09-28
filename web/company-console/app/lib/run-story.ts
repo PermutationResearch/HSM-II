@@ -3,7 +3,7 @@ import type { RunTimelineEventInput } from "@/app/lib/run-timeline-model";
 import { isJsonValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
 import type { JsonObject, JsonValue } from "@/app/lib/json-value";
 
-export { decisionCardView, evidenceLabel, frameForSelection } from "@/app/lib/run-story-model";
+export { decisionCardView, evidenceLabel, frameForSelection, partialStoryWindows, resolveStoryEvidence } from "@/app/lib/run-story-model";
 
 type FetchLike = typeof fetch;
 type RunStoryRequestHeaders = {
@@ -99,7 +99,19 @@ export type RunStoryWindow = {
   returned: number;
   limit: number;
   total: number;
+  complete: boolean;
   truncated: boolean;
+  page_limit: number;
+  observed_count: number;
+  authoritative_total: number;
+};
+
+export type RunStoryClaimCheck = {
+  code: string;
+  statement: string;
+  status: "supported" | "contradicted" | "unverified";
+  reason_code: string;
+  evidence_refs: RunStoryEvidenceRef[];
 };
 
 export type RunStoryLegalAction = {
@@ -239,6 +251,7 @@ export type RunStory = {
     degraded: boolean;
     reasons: string[];
     result_withheld: boolean;
+    completeness: Record<string, RunStoryWindow>;
     windows: Record<string, RunStoryWindow>;
   };
   run: {
@@ -276,9 +289,13 @@ export type RunStory = {
     spend_events: Array<JsonObject>;
   };
   receipts: {
+    governed_execution_admission: JsonObject | null;
+    terminal_run_receipts: Array<JsonObject>;
+    quality_verdict: JsonObject | null;
     snapshots: Array<JsonObject>;
     rewind_points: Array<JsonObject>;
     forks: Array<JsonObject>;
+    subagents: Array<JsonObject>;
     artifacts: Array<JsonObject>;
     bead_correlations: Array<JsonObject>;
   };
@@ -288,6 +305,7 @@ export type RunStory = {
     state: string;
     evidence_refs: RunStoryEvidenceRef[];
   }>;
+  claim_checks: RunStoryClaimCheck[];
   legal_actions: RunStoryLegalAction[];
 };
 

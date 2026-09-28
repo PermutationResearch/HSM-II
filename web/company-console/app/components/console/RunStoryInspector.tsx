@@ -34,7 +34,7 @@ export function RunStoryInspector({
   story: RunStory;
   frame: RunStoryFrame | null;
 }) {
-  const receiptCount = Object.values(story.receipts).reduce((total, rows) => total + rows.length, 0);
+  const receiptCount = Object.values(story.receipts).reduce<number>((total, rows) => total + (Array.isArray(rows) ? rows.length : rows ? 1 : 0), 0);
   const limits = story.effective_run_contract.limits;
   const consumption = story.effective_run_contract.consumption;
   return (

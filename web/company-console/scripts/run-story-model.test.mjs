@@ -5,6 +5,8 @@ import {
   decisionCardView,
   evidenceLabel,
   frameForSelection,
+  partialStoryWindows,
+  resolveStoryEvidence,
 } from "../app/lib/run-story-model.ts";
 
 function story() {
@@ -20,6 +22,22 @@ test("frame selection is identity-only and falls back to the first server frame"
   assert.equal(frameForSelection(story(), "frame-b")?.id, "frame-b");
   assert.equal(frameForSelection(story(), "missing")?.id, "frame-a");
   assert.equal(frameForSelection({ frames: [] }, null), null);
+});
+
+test("claim evidence resolves to the exact receipt and partial windows disclose omitted rows", () => {
+  const receipt = { id: "terminal-1", status: "success" };
+  const verdict = { event_id: "quality-1", payload: { state: "pass" } };
+  const snapshot = {
+    run: { id: "run-1", task: { id: "task-1" } },
+    events: [], frames: [], decisions: [],
+    receipts: { terminal_run_receipts: [receipt], quality_verdict: verdict, bead_correlations: [] },
+  };
+  assert.equal(resolveStoryEvidence(snapshot, { kind: "task_terminal_event", id: "terminal-1" }), receipt);
+  assert.equal(resolveStoryEvidence(snapshot, { kind: "outcome_quality_verdict", id: "quality-1" }), verdict);
+  assert.equal(resolveStoryEvidence(snapshot, { kind: "run_event", id: "outside-page" }), null);
+  assert.deepEqual(partialStoryWindows({ events: { returned: 2, total: 7, truncated: true }, frames: { returned: 1, total: 1, truncated: false } }), [
+    { section: "events", returned: 2, total: 7 },
+  ]);
 });
 
 test("evidence labels retain durable kind, id, and optional event sequence", () => {
