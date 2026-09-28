@@ -31,9 +31,10 @@ pub struct AgentLoop {
 
 impl AgentLoop {
     pub fn new(state: SharedState) -> Self {
+        let model_config = ModelConfig::default();
         Self {
             state,
-            transport: Box::new(DirectTransport::new()),
+            transport: transport_for_model_config(&model_config),
             tools: Vec::new(),
             event_sender: None,
             queue_callback: None,

@@ -91,6 +91,44 @@ pub trait Transport: Send + Sync {
     ) -> Result<TransportResponse, TransportError>;
 }
 
+/// Build the transport selected by a model configuration.
+///
+/// `openai-compatible` uses an OpenAI chat-completions endpoint in `api_url`.
+/// Ollama remains available when its optional provider feature is compiled.
+pub fn transport_for_model_config(config: &ModelConfig) -> Box<dyn Transport> {
+    match config.provider.as_str() {
+        "ollama" => {
+            #[cfg(feature = "ollama-provider")]
+            {
+                Box::new(DirectTransport::new())
+            }
+            #[cfg(not(feature = "ollama-provider"))]
+            {
+                Box::new(UnavailableTransport(
+                    "Ollama transport is not compiled; set HSM_AGENT_PROVIDER=openai-compatible and configure HSM_AGENT_API_URL or OPENAI_BASE_URL".to_string(),
+                ))
+            }
+        }
+        "openai-compatible" => Box::new(ProxyTransport::new(config.api_url.clone())),
+        provider => Box::new(UnavailableTransport(format!(
+            "unsupported AgentCore provider `{provider}`; expected `ollama` or `openai-compatible`"
+        ))),
+    }
+}
+
+struct UnavailableTransport(String);
+
+#[async_trait]
+impl Transport for UnavailableTransport {
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _config: &ModelConfig,
+    ) -> Result<TransportResponse, TransportError> {
+        Err(TransportError::ConnectionError(self.0.clone()))
+    }
+}
+
 /// Transport response
 #[derive(Clone, Debug)]
 pub struct TransportResponse {

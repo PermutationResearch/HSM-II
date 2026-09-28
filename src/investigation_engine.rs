@@ -6,7 +6,9 @@
 //! - Provider-agnostic LLM abstraction
 //! - Evidence chain construction
 
-use crate::agent_core::{now, AgentLoop, AgentState, Message, ModelConfig, Role};
+use crate::agent_core::{
+    now, transport_for_model_config, AgentLoop, AgentState, Message, ModelConfig, Role,
+};
 use crate::investigation_tools::{InvestigationToolRegistry, ToolCallRecord};
 use crate::lcm::{
     recall_tools::make_recall_tools, storage::MemoryStorage, CompactionResult, LcmContext, NodeType,
@@ -165,21 +167,14 @@ pub struct InvestigationConfig {
 
 impl Default for InvestigationConfig {
     fn default() -> Self {
+        let mut llm_config = ModelConfig::default();
+        llm_config.max_tokens = 2000;
         Self {
             max_subtask_depth: 3,
             max_concurrent_subtasks: 5,
             enable_recursive_delegation: true,
             auto_save_interval_secs: 60,
-            llm_config: ModelConfig {
-                provider: "ollama".to_string(),
-                model: crate::model_config::resolve_model_from_env(
-                    "hf.co/DavidAU/OpenAi-GPT-oss-20b-HERETIC-uncensored-NEO-Imatrix-gguf:IQ4_NL",
-                ),
-                api_url: "http://localhost:11434".to_string(),
-                api_key: None,
-                temperature: 0.7,
-                max_tokens: 2000,
-            },
+            llm_config,
         }
     }
 }
@@ -355,7 +350,9 @@ impl InvestigationEngine {
         ))));
         let mut tools = tool_registry.into_tools();
         tools.extend(make_recall_tools(Arc::clone(&lcm), None, None));
-        let agent_loop = AgentLoop::new(Arc::clone(&state)).with_tools(tools);
+        let agent_loop = AgentLoop::new(Arc::clone(&state))
+            .with_transport(transport_for_model_config(&session.config.llm_config))
+            .with_tools(tools);
 
         Self {
             session: RwLock::new(session),

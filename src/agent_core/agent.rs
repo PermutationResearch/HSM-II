@@ -18,7 +18,9 @@ impl Agent {
     /// Create new agent
     pub fn new() -> Self {
         let state = Arc::new(RwLock::new(AgentState::new()));
-        let loop_core = AgentLoop::new(state.clone());
+        let model_config = ModelConfig::default();
+        let loop_core =
+            AgentLoop::new(state.clone()).with_transport(transport_for_model_config(&model_config));
 
         Self {
             loop_core,
@@ -26,7 +28,7 @@ impl Agent {
             event_bus: EventBus::new(),
             message_queue: std::sync::Mutex::new(MessageQueue::new()),
             queue_mode: QueueMode::OneAtATime,
-            model_config: ModelConfig::default(),
+            model_config,
         }
     }
 
@@ -195,6 +197,24 @@ impl AgentBuilder {
         self
     }
 
+    /// Select `ollama` or `openai-compatible` transport behavior.
+    pub fn provider(mut self, provider: impl Into<String>) -> Self {
+        self.model_config.provider = provider.into();
+        self
+    }
+
+    /// Configure an Ollama base URL or a complete OpenAI-compatible chat endpoint.
+    pub fn api_url(mut self, api_url: impl Into<String>) -> Self {
+        self.model_config.api_url = api_url.into();
+        self
+    }
+
+    /// Set the bearer credential used by OpenAI-compatible endpoints.
+    pub fn api_key(mut self, api_key: impl Into<String>) -> Self {
+        self.model_config.api_key = Some(api_key.into());
+        self
+    }
+
     pub fn build(self) -> Agent {
         let state = Arc::new(RwLock::new(AgentState::new()));
 
@@ -204,7 +224,9 @@ impl AgentBuilder {
             state.try_write().unwrap().add_message(sys_msg);
         }
 
-        let loop_core = AgentLoop::new(state.clone()).with_tools(self.tools);
+        let loop_core = AgentLoop::new(state.clone())
+            .with_transport(transport_for_model_config(&self.model_config))
+            .with_tools(self.tools);
 
         Agent {
             loop_core,
