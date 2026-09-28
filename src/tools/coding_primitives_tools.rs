@@ -1,6 +1,8 @@
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::fs::OpenOptions;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
@@ -32,6 +34,97 @@ fn string_array_param(params: &Value, key: &str) -> Vec<String> {
 fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn with_edit_path_lock<T>(
+    path: &Path,
+    apply: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let parent = path
+            .parent()
+            .ok_or_else(|| "edit path has no parent directory".to_string())?;
+        let path_key = sha256_hex(path.as_os_str().as_bytes());
+        let lock_path = parent.join(format!(".hsm-edit-{path_key}.lock"));
+        let lock_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+            .open(&lock_path)
+            .map_err(|error| format!("failed to open edit lock: {error}"))?;
+        // Fail fast instead of blocking a runtime worker indefinitely. flock is
+        // advisory; cooperating edit_resolve_apply processes serialize here.
+        let lock_result =
+            unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if lock_result != 0 {
+            let error = io::Error::last_os_error();
+            return Err(if error.kind() == io::ErrorKind::WouldBlock {
+                "another hash-anchored edit is applying to this path".to_string()
+            } else {
+                format!("failed to acquire edit lock: {error}")
+            });
+        }
+        let result = apply();
+        unsafe {
+            libc::flock(lock_file.as_raw_fd(), libc::LOCK_UN);
+        }
+        result
+    }
+
+    #[cfg(not(unix))]
+    {
+        static EDIT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        let lock = EDIT_LOCK.get_or_init(|| Mutex::new(()));
+        let _guard = lock
+            .lock()
+            .map_err(|_| "edit lock is poisoned".to_string())?;
+        apply()
+    }
+}
+
+fn apply_hash_anchored_edit(
+    path: &Path,
+    expected_sha256: &str,
+    old_text: &str,
+    new_text: &str,
+) -> Result<(String, String), String> {
+    with_edit_path_lock(path, || {
+        let content = std::fs::read_to_string(path)
+            .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+        let current_sha256 = sha256_hex(content.as_bytes());
+        if current_sha256 != expected_sha256 {
+            return Err(format!(
+                "stale edit anchor: expected {expected_sha256}, current {current_sha256}"
+            ));
+        }
+        if !content.contains(old_text) {
+            return Err("old_text anchor was not found; refusing write".to_string());
+        }
+        let next = content.replacen(old_text, new_text, 1);
+        let next_sha256 = sha256_hex(next.as_bytes());
+
+        // Recheck while holding the cooperative per-path lock. External writers
+        // that bypass this lock contract can still race; this avoids clobbering
+        // concurrent callers of this hash-anchored edit operation.
+        let latest = std::fs::read_to_string(path)
+            .map_err(|err| format!("failed to re-read {} before write: {err}", path.display()))?;
+        if sha256_hex(latest.as_bytes()) != current_sha256 {
+            return Err(format!(
+                "stale edit anchor: {} changed concurrently while applying this edit",
+                path.display()
+            ));
+        }
+        std::fs::write(path, next)
+            .map_err(|err| format!("failed to write {}: {err}", path.display()))?;
+        Ok((current_sha256, next_sha256))
+    })
 }
 
 fn safe_workspace_path(raw: &str) -> Result<PathBuf, String> {
@@ -592,45 +685,24 @@ impl Tool for EditResolveApplyTool {
         };
         let old_text = params.get("old_text").and_then(Value::as_str).unwrap_or("");
         let new_text = params.get("new_text").and_then(Value::as_str).unwrap_or("");
-        let content = match tokio::fs::read_to_string(&path).await {
-            Ok(content) => content,
-            Err(err) => {
-                return ToolOutput::error(format!("failed to read {}: {err}", path.display()));
-            }
+        let path_for_write = path.clone();
+        let expected_for_write = expected_sha256.to_string();
+        let old_for_write = old_text.to_string();
+        let new_for_write = new_text.to_string();
+        let (current_sha256, next_sha256) = match tokio::task::spawn_blocking(move || {
+            apply_hash_anchored_edit(
+                &path_for_write,
+                &expected_for_write,
+                &old_for_write,
+                &new_for_write,
+            )
+        })
+        .await
+        {
+            Ok(Ok(hashes)) => hashes,
+            Ok(Err(err)) => return ToolOutput::error(err),
+            Err(err) => return ToolOutput::error(format!("edit worker failed: {err}")),
         };
-        let current_sha256 = sha256_hex(content.as_bytes());
-        if current_sha256 != expected_sha256 {
-            return ToolOutput::error(format!(
-                "stale edit anchor: expected {expected_sha256}, current {current_sha256}"
-            ));
-        }
-        if !content.contains(old_text) {
-            return ToolOutput::error("old_text anchor was not found; refusing write");
-        }
-        let next = content.replacen(old_text, new_text, 1);
-        let next_sha256 = sha256_hex(next.as_bytes());
-        // Re-verify immediately before the write: `next` was computed from the content read
-        // above, and a concurrent writer to the same path in that window would otherwise be
-        // silently clobbered. This narrows, but (absent a filesystem-level lock) cannot fully
-        // close, the read-verify-write race.
-        match tokio::fs::read_to_string(&path).await {
-            Ok(latest) if sha256_hex(latest.as_bytes()) == current_sha256 => {}
-            Ok(_) => {
-                return ToolOutput::error(format!(
-                    "stale edit anchor: {} changed concurrently while applying this edit",
-                    path.display()
-                ));
-            }
-            Err(err) => {
-                return ToolOutput::error(format!(
-                    "failed to re-read {} before write: {err}",
-                    path.display()
-                ));
-            }
-        }
-        if let Err(err) = tokio::fs::write(&path, next).await {
-            return ToolOutput::error(format!("failed to write {}: {err}", path.display()));
-        }
         ToolOutput::success("hash-anchored edit applied").with_metadata(json!({
             "schema": "company_os.hash_anchored_edit_applied.v1",
             "path": path_raw,
