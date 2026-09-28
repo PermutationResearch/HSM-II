@@ -299,6 +299,7 @@ pub struct GovernanceBundle {
 pub struct ApprovalDecisionRequest {
     pub key: String,
     pub outcome: String,
+    /// Ignored: the shared bearer authenticates the service, not an individual actor.
     #[serde(default)]
     pub actor: Option<String>,
 }
@@ -768,7 +769,9 @@ async fn decide_approval(
             ))
         }
     };
-    let actor = req.actor.unwrap_or_else(|| "api".to_string());
+    // The API currently has one shared bearer token, so a caller-supplied
+    // actor is not authenticated identity and must not enter the audit record.
+    let actor = "shared_api_bearer";
     let svc = ApprovalService::from_env();
     // `ApprovalService::decide` writes a permanent, global allow/deny rule for
     // `key` unconditionally — it does not check whether `key` was ever

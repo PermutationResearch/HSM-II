@@ -3,7 +3,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{
-    extract::State,
+    extract::{DefaultBodyLimit, State},
+    http::StatusCode,
     routing::{get, post},
     Json, Router,
 };
@@ -25,6 +26,10 @@ use hyper_stigmergy::{
 
 const HTTP_TIMEOUT_SECS: u64 = 10;
 const MAX_DAEMON_JSON_BYTES: usize = 1024 * 1024;
+/// Bound memory used by bids waiting for a decision.
+const MAX_PENDING_BIDS: usize = 1_000;
+/// Bound the size of each bid so the count limit also gives a useful memory bound.
+const MAX_BID_JSON_BYTES: usize = 64 * 1024;
 /// Avoid both tokio's zero-period panic and a tight background loop when an
 /// operator accidentally configures a zero/sub-second interval.
 const MIN_BACKGROUND_INTERVAL_MS: u64 = 1_000;
@@ -32,7 +37,11 @@ const MIN_BACKGROUND_INTERVAL_MS: u64 = 1_000;
 #[derive(Parser, Debug)]
 #[command(name = "conductord", about = "HSM-II Conductor Service")]
 struct Args {
-    #[arg(long, default_value = "127.0.0.1:9001")]
+    #[arg(
+        long,
+        default_value = "127.0.0.1:9001",
+        help = "Loopback socket address; non-loopback binds are rejected"
+    )]
     bind: String,
     #[arg(long, default_value = "http://127.0.0.1:8787")]
     hypergraph_url: String,
@@ -126,13 +135,20 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let app = Router::new()
-        .route("/submit_bid", post(submit_bid))
+        .route(
+            "/submit_bid",
+            post(submit_bid).layer(DefaultBodyLimit::max(MAX_BID_JSON_BYTES)),
+        )
         .route("/bids", get(list_bids))
         .route("/decide", post(decide))
         .route("/status", get(status))
         .with_state(state);
 
     let addr: SocketAddr = args.bind.parse()?;
+    anyhow::ensure!(
+        addr.ip().is_loopback(),
+        "conductord only accepts loopback bind addresses"
+    );
     println!("conductord listening on http://{addr}");
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;
@@ -170,10 +186,16 @@ fn spawn_role_optimizer(state: AppState) {
     });
 }
 
-async fn submit_bid(State(state): State<AppState>, Json(bid): Json<BidSubmission>) -> Json<()> {
+async fn submit_bid(
+    State(state): State<AppState>,
+    Json(bid): Json<BidSubmission>,
+) -> Result<Json<()>, StatusCode> {
     let mut bids = state.bids.write().await;
+    if bids.len() >= MAX_PENDING_BIDS {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
     bids.push(bid);
-    Json(())
+    Ok(Json(()))
 }
 
 async fn list_bids(State(state): State<AppState>) -> Json<Vec<BidSubmission>> {

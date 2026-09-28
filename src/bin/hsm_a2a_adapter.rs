@@ -9,6 +9,7 @@
 
 use std::fs;
 use std::io::Write;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -40,7 +41,11 @@ const MAX_HERMES_STREAM_BYTES: usize = 2 * 1024 * 1024;
 #[command(name = "hsm_a2a_adapter")]
 #[command(about = "A2A JSON-RPC sidecar with Hermes CLI task execution")]
 struct Cli {
-    #[arg(long, default_value = "127.0.0.1:9797")]
+    #[arg(
+        long,
+        default_value = "127.0.0.1:9797",
+        help = "Loopback socket address; non-loopback binds are rejected"
+    )]
     bind: String,
     #[arg(long, default_value = ".hsmii/a2a_adapter")]
     state_dir: PathBuf,
@@ -177,6 +182,14 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let cli = Cli::parse();
+    let bind_addr: SocketAddr = cli
+        .bind
+        .parse()
+        .context("--bind must be a valid socket address")?;
+    anyhow::ensure!(
+        bind_addr.ip().is_loopback(),
+        "hsm_a2a_adapter is deprecated and only accepts loopback bind addresses"
+    );
     let runtime_cfg = RuntimeConfig::from_env();
     let _ran = MigrationRunner::new(runtime_cfg.state_dir.clone())
         .register(Migration {
@@ -227,8 +240,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/peer_direct", post(peer_direct))
         .with_state(state);
 
-    let listener = tokio::net::TcpListener::bind(&cli.bind).await?;
-    println!("hsm_a2a_adapter listening on http://{}/rpc", cli.bind);
+    let listener = tokio::net::TcpListener::bind(bind_addr).await?;
+    println!("hsm_a2a_adapter listening on http://{bind_addr}/rpc");
     axum::serve(listener, app).await?;
     Ok(())
 }
