@@ -15,7 +15,6 @@ use tracing::{debug, info, warn};
 use crate::ollama_client::OllamaClient;
 use crate::tools::ToolRegistry;
 
-use super::distillation::DistillationRouter;
 use super::harness::PlaybookHarness;
 use super::storage::AutoContextStore;
 use super::validation::{ValidationPipeline, ValidationResult};
@@ -48,8 +47,6 @@ pub struct LoopConfig {
     pub top_k_for_coaching: usize,
     /// Enable LLM-powered strategy generation (vs template-only)
     pub llm_strategy_gen: bool,
-    /// Enable distillation routing (frontier for hard, local for easy)
-    pub enable_distillation: bool,
     /// Hint confidence threshold for promotion
     pub hint_confidence_threshold: f64,
     /// Max playbooks to keep per scenario pattern
@@ -68,7 +65,6 @@ impl Default for LoopConfig {
             success_threshold: 0.65,
             top_k_for_coaching: 2,
             llm_strategy_gen: true,
-            enable_distillation: false,
             hint_confidence_threshold: 0.5,
             max_playbooks_per_scenario: 5,
             max_hints_per_scenario: 50,
@@ -112,7 +108,6 @@ pub struct AutoContextLoop {
     pub store: AutoContextStore,
     pub harness: PlaybookHarness,
     pub validation: ValidationPipeline,
-    pub distillation: Option<DistillationRouter>,
     pub generation_counter: u64,
     /// Best score of the most recently completed generation, used to decide
     /// whether the next generation actually improved on it (see `tick`).
@@ -133,15 +128,9 @@ impl AutoContextLoop {
             store,
             harness: PlaybookHarness::new(),
             validation,
-            distillation: None,
             generation_counter: 0,
             last_best_score: None,
         }
-    }
-
-    pub fn with_distillation(mut self, router: DistillationRouter) -> Self {
-        self.distillation = Some(router);
-        self
     }
 
     /// Load knowledge base from disk.

@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 
 type SessionListener = Box<dyn Fn(&SessionEvent) + Send + Sync>;
 const MAX_SESSION_JSON_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_CONTEXT_SUMMARY_BYTES: u64 = 512 * 1024;
 
 /// Fixed tenant scope for personal coder sessions, which have no Company OS
 /// tenant of their own. Durable dialogue sidecars still require a company
@@ -541,97 +540,6 @@ impl std::fmt::Display for SessionError {
 }
 
 impl std::error::Error for SessionError {}
-
-/// Project context file
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ProjectContext {
-    pub name: String,
-    pub description: String,
-    pub root_dir: String,
-    pub include_patterns: Vec<String>,
-    pub exclude_patterns: Vec<String>,
-    pub file_summaries: HashMap<String, String>,
-}
-
-impl ProjectContext {
-    pub fn new(name: impl Into<String>, root_dir: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            description: String::new(),
-            root_dir: root_dir.into(),
-            include_patterns: vec!["*.rs".to_string(), "*.md".to_string()],
-            exclude_patterns: vec!["target/".to_string(), ".git/".to_string()],
-            file_summaries: HashMap::new(),
-        }
-    }
-
-    pub fn load_from_dir(dir: impl AsRef<Path>) -> Result<Self, std::io::Error> {
-        let dir = dir.as_ref();
-        let name = dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("project")
-            .to_string();
-
-        Ok(Self::new(name, dir.to_string_lossy().to_string()))
-    }
-
-    pub fn build_index(&mut self) -> Result<(), std::io::Error> {
-        self.file_summaries.clear();
-        self.scan_directory(&self.root_dir.clone())
-    }
-
-    fn scan_directory(&mut self, dir: &str) -> Result<(), std::io::Error> {
-        for entry in std::fs::read_dir(dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            let path_str = path.to_string_lossy().to_string();
-
-            // Check exclude patterns
-            if self.exclude_patterns.iter().any(|p| path_str.contains(p)) {
-                continue;
-            }
-
-            if path.is_dir() {
-                self.scan_directory(&path_str)?;
-            } else if path.is_file() {
-                // Check include patterns
-                if self.include_patterns.iter().any(|p| {
-                    if path.extension().is_some() {
-                        path_str.ends_with(&p[1..]) // Remove *
-                    } else {
-                        false
-                    }
-                }) {
-                    // Generate simple summary
-                    if let Ok(content) = read_text_file_limited(&path, MAX_CONTEXT_SUMMARY_BYTES) {
-                        let lines: Vec<&str> = content.lines().take(10).collect();
-                        let summary = lines.join("\n");
-                        self.file_summaries.insert(path_str, summary);
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub fn to_prompt(&self) -> String {
-        let mut prompt = format!("Project: {}\n", self.name);
-        prompt.push_str(&format!("Description: {}\n", self.description));
-        prompt.push_str(&format!("Root: {}\n\n", self.root_dir));
-
-        prompt.push_str("Key files:\n");
-        for (path, summary) in &self.file_summaries {
-            prompt.push_str(&format!(
-                "- {}: {}\n",
-                path,
-                crate::text_boundary::prefix(summary, 100)
-            ));
-        }
-
-        prompt
-    }
-}
 
 #[cfg(test)]
 mod tests {

@@ -42,8 +42,6 @@ pub struct TickSnapshot {
     // Skill metrics
     pub skills_harvested: usize,
     pub skills_promoted: usize,
-    pub skills_level_2_plus: usize,
-    pub jury_pass_rate: f64,
 
     // Council metrics
     pub council_proposals_total: usize,
@@ -103,7 +101,6 @@ pub struct FinalStats {
     pub final_coherence: f64,
     pub coherence_growth: f64,
     pub total_skills_promoted: usize,
-    pub jury_pass_rate: f64,
     pub mean_reward_per_tick: f64,
     pub final_grpo_entropy: f64,
     pub council_proposals_resolved: usize,
@@ -222,13 +219,13 @@ impl MetricsCollector {
         let mut file = File::create(path)?;
 
         // Header
-        writeln!(file, "tick,timestamp,global_coherence,edge_density,emergent_coverage,ontological_consistency,belief_convergence,skills_harvested,skills_promoted,skills_level_2_plus,jury_pass_rate,council_proposals_total,council_approved,council_rejected,council_deferred,mean_agent_reward,grpo_entropy,dks_population_size,dks_mean_stability,dks_multifractal_width,dks_stigmergic_edges")?;
+        writeln!(file, "tick,timestamp,global_coherence,edge_density,emergent_coverage,ontological_consistency,belief_convergence,skills_harvested,skills_promoted,council_proposals_total,council_approved,council_rejected,council_deferred,mean_agent_reward,grpo_entropy,dks_population_size,dks_mean_stability,dks_multifractal_width,dks_stigmergic_edges")?;
 
         // Data
         for snap in &self.snapshots {
             writeln!(
                 file,
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 snap.tick,
                 snap.timestamp.to_rfc3339(),
                 snap.global_coherence,
@@ -238,8 +235,6 @@ impl MetricsCollector {
                 snap.belief_convergence,
                 snap.skills_harvested,
                 snap.skills_promoted,
-                snap.skills_level_2_plus,
-                snap.jury_pass_rate,
                 snap.council_proposals_total,
                 snap.council_approved,
                 snap.council_rejected,
@@ -347,8 +342,6 @@ impl MetricsCollector {
                 "coherence_growth": growth,
                 "skills_harvested": self.skills_harvested_total,
                 "skills_promoted": self.skills_promoted_total,
-                "skills_level_2_plus": last.skills_level_2_plus,
-                "jury_pass_rate": last.jury_pass_rate,
                 "mean_reward_per_tick": last.mean_agent_reward,
                 "grpo_entropy": last.grpo_entropy,
                 "council_proposals_resolved": total_council,

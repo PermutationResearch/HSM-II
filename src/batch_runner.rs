@@ -1145,8 +1145,6 @@ impl BatchRunner {
             belief_convergence: Self::calculate_belief_convergence(world),
             skills_harvested: collector.skills_harvested_total,
             skills_promoted: collector.skills_promoted_total,
-            skills_level_2_plus: (collector.skills_promoted_total as f64 * 0.7) as usize,
-            jury_pass_rate: 0.5 + 0.25 * (tick as f64 / 1000.0).min(1.0), // Simulated improvement
             council_proposals_total: collector.council_decisions.len(),
             council_approved: collector
                 .council_decisions

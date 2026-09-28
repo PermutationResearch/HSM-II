@@ -4,7 +4,6 @@ pub mod action;
 pub mod agent;
 pub mod analysis;
 pub mod architecture_blueprint;
-pub mod clean;
 pub mod columnar_engine;
 pub mod conductor;
 pub mod consensus;
@@ -409,18 +408,17 @@ pub use hnsw_index::HnswLikeIndex;
 
 // Pi Agent coding tools integration
 pub use pi_tools::{
-    create_pi_tools, PiEditTool, PiFindTool, PiGrepTool, PiLsTool, PiReadTool,
-    PiWriteTool,
+    create_pi_tools, PiEditTool, PiFindTool, PiGrepTool, PiLsTool, PiReadTool, PiWriteTool,
 };
 
-// Coder Assistant integration (streaming, tool calling, differential rendering)
+// Coder Assistant integration (streaming and tool calling)
 pub use coder_assistant::{
-    now, AgentLoop, DifferentialRenderer, MarkdownRenderer, Message as CoderMessage, MessageRole,
-    ProviderConfig, RenderUpdate, SandboxMode, SecretBoundary, Session, SessionEvent,
-    SessionManager, StreamEvent, StreamingHandler, ThinkingBlock, ToolCall,
-    ToolContext as CoderToolContext, ToolExecutionAudit, ToolExecutionPolicy, ToolExecutionResult,
-    ToolExecutor, ToolParameter, ToolProviderKind, ToolProviderMetadata, ToolProviderRuntime,
-    ToolRegistry as CoderToolRegistry, ToolResult as CoderToolResult, ToolSchema, WasmCapability,
+    now, AgentLoop, Message as CoderMessage, MessageRole, ProviderConfig, SandboxMode,
+    SecretBoundary, Session, SessionEvent, SessionManager, StreamEvent, StreamingHandler,
+    ThinkingBlock, ToolCall, ToolContext as CoderToolContext, ToolExecutionAudit,
+    ToolExecutionPolicy, ToolExecutionResult, ToolExecutor, ToolParameter, ToolProviderKind,
+    ToolProviderMetadata, ToolProviderRuntime, ToolRegistry as CoderToolRegistry,
+    ToolResult as CoderToolResult, ToolSchema, WasmCapability,
 };
 
 // Gate 6 (hsm-th1.7): the isolate-bound pi-ai JS-style compatibility shim is
