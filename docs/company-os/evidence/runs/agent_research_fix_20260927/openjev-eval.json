@@ -1,0 +1,77 @@
+{
+  "schema": "hsm.agent_research_eval_result.v1",
+  "backend": "rg",
+  "limit": 6,
+  "judge": "external",
+  "judge_id": "0e42af58449718de7931ee04f28191fbe6c43a56",
+  "recall_at_k": 1,
+  "min_recall_at_k": 0.8,
+  "retrieval_gate_passed": true,
+  "latency_ms": {
+    "p50": 2568,
+    "p95": 2742
+  },
+  "cases": [
+    {
+      "question": "Where is workspace colgrep research action handled?",
+      "expected_paths": [
+        "src/company_os/colgrep_bridge.rs"
+      ],
+      "rank": 3,
+      "hit": true,
+      "latency_ms": 2504,
+      "packet_bytes": 5273,
+      "backend": "rg",
+      "previewed_files": 116
+    },
+    {
+      "question": "Where does the retrieval program persist workspace evidence?",
+      "expected_paths": [
+        "src/tools/company_os_tools.rs"
+      ],
+      "rank": 2,
+      "hit": true,
+      "latency_ms": 2568,
+      "packet_bytes": 5611,
+      "backend": "rg",
+      "previewed_files": 133
+    },
+    {
+      "question": "Where is agent research declaration extraction implemented?",
+      "expected_paths": [
+        "scripts/lib/agent-research-symbols.mjs"
+      ],
+      "rank": 2,
+      "hit": true,
+      "latency_ms": 2383,
+      "packet_bytes": 5138,
+      "backend": "rg",
+      "previewed_files": 113
+    },
+    {
+      "question": "Where is the company workspace search request validated and dispatched?",
+      "expected_paths": [
+        "src/company_os/workspace_files.rs",
+        "src/company_os/colgrep_bridge.rs"
+      ],
+      "rank": 1,
+      "hit": true,
+      "latency_ms": 2742,
+      "packet_bytes": 6096,
+      "backend": "rg",
+      "previewed_files": 118
+    },
+    {
+      "question": "Where does the OpenJev adapter convert choice probabilities into ranking scores?",
+      "expected_paths": [
+        "scripts/agent-research-openjev-judge.mjs"
+      ],
+      "rank": 4,
+      "hit": true,
+      "latency_ms": 2738,
+      "packet_bytes": 5586,
+      "backend": "rg",
+      "previewed_files": 102
+    }
+  ]
+}

@@ -1,0 +1,76 @@
+{
+  "schema": "hsm.agent_research_eval_result.v1",
+  "backend": "rg",
+  "limit": 6,
+  "judge": "lexical",
+  "recall_at_k": 1,
+  "min_recall_at_k": 0.8,
+  "retrieval_gate_passed": true,
+  "latency_ms": {
+    "p50": 649,
+    "p95": 807
+  },
+  "cases": [
+    {
+      "question": "Where is workspace colgrep research action handled?",
+      "expected_paths": [
+        "src/company_os/colgrep_bridge.rs"
+      ],
+      "rank": 4,
+      "hit": true,
+      "latency_ms": 807,
+      "packet_bytes": 5225,
+      "backend": "rg",
+      "previewed_files": 116
+    },
+    {
+      "question": "Where does the retrieval program persist workspace evidence?",
+      "expected_paths": [
+        "src/tools/company_os_tools.rs"
+      ],
+      "rank": 1,
+      "hit": true,
+      "latency_ms": 649,
+      "packet_bytes": 5559,
+      "backend": "rg",
+      "previewed_files": 133
+    },
+    {
+      "question": "Where is agent research declaration extraction implemented?",
+      "expected_paths": [
+        "scripts/lib/agent-research-symbols.mjs"
+      ],
+      "rank": 4,
+      "hit": true,
+      "latency_ms": 629,
+      "packet_bytes": 5128,
+      "backend": "rg",
+      "previewed_files": 113
+    },
+    {
+      "question": "Where is the company workspace search request validated and dispatched?",
+      "expected_paths": [
+        "src/company_os/workspace_files.rs",
+        "src/company_os/colgrep_bridge.rs"
+      ],
+      "rank": 4,
+      "hit": true,
+      "latency_ms": 692,
+      "packet_bytes": 6046,
+      "backend": "rg",
+      "previewed_files": 118
+    },
+    {
+      "question": "Where does the OpenJev adapter convert choice probabilities into ranking scores?",
+      "expected_paths": [
+        "scripts/agent-research-openjev-judge.mjs"
+      ],
+      "rank": 4,
+      "hit": true,
+      "latency_ms": 597,
+      "packet_bytes": 5533,
+      "backend": "rg",
+      "previewed_files": 102
+    }
+  ]
+}
