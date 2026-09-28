@@ -36,6 +36,10 @@ test('sandbox-reachable lifecycle routes are host-control authenticated', () => 
     ['POST', '/shell/session/close'],
     ['POST', '/elicit/respond/exec-a'],
     ['GET', '/elicit/pending'],
+    ['POST', '/python/session'],
+    ['POST', '/python/session/session-a/execute'],
+    ['GET', '/python/session/session-a'],
+    ['DELETE', '/python/session/session-a'],
   ] as const) {
     assert.equal(routeRequiresExecutorControl(method, path), true, `${method} ${path}`);
   }

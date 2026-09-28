@@ -24,7 +24,12 @@ export function routeRequiresExecutorControl(method: string, url: string): boole
   // Code-mode session routes spawn and drive a sandboxed host process, so they
   // are control-authorized on every verb (bead
   // hsm-nanocodex-governed-code-mode-b5l).
-  if (url === '/code-mode/session' || url.startsWith('/code-mode/session/')) {
+  if (
+    url === '/code-mode/session' ||
+    url.startsWith('/code-mode/session/') ||
+    url === '/python/session' ||
+    url.startsWith('/python/session/')
+  ) {
     return true;
   }
   // Company OS integration calls carry their own tenant/execution identity,
