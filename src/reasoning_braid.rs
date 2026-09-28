@@ -27,7 +27,7 @@ use crate::consensus::EmergentAssociation;
 use crate::hyper_stigmergy::HyperStigmergicMorphogenesis;
 use crate::meta_graph::MetaGraph;
 use crate::prolog_embedding_bridge::{NeuralQueryResult, NeuralSymbolicBraid};
-use crate::prolog_engine::{PrologEngine, QueryResult};
+use crate::prolog_engine::{ApplicabilityContext, PrologEngine, QueryResult};
 use crate::skill::SkillBank;
 
 // ── Braid Types ──────────────────────────────────────────────────────────
@@ -217,31 +217,9 @@ impl BraidOrchestrator {
             });
         }
 
-        // Skill applicability braid
-        let skill_start = Instant::now();
-        let applicable_skills = engine.find_applicable_skills(skill_bank);
-        let skill_duration = skill_start.elapsed().as_millis() as u64;
-
-        braids.push(ReasoningBraid {
-            id: "braid_skill_applicability".to_string(),
-            query_name: "skill_applicability".to_string(),
-            status: BraidStatus::Completed(BraidResult {
-                findings: vec![format!(
-                    "{} skills applicable in current state",
-                    applicable_skills.len()
-                )],
-                solution_count: applicable_skills.len(),
-                applicable_skills: applicable_skills.clone(),
-            }),
-            duration_ms: skill_duration,
-        });
-
         // Weave results with neural-symbolic integration
-        let mut synthesis = self.weave_synthesis(
-            braids,
-            applicable_skills,
-            start.elapsed().as_millis() as u64,
-        );
+        let mut synthesis =
+            self.weave_synthesis(braids, Vec::new(), start.elapsed().as_millis() as u64);
 
         // NEURAL-SYMBOLIC BRIDGE: Perform embedding-based fact grounding
         if self.enable_neural_grounding {
@@ -302,6 +280,37 @@ impl BraidOrchestrator {
         }
 
         synthesis
+    }
+
+    /// Evaluate skills only after the caller has derived the current intent or
+    /// candidate action. Context-dependent predicates fail closed when their
+    /// corresponding value is absent from `context`.
+    pub fn apply_skill_applicability(
+        &self,
+        synthesis: &mut BraidSynthesis,
+        world: &HyperStigmergicMorphogenesis,
+        skill_bank: &SkillBank,
+        context: ApplicabilityContext,
+    ) {
+        let start = Instant::now();
+        let engine = PrologEngine::from_world_with_context(world, skill_bank, context);
+        let applicable_skills = engine.find_applicable_skills(skill_bank);
+        let duration = start.elapsed().as_millis() as u64;
+
+        synthesis.applicable_skill_ids = applicable_skills.clone();
+        synthesis.skill_findings = vec![format!(
+            "{} skills applicable in current context",
+            applicable_skills.len()
+        )];
+        synthesis.braids_run += 1;
+        synthesis.braids_succeeded += 1;
+        synthesis.total_duration_ms += duration;
+        let base_prompt = build_prompt_section(synthesis);
+        synthesis.prompt_section = if self.enable_neural_grounding {
+            self.enhance_prompt_with_neural_grounding(synthesis)
+        } else {
+            base_prompt
+        };
     }
 
     /// Weave individual braid results into unified synthesis

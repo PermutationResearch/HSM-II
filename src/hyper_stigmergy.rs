@@ -494,6 +494,9 @@ pub struct ImprovementEvent {
     pub coherence_after: f64,
     pub novelty_score: f32,
     pub applied: bool,
+    /// Skills whose applicability predicates matched this concrete candidate.
+    #[serde(default)]
+    pub applicable_skill_ids: Vec<String>,
     /// Simulated coherence term for picked candidate (explicit, not folded into novelty_score only).
     #[serde(default)]
     pub score_coherence_term: f32,
@@ -530,6 +533,14 @@ pub enum MutationType {
     ParameterTuning,
     EdgeRewiring,
     VertexSplitting,
+}
+
+impl MutationType {
+    /// Edge rewiring removes low-weight edges; the other current mutations add
+    /// or tune state without deleting existing graph structure.
+    pub fn is_destructive(&self) -> bool {
+        matches!(self, Self::EdgeRewiring)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -2816,6 +2827,7 @@ impl HyperStigmergicMorphogenesis {
                     coherence_after: coherence_before,
                     novelty_score: 0.0,
                     applied: false,
+                    applicable_skill_ids: Vec::new(),
                     score_coherence_term: 0.0,
                     score_novelty_term: 0.0,
                     score_dissent_term: 0.0,
@@ -2848,6 +2860,7 @@ impl HyperStigmergicMorphogenesis {
                 coherence_after: coherence_before,
                 novelty_score: 0.0,
                 applied: false,
+                applicable_skill_ids: Vec::new(),
                 score_coherence_term: 0.0,
                 score_novelty_term: 0.0,
                 score_dissent_term: 0.0,
@@ -2867,18 +2880,31 @@ impl HyperStigmergicMorphogenesis {
         }
 
         let weights = crate::world_guardrails::GuardrailWeights::from_env();
-        let mut scored: Vec<(MutationType, f32, f32)> = Vec::with_capacity(candidates.len());
+        let mut scored: Vec<(MutationType, f32, f32, Vec<String>)> =
+            Vec::with_capacity(candidates.len());
         for mutation in candidates {
             let sim = self.simulate_mutation(&mutation);
             let nov = self.compute_novelty(&format!("{:?}", mutation));
-            scored.push((mutation, sim, nov));
+            let applicability = crate::prolog_engine::ApplicabilityContext {
+                context_text: Some(final_intent.to_string()),
+                action_is_destructive: Some(mutation.is_destructive()),
+                novelty_score: Some(nov as f64),
+                mutation_type: Some(format!("{mutation:?}")),
+            };
+            let applicable_skill_ids = crate::prolog_engine::PrologEngine::from_world_with_context(
+                self,
+                &self.skill_bank,
+                applicability,
+            )
+            .find_applicable_skills(&self.skill_bank);
+            scored.push((mutation, sim, nov, applicable_skill_ids));
         }
-        let sims: Vec<f32> = scored.iter().map(|(_, s, _)| *s).collect();
+        let sims: Vec<f32> = scored.iter().map(|(_, s, _, _)| *s).collect();
         let diss = crate::world_guardrails::dissent_from_simulations(&sims);
 
         let mut best_i = 0usize;
         let mut best_obj = f32::NEG_INFINITY;
-        for (i, (_, sim, nov)) in scored.iter().enumerate() {
+        for (i, (_, sim, nov, _)) in scored.iter().enumerate() {
             let obj = weights.composite_rank(*sim, *nov, diss);
             if obj > best_obj {
                 best_obj = obj;
@@ -2894,7 +2920,7 @@ impl HyperStigmergicMorphogenesis {
             best_i
         };
 
-        let (picked_mut, sim_c, nov_c) = &scored[pick_i];
+        let (picked_mut, sim_c, nov_c, applicable_skill_ids) = &scored[pick_i];
         let composite = weights.composite_rank(*sim_c, *nov_c, diss);
         let final_mutation_type = picked_mut.clone();
 
@@ -2910,6 +2936,7 @@ impl HyperStigmergicMorphogenesis {
             coherence_after,
             novelty_score: *nov_c,
             applied,
+            applicable_skill_ids: applicable_skill_ids.clone(),
             score_coherence_term: *sim_c,
             score_novelty_term: *nov_c,
             score_dissent_term: diss,
