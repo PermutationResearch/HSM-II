@@ -78,6 +78,12 @@ const nextConfig = {
   },
   reactStrictMode: true,
   output: "standalone",
+  outputFileTracingIncludes: {
+    "/api/operator-dictation": [
+      "./scripts/parakeet-redux-stt.py",
+      "./scripts/requirements-parakeet-redux.txt",
+    ],
+  },
   allowedDevOrigins: ["127.0.0.1", "localhost"],
   turbopack: {
     root: __dirname,
