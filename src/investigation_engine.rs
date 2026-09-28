@@ -494,47 +494,11 @@ impl InvestigationEngine {
     /// Delegate a subtask for recursive investigation
     pub async fn delegate_subtask(
         &self,
-        description: &str,
-        acceptance_criteria: Vec<String>,
-        parent_id: Option<String>,
+        _description: &str,
+        _acceptance_criteria: Vec<String>,
+        _parent_id: Option<String>,
     ) -> anyhow::Result<String> {
-        let subtask_id = Uuid::new_v4().to_string();
-
-        let subtask = SubtaskInfo {
-            id: subtask_id.clone(),
-            parent_id,
-            description: description.to_string(),
-            acceptance_criteria,
-            status: SubtaskStatus::Pending,
-            result: None,
-            artifacts: Vec::new(),
-            created_at: chrono::Utc::now(),
-            completed_at: None,
-        };
-
-        {
-            let mut session = self.session.write().await;
-            session.add_subtask(subtask);
-        }
-
-        self.emit(EngineEvent::SubtaskCreated(
-            subtask_id.clone(),
-            description.to_string(),
-        ));
-
-        // In recursive mode, spawn a sub-investigation
-        // For now, mark as completed with placeholder
-        {
-            let mut session = self.session.write().await;
-            session.update_subtask_status(&subtask_id, SubtaskStatus::Completed);
-        }
-
-        self.emit(EngineEvent::SubtaskCompleted(
-            subtask_id.clone(),
-            SubtaskStatus::Completed,
-        ));
-
-        Ok(format!("Subtask {} completed", subtask_id))
+        anyhow::bail!("recursive investigation delegation is not implemented")
     }
 
     /// Save current session state
