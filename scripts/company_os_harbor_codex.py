@@ -34,8 +34,10 @@ WORLD_FIRST_INSTRUCTION = (
     "action, call tool_search and discover the registered world MCP tools. Then "
     "call the relevant mcp__world__ tool(s) and use their returned data. Do not "
     "search the local filesystem, use public web search, or use personal apps as "
-    "a substitute for the world MCP. Shell/code execution is allowed only after "
-    "the authoritative world data has been retrieved."
+    "a substitute for the world MCP. For this benchmark, do not call the world "
+    "code_execution_server or local command_execution: the emulated runtime does "
+    "not permit their namespace sandbox. Use the filesystem and spreadsheet MCP "
+    "tools for authoritative data and do any small arithmetic in reasoning."
 )
 
 
@@ -118,8 +120,15 @@ def mcp_servers_config_command(mcp_servers: list[MCPServerConfig]) -> str:
             lines.append(f'url = "{server.url}"')
         lines.extend(
             [
-                "startup_timeout_sec = 120",
-                "tool_timeout_sec = 300",
+                "required = true",
+                # Non-interactive Codex runs cannot answer MCP approval prompts.
+                # "approve" is the Codex MCP enum value that auto-approves the
+                # registered world tools; "auto" is not a valid value.
+                "default_tools_approval_mode = \"approve\"",
+                # The APEX world is AMD64 under QEMU; its tools/list handshake
+                # can take several minutes even after the gateway is healthy.
+                "startup_timeout_sec = 900",
+                "tool_timeout_sec = 600",
                 "",
             ]
         )
@@ -446,6 +455,7 @@ cat >>"$CODEX_HOME/config.toml" <<TOML
 model_provider = "company_os_host"
 model_catalog_json = "${{CODEX_HOME}}/company_os_models.json"
 web_search = "disabled"
+mcp_optional_startup_grace_ms = 0
 
 [features]
 apps = false
@@ -454,7 +464,10 @@ apps = false
 # they are omitted, `codex mcp list` can show an enabled server while the model
 # receives neither `tool_search` nor the deferred MCP tools.
 tool_search = true
-tool_search_always_defer_mcp_tools = true
+# The fail-closed preflight waits for the required world server before the
+# model turn. Keep the catalog eager afterward; forcing deferred discovery
+# re-lists every emulated world server on every tool turn.
+tool_search_always_defer_mcp_tools = false
 
 [model_providers.company_os_host]
 name = "Company OS host model proxy"

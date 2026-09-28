@@ -82,6 +82,7 @@ class ProviderConfigCommandTest(unittest.TestCase):
         command = provider_config_command()
 
         self.assertIn('web_search = "disabled"', command)
+        self.assertIn("mcp_optional_startup_grace_ms = 0", command)
 
     def test_world_registration_allows_slow_catalog_startup(self) -> None:
         command = mcp_servers_config_command(
@@ -95,8 +96,10 @@ class ProviderConfigCommandTest(unittest.TestCase):
         )
 
         self.assertEqual(command.count("[mcp_servers.world]"), 1)
-        self.assertIn("startup_timeout_sec = 120", command)
-        self.assertIn("tool_timeout_sec = 300", command)
+        self.assertIn("required = true", command)
+        self.assertIn('default_tools_approval_mode = "approve"', command)
+        self.assertIn("startup_timeout_sec = 900", command)
+        self.assertIn("tool_timeout_sec = 600", command)
 
     def test_world_preflight_is_fail_closed_and_records_codex_registration(self) -> None:
         servers = [
