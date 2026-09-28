@@ -7,23 +7,23 @@
 
 | Metric | Count |
 | --- | ---: |
-| Registered compatibility paths | 115 |
+| Registered compatibility paths | 193 |
 | Typed execution operations | 14 |
-| Script-owned implementations | 46 |
-| Commands without receipt schemas | 109 |
-| Commands declaring risky side effects | 66 |
+| Script-owned implementations | 76 |
+| Commands without receipt schemas | 185 |
+| Commands declaring risky side effects | 108 |
 | Deprecated or frozen compatibility paths | 7 |
 
 ## Capability ownership and migration
 
 | Capability | Owner | Commands | Typed | Script-owned | Risky | Missing receipts | Inferred package dependencies |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| runtime-lifecycle | hsm-agent-runtime | 25 | 0 | 9 | 14 | 25 | crates/hsm-agent-runtime, services/agent-chat-harness, services/claude-harness, services/executor, web/company-console |
-| governance-admission | company-os-core | 25 | 1 | 10 | 8 | 24 | crates/company-os-api, crates/company-os-core, crates/company-os-credentials, crates/hsm-agent-core, crates/hsm-agent-runtime, crates/hsm-agent-transport, web/company-console |
-| ledger-evidence-receipts | company-os-core | 19 | 3 | 4 | 11 | 16 | crates/company-os-core, crates/company-os-db-cli, crates/company-os-db-cli., crates/company-os-provider-evidence-cli |
-| evaluation-meta-harness | hsm-eval | 24 | 0 | 16 | 20 | 24 | research/hsm-research, services/company-os-mcp-server, web/company-console |
-| integrations-adapters | hsm-agent-tools | 14 | 1 | 6 | 9 | 13 | crates/company-os-api, crates/company-os-provider-broker-cli, crates/hsm-agent-tools, services/company-os-mcp-server, web/company-console |
-| distribution-operations | company-os-core | 8 | 1 | 1 | 4 | 7 | crates/company-os-core, crates/company-os-pack-cli, web/company-console |
+| runtime-lifecycle | hsm-agent-runtime | 34 | 0 | 10 | 18 | 34 | crates/company-os-core, crates/company-os-db-cli, crates/hsm-agent-runtime, crates/hsm-agent-tools, services/agent-chat-harness, services/claude-harness, services/executor, services/vendor-cli-shim, web/company-console |
+| governance-admission | company-os-core | 35 | 1 | 14 | 12 | 34 | crates/company-os-api, crates/company-os-core, crates/company-os-credentials, crates/hsm-agent-core, crates/hsm-agent-runtime, crates/hsm-agent-transport, web/company-console |
+| ledger-evidence-receipts | company-os-core | 32 | 3 | 10 | 19 | 29 | crates/company-os-core, crates/company-os-db-cli, crates/company-os-db-cli., crates/company-os-provider-evidence-cli |
+| evaluation-meta-harness | hsm-eval | 36 | 0 | 24 | 30 | 35 | research/hsm-research, services/company-os-mcp-server, web/company-console |
+| integrations-adapters | hsm-agent-tools | 20 | 1 | 7 | 12 | 19 | crates/company-os-api, crates/company-os-provider-broker-cli, crates/hsm-agent-tools, services/company-os-mcp-server, web/company-console |
+| distribution-operations | company-os-core | 36 | 1 | 11 | 17 | 34 | crates/company-os-core, crates/company-os-pack-cli, services/company-os-desktop-mcp-server, services/company-os-mcp-server, web/company-console |
 
 ## Capability-owned verification commands
 
@@ -76,28 +76,28 @@ Ranked by external/database/network/git/filesystem/process effects, authority, a
 
 | Path | Owner | Capability | Risky side effects | Authority | Migration | Receipt | Dependencies |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| scripts/company-os-dist-sync.sh | company-os-core | distribution-operations | filesystem, external-system | external-side-effect | script-owned | none | crates/company-os-core |
 | scripts/company-os-import-orchestra-skills.sh | hsm-agent-tools | integrations-adapters | process, network, external-system | external-side-effect | migration-only | none | crates/hsm-agent-tools |
 | scripts/company-os-mcp-server.sh | company-os-api | integrations-adapters | process, network, external-system | external-side-effect | script-owned | none | crates/company-os-api, services/company-os-mcp-server |
 | scripts/company-os-ollama-eval-up.sh | hsm-eval | evaluation-meta-harness | process, network, external-system | external-side-effect | script-owned | none | research/hsm-research |
+| scripts/company-os-pgrust-pilot.mjs | company-os-core | distribution-operations | filesystem, process, network, external-system | external-side-effect | script-owned | none | crates/company-os-core |
+| scripts/company-os-pgrust-proof.mjs | company-os-core | distribution-operations | filesystem, process, network, external-system | external-side-effect | script-owned | none | crates/company-os-core |
+| scripts/company_os_decision_learning_live_fixture.py | hsm-eval | evaluation-meta-harness | filesystem, process, network, database | ledger-mutation | script-owned | none | research/hsm-research |
 | scripts/company_os_postgres.sh | company-os-core | ledger-evidence-receipts | filesystem, database | ledger-mutation | script-owned | none | crates/company-os-core |
 | scripts/company-os-beads-outbox-worker.mjs | company-os-core | ledger-evidence-receipts | filesystem, database | ledger-mutation | script-owned | none | crates/company-os-core |
+| scripts/company-os-external-runner.mjs | hsm-agent-tools | integrations-adapters | network, database | ledger-mutation | script-owned | none | crates/hsm-agent-tools |
+| scripts/company-os-postgres-pitr-drill.sh | company-os-core | ledger-evidence-receipts | filesystem, database, process | privileged-runtime | script-owned | none | crates/company-os-core |
+| scripts/company-os-postgres-wal-archiving.sh | company-os-core | ledger-evidence-receipts | filesystem, database | privileged-runtime | script-owned | none | crates/company-os-core |
+| scripts/company-os-release-lane-provision.sh | company-os-core | distribution-operations | process, database | privileged-runtime | script-owned | none | crates/company-os-core |
 | scripts/company-os-provider-broker-test-signer | hsm-agent-tools | integrations-adapters | filesystem, process, external-system | delegated | script-owned | none | crates/hsm-agent-tools |
 | scripts/meta-harness/company_os_code_tools.py | hsm-eval | evaluation-meta-harness | network | delegated | library | none | research/hsm-research |
+| scripts/company_os_vector_optimizer.py | company-os-core | ledger-evidence-receipts | database, filesystem | read-only | script-owned | none | crates/company-os-core |
 | scripts/company-os-acp | hsm-agent-runtime | runtime-lifecycle | process | privileged-runtime | script-owned | none | crates/hsm-agent-runtime |
 | scripts/company-os-agentchat.sh | hsm-agent-runtime | runtime-lifecycle | process | privileged-runtime | script-owned | none | crates/hsm-agent-runtime |
+| scripts/company-os-execution-contracts.mjs | hsm-eval | evaluation-meta-harness | filesystem, process, database | local-workspace-write | script-owned | none | research/hsm-research |
 | scripts/company-os-harness-fil-one-archive.sh | hsm-eval | evaluation-meta-harness | process | privileged-runtime | migration-only | none | research/hsm-research |
 | scripts/company-os-harness.sh | hsm-eval | evaluation-meta-harness | process | privileged-runtime | script-owned | none | research/hsm-research |
 | scripts/company-os-local-auth.sh | company-os-core | governance-admission | process | privileged-runtime | script-owned | none | crates/company-os-core |
 | scripts/company-os-run-capability-keygen.mjs | company-os-core | governance-admission | process | privileged-runtime | script-owned | none | crates/company-os-core |
 | scripts/company-os-runtime-grants-check.mjs | company-os-core | governance-admission | process, database | read-only | script-owned | none | crates/company-os-core |
-| scripts/company-os-sacred-loops.sh | hsm-agent-runtime | runtime-lifecycle | process | privileged-runtime | script-owned | none | crates/hsm-agent-runtime |
-| scripts/company-os-up.sh | hsm-agent-runtime | runtime-lifecycle | process | privileged-runtime | script-owned | none | crates/hsm-agent-runtime, services/agent-chat-harness, services/claude-harness, services/executor, web/company-console |
-| scripts/meta-harness/company_os_delta_apply.py | hsm-eval | evaluation-meta-harness | process | privileged-runtime | script-owned | none | research/hsm-research |
-| scripts/meta-harness/company_os_llm_refiner.py | hsm-eval | evaluation-meta-harness | process | privileged-runtime | script-owned | none | research/hsm-research, web/company-console |
-| scripts/meta-harness/company_os_overlay_from_delta.py | hsm-eval | evaluation-meta-harness | process | privileged-runtime | script-owned | none | research/hsm-research |
-| scripts/meta-harness/company_os_prm_score.py | hsm-eval | evaluation-meta-harness | process | privileged-runtime | script-owned | none | research/hsm-research |
-| scripts/meta-harness/company_os_promote_delta.py | hsm-eval | evaluation-meta-harness | process | privileged-runtime | script-owned | none | research/hsm-research |
-| scripts/meta-harness/company_os_promote_runtime_policy.py | hsm-eval | evaluation-meta-harness | process | privileged-runtime | script-owned | none | research/hsm-research |
-| scripts/meta-harness/company_os_promote_trace_router.py | hsm-eval | evaluation-meta-harness | process | privileged-runtime | script-owned | none | research/hsm-research |
-| scripts/meta-harness/company_os_refiner_pass.py | hsm-eval | evaluation-meta-harness | process | privileged-runtime | script-owned | none | research/hsm-research, web/company-console |
 

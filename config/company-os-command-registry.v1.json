@@ -8,7 +8,7 @@
       "company_os",
       "companyos"
     ],
-    "expected_count": 190
+    "expected_count": 193
   },
   "verification_profiles": [
     {
@@ -8790,10 +8790,10 @@
       "classification": "public-command",
       "owner": "company-os-core",
       "inputs": [
-        "command-line arguments, the external/company-os-desktop checkout, and its packaging toolchain"
+        "command-line arguments, COMPANY_OS_EXPECTED_TEAM_ID, signing/notarization inputs, the external/company-os-desktop checkout, and its packaging toolchain"
       ],
       "outputs": [
-        "a disk image under web_interface/downloads and the updated download manifest"
+        "verified arm64 candidate evidence; unless --verify-only is selected, a disk image, evidence record, and updated download manifest under web_interface/downloads"
       ],
       "side_effects": [
         "process",
@@ -8813,13 +8813,143 @@
         "key_source": null
       },
       "receipt_schema": "none",
-      "test_tier": "not-applicable",
+      "test_tier": "contract",
       "deprecation": {
         "status": "active",
         "replacement": null
       },
       "migration": {
         "status": "script-owned",
+        "typed_target": null,
+        "parity_test": "scripts/company-os-desktop-download-artifact.test.mjs",
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-desktop-arm64-release-candidate.mjs",
+      "version": "1.0.0",
+      "path": "scripts/company-os-desktop-arm64-release-candidate.mjs",
+      "capability": "distribution-operations",
+      "classification": "public-command",
+      "owner": "company-os-core",
+      "inputs": [
+        "a Company OS.app bundle, matching arm64 DMG and update archive, expected Apple Team ID, and output path"
+      ],
+      "outputs": [
+        "a fail-closed signed/notarized arm64 candidate evidence record and exit status"
+      ],
+      "side_effects": [
+        "process",
+        "filesystem"
+      ],
+      "authority": "local-workspace-write",
+      "approval_class": "none",
+      "timeout": {
+        "mode": "fixed",
+        "seconds": 300
+      },
+      "retry_policy": {
+        "strategy": "not-applicable",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "inherent",
+        "key_source": null
+      },
+      "receipt_schema": "hsm.company_os.desktop_arm64_release_candidate.v1",
+      "test_tier": "contract",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "script-owned",
+        "typed_target": null,
+        "parity_test": "scripts/company-os-desktop-arm64-release-candidate.test.mjs",
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-desktop-arm64-release-candidate.test.mjs",
+      "version": "1.0.0",
+      "path": "scripts/company-os-desktop-arm64-release-candidate.test.mjs",
+      "capability": "distribution-operations",
+      "classification": "contract-verifier-test",
+      "owner": "company-os-core",
+      "inputs": [
+        "declared test fixtures and environment"
+      ],
+      "outputs": [
+        "exit status and diagnostic output"
+      ],
+      "side_effects": [
+        "none"
+      ],
+      "authority": "not-applicable",
+      "approval_class": "not-applicable",
+      "timeout": {
+        "mode": "fixed",
+        "seconds": 120
+      },
+      "retry_policy": {
+        "strategy": "not-applicable",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "inherent",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "contract",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "test-only",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-desktop-download-artifact.test.mjs",
+      "version": "1.0.0",
+      "path": "scripts/company-os-desktop-download-artifact.test.mjs",
+      "capability": "distribution-operations",
+      "classification": "contract-verifier-test",
+      "owner": "company-os-core",
+      "inputs": [
+        "declared test fixtures and environment"
+      ],
+      "outputs": [
+        "exit status and diagnostic output"
+      ],
+      "side_effects": [
+        "none"
+      ],
+      "authority": "not-applicable",
+      "approval_class": "not-applicable",
+      "timeout": {
+        "mode": "fixed",
+        "seconds": 120
+      },
+      "retry_policy": {
+        "strategy": "not-applicable",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "inherent",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "contract",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "test-only",
         "typed_target": null,
         "parity_test": null,
         "usage_evidence": null
@@ -9053,7 +9183,7 @@
       ],
       "side_effects": [
         "filesystem",
-        "external-repository"
+        "external-system"
       ],
       "authority": "external-side-effect",
       "approval_class": "delegated",
