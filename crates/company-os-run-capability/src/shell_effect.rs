@@ -53,44 +53,236 @@ pub struct ShellClassification {
 
 /// Programs whose invocation reads only, subject to [`forbidden_flag`].
 const READ_ONLY_PROGRAMS: &[&str] = &[
-    "ls", "cat", "head", "tail", "wc", "grep", "rg", "egrep", "fgrep", "find", "stat", "file",
-    "which", "echo", "printf", "pwd", "true", "false", "test", "[", "env", "printenv", "date",
-    "whoami", "id", "uname", "hostname", "basename", "dirname", "realpath", "readlink", "du",
-    "df", "sort", "uniq", "cut", "tr", "awk", "sed", "jq", "yq", "diff", "cmp", "md5sum",
-    "sha256sum", "shasum", "od", "xxd", "hexdump", "strings", "less", "more", "tree", "column",
-    "nl", "tac", "rev", "fold", "paste", "comm", "join", "expr", "seq", "sleep", "type",
-    "command", "git", "cargo", "npm", "node", "python3", "python",
+    "ls",
+    "cat",
+    "head",
+    "tail",
+    "wc",
+    "grep",
+    "rg",
+    "egrep",
+    "fgrep",
+    "find",
+    "stat",
+    "file",
+    "which",
+    "echo",
+    "printf",
+    "pwd",
+    "true",
+    "false",
+    "test",
+    "[",
+    "env",
+    "printenv",
+    "date",
+    "whoami",
+    "id",
+    "uname",
+    "hostname",
+    "basename",
+    "dirname",
+    "realpath",
+    "readlink",
+    "du",
+    "df",
+    "sort",
+    "uniq",
+    "cut",
+    "tr",
+    "awk",
+    "sed",
+    "jq",
+    "yq",
+    "diff",
+    "cmp",
+    "md5sum",
+    "sha256sum",
+    "shasum",
+    "od",
+    "xxd",
+    "hexdump",
+    "strings",
+    "less",
+    "more",
+    "tree",
+    "column",
+    "nl",
+    "tac",
+    "rev",
+    "fold",
+    "paste",
+    "comm",
+    "join",
+    "expr",
+    "seq",
+    "sleep",
+    "type",
+    "command",
+    "git",
+    "cargo",
+    "npm",
+    "node",
+    "python3",
+    "python",
 ];
 
 /// Programs that mutate by nature.
 const MUTATING_PROGRAMS: &[&str] = &[
-    "rm", "rmdir", "mv", "cp", "install", "touch", "mkdir", "ln", "chmod", "chown", "chgrp",
-    "truncate", "dd", "shred", "tee", "sudo", "doas", "su", "kill", "pkill", "killall",
-    "reboot", "shutdown", "mkfs", "fdisk", "mount", "umount", "brew", "apt", "apt-get", "yum",
-    "dnf", "pacman", "pip", "pip3", "gem", "npx", "yarn", "pnpm", "curl", "wget", "ssh", "scp",
-    "rsync", "docker", "kubectl", "terraform", "systemctl", "launchctl", "crontab", "export",
-    "unset", "eval", "exec", "source", ".",
+    "rm",
+    "rmdir",
+    "mv",
+    "cp",
+    "install",
+    "touch",
+    "mkdir",
+    "ln",
+    "chmod",
+    "chown",
+    "chgrp",
+    "truncate",
+    "dd",
+    "shred",
+    "tee",
+    "sudo",
+    "doas",
+    "su",
+    "kill",
+    "pkill",
+    "killall",
+    "reboot",
+    "shutdown",
+    "mkfs",
+    "fdisk",
+    "mount",
+    "umount",
+    "brew",
+    "apt",
+    "apt-get",
+    "yum",
+    "dnf",
+    "pacman",
+    "pip",
+    "pip3",
+    "gem",
+    "npx",
+    "yarn",
+    "pnpm",
+    "curl",
+    "wget",
+    "ssh",
+    "scp",
+    "rsync",
+    "docker",
+    "kubectl",
+    "terraform",
+    "systemctl",
+    "launchctl",
+    "crontab",
+    "export",
+    "unset",
+    "eval",
+    "exec",
+    "source",
+    ".",
 ];
 
 /// Read-only programs whose *subcommand* decides the effect.
+fn git_effect(subcommand: Option<&str>, arguments: &[String]) -> ShellEffect {
+    let Some(subcommand) = subcommand else {
+        return ShellEffect::Unknown;
+    };
+    // `git diff`, `git log`, and related inspection commands accept `--output`
+    // and write their report to a file. Refuse that option before admitting any
+    // otherwise read-only subcommand.
+    if arguments
+        .iter()
+        .any(|argument| argument == "--output" || argument.starts_with("--output="))
+    {
+        return ShellEffect::Mutating;
+    }
+    let rest = arguments
+        .iter()
+        .position(|argument| argument == subcommand)
+        .map(|index| &arguments[index + 1..])
+        .unwrap_or_default();
+
+    match subcommand {
+        "status" | "log" | "diff" | "show" | "rev-parse" | "ls-files" | "blame" | "describe"
+        | "cat-file" | "shortlog" | "rev-list" | "grep" | "ls-tree" | "name-rev" => {
+            ShellEffect::ReadOnly
+        }
+        // These Git subcommands mix inspection and mutation. Keep the admitted forms deliberately
+        // narrow: anything not proven to be an inspection is classified as mutating.
+        "branch" => {
+            const READ_FLAGS: &[&str] = &[
+                "--list",
+                "-l",
+                "--show-current",
+                "-a",
+                "--all",
+                "-r",
+                "--remotes",
+                "-v",
+                "-vv",
+                "--verbose",
+                "--no-color",
+                "--color",
+                "--column",
+                "--no-column",
+            ];
+            if rest.is_empty()
+                || rest
+                    .iter()
+                    .all(|argument| READ_FLAGS.contains(&argument.as_str()))
+            {
+                ShellEffect::ReadOnly
+            } else {
+                ShellEffect::Mutating
+            }
+        }
+        "tag" => {
+            const READ_FLAGS: &[&str] = &["--list", "-l", "--no-column", "--column"];
+            if rest.is_empty()
+                || rest
+                    .iter()
+                    .all(|argument| READ_FLAGS.contains(&argument.as_str()))
+            {
+                ShellEffect::ReadOnly
+            } else {
+                ShellEffect::Mutating
+            }
+        }
+        "remote" => match rest {
+            [] => ShellEffect::ReadOnly,
+            [flag] if flag == "-v" || flag == "--verbose" => ShellEffect::ReadOnly,
+            [operation, ..] if operation == "show" || operation == "get-url" => {
+                ShellEffect::ReadOnly
+            }
+            _ => ShellEffect::Mutating,
+        },
+        "reflog" => match rest {
+            [] => ShellEffect::ReadOnly,
+            [operation, ..] if operation == "show" || operation == "exists" => {
+                ShellEffect::ReadOnly
+            }
+            _ => ShellEffect::Mutating,
+        },
+        "worktree" => match rest {
+            [operation, ..] if operation == "list" => ShellEffect::ReadOnly,
+            _ => ShellEffect::Mutating,
+        },
+        _ => ShellEffect::Mutating,
+    }
+}
+
 fn subcommand_effect(
     program: &str,
     subcommand: Option<&str>,
     arguments: &[String],
 ) -> Option<ShellEffect> {
     match program {
-        "git" if arguments.iter().any(|argument| {
-            argument == "--output" || argument.starts_with("--output=")
-        }) => Some(ShellEffect::Mutating),
-        "git" => Some(match subcommand {
-            Some(
-                "status" | "log" | "diff" | "show" | "rev-parse" | "ls-files" | "blame"
-                | "describe" | "branch" | "tag" | "remote" | "cat-file" | "shortlog"
-                | "rev-list" | "grep" | "ls-tree" | "name-rev" | "reflog" | "worktree",
-            ) => ShellEffect::ReadOnly,
-            Some(_) => ShellEffect::Mutating,
-            None => ShellEffect::Unknown,
-        }),
+        "git" => Some(git_effect(subcommand, arguments)),
         "cargo" => Some(match subcommand {
             Some("metadata" | "tree" | "--version" | "version" | "search" | "pkgid") => {
                 ShellEffect::ReadOnly
@@ -120,8 +312,15 @@ fn forbidden_flag(program: &str, argument: &str) -> bool {
     match program {
         "find" => matches!(
             argument,
-            "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprintf"
-                | "-fls" | "-fprint0"
+            "-delete"
+                | "-exec"
+                | "-execdir"
+                | "-ok"
+                | "-okdir"
+                | "-fprint"
+                | "-fprintf"
+                | "-fls"
+                | "-fprint0"
         ),
         "sed" => argument == "-i" || argument.starts_with("-i") || argument == "--in-place",
         "sort" => argument == "-o" || argument.starts_with("--output"),
@@ -173,7 +372,12 @@ pub fn classify(command: &str) -> ShellClassification {
     };
     let mut programs = Vec::new();
     let mut verdict = Verdict::ReadOnly;
-    walk(tree.root_node(), command.as_bytes(), &mut programs, &mut verdict);
+    walk(
+        tree.root_node(),
+        command.as_bytes(),
+        &mut programs,
+        &mut verdict,
+    );
     if programs.is_empty() && matches!(verdict, Verdict::ReadOnly) {
         verdict = Verdict::Unknown("no_command".into());
     }
@@ -263,7 +467,11 @@ fn classify_command(
         match child.kind() {
             "word" | "number" => arguments.push(text(child, source).to_owned()),
             "string" | "raw_string" | "concatenation" => {
-                arguments.push(text(child, source).trim_matches(|c| c == '"' || c == '\'').to_owned());
+                arguments.push(
+                    text(child, source)
+                        .trim_matches(|c| c == '"' || c == '\'')
+                        .to_owned(),
+                );
             }
             other => {
                 // Command substitution inside an argument is walked separately
@@ -286,7 +494,12 @@ fn classify_command(
     }
     let subcommand = arguments
         .iter()
-        .find(|argument| !argument.starts_with('-') || argument.starts_with("--version") || *argument == "-V" || *argument == "-v")
+        .find(|argument| {
+            !argument.starts_with('-')
+                || argument.starts_with("--version")
+                || *argument == "-V"
+                || *argument == "-v"
+        })
         .map(String::as_str);
     if let Some(effect) = subcommand_effect(&program, subcommand, &arguments) {
         match effect {
@@ -309,7 +522,9 @@ fn classify_command(
     }
     for argument in &arguments {
         if forbidden_flag(&program, argument) {
-            verdict.lower_to(Verdict::Mutating(format!("forbidden_flag:{program} {argument}")));
+            verdict.lower_to(Verdict::Mutating(format!(
+                "forbidden_flag:{program} {argument}"
+            )));
             return;
         }
     }
@@ -327,7 +542,10 @@ mod tests {
     fn ls_and_cat_classify_read_only() {
         assert_eq!(effect("ls -la src"), ShellEffect::ReadOnly);
         assert_eq!(effect("cat README.md | head -20"), ShellEffect::ReadOnly);
-        assert_eq!(effect("grep -rn 'todo' src && wc -l Cargo.toml"), ShellEffect::ReadOnly);
+        assert_eq!(
+            effect("grep -rn 'todo' src && wc -l Cargo.toml"),
+            ShellEffect::ReadOnly
+        );
         let verdict = classify("ls -la src");
         assert_eq!(verdict.reason_code, "read_only_allowlist");
         assert_eq!(verdict.programs, vec!["ls".to_owned()]);
@@ -336,9 +554,14 @@ mod tests {
     #[test]
     fn find_with_delete_classifies_mutating() {
         assert_eq!(effect("find . -name '*.tmp'"), ShellEffect::ReadOnly);
-        assert_eq!(effect("find . -name '*.tmp' -delete"), ShellEffect::Mutating);
+        assert_eq!(
+            effect("find . -name '*.tmp' -delete"),
+            ShellEffect::Mutating
+        );
         assert_eq!(effect("find . -exec rm {} \\;"), ShellEffect::Mutating);
-        assert!(classify("find . -delete").reason_code.starts_with("forbidden_flag:find"));
+        assert!(classify("find . -delete")
+            .reason_code
+            .starts_with("forbidden_flag:find"));
     }
 
     #[test]
@@ -359,7 +582,14 @@ mod tests {
 
     #[test]
     fn sudo_rm_and_package_managers_are_mutating() {
-        for command in ["sudo ls", "rm -rf target", "npm install", "pip install x", "brew upgrade", "curl https://x"] {
+        for command in [
+            "sudo ls",
+            "rm -rf target",
+            "npm install",
+            "pip install x",
+            "brew upgrade",
+            "curl https://x",
+        ] {
             assert_eq!(effect(command), ShellEffect::Mutating, "{command}");
         }
     }
@@ -375,6 +605,42 @@ mod tests {
         assert_eq!(effect("cargo build"), ShellEffect::Mutating);
         assert_eq!(effect("python3 -c 'import os'"), ShellEffect::Unknown);
         assert_eq!(effect("node --version"), ShellEffect::ReadOnly);
+    }
+
+    #[test]
+    fn mutating_forms_of_git_inspection_subcommands_are_not_read_only() {
+        for command in [
+            "git branch new-branch",
+            "git branch -D old-branch",
+            "git tag v1.0.0",
+            "git tag -d v0.9.0",
+            "git remote add backup https://example.invalid/repo.git",
+            "git remote remove backup",
+            "git reflog expire --expire=now --all",
+            "git reflog delete HEAD@{0}",
+            "git worktree add ../release release",
+            "git worktree remove ../release",
+        ] {
+            assert_ne!(
+                effect(command),
+                ShellEffect::ReadOnly,
+                "{command} mutates repository state"
+            );
+        }
+
+        for command in [
+            "git branch --list",
+            "git tag --list",
+            "git remote -v",
+            "git reflog show HEAD",
+            "git worktree list",
+        ] {
+            assert_eq!(
+                effect(command),
+                ShellEffect::ReadOnly,
+                "{command} is an explicit inspection form"
+            );
+        }
     }
 
     #[test]
