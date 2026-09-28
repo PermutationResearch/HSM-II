@@ -16,7 +16,7 @@ use anyhow::{Context, Result};
 use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 
-use crate::honcho::user_representation::{UserRepresentation, UserRepresentationPatch};
+use super::user_representation::{UserRepresentation, UserRepresentationPatch};
 use crate::memory::{HybridMemory, MemoryNetwork};
 use crate::ollama_client::{OllamaClient, OllamaConfig};
 

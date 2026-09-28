@@ -301,8 +301,10 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
     // ── 1. Load the agent once; keep it in memory for the process lifetime ──
     let mut agent = EnhancedPersonalAgent::initialize(home).await?;
 
-    // Enable memory journal by default so Honcho can read session transcripts.
-    agent.config.memory_journal = true;
+    // The optional legacy memory experiment requires transcript input.
+    if hyper_stigmergy::plugins::memory::honcho::enabled() {
+        agent.config.memory_journal = true;
+    }
 
     println!("🚀 Starting Enhanced HSM-II Personal Agent (unified runtime)");
     println!("   Agents: {}", agent.world.agents.len());
@@ -328,8 +330,22 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
         }
     );
     println!("   LadybugDB: ✓ active");
-    println!("   Memory journal: ✓ enabled");
-    println!("   Honcho inference: ✓ enabled\n");
+    println!(
+        "   Memory journal: {}",
+        if agent.config.memory_journal {
+            "✓ enabled"
+        } else {
+            "✗ disabled"
+        }
+    );
+    println!(
+        "   Honcho inference: {}\n",
+        if hyper_stigmergy::plugins::memory::honcho::enabled() {
+            "✓ enabled"
+        } else {
+            "✗ disabled"
+        }
+    );
 
     // ── 2. Build shared API state seeded from the live world ────────────────
     let shared_inner: Arc<RwLock<SharedState>> =
@@ -363,9 +379,11 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
     }
     let intelligence = Arc::new(Mutex::new(intelligence));
 
-    let api_state = ApiState::from_shared(Arc::clone(&shared_inner))
-        .with_honcho(honcho_api_state)
+    let mut api_state = ApiState::from_shared(Arc::clone(&shared_inner))
         .with_intelligence(Arc::clone(&intelligence));
+    if hyper_stigmergy::plugins::memory::honcho::enabled() {
+        api_state = api_state.with_honcho(honcho_api_state);
+    }
 
     // ── 3. Start the Axum API server as an in-process task ──────────────────
     let api_port: u16 = std::env::var("HSM_API_PORT")

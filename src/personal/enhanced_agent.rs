@@ -595,9 +595,6 @@ pub struct EnhancedPersonalAgent {
     pub honcho_memory: std::sync::Arc<tokio::sync::RwLock<crate::memory::HybridMemory>>,
     /// How many turns have been processed this process lifetime (drives inference cadence).
     honcho_turn_count: u32,
-    /// Pre-rendered peer context block injected into the system prompt.
-    /// Refreshed at session start and after each inference pass.
-    pub honcho_peer_repr: Option<String>,
     /// On-disk SKILL.md catalog (`<home>/skills`, `HSM_SKILL_EXTERNAL_DIRS`); tools `skills_list` / `skill_md_read`.
     pub skill_md_catalog: Arc<RwLock<SkillMdCatalog>>,
     last_skill_md_reload: Instant,
@@ -846,8 +843,14 @@ impl EnhancedPersonalAgent {
 
         // ── Honcho: load or create shared HybridMemory ──────────────────────
         let honcho_home = base_path.join("honcho");
-        let honcho_hybrid_mem =
-            crate::honcho::HonchoInferenceWorker::load_or_create_memory(&honcho_home).await;
+        let honcho_hybrid_mem = if crate::plugins::memory::honcho::enabled() {
+            crate::plugins::memory::honcho::HonchoInferenceWorker::load_or_create_memory(
+                &honcho_home,
+            )
+            .await
+        } else {
+            crate::memory::HybridMemory::new()
+        };
         let honcho_memory = std::sync::Arc::new(tokio::sync::RwLock::new(honcho_hybrid_mem));
 
         Ok(Self {
@@ -885,7 +888,6 @@ impl EnhancedPersonalAgent {
             sft_capture: None,
             honcho_memory,
             honcho_turn_count: 0,
-            honcho_peer_repr: None,
             skill_md_catalog,
             last_skill_md_reload: Instant::now(),
         })
@@ -1152,7 +1154,7 @@ impl EnhancedPersonalAgent {
 
     /// Markdown from `AGENTS.md` / `USER.md` / `MEMORY.md` at agent home (human-editable, survives restarts).
     ///
-    /// Order: **AGENTS** first (stable repo rules), then user profile and Honcho, then a **small** MEMORY excerpt
+    /// Order: **AGENTS** first (stable repo rules), then user profile and a **small** MEMORY excerpt
     /// so long-running notes do not drown out instructions.
     fn persistent_memory_addon(&self) -> String {
         let mut out = String::new();
@@ -1165,14 +1167,6 @@ impl EnhancedPersonalAgent {
             out.push_str("\n\n## User profile (USER.md)\n\n");
             out.push_str(u);
             out.push('\n');
-        }
-        // ── Honcho: inferred cross-session peer representation ─────────────
-        if let Some(ref repr) = self.honcho_peer_repr {
-            if !repr.is_empty() {
-                out.push_str("\n\n");
-                out.push_str(repr);
-                out.push('\n');
-            }
         }
         if let Some(ref m) = self.memory_md_excerpt {
             out.push_str("\n\n## Persistent memory (MEMORY.md)\n\n");
@@ -2194,38 +2188,16 @@ impl EnhancedPersonalAgent {
         // Runs an async inference pass over today's journal every N turns,
         // extracting a psychological profile of the user and upserting it into
         // the EntitySummary network of the shared HybridMemory.
-        if std::env::var("HSM_HONCHO")
-            .map(|v| {
-                let s = v.trim();
-                s == "1" || s.eq_ignore_ascii_case("true")
-            })
-            .unwrap_or(false)
-        {
+        if crate::plugins::memory::honcho::enabled() {
             self.honcho_turn_count = self.honcho_turn_count.saturating_add(1);
             let interval: u32 = std::env::var("HSM_HONCHO_INTERVAL")
                 .ok()
                 .and_then(|v| v.trim().parse().ok())
                 .unwrap_or(10);
 
-            // Load peer representation on the first turn of a session
-            if self.honcho_turn_count == 1 || self.honcho_peer_repr.is_none() {
-                let worker = crate::honcho::HonchoInferenceWorker::new(
-                    &self.base_path,
-                    std::sync::Arc::clone(&self.honcho_memory),
-                );
-                let peer_id = msg.user_id.clone();
-                match worker.load_peer_context(&peer_id).await {
-                    Ok(repr) => {
-                        let block = repr.render_context(4096);
-                        self.honcho_peer_repr = if block.is_empty() { None } else { Some(block) };
-                    }
-                    Err(e) => warn!("honcho: load_peer_context failed: {e}"),
-                }
-            }
-
             // Every N turns: fire-and-forget inference pass
             if self.honcho_turn_count % interval == 0 {
-                let worker = crate::honcho::HonchoInferenceWorker::new(
+                let worker = crate::plugins::memory::honcho::HonchoInferenceWorker::new(
                     &self.base_path,
                     std::sync::Arc::clone(&self.honcho_memory),
                 );
