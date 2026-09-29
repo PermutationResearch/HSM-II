@@ -514,35 +514,41 @@ async fn agent_mail_refuses_anonymous_runtime_identity() {
     }
 }
 
-#[test]
-fn company_tool_scope_never_mutates_process_globals() {
-    let source = include_str!("../company_os_tools.rs");
-    let production = source
-        .split("#[cfg(test)]\nmod company_tool_scope_tests")
-        .next()
-        .expect("company tool production source");
-    assert!(production.contains("tokio::task_local!"));
-    assert!(!production.contains("company_tool_scope_store"));
-    assert!(!production.contains("std::env::set_var(\"HSM_COMPANY_ID\""));
-    assert!(!production.contains("std::env::set_var(\"HSM_COMPANY_TASK_ID\""));
-}
-
 #[tokio::test]
-async fn inject_company_tool_defaults_from_scope() {
-    let params = with_company_tool_scope(
+async fn inject_company_tool_defaults_from_scope_without_mutating_process_environment() {
+    let _guard = env_lock().lock().await;
+    let _company_env = EnvRestore::set("HSM_COMPANY_ID", "ambient-company");
+    let _task_env = EnvRestore::set("HSM_COMPANY_TASK_ID", "ambient-task");
+    let (environment_during_scope, params) = with_company_tool_scope(
         "11111111-1111-1111-1111-111111111111",
         "22222222-2222-2222-2222-222222222222",
         async {
+            let environment = (
+                std::env::var("HSM_COMPANY_ID").expect("company environment stays readable"),
+                std::env::var("HSM_COMPANY_TASK_ID").expect("task environment stays readable"),
+            );
             let mut params = json!({
                 "title": "Investigate build failure",
                 "priority": 80,
                 "due_at": "2026-05-22T17:00:00Z"
             });
             inject_company_tool_defaults(&mut params);
-            params
+            (environment, params)
         },
     )
     .await;
+    assert_eq!(
+        environment_during_scope,
+        ("ambient-company".to_string(), "ambient-task".to_string())
+    );
+    assert_eq!(
+        std::env::var("HSM_COMPANY_ID").expect("company environment remains readable"),
+        "ambient-company"
+    );
+    assert_eq!(
+        std::env::var("HSM_COMPANY_TASK_ID").expect("task environment remains readable"),
+        "ambient-task"
+    );
     assert_eq!(
         params.get("company_id").and_then(|v| v.as_str()),
         Some("11111111-1111-1111-1111-111111111111")
