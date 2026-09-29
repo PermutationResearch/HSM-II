@@ -56,7 +56,7 @@ export function IntelligenceSelfImprovementTab({
       <Card className="pc-panel border-admin-border">
         <CardHeader className="pb-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div><CardTitle className="text-base">Self-improvement</CardTitle><CardDescription>How your agents learn from failures and improve over time.</CardDescription></div>
+            <div><CardTitle className="text-base">Self-improvement</CardTitle><CardDescription>Failure-driven improvement proposals: generate, replay, and apply after review.</CardDescription></div>
             <div className="flex gap-2">
               <Button size="sm" variant="outline" className="h-7 border-admin-border text-[11px]" disabled={generating} onClick={onGenerate}>{generating ? "Generating…" : "Generate proposals"}</Button>
               <Button size="sm" variant="outline" className="h-7 border-admin-border text-[11px]" disabled={nudging} onClick={onNudge}>{nudging ? "Running…" : "Run weekly nudge"}</Button>

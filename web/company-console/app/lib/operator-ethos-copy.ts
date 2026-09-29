@@ -18,7 +18,7 @@ export const OPERATOR_ETHOS = {
     "Public SDK demos and hosted examples require hosted Company OS API access (HSM_COMPANY_API_URL + HSM_COMPANY_API_TOKEN). This console talks to your Company OS API; keys, database, and process live in your environment.",
 
   railTagline:
-    "Intelligence composes agents, tools, and tasks into runs from your live signal—you stay at the edge with Approvals, DRIs, and Sentinel.",
+    "Governed runs of agents, tools, and tasks, recorded with evidence—you stay at the edge with Approvals, DRIs, and Sentinel.",
 
   railChatReminder:
     "Same spine everywhere: chat steers work; the ledger records truth; edge humans only where policy or Sentinel requires it.",
@@ -27,7 +27,7 @@ export const OPERATOR_ETHOS = {
 
   /** Strategic moat — short; dashboard hero under title */
   strategicMoatBlurb:
-    "Our lane: AI replaces permanent middle-management relay. An intelligence layer composes capabilities—patterns in data, workflow, skills—into solutions your agents execute. People shift to the edge: contributors, DRIs, player-coaches, closer to customers and the actual work.",
+    "Our goal: reduce permanent middle-management relay. Governed runs of agents, tools, and tasks carry work forward with evidence and approvals your people can inspect. People shift to the edge: contributors, DRIs, player-coaches, closer to customers and the actual work.",
 
   /** Hands-on bridge — how the console delivers that without extra layers */
   quickStartLead:
@@ -49,5 +49,5 @@ export const OPERATOR_ETHOS = {
     "You choose the agent; chat ties back to your tasks. No duplicate coordination layer above the ledger.",
 
   legacyCompanyOsSubtitle:
-    "Intelligence layer + edge operators in one stack—agents, Issues, Approvals, Sentinel on your deploy.",
+    "Governed agent runs + edge operators in one stack—agents, Issues, Approvals, Sentinel on your deploy.",
 } as const;

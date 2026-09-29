@@ -491,7 +491,7 @@ function RolePickerEmptyState({
 
               {/* Savings chip */}
               <p className="font-sans text-[10px] font-medium text-emerald-400">
-                saves {fmtMoney(t.replacesMonthly - t.pricePerMonth)}/mo
+                est. {fmtMoney(t.replacesMonthly - t.pricePerMonth)}/mo saved vs. assumed cost
               </p>
             </button>
           );
@@ -528,7 +528,7 @@ function RolePickerEmptyState({
               Hire {selected.size > 0 ? `${selected.size} agent${selected.size !== 1 ? "s" : ""}` : "agents"}
               {totalSavings > 0 && !hiring ? (
                 <span className="ml-0.5 text-[11px] font-normal opacity-80">
-                  · saves {fmtMoney(totalSavings)}/mo
+                  · est. {fmtMoney(totalSavings)}/mo saved vs. assumed cost
                 </span>
               ) : null}
               <ChevronRight className="size-3.5" />

@@ -58,7 +58,7 @@ export function WorkspaceDashboardStatsRibbon({ opsOverview, selfImprove }: Prop
       ) : null}
       {selfImprove ? (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2.5 text-sm text-muted-foreground">
-          <span className="font-medium text-foreground">Learning (7d)</span>
+          <span className="font-medium text-foreground">Fixes applied (7d)</span>
           <span>{Math.round(selfImprove.first_pass_success_rate_7d * 100)}% first-pass</span>
           <span>{selfImprove.proposals_applied_7d} improvements applied</span>
           {selfImprove.total_failures_7d > 0 ? <span>{selfImprove.total_failures_7d} failures analyzed</span> : null}

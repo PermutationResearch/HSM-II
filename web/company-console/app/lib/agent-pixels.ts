@@ -298,9 +298,9 @@ export function buildAgentPixelScene(params: {
     },
     {
       id: "learning",
-      label: "Learning loop",
+      label: "Review loop",
       status: tasks.some((task) => task.lane === "learning") ? "live" : "derived",
-      detail: "Completed work is grouped where memory, policy, and context improvements should be saved.",
+      detail: "Tracks where completed work is grouped for review as candidate memory, policy, and context improvements.",
     },
   ];
 

@@ -105,7 +105,7 @@ function RoleCard({
           <p className="text-xs font-medium text-foreground">{template.replaces}</p>
         </div>
         <div className="text-right">
-          <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Savings</p>
+          <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Est. savings</p>
           <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
             {fmt(template.replacesMonthly - template.pricePerMonth)}/mo
           </p>
@@ -152,7 +152,7 @@ function CostBanner({
           </div>
           <div className="h-8 w-px bg-border" />
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">You save</p>
+            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Est. savings (assumed cost)</p>
             <p className="text-xl font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
               {fmt(savings)}
               <span className="text-sm font-normal">/mo</span>
@@ -341,8 +341,8 @@ function WorkspaceHireContent() {
         <h1 className="pc-page-title">Hire your team</h1>
         <p className="pc-page-desc">
           Each agent costs{" "}
-          <span className="font-semibold text-foreground">$5/mo</span> and replaces work that
-          typically runs{" "}
+          <span className="font-semibold text-foreground">$5/mo</span> and is meant to replace work
+          we assume costs{" "}
           <span className="font-semibold text-foreground">$2,000–$6,000/mo</span> in payroll or
           contractors. Pick the roles you need, hire in one click, and assign tasks immediately.
         </p>

@@ -247,7 +247,7 @@ export default function IntelligencePage() {
         <p className="pc-page-eyebrow">Runtime</p>
         <h1 className="pc-page-title">Intelligence{companyLabel ? ` — ${companyLabel}` : ""}</h1>
         <p className="pc-page-desc">
-          Overview of your company's health, improvements, skills, and memory.
+          Company health, improvement proposals, skills, and memory in one place.
         </p>
       </div>
 

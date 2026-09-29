@@ -420,7 +420,7 @@ h3{
       <div class="card anim" style="--i:3">
         <div class="k">01 — Context governance</div>
         <div class="t">It sees only what this phase needs.</div>
-        <div class="d">Policy-driven and phase-aware — not similarity search. Role, workflow phase and learned preference decide what reaches the model.</div>
+        <div class="d">Policy-driven and phase-aware — not similarity search. Role, workflow phase and recorded preference decide what reaches the model.</div>
       </div>
       <div class="card anim" style="--i:4">
         <div class="k">02 — Trust accumulation</div>
@@ -440,7 +440,7 @@ h3{
 <!-- 7 ─ THE STORY -->
 <section class="slide" data-title="Earned autonomy in 8 weeks">
   <div class="inner wide">
-    <div class="eyebrow anim" style="--i:0">The product in one story · a $50,000 transfer</div>
+    <div class="eyebrow anim" style="--i:0">The product in one story · a $50,000 transfer · illustrative scenario</div>
     <h3 class="anim" style="--i:1">Watch an agent earn the right to act.</h3>
     <div class="timeline">
       <div class="tl anim" style="--i:2">
@@ -456,37 +456,37 @@ h3{
       <div class="tl anim hero" style="--i:4">
         <div class="w">Week 4</div>
         <div class="h">It stops asking.</div>
-        <div class="p">Not because a check was disabled — because three consistent approvals on an identical profile promoted the gate. The trace proves why.</div>
+        <div class="p">Not because a check was disabled — because three consistent approvals on an identical profile promoted the gate. The trace shows why.</div>
       </div>
       <div class="tl anim" style="--i:5">
         <div class="w">Week 8</div>
-        <div class="h">26 of 27 autonomous.</div>
+        <div class="h">26 of 27 without asking.</div>
         <div class="p">The one it still asks about is the edge case you have never approved. That is the system working exactly as designed.</div>
       </div>
     </div>
-    <p class="kicker anim" style="--i:6;margin-top:34px">That whole sequence ran on <span class="hl">Llama 3.1, locally.</span> No API bill. No data leaving the building.</p>
+    <p class="kicker anim" style="--i:6;margin-top:34px">The intended sequence, designed to run on <span class="hl">Llama 3.1, locally.</span> No API bill. No data leaving the building. Illustrative, not a customer measurement.</p>
   </div>
 </section>
 
 <!-- 8 ─ FLYWHEEL -->
 <section class="slide" data-title="The compounding loop">
   <div class="inner wide">
-    <div class="eyebrow anim" style="--i:0">Why it gets better instead of worse</div>
+    <div class="eyebrow anim" style="--i:0">Why it is built to get better, not worse · thesis</div>
     <div class="g2" style="align-items:center">
       <div>
         <h3 class="anim" style="--i:1">Most agent infrastructure is stateless.<br>Every run starts from zero.</h3>
-        <p class="lead anim" style="--i:2;margin-top:22px">Company OS compounds. A quality gate verifies the output, the system distills what worked into a versioned skill, and the next task inherits it.</p>
+        <p class="lead anim" style="--i:2;margin-top:22px">Company OS is built to compound. A quality gate verifies the output, the system distills what worked into a versioned skill, and the next task can inherit it. The figures below are an illustrative target, not a measurement.</p>
         <div class="ledger" style="margin-top:26px">
           <div class="row anim" style="--i:3;grid-template-columns:minmax(120px,.6fr) 2fr">
             <div class="a" style="color:var(--dim)">1st review</div>
             <div class="b">Full context load · 3 approvals · <span>12 minutes</span></div>
           </div>
           <div class="row anim" style="--i:4;grid-template-columns:minmax(120px,.6fr) 2fr">
-            <div class="a" style="color:var(--accent)">50th review</div>
+            <div class="a" style="color:var(--accent)">50th review · target</div>
             <div class="b">Pre-loaded context · 0 approvals · <span>4 minutes</span></div>
           </div>
         </div>
-        <p class="small anim" style="--i:5;margin-top:22px">The model did not get smarter. The system remembered what worked — and stopped asking about what it already knows.</p>
+        <p class="small anim" style="--i:5;margin-top:22px">The mechanism is memory, not model training: the system keeps what was approved and stops asking about what policy already covers.</p>
       </div>
       <div class="anim" style="--i:3;display:grid;place-items:center">
         <svg viewBox="0 0 400 400" style="width:100%;max-width:400px;height:auto" aria-label="Compounding loop: execute, gate, distill, inherit, compound">
@@ -503,7 +503,7 @@ h3{
             <circle cx="123.6" cy="305.2" r="4" fill="var(--accent)"/><text x="108" y="330">INHERIT</text>
             <circle cx="76.4" cy="159.8"  r="4" fill="var(--accent)"/><text x="62" y="146">COMPOUND</text>
           </g>
-          <text x="200" y="194" text-anchor="middle" font-family="ui-monospace,SF Mono,Menlo,monospace" font-size="9.5" letter-spacing="2.4" fill="#8B8B93">MOAT DEPTH</text>
+          <text x="200" y="194" text-anchor="middle" font-family="ui-monospace,SF Mono,Menlo,monospace" font-size="9.5" letter-spacing="2.4" fill="#8B8B93">THESIS</text>
           <text x="200" y="228" text-anchor="middle" font-size="30" font-weight="600" letter-spacing="-1" fill="#C6F53C">per task</text>
         </svg>
       </div>
@@ -514,7 +514,7 @@ h3{
 <!-- 9 ─ PROOF -->
 <section class="slide" data-title="Proof — the benchmark">
   <div class="inner wide">
-    <div class="eyebrow anim" style="--i:0">Measured, not asserted</div>
+    <div class="eyebrow anim" style="--i:0">Measured: cross-session memory recall</div>
     <h2 class="anim" style="--i:1">Same model. Same tasks.<br>The <span class="hl">only</span> variable is the OS.</h2>
     <div class="bench">
       <div class="bm anim" style="--i:3">
@@ -543,7 +543,7 @@ h3{
       <span><i style="background:#33333B"></i>Baseline — current-session context only</span>
       <span><i style="background:var(--accent)"></i>HSM-full — governed by Company OS memory</span>
     </div>
-    <p class="src anim" style="--i:7">Stigmergic Memory Benchmark (SMB), 25 tasks across cross-session synthesis, belief revision, agent handoff, policy persistence and conflict resolution. Run <span class="mono">hsm-native-eval --variant both</span>; snapshot <span class="mono">runs/hsm_native/report_gpt54_v5.json</span>. Stale-fact suppression 0.92 → 1.00; handoff success 0.96 → 1.00; policy consistency 0.97 → 1.00.</p>
+    <p class="src anim" style="--i:7">Stigmergic Memory Benchmark (SMB), 25 tasks across cross-session synthesis, belief revision, agent handoff, policy persistence and conflict resolution. Run <span class="mono">hsm-native-eval --variant both</span>; snapshot <span class="mono">runs/hsm_native/report_gpt54_v5.json</span>. Stale-fact suppression 0.92 → 1.00; handoff success 0.96 → 1.00; policy consistency 0.97 → 1.00. This measures whether governed memory recalls the right facts across sessions against a current-session-only baseline. It does not measure decision quality or improvement over time.</p>
   </div>
 </section>
 
@@ -551,12 +551,12 @@ h3{
 <section class="slide" data-title="The model is a dial">
   <div class="inner wide">
     <div class="eyebrow anim" style="--i:0">Why this survives every model cycle</div>
-    <h2 class="anim" style="--i:1">The intelligence lives in the OS.<br>The model is a parameter.</h2>
+    <h2 class="anim" style="--i:1">The accumulated state lives in the OS.<br>The model is a parameter.</h2>
     <div class="g3" style="margin-top:clamp(24px,4vh,46px)">
       <div class="card anim" style="--i:3">
         <div class="k">Free · local</div>
         <div class="t">Llama · Qwen · Mistral</div>
-        <div class="d">Full governance, HITL learning, audit trail and a compounding skill library. Zero API cost. Data never leaves the building.</div>
+        <div class="d">Full governance, HITL override recording, audit trail and a reviewed skill library. Zero API cost. Data never leaves the building.</div>
       </div>
       <div class="card anim" style="--i:4">
         <div class="k">Mid-tier</div>
@@ -566,13 +566,13 @@ h3{
       <div class="card anim" style="--i:5">
         <div class="k">Frontier</div>
         <div class="t">Opus · GPT-4o · Gemini</div>
-        <div class="d">Maximum distillation fidelity. Fastest moat accumulation. Inherits everything built during the cheap phase.</div>
+        <div class="d">Maximum distillation fidelity. Inherits everything built during the cheap phase. Tier-to-tier skill quality not yet compared.</div>
       </div>
     </div>
     <div class="rule anim" style="--i:6"></div>
     <div class="g2">
       <p class="lead anim" style="--i:7">Start on your own hardware at zero cost. Point one config value at a frontier model when a workflow justifies it — <strong>the entire skill history transfers.</strong></p>
-      <p class="lead anim" style="--i:8">Llama, Qwen, Mistral and their successors improve every 3–6 months. Every improvement is <strong>automatically a product improvement</strong>, at no cost to us or the customer.</p>
+      <p class="lead anim" style="--i:8">Llama, Qwen, Mistral and their successors improve every 3–6 months. Customers adopt each one <strong>by changing a model setting</strong>; governance, memory and skills stay, and the swap-parity gate checks the new model first.</p>
     </div>
   </div>
 </section>
@@ -590,8 +590,8 @@ h3{
       </div>
       <div class="card anim" style="--i:4">
         <div class="k">02</div>
-        <div class="t">Self-improving policy layer</div>
-        <div class="d">Every candidate policy change is scored against a regression gate before it applies. If it would lower quality, it is blocked. Safer and more autonomous over time, with no manual tuning.</div>
+        <div class="t">Gated policy layer</div>
+        <div class="d">Every candidate policy change is scored against a regression gate before it applies. If it would lower quality, it is blocked. Goal: safer and more autonomous over time; that trend is not yet measured.</div>
       </div>
       <div class="card anim" style="--i:5">
         <div class="k">03</div>
@@ -600,11 +600,11 @@ h3{
       </div>
       <div class="card anim" style="--i:6">
         <div class="k">04</div>
-        <div class="t">Model-agnostic intelligence</div>
-        <div class="d">Skill library, belief state and governance log live in the OS. Hyperscalers cannot offer this — their accumulated intelligence is locked to their own models.</div>
+        <div class="t">Model-agnostic state</div>
+        <div class="d">Skill library, belief state and governance log live in the OS. Hyperscalers cannot offer this — their accumulated state is locked to their own models.</div>
       </div>
     </div>
-    <p class="kicker anim" style="--i:7;margin-top:30px">The loop closes: better skills → cleaner governance data → better policy → higher-quality executions → <span class="hl">better skills.</span></p>
+    <p class="kicker anim" style="--i:7;margin-top:30px">The loop we are testing: reviewed skills → cleaner governance data → gated policy → better executions → <span class="hl">better skills.</span> Each arrow exists; the improvement is still to be measured.</p>
   </div>
 </section>
 
@@ -617,7 +617,7 @@ h3{
       <div class="card anim" style="--i:3">
         <div class="k">Reason one</div>
         <div class="t">Hyperscalers sell primitives.</div>
-        <div class="d">They will build agent infrastructure and governance at cloud scale. What they will not build is an <em>opinionated operational model</em> for how trust is earned and how skills compound — that requires prescribing how customers structure their workflows. Those opinions are our product.</div>
+        <div class="d">They will build agent infrastructure and governance at cloud scale. What they will not build is an <em>opinionated operational model</em> for how trust is earned and how skills are reused — that requires prescribing how customers structure their workflows. Those opinions are our product.</div>
       </div>
       <div class="card anim" style="--i:4">
         <div class="k">Reason two</div>
@@ -647,8 +647,8 @@ h3{
         </thead>
         <tbody>
           <tr><th>Context governance</th><td class="us"><span class="yes">Policy-driven, phase-aware</span></td><td class="no">—</td><td class="no">—</td><td class="no">—</td><td class="no">—</td></tr>
-          <tr><th>Trust accumulation</th><td class="us"><span class="yes">Learns from overrides</span></td><td>Static rules</td><td>Static rules</td><td class="no">—</td><td class="no">—</td></tr>
-          <tr><th>Compounding skill library</th><td class="us"><span class="yes">Every run improves the next</span></td><td class="no">—</td><td class="no">—</td><td class="no">—</td><td class="no">—</td></tr>
+          <tr><th>Trust accumulation</th><td class="us"><span class="yes">Records overrides; gates can change from them</span></td><td>Static rules</td><td>Static rules</td><td class="no">—</td><td class="no">—</td></tr>
+          <tr><th>Reviewed skill library</th><td class="us"><span class="yes">Reviewed traces become reusable skills</span></td><td class="no">—</td><td class="no">—</td><td class="no">—</td><td class="no">—</td></tr>
           <tr><th>Governance audit trail</th><td class="us"><span class="yes">Every decision logged</span></td><td class="no">—</td><td class="no">—</td><td>Infra logs only</td><td>Manual</td></tr>
           <tr><th>Integrations</th><td class="us">Any OpenAPI spec, self-hosted</td><td>Manual per tool</td><td><span class="yes">1,000+ catalog</span></td><td>Own services</td><td>Manual per tool</td></tr>
           <tr><th>Runs on free local models</th><td class="us"><span class="yes">Full stack</span></td><td>Yes</td><td>Yes</td><td class="no">Cloud-dependent</td><td>Yes</td></tr>
@@ -702,7 +702,7 @@ h3{
       <div class="tier feat anim" style="--i:2">
         <div class="name">Team</div>
         <div class="price">$299<small> / mo</small></div>
-        <ul><li>50,000 decisions / mo</li><li>Unlimited connectors</li><li>HITL trust learning</li><li>Email support</li></ul>
+        <ul><li>50,000 decisions / mo</li><li>Unlimited connectors</li><li>HITL override policies</li><li>Email support</li></ul>
       </div>
       <div class="tier anim" style="--i:3">
         <div class="name">Enterprise</div>
@@ -714,9 +714,9 @@ h3{
     <div class="statrow" style="margin-top:0">
       <div class="stat anim" style="--i:5"><div class="n" style="font-size:clamp(28px,3.6vw,54px)">~$0.001</div><div class="l">cost per decision — DB query + policy evaluation</div></div>
       <div class="stat anim" style="--i:6"><div class="n hl" style="font-size:clamp(28px,3.6vw,54px)">&gt;90%</div><div class="l">gross margin at scale</div></div>
-      <div class="stat anim" style="--i:7"><div class="n" style="font-size:clamp(28px,3.6vw,54px)">40 → 6</div><div class="l">human approvals per 100 decisions, month 1 → month 12</div></div>
+      <div class="stat anim" style="--i:7"><div class="n" style="font-size:clamp(28px,3.6vw,54px)">40 → 6</div><div class="l">target: human approvals per 100 decisions, month 1 → month 12 (not measured)</div></div>
     </div>
-    <p class="kicker anim" style="--i:8;margin-top:26px">Margin on a month-12 customer beats a month-1 customer <em>without a price increase</em> — the skill library is doing work that used to need a human. Compounding intelligence → migration friction → <span class="hl">NRR above 120%.</span></p>
+    <p class="kicker anim" style="--i:8;margin-top:26px">Thesis, not yet evidenced: margin on a month-12 customer beats a month-1 customer <em>without a price increase</em>, because the skill library does work that used to need a human. Compounding operational history → migration friction → <span class="hl">NRR above 120%.</span></p>
   </div>
 </section>
 
@@ -750,7 +750,7 @@ h3{
             <div class="a" style="color:var(--accent)">847</div><div class="b">API operations ingested from one spec in 3.2s <span>— the universal connector at scale</span></div>
           </div>
           <div class="row anim" style="--i:6;grid-template-columns:minmax(110px,.5fr) 2fr">
-            <div class="a" style="color:var(--accent)">3×</div><div class="b">fewer human interruptions within 30 days of HITL learning <span>— internal deployment</span></div>
+            <div class="a" style="color:var(--accent)">3×</div><div class="b">fewer human interruptions within 30 days of HITL override recording <span>— one internal deployment, unaudited, no control</span></div>
           </div>
           <div class="row anim" style="--i:7;grid-template-columns:minmax(110px,.5fr) 2fr">
             <div class="a" style="color:var(--accent)">0</div><div class="b">credential leaks across 12,000+ tool executions <span>— JIT resolution, never retained</span></div>
@@ -761,7 +761,7 @@ h3{
         </div>
       </div>
     </div>
-    <p class="src anim" style="--i:9">Engineering metrics measured from the repository. Operational metrics are from internal pre-launch deployment. Cost-efficiency claims are pilot targets, not yet independently evidenced.</p>
+    <p class="src anim" style="--i:9">Engineering metrics measured from the repository. Operational metrics are from internal pre-launch deployment. Cost-efficiency, approval-reduction and margin figures anywhere in this deck are pilot targets, not yet independently evidenced.</p>
   </div>
 </section>
 
@@ -787,7 +787,7 @@ h3{
       </div>
     </div>
     <div class="rule anim" style="--i:4"></div>
-    <p class="kicker anim" style="--i:5">First ten enterprise accounts at $50K ACV → <span class="hl">$500K ARR with no volume required.</span> Enterprise expands 3–5× in year two as agent workloads grow — unit economics improve before headcount does.</p>
+    <p class="kicker anim" style="--i:5">First ten enterprise accounts at $50K ACV → <span class="hl">$500K ARR with no volume required.</span> Planning assumption: enterprise expands 3–5× in year two as agent workloads grow, so unit economics could improve before headcount does.</p>
   </div>
 </section>
 
@@ -799,7 +799,7 @@ h3{
     <p class="lead anim" style="--i:3;margin-top:30px;max-width:52ch">Every team building with agents hits the wall within six months. Nobody is solving it at the systems level. <strong>We built the system.</strong></p>
     <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:clamp(26px,4.4vh,46px)">
       <span class="pill on anim" style="--i:4"><i class="dot"></i>15-minute technical demo</span>
-      <span class="pill anim" style="--i:5">Spec ingestion → workflow → HITL learning → context governance</span>
+      <span class="pill anim" style="--i:5">Spec ingestion → workflow → HITL approvals → context governance</span>
     </div>
   </div>
   <div class="title-foot anim" style="--i:6">

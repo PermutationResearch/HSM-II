@@ -643,7 +643,7 @@ function HomeView({
             Turn everyday requests into work your team can trust.
           </h1>
           <p className="mt-4 max-w-[680px] text-pretty text-[14px] leading-6 text-[#a4a4aa]">
-            Company OS is the desktop layer between where work arrives and where it gets done. It remembers how this company works, prepares the next useful step, and keeps a person in control.
+            Company OS is the desktop layer between where work arrives and where it gets done. It remembers how this company works, drafts next steps for review, and keeps a person in control.
           </p>
           <div className="mt-5 flex flex-wrap items-center gap-2 text-[10px] text-[#8f8f96]">
             <span className="inline-flex items-center gap-1.5 rounded-md border border-orange-400/20 bg-orange-400/[0.07] px-2.5 py-1.5 text-orange-200">

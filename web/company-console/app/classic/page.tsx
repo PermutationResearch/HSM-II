@@ -1192,7 +1192,7 @@ export default function ConsolePage() {
               </h1>
               <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#8B949E]">
                 {coWorkspaceTab === "inbox"
-                  ? "Decision feed: agents work on their own and surface items here when they need you—approve, reject, or reply; cleared like email. Your job is to unblock them, not to manage every task."
+                  ? "Decision feed: agents run within approval policy and surface items here when policy needs a person—approve, reject, or reply; cleared like email. Your job is to unblock them, not to manage every task."
                   : coWorkspaceTab === "tasks"
                     ? "Full task graph: create work, check out, SLA, filters—the operational backlog. Urgent human decisions live in Inbox, not here."
                     : coWorkspaceTab === "packs"
@@ -1827,7 +1827,7 @@ export default function ConsolePage() {
                   <>
                     <div className="mb-5 max-w-3xl rounded-lg border border-[#30363D] bg-[#0d1117] px-4 py-3 text-sm leading-relaxed text-[#8B949E]">
                       <p className="text-[#c9d1d9]">
-                        Agents run autonomously; they only interrupt you when something needs a person. Typical lines look
+                        Agents run within approval policy; they ask for a person when policy requires it. Typical lines look
                         like:
                       </p>
                       <ul className="mt-2 list-disc space-y-1 pl-5 text-[#8B949E]">

@@ -347,7 +347,7 @@ export default function WorkspaceScenariosPage() {
     <WorkspacePagePattern
       eyebrow="Decision rehearsal"
       title="Scenario Lab"
-      description="Simulate forecasts and what-if decisions, then turn the outcome into task beads with assumptions, data, recommendations, and proof."
+      description="Simulate forecasts and what-if decisions (assumption-based, not validated predictions), then turn the outcome into task beads with assumptions, data, and recommendations."
       routeState={routeState}
     >
       <div className="grid gap-4 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.35fr)]">
