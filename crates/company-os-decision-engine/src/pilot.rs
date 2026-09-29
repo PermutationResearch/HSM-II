@@ -23,12 +23,14 @@ use crate::rolling::{self, PipelineOrder, RollingHorizonState};
 use crate::stats::round;
 use crate::{input_digest, DecisionProof};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 pub const PILOT_STATE_SCHEMA: &str = "company_os.inventory_pilot_state.v1";
 pub const DECISION_RECORD_SCHEMA: &str = "company_os.inventory_pilot_decision_record.v1";
 pub const SCORECARD_SCHEMA: &str = "company_os.inventory_pilot_scorecard.v1";
 pub const DEFINITIONS_VERSION: &str = "company_os.inventory_pilot_definitions.v1";
 pub const CLAIM_CONTRACT: &str = "hsm.company_os.decision_learning_claim_contract.v1";
+pub const RESPONSE_SCHEMA: &str = "company_os.inventory_pilot_response.v1";
 
 const QUANTITY_TOLERANCE: f64 = 1e-6;
 const METRIC_TOLERANCE: f64 = 1e-6;
@@ -764,6 +766,64 @@ fn totals<'a>(arms: impl Iterator<Item = &'a ArmPeriod>, outcomes: &[&PeriodOutc
             0.0
         },
     }
+}
+
+/// JSON entry point for the `company_decision_solve` tool (`problem:
+/// inventory_pilot`). `pilot_action` selects the step:
+///
+/// - `start`: `inventory` and `pilot_setup`;
+/// - `record_action`: `state` and `action`;
+/// - `observe`: `state` and `realized_demand`;
+/// - `scorecard`: `state`.
+///
+/// Every response carries the next `state` to pass back, the `open_record`,
+/// and the `scorecard`; `observe` also returns the `closed_record` it
+/// measured. Nothing is executed: `record_action` records what the caller
+/// says was executed elsewhere under its approval.
+pub fn handle(params: &Value) -> Result<Value, String> {
+    let action = params
+        .get("pilot_action")
+        .and_then(Value::as_str)
+        .ok_or("pilot_action is required (start | record_action | observe | scorecard)")?;
+    let mut closed_record = None;
+    let state = match action {
+        "start" => start(field(params, "inventory")?, field(params, "pilot_setup")?)?,
+        "record_action" => record_action(field(params, "state")?, field(params, "action")?)?,
+        "observe" => {
+            let realized = params
+                .get("realized_demand")
+                .and_then(Value::as_f64)
+                .ok_or("realized_demand is required for observe")?;
+            let state = observe(field(params, "state")?, realized)?;
+            closed_record = state.closed_records.last().cloned();
+            state
+        }
+        "scorecard" => field::<PilotState>(params, "state")?,
+        other => return Err(format!(
+            "unsupported pilot_action `{other}`; use start, record_action, observe, or scorecard"
+        )),
+    };
+    let scorecard = scorecard(&state)?;
+    let mut response = json!({
+        "schema": RESPONSE_SCHEMA,
+        "pilot_action": action,
+        "state_schema": PILOT_STATE_SCHEMA,
+        "open_record": state.open_record,
+        "scorecard": scorecard,
+        "state": state,
+    });
+    if let Some(record) = closed_record {
+        response["closed_record"] = serde_json::to_value(record).map_err(|e| e.to_string())?;
+    }
+    Ok(response)
+}
+
+fn field<T: serde::de::DeserializeOwned>(params: &Value, name: &str) -> Result<T, String> {
+    let value = params
+        .get(name)
+        .filter(|value| !value.is_null())
+        .ok_or_else(|| format!("{name} is required for this pilot_action"))?;
+    serde_json::from_value(value.clone()).map_err(|error| format!("{name}: {error}"))
 }
 
 fn valid_digest(value: &str) -> bool {

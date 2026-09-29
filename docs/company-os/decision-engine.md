@@ -147,15 +147,28 @@ The Python pilot preflight (`scripts/company_os_decision_learning_pilot.py`) was
 not changed here. Its fixed metric set does not yet include the inventory
 measures.
 
+Agents drive the pilot through `company_decision_solve` with `problem:
+inventory_pilot` and a `pilot_action`:
+
+- `start` takes `inventory` and `pilot_setup`.
+- `record_action` takes `state` and `action`.
+- `observe` takes `state` and `realized_demand`.
+- `scorecard` takes `state`.
+
+Each response (`company_os.inventory_pilot_response.v1`) returns the next
+`state`, the `open_record`, and the `scorecard`. `observe` also returns the
+`closed_record` it measured. The tool stays `read_only`: `record_action` stores
+what the caller reports was executed elsewhere under its approval.
+
 Not wired yet:
 
-- `company_decision_solve` does not expose the pilot, so an agent cannot drive
-  it from a run.
 - Nothing posts pilot episodes automatically.
 - No pilot has run on real company data.
 
-Verified: `crates/company-os-decision-engine/tests/pilot.rs` and
-`crates/company-os-core/tests/inventory_pilot_episode.rs`.
+Verified: `crates/company-os-decision-engine/tests/pilot.rs` (including the
+JSON entry point `pilot::handle`) and
+`crates/company-os-core/tests/inventory_pilot_episode.rs`. The tool tests in
+`src/tools/decision_engine_tools.rs` were added but not yet compiled.
 
 ## Not shipped
 

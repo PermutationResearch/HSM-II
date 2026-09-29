@@ -305,3 +305,77 @@ fn outstanding_orders_at_start_must_match_on_order_and_arrive_in_time() {
         .iter()
         .any(|order| order.arrives_at_period == 2 && order.quantity == 50.0));
 }
+
+mod json_entry_point {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn call(params: Value) -> Value {
+        pilot::handle(&params).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    fn started() -> Value {
+        call(json!({
+            "pilot_action": "start",
+            "inventory": serde_json::to_value(problem()).unwrap(),
+            "pilot_setup": serde_json::to_value(setup(80.0, 1)).unwrap(),
+        }))
+    }
+
+    #[test]
+    fn a_full_period_round_trips_through_json_state() {
+        let started = started();
+        assert_eq!(started["schema"], pilot::RESPONSE_SCHEMA);
+        assert_eq!(started["scorecard"]["status"], "insufficient_periods");
+        let recommended = started["open_record"]["proof"]["decision"]["order_quantity_now"]
+            .as_f64()
+            .unwrap();
+
+        let acted = call(json!({
+            "pilot_action": "record_action",
+            "state": started["state"],
+            "action": {
+                "executed_order_quantity": recommended,
+                "actor_ref": "user:buyer",
+                "approval_ref": "approval:0",
+                "action_ref": "po:0",
+            },
+        }));
+        assert_eq!(acted["open_record"]["action"]["overridden"], false);
+
+        let observed = call(json!({
+            "pilot_action": "observe",
+            "state": acted["state"],
+            "realized_demand": 104.0,
+        }));
+        assert_eq!(
+            observed["closed_record"]["outcome"]["realized_demand"],
+            104.0
+        );
+        assert_eq!(observed["open_record"]["period"], 1);
+        assert_eq!(observed["scorecard"]["periods"], 1);
+        assert_eq!(observed["scorecard"]["claim"]["earned_claim_level"], "none");
+
+        let card = call(json!({"pilot_action": "scorecard", "state": observed["state"]}));
+        assert_eq!(card["scorecard"], observed["scorecard"]);
+        assert!(card.get("closed_record").is_none());
+    }
+
+    #[test]
+    fn a_missing_input_or_unknown_action_is_an_error() {
+        let missing =
+            pilot::handle(&json!({"pilot_action": "observe", "realized_demand": 1.0})).unwrap_err();
+        assert!(missing.contains("state is required"), "{missing}");
+        let unknown = pilot::handle(&json!({"pilot_action": "execute"})).unwrap_err();
+        assert!(unknown.contains("unsupported pilot_action"), "{unknown}");
+    }
+
+    #[test]
+    fn a_tampered_state_is_refused_even_for_a_read_only_scorecard() {
+        let mut state = started()["state"].clone();
+        state["setup"]["baseline"]["order_up_to"] = json!(500.0);
+        let error =
+            pilot::handle(&json!({"pilot_action": "scorecard", "state": state})).unwrap_err();
+        assert!(error.contains("setup_digest"), "{error}");
+    }
+}
