@@ -167,8 +167,10 @@ Not wired yet:
 
 Verified: `crates/company-os-decision-engine/tests/pilot.rs` (including the
 JSON entry point `pilot::handle`) and
-`crates/company-os-core/tests/inventory_pilot_episode.rs`. The tool tests in
-`src/tools/decision_engine_tools.rs` were added but not yet compiled.
+`crates/company-os-core/tests/inventory_pilot_episode.rs`. The tool file
+`src/tools/decision_engine_tools.rs` and its tests were compiled and run
+against the real engine in a standalone harness, with `Tool`/`ToolOutput`
+copied from `src/tools/mod.rs`. A full root-crate build has not been run.
 
 ## Not shipped
 
