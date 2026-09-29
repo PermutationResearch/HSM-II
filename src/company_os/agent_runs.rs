@@ -1729,6 +1729,26 @@ async fn post_agent_run(
     } else {
         None
     };
+    // Who launched the run, as admission facts. Recorded in the append-only
+    // creation event rather than `meta`, which later updates rewrite.
+    let launch_principal =
+        super::work_package_governance::principal_identity_ref_tx(&mut tx, company_id, &actor)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+            })?;
+    let launch =
+        company_os_core::run_launch::launch_record(&company_os_core::run_launch::LaunchFacts {
+            actor: actor.as_str(),
+            principal_ref_kind: launch_principal.map(|(kind, _)| kind),
+            bootstrap_owner: actor == super::work_package_governance::BOOTSTRAP_OWNER_PRINCIPAL,
+            platform_authority: admission.platform_authority,
+            surface: row.external_system.as_str(),
+            governance: &governance,
+        });
     sqlx::query(
         r#"INSERT INTO governance_events
              (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
@@ -1750,6 +1770,7 @@ async fn post_agent_run(
         "host_model_binding": row.meta.0.get(HOST_MODEL_BINDING_META_KEY),
         "effective_guardrail_schema": guardrail_contract.schema,
         "effective_guardrail_digest": guardrail_contract.digest,
+        "launch": launch,
     })))
     .execute(&mut *tx)
     .await

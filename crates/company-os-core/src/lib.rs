@@ -32,6 +32,7 @@ pub mod inventory_pilot_episode;
 pub mod migration_provenance;
 pub mod pack;
 pub mod run_advisor;
+pub mod run_launch;
 pub mod runtime_policy;
 pub mod step_policy;
 pub mod subagent_close;

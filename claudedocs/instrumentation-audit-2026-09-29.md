@@ -139,6 +139,20 @@ data and must not be cited.
    - steers, and re-runs.
 10. **Add a run-level `human_attended` flag** for operator-launched sessions, so that "nobody
     was needed" is distinguishable from "not recorded".
+    - **Partly done on this branch.** Each run now records who launched it as admission facts
+      (`company_os.run_launch.v1`). There is no attended verdict yet.
+      - The record goes in the append-only `agent_run_created` event (desktop and API runs) and
+        in the `external_adapter_wake_created` receipt (APEX wakes).
+      - Live principals resolve as follows:
+        - desktop `owner` is the bootstrap agent row: `human_principal: false`,
+          `bootstrap_owner: true`;
+        - `codex` is an agent row with no adapter, so `model_backed: false`, even though a model
+          drives it;
+        - `apex-lab-*` actors are unresolved.
+      - So nothing currently proves a human launched a run. The fix is to have the desktop app
+        authenticate with a human-membership token, which lives in the desktop repo.
+      - Create-and-link at wake (task-less APEX runs) is deferred until the root crate can be
+        built and its replay tests run.
 11. **Apply approval expiry eagerly**, so that lapsed requests stop looking live.
 
 ## Experiment design, once P0 plus items 4–6 land
