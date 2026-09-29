@@ -743,6 +743,12 @@ pub(crate) struct TaskRow {
     pub(crate) due_at: Option<chrono::DateTime<chrono::Utc>>,
     pub(crate) blocked_by_task_id: Option<Uuid>,
     pub(crate) created_at: String,
+    /// Selected only by the create, get, and list queries; other queries
+    /// leave it `None`. `None` is omitted from JSON, so an absent field means
+    /// "type unknown" or "not loaded by this endpoint", never a real value.
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) task_type_key: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -1565,7 +1571,8 @@ async fn get_task(
     };
     let task = sqlx::query_as::<_, TaskRow>(
         r#"SELECT id, company_id, primary_goal_id, project_id, goal_ancestry, title, specification, workspace_attachment_paths, capability_refs, state,
-                  owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, requires_human, due_at, blocked_by_task_id, created_at::text
+                  owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, requires_human, due_at, blocked_by_task_id, created_at::text,
+                  task_type_key
              FROM tasks WHERE company_id=$1 AND id=$2"#,
     )
     .bind(company_id)
@@ -1988,7 +1995,8 @@ async fn list_tasks(
     let (state, agent, limit, offset) = normalize_list_tasks_query(query)?;
     let rows = sqlx::query_as::<_, TaskRow>(
         r#"SELECT id, company_id, primary_goal_id, project_id, goal_ancestry, title, specification, workspace_attachment_paths, capability_refs, state,
-                  owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, requires_human, due_at, blocked_by_task_id, created_at::text
+                  owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, requires_human, due_at, blocked_by_task_id, created_at::text,
+                  task_type_key
            FROM tasks
            WHERE company_id = $1
              AND ($2::text IS NULL OR state = $2)
@@ -2171,6 +2179,11 @@ pub(crate) struct CreateTaskBody {
     /// Task queue ordering (higher runs first in `ORDER BY priority DESC`). Omitted or reviewer-deferred uses 0.
     #[serde(default)]
     pub(crate) priority: Option<i32>,
+    /// Stable label grouping recurring work: the template id when the task
+    /// comes from the task-template library, otherwise a stable slug.
+    /// Omitted means unknown. Write-once in the database.
+    #[serde(default)]
+    pub(crate) task_type_key: Option<String>,
 }
 
 pub(crate) struct CanonicalTaskCreation {
@@ -2412,6 +2425,9 @@ pub(crate) async fn create_task_tx(
             Json(json!({ "error": "title required" })),
         ));
     }
+    let task_type_key =
+        company_os_core::task_type::parse_task_type_key(body.task_type_key.as_deref())
+            .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
     let mut ancestry_json = json!([]);
     if let Some(gid) = body.primary_goal_id {
         let ok = sqlx::query_scalar::<_, bool>(
@@ -2641,10 +2657,11 @@ pub(crate) async fn create_task_tx(
         r#"INSERT INTO tasks (company_id, primary_goal_id, project_id, goal_ancestry, title,
                               specification, workspace_attachment_paths, capability_refs,
                               owner_persona, checked_out_by, parent_task_id, spawned_by_rule_id,
-                              blocked_by_task_id, due_at, display_number, priority)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+                              blocked_by_task_id, due_at, display_number, priority, task_type_key)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
            RETURNING id, company_id, primary_goal_id, project_id, goal_ancestry, title, specification, workspace_attachment_paths, capability_refs, state,
-                     owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, requires_human, due_at, blocked_by_task_id, created_at::text"#,
+                     owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, requires_human, due_at, blocked_by_task_id, created_at::text,
+                     task_type_key"#,
     )
     .bind(company_id)
     .bind(body.primary_goal_id)
@@ -2662,6 +2679,7 @@ pub(crate) async fn create_task_tx(
     .bind(body.due_at)
     .bind(display_n)
     .bind(priority_val)
+    .bind(&task_type_key)
     .fetch_one(&mut **tx)
     .await
     .map_err(task_db_err)?;
@@ -2691,6 +2709,7 @@ pub(crate) async fn create_task_tx(
             "parent_task_id": row.parent_task_id,
             "display_number": row.display_number,
             "capability_refs": &row.capability_refs.0,
+            "task_type_key": &row.task_type_key,
             "flat_intake": flat_intake.clone(),
         }),
         governance,

@@ -3402,6 +3402,11 @@ impl Tool for CompanyCreateTaskTool {
                 "actor": {
                     "type": "string",
                     "description": "Creating agent name for audit (else HSM_COMPANY_TASK_ACTOR / 'agent')."
+                },
+                "task_type_key": {
+                    "type": "string",
+                    "description": "Stable label for recurring work: the template id when the task comes from the task-template library (e.g. 'pm.resident-inbox-triage-daily'), otherwise a stable lowercase slug. Reuse the same key for every repeat of the same kind of task. Omit when unknown. Cannot be changed once set.",
+                    "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$"
                 }
             },
             "required": ["title", "due_at", "priority"]
@@ -3521,6 +3526,7 @@ impl Tool for CompanyCreateTaskTool {
             "intent",
             "project_hint",
             "customer_hint",
+            "task_type_key",
         ] {
             if let Some(s) = params
                 .get(key)

@@ -1430,6 +1430,7 @@ async fn task_creation_redacts_input_and_stamps_governance_context(pool: PgPool)
             blocked_by_task_id: None,
             due_at: None,
             priority: None,
+            task_type_key: None,
         }),
     )
     .await
@@ -2294,6 +2295,7 @@ async fn task_creation_rejects_cross_company_parent(pool: PgPool) {
             blocked_by_task_id: None,
             due_at: None,
             priority: None,
+            task_type_key: None,
         }),
     )
     .await;

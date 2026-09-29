@@ -36,6 +36,7 @@ pub mod runtime_policy;
 pub mod step_policy;
 pub mod subagent_close;
 pub mod task_admission;
+pub mod task_type;
 pub mod tenant;
 pub mod thin_status;
 pub mod wait_condition;
