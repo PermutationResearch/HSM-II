@@ -686,6 +686,8 @@ struct DiscoverConnectorsBody {
     #[serde(default)]
     session_key: Option<String>,
     #[serde(default)]
+    user_ref: Option<String>,
+    #[serde(default)]
     category: Option<String>,
     #[serde(default)]
     limit: Option<usize>,
@@ -1351,7 +1353,7 @@ async fn put_connector_account_inner(
             Json(json!({"error":"visibility must be member or company_shared"})),
         ));
     }
-    let can_share_with_company = if let Some(membership_id) = caller.membership_id {
+    let can_share_with_company: bool = if let Some(membership_id) = caller.membership_id {
         sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM company_human_memberships membership JOIN human_identities identity ON identity.id=membership.human_identity_id WHERE membership.company_id=$1 AND membership.id=$2 AND membership.status='active' AND identity.status='active' AND membership.role IN ('owner','admin'))",
         )
