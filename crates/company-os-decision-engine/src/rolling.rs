@@ -101,6 +101,32 @@ pub fn start(
     Ok((state, proof))
 }
 
+/// Replace the order the loop placed at the current period with the quantity
+/// that was actually executed. `start` and `observe` place the *recommended*
+/// order; when an approver changes or declines it, the pipeline must carry
+/// what really happened or every later period simulates a fiction.
+pub fn amend_current_order(
+    state: &mut RollingHorizonState,
+    executed_quantity: f64,
+) -> Result<(), String> {
+    if !executed_quantity.is_finite() || executed_quantity < 0.0 {
+        return Err("executed_quantity must be finite and non-negative".into());
+    }
+    let placed_now = state.period + state.problem.lead_time_periods;
+    let mut removed = 0.0;
+    state.pipeline.retain(|order| {
+        if order.arrives_at_period == placed_now {
+            removed += order.quantity;
+            false
+        } else {
+            true
+        }
+    });
+    state.problem.on_order = (state.problem.on_order - removed).max(0.0);
+    state.place_order(executed_quantity);
+    Ok(())
+}
+
 pub fn observe(
     mut state: RollingHorizonState,
     realized_demand: f64,

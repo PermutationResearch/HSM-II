@@ -20,6 +20,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub mod inventory;
+pub mod pilot;
 pub mod rolling;
 mod stats;
 
@@ -67,6 +68,10 @@ pub struct CandidateEvaluation {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Decision {
+    /// Label of the evaluated candidate this decision adopted (one of
+    /// `DecisionProof::candidates`, or `capacity_bound` when the cap applied).
+    #[serde(default)]
+    pub candidate_label: String,
     pub order_up_to: f64,
     pub order_quantity_now: f64,
     pub cycle_service_level: f64,

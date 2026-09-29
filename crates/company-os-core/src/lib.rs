@@ -28,6 +28,7 @@ pub mod guardrail_contract;
 pub mod identity;
 pub mod improvement_episode;
 pub mod improvement_episode_store;
+pub mod inventory_pilot_episode;
 pub mod migration_provenance;
 pub mod pack;
 pub mod run_advisor;

@@ -388,6 +388,7 @@ pub(crate) fn solve_with_scenarios(
     };
 
     let decision = Decision {
+        candidate_label: chosen.label.clone(),
         order_up_to: chosen.order_up_to,
         order_quantity_now: round(order_quantity_now, 3),
         cycle_service_level: chosen.cycle_service_level,

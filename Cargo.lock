@@ -1016,6 +1016,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "company-os-decision-engine",
  "hsm-api-contract",
  "serde",
  "serde_json",
