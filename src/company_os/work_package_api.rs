@@ -5241,6 +5241,7 @@ mod halo_persist_tests {
 
 #[cfg(test)]
 mod human_delegation_tests {
+    use super::super::work_package_governance;
     use super::*;
 
     #[sqlx::test(migrations = "./migrations")]
