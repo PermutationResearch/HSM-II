@@ -68,6 +68,12 @@ packages a local preview app when one is not installed; the signed public
 desktop release remains gated until its release manifest is published. The
 source-preview bundler currently supports macOS on Apple silicon only.
 
+Desktop AgentChat uses the same Company OS skill-routing and governed turn path
+as the Company Console. Open JEV ranks trusted Company Skills and can abstain;
+AgentChat performs the work. Recommendation outcomes are recorded as preliminary
+evidence for later verified learning, not treated as proof that a skill caused
+success. Skill selection remains advisory and does not grant tool authority.
+
 ## Lifecycle and advanced flags
 
 ```bash

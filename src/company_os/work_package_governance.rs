@@ -1210,6 +1210,23 @@ pub async fn principal_is_active_tx(
              SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active'
              UNION ALL
              SELECT 1 FROM agent_bindings WHERE company_id=$1 AND label=$2 AND status='active'
+             UNION ALL
+             SELECT 1
+               FROM company_human_memberships membership
+               JOIN human_identities identity
+                 ON identity.id=membership.human_identity_id AND identity.status='active'
+               JOIN company_device_authorizations authorization
+                 ON authorization.company_id=membership.company_id
+                AND authorization.membership_id=membership.id
+                AND authorization.status='active'
+                AND (authorization.expires_at IS NULL OR authorization.expires_at>clock_timestamp())
+               JOIN human_devices device
+                 ON device.id=authorization.device_id
+                AND device.human_identity_id=membership.human_identity_id
+                AND device.status='active'
+              WHERE membership.company_id=$1 AND membership.status='active'
+                AND membership.role IN ('owner','admin','member')
+                AND 'human-membership:'||membership.id::text=$2
            )"#,
     )
     .bind(company_id)
@@ -1238,8 +1255,21 @@ pub async fn principal_identity_ref_tx(
              FROM company_human_memberships membership
              JOIN human_identities identity
                ON identity.id=membership.human_identity_id AND identity.status='active'
-            WHERE membership.company_id=$1 AND membership.status='active'
-              AND 'human-membership:'||membership.id::text=$2"#,
+             WHERE membership.company_id=$1 AND membership.status='active'
+               AND membership.role IN ('owner','admin','member')
+               AND 'human-membership:'||membership.id::text=$2
+               AND EXISTS (
+                   SELECT 1
+                     FROM company_device_authorizations authorization
+                     JOIN human_devices device
+                       ON device.id=authorization.device_id
+                      AND device.human_identity_id=membership.human_identity_id
+                      AND device.status='active'
+                    WHERE authorization.company_id=membership.company_id
+                      AND authorization.membership_id=membership.id
+                      AND authorization.status='active'
+                      AND (authorization.expires_at IS NULL OR authorization.expires_at>clock_timestamp())
+               )"#,
     )
     .bind(company_id)
     .bind(principal)

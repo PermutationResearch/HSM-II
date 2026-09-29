@@ -1844,6 +1844,19 @@ async fn create_delegation(
             })),
         ));
     }
+    let human_grantee = grantee.starts_with("human-membership:");
+    if human_grantee
+        && (scope != super::work_package_governance::SCOPE_TOOLS
+            || body.parent_delegation_id.is_some()
+            || body.redelegable)
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error":"human membership delegations are limited to a non-redelegable root company_os:tools grant"
+            })),
+        ));
+    }
     let expires_hours = body
         .expires_in_hours
         .map(|h| h.clamp(1, 24 * 90))
@@ -3180,8 +3193,18 @@ async fn list_delegations(
         r#"SELECT id, grantor, grantee, action_scope, status,
                   (status='active' AND expires_at > now()
                    AND grantor_kind='company_agent' AND EXISTS (SELECT 1 FROM company_agents ga WHERE ga.id=d.grantor_id AND ga.company_id=d.company_id AND ga.status='active' AND lower(ga.role) IN ('owner','admin') AND ga.adapter_type IS NULL)
-                   AND ((grantee_kind='company_agent' AND EXISTS (SELECT 1 FROM company_agents ge WHERE ge.id=d.grantee_id AND ge.company_id=d.company_id AND ge.status='active'))
-                     OR (grantee_kind='agent_binding' AND EXISTS (SELECT 1 FROM agent_bindings gb WHERE gb.id=d.grantee_id AND gb.company_id=d.company_id AND gb.status='active')))) AS effective,
+                  AND ((grantee_kind='company_agent' AND EXISTS (SELECT 1 FROM company_agents ge WHERE ge.id=d.grantee_id AND ge.company_id=d.company_id AND ge.status='active'))
+                     OR (grantee_kind='agent_binding' AND EXISTS (SELECT 1 FROM agent_bindings gb WHERE gb.id=d.grantee_id AND gb.company_id=d.company_id AND gb.status='active'))
+                     OR (grantee_kind='human_membership' AND EXISTS (
+                          SELECT 1 FROM company_human_memberships gm
+                          JOIN human_identities gh ON gh.id=gm.human_identity_id AND gh.status='active'
+                          JOIN company_device_authorizations ga ON ga.company_id=gm.company_id
+                            AND ga.membership_id=gm.id AND ga.status='active'
+                            AND (ga.expires_at IS NULL OR ga.expires_at>clock_timestamp())
+                          JOIN human_devices gd ON gd.id=ga.device_id
+                            AND gd.human_identity_id=gm.human_identity_id AND gd.status='active'
+                          WHERE gm.id=d.grantee_id AND gm.company_id=d.company_id
+                            AND gm.status='active' AND gm.role IN ('owner','admin','member'))))) AS effective,
                   expires_at::text AS expires_at, created_at::text AS created_at,
                   revoked_at::text AS revoked_at, revoked_by, revocation_reason
            FROM company_delegations d
@@ -5057,6 +5080,153 @@ mod halo_persist_tests {
         let other = gate(&state, company_id, "other-goal").await;
         assert_eq!(other["total_reports"], json!(0));
         assert_eq!(other["promotion_ready"], json!(false));
+    }
+}
+
+#[cfg(test)]
+mod human_delegation_tests {
+    use super::*;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn owner_can_grant_expiring_tools_scope_to_device_authorized_member(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('human-agentchat-delegation','Human AgentChat') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        let owner_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'owner','owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed owner");
+        let human_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO human_identities(display_name) VALUES('Desktop member') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed approved human membership");
+        let membership_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_human_memberships(company_id,human_identity_id,role,approved_by_principal_kind,approved_by_principal_id) VALUES($1,$2,'member','company_agent',$3) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(human_id)
+        .bind(owner_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed approved membership");
+        let device_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO human_devices(human_identity_id,display_name,public_key_base64,key_thumbprint) SELECT human_identity_id,'Desktop','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',$2 FROM company_human_memberships WHERE id=$1 RETURNING id",
+        )
+        .bind(membership_id)
+        .bind("a".repeat(64))
+        .fetch_one(&pool)
+        .await
+        .expect("seed active device");
+        sqlx::query(
+            "INSERT INTO company_device_authorizations(company_id,membership_id,device_id,approved_by_principal_kind,approved_by_principal_id,approval_source) VALUES($1,$2,$3,'company_agent',$4,'owner_approval')",
+        )
+        .bind(company_id)
+        .bind(membership_id)
+        .bind(device_id)
+        .bind(owner_id)
+        .execute(&pool)
+        .await
+        .expect("authorize device");
+
+        let token = format!("hsmp_human_delegation_owner_{}", Uuid::new_v4().simple());
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'owner',$2,'owner','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(work_package_governance::hash_principal_token(&token))
+        .bind(owner_id)
+        .execute(&pool)
+        .await
+        .expect("seed owner token");
+        let mut headers = HeaderMap::new();
+        headers.insert(PRINCIPAL_TOKEN_HEADER, token.parse().expect("token header"));
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-human-delegation"),
+            Some(pool.clone()),
+        );
+        let member_principal = format!("human-membership:{membership_id}");
+
+        let granted = create_delegation(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "owner".into(),
+                platform_authority: false,
+            }),
+            Json(DelegationBody {
+                grantor: "owner".into(),
+                grantee: member_principal.clone(),
+                action_scope: work_package_governance::SCOPE_TOOLS.into(),
+                expires_in_hours: Some(1),
+                actor: Some("owner".into()),
+                parent_delegation_id: None,
+                redelegable: false,
+            }),
+        )
+        .await
+        .expect("owner-approved human tools delegation")
+        .0;
+        assert_eq!(granted["delegation"]["grantee"], member_principal);
+        assert_eq!(granted["delegation"]["action_scope"], "company_os:tools");
+        assert!(granted["delegation"]["expires_at"].as_str().is_some());
+
+        let broader_scope = create_delegation(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "owner".into(),
+                platform_authority: false,
+            }),
+            Json(DelegationBody {
+                grantor: "owner".into(),
+                grantee: member_principal.clone(),
+                action_scope: work_package_governance::SCOPE_TASKS.into(),
+                expires_in_hours: Some(1),
+                actor: Some("owner".into()),
+                parent_delegation_id: None,
+                redelegable: false,
+            }),
+        )
+        .await
+        .expect_err("human membership grants cannot widen beyond AgentChat tools");
+        assert_eq!(broader_scope.0, StatusCode::FORBIDDEN);
+
+        let history = list_delegations(
+            State(state.clone()),
+            Path(company_id),
+            Query(LifecycleListQuery::default()),
+        )
+        .await
+        .expect("delegation is visible in lifecycle history")
+        .0;
+        assert_eq!(history["delegations"][0]["effective"], true);
+
+        sqlx::query("UPDATE company_device_authorizations SET status='revoked',revoked_at=clock_timestamp() WHERE membership_id=$1")
+            .bind(membership_id)
+            .execute(&pool)
+            .await
+            .expect("revoke device authorization");
+        let history = list_delegations(
+            State(state),
+            Path(company_id),
+            Query(LifecycleListQuery::default()),
+        )
+        .await
+        .expect("revoked device delegation remains auditable")
+        .0;
+        assert_eq!(history["delegations"][0]["effective"], false);
     }
 }
 

@@ -113,12 +113,12 @@ export function WorkspaceAgentChatComposer({
         </button>
         {showSkillRouting ? (
           <>
-            <span className="basis-full text-[#63788d]">Guidance only — does not grant tools or approvals.</span>
+            <span className="basis-full text-[#63788d]">Open JEV ranks trusted skills or abstains; AgentChat does the work. Its scores rank candidates, not task-success odds. Auto-load adds verified guidance only on a clear fit. Terminal outcomes are preliminary evidence; later learning requires verification. No mode grants tools or approvals.</span>
             <div className="flex items-center gap-1" role="group" aria-label="Company Skill routing mode">
               {([
                 ["off", "Off"],
                 ["recommend", "Suggest"],
-                ["auto_load", "Use when confident"],
+                ["auto_load", "Auto-load on clear fit"],
               ] as const).map(([mode, label]) => (
                 <button
                   key={mode}
