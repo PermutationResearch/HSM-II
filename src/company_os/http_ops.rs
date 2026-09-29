@@ -1612,6 +1612,9 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // transactions that take the authority lock and perform their identity checks before DML.
     MutationRoutePattern::template("/api/company/companies/*/agents"),
     MutationRoutePattern::template("/api/company/companies/*/agents/*"),
+    // Malfunction flag and lift authorize through the same lifecycle transaction.
+    MutationRoutePattern::template("/api/company/companies/*/agents/*/suspension"),
+    MutationRoutePattern::template("/api/company/companies/*/agents/*/suspension/lift"),
     MutationRoutePattern::template("/api/company/companies/*/hire-pack"),
     MutationRoutePattern::template("/api/company/companies/*/packs"),
     // Typed command dispatch admits in its own transaction, releases the lock,
@@ -2407,7 +2410,34 @@ pub(crate) async fn require_company_mutation_admission(
     )
     .await?;
     let mut guard = None;
-    if let Some((admission, admission_guard)) = guarded_admission {
+    if let Some((admission, mut admission_guard)) = guarded_admission {
+        // A suspended model-driven principal takes no company action; humans
+        // are never suspended, so an owner can always restore oversight.
+        if !admission.platform_authority {
+            let suspension = super::agent_oversight::principal_suspension_tx(
+                &mut admission_guard,
+                admission.company_id,
+                &admission.actor,
+            )
+            .await
+            .map_err(|error| db_err("mutation admission oversight", error))?;
+            if let Some(suspension) = suspension {
+                let refusal = suspension.refusal();
+                drop(admission_guard);
+                super::http_worker::record_governance_refusal(
+                    &state,
+                    admission.company_id,
+                    &admission.actor,
+                    "company_mutation_refused",
+                    "http_route",
+                    request.uri().path().to_string(),
+                    refusal.0,
+                    &refusal.1 .0,
+                )
+                .await;
+                return Err(refusal);
+            }
+        }
         let path = request.uri().path();
         // Two independent reasons to hand the connection back before the handler runs, and the
         // serialization argument differs: a handler-owned route re-takes the authority lock in
@@ -8501,6 +8531,95 @@ mod centralized_mutation_admission_tests {
             survived, 0,
             "a rolled-back handler must leave no authorization receipt behind"
         );
+    }
+
+    /// Auto-suspension at the principal-token boundary: a model-backed
+    /// principal takes no mutation while its company has no human owner, the
+    /// refusal is receipted, and restoring an owner restores the principal.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_suspended_model_principal_is_refused_before_its_handler(pool: PgPool) {
+        let _transport = pinned_transport_env().await;
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('oversight-admission','oversight-admission') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status,adapter_type) VALUES($1,'model-worker','worker','active','claude_code') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let token = "hsmp_oversight_admission_model_worker";
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,'model-worker',$2,'owner','company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(hash_principal_token(token))
+        .bind(agent_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/oversight-admission"),
+            Some(pool.clone()),
+        );
+        let handled = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let call = || {
+            let handled = handled.clone();
+            Router::new()
+                .route(
+                    "/api/company/companies/:company_id/tasks/oversight-probe",
+                    axum::routing::post(move || async move {
+                        handled.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        StatusCode::OK
+                    }),
+                )
+                .layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    require_company_mutation_admission,
+                ))
+                .with_state(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!(
+                            "/api/company/companies/{company_id}/tasks/oversight-probe"
+                        ))
+                        .header("authorization", format!("Bearer {TEST_TRANSPORT_BEARER}"))
+                        .header(PRINCIPAL_TOKEN_HEADER, token)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+        };
+
+        let refused = call().await.unwrap();
+        assert_eq!(refused.status(), StatusCode::LOCKED);
+        assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let receipt: SqlxJson<Value> = sqlx::query_scalar(
+            "SELECT payload FROM governance_events WHERE company_id=$1 AND action='company_mutation_refused' AND actor='model-worker'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("suspension refusal receipt");
+        assert_eq!(receipt.0["reason"], "agent_suspended");
+        assert_eq!(receipt.0["detail"]["reason_code"], "oversight_vacant");
+
+        sqlx::query(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'owner','owner','active')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let admitted = call().await.unwrap();
+        assert_eq!(admitted.status(), StatusCode::OK);
+        assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }
 

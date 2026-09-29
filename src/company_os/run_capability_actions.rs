@@ -642,6 +642,14 @@ pub(crate) async fn decide_native_action_approval_tx(
             "the requesting principal cannot decide its own approval",
         ));
     }
+    let request_payload: SqlxJson<Value> = row.get("request_payload");
+    super::agent_oversight::require_declared_approval_authority_tx(
+        tx,
+        company_id,
+        actor,
+        &request_payload.0,
+    )
+    .await?;
     let (status_value, event_action, severity, grant_ttl) = match decision {
         "approve" => (
             "approved",
@@ -680,7 +688,6 @@ pub(crate) async fn decide_native_action_approval_tx(
             error_value.to_string(),
         )
     })?;
-    let request_payload: SqlxJson<Value> = row.get("request_payload");
     let receipt_subject = request_payload
         .0
         .get("first_action_id")
@@ -780,7 +787,7 @@ async fn decide_native_action_approval(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    let receipt = decide_native_action_approval_tx(
+    let receipt = match decide_native_action_approval_tx(
         &mut tx,
         company_id,
         approval_id,
@@ -790,7 +797,27 @@ async fn decide_native_action_approval(
         body.reason.as_deref(),
         governance,
     )
-    .await?;
+    .await
+    {
+        Ok(receipt) => receipt,
+        Err(refusal) => {
+            if super::agent_oversight::is_reserved_authority_refusal(&refusal) {
+                drop(tx);
+                super::http_worker::record_governance_refusal(
+                    &state,
+                    company_id,
+                    &actor,
+                    "native_action_approval_decision_refused",
+                    "native_action_approval",
+                    approval_id.to_string(),
+                    refusal.0,
+                    &refusal.1 .0,
+                )
+                .await;
+            }
+            return Err(refusal);
+        }
+    };
     tx.commit().await.map_err(|error_value| {
         error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1061,6 +1088,36 @@ async fn authorize_action(
     )
     .await?;
     let actor = claims.principal.clone();
+    // This route skips principal-token admission, and a signed grant outlives
+    // the run's admission, so the principal's oversight is re-read here.
+    // Settlement stays open: it records the outcome of an action already
+    // authorized, and refusing it would lose that evidence.
+    if let Some(suspension) =
+        super::agent_oversight::principal_suspension_tx(&mut tx, company_id, &actor)
+            .await
+            .map_err(|error_value| {
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "run_capability_oversight_lookup_failed",
+                    error_value.to_string(),
+                )
+            })?
+    {
+        let refusal = suspension.refusal();
+        drop(tx);
+        super::http_worker::record_governance_refusal(
+            &state,
+            company_id,
+            &actor,
+            "run_capability_action_refused",
+            "agent_run",
+            run_id.to_string(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
+    }
     let eligible = match eligible_action(&claims, &body) {
         Ok(eligible) => eligible,
         Err(reason) => {
@@ -1847,6 +1904,85 @@ mod tests {
             signed,
             state: ConsoleState::new(format!("/tmp/{slug}").into(), Some(pool.clone())),
         }
+    }
+
+    /// A signed grant outlives its run's admission, so `authorize` re-reads
+    /// the principal's oversight: a flagged model-backed principal is refused
+    /// with a receipt even though its grant is otherwise valid.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_suspended_grant_principal_is_refused_new_actions(pool: sqlx::PgPool) {
+        let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
+        let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
+        std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", TEST_SIGNING_KEY_ENV);
+        let now = now_unix().unwrap();
+        let fixture = seed_governed_action_fixture(
+            &pool,
+            "native-action-suspended",
+            "action-agent",
+            now - 5,
+            now + 600,
+            "/workspace/project",
+            true,
+        )
+        .await;
+        let agent_id: Uuid = sqlx::query_scalar(
+            "UPDATE company_agents SET adapter_type='omp' WHERE company_id=$1 AND name='action-agent' RETURNING id",
+        )
+        .bind(fixture.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_agent_malfunction_flags(company_id,agent_id,reason,flagged_by) VALUES($1,$2,'looping','grant-root')",
+        )
+        .bind(fixture.company_id)
+        .bind(agent_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let refused = authorize_action(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            Json(AuthorizeActionBody {
+                schema: ACTION_SCHEMA.into(),
+                action_id: Uuid::new_v4(),
+                grant_payload: fixture.signed.payload.clone(),
+                grant_signature: fixture.signed.signature.clone(),
+                kind: "mcp".into(),
+                tool_name: "company_os_dashboard".into(),
+                targets: Vec::new(),
+                command: None,
+                egress_domain: None,
+                risk_score: 0.1,
+                approval: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        match previous {
+            Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
+            None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
+        }
+        assert_eq!(refused.0, StatusCode::LOCKED);
+        assert_eq!(refused.1 .0["reason_code"], "agent_malfunction_flagged");
+        let receipt: SqlxJson<Value> = sqlx::query_scalar(
+            "SELECT payload FROM governance_events WHERE company_id=$1 AND action='run_capability_action_refused' AND subject_id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(fixture.run_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("suspension refusal receipt");
+        assert_eq!(receipt.0["reason"], "agent_suspended");
+        let allowed: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='run_capability_action_allowed'",
+        )
+        .bind(fixture.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(allowed, 0, "a suspended principal gains no authorization");
     }
 
     fn claims() -> RunCapabilityClaims {

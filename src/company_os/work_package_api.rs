@@ -1929,6 +1929,28 @@ async fn create_delegation(
                     ),
                 ));
             }
+            // A root grant creates authority from nothing: member-reserved.
+            let grantor_owner =
+                super::agent_oversight::is_active_human_owner_tx(&mut tx, company_id, &actor)
+                    .await
+                    .map_err(|e| db_err("work_package_api.delegation.owner", e))?;
+            if !grantor_owner {
+                let refusal =
+                    super::agent_oversight::owner_required("granting a root delegation");
+                drop(tx);
+                super::http_worker::record_governance_refusal(
+                    &st,
+                    company_id,
+                    &actor,
+                    "delegation_grant_refused",
+                    "delegation",
+                    format!("{grantee}:{scope}"),
+                    refusal.0,
+                    &refusal.1 .0,
+                )
+                .await;
+                return Err(refusal);
+            }
         }
         Some(parent_id) => {
             let holds_parent: bool = sqlx::query_scalar(
@@ -2334,6 +2356,32 @@ async fn issue_principal_token(
                 json!({"error":"first-token bootstrap must be self-issued by an active owner/admin; later issuance requires an authenticated owner/admin"}),
             ),
         ));
+    }
+    // A credential that acts as an owner carries owner authority, so minting
+    // one for someone else's owner principal is member-reserved.
+    if issuer != principal
+        && super::agent_oversight::is_active_human_owner_tx(&mut tx, company_id, principal)
+            .await
+            .map_err(|e| db_err("work_package_api.principal.owner_target", e))?
+        && !super::agent_oversight::is_active_human_owner_tx(&mut tx, company_id, &issuer)
+            .await
+            .map_err(|e| db_err("work_package_api.principal.owner_issuer", e))?
+    {
+        let refusal =
+            super::agent_oversight::owner_required("issuing a credential for an owner principal");
+        drop(tx);
+        super::http_worker::record_governance_refusal(
+            &st,
+            company_id,
+            &issuer,
+            "principal_token_issue_refused",
+            "principal_token",
+            principal.to_string(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
     }
     let governance = governance_context_tx(&mut tx, company_id, &issuer, "*", Some(&issuer_auth))
         .await
@@ -4155,6 +4203,111 @@ deny:
         .await
         .expect_err("cross-company revoke denied");
         assert_eq!(cross.0, StatusCode::NOT_FOUND);
+    }
+
+    /// Member-reserved: an admin cannot create root authority or mint a
+    /// credential that acts as an owner; the owner can.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn root_grants_and_owner_credentials_are_member_reserved(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('member-reserved', 'Member Reserved') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_agents (company_id, name, role) VALUES ($1, 'founder', 'owner'), ($1, 'ops', 'admin'), ($1, 'worker', 'worker')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-member-reserved"),
+            Some(pool.clone()),
+        );
+        let token_for = |principal: &'static str, auth: HeaderMap, actor: &'static str| {
+            issue_principal_token(
+                State(state.clone()),
+                Path(company_id),
+                auth,
+                Json(PrincipalTokenBody {
+                    principal: principal.into(),
+                    expires_in_hours: Some(1),
+                    actor: Some(actor.into()),
+                }),
+            )
+        };
+        let auth = |token: &Value| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                PRINCIPAL_TOKEN_HEADER,
+                token["token"].as_str().unwrap().parse().unwrap(),
+            );
+            headers
+        };
+        let owner = token_for("founder", HeaderMap::new(), "founder")
+            .await
+            .expect("owner bootstrap token")
+            .0;
+        let ops = token_for("ops", auth(&owner), "founder")
+            .await
+            .expect("owner issues the admin a token")
+            .0;
+        let refusals = |action: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT payload->>'reason' FROM governance_events WHERE company_id=$1 AND action=$2",
+                )
+                .bind(company_id)
+                .bind(action)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+            }
+        };
+
+        let forged_owner = token_for("founder", auth(&ops), "ops")
+            .await
+            .expect_err("an admin cannot mint a credential that acts as the owner");
+        assert_eq!(forged_owner.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            refusals("principal_token_issue_refused").await,
+            vec![super::super::agent_oversight::REASON_OWNER_REQUIRED]
+        );
+        token_for("worker", auth(&ops), "ops")
+            .await
+            .expect("an admin still issues ordinary principal tokens");
+
+        let grant = |auth: HeaderMap, grantor: &'static str| {
+            create_delegation(
+                State(state.clone()),
+                Path(company_id),
+                auth,
+                admission(company_id, grantor),
+                Json(DelegationBody {
+                    grantor: grantor.into(),
+                    grantee: "worker".into(),
+                    action_scope: SCOPE_DAEMON.into(),
+                    expires_in_hours: Some(1),
+                    actor: Some(grantor.into()),
+                    parent_delegation_id: None,
+                    redelegable: false,
+                }),
+            )
+        };
+        let admin_grant = grant(auth(&ops), "ops")
+            .await
+            .expect_err("a root grant by an admin is member-reserved");
+        assert_eq!(admin_grant.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            refusals("delegation_grant_refused").await,
+            vec![super::super::agent_oversight::REASON_OWNER_REQUIRED]
+        );
+        grant(auth(&owner), "founder")
+            .await
+            .expect("the owner grants root authority");
     }
 
     #[sqlx::test(migrations = "./migrations")]

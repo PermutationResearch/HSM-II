@@ -3394,6 +3394,42 @@ async fn resolve_admitted_channel_principal(
         .and_then(crate::tools::agent_channel_tool::AttestedAgentPrincipal::from_active_assignment))
 }
 
+/// Refuse a worker run while its agent is suspended: the company has no
+/// active human owner, or the acting or assigned agent has an open malfunction
+/// flag. Every worker run is model-driven, so the vacancy rule always applies.
+async fn enforce_agent_oversight(
+    pool: &PgPool,
+    task: &ExecuteTaskRow,
+    actor: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let mut agent_ids = Vec::with_capacity(2);
+    if let Some(identity) =
+        super::spend_identity::resolve_active_spend_agent(pool, task.company_id, actor)
+            .await
+            .map_err(|error| db_err("agent oversight actor", error))?
+    {
+        agent_ids.push(identity.id);
+    }
+    let assigned = super::agents::resolve_run_profile_for_task(
+        pool,
+        task.company_id,
+        task.checked_out_by.as_deref().unwrap_or(""),
+        task.owner_persona.as_deref(),
+    )
+    .await
+    .map_err(|error| db_err("agent oversight assignee", error))?;
+    if let Some(agent_id) = assigned.agent_id.filter(|id| !agent_ids.contains(id)) {
+        agent_ids.push(agent_id);
+    }
+    match super::agent_oversight::suspension(pool, task.company_id, &agent_ids)
+        .await
+        .map_err(|error| db_err("agent oversight", error))?
+    {
+        Some(suspension) => Err(suspension.refusal()),
+        None => Ok(()),
+    }
+}
+
 fn worker_reply_is_llm_unavailable(reply: &str) -> bool {
     let s = reply.to_ascii_lowercase();
     s.contains("llm unavailable for agentic execution")
@@ -4362,6 +4398,10 @@ async fn execute_worker_inner_for_surface_timed(
                 .map(|s| s.to_string())
         })
         .unwrap_or_else(|| "worker-agent-loop".to_string());
+
+    // Auto-suspension refuses before any adapter or native dispatch starts;
+    // the refusal is receipted by `execute_worker_with_authority`.
+    enforce_agent_oversight(pool, &task, &actor).await?;
 
     // A fresh top-level request resolves the mutable company rollout before
     // any dispatch adapter can run. Recovery and delegated/forked requests
@@ -9097,6 +9137,8 @@ mod host_model_binding_resolver_tests {
     }
 }
 
+#[cfg(test)]
+mod oversight_gate_tests;
 #[cfg(test)]
 mod posture_gate_tests;
 #[cfg(test)]

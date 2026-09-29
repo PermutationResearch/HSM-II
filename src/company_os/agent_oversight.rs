@@ -1,0 +1,611 @@
+//! Member-reserved authority and model-backed agent auto-suspension.
+//!
+//! Adapted from the agent-operated-company governance policy
+//! (General-Legal/agent-operated-company, AI Governance Policy §6 and §10):
+//!
+//! - **Member-reserved actions** expand authority, so only an active human
+//!   owner takes them: granting owner/admin, changing an owner's standing,
+//!   changing a model-backed agent's model binding, granting a root delegation,
+//!   minting a credential that acts as an owner, lifting a malfunction flag,
+//!   and deciding an approval whose request declares
+//!   `required_authority: "owner"`. Succession is the one exception: while the
+//!   company has no active human owner, an admin may install a human agent as
+//!   owner, and nothing else.
+//! - **Auto-suspension**: a model-driven principal holds no authority while the
+//!   company has no active human owner, or while an unlifted malfunction flag
+//!   names its agent. Suspension is derived on every read, never stored as
+//!   agent status, and a read failure refuses rather than admits.
+//!
+//! The rules live here; dispatch (`http_worker`), tool admission
+//! (`model_gateway` → `ToolRegistry`), principal-token mutation admission
+//! (`http_ops`), and signed run-capability actions each call in.
+
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    Json,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::console::ConsoleState;
+
+use super::{db_err, no_db};
+
+/// Refusal code for every suspended-principal refusal; `reason_code` says why.
+pub(crate) const CODE_AGENT_SUSPENDED: &str = "agent_suspended";
+pub(crate) const REASON_OVERSIGHT_VACANT: &str = "oversight_vacant";
+pub(crate) const REASON_MALFUNCTION_FLAGGED: &str = "agent_malfunction_flagged";
+pub(crate) const REASON_OWNER_REQUIRED: &str = "member_reserved_owner_required";
+/// Approval request payload key a producer sets to reserve the decision.
+pub(crate) const REQUIRED_AUTHORITY_KEY: &str = "required_authority";
+
+const REASON_MAX_CHARS: usize = 2_000;
+
+/// Why a model-driven principal is suspended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Suspension {
+    /// The company has no active human owner to oversee its agents.
+    OversightVacant,
+    /// An unlifted malfunction flag names this agent.
+    MalfunctionFlagged { agent_id: Uuid, flag_id: Uuid },
+}
+
+impl Suspension {
+    pub(crate) fn reason_code(&self) -> &'static str {
+        match self {
+            Self::OversightVacant => REASON_OVERSIGHT_VACANT,
+            Self::MalfunctionFlagged { .. } => REASON_MALFUNCTION_FLAGGED,
+        }
+    }
+
+    pub(crate) fn detail(&self) -> String {
+        match self {
+            Self::OversightVacant => "agent authority is suspended: the company has no active human owner; an owner must be restored before agents can act".to_string(),
+            Self::MalfunctionFlagged { agent_id, flag_id } => format!(
+                "agent {agent_id} is suspended by malfunction flag {flag_id}; an owner must lift it"
+            ),
+        }
+    }
+
+    /// The HTTP refusal every enforcement point returns (423 Locked).
+    pub(crate) fn refusal(&self) -> (StatusCode, Json<Value>) {
+        let mut body = json!({
+            "error": self.detail(),
+            "code": CODE_AGENT_SUSPENDED,
+            "reason_code": self.reason_code(),
+        });
+        if let Self::MalfunctionFlagged { agent_id, flag_id } = self {
+            body["agent_id"] = json!(agent_id);
+            body["malfunction_flag_id"] = json!(flag_id);
+        }
+        (StatusCode::LOCKED, Json(body))
+    }
+
+    fn projection(&self) -> Value {
+        json!({ "suspended": true, "reason_code": self.reason_code(), "detail": self.detail() })
+    }
+}
+
+/// True when the company has an active human owner (agent row or membership).
+/// One SQL definition, shared with `company_agent_role_set`.
+pub(crate) async fn company_has_active_human_owner_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT public.company_has_active_human_owner($1)")
+        .bind(company_id)
+        .fetch_one(&mut **tx)
+        .await
+}
+
+/// Suspension for a model-driven context acting as any of `agent_ids`.
+///
+/// Callers pass only model-driven contexts (a worker run, a tool call inside
+/// a run, a model-backed principal): human principals are never suspended.
+/// Installs the tenant context itself because the flag ledger forces RLS, and
+/// a read without it would see no flags and admit.
+pub(crate) async fn suspension_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    agent_ids: &[Uuid],
+) -> Result<Option<Suspension>, sqlx::Error> {
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut **tx)
+        .await?;
+    if !company_has_active_human_owner_tx(tx, company_id).await? {
+        return Ok(Some(Suspension::OversightVacant));
+    }
+    if agent_ids.is_empty() {
+        return Ok(None);
+    }
+    let flag: Option<(Uuid, Uuid)> = sqlx::query_as(
+        r#"SELECT id, agent_id FROM company_agent_malfunction_flags
+           WHERE company_id=$1 AND agent_id = ANY($2) AND lifted_at IS NULL
+           ORDER BY flagged_at, id
+           LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(agent_ids)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(flag.map(|(flag_id, agent_id)| Suspension::MalfunctionFlagged { agent_id, flag_id }))
+}
+
+/// [`suspension_tx`] on its own read-only tenant transaction.
+pub(crate) async fn suspension(
+    pool: &PgPool,
+    company_id: Uuid,
+    agent_ids: &[Uuid],
+) -> Result<Option<Suspension>, sqlx::Error> {
+    let mut tx =
+        company_os_core::database::begin_read_only_tenant_transaction(pool, company_id).await?;
+    let result = suspension_tx(&mut tx, company_id, agent_ids).await?;
+    tx.rollback().await?;
+    Ok(result)
+}
+
+/// Suspension for an authenticated principal name. Human agent rows are never
+/// suspended; model-backed agent rows and runtime agent bindings are.
+pub(crate) async fn principal_suspension_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    principal: &str,
+) -> Result<Option<Suspension>, sqlx::Error> {
+    let agent: Option<(Uuid, bool)> = sqlx::query_as(
+        "SELECT id, adapter_type IS NOT NULL FROM company_agents WHERE company_id=$1 AND name=$2",
+    )
+    .bind(company_id)
+    .bind(principal)
+    .fetch_optional(&mut **tx)
+    .await?;
+    match agent {
+        Some((_, false)) => Ok(None),
+        Some((agent_id, true)) => suspension_tx(tx, company_id, &[agent_id]).await,
+        None => {
+            let runtime_binding: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM agent_bindings WHERE company_id=$1 AND label=$2)",
+            )
+            .bind(company_id)
+            .bind(principal)
+            .fetch_one(&mut **tx)
+            .await?;
+            if runtime_binding {
+                suspension_tx(tx, company_id, &[]).await
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// True when `actor` is an active owner agent row with no model adapter.
+pub(crate) async fn is_active_human_owner_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS(SELECT 1 FROM company_agents
+             WHERE company_id=$1 AND name=$2 AND status='active'
+               AND lower(role)='owner' AND adapter_type IS NULL)"#,
+    )
+    .bind(company_id)
+    .bind(actor)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+/// 403 for a member-reserved action taken without owner authority.
+pub(crate) fn owner_required(reserved_action: &str) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "error": format!("{reserved_action} is member-reserved; an active human owner is required"),
+            "code": REASON_OWNER_REQUIRED,
+            "reason_code": REASON_OWNER_REQUIRED,
+            "reserved_action": reserved_action,
+        })),
+    )
+}
+
+/// True for a refusal produced by [`require_declared_approval_authority_tx`],
+/// which the decide handlers receipt after rolling back.
+pub(crate) fn is_reserved_authority_refusal(refusal: &(StatusCode, Json<Value>)) -> bool {
+    matches!(
+        refusal.1 .0.get("code").and_then(Value::as_str),
+        Some(REASON_OWNER_REQUIRED | "approval_authority_unknown")
+    )
+}
+
+/// Enforce an approval request's declared decision authority. Absent means
+/// the approval's ordinary rules apply; an unknown declaration refuses.
+pub(crate) async fn require_declared_approval_authority_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    request_payload: &Value,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let Some(declared) = request_payload.get(REQUIRED_AUTHORITY_KEY) else {
+        return Ok(());
+    };
+    match declared.as_str().map(str::trim) {
+        Some(authority) if authority.eq_ignore_ascii_case("owner") => {
+            let owner = is_active_human_owner_tx(tx, company_id, actor)
+                .await
+                .map_err(|error| db_err("approval authority", error))?;
+            if owner {
+                Ok(())
+            } else {
+                Err(owner_required("deciding this approval"))
+            }
+        }
+        _ => Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "approval declares an unknown required authority",
+                "code": "approval_authority_unknown",
+                "reason_code": "approval_authority_unknown",
+            })),
+        )),
+    }
+}
+
+/// A member-reserved change to an agent row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReservedAgentAction {
+    /// The role becomes owner or admin.
+    PrivilegedRoleGrant,
+    /// An owner's role or status changes, or an owner row is deleted.
+    OwnerStandingChange,
+    /// A model-backed agent's adapter or model configuration changes.
+    ModelBindingChange,
+}
+
+impl ReservedAgentAction {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::PrivilegedRoleGrant => "granting owner or admin",
+            Self::OwnerStandingChange => "changing an owner's standing",
+            Self::ModelBindingChange => "changing an agent's model binding",
+        }
+    }
+}
+
+/// The standing fields of an agent row that member-reserved rules read.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AgentStanding<'a> {
+    pub role: &'a str,
+    pub status: &'a str,
+    pub adapter_type: Option<&'a str>,
+    pub adapter_config: &'a Value,
+}
+
+fn is_privileged(role: &str) -> bool {
+    matches!(role.trim().to_ascii_lowercase().as_str(), "owner" | "admin")
+}
+
+fn is_owner(role: &str) -> bool {
+    role.trim().eq_ignore_ascii_case("owner")
+}
+
+/// The model-selecting part of an adapter config: everything except the
+/// skill assignment, which is capability curation rather than a binding.
+fn model_binding_config(config: &Value) -> Value {
+    let mut config = config.clone();
+    if let Some(paperclip) = config.get_mut("paperclip").and_then(Value::as_object_mut) {
+        paperclip.remove("skills");
+        if paperclip.is_empty() {
+            if let Some(root) = config.as_object_mut() {
+                root.remove("paperclip");
+            }
+        }
+    }
+    config
+}
+
+/// Every member-reserved action in the edit `current` → `next`.
+pub(crate) fn reserved_agent_changes(
+    current: AgentStanding<'_>,
+    next: AgentStanding<'_>,
+) -> Vec<ReservedAgentAction> {
+    let mut actions = Vec::new();
+    if !next.role.eq_ignore_ascii_case(current.role) && is_privileged(next.role) {
+        actions.push(ReservedAgentAction::PrivilegedRoleGrant);
+    }
+    if is_owner(current.role)
+        && (!next.role.eq_ignore_ascii_case(current.role) || next.status != current.status)
+    {
+        actions.push(ReservedAgentAction::OwnerStandingChange);
+    }
+    let model_backed = current.adapter_type.is_some() || next.adapter_type.is_some();
+    if model_backed
+        && (current.adapter_type != next.adapter_type
+            || model_binding_config(current.adapter_config)
+                != model_binding_config(next.adapter_config))
+    {
+        actions.push(ReservedAgentAction::ModelBindingChange);
+    }
+    actions
+}
+
+/// Whether the owner requirement is waived by succession: the only reserved
+/// action is installing a human (adapter-less) agent as owner, and the company
+/// has no active human owner. The caller already holds owner/admin authority.
+pub(crate) fn succession_applies(
+    actions: &[ReservedAgentAction],
+    next: AgentStanding<'_>,
+    current_adapter_type: Option<&str>,
+    company_has_owner: bool,
+) -> bool {
+    !company_has_owner
+        && actions == [ReservedAgentAction::PrivilegedRoleGrant]
+        && is_owner(next.role)
+        && next.adapter_type.is_none()
+        && current_adapter_type.is_none()
+}
+
+/// Enforce the member-reserved tier for an agent edit inside the lifecycle
+/// transaction. `Ok(None)` admits; `Ok(Some(action))` is the refused action.
+pub(crate) async fn reserved_agent_change_refusal_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    current: AgentStanding<'_>,
+    next: AgentStanding<'_>,
+) -> Result<Option<ReservedAgentAction>, sqlx::Error> {
+    let actions = reserved_agent_changes(current, next);
+    let Some(first) = actions.first().copied() else {
+        return Ok(None);
+    };
+    if is_active_human_owner_tx(tx, company_id, actor).await? {
+        return Ok(None);
+    }
+    let company_has_owner = company_has_active_human_owner_tx(tx, company_id).await?;
+    if succession_applies(&actions, next, current.adapter_type, company_has_owner) {
+        return Ok(None);
+    }
+    Ok(Some(first))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SuspensionReasonBody {
+    pub(crate) reason: String,
+}
+
+pub(crate) fn bounded_reason(reason: &str) -> Result<String, (StatusCode, Json<Value>)> {
+    let reason = reason.trim();
+    if reason.is_empty()
+        || reason.chars().count() > REASON_MAX_CHARS
+        || reason.chars().any(|c| c.is_control() && c != '\n')
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": format!("reason must be 1-{REASON_MAX_CHARS} printable characters"),
+            })),
+        ));
+    }
+    Ok(reason.to_string())
+}
+
+async fn agent_row_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    agent_id: Uuid,
+) -> Result<(String, Option<String>), (StatusCode, Json<Value>)> {
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT name, adapter_type FROM company_agents WHERE company_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(company_id)
+    .bind(agent_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| db_err("agent suspension", error))?;
+    row.ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "agent not found" })),
+        )
+    })
+}
+
+fn open_flag_projection(row: Option<(Uuid, String, String, String)>) -> Value {
+    match row {
+        Some((id, reason, flagged_by, flagged_at)) => json!({
+            "id": id, "reason": reason, "flagged_by": flagged_by, "flagged_at": flagged_at,
+        }),
+        None => Value::Null,
+    }
+}
+
+async fn open_flag_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    agent_id: Uuid,
+) -> Result<Option<(Uuid, String, String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT id, reason, flagged_by, flagged_at::text
+           FROM company_agent_malfunction_flags
+           WHERE company_id=$1 AND agent_id=$2 AND lifted_at IS NULL"#,
+    )
+    .bind(company_id)
+    .bind(agent_id)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+/// `GET …/agents/:agent_id/suspension` — the derived suspension state.
+pub(crate) async fn get_agent_suspension(
+    State(st): State<ConsoleState>,
+    Path((company_id, agent_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let pool = st.company_db.as_ref().ok_or_else(no_db)?;
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db_err("agent suspension", error))?;
+    let agent: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT name, adapter_type FROM company_agents WHERE company_id=$1 AND id=$2",
+    )
+    .bind(company_id)
+    .bind(agent_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| db_err("agent suspension", error))?;
+    let Some((name, adapter_type)) = agent else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "agent not found" })),
+        ));
+    };
+    let model_backed = adapter_type.is_some();
+    let suspension = if model_backed {
+        suspension_tx(&mut tx, company_id, &[agent_id])
+            .await
+            .map_err(|error| db_err("agent suspension", error))?
+    } else {
+        None
+    };
+    let flag = open_flag_tx(&mut tx, company_id, agent_id)
+        .await
+        .map_err(|error| db_err("agent suspension", error))?;
+    tx.rollback()
+        .await
+        .map_err(|error| db_err("agent suspension", error))?;
+    Ok(Json(json!({
+        "agent_id": agent_id,
+        "agent_name": name,
+        "model_backed": model_backed,
+        "suspension": suspension
+            .as_ref()
+            .map(Suspension::projection)
+            .unwrap_or_else(|| json!({ "suspended": false })),
+        "open_malfunction_flag": open_flag_projection(flag),
+    })))
+}
+
+/// Flag a model-backed agent as malfunctioning, inside the caller's
+/// authorized agent-lifecycle transaction (`POST …/agents/:agent_id/suspension`
+/// in `agents.rs`). Any active human owner/admin may restrict authority;
+/// repeating the flag while one is open is idempotent.
+pub(crate) async fn flag_malfunction_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    agent_id: Uuid,
+    actor: &str,
+    governance: &Value,
+    reason: &str,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    let (agent_name, adapter_type) = agent_row_tx(tx, company_id, agent_id).await?;
+    if adapter_type.is_none() {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "only a model-backed agent can be flagged as malfunctioning",
+                "code": "malfunction_flag_requires_model_backed_agent",
+            })),
+        ));
+    }
+    let inserted: Option<(Uuid, String)> = sqlx::query_as(
+        r#"INSERT INTO company_agent_malfunction_flags (company_id, agent_id, reason, flagged_by)
+           VALUES ($1,$2,$3,$4)
+           ON CONFLICT (company_id, agent_id) WHERE lifted_at IS NULL DO NOTHING
+           RETURNING id, flagged_at::text"#,
+    )
+    .bind(company_id)
+    .bind(agent_id)
+    .bind(reason)
+    .bind(actor)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| db_err("flag agent malfunction", error))?;
+    let already_flagged = inserted.is_none();
+    if let Some((flag_id, _)) = inserted.as_ref() {
+        super::tool_catalog::record_governed_receipt_tx(
+            tx,
+            company_id,
+            actor,
+            "company_agent_malfunction_flagged",
+            "company_agent",
+            &agent_id.to_string(),
+            json!({
+                "agent_name": &agent_name,
+                "malfunction_flag_id": flag_id,
+                "reason": reason,
+            }),
+            governance,
+        )
+        .await?;
+    }
+    let flag = open_flag_tx(tx, company_id, agent_id)
+        .await
+        .map_err(|error| db_err("flag agent malfunction", error))?;
+    Ok(json!({
+        "agent_id": agent_id,
+        "already_flagged": already_flagged,
+        "open_malfunction_flag": open_flag_projection(flag),
+    }))
+}
+
+/// Lift the open malfunction flag inside the caller's authorized
+/// agent-lifecycle transaction (`POST …/agents/:agent_id/suspension/lift` in
+/// `agents.rs`). The caller has already required an active human owner:
+/// restoring an agent's authority is member-reserved.
+pub(crate) async fn lift_malfunction_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    agent_id: Uuid,
+    actor: &str,
+    governance: &Value,
+    reason: &str,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    let (agent_name, _) = agent_row_tx(tx, company_id, agent_id).await?;
+    let lifted: Option<Uuid> = sqlx::query_scalar(
+        r#"UPDATE company_agent_malfunction_flags
+           SET lifted_by=$3, lift_reason=$4, lifted_at=clock_timestamp()
+           WHERE company_id=$1 AND agent_id=$2 AND lifted_at IS NULL
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(agent_id)
+    .bind(actor)
+    .bind(reason)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| db_err("lift agent malfunction", error))?;
+    let Some(flag_id) = lifted else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "agent has no open malfunction flag",
+                "code": "no_open_malfunction_flag",
+            })),
+        ));
+    };
+    super::tool_catalog::record_governed_receipt_tx(
+        tx,
+        company_id,
+        actor,
+        "company_agent_malfunction_lifted",
+        "company_agent",
+        &agent_id.to_string(),
+        json!({
+            "agent_name": &agent_name,
+            "malfunction_flag_id": flag_id,
+            "reason": reason,
+        }),
+        governance,
+    )
+    .await?;
+    Ok(json!({
+        "agent_id": agent_id,
+        "lifted_malfunction_flag_id": flag_id,
+    }))
+}
+
+#[cfg(test)]
+mod tests;

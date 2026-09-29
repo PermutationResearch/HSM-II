@@ -281,7 +281,7 @@ pub(crate) async fn decide_tool_call_approval_tx(
         .await
         .map_err(db_error("tool_call_approval_lock_failed"))?;
     let row = sqlx::query(
-        r#"SELECT id, requested_by,
+        r#"SELECT id, requested_by, request_payload,
                   (expires_at IS NOT NULL AND expires_at<=clock_timestamp()) AS lapsed
            FROM company_approval_requests
            WHERE company_id=$1 AND action_type='tool_call' AND subject_id=$2
@@ -324,6 +324,14 @@ pub(crate) async fn decide_tool_call_approval_tx(
             "the requesting run cannot decide its own tool call",
         ));
     }
+    let request_payload: SqlxJson<Value> = row.get("request_payload");
+    super::agent_oversight::require_declared_approval_authority_tx(
+        tx,
+        company_id,
+        actor,
+        &request_payload.0,
+    )
+    .await?;
     sqlx::query(
         r#"UPDATE company_approval_requests
            SET status=$3, decided_by=$4, decided_at=clock_timestamp(),
@@ -426,7 +434,7 @@ async fn decide_tool_call_approval(
         super::work_package_governance::SCOPE_TOOLS,
     )
     .await?;
-    let receipt = decide_tool_call_approval_tx(
+    let receipt = match decide_tool_call_approval_tx(
         &mut tx,
         company_id,
         approval_key,
@@ -435,7 +443,27 @@ async fn decide_tool_call_approval(
         body.reason.as_deref(),
         &governance,
     )
-    .await?;
+    .await
+    {
+        Ok(receipt) => receipt,
+        Err(refusal) => {
+            if super::agent_oversight::is_reserved_authority_refusal(&refusal) {
+                drop(tx);
+                super::http_worker::record_governance_refusal(
+                    &state,
+                    company_id,
+                    &actor,
+                    "tool_call_approval_decision_refused",
+                    "tool_call_approval",
+                    approval_key.to_string(),
+                    refusal.0,
+                    &refusal.1 .0,
+                )
+                .await;
+            }
+            return Err(refusal);
+        }
+    };
     tx.commit()
         .await
         .map_err(db_error("tool_call_approval_commit_failed"))?;
@@ -543,6 +571,97 @@ mod tests {
             matches!(refused, ToolCallApproval::Rejected { .. }),
             "{refused:?}"
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_owner_reserved_approval_refuses_an_admin_decider(pool: PgPool) {
+        let company_id = seed_company(&pool, "tool-approval-owner-reserved").await;
+        sqlx::query(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'owner','owner','active'),($1,'ops','admin','active')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("seed owner and admin");
+        let run_id = Uuid::new_v4();
+        admit_tool_call(&pool, company_id, run_id, None, KEY, "bash", "tool=bash")
+            .await
+            .expect("admit");
+        sqlx::query(
+            "UPDATE company_approval_requests SET request_payload=request_payload||'{\"required_authority\":\"owner\"}' WHERE company_id=$1 AND subject_id=$2",
+        )
+        .bind(company_id)
+        .bind(KEY)
+        .execute(&pool)
+        .await
+        .expect("reserve the decision");
+
+        let ops_id: Uuid =
+            sqlx::query_scalar("SELECT id FROM company_agents WHERE company_id=$1 AND name='ops'")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .expect("load admin");
+        let ops_token = "hsmp_owner_reserved_approval_admin";
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,'ops',$2,'owner','company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            ops_token,
+        ))
+        .bind(ops_id)
+        .execute(&pool)
+        .await
+        .expect("seed admin token");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            ops_token.parse().unwrap(),
+        );
+        let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+        let (status, _) = decide_tool_call_approval(
+            State(state),
+            Path(company_id),
+            headers,
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "ops".into(),
+                platform_authority: false,
+            }),
+            Json(DecisionBody {
+                approval_key: KEY.into(),
+                decision: "approve".into(),
+                reason: None,
+            }),
+        )
+        .await
+        .expect_err("an admin cannot decide an owner-reserved approval");
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let receipt: String = sqlx::query_scalar(
+            "SELECT payload->>'reason' FROM governance_events WHERE company_id=$1 AND action='tool_call_approval_decision_refused' AND subject_id=$2",
+        )
+        .bind(company_id)
+        .bind(KEY)
+        .fetch_one(&pool)
+        .await
+        .expect("refusal receipt");
+        assert_eq!(receipt, super::super::agent_oversight::REASON_OWNER_REQUIRED);
+        let pending: String = sqlx::query_scalar(
+            "SELECT status FROM company_approval_requests WHERE company_id=$1 AND subject_id=$2",
+        )
+        .bind(company_id)
+        .bind(KEY)
+        .fetch_one(&pool)
+        .await
+        .expect("load approval");
+        assert_eq!(pending, "pending");
+
+        decide(&pool, company_id, "owner", "approve")
+            .await
+            .expect("the owner decides it");
     }
 
     #[sqlx::test(migrations = "./migrations")]
