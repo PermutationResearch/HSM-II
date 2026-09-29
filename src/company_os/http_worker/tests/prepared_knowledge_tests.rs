@@ -159,6 +159,7 @@ async fn unavailable_handbook_revision_refuses_dispatch_with_a_task_receipt(pool
 async fn workflow_required_handbook_refuses_run_admission_without_approved_revision(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "required-handbook-knowledge").await;
+    seed_human_owner(&pool, company_id).await;
     sqlx::query(
         "UPDATE tasks SET step_policy=jsonb_build_object('handbookKnowledge','required_current') \
          WHERE company_id=$1 AND id=$2",

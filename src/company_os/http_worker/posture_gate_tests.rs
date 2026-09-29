@@ -3,7 +3,7 @@
 //! Refusal-site contract (hsm-refusal-receipts-g3ki): assert the dispatch was
 //! refused AND the reason-coded `dispatch_refused` task event exists.
 
-use super::tests::seed_native_receipt_task;
+use super::tests::{seed_human_owner, seed_native_receipt_task};
 use super::*;
 
 async fn set_posture(pool: &PgPool, company_id: Uuid, level: &str) {
@@ -57,6 +57,9 @@ async fn lockdown_refuses_dispatch_and_receipts_it(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn normal_posture_admits_past_the_gate(pool: PgPool) {
     let (company_id, task_id) = seed_native_receipt_task(&pool, "posture-normal-gate").await;
+    // Without an owner the oversight gate refuses 423 too, which this
+    // assertion cannot tell apart from a posture refusal.
+    seed_human_owner(&pool, company_id).await;
     set_posture(&pool, company_id, "normal").await;
     let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
 

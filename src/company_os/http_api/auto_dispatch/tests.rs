@@ -36,14 +36,16 @@ async fn seed_scheduler_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
     .fetch_one(pool)
     .await
     .expect("seed task");
+    // The human owner keeps the company overseen: without one, agent
+    // auto-suspension refuses every dispatch (oversight_vacant).
     sqlx::query(
         "INSERT INTO company_agents(company_id,name,role,status) \
-         VALUES($1,'operator','worker','active')",
+         VALUES($1,'operator','worker','active'),($1,'owner','owner','active')",
     )
     .bind(company_id)
     .execute(pool)
     .await
-    .expect("seed active scheduler agent");
+    .expect("seed active scheduler agent and human owner");
     (company_id, task_id)
 }
 

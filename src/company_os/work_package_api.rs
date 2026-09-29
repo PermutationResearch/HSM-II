@@ -3847,7 +3847,10 @@ mod model_backed_authority_tests {
                     .execute(pool)
                     .await
                     .map(drop);
-            let role = sqlx::query("SELECT company_agent_role_set($1,$2,$3,'admin')")
+            // Granting owner/admin is member-reserved; this seed has no human
+            // owner, so the human-backed admin's positive control is the
+            // succession case: installing a human owner.
+            let role = sqlx::query("SELECT company_agent_role_set($1,$2,$3,'owner')")
                 .bind(seeded.company_id)
                 .bind(seeded.model_admin)
                 .bind(seeded.worker)
@@ -3885,7 +3888,7 @@ mod model_backed_authority_tests {
             .fetch_one(&pool)
             .await
             .expect("read promoted role");
-        assert_eq!(promoted, "admin");
+        assert_eq!(promoted, "owner");
     }
 }
 

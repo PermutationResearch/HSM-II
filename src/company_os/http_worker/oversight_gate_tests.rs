@@ -3,18 +3,8 @@
 //! Refusal-site contract: assert the dispatch was refused AND the
 //! reason-coded `dispatch_refused` task event exists.
 
-use super::tests::seed_native_receipt_task;
+use super::tests::{seed_human_owner, seed_native_receipt_task};
 use super::*;
-
-async fn seed_human_owner(pool: &PgPool, company_id: Uuid) {
-    sqlx::query(
-        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'owner','owner','active')",
-    )
-    .bind(company_id)
-    .execute(pool)
-    .await
-    .expect("seed human owner");
-}
 
 async fn refusal_receipts(pool: &PgPool, company_id: Uuid, task_id: Uuid) -> Vec<Value> {
     sqlx::query_scalar::<_, SqlxJson<Value>>(
