@@ -137,6 +137,8 @@ fn ptsname_lock() -> &'static Mutex<()> {
 ///
 /// Returns the failing step and its `errno`.
 pub fn open_pty() -> Result<Pty, String> {
+    // Keep the master close-on-exec so a later child cannot inherit another
+    // attended session's terminal and read or inject its keystrokes.
     // SAFETY: no arguments to invalidate; returns a new fd or -1.
     let master_raw = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
     if master_raw == -1 {
