@@ -338,6 +338,20 @@ fn completed_turn(
     }
 }
 
+/// Plain-chat exchanges kept as context for the next turn.
+const MAX_CHAT_EXCHANGES: usize = 20;
+
+/// Records one finished exchange as a `(user, assistant)` pair, the shape
+/// `OllamaClient::chat` reads each history entry as, and keeps only the most
+/// recent exchanges.
+fn remember_exchange(history: &mut Vec<(String, String)>, user: &str, assistant: &str) {
+    history.push((user.to_owned(), assistant.to_owned()));
+    if history.len() > MAX_CHAT_EXCHANGES {
+        let excess = history.len() - MAX_CHAT_EXCHANGES;
+        history.drain(..excess);
+    }
+}
+
 /// Characters of a large tool result shown on each side of the offload preview.
 const TOOL_OUTPUT_PREVIEW_EDGE_CHARS: usize = 1_500;
 
@@ -2061,16 +2075,7 @@ impl EnhancedPersonalAgent {
             warn!("task trail append_turn failed: {}", e);
         }
 
-        // Update chat history for conversation context (keep last 20 exchanges)
-        self.chat_history
-            .push(("user".to_string(), msg.content.clone()));
-        self.chat_history
-            .push(("assistant".to_string(), response.content.clone()));
-        if self.chat_history.len() > 40 {
-            // Trim oldest messages, keep last 40 entries (20 exchanges)
-            let drain_count = self.chat_history.len() - 40;
-            self.chat_history.drain(..drain_count);
-        }
+        remember_exchange(&mut self.chat_history, &msg.content, &response.content);
 
         // Post-chat belief extraction: learn business facts from conversation
         // Runs every 3rd message to avoid excessive LLM calls
@@ -4741,14 +4746,7 @@ impl EnhancedPersonalAgent {
         {
             warn!("task trail append_turn failed: {}", e);
         }
-        self.chat_history
-            .push(("user".to_string(), msg.content.clone()));
-        self.chat_history
-            .push(("assistant".to_string(), response.content.clone()));
-        if self.chat_history.len() > 40 {
-            let drain_count = self.chat_history.len() - 40;
-            self.chat_history.drain(..drain_count);
-        }
+        remember_exchange(&mut self.chat_history, &msg.content, &response.content);
         self.post_turn_hooks(msg, response);
         self.maybe_save().await?;
         self.active_contexts
@@ -4929,9 +4927,42 @@ pub struct ChannelMessageHandler {
 mod telemetry_contract_tests {
     use super::{
         agent_loop_failure_class, build_visible_tool_lines, offload_large_tool_output,
-        provider_turn_max_attempts, stable_tool_call_identity, tool_output_preview,
-        worker_loop_guard, EnhancedPersonalAgent,
+        provider_turn_max_attempts, remember_exchange, stable_tool_call_identity,
+        tool_output_preview, worker_loop_guard, EnhancedPersonalAgent,
     };
+
+    #[test]
+    fn chat_history_holds_one_user_assistant_pair_per_exchange() {
+        let mut history = Vec::new();
+        remember_exchange(&mut history, "what is due friday?", "the Dupont invoice");
+        remember_exchange(&mut history, "who owns it?", "finance");
+        assert_eq!(
+            history,
+            vec![
+                (
+                    "what is due friday?".to_owned(),
+                    "the Dupont invoice".to_owned()
+                ),
+                ("who owns it?".to_owned(), "finance".to_owned()),
+            ],
+            "chat() reads each entry as (user message, assistant reply)",
+        );
+    }
+
+    #[test]
+    fn chat_history_keeps_the_latest_twenty_exchanges() {
+        let mut history = Vec::new();
+        for turn in 0..25 {
+            remember_exchange(&mut history, &format!("q{turn}"), &format!("a{turn}"));
+        }
+        assert_eq!(history.len(), 20, "twenty exchanges of context");
+        assert_eq!(
+            history[0],
+            ("q5".to_owned(), "a5".to_owned()),
+            "the oldest five are dropped"
+        );
+        assert_eq!(history[19], ("q24".to_owned(), "a24".to_owned()));
+    }
 
     #[test]
     fn worker_loop_guard_stops_repeats_but_never_the_final_answer() {
