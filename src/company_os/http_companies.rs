@@ -2379,7 +2379,7 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "global", "methods": ["POST"], "path": "/api/company/task-handoffs/{handoff_id}/actions/token", "summary": "Issue signed approval action tokens for chat buttons" },
         { "scope": "global", "methods": ["POST"], "path": "/api/company/task-handoffs/actions/verify", "summary": "Verify signed approval action and apply handoff decision" },
         { "scope": "global", "methods": ["GET"], "path": "/api/company/runtime/activity", "summary": "Runtime activity heartbeat for smart inactivity timeouts" },
-        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/:company_id/runtime/events/stream", "summary": "SSE stream of this company's live runtime events (company read principal required)" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/runtime/events/stream", "summary": "SSE stream of this company's live runtime events (company read principal required)" },
         { "scope": "global", "methods": ["GET"], "path": "/api/company/runtime/portability-matrix", "summary": "Terminal backend portability matrix (local/docker/ssh/daytona/modal/singularity) with hibernation hints" },
         { "scope": "global", "methods": ["POST"], "path": "/api/company/improvement-runs/{run_id}/decision", "summary": "Decision on improvement run" },
         { "scope": "global", "methods": ["POST"], "path": "/api/company/go-live-checklist/{item_id}/complete", "summary": "Complete checklist item" }
@@ -4938,20 +4938,36 @@ async fn run_admitted_agent_chat(
     // ran inline, settle and release would never run, the run would stay
     // `running`, and the thread would refuse every new turn until the
     // stale-run reaper. Explicit cancellation goes through run steering.
+    // A detached task no longer ends when SIGINT drops the handler, so it
+    // watches the runtime shutdown itself; the interrupt middleware answers
+    // the client, and the leaseless reaper owns any turn cut off here.
     let st = st.clone();
     let turn = tokio::spawn(async move {
-        run_and_settle_admitted_agent_chat(
-            &st,
-            company_id,
-            thread_id,
-            actor,
-            turn_context,
-            body,
-            message,
-            bearer_sha,
-            expected_binding,
-        )
-        .await
+        let shutdown = st.runtime_shutdown.clone();
+        tokio::select! {
+            biased;
+            () = shutdown.cancelled() => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": "Company OS interrupted by SIGINT",
+                    "code": "runtime_interrupted",
+                    "effect_outcome": "reconciliation_required_if_started",
+                    "thread_id": thread_id,
+                })),
+            )
+                .into_response(),
+            response = run_and_settle_admitted_agent_chat(
+                &st,
+                company_id,
+                thread_id,
+                actor,
+                turn_context,
+                body,
+                message,
+                bearer_sha,
+                expected_binding,
+            ) => response,
+        }
     });
     match turn.await {
         Ok(response) => response,
@@ -5348,10 +5364,13 @@ async fn run_admitted_agent_chat_inner(
         run_id,
         false,
         Arc::new(move || {
-            // `false` once the turn has ended and dropped its receiver.
+            // Mark before waking the turn so its settlement always sees the
+            // cancel; `send` fails once the turn has ended and dropped its
+            // receiver, and then nothing was cancelled.
+            steer_cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
             let accepted = operator_cancel_tx.send(true).is_ok();
-            if accepted {
-                steer_cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+            if !accepted {
+                steer_cancelled.store(false, std::sync::atomic::Ordering::SeqCst);
             }
             accepted
         }),

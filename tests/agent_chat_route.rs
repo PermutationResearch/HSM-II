@@ -818,10 +818,10 @@ async fn runtime_event_stream_is_scoped_to_the_principals_company(pool: PgPool) 
         .send()
         .await
         .expect("request company B's stream");
-    assert!(
-        refused.status().is_client_error(),
-        "company A's principal must not open company B's stream, got {}",
-        refused.status()
+    assert_eq!(
+        refused.status(),
+        reqwest::StatusCode::UNAUTHORIZED,
+        "company A's principal must not open company B's stream"
     );
 
     let mut stream = client
