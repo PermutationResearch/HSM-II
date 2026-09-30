@@ -5538,10 +5538,13 @@ async fn run_admitted_agent_chat_inner(
                     executor,
                 )
                 .map_err(|error| error.to_string())?;
+                // Only an accepted operator cancel ends the turn early: a
+                // dropped sender (`Err`) disables that branch instead of
+                // cancelling, so the timeout still bounds the turn.
                 let cancel = async move {
                     tokio::select! {
                         () = tokio::time::sleep(timeout) => {}
-                        _ = operator_cancel_rx.wait_for(|cancelled| *cancelled) => {}
+                        Ok(_) = operator_cancel_rx.wait_for(|cancelled| *cancelled) => {}
                     }
                 };
                 match runtime
