@@ -481,9 +481,6 @@ HSM_GATEWAY_DEFAULT_MAX_COMPLETION_TOKENS_PER_RUN=200000
 # Output price used to meter spend against those ceilings, USD per 1k completion
 # tokens. Unset means the gateway refuses paid work; set your model's real price.
 HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD=0.002
-# RTK v0.49.0 ships in the Company OS image. Auto mode compresses eligible
-# model-facing shell output and falls back to the original command if needed.
-HSM_RTK_MODE=auto
 COMPOSE_PROJECT_NAME=$project_name
 HSM_COMPANY_OS_COMPANION=0
 HSM_OPTIONAL_BACKGROUND_WORKERS=0
@@ -613,7 +610,6 @@ HSM_GATEWAY_DEFAULT_MAX_COMPLETION_TOKENS_PER_RUN=200000
 # Output price used to meter spend against those ceilings, USD per 1k completion
 # tokens. Unset means the gateway refuses paid work; set your model's real price.
 HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD=0.002
-HSM_RTK_MODE=auto
 EOF
   if [[ "$PROFILE" == "companion" ]]; then
     cat >>"$env_tmp" <<'EOF'
