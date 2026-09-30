@@ -2906,6 +2906,7 @@ async fn settle_native_worker_run(
                 json!([{
                     "text": text,
                     "actor": actor,
+                    "run_id": identity.run_id,
                     "at": Utc::now().to_rfc3339(),
                 }])
             });
@@ -3657,13 +3658,18 @@ pub(crate) async fn build_worker_context_prefix_with_report(
     let notes = task.context_notes.as_array().cloned().unwrap_or_default();
     if !notes.is_empty() {
         out.push_str("## Handoff notes (stigmergic context)\n\n");
+        out.push_str(super::task_note_fence::UNTRUSTED_NOTES_PREAMBLE);
         // Show up to 10 most recent notes (array is ordered oldest-first)
         let start = notes.len().saturating_sub(10);
         for note in &notes[start..] {
-            let note_actor = note.get("actor").and_then(|v| v.as_str()).unwrap_or("?");
-            let text = note.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            let at = note.get("at").and_then(|v| v.as_str()).unwrap_or("");
-            out.push_str(&format!("**{}** ({}):\n{}\n\n", note_actor, at, text));
+            if let Some(fenced) = super::task_note_fence::render_untrusted_note(
+                note,
+                None,
+                WORKER_STIGMERGIC_NOTE_MAX_CHARS,
+            ) {
+                out.push_str(&fenced);
+                out.push('\n');
+            }
         }
     }
 
@@ -3696,20 +3702,20 @@ pub(crate) async fn build_worker_context_prefix_with_report(
                 .collect();
             if !siblings_with_notes.is_empty() {
                 out.push_str("## Related task completions (same goal)\n\n");
+                out.push_str(super::task_note_fence::UNTRUSTED_NOTES_PREAMBLE);
                 for sib in siblings_with_notes {
                     let sib_notes = sib.context_notes.as_array().cloned().unwrap_or_default();
-                    // Only show the most recent note from each sibling
-                    if let Some(last_note) = sib_notes.last() {
-                        let sib_actor = last_note
-                            .get("actor")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("?");
-                        let text = last_note.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                        let at = last_note.get("at").and_then(|v| v.as_str()).unwrap_or("");
-                        out.push_str(&format!(
-                            "**{}** by {} ({}):\n{}\n\n",
-                            sib.title, sib_actor, at, text
-                        ));
+                    // Only show the most recent note from each sibling, as a bounded
+                    // excerpt: it is context about another task's work, not a brief.
+                    if let Some(fenced) = sib_notes.last().and_then(|last_note| {
+                        super::task_note_fence::render_untrusted_note(
+                            last_note,
+                            Some(sib.title.as_str()),
+                            super::task_note_fence::SIBLING_NOTE_MAX_CHARS,
+                        )
+                    }) {
+                        out.push_str(&fenced);
+                        out.push('\n');
                     }
                 }
             }

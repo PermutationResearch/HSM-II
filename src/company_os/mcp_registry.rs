@@ -617,6 +617,19 @@ async fn open_registry_session(
 /// A missing or empty variable is a dependency failure, not a bad request: the
 /// row is well-formed, the runtime just is not carrying the secret it names.
 fn resolve_credential_reference(reference: &str) -> Result<String, (StatusCode, Json<Value>)> {
+    // Rows registered before the reserved-name rule existed are refused here,
+    // at the only point a reference turns into a value.
+    if is_reserved_runtime_env(reference) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": format!(
+                    "credential reference `{reference}` names a runtime credential and is never \
+                     resolved for a registered MCP server"
+                )
+            })),
+        ));
+    }
     let value = std::env::var(reference).map_err(|_| {
         (
             StatusCode::FAILED_DEPENDENCY,
@@ -737,9 +750,59 @@ fn validate_stdio_args(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Variable-name prefixes that carry this runtime's own authority: the
+/// credential vault master key and every other `HSM_*` secret, database URLs
+/// and libpq settings, and platform cloud credentials. A company-registered MCP
+/// server must never receive them; a company names its own variable instead
+/// (for example `ACME_CRM_TOKEN`).
+const RESERVED_RUNTIME_ENV_PREFIXES: &[&str] = &[
+    "HSM_",
+    "DATABASE_",
+    "PG",
+    "POSTGRES",
+    "OPENROUTER_",
+    "AWS_",
+    "SUPABASE_",
+];
+
+/// Exact variable names the runtime reads for platform-paid model, tool, and
+/// bot access, plus its session-signing secret.
+const RESERVED_RUNTIME_ENV_NAMES: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "XAI_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "BRAVE_API_KEY",
+    "FIRECRAWL_API_KEY",
+    "SERPER_API_KEY",
+    "BROWSERBASE_API_KEY",
+    "BROWSER_USE_API_KEY",
+    "CF_API_TOKEN",
+    "TELEGRAM_TOKEN",
+    "DISCORD_TOKEN",
+    "TYPEDB_PASSWORD",
+    "JWT_SECRET",
+];
+
+fn is_reserved_runtime_env(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    RESERVED_RUNTIME_ENV_PREFIXES
+        .iter()
+        .any(|prefix| upper.starts_with(prefix))
+        || RESERVED_RUNTIME_ENV_NAMES.contains(&upper.as_str())
+}
+
 /// An environment reference is a variable name. A value would be a secret at
-/// rest in a table nothing redacts.
+/// rest in a table nothing redacts, and a name reserved for the runtime's own
+/// authority would hand that authority to a company-registered child process.
 fn validate_env_ref_name(name: &str) -> Result<(), String> {
+    if is_reserved_runtime_env(name) {
+        return Err(format!(
+            "`{name}` is reserved for the Company OS runtime's own credentials and is never \
+             passed to a registered MCP server; store the company's secret under its own name"
+        ));
+    }
     let valid = !name.is_empty()
         && name.len() <= 128
         && name
@@ -3088,6 +3151,32 @@ mod tests {
         assert!(validate_env_ref_name("2FOO").is_err());
         assert!(validate_env_ref_name("has space").is_err());
         assert!(validate_env_ref_name("").is_err());
+    }
+
+    #[test]
+    fn env_refs_never_name_runtime_credentials() {
+        for reserved in [
+            "HSM_COMPANY_CREDENTIALS_KEY",
+            "hsm_company_credentials_key",
+            "HSM_COMPANY_OS_DATABASE_URL",
+            "DATABASE_URL",
+            "PGPASSWORD",
+            "OPENROUTER_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "AWS_SECRET_ACCESS_KEY",
+            "JWT_SECRET",
+        ] {
+            assert!(validate_env_ref_name(reserved).is_err(), "{reserved}");
+            assert_eq!(
+                resolve_credential_reference(reserved)
+                    .expect_err("a reserved name is never resolved")
+                    .0,
+                StatusCode::FORBIDDEN,
+                "{reserved}"
+            );
+        }
+        assert!(validate_env_ref_name("ACME_CRM_TOKEN").is_ok());
+        assert!(validate_env_ref_name("COMPANY_OPENAI_KEY").is_ok());
     }
 
     #[sqlx::test(migrations = "./migrations")]

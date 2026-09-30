@@ -106,8 +106,38 @@ pub async fn admit_tool_call(
 ) -> Result<ToolCallApproval, sqlx::Error> {
     let requester = run_requester(run_id);
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
-    lock_subject(&mut tx, company_id, approval_key).await?;
-    expire_lapsed(&mut tx, company_id, approval_key).await?;
+    let outcome = admit_approval_tx(
+        &mut tx,
+        company_id,
+        &requester,
+        Some(run_id),
+        task_id,
+        approval_key,
+        tool_name,
+        summary,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(outcome)
+}
+
+/// Transaction core of [`admit_tool_call`] for callers that must consume the
+/// grant atomically with the effect it authorizes (the effect's rows are
+/// written in the same transaction). `requester` is the principal asking; a
+/// grant decided by that same principal is never consumed. The caller commits.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn admit_approval_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    requester: &str,
+    run_id: Option<Uuid>,
+    task_id: Option<Uuid>,
+    approval_key: &str,
+    tool_name: &str,
+    summary: &str,
+) -> Result<ToolCallApproval, sqlx::Error> {
+    lock_subject(tx, company_id, approval_key).await?;
+    expire_lapsed(tx, company_id, approval_key).await?;
 
     let grant = sqlx::query(
         r#"SELECT id, decided_by FROM company_approval_requests
@@ -120,8 +150,8 @@ pub async fn admit_tool_call(
     )
     .bind(company_id)
     .bind(approval_key)
-    .bind(&requester)
-    .fetch_optional(&mut *tx)
+    .bind(requester)
+    .fetch_optional(&mut **tx)
     .await?;
     if let Some(grant) = grant {
         let approval_request_id: Uuid = grant.get("id");
@@ -133,7 +163,7 @@ pub async fn admit_tool_call(
                RETURNING id"#,
         )
         .bind(company_id)
-        .bind(&requester)
+        .bind(requester)
         .bind(approval_request_id.to_string())
         .bind(SqlxJson(json!({
             "schema": DECISION_SCHEMA,
@@ -145,7 +175,7 @@ pub async fn admit_tool_call(
             "decided_by": decided_by,
             "one_shot": true,
         })))
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
         sqlx::query(
             r#"UPDATE company_approval_requests
@@ -156,9 +186,8 @@ pub async fn admit_tool_call(
         .bind(company_id)
         .bind(approval_request_id)
         .bind(receipt_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
-        tx.commit().await?;
         return Ok(ToolCallApproval::Allowed {
             approval_request_id,
             decided_by,
@@ -176,10 +205,9 @@ pub async fn admit_tool_call(
     .bind(company_id)
     .bind(approval_key)
     .bind(PENDING_TTL_SECONDS)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     if let Some(rejection) = rejection {
-        tx.commit().await?;
         return Ok(ToolCallApproval::Rejected {
             approval_request_id: rejection.get("id"),
             decided_by: rejection
@@ -197,7 +225,7 @@ pub async fn admit_tool_call(
     )
     .bind(company_id)
     .bind(approval_key)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     let approval_request_id = match pending {
         Some(id) => id,
@@ -221,13 +249,12 @@ pub async fn admit_tool_call(
                 "run_id": run_id,
                 "task_id": task_id,
             })))
-            .bind(&requester)
+            .bind(requester)
             .bind(PENDING_TTL_SECONDS)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await?
         }
     };
-    tx.commit().await?;
     Ok(ToolCallApproval::Pending {
         approval_request_id,
     })

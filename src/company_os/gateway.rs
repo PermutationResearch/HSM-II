@@ -23,6 +23,51 @@ use super::work_package_governance::{redact_secret_text, redact_value, with_gove
 
 pub const GATEWAY_CONTRACT_VERSION: &str = "hsm.company_os.gateway.v1";
 const MAX_GATEWAY_TEXT_BYTES: usize = 64 * 1024;
+const OUTBOUND_APPROVAL_SCHEMA: &str = "hsm.company_os.gateway_outbound_approval.v1";
+/// Tool name recorded on outbound-send approvals in `company_approval_requests`.
+const OUTBOUND_APPROVAL_TOOL: &str = "gateway_outbound_send";
+
+/// Whether queuing an outbound message needs a consumed human approval. Email
+/// always does: the email control plane declares `send_requires_approval` and a
+/// sent email cannot be recalled. Other platforms follow their connector policy.
+fn outbound_requires_approval(platform: GatewayPlatform, policy: &Value) -> bool {
+    platform == GatewayPlatform::Email
+        || policy
+            .get("send_requires_approval")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+}
+
+/// Approval identity for one exact outbound message. It binds the destination,
+/// the connector, and the content, not the caller's idempotency key, so a grant
+/// authorizes exactly this message to exactly this thread, once.
+#[allow(clippy::too_many_arguments)]
+fn outbound_approval_key(
+    company_id: Uuid,
+    platform: GatewayPlatform,
+    connector_id: Uuid,
+    external_workspace_id: &str,
+    external_thread_id: &str,
+    task_id: Uuid,
+    text: &str,
+    artifact_refs: &[String],
+) -> String {
+    let identity = json!({
+        "schema": OUTBOUND_APPROVAL_SCHEMA,
+        "company_id": company_id,
+        "platform": platform.as_str(),
+        "connector_id": connector_id,
+        "external_workspace_id": external_workspace_id.trim(),
+        "external_thread_id": external_thread_id.trim(),
+        "task_id": task_id,
+        "text": text,
+        "artifact_refs": artifact_refs,
+    });
+    format!(
+        "approval:v1:{:x}",
+        Sha256::digest(identity.to_string().as_bytes())
+    )
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -734,6 +779,83 @@ async fn post_outbound(
             Json(json!({ "error": "outbound destination is not bound to this Company OS task" })),
         ));
     };
+    let approval = if outbound_requires_approval(platform, &policy.0) {
+        let approval_key = outbound_approval_key(
+            company_id,
+            platform,
+            connector_id,
+            &body.external_workspace_id,
+            &body.external_thread_id,
+            body.task_id,
+            &text,
+            &body.artifact_refs,
+        );
+        let summary = format!(
+            "Send {} message to thread {}: {}",
+            platform.as_str(),
+            body.external_thread_id.trim(),
+            text.chars().take(600).collect::<String>()
+        );
+        let outcome = super::tool_call_approvals::admit_approval_tx(
+            &mut tx,
+            company_id,
+            &actor,
+            None,
+            Some(body.task_id),
+            &approval_key,
+            OUTBOUND_APPROVAL_TOOL,
+            &summary,
+        )
+        .await
+        .map_err(gateway_db_error)?;
+        match outcome {
+            super::tool_call_approvals::ToolCallApproval::Allowed {
+                approval_request_id,
+                decided_by,
+            } => Some(json!({
+                "approval_request_id": approval_request_id,
+                "approval_key": approval_key,
+                "decided_by": decided_by,
+            })),
+            super::tool_call_approvals::ToolCallApproval::Pending {
+                approval_request_id,
+            } => {
+                // Commit the pending request so a human can decide it; nothing is queued.
+                tx.commit().await.map_err(gateway_db_error)?;
+                return Err((
+                    StatusCode::PRECONDITION_REQUIRED,
+                    Json(json!({
+                        "error": "outbound send requires human approval; nothing was queued",
+                        "status": "approval_required",
+                        "approval_request_id": approval_request_id,
+                        "approval_key": approval_key,
+                        "decision_route": format!(
+                            "/api/company/companies/{company_id}/tool-call-approvals/decision"
+                        ),
+                        "queued": false,
+                    })),
+                ));
+            }
+            super::tool_call_approvals::ToolCallApproval::Rejected {
+                approval_request_id,
+                decided_by,
+            } => {
+                tx.commit().await.map_err(gateway_db_error)?;
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": "a human rejected this outbound message; nothing was queued",
+                        "status": "approval_rejected",
+                        "approval_request_id": approval_request_id,
+                        "decided_by": decided_by,
+                        "queued": false,
+                    })),
+                ));
+            }
+        }
+    } else {
+        None
+    };
     let outbox_id = Uuid::new_v4();
     let event_id = Uuid::new_v4();
     let receipt_id = Uuid::new_v4();
@@ -782,6 +904,7 @@ async fn post_outbound(
         "decision": "admitted",
         "connector_id": connector_id,
         "policy": policy.0,
+        "approval": approval,
     })))
     .bind(SqlxJson(json!(body.artifact_refs)))
     .bind(receipt_id)
@@ -1483,5 +1606,205 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(receipts, 4);
+    }
+
+    #[test]
+    fn email_outbound_always_requires_approval() {
+        assert!(outbound_requires_approval(
+            GatewayPlatform::Email,
+            &json!({ "outbound_enabled": true })
+        ));
+        assert!(outbound_requires_approval(
+            GatewayPlatform::Email,
+            &json!({ "send_requires_approval": false })
+        ));
+        assert!(!outbound_requires_approval(
+            GatewayPlatform::Slack,
+            &json!({ "outbound_enabled": true })
+        ));
+        assert!(outbound_requires_approval(
+            GatewayPlatform::Slack,
+            &json!({ "outbound_enabled": true, "send_requires_approval": true })
+        ));
+    }
+
+    #[test]
+    fn outbound_approval_key_binds_content_and_destination() {
+        let company = Uuid::from_u128(1);
+        let connector = Uuid::from_u128(2);
+        let task = Uuid::from_u128(3);
+        let key = |thread: &str, text: &str| {
+            outbound_approval_key(
+                company,
+                GatewayPlatform::Email,
+                connector,
+                "ws",
+                thread,
+                task,
+                text,
+                &[],
+            )
+        };
+        assert_eq!(
+            key("t1", "Invoice 42 attached"),
+            key(" t1 ", "Invoice 42 attached")
+        );
+        assert_ne!(
+            key("t1", "Invoice 42 attached"),
+            key("t1", "Invoice 43 attached")
+        );
+        assert_ne!(
+            key("t1", "Invoice 42 attached"),
+            key("t2", "Invoice 42 attached")
+        );
+        assert!(key("t1", "x").starts_with("approval:v1:"));
+        assert_eq!(key("t1", "x").len(), "approval:v1:".len() + 64);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn outbound_send_waits_for_a_separate_human_and_consumes_the_grant_once(
+        pool: sqlx::PgPool,
+    ) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(format!("gateway-approval-{}", Uuid::new_v4().simple()))
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        sqlx::query(
+            r#"INSERT INTO company_connectors
+               (company_id,connector_key,label,provider_key,policy,status)
+               VALUES($1,'slack-gateway','Slack gateway','slack',
+                      '{"inbound_enabled":true,"outbound_enabled":true,"send_requires_approval":true}'::jsonb,
+                      'configured')"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("seed approval-gated connector");
+        let headers = super::super::work_package_api::governed_test_headers(
+            &pool,
+            company_id,
+            "gateway-worker",
+            &[
+                super::super::work_package_governance::SCOPE_TASKS,
+                super::super::work_package_governance::SCOPE_TOOLS,
+            ],
+        )
+        .await;
+        let admission = VerifiedMutationAdmission {
+            company_id,
+            actor: "gateway-worker".to_string(),
+            platform_authority: false,
+        };
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-gateway-approval"),
+            Some(pool.clone()),
+        );
+        let (_, created) = post_inbound(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Extension(admission.clone()),
+            Json(GatewayInboundBody {
+                platform: "slack".to_string(),
+                external_workspace_id: "T-fixture".to_string(),
+                external_thread_id: "C-fixture:1.0".to_string(),
+                external_message_id: "Ev-approval".to_string(),
+                sender_ref: "U-fixture".to_string(),
+                text: "Please send the invoice".to_string(),
+                connector_key: None,
+                owner_persona: None,
+                subject: Some("Approval fixture".to_string()),
+                metadata: json!({ "signed_fixture": true }),
+                artifact_refs: vec![],
+            }),
+        )
+        .await
+        .expect("inbound admitted");
+        let task_id: Uuid = serde_json::from_value(created.0["task_id"].clone()).unwrap();
+        let send = |idempotency_key: &'static str| {
+            post_outbound(
+                State(state.clone()),
+                Path(company_id),
+                headers.clone(),
+                Extension(admission.clone()),
+                Json(QueueOutboundBody {
+                    platform: "slack".to_string(),
+                    external_workspace_id: "T-fixture".to_string(),
+                    external_thread_id: "C-fixture:1.0".to_string(),
+                    idempotency_key: idempotency_key.to_string(),
+                    task_id,
+                    text: "Invoice 42 is attached".to_string(),
+                    connector_key: None,
+                    artifact_refs: vec![],
+                }),
+            )
+        };
+        let queued_rows = move |pool: sqlx::PgPool| async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM company_gateway_outbox WHERE company_id=$1",
+            )
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+
+        let (status, pending) = send("reply-1").await.expect_err("send waits for approval");
+        assert_eq!(status, StatusCode::PRECONDITION_REQUIRED);
+        assert_eq!(pending.0["status"], json!("approval_required"));
+        assert_eq!(
+            queued_rows(pool.clone()).await,
+            0,
+            "nothing queued before approval"
+        );
+        let approval_key = pending.0["approval_key"].as_str().unwrap().to_string();
+
+        let governance = json!({});
+        let mut tx = pool.begin().await.unwrap();
+        let self_approval = super::super::tool_call_approvals::decide_tool_call_approval_tx(
+            &mut tx,
+            company_id,
+            &approval_key,
+            "gateway-worker",
+            "approve",
+            None,
+            &governance,
+        )
+        .await
+        .expect_err("the sending principal cannot approve its own message");
+        assert_eq!(self_approval.0, StatusCode::FORBIDDEN);
+        drop(tx);
+
+        let mut tx = pool.begin().await.unwrap();
+        super::super::tool_call_approvals::decide_tool_call_approval_tx(
+            &mut tx,
+            company_id,
+            &approval_key,
+            "human:owner",
+            "approve",
+            None,
+            &governance,
+        )
+        .await
+        .expect("a separate human approves");
+        tx.commit().await.unwrap();
+
+        let (status, queued) = send("reply-1").await.expect("approved send is queued");
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(queued.0["status"], json!("queued"));
+        assert_eq!(queued_rows(pool.clone()).await, 1);
+
+        let (status, again) = send("reply-2").await.expect_err(
+            "the grant was consumed; a second send of the same text needs a new approval",
+        );
+        assert_eq!(status, StatusCode::PRECONDITION_REQUIRED);
+        assert_ne!(
+            again.0["approval_request_id"],
+            pending.0["approval_request_id"]
+        );
+        assert_eq!(queued_rows(pool).await, 1);
     }
 }

@@ -331,6 +331,7 @@ mod structured_runtime;
 pub(crate) mod system_receipts;
 pub(crate) mod task_admission;
 pub(crate) mod task_evidence;
+pub(crate) mod task_note_fence;
 pub(crate) mod task_terminal_settlement;
 pub mod tenant;
 pub(crate) mod tool_call_approvals;
