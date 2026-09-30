@@ -1141,10 +1141,15 @@ where
                                             "tool_policy": decision,
                                         })
                                     }));
-                                    return Err(AgentError::Turn(format!(
-                                        "tool policy {disposition}: {reason_code}"
-                                    )));
-                                }
+                                    // A refusal is an observation, not a turn
+                                    // failure: the call never reaches durable
+                                    // admission, and the model sees why so it
+                                    // can adapt instead of losing the turn.
+                                    hsm_agent_tools::ToolExecution::not_started(
+                                        policy_refusal_text(&call.name, disposition, &decision),
+                                    )
+                                    .with_tool_policy(decision)
+                                } else {
                                 match self
                                     .tool_journal
                                     .as_ref()
@@ -1243,6 +1248,7 @@ where
                                     ToolAdmission::ReconciliationRequired(reason) => {
                                         return Err(AgentError::ReconciliationRequired(reason));
                                     }
+                                }
                                 }
                             }
                             Err(error) => hsm_agent_tools::ToolExecution::error(format!(
@@ -1431,7 +1437,11 @@ async fn execute_or_detach(
     };
     let spawned_session = session_id.clone();
     let spawned_call = call.id.clone();
-    let mut handle = tokio::spawn(async move {
+    // Dropping a tokio JoinHandle detaches the task. If this future is
+    // dropped (turn cancelled, request dropped), the tool must stop with it
+    // rather than keep running with no journaled result, so the handle is
+    // aborted on drop until it is explicitly handed to the detach host.
+    let mut guard = AbortOnDrop(Some(tokio::spawn(async move {
         tool.execute(
             input,
             ToolContext {
@@ -1440,13 +1450,13 @@ async fn execute_or_detach(
             },
         )
         .await
-    });
+    })));
     enum Raced {
         Joined(Result<ToolExecution, tokio::task::JoinError>),
         Detach(String),
     }
     let raced = tokio::select! {
-        joined = &mut handle => Raced::Joined(joined),
+        joined = guard.handle_mut() => Raced::Joined(joined),
         reason = host.detach_requested(&session_id, &call.id) => Raced::Detach(reason),
     };
     match raced {
@@ -1462,11 +1472,64 @@ async fn execute_or_detach(
                 call_id: call.id.clone(),
                 tool_name: call.name.clone(),
                 reason: reason.clone(),
-                handle,
+                handle: guard.release(),
             });
             (detached_stub(&call.id, &call.name, &reason), true)
         }
     }
+}
+
+/// Owns a spawned tool task and aborts it when dropped, unless ownership was
+/// transferred with [`AbortOnDrop::release`].
+struct AbortOnDrop(Option<tokio::task::JoinHandle<ToolExecution>>);
+
+impl AbortOnDrop {
+    fn handle_mut(&mut self) -> &mut tokio::task::JoinHandle<ToolExecution> {
+        self.0.as_mut().expect("the handle is present until released")
+    }
+
+    fn release(mut self) -> tokio::task::JoinHandle<ToolExecution> {
+        self.0.take().expect("the handle is released exactly once")
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+/// Model-visible text for a call the typed policy refused before admission.
+/// It states that nothing ran, so the model cannot mistake it for a partial
+/// effect, and carries the decisive reason and any approval reference.
+fn policy_refusal_text(tool: &str, disposition: &str, decision: &ToolPolicyDecision) -> String {
+    let decisive = decision.decisive_evidence();
+    let reasons = decisive
+        .iter()
+        .map(|evidence| format!("{} ({})", evidence.reason_code, evidence.detail))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let approval = decisive
+        .iter()
+        .find_map(|evidence| evidence.approval_request_id.as_deref());
+    let mut text = format!(
+        "tool `{tool}` was not executed: policy decision `{disposition}`. Reason: {}.",
+        if reasons.is_empty() {
+            "tool_policy_refused"
+        } else {
+            reasons.as_str()
+        }
+    );
+    match (disposition, approval) {
+        ("prompt", Some(reference)) => text.push_str(&format!(
+            " Human approval is required (approval reference `{reference}`); do not retry until it is granted."
+        )),
+        ("prompt", None) => text.push_str(" Human approval is required; do not retry until it is granted."),
+        _ => text.push_str(" Do not retry this call; continue without it or explain what is blocked."),
+    }
+    text
 }
 
 fn projection_fact_for_call(call_id: &str, fact: ToolProjectionFact) -> ProjectionFact {

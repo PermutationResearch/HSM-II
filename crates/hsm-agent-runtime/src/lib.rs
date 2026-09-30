@@ -311,6 +311,33 @@ struct ActiveExecution {
     last_seq: u64,
 }
 
+/// Cancels a turn when dropped unless disarmed after its terminal event.
+struct CancelTurnOnDrop(Option<TurnCancellation>);
+
+impl CancelTurnOnDrop {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for CancelTurnOnDrop {
+    fn drop(&mut self) {
+        if let Some(cancellation) = self.0.take() {
+            cancellation.cancel();
+        }
+    }
+}
+
+impl Drop for ActiveExecution {
+    /// A session dropped mid-turn leaves no one to observe or settle that
+    /// turn; cancel it instead of letting the driver run it unobserved.
+    fn drop(&mut self) {
+        if self.terminal.is_none() {
+            self.turn.cancel();
+        }
+    }
+}
+
 impl ActiveExecution {
     fn observe(&mut self, event: &AgentEvent) {
         self.last_seq = event.seq;
@@ -407,6 +434,15 @@ impl RuntimeSession {
         let execution = Executor::submit(self, ExecutionRequest::from(prompt.into()))
             .await
             .map_err(runtime_error_from_executor)?;
+        // If this future is dropped before the terminal event (for example
+        // the HTTP request that awaits it goes away), nobody can observe or
+        // settle the turn any more, so it must not keep running unobserved.
+        let mut abandon_guard = CancelTurnOnDrop(
+            self.active_execution
+                .as_ref()
+                .filter(|active| active.id == execution)
+                .map(|active| active.turn.cancellation()),
+        );
         tokio::pin!(cancel);
         let mut cancellation_requested = false;
         let mut observer_error = None;
@@ -440,6 +476,7 @@ impl RuntimeSession {
                 }
             }
         }
+        abandon_guard.disarm();
         let result = Executor::terminal_result(self, execution)
             .await
             .map_err(runtime_error_from_executor)?;

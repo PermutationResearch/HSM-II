@@ -213,6 +213,77 @@ async fn cancellation_still_observes_one_failed_terminal() {
     );
 }
 
+/// Records whether the turn it runs was ever told to cancel.
+struct CancelObserving {
+    started: Arc<Notify>,
+    cancelled: Arc<Notify>,
+}
+
+impl TurnExecutor for CancelObserving {
+    async fn execute(
+        &mut self,
+        _prompt: Prompt,
+        _events: &EventSink,
+        cancellation: TurnCancellation,
+    ) -> Result<String, AgentError> {
+        self.started.notify_one();
+        cancellation.cancelled().await;
+        self.cancelled.notify_one();
+        Err(AgentError::Cancelled)
+    }
+}
+
+#[tokio::test]
+async fn dropping_the_awaiting_future_cancels_the_in_flight_turn() {
+    let started = Arc::new(Notify::new());
+    let cancelled = Arc::new(Notify::new());
+    let mut runtime = RuntimeSession::new(
+        RuntimeSurface::Console,
+        "abandoned",
+        CancelObserving {
+            started: Arc::clone(&started),
+            cancelled: Arc::clone(&cancelled),
+        },
+    )
+    .unwrap();
+    {
+        // The caller (an HTTP handler, say) goes away while the turn runs:
+        // its future is dropped and no cancel future ever fires.
+        let turn = runtime.run_turn_with_cancel("work", |_| Ok(()), std::future::pending());
+        tokio::select! {
+            _ = turn => panic!("a never-cancelled turn must not finish on its own"),
+            () = started.notified() => {}
+        }
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), cancelled.notified())
+        .await
+        .expect("an abandoned turn must be cancelled, not left running unobserved");
+}
+
+#[tokio::test]
+async fn dropping_the_session_mid_turn_cancels_the_in_flight_turn() {
+    let started = Arc::new(Notify::new());
+    let cancelled = Arc::new(Notify::new());
+    let mut runtime = RuntimeSession::new(
+        RuntimeSurface::Console,
+        "dropped-session",
+        CancelObserving {
+            started: Arc::clone(&started),
+            cancelled: Arc::clone(&cancelled),
+        },
+    )
+    .unwrap();
+    let execution = Executor::submit(&mut runtime, ExecutionRequest::from("work".to_owned()))
+        .await
+        .unwrap();
+    let _ = execution;
+    started.notified().await;
+    drop(runtime);
+    tokio::time::timeout(std::time::Duration::from_secs(5), cancelled.notified())
+        .await
+        .expect("a session dropped mid-turn must cancel that turn");
+}
+
 /// A deliberately small fake for the lifecycle seam. It has no provider,
 /// product, or persistence dependencies; its only job is to make the same
 /// event/terminal contract executable without a Tokio driver.

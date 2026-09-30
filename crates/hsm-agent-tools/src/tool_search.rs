@@ -37,7 +37,7 @@
 //! `failed_servers`; and the `tool_search` definition schema and description
 //! format.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -215,7 +215,9 @@ pub struct SearchTool {
 #[derive(Debug, Default)]
 pub struct DeferredCatalog {
     entries: BTreeMap<String, Arc<DeferredToolEntry>>,
-    active: HashSet<String>,
+    // Ordered so the model-visible tool list, and therefore the request
+    // bytes and cache prefix, are identical across processes and replays.
+    active: BTreeSet<String>,
     failures: BTreeMap<String, String>,
     pending_servers: usize,
     index: Option<Bm25Index>,
@@ -577,6 +579,28 @@ mod tests {
         // The surviving entry is the first one registered.
         let survivor = catalog.active_entry("mcp__srv__do_it").unwrap();
         assert_eq!(survivor.definition.description, "first tool");
+    }
+
+    #[test]
+    fn available_definitions_are_listed_in_stable_name_order() {
+        let mut catalog = DeferredCatalog::new(1);
+        catalog.complete_server(
+            "srv",
+            Ok(["zeta", "alpha", "mid", "kappa", "beta", "omega", "delta", "gamma"]
+                .iter()
+                .map(|name| entry("srv", &format!("{name}_widget"), "widget tool", &[]))
+                .collect()),
+        );
+        catalog.search("widget", Some(8)).unwrap();
+        let names = catalog
+            .available_definitions()
+            .into_iter()
+            .map(|definition| definition.name)
+            .collect::<Vec<_>>();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names.len(), 8, "all matching tools activate: {names:?}");
+        assert_eq!(names, sorted, "request tool order must not depend on hashing");
     }
 
     #[test]

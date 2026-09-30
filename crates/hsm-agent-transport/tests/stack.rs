@@ -813,10 +813,13 @@ async fn identical_tool_loop_is_refused_before_a_fourth_effect() {
 
 #[tokio::test]
 async fn typed_prompt_decision_refuses_execution_before_durable_tool_admission() {
-    let provider = ScriptedProvider::new(vec![tool_call("prompt-1", "double", r#"{"value":21}"#)]);
+    let provider = ScriptedProvider::new(vec![
+        tool_call("prompt-1", "double", r#"{"value":21}"#),
+        ok("I need approval before doubling."),
+    ]);
     let tools = Tools::builder().tool(double).build().unwrap();
     let journal = Arc::new(RecordingToolJournal::default());
-    let executor = executor(provider, RecoveryCapability::ReconcileOnly)
+    let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly)
         .tools(tools)
         .tool_journal(journal.clone())
         .tool_policy(|name: &str, _arguments: &serde_json::Value| {
@@ -830,11 +833,51 @@ async fn typed_prompt_decision_refuses_execution_before_durable_tool_admission()
     let (agent, _events) = spawn_agent(executor).unwrap();
 
     let outcome = agent.prompt("double").await.unwrap().result().await;
-    assert!(
-        matches!(outcome, Err(AgentError::Turn(message)) if message.contains("approval_required"))
+    assert_eq!(
+        outcome.expect("a policy refusal is an observation, not a turn failure").final_message,
+        "I need approval before doubling."
     );
     assert!(journal.admissions.lock().unwrap().is_empty());
     assert!(journal.completions.lock().unwrap().is_empty());
+    let seen = provider.seen();
+    assert_eq!(seen.len(), 2, "the model is called again with the refusal");
+    let refusal = seen[1]
+        .2
+        .iter()
+        .find(|message| message.tool_call_id.as_deref() == Some("prompt-1"))
+        .expect("the refused call receives a tool result");
+    assert!(refusal.content.contains("was not executed"), "{}", refusal.content);
+    assert!(refusal.content.contains("approval_required"), "{}", refusal.content);
+    assert!(refusal.content.contains("approval-1"), "{}", refusal.content);
+}
+
+#[tokio::test]
+async fn typed_deny_decision_is_returned_to_the_model_without_admission() {
+    let provider = ScriptedProvider::new(vec![
+        tool_call("deny-1", "double", r#"{"value":21}"#),
+        ok("That tool is not allowed here."),
+    ]);
+    let tools = Tools::builder().tool(double).build().unwrap();
+    let journal = Arc::new(RecordingToolJournal::default());
+    let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly)
+        .tools(tools)
+        .tool_journal(journal.clone())
+        .tool_policy(|name: &str, _arguments: &serde_json::Value| {
+            ToolPolicyDecision::deny("test.run_contract", "tool_denied", format!("{name} is denied"))
+        });
+    let (agent, _events) = spawn_agent(executor).unwrap();
+
+    let outcome = agent.prompt("double").await.unwrap().result().await;
+    assert!(outcome.is_ok(), "deny must not abort the turn: {outcome:?}");
+    assert!(journal.admissions.lock().unwrap().is_empty());
+    let seen = provider.seen();
+    let refusal = seen[1]
+        .2
+        .iter()
+        .find(|message| message.tool_call_id.as_deref() == Some("deny-1"))
+        .expect("the refused call receives a tool result");
+    assert!(refusal.content.contains("policy decision `deny`"), "{}", refusal.content);
+    assert!(refusal.content.contains("Do not retry"), "{}", refusal.content);
 }
 
 #[tokio::test]
