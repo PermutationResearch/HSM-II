@@ -1,16 +1,32 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  ADDITIONAL_CAPABILITIES,
+  ADDITIONAL_GROUPS,
+  CAPABILITY_STATUS,
   COMPANY_OS_EDGE,
   GROUPS,
+  NOT_CLAIMED,
   OPERATING_LAYER_CAPABILITIES,
   ROWS,
   SNAPSHOT,
   STATUS,
   SYSTEMS,
 } from "../web_interface/company-os-harness-atlas.js";
+
+const HTML = readFileSync("web_interface/company-os-harness-atlas.html", "utf8");
+
+function isTracked(path) {
+  try {
+    execFileSync("git", ["ls-files", "--error-unmatch", path], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 test("atlas keeps the supplied 11-harness baseline plus Company OS", () => {
   assert.equal(SYSTEMS.length, 12);
@@ -38,42 +54,55 @@ test("every capability has a complete baseline and inspectable HSM-II evidence",
   }
 });
 
-test("HSM-II summary remains honest and group totals match", () => {
+test("HSM-II summary matches the 2026-09-30 wiring audit and group totals match", () => {
   const counts = ROWS.reduce((result, row) => {
     const status = row.hsm.split(":")[0];
     result[status] = (result[status] ?? 0) + 1;
     return result;
   }, {});
 
-  assert.deepEqual(counts, { builtin: 32 });
+  assert.deepEqual(counts, { builtin: 18, partial: 14 });
   assert.equal(GROUPS.reduce((total, group) => total + group.rows.length, 0), ROWS.length);
-  assert.equal(ROWS.find((row) => row.id === "stream-rules")?.hsm, "builtin");
-  assert.equal(ROWS.find((row) => row.id === "python")?.hsm, "builtin");
-  assert.equal(ROWS.find((row) => row.id === "repo-map")?.hsm, "builtin");
-  assert.equal(ROWS.find((row) => row.id === "non-terminal-oss")?.hsm, "builtin");
+  // Each of these was marked native before the audit found it unwired, gated,
+  // or lane-limited. Promoting one back needs new wiring evidence, not an edit.
+  const auditedPartial = {
+    "multi-provider": "partial",
+    "ast-semantic": "partial",
+    dap: "partial",
+    python: "partial",
+    javascript: "partial:gated",
+    "code-mode": "partial:gated",
+    "repo-map": "partial:gated",
+    "child-output": "partial",
+    resume: "partial",
+    branching: "partial",
+    "live-steering": "partial",
+    "stream-rules": "partial",
+    sdk: "partial",
+    "non-terminal-oss": "partial",
+  };
+  for (const [id, mark] of Object.entries(auditedPartial)) {
+    assert.equal(ROWS.find((row) => row.id === id)?.hsm, mark, `${id} must stay ${mark} until wired end to end`);
+  }
+  for (const row of ROWS.filter((candidate) => candidate.hsm.startsWith("partial"))) {
+    assert.match(row.evidence.note, /(Partial|Gated):/, `${row.id} note must say what is missing`);
+  }
   assert.equal(ROWS.find((row) => row.id === "model-edit-format")?.hsm, "builtin");
-  assert.match(
-    readFileSync("web_interface/company-os-harness-atlas.html", "utf8"),
-    /HSM-II gaps <span>00<\/span>/,
-  );
+  assert.match(HTML, /HSM-II gaps <span data-gap-count>14<\/span>/);
+  assert.match(HTML, /<strong data-native-stat>18<\/strong>/);
 });
 
 test("Company OS edge list is derived from the strongest native coverage gaps", () => {
-  assert.equal(COMPANY_OS_EDGE.length, 7);
-  assert.deepEqual(
-    COMPANY_OS_EDGE.map((item) => item.id),
-    ["snapshot-anchor", "dap", "python", "repo-map", "batch-child", "child-output", "stream-rules"],
-  );
+  assert.equal(COMPANY_OS_EDGE.length, 2);
+  assert.deepEqual(COMPANY_OS_EDGE.map((item) => item.id), ["snapshot-anchor", "batch-child"]);
   for (const item of COMPANY_OS_EDGE) {
     assert.equal(item.companyOsStatus, "builtin");
     assert.equal(item.peerNativeCount, 1);
     assert.equal(item.peerNonNativeCount, 10);
     assert.equal(item.nativePeers.length, 1);
   }
-  assert.match(
-    readFileSync("web_interface/company-os-harness-atlas.html", "utf8"),
-    /data-company-edge-list/,
-  );
+  assert.match(HTML, /data-company-edge-list/);
+  assert.match(HTML, /<strong data-company-edge-count>02<\/strong>/);
 });
 
 test("operating-layer list adds evidence-backed capabilities outside the harness matrix", () => {
@@ -95,14 +124,52 @@ test("operating-layer list adds evidence-backed capabilities outside the harness
     false,
   );
   for (const item of OPERATING_LAYER_CAPABILITIES) {
+    assert.ok(CAPABILITY_STATUS[item.status], `${item.id} has an invalid status`);
     assert.ok(item.note.length >= 60, `${item.id} needs a substantive operating-layer note`);
     assert.ok(item.evidence.length >= 2, `${item.id} needs multiple evidence receipts`);
     for (const path of item.evidence) {
       assert.equal(existsSync(path), true, `${item.id} evidence path does not exist: ${path}`);
     }
   }
-  assert.match(
-    readFileSync("web_interface/company-os-harness-atlas.html", "utf8"),
-    /data-operating-layer-list/,
-  );
+  assert.equal(OPERATING_LAYER_CAPABILITIES.find((item) => item.id === "tenant-truth")?.status, "partial");
+  assert.equal(OPERATING_LAYER_CAPABILITIES.find((item) => item.id === "enterprise-context")?.status, "partial");
+  assert.match(HTML, /data-operating-layer-list/);
+});
+
+test("additional capabilities carry a status and evidence, and never double-count", () => {
+  const taken = new Set([...ROWS.map((row) => row.id), ...OPERATING_LAYER_CAPABILITIES.map((item) => item.id)]);
+  const ids = new Set();
+  for (const item of ADDITIONAL_CAPABILITIES) {
+    assert.equal(taken.has(item.id), false, `${item.id} repeats a matrix or operating-layer capability`);
+    assert.equal(ids.has(item.id), false, `duplicate additional id: ${item.id}`);
+    ids.add(item.id);
+    assert.ok(CAPABILITY_STATUS[item.status], `${item.id} has an invalid status`);
+    assert.ok(item.note.length >= 40, `${item.id} needs a substantive note`);
+    assert.ok(item.evidence.length > 0, `${item.id} needs evidence`);
+  }
+  assert.equal(ADDITIONAL_GROUPS.reduce((total, group) => total + group.items.length, 0), ADDITIONAL_CAPABILITIES.length);
+});
+
+test("only tracked repository evidence can back a native, partial, or lab mark", () => {
+  for (const item of [...ADDITIONAL_CAPABILITIES, ...OPERATING_LAYER_CAPABILITIES]) {
+    if (item.source) {
+      assert.equal(item.status, "preview", `${item.id} lives outside the repository and must be marked preview`);
+      continue;
+    }
+    for (const path of item.evidence) {
+      assert.equal(existsSync(path), true, `${item.id} evidence path does not exist: ${path}`);
+      assert.equal(isTracked(path), true, `${item.id} evidence path is not tracked in git: ${path}`);
+    }
+  }
+});
+
+test("static fallback counts match the rendered data", () => {
+  const counts = { native: 0, partial: 0, lab: 0, preview: 0 };
+  for (const item of ADDITIONAL_CAPABILITIES) counts[item.status] += 1;
+  assert.match(HTML, new RegExp(`<strong data-additional-count>${ADDITIONAL_CAPABILITIES.length}</strong>`));
+  for (const [status, count] of Object.entries(counts)) {
+    assert.match(HTML, new RegExp(`data-additional-stat="${status}">${count}</b>`), `${status} fallback count is stale`);
+  }
+  assert.ok(NOT_CLAIMED.length >= 5, "the not-claimed list keeps the page honest");
+  assert.match(HTML, /data-not-claimed/);
 });

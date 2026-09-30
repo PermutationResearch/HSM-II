@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0b0d0b">
-  <meta name="description" content="An evidence-backed comparison of Company OS / HSM-II and eleven coding harnesses across 32 capabilities.">
+  <meta name="description" content="An evidence-backed comparison of Company OS / HSM-II and eleven coding harnesses across 32 capabilities, plus the operating-layer capabilities those harnesses do not measure.">
   <meta property="og:image" content="./assets/company-os-harness-atlas.png">
   <title>Company OS / HSM-II — Harness capability atlas</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%230b0d0b'/%3E%3Cpath d='M15 5h2v22h-2zM5 15h22v2H5z' fill='%23e06749'/%3E%3C/svg%3E">
@@ -23,7 +23,7 @@
         </a>
         <span class="edition">HSM-II / Field note 026</span>
       </div>
-      <div class="snapshot">Repository evidence · 2026-09-20</div>
+      <div class="snapshot">Repository evidence · 2026-09-30</div>
     </div>
   </header>
 
@@ -35,10 +35,10 @@
         <p class="intro">A capability-by-capability comparison of Company OS / HSM-II against the supplied coding-harness snapshot. HSM-II is assessed as an operating and governance layer—not merely another agent shell.</p>
       </div>
       <div class="hero-score" aria-label="Company OS capability summary">
-        <div class="score-main"><strong data-native-stat>32</strong><span>/ 32</span></div>
+        <div class="score-main"><strong data-native-stat>18</strong><span>/ 32</span></div>
         <p>native capabilities</p>
         <div class="score-secondary">
-          <span><b data-partial-stat>0</b> partial</span>
+          <span><b data-partial-stat>14</b> partial</span>
           <span><b data-unproven-stat>0</b> not proven</span>
         </div>
       </div>
@@ -55,7 +55,7 @@
       </div>
       <div>
         <span class="method-number">03</span>
-        <p><strong>Two snapshots.</strong> External harness marks reproduce the supplied 2026-09-19 image; HSM-II evidence is audited one day later.</p>
+        <p><strong>Two snapshots.</strong> External harness marks reproduce the supplied 2026-09-19 image. HSM-II evidence was re-audited on 2026-09-30, and any capability not wired end to end is marked partial.</p>
       </div>
     </section>
 
@@ -66,7 +66,7 @@
           <h2 id="edge-title">Native here.<br><em>Rare everywhere else.</em></h2>
         </div>
         <div class="edge-summary">
-          <strong data-company-edge-count>07</strong>
+          <strong data-company-edge-count>02</strong>
           <span>capabilities where 10 of 11 peers lack native support</span>
         </div>
       </div>
@@ -94,6 +94,33 @@
       <p class="operating-rule"><strong>Scope rule:</strong> These capabilities are outside the 32-row coding-harness snapshot. They extend the comparison without claiming that every peer lacks every equivalent or workaround.</p>
     </section>
 
+    <section class="ledger-section" aria-labelledby="ledger-title">
+      <div class="operating-heading">
+        <div>
+          <p class="eyebrow">On top of the harness</p>
+          <h2 id="ledger-title">Everything else<br><em>it runs for a company.</em></h2>
+        </div>
+        <div class="operating-scope">
+          <strong data-additional-count>41</strong>
+          <p>more capabilities, each with its status and evidence</p>
+          <span><b data-additional-stat="native">21</b> native · <b data-additional-stat="partial">9</b> partial · <b data-additional-stat="lab">3</b> lab · <b data-additional-stat="preview">8</b> preview</span>
+        </div>
+      </div>
+      <dl class="ledger-legend" aria-label="Status legend">
+        <div><dt><span class="capability-chip is-native">Native</span></dt><dd>Wired into the product path in this repository, with tests.</dd></div>
+        <div><dt><span class="capability-chip is-partial">Partial</span></dt><dd>Core pieces are wired; the note names what is missing.</dd></div>
+        <div><dt><span class="capability-chip is-lab">Lab</span></dt><dd>Built for evaluation or an advanced lane, not the default path.</dd></div>
+        <div><dt><span class="capability-chip is-preview">Preview</span></dt><dd>Built and tested outside this repository's release tree.</dd></div>
+      </dl>
+      <div class="ledger-groups" data-additional-groups>
+        <p class="edge-loading">Loading capability evidence…</p>
+      </div>
+      <div class="not-claimed">
+        <h3>Not claimed yet</h3>
+        <ul data-not-claimed></ul>
+      </div>
+    </section>
+
     <section class="atlas-section" id="atlas" aria-labelledby="atlas-title">
       <div class="section-heading">
         <div>
@@ -107,7 +134,7 @@
         <div class="filter-set" aria-label="Filter rows">
           <button type="button" class="is-active" data-filter="all" aria-pressed="true">All <span>32</span></button>
           <button type="button" data-filter="edge" aria-pressed="false">HSM-II edge</button>
-          <button type="button" data-filter="gaps" aria-pressed="false">HSM-II gaps <span>00</span></button>
+          <button type="button" data-filter="gaps" aria-pressed="false">HSM-II gaps <span data-gap-count>14</span></button>
         </div>
         <label class="search-field">
           <span class="sr-only">Search capabilities</span>
@@ -166,7 +193,7 @@
   </main>
 
   <footer>
-    <div><span>Company OS / HSM-II</span><span>Capability atlas · 2026-09-20</span></div>
+    <div><span>Company OS / HSM-II</span><span>Capability atlas · 2026-09-30</span></div>
     <p>External baseline transcribed from the supplied image by <span>Wolfgang Schoenberger · @wolfie_</span>. Those external marks were not independently revalidated in this audit.</p>
   </footer>
 
