@@ -216,7 +216,9 @@ Verdict: ship the diagnosis and freeze the old path. Until the host route exists
 4. Next + CLI: memberships projection → one broker grant call, no governance-session hop, CLI `status()` preflight, error mapping from `code` only.
 5. Independent review of the Rust/auth change before merge.
 
-**Not allowed:** finishing Next against mocked 200s from the agent/delegation/token routes; keeping the legacy provisioner "just until Rust lands"; retry buttons on policy denials or on a missing endpoint; showing the worker name, `human-membership:` ids, **Contract check against `9a112159`** (committed on `fix/cli-human-grants`, read on 2026-09-30). The four earlier gaps are closed in code:
+**Not allowed:** finishing Next against mocked 200s from the agent/delegation/token routes; keeping the legacy provisioner "just until Rust lands"; retry buttons on policy denials or on a missing endpoint; showing the worker name, `human-membership:` ids, or device key material; browser revoke UI without a host revoke API.
+
+**Contract check against `9a112159`** (committed on `fix/cli-human-grants`, read on 2026-09-30). The four earlier gaps are closed in code:
 
 | Earlier gap | Committed behavior | Evidence |
 |---|---|---|
