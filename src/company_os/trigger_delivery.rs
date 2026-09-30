@@ -1,6 +1,14 @@
 //! Trigger subscription delivery — poll/schedule (automation tick), webhooks, and manual fire.
 //!
-//! Supported `action_type`: `create_task` (`action_payload.title`, optional `specification`, `owner_persona`, …).
+//! Supported `action_type`:
+//! - `create_task` (`action_payload.title`, optional `specification`, `owner_persona`, …).
+//! - `company_script_run` — run an operator-placed script with zero model calls and post
+//!   its stdout to a broadcast channel; see [`super::script_run`]. Scheduled runs are
+//!   spawned off the automation tick so a slow script cannot stall it.
+//!
+//! `filter_spec.cron` — 5/6-field cron expression for poll/schedule deliveries; takes
+//! precedence over `interval_sec`. Measured from the last delivery, else from creation, so
+//! a new subscription does not replay past occurrences; missed occurrences collapse to one.
 //! `filter_spec.interval_sec` — minimum seconds between poll/schedule deliveries (default 300, min 30).
 //! `filter_spec.webhook_secret` — required for unauthenticated webhook ingress (header `X-Company-OS-Trigger-Secret`).
 
@@ -10,15 +18,17 @@ use axum::{
     routing::post,
     Json, Router,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Transaction};
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
 use super::next_task_display_number_tx;
+use super::script_run::{self, InFlight, ScriptRunConfig, ScriptRunRequest};
 use super::work_package_governance::{
     redact_secret_text, redact_text, redact_value, with_governance,
 };
@@ -53,6 +63,8 @@ pub(crate) struct TriggerSubRow {
     filter_spec: SqlxJson<Value>,
     last_delivered_at: Option<chrono::DateTime<chrono::Utc>>,
     status: String,
+    created_at: DateTime<Utc>,
+    last_error: Option<String>,
 }
 
 async fn log_delivery(
@@ -107,6 +119,37 @@ fn interval_due(sub: &TriggerSubRow) -> bool {
     }
 }
 
+/// Poll/schedule due-ness: `filter_spec.cron` when present, else `interval_sec`.
+/// An unparseable cron is never due; creation rejects one up front.
+fn schedule_due(sub: &TriggerSubRow, now: DateTime<Utc>) -> bool {
+    let Some(cron_text) = sub.filter_spec.0.get("cron").and_then(|v| v.as_str()) else {
+        return interval_due(sub);
+    };
+    let Some(expr) = super::daemon_scheduler::extract_cron_expr(cron_text) else {
+        return false;
+    };
+    let Ok(schedule) = <cron::Schedule as std::str::FromStr>::from_str(&expr) else {
+        return false;
+    };
+    let watermark = sub.last_delivered_at.unwrap_or(sub.created_at);
+    super::daemon_scheduler::due_occurrence(&schedule, watermark, now).is_some()
+}
+
+/// Validate a subscription's schedule filter at creation time.
+pub(crate) fn validate_schedule_filter(filter_spec: Option<&Value>) -> Result<(), String> {
+    match filter_spec.and_then(|spec| spec.get("cron")) {
+        None | Some(Value::Null) => Ok(()),
+        Some(value) => value
+            .as_str()
+            .and_then(super::daemon_scheduler::extract_cron_expr)
+            .map(|_| ())
+            .ok_or_else(|| {
+                "filter_spec.cron must be a 5- or 6-field cron expression, e.g. \"0 9 * * *\""
+                    .into()
+            }),
+    }
+}
+
 async fn load_subscription(
     pool: &PgPool,
     company_id: Uuid,
@@ -114,7 +157,7 @@ async fn load_subscription(
 ) -> Result<Option<TriggerSubRow>, sqlx::Error> {
     sqlx::query_as::<_, TriggerSubRow>(
         r#"SELECT id, company_id, trigger_kind, action_type, action_payload, filter_spec,
-                  last_delivered_at, status
+                  last_delivered_at, status, created_at, last_error
            FROM company_trigger_subscriptions
            WHERE id = $1 AND company_id = $2"#,
     )
@@ -130,7 +173,7 @@ async fn load_subscription_by_id(
 ) -> Result<Option<TriggerSubRow>, sqlx::Error> {
     sqlx::query_as::<_, TriggerSubRow>(
         r#"SELECT id, company_id, trigger_kind, action_type, action_payload, filter_spec,
-                  last_delivered_at, status
+                  last_delivered_at, status, created_at, last_error
            FROM company_trigger_subscriptions
            WHERE id = $1"#,
     )
@@ -198,7 +241,9 @@ pub(crate) async fn deliver_subscription(
         };
     }
 
-    if !ctx.force && matches!(sub.trigger_kind.as_str(), "poll" | "schedule") && !interval_due(sub)
+    if !ctx.force
+        && matches!(sub.trigger_kind.as_str(), "poll" | "schedule")
+        && !schedule_due(sub, Utc::now())
     {
         let detail = json!({ "reason": "interval_not_elapsed" });
         return TriggerDeliveryOutcome {
@@ -206,6 +251,10 @@ pub(crate) async fn deliver_subscription(
             detail,
             task_id: None,
         };
+    }
+
+    if script_run::is_script_run(&sub.action_type) {
+        return deliver_script_run_now(pool, sub, ctx, &ScriptRunConfig::from_env()).await;
     }
 
     if !sub.action_type.trim().eq_ignore_ascii_case("create_task") {
@@ -473,10 +522,156 @@ pub(crate) async fn deliver_subscription(
     }
 }
 
+/// Manual/webhook script run: executes inline so the caller gets the outcome.
+async fn deliver_script_run_now(
+    pool: &PgPool,
+    sub: &TriggerSubRow,
+    ctx: TriggerDeliveryContext,
+    config: &ScriptRunConfig,
+) -> TriggerDeliveryOutcome {
+    let Some(guard) = InFlight::acquire(sub.id) else {
+        let detail = json!({ "reason": "script_run_already_running" });
+        log_delivery(pool, sub.company_id, sub.id, "skipped", detail.clone()).await;
+        return TriggerDeliveryOutcome {
+            outcome: "skipped".into(),
+            detail,
+            task_id: None,
+        };
+    };
+    if let Err(e) = sqlx::query(
+        r#"UPDATE company_trigger_subscriptions
+           SET last_delivered_at = now(), updated_at = now()
+           WHERE id = $1"#,
+    )
+    .bind(sub.id)
+    .execute(pool)
+    .await
+    {
+        let detail = json!({ "error": e.to_string() });
+        log_delivery(pool, sub.company_id, sub.id, "error", detail.clone()).await;
+        return TriggerDeliveryOutcome {
+            outcome: "error".into(),
+            detail,
+            task_id: None,
+        };
+    }
+    run_script_delivery(
+        pool,
+        sub,
+        ctx.authenticated_actor.as_deref(),
+        ctx.governance.as_ref(),
+        config,
+        guard,
+    )
+    .await
+}
+
+async fn run_script_delivery(
+    pool: &PgPool,
+    sub: &TriggerSubRow,
+    actor: Option<&str>,
+    governance: Option<&Value>,
+    config: &ScriptRunConfig,
+    _guard: InFlight,
+) -> TriggerDeliveryOutcome {
+    let result = script_run::run(
+        pool,
+        config,
+        &ScriptRunRequest {
+            company_id: sub.company_id,
+            subscription_id: sub.id,
+            trigger_kind: &sub.trigger_kind,
+            action_payload: &sub.action_payload.0,
+            previous_error: sub.last_error.as_deref(),
+            actor: actor.unwrap_or("trigger_worker"),
+            governance,
+        },
+    )
+    .await;
+    log_delivery(
+        pool,
+        sub.company_id,
+        sub.id,
+        result.outcome,
+        result.detail.clone(),
+    )
+    .await;
+    TriggerDeliveryOutcome {
+        outcome: result.outcome.into(),
+        detail: result.detail,
+        task_id: None,
+    }
+}
+
+/// Claim one scheduled occurrence: advance the watermark only if no other
+/// console process advanced it since this tick read the row.
+async fn claim_scheduled_occurrence(
+    pool: &PgPool,
+    subscription_id: Uuid,
+    previous: Option<DateTime<Utc>>,
+) -> Result<bool, sqlx::Error> {
+    let claimed = sqlx::query(
+        r#"UPDATE company_trigger_subscriptions
+           SET last_delivered_at = now(), updated_at = now()
+           WHERE id = $1 AND status = 'active'
+             AND last_delivered_at IS NOT DISTINCT FROM $2"#,
+    )
+    .bind(subscription_id)
+    .bind(previous)
+    .execute(pool)
+    .await?;
+    Ok(claimed.rows_affected() == 1)
+}
+
+async fn spawn_scheduled_script_run(
+    pool: &PgPool,
+    sub: TriggerSubRow,
+    config: &ScriptRunConfig,
+    now: DateTime<Utc>,
+) -> Option<JoinHandle<TriggerDeliveryOutcome>> {
+    // Disabled on this host: not an attempted dispatch, so nothing is claimed
+    // or receipted. A manual run-now still gets a reason-coded refusal.
+    if !config.enabled || sub.status != "active" || !schedule_due(&sub, now) {
+        return None;
+    }
+    let guard = InFlight::acquire(sub.id)?;
+    match claim_scheduled_occurrence(pool, sub.id, sub.last_delivered_at).await {
+        Ok(true) => {}
+        Ok(false) => return None,
+        Err(error) => {
+            tracing::warn!(
+                target: "hsm_trigger_delivery",
+                subscription_id = %sub.id,
+                %error,
+                "script run claim failed"
+            );
+            return None;
+        }
+    }
+    let pool = pool.clone();
+    let config = config.clone();
+    Some(tokio::spawn(async move {
+        run_script_delivery(&pool, &sub, None, None, &config, guard).await
+    }))
+}
+
 pub async fn trigger_subscription_tick(pool: &PgPool) -> Result<(), sqlx::Error> {
+    // Script runs continue after their handles are dropped; the tick does not
+    // wait for them.
+    trigger_subscription_tick_with(pool, &ScriptRunConfig::from_env())
+        .await
+        .map(drop)
+}
+
+/// One automation pass. Returns the handles of script runs it spawned — the
+/// awaitable completion seam for callers (and tests) that need the outcome.
+pub(crate) async fn trigger_subscription_tick_with(
+    pool: &PgPool,
+    script_config: &ScriptRunConfig,
+) -> Result<Vec<JoinHandle<TriggerDeliveryOutcome>>, sqlx::Error> {
     let subs = sqlx::query_as::<_, TriggerSubRow>(
         r#"SELECT id, company_id, trigger_kind, action_type, action_payload, filter_spec,
-                  last_delivered_at, status
+                  last_delivered_at, status, created_at, last_error
            FROM company_trigger_subscriptions
            WHERE status = 'active'
              AND trigger_kind IN ('poll', 'schedule')
@@ -486,7 +681,13 @@ pub async fn trigger_subscription_tick(pool: &PgPool) -> Result<(), sqlx::Error>
     .fetch_all(pool)
     .await?;
 
+    let now = Utc::now();
+    let mut script_runs = Vec::new();
     for s in subs {
+        if script_run::is_script_run(&s.action_type) {
+            script_runs.extend(spawn_scheduled_script_run(pool, s, script_config, now).await);
+            continue;
+        }
         deliver_subscription(
             pool,
             &s,
@@ -498,7 +699,7 @@ pub async fn trigger_subscription_tick(pool: &PgPool) -> Result<(), sqlx::Error>
         .await;
     }
 
-    Ok(())
+    Ok(script_runs)
 }
 
 #[derive(Deserialize)]
