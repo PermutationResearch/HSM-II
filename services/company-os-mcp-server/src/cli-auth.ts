@@ -187,8 +187,15 @@ export class LoopbackBrowserAuthorization implements BrowserAuthorization {
 export type CliLoginInput = {
   consoleUrl?: string;
   company?: string;
-  scopes?: string[];
+  /** Replace a live stored session instead of reporting it. */
+  force?: boolean;
 };
+
+/** What the stored credential says about this console and company before a login. */
+type LoginPreflight =
+  | { kind: "none" }
+  | { kind: "live"; status: Record<string, unknown> }
+  | { kind: "lapsed"; companySlug: string };
 
 type TokenResponse = {
   token_type: "Bearer";
@@ -338,12 +345,52 @@ export class CompanyOsCliAuth {
     this.onDeviceCode = options.onDeviceCode ?? (() => {});
   }
 
+  /**
+   * Flow D: before opening a browser, ask the console whether the stored CLI
+   * session for this console and company is still live. Only the CLI holds
+   * the refresh credential, so only the CLI can answer this truthfully.
+   */
+  private async preflight(origin: string, company: string | undefined): Promise<LoginPreflight> {
+    const raw = await this.credentialStore.get();
+    if (!raw) return { kind: "none" };
+    let credential: RefreshEnvelope;
+    try {
+      credential = parseRefreshEnvelope(raw);
+    } catch {
+      return { kind: "none" };
+    }
+    if (credential.console_url !== origin) return { kind: "none" };
+    if (company && company !== credential.company_slug && company.toLowerCase() !== credential.company_id.toLowerCase()) {
+      return { kind: "none" };
+    }
+    const response = await this.fetchImpl(`${origin}/api/cli-auth/session`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ company_id: credential.company_id, refresh_token: credential.refresh_token }),
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (response.status === 401 || response.status === 403) return { kind: "lapsed", companySlug: credential.company_slug };
+    if (!response.ok) return { kind: "none" };
+    return { kind: "live", status: await this.status() };
+  }
+
+  private alreadySignedIn(status: Record<string, unknown>): Record<string, unknown> {
+    return {
+      ...status,
+      already_signed_in: true,
+      message: `Already signed in to ${String(status.company_slug)} until ${String(status.refresh_expires_at)}. Use 'companyos logout' to end this session, or 'companyos login --force' to replace it.`,
+    };
+  }
+
   async login(input: CliLoginInput = {}): Promise<Record<string, unknown>> {
     const origin = consoleOrigin(input.consoleUrl);
+    const preflight = input.force ? { kind: "none" as const } : await this.preflight(origin, input.company);
+    if (preflight.kind === "live") return this.alreadySignedIn(preflight.status);
     const verifier = randomBase64Url();
     const challenge = createHash("sha256").update(verifier).digest("base64url");
     const state = randomBase64Url();
-    const scopes = input.scopes ?? [...DEFAULT_CLI_SCOPES];
+    const scopes = [...DEFAULT_CLI_SCOPES];
     const authorization = new URL("/cli/authorize", origin);
     authorization.searchParams.set("client_id", "companyos-cli");
     authorization.searchParams.set("response_type", "code");
@@ -352,6 +399,8 @@ export class CompanyOsCliAuth {
     authorization.searchParams.set("state", state);
     authorization.searchParams.set("scopes", scopes.join(" "));
     if (input.company) authorization.searchParams.set("company", input.company);
+    // A display hint only; the console never treats it as authority.
+    if (preflight.kind === "lapsed") authorization.searchParams.set("reason", "lapsed");
 
     const code = await this.browserAuthorization.authorize(authorization.toString(), state);
     const token = parseTokenResponse(await jsonRequest(this.fetchImpl, `${origin}/api/cli-auth/token`, {
@@ -386,7 +435,9 @@ export class CompanyOsCliAuth {
 
   async loginDevice(input: CliLoginInput = {}): Promise<Record<string, unknown>> {
     const origin = consoleOrigin(input.consoleUrl);
-    const requestedScopes = input.scopes ?? [...DEFAULT_CLI_SCOPES];
+    const preflight = input.force ? { kind: "none" as const } : await this.preflight(origin, input.company);
+    if (preflight.kind === "live") return this.alreadySignedIn(preflight.status);
+    const requestedScopes = [...DEFAULT_CLI_SCOPES];
     const started = await jsonRequest(this.fetchImpl, `${origin}/api/cli-auth/device`, {
       client_id: "companyos-cli",
       company: input.company,

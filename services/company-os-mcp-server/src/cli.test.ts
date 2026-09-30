@@ -33,7 +33,7 @@ test("CLI parser exposes browser login, authentication status, and logout", () =
     kind: "login",
     consoleUrl: undefined,
     company: undefined,
-    scopes: undefined,
+    force: false,
     device: false,
     openBrowser: true,
   });
@@ -44,8 +44,7 @@ test("CLI parser exposes browser login, authentication status, and logout", () =
       "https://console.example",
       "--company",
       "acme",
-      "--scopes",
-      "company_os:tasks,company_os:memory",
+      "--force",
       "--device",
       "--no-open",
     ]),
@@ -53,11 +52,12 @@ test("CLI parser exposes browser login, authentication status, and logout", () =
       kind: "login",
       consoleUrl: "https://console.example",
       company: "acme",
-      scopes: ["company_os:tasks", "company_os:memory"],
+      force: true,
       device: true,
       openBrowser: false,
     },
   );
+  assert.throws(() => parseCliArgs(["login", "--scopes", "company_os:tasks"]), /unknown option --scopes/, "the CLI no longer requests custom scope sets");
   assert.deepEqual(parseCliArgs(["status"]), { kind: "auth_status" });
   assert.deepEqual(parseCliArgs(["logout"]), { kind: "logout" });
   assert.deepEqual(parseCliArgs(["operator-status"]), {
