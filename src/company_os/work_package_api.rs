@@ -3161,6 +3161,8 @@ async fn revoke_delegation(
 
 /// List full delegation lifecycle history. `effective` distinguishes grants
 /// usable now without hiding revoked or expired authority from operators.
+/// Like `company_active_delegation`, it never counts a model-backed grantor
+/// as owner/admin (review finding AG-3).
 async fn list_delegations(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -3177,7 +3179,7 @@ async fn list_delegations(
     let rows = sqlx::query(
         r#"SELECT id, grantor, grantee, action_scope, status,
                   (status='active' AND expires_at > now()
-                   AND grantor_kind='company_agent' AND EXISTS (SELECT 1 FROM company_agents ga WHERE ga.id=d.grantor_id AND ga.company_id=d.company_id AND ga.status='active' AND lower(ga.role) IN ('owner','admin'))
+                   AND grantor_kind='company_agent' AND EXISTS (SELECT 1 FROM company_agents ga WHERE ga.id=d.grantor_id AND ga.company_id=d.company_id AND ga.status='active' AND lower(ga.role) IN ('owner','admin') AND ga.adapter_type IS NULL)
                    AND ((grantee_kind='company_agent' AND EXISTS (SELECT 1 FROM company_agents ge WHERE ge.id=d.grantee_id AND ge.company_id=d.company_id AND ge.status='active'))
                      OR (grantee_kind='agent_binding' AND EXISTS (SELECT 1 FROM agent_bindings gb WHERE gb.id=d.grantee_id AND gb.company_id=d.company_id AND gb.status='active')))) AS effective,
                   expires_at::text AS expires_at, created_at::text AS created_at,
@@ -3599,6 +3601,221 @@ async fn seed_halo_test_failing_trace(pool: &sqlx::PgPool, company_id: Uuid, mar
         .await
         .expect("mark HALO trace failed");
     trace_id
+}
+
+#[cfg(test)]
+mod model_backed_authority_tests {
+    //! Review finding AG-3, remaining gaps: a model-backed agent (adapter_type
+    //! set) holds no owner/admin authority in the delegation ledger or in the
+    //! SECURITY DEFINER routines that re-check an actor's standing by id. Each
+    //! refusal is paired with the same call succeeding once the adapter is
+    //! cleared, so the adapter is the only reason for the refusal.
+    use super::super::work_package_governance::SCOPE_TASKS;
+    use super::*;
+
+    struct Seeded {
+        company_id: Uuid,
+        model_admin: Uuid,
+        worker: Uuid,
+    }
+
+    async fn seed(pool: &sqlx::PgPool, slug: &str) -> Seeded {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .expect("seed company");
+        let model_admin: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status,adapter_type) VALUES($1,'model-admin','admin','active','claude_code') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("seed model-backed admin");
+        let worker: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'worker-a','worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("seed worker");
+        Seeded {
+            company_id,
+            model_admin,
+            worker,
+        }
+    }
+
+    async fn clear_adapter(pool: &sqlx::PgPool, agent_id: Uuid) {
+        sqlx::query("UPDATE company_agents SET adapter_type=NULL WHERE id=$1")
+            .bind(agent_id)
+            .execute(pool)
+            .await
+            .expect("clear adapter");
+    }
+
+    fn sql_state(result: &Result<(), sqlx::Error>) -> Option<String> {
+        result
+            .as_ref()
+            .err()
+            .and_then(|error| error.as_database_error())
+            .and_then(|error| error.code().map(|code| code.to_string()))
+    }
+
+    /// `company_active_delegation`, the expiry sweep, and the delegation list's
+    /// `effective` flag must agree: a chain rooted in a model-backed admin is
+    /// not effective, and the same chain is once the root is human-backed.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_delegation_rooted_in_a_model_backed_admin_is_not_effective(pool: sqlx::PgPool) {
+        let seeded = seed(&pool, "ag3-delegation-root").await;
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES($1,'model-admin','worker-a',$2,now()+interval '1 hour',
+                      'company_agent',$3,'company_agent',$4)"#,
+        )
+        .bind(seeded.company_id)
+        .bind(SCOPE_TASKS)
+        .bind(seeded.model_admin)
+        .bind(seeded.worker)
+        .execute(&pool)
+        .await
+        .expect("seed delegation rooted in the model-backed admin");
+        let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+
+        async fn observe(
+            pool: &sqlx::PgPool,
+            state: &ConsoleState,
+            company_id: Uuid,
+        ) -> (Value, i64, Value) {
+            let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+                .await
+                .expect("tenant transaction");
+            let governance =
+                governance_context_tx(&mut tx, company_id, "worker-a", SCOPE_TASKS, None)
+                    .await
+                    .expect("governance projection");
+            let alerts: i64 =
+                sqlx::query_scalar("SELECT company_delegation_expiry_alert_sweep($1)")
+                    .bind(company_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .expect("expiry sweep");
+            tx.rollback().await.expect("discard sweep side effects");
+            let listed = list_delegations(
+                State(state.clone()),
+                Path(company_id),
+                Query(LifecycleListQuery::default()),
+            )
+            .await
+            .expect("list delegations")
+            .0;
+            (
+                governance["delegation"].clone(),
+                alerts,
+                listed["delegations"][0].clone(),
+            )
+        }
+
+        let (delegation, alerts, listed) = observe(&pool, &state, seeded.company_id).await;
+        assert_eq!(
+            delegation["mode"], "unscoped_bearer",
+            "company_active_delegation must not honour a model-backed root grantor: {delegation}"
+        );
+        assert_eq!(
+            alerts, 0,
+            "the expiry sweep alerts only on effective chains"
+        );
+        assert_eq!(
+            listed["effective"],
+            json!(false),
+            "the delegation list must agree with company_active_delegation: {listed}"
+        );
+
+        clear_adapter(&pool, seeded.model_admin).await;
+        let (delegation, alerts, listed) = observe(&pool, &state, seeded.company_id).await;
+        assert_eq!(delegation["mode"], "delegated", "{delegation}");
+        assert_eq!(delegation["grantor"], "model-admin");
+        assert!(alerts >= 1, "a human-rooted chain inside the window alerts");
+        assert_eq!(listed["effective"], json!(true), "{listed}");
+    }
+
+    /// The definer routines that re-check the acting principal by id refuse a
+    /// model-backed admin with SQLSTATE 42501, and accept the same call once the
+    /// admin is human-backed.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn definer_routines_refuse_a_model_backed_actor(pool: sqlx::PgPool) {
+        let seeded = seed(&pool, "ag3-definer-routines").await;
+
+        async fn attempts(
+            pool: &sqlx::PgPool,
+            seeded: &Seeded,
+        ) -> Vec<(&'static str, Result<(), sqlx::Error>)> {
+            let grant = sqlx::query(
+                "SELECT * FROM company_delegation_grant($1,'model-admin','worker-a','company_os:memory',1,'{}'::jsonb,'company_agent',$2,'company_agent',$3)",
+            )
+            .bind(seeded.company_id)
+            .bind(seeded.model_admin)
+            .bind(seeded.worker)
+            .execute(pool)
+            .await
+            .map(drop);
+            let policy = sqlx::query("SELECT company_work_package_policy_set($1,$2,true,NULL)")
+                .bind(seeded.company_id)
+                .bind(seeded.model_admin)
+                .execute(pool)
+                .await
+                .map(drop);
+            let warning_window =
+                sqlx::query("SELECT company_delegation_expiry_warning_window_set($1,$2,3600,true)")
+                    .bind(seeded.company_id)
+                    .bind(seeded.model_admin)
+                    .execute(pool)
+                    .await
+                    .map(drop);
+            let role = sqlx::query("SELECT company_agent_role_set($1,$2,$3,'admin')")
+                .bind(seeded.company_id)
+                .bind(seeded.model_admin)
+                .bind(seeded.worker)
+                .execute(pool)
+                .await
+                .map(drop);
+            vec![
+                ("company_delegation_grant", grant),
+                ("company_work_package_policy_set", policy),
+                (
+                    "company_delegation_expiry_warning_window_set",
+                    warning_window,
+                ),
+                ("company_agent_role_set", role),
+            ]
+        }
+
+        for (routine, result) in attempts(&pool, &seeded).await {
+            assert_eq!(
+                sql_state(&result).as_deref(),
+                Some("42501"),
+                "{routine} must refuse a model-backed admin, got {result:?}"
+            );
+        }
+
+        clear_adapter(&pool, seeded.model_admin).await;
+        for (routine, result) in attempts(&pool, &seeded).await {
+            assert!(
+                result.is_ok(),
+                "{routine} must accept the same admin once human-backed, got {result:?}"
+            );
+        }
+        let promoted: String = sqlx::query_scalar("SELECT role FROM company_agents WHERE id=$1")
+            .bind(seeded.worker)
+            .fetch_one(&pool)
+            .await
+            .expect("read promoted role");
+        assert_eq!(promoted, "admin");
+    }
 }
 
 #[cfg(test)]

@@ -1150,7 +1150,15 @@ async fn patch_agent(
         if let Err(error) = tx.rollback().await {
             tracing::warn!(%company_id, %agent_id, %error, "agent revision refusal rollback failed");
         }
-        record_agent_revision_refusal(pool, company_id, agent_id, &actor, &governance).await;
+        record_agent_update_refusal(
+            pool,
+            company_id,
+            agent_id,
+            &actor,
+            &governance,
+            "stale_agent_revision",
+        )
+        .await;
         return Err((StatusCode::CONFLICT, Json(refusal)));
     }
 
@@ -1270,6 +1278,35 @@ async fn patch_agent(
                 ));
             }
         }
+    }
+
+    // A model-backed owner/admin holds no authority (review finding AG-3).
+    // Clearing its adapter would hand it owner/admin standing without
+    // company_agent_role_set re-checking the caller, and the privileged-role
+    // trigger refuses that write from the runtime role. The supported path is
+    // to clear the adapter under a non-privileged role, then promote.
+    if current.adapter_type.is_some()
+        && adapter_type.is_none()
+        && matches!(role.to_ascii_lowercase().as_str(), "owner" | "admin")
+    {
+        let refusal = json!({
+            "error": "clearing adapter_type on an owner/admin agent grants authority; give it a non-privileged role first, then promote it",
+            "code": "privileged_adapter_clear_requires_promotion",
+            "reason_code": "privileged_adapter_clear_requires_promotion",
+        });
+        if let Err(error) = tx.rollback().await {
+            tracing::warn!(%company_id, %agent_id, %error, "agent adapter refusal rollback failed");
+        }
+        record_agent_update_refusal(
+            pool,
+            company_id,
+            agent_id,
+            &actor,
+            &governance,
+            "privileged_adapter_clear_requires_promotion",
+        )
+        .await;
+        return Err((StatusCode::CONFLICT, Json(refusal)));
     }
 
     let mut adapter_config = current.adapter_config.clone();
@@ -1395,23 +1432,24 @@ async fn patch_agent(
     Ok(Json(json!({ "agent": row })))
 }
 
-async fn record_agent_revision_refusal(
+async fn record_agent_update_refusal(
     pool: &PgPool,
     company_id: Uuid,
     agent_id: Uuid,
     actor: &str,
     governance: &Value,
+    reason_code: &str,
 ) {
     let result = async {
         let mut tx = pool
             .begin()
             .await
-            .map_err(|error| db_err("agent revision refusal", error))?;
+            .map_err(|error| db_err("agent update refusal", error))?;
         sqlx::query("SELECT company_set_tenant_context($1)")
             .bind(company_id)
             .execute(&mut *tx)
             .await
-            .map_err(|error| db_err("agent revision refusal tenant context", error))?;
+            .map_err(|error| db_err("agent update refusal tenant context", error))?;
         super::tool_catalog::record_governed_receipt_tx(
             &mut tx,
             company_id,
@@ -1419,17 +1457,17 @@ async fn record_agent_revision_refusal(
             "company_agent_update_refused",
             "company_agent",
             &agent_id.to_string(),
-            json!({ "reason_code": "stale_agent_revision" }),
+            json!({ "reason_code": reason_code }),
             governance,
         )
         .await?;
         tx.commit()
             .await
-            .map_err(|error| db_err("agent revision refusal commit", error))
+            .map_err(|error| db_err("agent update refusal commit", error))
     }
     .await;
     if let Err((status, _)) = result {
-        tracing::warn!(%company_id, %agent_id, %status, "agent revision refusal receipt failed");
+        tracing::warn!(%company_id, %agent_id, %status, %reason_code, "agent update refusal receipt failed");
     }
 }
 
@@ -2671,6 +2709,114 @@ mod authority_lifecycle_tests {
             platform_authority: false,
         };
         (state, company_id, token, admission)
+    }
+
+    /// Review finding AG-3: clearing adapter_type on a model-backed admin would
+    /// grant it owner/admin authority without company_agent_role_set. The edit
+    /// is refused with a receipt; clearing it under a non-privileged role and
+    /// then promoting through the role path reaches the same end state. The
+    /// privileged-role trigger refuses the same write from the runtime role.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn clearing_a_model_backed_admins_adapter_requires_the_promotion_path(pool: PgPool) {
+        let (state, company_id, token, admission) = builder_fixture(&pool).await;
+        let seed_model_admin = |name: &'static str| {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO company_agents(company_id,name,role,status,adapter_type) VALUES($1,$2,'admin','active','claude_code') RETURNING id",
+            )
+            .bind(company_id)
+            .bind(name)
+            .fetch_one(&pool)
+        };
+        let agent_id = seed_model_admin("model-admin").await.unwrap();
+        let patch = |body: PatchAgentBody| {
+            patch_agent(
+                State(state.clone()),
+                principal_headers(&token, company_id),
+                Path((company_id, agent_id)),
+                Extension(admission.clone()),
+                Json(body),
+            )
+        };
+        let stored = || {
+            sqlx::query_as::<_, (String, Option<String>)>(
+                "SELECT role,adapter_type FROM company_agents WHERE id=$1",
+            )
+            .bind(agent_id)
+            .fetch_one(&pool)
+        };
+
+        let refused = patch(PatchAgentBody {
+            adapter_type: Some(Value::Null),
+            ..PatchAgentBody::default()
+        })
+        .await
+        .expect_err("clearing a model-backed admin's adapter must not grant authority");
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert_eq!(
+            refused.1 .0["reason_code"],
+            "privileged_adapter_clear_requires_promotion"
+        );
+        assert_eq!(
+            stored().await.unwrap(),
+            ("admin".to_string(), Some("claude_code".to_string()))
+        );
+        let receipt: String = sqlx::query_scalar("SELECT payload->>'reason_code' FROM governance_events WHERE company_id=$1 AND action='company_agent_update_refused' AND subject_id=$2")
+            .bind(company_id).bind(agent_id.to_string()).fetch_one(&pool).await.unwrap();
+        assert_eq!(receipt, "privileged_adapter_clear_requires_promotion");
+
+        // Positive control: the same clear under a non-privileged role passes,
+        // and the promotion then goes through company_agent_role_set.
+        patch(PatchAgentBody {
+            role: Some("worker".into()),
+            adapter_type: Some(Value::Null),
+            ..PatchAgentBody::default()
+        })
+        .await
+        .expect("clear the adapter while the agent holds a non-privileged role");
+        patch(PatchAgentBody {
+            role: Some("admin".into()),
+            ..PatchAgentBody::default()
+        })
+        .await
+        .expect("promote the human-backed agent through the role path");
+        assert_eq!(stored().await.unwrap(), ("admin".to_string(), None));
+
+        // The database refuses the same shortcut from the runtime role.
+        let other_id = seed_model_admin("model-admin-2").await.unwrap();
+        let runtime_clear = |sql: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let mut tx = pool.begin().await.unwrap();
+                sqlx::query("SELECT company_set_tenant_context($1)")
+                    .bind(company_id)
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                sqlx::query("SET LOCAL ROLE hsm_company_runtime")
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                let result = sqlx::query(sql).bind(other_id).execute(&mut *tx).await;
+                tx.rollback().await.unwrap();
+                result
+            }
+        };
+        let error = runtime_clear("UPDATE company_agents SET adapter_type=NULL WHERE id=$1")
+            .await
+            .expect_err("the runtime role must not rebind a model-backed admin");
+        assert_eq!(
+            error
+                .as_database_error()
+                .and_then(|error| error.code().map(|code| code.to_string()))
+                .as_deref(),
+            Some("42501"),
+            "{error}"
+        );
+        let demoted =
+            runtime_clear("UPDATE company_agents SET role='worker',adapter_type=NULL WHERE id=$1")
+                .await
+                .expect("the runtime role may clear the adapter while demoting");
+        assert_eq!(demoted.rows_affected(), 1);
     }
 
     #[sqlx::test(migrations = "./migrations")]

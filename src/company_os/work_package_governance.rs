@@ -352,8 +352,14 @@ async fn classify_actor_tx(
     company_id: Uuid,
     actor: &str,
 ) -> Result<Value, sqlx::Error> {
+    // `model_backed` records whether an adapter drives the agent, not which one:
+    // a model-backed agent holds no owner/admin authority whatever its role says
+    // (review finding AG-3), and turn contexts derive their scopes from this
+    // projection. It is also compared when a sealed continuation resumes, so
+    // wiring or unwiring an adapter in between invalidates the continuation.
     if let Some(row) = sqlx::query(
-        "SELECT id, role, status FROM company_agents WHERE company_id = $1 AND name = $2",
+        r#"SELECT id, role, status, adapter_type IS NOT NULL AS model_backed
+           FROM company_agents WHERE company_id = $1 AND name = $2"#,
     )
     .bind(company_id)
     .bind(actor)
@@ -366,6 +372,7 @@ async fn classify_actor_tx(
             "agent_id": row.get::<Uuid, _>("id"),
             "role": row.get::<String, _>("role"),
             "status": row.get::<String, _>("status"),
+            "model_backed": row.get::<bool, _>("model_backed"),
         }));
     }
     if let Some(row) = sqlx::query(
