@@ -255,6 +255,15 @@ async fn load_policy_snapshot(
         }
         None => super::spend_identity::MonthlyAgentSpend::default(),
     };
+    // NULL or non-positive budgets inherit the company/platform default, so a
+    // claim is never admitted against an uncapped agent.
+    let agent_cap = match agent.as_ref() {
+        Some(agent) => Some(
+            super::spend_identity::effective_agent_monthly_cap_cents(pool, company_id, agent)
+                .await?,
+        ),
+        None => None,
+    };
 
     Ok(PolicySnapshot {
         configured: policy.is_some(),
@@ -278,9 +287,7 @@ async fn load_policy_snapshot(
             .map(|agent| agent.name.clone())
             .unwrap_or_else(|| agent_ref.to_string()),
         agent_exists: agent.is_some(),
-        agent_monthly_budget_cents: agent
-            .as_ref()
-            .and_then(|agent| agent.budget_monthly_cents.map(i64::from)),
+        agent_monthly_budget_cents: agent_cap.map(|cap| cap.cents),
         agent_monthly_spend_cents: agent_spend.spend_cents,
         unresolved_agent_spend_events: agent_spend.unresolved_events,
         unresolved_agent_spend_cents: agent_spend.unresolved_cents,
