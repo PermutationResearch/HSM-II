@@ -427,9 +427,19 @@ impl EditTool {
             ));
         }
 
-        if !content.contains(old_string) {
+        let occurrences = count_occurrences(&content, old_string);
+        if occurrences == 0 {
             return Err(format!(
                 "Old string not found in file: '{}'",
+                old_string.chars().take(50).collect::<String>()
+            ));
+        }
+        // The digest proves the file is the one that was read; uniqueness
+        // proves the edit lands where the model meant it to.
+        if occurrences > 1 {
+            return Err(format!(
+                "old_string matches {occurrences} locations in the file; include enough \
+                 surrounding text that it matches exactly one: '{}'",
                 old_string.chars().take(50).collect::<String>()
             ));
         }
@@ -467,6 +477,25 @@ impl EditTool {
             new_file_digest,
         })
     }
+}
+
+/// Counts occurrences of `needle`, including overlapping ones, so that an
+/// ambiguous target such as `aa` in `aaa` is not mistaken for a unique one.
+fn count_occurrences(haystack: &str, needle: &str) -> usize {
+    if needle.is_empty() {
+        return 0;
+    }
+    let mut count = 0;
+    let mut start = 0;
+    while let Some(found) = haystack[start..].find(needle) {
+        count += 1;
+        let at = start + found;
+        start = at + haystack[at..].chars().next().map_or(1, char::len_utf8);
+        if start > haystack.len() {
+            break;
+        }
+    }
+    count
 }
 
 #[async_trait::async_trait]
@@ -715,6 +744,47 @@ mod tests {
             read.metadata.unwrap()["read_receipt"]["file_digest"],
             hsm_hashline::file_digest(bytes)
         );
+    }
+
+    #[tokio::test]
+    async fn ambiguous_old_string_is_refused_and_leaves_the_file_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = "[a]\nenabled = false\n\n[b]\nenabled = false\n";
+        std::fs::write(&path, original).unwrap();
+        let read = ReadTool.execute(json!({"path": path})).await;
+        assert!(read.success, "{read:?}");
+        let digest = read.metadata.unwrap()["read_receipt"]["file_digest"].clone();
+
+        let result = EditTool
+            .execute(json!({
+                "path": path,
+                "old_string": "enabled = false",
+                "new_string": "enabled = true",
+                "expected_file_digest": digest,
+            }))
+            .await;
+        assert!(
+            !result.success,
+            "an ambiguous edit must be refused: {result:?}"
+        );
+        assert!(
+            result
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("2 locations"),
+            "{result:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn occurrence_count_includes_overlapping_matches() {
+        assert_eq!(super::count_occurrences("aaa", "aa"), 2);
+        assert_eq!(super::count_occurrences("règle règle", "règle"), 2);
+        assert_eq!(super::count_occurrences("abc", "d"), 0);
+        assert_eq!(super::count_occurrences("abc", ""), 0);
     }
 
     #[tokio::test]

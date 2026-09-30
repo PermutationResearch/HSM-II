@@ -839,7 +839,9 @@ async fn typed_prompt_decision_refuses_execution_before_durable_tool_admission()
 
     let outcome = agent.prompt("double").await.unwrap().result().await;
     assert_eq!(
-        outcome.expect("a policy refusal is an observation, not a turn failure").final_message,
+        outcome
+            .expect("a policy refusal is an observation, not a turn failure")
+            .final_message,
         "I need approval before doubling."
     );
     assert!(journal.admissions.lock().unwrap().is_empty());
@@ -851,12 +853,26 @@ async fn typed_prompt_decision_refuses_execution_before_durable_tool_admission()
         .iter()
         .find(|message| message.tool_call_id.as_deref() == Some("prompt-1"))
         .expect("the refused call receives a tool result");
-    assert!(refusal.content.contains("was not executed"), "{}", refusal.content);
-    assert!(refusal.content.contains("approval_required"), "{}", refusal.content);
-    assert!(refusal.content.contains("approval-1"), "{}", refusal.content);
+    assert!(
+        refusal.content.contains("was not executed"),
+        "{}",
+        refusal.content
+    );
+    assert!(
+        refusal.content.contains("approval_required"),
+        "{}",
+        refusal.content
+    );
+    assert!(
+        refusal.content.contains("approval-1"),
+        "{}",
+        refusal.content
+    );
 }
 
-fn truncated(response: Result<ChatResponse, TransportError>) -> Result<ChatResponse, TransportError> {
+fn truncated(
+    response: Result<ChatResponse, TransportError>,
+) -> Result<ChatResponse, TransportError> {
     response.map(|response| ChatResponse {
         output_truncated: true,
         ..response
@@ -869,9 +885,17 @@ async fn a_truncated_final_answer_is_marked_instead_of_passing_as_complete() {
     let (agent, _events) =
         spawn_agent(executor(provider, RecoveryCapability::ReconcileOnly)).unwrap();
 
-    let result = agent.prompt("steps?").await.unwrap().result().await.unwrap();
+    let result = agent
+        .prompt("steps?")
+        .await
+        .unwrap()
+        .result()
+        .await
+        .unwrap();
     assert!(
-        result.final_message.starts_with("The three steps are: first"),
+        result
+            .final_message
+            .starts_with("The three steps are: first"),
         "{}",
         result.final_message
     );
@@ -895,7 +919,13 @@ async fn tool_calls_from_a_truncated_response_are_not_admitted() {
         .tool_journal(journal.clone());
     let (agent, _events) = spawn_agent(executor).unwrap();
 
-    let result = agent.prompt("double").await.unwrap().result().await.unwrap();
+    let result = agent
+        .prompt("double")
+        .await
+        .unwrap()
+        .result()
+        .await
+        .unwrap();
     assert_eq!(result.final_message, "retrying later");
     assert!(
         journal.admissions.lock().unwrap().is_empty(),
@@ -907,8 +937,16 @@ async fn tool_calls_from_a_truncated_response_are_not_admitted() {
         .iter()
         .find(|message| message.tool_call_id.as_deref() == Some("cut-1"))
         .expect("the cut-off call receives a tool result");
-    assert!(refusal.content.contains("was not executed"), "{}", refusal.content);
-    assert!(refusal.content.contains("output-token limit"), "{}", refusal.content);
+    assert!(
+        refusal.content.contains("was not executed"),
+        "{}",
+        refusal.content
+    );
+    assert!(
+        refusal.content.contains("output-token limit"),
+        "{}",
+        refusal.content
+    );
 }
 
 #[tokio::test]
@@ -923,7 +961,11 @@ async fn typed_deny_decision_is_returned_to_the_model_without_admission() {
         .tools(tools)
         .tool_journal(journal.clone())
         .tool_policy(|name: &str, _arguments: &serde_json::Value| {
-            ToolPolicyDecision::deny("test.run_contract", "tool_denied", format!("{name} is denied"))
+            ToolPolicyDecision::deny(
+                "test.run_contract",
+                "tool_denied",
+                format!("{name} is denied"),
+            )
         });
     let (agent, _events) = spawn_agent(executor).unwrap();
 
@@ -936,8 +978,16 @@ async fn typed_deny_decision_is_returned_to_the_model_without_admission() {
         .iter()
         .find(|message| message.tool_call_id.as_deref() == Some("deny-1"))
         .expect("the refused call receives a tool result");
-    assert!(refusal.content.contains("policy decision `deny`"), "{}", refusal.content);
-    assert!(refusal.content.contains("Do not retry"), "{}", refusal.content);
+    assert!(
+        refusal.content.contains("policy decision `deny`"),
+        "{}",
+        refusal.content
+    );
+    assert!(
+        refusal.content.contains("Do not retry"),
+        "{}",
+        refusal.content
+    );
 }
 
 #[tokio::test]

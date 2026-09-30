@@ -5955,14 +5955,15 @@ mod tests {
                 idempotency_key: Some("env-set-private-idempotency".into()),
             })
             .await;
-        assert!(allowed.output.success, "{:?}", allowed.output.error);
-        assert_eq!(std::env::var(key).as_deref(), Ok(secret_value));
-        assert_eq!(
-            lock_unpoisoned(&registry.shared.task_state)
-                .as_ref()
-                .expect("task state")
-                .mutation_count,
-            1
+        // Approval admits the call, but the tool itself never writes the
+        // process-global host environment: it is shared by every tenant.
+        assert!(
+            !allowed.output.success,
+            "an approved env set must still be refused by the tool"
+        );
+        assert!(
+            std::env::var(key).is_err(),
+            "an approved env set must not mutate the host environment"
         );
 
         let start = tokio::time::timeout(Duration::from_secs(1), async {

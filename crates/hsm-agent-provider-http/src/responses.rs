@@ -559,12 +559,14 @@ mod tests {
     #[test]
     fn incomplete_at_max_output_tokens_is_truncated_in_body_and_stream() {
         let truncated = codec()
-            .decode(br#"{
+            .decode(
+                br#"{
                 "status":"incomplete",
                 "incomplete_details":{"reason":"max_output_tokens"},
                 "output":[{"type":"message","content":[{"type":"output_text","text":"part"}]}],
                 "usage":{"total_tokens":5}
-            }"#)
+            }"#,
+            )
             .unwrap();
         assert!(truncated.output_truncated);
         let complete = codec()
@@ -578,7 +580,10 @@ mod tests {
                 r#"{"response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[]}}"#,
             )
             .unwrap();
-        assert!(events.contains(&ProviderStreamEvent::OutputTruncated), "{events:?}");
+        assert!(
+            events.contains(&ProviderStreamEvent::OutputTruncated),
+            "{events:?}"
+        );
         assert_eq!(
             events.last(),
             Some(&ProviderStreamEvent::Done),

@@ -470,7 +470,10 @@ mod tests {
                 r#"{"delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":16}}"#,
             )
             .unwrap();
-        assert!(events.contains(&ProviderStreamEvent::OutputTruncated), "{events:?}");
+        assert!(
+            events.contains(&ProviderStreamEvent::OutputTruncated),
+            "{events:?}"
+        );
         let events = codec()
             .decode_sse(
                 Some("message_delta"),

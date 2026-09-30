@@ -362,9 +362,15 @@ mod tests {
     #[test]
     fn streamed_length_finish_reason_emits_truncation() {
         let events = codec()
-            .decode_sse(None, r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#)
+            .decode_sse(
+                None,
+                r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#,
+            )
             .unwrap();
-        assert!(events.contains(&ProviderStreamEvent::OutputTruncated), "{events:?}");
+        assert!(
+            events.contains(&ProviderStreamEvent::OutputTruncated),
+            "{events:?}"
+        );
         let events = codec()
             .decode_sse(None, r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#)
             .unwrap();

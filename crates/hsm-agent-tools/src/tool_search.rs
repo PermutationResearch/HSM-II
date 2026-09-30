@@ -586,10 +586,12 @@ mod tests {
         let mut catalog = DeferredCatalog::new(1);
         catalog.complete_server(
             "srv",
-            Ok(["zeta", "alpha", "mid", "kappa", "beta", "omega", "delta", "gamma"]
-                .iter()
-                .map(|name| entry("srv", &format!("{name}_widget"), "widget tool", &[]))
-                .collect()),
+            Ok([
+                "zeta", "alpha", "mid", "kappa", "beta", "omega", "delta", "gamma",
+            ]
+            .iter()
+            .map(|name| entry("srv", &format!("{name}_widget"), "widget tool", &[]))
+            .collect()),
         );
         catalog.search("widget", Some(8)).unwrap();
         let names = catalog
@@ -600,7 +602,10 @@ mod tests {
         let mut sorted = names.clone();
         sorted.sort();
         assert_eq!(names.len(), 8, "all matching tools activate: {names:?}");
-        assert_eq!(names, sorted, "request tool order must not depend on hashing");
+        assert_eq!(
+            names, sorted,
+            "request tool order must not depend on hashing"
+        );
     }
 
     #[test]

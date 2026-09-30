@@ -437,7 +437,10 @@ async fn cancelling_the_turn_stops_a_spawned_tool_instead_of_orphaning_it() {
     let outcome = tokio::time::timeout(Duration::from_secs(5), turn.result())
         .await
         .expect("a cancelled turn resolves");
-    assert!(matches!(outcome, Err(hsm_agent_core::AgentError::Cancelled)));
+    assert!(matches!(
+        outcome,
+        Err(hsm_agent_core::AgentError::Cancelled)
+    ));
     tokio::time::timeout(Duration::from_secs(5), dropped.notified())
         .await
         .expect("the in-flight tool must be aborted with its turn, not left running");

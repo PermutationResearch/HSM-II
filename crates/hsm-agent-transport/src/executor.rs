@@ -1171,51 +1171,51 @@ where
                                     )
                                     .with_tool_policy(decision)
                                 } else {
-                                match self
-                                    .tool_journal
-                                    .as_ref()
-                                    .expect("registered tools checked above")
-                                    .admit(events.session_id(), self.turn, &call, &self.trace)
-                                    .await
-                                    .map_err(|error| {
-                                        AgentError::Turn(format!(
-                                            "tool admission could not be journaled: {error}"
-                                        ))
-                                    })? {
-                                    ToolAdmission::Execute => {
-                                        let (mut result, detached) = execute_or_detach(
-                                            self.detach_host.clone(),
-                                            self.turn,
-                                            Arc::clone(tool),
-                                            input,
-                                            events.session_id().to_owned(),
-                                            &call,
-                                        )
-                                        .await;
-                                        if detached {
-                                            drop(events.emit_lazy(
-                                                AgentEventKind::ToolResult,
-                                                || {
-                                                    serde_json::json!({
-                                                        "call_id": call.id,
-                                                        "name": call.name,
-                                                        "status": "detached",
-                                                        "detached": true,
-                                                    })
-                                                },
-                                            ));
-                                        }
-                                        result.tool_policy =
-                                            Some(match result.tool_policy.take() {
-                                                Some(registry_decision) => {
-                                                    ToolPolicyDecision::compose([
-                                                        decision.clone(),
-                                                        registry_decision,
-                                                    ])
-                                                }
-                                                None => decision.clone(),
-                                            });
-                                        self.tool_journal
+                                    match self
+                                        .tool_journal
+                                        .as_ref()
+                                        .expect("registered tools checked above")
+                                        .admit(events.session_id(), self.turn, &call, &self.trace)
+                                        .await
+                                        .map_err(|error| {
+                                            AgentError::Turn(format!(
+                                                "tool admission could not be journaled: {error}"
+                                            ))
+                                        })? {
+                                        ToolAdmission::Execute => {
+                                            let (mut result, detached) = execute_or_detach(
+                                                self.detach_host.clone(),
+                                                self.turn,
+                                                Arc::clone(tool),
+                                                input,
+                                                events.session_id().to_owned(),
+                                                &call,
+                                            )
+                                            .await;
+                                            if detached {
+                                                drop(events.emit_lazy(
+                                                    AgentEventKind::ToolResult,
+                                                    || {
+                                                        serde_json::json!({
+                                                            "call_id": call.id,
+                                                            "name": call.name,
+                                                            "status": "detached",
+                                                            "detached": true,
+                                                        })
+                                                    },
+                                                ));
+                                            }
+                                            result.tool_policy =
+                                                Some(match result.tool_policy.take() {
+                                                    Some(registry_decision) => {
+                                                        ToolPolicyDecision::compose([
+                                                            decision.clone(),
+                                                            registry_decision,
+                                                        ])
+                                                    }
+                                                    None => decision.clone(),
+                                                });
+                                            self.tool_journal
                                         .as_ref()
                                         .expect("registered tools checked above")
                                         .complete(
@@ -1231,22 +1231,22 @@ where
                                                 "tool result could not be journaled after execution: {error}"
                                             ))
                                         })?;
-                                        if let Some(store) = self.spill_store.as_ref() {
-                                            let spilled = spill_tool_result(
-                                                Arc::clone(store),
-                                                events.session_id(),
-                                                self.turn,
-                                                &call.id,
-                                                &result.output,
-                                                self.spill_preview_bytes,
-                                            )
-                                            .await
-                                            .map_err(|error| {
-                                                AgentError::ReconciliationRequired(format!(
+                                            if let Some(store) = self.spill_store.as_ref() {
+                                                let spilled = spill_tool_result(
+                                                    Arc::clone(store),
+                                                    events.session_id(),
+                                                    self.turn,
+                                                    &call.id,
+                                                    &result.output,
+                                                    self.spill_preview_bytes,
+                                                )
+                                                .await
+                                                .map_err(|error| {
+                                                    AgentError::ReconciliationRequired(format!(
                                                 "tool result spill could not be persisted: {error}"
                                             ))
-                                            })?;
-                                            let observation = PendingObservationProjection::from_spilled_with_reducer(
+                                                })?;
+                                                let observation = PendingObservationProjection::from_spilled_with_reducer(
                                                 self.observation_projection_policy,
                                                 result.output.clone(),
                                                 &spilled,
@@ -1254,22 +1254,22 @@ where
                                                 self.evidence_reducer.as_deref(),
                                             )
                                             .await;
-                                            let compact = observation.compact_text().to_owned();
-                                            pending_observations
-                                                .insert(call.id.clone(), observation);
-                                            ToolExecution {
-                                                output: compact,
-                                                ..result
+                                                let compact = observation.compact_text().to_owned();
+                                                pending_observations
+                                                    .insert(call.id.clone(), observation);
+                                                ToolExecution {
+                                                    output: compact,
+                                                    ..result
+                                                }
+                                            } else {
+                                                result
                                             }
-                                        } else {
-                                            result
+                                        }
+                                        ToolAdmission::Replay(result) => result,
+                                        ToolAdmission::ReconciliationRequired(reason) => {
+                                            return Err(AgentError::ReconciliationRequired(reason));
                                         }
                                     }
-                                    ToolAdmission::Replay(result) => result,
-                                    ToolAdmission::ReconciliationRequired(reason) => {
-                                        return Err(AgentError::ReconciliationRequired(reason));
-                                    }
-                                }
                                 }
                             }
                             Err(error) => hsm_agent_tools::ToolExecution::error(format!(
@@ -1506,7 +1506,9 @@ struct AbortOnDrop(Option<tokio::task::JoinHandle<ToolExecution>>);
 
 impl AbortOnDrop {
     fn handle_mut(&mut self) -> &mut tokio::task::JoinHandle<ToolExecution> {
-        self.0.as_mut().expect("the handle is present until released")
+        self.0
+            .as_mut()
+            .expect("the handle is present until released")
     }
 
     fn release(mut self) -> tokio::task::JoinHandle<ToolExecution> {

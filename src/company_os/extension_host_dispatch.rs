@@ -25,7 +25,9 @@ const SESSION_CAPABILITY: &str = "session:read";
 const UI_CAPABILITY: &str = "ui:prompt";
 const EVENT_CAPABILITY: &str = "event:bus";
 const SANDBOX_TOOL_NAME: &str = "company_sandbox_exec";
-const EXTENSION_SANDBOX_IMAGE: &str = "alpine:latest";
+// A fixed release tag, matching the agent bash sandbox: `latest` moves under
+// the host without review, so the same extension grant would run new code.
+const EXTENSION_SANDBOX_IMAGE: &str = "alpine:3.20";
 const EXTENSION_SANDBOX_TIMEOUT_MS: u64 = 30_000;
 const EXTENSION_SANDBOX_MAX_OUTPUT_BYTES: usize = 128 * 1024;
 const MAX_HTTP_RESPONSE_BYTES: usize = 256 * 1024;

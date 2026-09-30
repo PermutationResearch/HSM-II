@@ -107,6 +107,23 @@ pub fn apply_sealed_env_tokio(cmd: &mut tokio::process::Command) {
     }
 }
 
+/// The sealed allowlist as `(name, value)` strings, in a stable order. This is
+/// the only environment an agent may observe: it matches what a sealed child
+/// process receives and never includes the host's secrets.
+pub fn sealed_env_pairs() -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = minimal_env_pairs()
+        .into_iter()
+        .map(|(name, value)| {
+            (
+                name.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    pairs.sort();
+    pairs
+}
+
 /// One-time warning when falling back to host `bash` without Docker isolation.
 pub fn warn_host_bash_unsafe_once() {
     static ONCE: std::sync::Once = std::sync::Once::new();
