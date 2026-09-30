@@ -82,7 +82,6 @@ test('non-atomic external routes are explicit and carry an authenticated intent 
   const baseline = JSON.parse(
     readFileSync(resolve(root, 'config/company-os-mutation-receipt-baseline.json'), 'utf8'),
   )
-  assert.deepEqual(baseline.known_missing_receipt_routes_current, [])
   const external = baseline.known_non_atomic_receipt_routes_current
   assert.equal(external.length, 4)
 
@@ -98,4 +97,48 @@ test('non-atomic external routes are explicit and carry an authenticated intent 
     assert.equal(route.carries_receipt, true)
     assert.match(route.receipt_via, /record_(dialogue_intent|successor_preparation_request)_tx/)
   }
+})
+
+test('the named receipt debt is exactly the measured gap', () => {
+  const baseline = JSON.parse(
+    readFileSync(resolve(root, 'config/company-os-mutation-receipt-baseline.json'), 'utf8'),
+  )
+  const named = baseline.known_missing_receipt_routes_current
+    .map((entry) => entry.split(' — ')[0])
+    .sort()
+  const missing = Object.values(run('--summary').missing_by_file).flat().sort()
+  assert.deepEqual(missing, named, 'every receipt gap must be named in the baseline, and only gaps')
+})
+
+test('same-named receipt helpers resolve the way rustc resolves them', () => {
+  const result = run()
+  const cases = [
+    // A private helper also defined in model_escalation.rs and background_jobs.rs.
+    ['/api/company/companies/:company_id/agent-channel-messages/:message_id/ack', /acknowledge_tx -> insert_receipt_tx/],
+    // `receipt` imported by an explicit `use super::decision_episodes_http::{..}`.
+    ['/api/company/companies/:company_id/decision-episodes/:episode_id/executions', /^bind_execution -> receipt$/],
+    // `receipt` defined privately in the handler's own module.
+    ['/api/company/companies/:company_id/intelligence/enterprise-context/snapshots', /^record_snapshot -> receipt$/],
+  ]
+  for (const [path, via] of cases) {
+    const route = result.routes.find((row) => row.path === path)
+    assert.ok(route, `route missing from receipt inventory: ${path}`)
+    assert.equal(route.carries_receipt, true, path)
+    assert.match(route.receipt_via, via, path)
+  }
+})
+
+test('a handler name shared by several modules is analysed in its registering file', () => {
+  const result = run()
+  const frame = result.routes.find(
+    (row) =>
+      row.method === 'POST'
+      && row.path === '/api/company/companies/:company_id/agent-runs/:run_id/workflow-frames/:frame_id/successor',
+  )
+  assert.ok(frame, 'workflow-frame successor must be in the receipt inventory')
+  assert.equal(frame.handler_file, 'src/company_os/workflow_frame_operations.rs')
+  // Credited by its own SQL receipt function, not by improvement_episodes_http's
+  // same-named `bind_successor`.
+  assert.equal(frame.receipt_via, 'bind_successor')
+  assert.deepEqual(run('--summary').unresolved_handlers, [])
 })

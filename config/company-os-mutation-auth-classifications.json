@@ -893,6 +893,30 @@
     },
     {
       "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/principal-exchange",
+      "handler": "exchange_principal",
+      "classification": "specialized_auth",
+      "reason": "Principal exchange mints the human's company principal token, so the caller cannot present that token first; specialized_or_bootstrap_mutation skips the pre-handler principal gate for /human-access/ paths for exactly this reason. The handler authenticates the registered device's signed request with verify_device_request_tx inside its own transaction, row-locks the active device authorization joined to an active membership and identity, issues the token through the SECURITY DEFINER company_human_principal_token_issue, and appends a human_device_principal_exchanged governance receipt before commit.",
+      "evidence": [
+        "verify_device_request_tx(",
+        "company_human_principal_token_issue(",
+        "human_device_principal_exchanged"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/proxy-refusals",
+      "handler": "record_proxy_refusal",
+      "classification": "specialized_auth",
+      "reason": "The Console proxy reports a refusal it observed, often precisely because the device holds no company authority, so no principal can be required. The handler accepts only the closed PROXY_REFUSAL_CODES set and a bounded path, authenticates the registered device's signature over a canonical proof body with verify_device_request_tx inside its transaction, and writes one external-origin console_proxy_refused governance receipt. It grants nothing and mutates nothing but that receipt.",
+      "evidence": [
+        "verify_device_request_tx(",
+        "PROXY_REFUSAL_CODES",
+        "console_proxy_refused"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/investor-demo/trials",
       "handler": "create_trial",
       "classification": "specialized_auth",

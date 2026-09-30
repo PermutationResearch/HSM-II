@@ -116,6 +116,64 @@ function functions(source) {
   return out
 }
 
+// Byte ranges of `impl`/`trait` bodies. A function defined inside one is an
+// associated function or method: Rust never resolves an unqualified `name(`
+// call to it, so file-local resolution below must not either. `-> impl Trait {`
+// return types also open a range here; that only hides functions nested in
+// such a body, which errs toward "no receipt".
+function implRanges(source) {
+  const ranges = []
+  for (const match of source.matchAll(/\b(?:impl|trait)\b[^{;]*\{/g)) {
+    const bodyStart = match.index + match[0].length - 1
+    const body = balancedSlice(source, bodyStart, '{', '}')
+    if (body) ranges.push([bodyStart, bodyStart + body.length])
+  }
+  return ranges
+}
+
+// Names a file imports by an explicit `use a::module::{name, other as alias}`
+// or `use a::module::name;`: local name -> { path, name }. Glob and nested
+// brace imports are skipped, so they stay unresolved.
+function useBindings(source) {
+  const out = new Map()
+  const bind = (path, item) => {
+    const parts = item.trim().split(/\s+as\s+/)
+    const name = parts[0].trim()
+    const local = (parts[1] ?? parts[0]).trim()
+    if (/^[a-z_][A-Za-z0-9_]*$/.test(name) && /^[a-z_][A-Za-z0-9_]*$/.test(local)) {
+      out.set(local, out.has(local) ? null : { path, name })
+    }
+  }
+  for (const match of source.matchAll(/\buse\s+([A-Za-z0-9_:]+)::\{([^{}]*)\}\s*;/g)) {
+    const path = match[1].split('::')
+    for (const item of match[2].split(',')) if (item.trim()) bind(path, item)
+  }
+  for (const match of source.matchAll(/\buse\s+([A-Za-z0-9_:]+)::([A-Za-z0-9_]+(?:\s+as\s+[A-Za-z0-9_]+)?)\s*;/g)) {
+    bind(match[1].split('::'), match[2])
+  }
+  return out
+}
+
+// Free functions a same-module unqualified call can name, keyed by name. A
+// name defined more than once at that level stays ambiguous (null).
+function freeFunctions(source) {
+  const impls = implRanges(source)
+  const out = new Map()
+  const pattern =
+    /(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*(?:<[^(]*>)?\s*\(/g
+  for (const match of source.matchAll(pattern)) {
+    if (impls.some(([start, end]) => match.index > start && match.index < end)) continue
+    const params = balancedSlice(source, match.index + match[0].length - 1)
+    if (/^\(\s*(?:&\s*(?:'[A-Za-z_]+\s+)?)?(?:mut\s+)?self\b/.test(params)) continue
+    const bodyStart = source.indexOf('{', match.index + match[0].length)
+    if (bodyStart < 0) continue
+    const body = balancedSlice(source, bodyStart, '{', '}')
+    if (!body) continue
+    out.set(match[1], out.has(match[1]) ? null : { params, body })
+  }
+  return out
+}
+
 // --- receipt-writing SQL functions -----------------------------------------
 // Receipts written from SQL are invisible to a Rust-only scan, and their
 // INSERTs are schema-qualified (INSERT INTO public.governance_events), so a
@@ -202,10 +260,44 @@ function directCalls(body) {
     if (prefix >= 0 && body[prefix] === '.') continue
     calls.push({
       name: match[1],
+      qualifier: pathQualifier(body, match.index),
       argsStart: match.index + match[0].length - 1,
     })
   }
   return calls
+}
+
+// Whether a `use`/call path names the module at `modulePath` (its path under
+// src/, e.g. `company_os/tool_catalog`). `crate`/`super`/`self` are dropped and
+// the remaining segments must be a suffix of the module path, so
+// `crate::tools::registry` never matches `company_os/extensions/registry`.
+function moduleFileMatches(pathSegments, modulePath) {
+  const named = pathSegments.filter((segment) => !['crate', 'super', 'self'].includes(segment))
+  if (named.length === 0 || named.some((segment) => !/^[a-z_][a-z0-9_]*$/.test(segment))) {
+    return false
+  }
+  const suffix = named.join('/')
+  return modulePath === suffix || modulePath.endsWith(`/${suffix}`)
+}
+
+// The `a::b::` path segments written before a call name, outermost first.
+function pathQualifier(body, nameStart) {
+  const segments = []
+  let cursor = nameStart
+  for (;;) {
+    let k = cursor - 1
+    while (k >= 0 && /\s/.test(body[k])) k -= 1
+    if (k < 1 || body[k] !== ':' || body[k - 1] !== ':') break
+    k -= 2
+    while (k >= 0 && /\s/.test(body[k])) k -= 1
+    const end = k + 1
+    while (k >= 0 && /[A-Za-z0-9_]/.test(body[k])) k -= 1
+    const segment = body.slice(k + 1, end)
+    if (!segment) break
+    segments.unshift(segment)
+    cursor = k + 1
+  }
+  return segments
 }
 
 if (process.argv.includes('--self-test')) {
@@ -217,8 +309,54 @@ if (process.argv.includes('--self-test')) {
     pool.begin().await?;
   `).map((call) => call.name)
   const expected = ['rollback', 'record_governed_receipt_tx']
-  const ok = JSON.stringify(calls) === JSON.stringify(expected)
-  process.stdout.write(`${JSON.stringify({ ok, calls, expected })}\n`)
+  const qualifiers = directCalls(
+    'super :: decision_episodes_http::receipt(&mut tx); receipt(&mut tx); Self::receipt(x);',
+  ).map((call) => call.qualifier.join('::'))
+  const expectedQualifiers = ['super::decision_episodes_http', '', 'Self']
+  const imports = Object.fromEntries(
+    useBindings(`
+      use super::decision_episodes_http::{
+          idempotency_key, receipt as decision_receipt,
+      };
+      use crate::company_os::tool_catalog::record_tx;
+      use super::nested::{a::{b}, c};
+      use super::globbed::*;
+    `),
+  )
+  const expectedImports = {
+    idempotency_key: { path: ['super', 'decision_episodes_http'], name: 'idempotency_key' },
+    decision_receipt: { path: ['super', 'decision_episodes_http'], name: 'receipt' },
+    record_tx: { path: ['crate', 'company_os', 'tool_catalog'], name: 'record_tx' },
+  }
+  const modules = [
+    moduleFileMatches(['super', 'decision_episodes_http'], 'company_os/decision_episodes_http'),
+    moduleFileMatches(['crate', 'company_os', 'tool_catalog'], 'company_os/tool_catalog'),
+    moduleFileMatches(['crate', 'tools', 'registry'], 'company_os/extensions/registry'),
+    moduleFileMatches(['super'], 'company_os/decision_episodes_http'),
+  ]
+  const expectedModules = [true, true, false, false]
+  const free = freeFunctions(`
+    fn receipt(tx: &mut Tx) {}
+    impl Store { fn helper(tx: &mut Tx) {} fn get(&self) {} }
+    fn twice() {}
+    fn twice() {}
+  `)
+  const freeShape = {
+    receipt: Boolean(free.get('receipt')),
+    helper: free.has('helper'),
+    get: free.has('get'),
+    twice: free.get('twice'),
+  }
+  const expectedFree = { receipt: true, helper: false, get: false, twice: null }
+  const ok =
+    JSON.stringify(calls) === JSON.stringify(expected)
+    && JSON.stringify(qualifiers) === JSON.stringify(expectedQualifiers)
+    && JSON.stringify(imports) === JSON.stringify(expectedImports)
+    && JSON.stringify(freeShape) === JSON.stringify(expectedFree)
+    && JSON.stringify(modules) === JSON.stringify(expectedModules)
+  process.stdout.write(
+    `${JSON.stringify({ ok, calls, expected, qualifiers, imports, free: freeShape, modules })}\n`,
+  )
   process.exit(ok ? 0 : 1)
 }
 
@@ -226,13 +364,64 @@ const sqlReceiptFunctions = receiptWritingSqlFunctions()
 
 const allFunctions = new Map()
 const ambiguous = new Set()
+// file -> name -> free function (null when the file defines it twice)
+const fileFunctions = new Map()
+// file -> local name -> { module, name } bound by an explicit `use`
+const fileImports = new Map()
+// file -> its module path under src/ (`company_os/tool_catalog`)
+const modulePaths = new Map()
 for (const file of rustFiles(sourceRoot)) {
   const source = productionSource(readFileSync(file, 'utf8'))
   for (const [name, entry] of functions(source)) {
     if (allFunctions.has(name)) ambiguous.add(name)
-    else allFunctions.set(name, { ...entry, file })
+    else allFunctions.set(name, { ...entry, file, name })
   }
+  const local = new Map()
+  for (const [name, entry] of freeFunctions(source)) {
+    local.set(name, entry && { ...entry, file, name })
+  }
+  fileFunctions.set(file, local)
+  fileImports.set(file, useBindings(source))
+  const relativeFile = relative(join(root, 'src'), file)
+  modulePaths.set(
+    file,
+    relativeFile.endsWith('/mod.rs')
+      ? relativeFile.slice(0, -'/mod.rs'.length)
+      : relativeFile.slice(0, -'.rs'.length),
+  )
 }
+
+// Resolve a globally ambiguous name the way rustc would, or refuse. A
+// `module::name(` path names the one file of that module; an unqualified call
+// names the caller file's own free function when it defines exactly one, else
+// the function an explicit `use module::name` binds. Anything else (types,
+// `super::` alone, re-exports, glob imports) stays null.
+function moduleFunction(pathSegments, name) {
+  const candidates = [...modulePaths]
+    .filter(([, modulePath]) => moduleFileMatches(pathSegments, modulePath))
+    .map(([file]) => file)
+  return (candidates.length === 1 && fileFunctions.get(candidates[0])?.get(name)) || null
+}
+
+function resolveAmbiguous(name, qualifier, callerFile) {
+  if (qualifier.length === 0 || (qualifier.length === 1 && qualifier[0] === 'self')) {
+    const local = fileFunctions.get(callerFile)?.get(name)
+    if (local !== undefined) return local
+    if (qualifier.length > 0) return null
+    const imported = fileImports.get(callerFile)?.get(name)
+    return imported ? moduleFunction(imported.path, imported.name) : null
+  }
+  return moduleFunction(qualifier, name)
+}
+
+// The definition a call runs, or null when the scan cannot tell.
+function resolveCall(call, callerFile) {
+  if (!allFunctions.has(call.name)) return null
+  if (!ambiguous.has(call.name)) return allFunctions.get(call.name)
+  return resolveAmbiguous(call.name, call.qualifier, callerFile)
+}
+
+const keyOf = (entry) => `${entry.file}::${entry.name}`
 
 function bodyWritesReceipt(body) {
   if (RECEIPT_RUST.test(body)) return true
@@ -243,20 +432,18 @@ function bodyWritesReceipt(body) {
   return false
 }
 
-function walk(name, depth, seen, trail) {
+function walk(entry, depth, seen, trail) {
   if (depth > MAX_DEPTH) return null
-  if (seen.has(name)) return null
-  seen.add(name)
-  const entry = allFunctions.get(name)
-  if (!entry) return null
-  const here = [...trail, name]
+  if (!entry || seen.has(keyOf(entry))) return null
+  seen.add(keyOf(entry))
+  const here = [...trail, entry.name]
   if (bodyWritesReceipt(entry.body)) return here
   for (const call of directCalls(entry.body)) {
-    const callee = call.name
-    if (callee === name || !allFunctions.has(callee)) continue
-    // Never follow a name with more than one definition: the walk cannot tell
-    // which one runs, and crediting the wrong one is the harmful direction.
-    if (ambiguous.has(callee)) continue
+    // An ambiguous name is followed only when rustc's own resolution rules
+    // pick one definition; otherwise the walk cannot tell which one runs, and
+    // crediting the wrong one is the harmful direction.
+    const callee = resolveCall(call, entry.file)
+    if (!callee || keyOf(callee) === keyOf(entry)) continue
     const args = balancedSlice(entry.body, call.argsStart)
     if (!TX_ARG.test(args) && !reaches(callee, OWNS_TX, depth + 1)) continue
     const found = walk(callee, depth + 1, seen, here)
@@ -265,15 +452,13 @@ function walk(name, depth, seen, trail) {
   return null
 }
 
-function reaches(name, pattern, depth = 0, seen = new Set()) {
-  if (depth > MAX_DEPTH || seen.has(name)) return false
-  seen.add(name)
-  const entry = allFunctions.get(name)
-  if (!entry) return false
+function reaches(entry, pattern, depth = 0, seen = new Set()) {
+  if (!entry || depth > MAX_DEPTH || seen.has(keyOf(entry))) return false
+  seen.add(keyOf(entry))
   if (pattern.test(entry.body)) return true
   for (const call of directCalls(entry.body)) {
-    const callee = call.name
-    if (callee === name || !allFunctions.has(callee) || ambiguous.has(callee)) continue
+    const callee = resolveCall(call, entry.file)
+    if (!callee || keyOf(callee) === keyOf(entry)) continue
     if (reaches(callee, pattern, depth + 1, seen)) return true
   }
   return false
@@ -294,15 +479,25 @@ const classified = new Set(
 )
 
 const analysed = []
+const unresolvedHandlers = []
 for (const row of inventory.routes ?? []) {
   const key = `${row.method} ${row.path}`
   // Classified exceptions are non-mutating or specially authorized by the
   // inventory's own evidence; they owe no DML receipt.
   if (classified.has(key)) continue
   if (!row.handler || !allFunctions.has(row.handler)) continue
-  const handlerOwned = reaches(row.handler, ADMISSION)
+  // A handler name shared by several modules is the definition in the file
+  // that registered the route, never simply the first one scanned.
+  const handler = ambiguous.has(row.handler)
+    ? fileFunctions.get(join(root, row.handler_file ?? row.file))?.get(row.handler)
+    : allFunctions.get(row.handler)
+  if (!handler) {
+    unresolvedHandlers.push(`${key} -> ${row.handler_file ?? row.file}::${row.handler}`)
+    continue
+  }
+  const handlerOwned = reaches(handler, ADMISSION)
   if (!handlerOwned) continue
-  const trail = walk(row.handler, 0, new Set(), [])
+  const trail = walk(handler, 0, new Set(), [])
   analysed.push({
     method: row.method,
     path: row.path,
@@ -330,6 +525,13 @@ const baseline = existsSync(baselinePath)
   ? JSON.parse(readFileSync(baselinePath, 'utf8'))
   : {}
 const ratchetErrors = []
+if (unresolvedHandlers.length > 0) {
+  ratchetErrors.push(
+    `${unresolvedHandlers.length} route handlers share a name with another module and could `
+      + `not be resolved in their registering file, so their receipts cannot be measured: `
+      + unresolvedHandlers.join(', '),
+  )
+}
 if (
   typeof baseline.handler_owned_routes_baseline === 'number'
   && analysed.length !== baseline.handler_owned_routes_baseline
@@ -384,6 +586,7 @@ const output = {
     sql_receipt_functions: sqlReceiptFunctions.size,
   },
   ratchet_errors: ratchetErrors,
+  unresolved_handlers: unresolvedHandlers,
   missing_by_file: Object.fromEntries(
     Object.entries(byFile).sort((a, b) => b[1].length - a[1].length),
   ),
