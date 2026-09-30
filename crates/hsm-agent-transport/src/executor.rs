@@ -976,6 +976,7 @@ where
                     },
                     "message_bytes": response.message.len(),
                     "tool_call_count": response.tool_calls.len(),
+                    "output_truncated": response.output_truncated,
                     "total_tokens": response.total_tokens,
                     "provider_usage": response.provider_usage.clone(),
                     "time_to_first_token_ms": response.time_to_first_token_ms,
@@ -993,8 +994,18 @@ where
             if response.tool_calls.is_empty() {
                 if response.message.is_empty() {
                     return Err(AgentError::Turn(
-                        "provider returned neither assistant content nor tool calls".to_owned(),
+                        if response.output_truncated {
+                            "provider hit its output-token limit before producing any content"
+                        } else {
+                            "provider returned neither assistant content nor tool calls"
+                        }
+                        .to_owned(),
                     ));
+                }
+                let mut response = response;
+                if response.output_truncated {
+                    // A cut-off answer must not pass as a complete one.
+                    response.message.push_str(TRUNCATED_RESPONSE_MARKER);
                 }
                 pending_transcript.push(TranscriptItem::assistant_with_reasoning(
                     response.message.clone(),
@@ -1017,6 +1028,7 @@ where
                 )));
             }
 
+            let response_truncated = response.output_truncated;
             let calls = response.tool_calls;
             pending_messages.push(ChatMessage::assistant_response(
                 response.message.clone(),
@@ -1076,7 +1088,16 @@ where
                     arguments: call.arguments.clone(),
                 });
 
-                let execution = if self.deferred_tool_discovery
+                let execution = if response_truncated {
+                    // The provider stopped mid-response, so this call's
+                    // arguments may be incomplete. It never reaches admission.
+                    hsm_agent_tools::ToolExecution::not_started(format!(
+                        "tool `{}` was not executed: the response that requested it was cut off \
+                         at the output-token limit, so its arguments may be incomplete. \
+                         Re-issue the call in a shorter response if it is still needed.",
+                        call.name
+                    ))
+                } else if self.deferred_tool_discovery
                     && call.name == hsm_agent_tools::tool_search::TOOL_SEARCH_NAME
                 {
                     match serde_json::from_str::<hsm_agent_tools::tool_search::SearchInput>(
@@ -1500,6 +1521,10 @@ impl Drop for AbortOnDrop {
         }
     }
 }
+
+/// Appended to a final answer the provider cut off at its output-token limit.
+const TRUNCATED_RESPONSE_MARKER: &str =
+    "\n\n[response truncated: the model reached its output-token limit before finishing]";
 
 /// Model-visible text for a call the typed policy refused before admission.
 /// It states that nothing ran, so the model cannot mistake it for a partial

@@ -36,6 +36,8 @@ pub struct ReplayChatResponse {
     pub reasoning: Vec<crate::ReasoningItem>,
     #[serde(default, skip_serializing_if = "crate::TokenUsage::is_empty")]
     pub usage: crate::TokenUsage,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub output_truncated: bool,
 }
 
 impl From<ReplayChatResponse> for ChatResponse {
@@ -48,6 +50,7 @@ impl From<ReplayChatResponse> for ChatResponse {
             time_to_first_token_ms: None,
             reasoning: value.reasoning,
             usage: value.usage,
+            output_truncated: value.output_truncated,
         }
     }
 }
@@ -450,6 +453,7 @@ mod tests {
                     total_tokens: None,
                     reasoning: Vec::new(),
                     usage: Default::default(),
+                    output_truncated: false,
                 }),
                 fault: None,
             }],

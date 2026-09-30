@@ -95,6 +95,7 @@ fn ok(message: &str) -> Result<ChatResponse, TransportError> {
         time_to_first_token_ms: None,
         reasoning: Vec::new(),
         usage: Default::default(),
+        output_truncated: false,
     })
 }
 
@@ -111,6 +112,7 @@ fn tool_call(id: &str, name: &str, arguments: &str) -> Result<ChatResponse, Tran
         time_to_first_token_ms: None,
         reasoning: Vec::new(),
         usage: Default::default(),
+        output_truncated: false,
     })
 }
 
@@ -134,6 +136,7 @@ async fn reasoning_items_survive_a_tool_continuation_without_becoming_visible_te
                 signature: Some("sig".into()),
             }],
             usage: Default::default(),
+            output_truncated: false,
         }),
         ok("done"),
     ]);
@@ -557,6 +560,7 @@ async fn executor_threads_history_and_reported_tokens_through_context_manager() 
             time_to_first_token_ms: None,
             reasoning: Vec::new(),
             usage: Default::default(),
+            output_truncated: false,
         }),
         Ok(ChatResponse {
             message: "second".to_owned(),
@@ -566,6 +570,7 @@ async fn executor_threads_history_and_reported_tokens_through_context_manager() 
             time_to_first_token_ms: None,
             reasoning: Vec::new(),
             usage: Default::default(),
+            output_truncated: false,
         }),
     ]);
     let mut executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly);
@@ -849,6 +854,61 @@ async fn typed_prompt_decision_refuses_execution_before_durable_tool_admission()
     assert!(refusal.content.contains("was not executed"), "{}", refusal.content);
     assert!(refusal.content.contains("approval_required"), "{}", refusal.content);
     assert!(refusal.content.contains("approval-1"), "{}", refusal.content);
+}
+
+fn truncated(response: Result<ChatResponse, TransportError>) -> Result<ChatResponse, TransportError> {
+    response.map(|response| ChatResponse {
+        output_truncated: true,
+        ..response
+    })
+}
+
+#[tokio::test]
+async fn a_truncated_final_answer_is_marked_instead_of_passing_as_complete() {
+    let provider = ScriptedProvider::new(vec![truncated(ok("The three steps are: first"))]);
+    let (agent, _events) =
+        spawn_agent(executor(provider, RecoveryCapability::ReconcileOnly)).unwrap();
+
+    let result = agent.prompt("steps?").await.unwrap().result().await.unwrap();
+    assert!(
+        result.final_message.starts_with("The three steps are: first"),
+        "{}",
+        result.final_message
+    );
+    assert!(
+        result.final_message.contains("[response truncated"),
+        "a cut-off answer must say so: {}",
+        result.final_message
+    );
+}
+
+#[tokio::test]
+async fn tool_calls_from_a_truncated_response_are_not_admitted() {
+    let provider = ScriptedProvider::new(vec![
+        truncated(tool_call("cut-1", "double", r#"{"value":21}"#)),
+        ok("retrying later"),
+    ]);
+    let tools = Tools::builder().tool(double).build().unwrap();
+    let journal = Arc::new(RecordingToolJournal::default());
+    let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly)
+        .tools(tools)
+        .tool_journal(journal.clone());
+    let (agent, _events) = spawn_agent(executor).unwrap();
+
+    let result = agent.prompt("double").await.unwrap().result().await.unwrap();
+    assert_eq!(result.final_message, "retrying later");
+    assert!(
+        journal.admissions.lock().unwrap().is_empty(),
+        "a call whose arguments may be cut off must never reach admission"
+    );
+    let seen = provider.seen();
+    let refusal = seen[1]
+        .2
+        .iter()
+        .find(|message| message.tool_call_id.as_deref() == Some("cut-1"))
+        .expect("the cut-off call receives a tool result");
+    assert!(refusal.content.contains("was not executed"), "{}", refusal.content);
+    assert!(refusal.content.contains("output-token limit"), "{}", refusal.content);
 }
 
 #[tokio::test]

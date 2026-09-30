@@ -242,6 +242,7 @@ impl HttpCodec for AnthropicCodec {
             time_to_first_token_ms: None,
             reasoning,
             usage,
+            output_truncated: parsed["stop_reason"].as_str() == Some("max_tokens"),
         })
     }
 
@@ -354,17 +355,23 @@ impl HttpCodec for AnthropicCodec {
                     _ => Ok(Vec::new()),
                 }
             }
-            "message_delta" => Ok(vec![ProviderStreamEvent::Usage {
-                usage: anthropic_usage(&parsed["usage"]),
-                input_tokens: parsed["usage"]["input_tokens"].as_u64(),
-                output_tokens: parsed["usage"]["output_tokens"].as_u64(),
-                total_tokens: None,
-                cached_input_tokens: parsed["usage"]["cache_read_input_tokens"].as_u64(),
-                cache_miss_input_tokens: None,
-                cache_creation_input_tokens: parsed["usage"]["cache_creation_input_tokens"]
-                    .as_u64(),
-                reported_cost_usd: reported_cost_usd(&parsed["usage"]),
-            }]),
+            "message_delta" => {
+                let mut events = vec![ProviderStreamEvent::Usage {
+                    usage: anthropic_usage(&parsed["usage"]),
+                    input_tokens: parsed["usage"]["input_tokens"].as_u64(),
+                    output_tokens: parsed["usage"]["output_tokens"].as_u64(),
+                    total_tokens: None,
+                    cached_input_tokens: parsed["usage"]["cache_read_input_tokens"].as_u64(),
+                    cache_miss_input_tokens: None,
+                    cache_creation_input_tokens: parsed["usage"]["cache_creation_input_tokens"]
+                        .as_u64(),
+                    reported_cost_usd: reported_cost_usd(&parsed["usage"]),
+                }];
+                if parsed["delta"]["stop_reason"].as_str() == Some("max_tokens") {
+                    events.push(ProviderStreamEvent::OutputTruncated);
+                }
+                Ok(events)
+            }
             "message_stop" => Ok(vec![ProviderStreamEvent::Done]),
             "error" => Err(format!("provider stream error: {}", parsed["error"])),
             _ => Ok(Vec::new()),
@@ -428,5 +435,48 @@ impl Service<ProviderAttempt> for AnthropicModel {
 
     fn call(&mut self, attempt: ProviderAttempt) -> Self::Future {
         self.0.call(attempt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn codec() -> AnthropicCodec {
+        AnthropicCodec {
+            model: "claude-test".into(),
+            max_output_tokens: 16,
+            prompt_cache: false,
+        }
+    }
+
+    #[test]
+    fn max_tokens_stop_reason_marks_the_response_truncated() {
+        let truncated = codec()
+            .decode(br#"{"content":[{"type":"text","text":"partial"}],"stop_reason":"max_tokens","usage":{}}"#)
+            .unwrap();
+        assert!(truncated.output_truncated);
+        let complete = codec()
+            .decode(br#"{"content":[{"type":"text","text":"done"}],"stop_reason":"end_turn","usage":{}}"#)
+            .unwrap();
+        assert!(!complete.output_truncated);
+    }
+
+    #[test]
+    fn streamed_max_tokens_stop_reason_emits_truncation() {
+        let events = codec()
+            .decode_sse(
+                Some("message_delta"),
+                r#"{"delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":16}}"#,
+            )
+            .unwrap();
+        assert!(events.contains(&ProviderStreamEvent::OutputTruncated), "{events:?}");
+        let events = codec()
+            .decode_sse(
+                Some("message_delta"),
+                r#"{"delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}"#,
+            )
+            .unwrap();
+        assert!(!events.contains(&ProviderStreamEvent::OutputTruncated));
     }
 }

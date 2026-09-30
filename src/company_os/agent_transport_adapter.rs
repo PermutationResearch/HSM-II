@@ -1171,6 +1171,7 @@ async fn dispatch(
             time_to_first_token_ms: None,
             reasoning: Vec::new(),
             usage: TokenUsage::from_openai_chat(&usage),
+            output_truncated: parsed["choices"][0]["finish_reason"].as_str() == Some("length"),
         });
     }
 

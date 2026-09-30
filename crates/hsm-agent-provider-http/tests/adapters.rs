@@ -58,6 +58,7 @@ impl HttpCodec for EchoCodec {
             time_to_first_token_ms: None,
             reasoning: Vec::new(),
             usage: Default::default(),
+            output_truncated: false,
         })
     }
 }

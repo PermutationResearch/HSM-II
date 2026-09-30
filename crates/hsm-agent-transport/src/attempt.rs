@@ -244,6 +244,10 @@ pub struct ChatResponse {
     /// Per-billing-class usage behind `total_tokens`.
     #[serde(default, skip_serializing_if = "TokenUsage::is_empty")]
     pub usage: TokenUsage,
+    /// The provider reported that generation stopped at its output-token
+    /// limit, so `message` and any tool arguments may be incomplete.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub output_truncated: bool,
 }
 
 /// Cache and token counters as reported by the provider, with no inferred hits.
