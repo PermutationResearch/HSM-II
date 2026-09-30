@@ -13,6 +13,7 @@ export const COMMAND_SURFACE: CommandSurfaceEntry[] = [
   { command: "status", flags: [], sample: ["status"] },
   { command: "logout", flags: [], sample: ["logout"] },
   { command: "company", subcommands: ["list", "use", "profile", "invoice-format", "show", "set"], flags: ["--company-id", "--file", "--confirm", "--dry-run"], sample: ["company", "profile", "show"] },
+  { command: "setup", flags: ["--agents", "--api-base", "--hsmii-home", "--yes", "--dry-run"], sample: ["setup", "--agents", "cursor,codex", "--dry-run"] },
   { command: "connect", subcommands: ["claude", "codex"], flags: ["--project-dir", "--api-base", "--install-dir", "--installer", "--no-start", "--open"], sample: ["connect", "claude", "--no-start"] },
   { command: "vocabulary", flags: [], sample: ["vocabulary"] },
   { command: "utilities", flags: [], sample: ["utilities"] },
