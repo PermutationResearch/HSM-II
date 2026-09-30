@@ -991,6 +991,46 @@ async fn typed_deny_decision_is_returned_to_the_model_without_admission() {
 }
 
 #[tokio::test]
+async fn policy_refusal_emits_exactly_one_blocked_tool_result() {
+    let provider = ScriptedProvider::new(vec![
+        tool_call("deny-once", "double", r#"{"value":21}"#),
+        ok("That tool is not allowed here."),
+    ]);
+    let tools = Tools::builder().tool(double).build().unwrap();
+    let journal = Arc::new(RecordingToolJournal::default());
+    let executor = executor(provider, RecoveryCapability::ReconcileOnly)
+        .tools(tools)
+        .tool_journal(journal)
+        .tool_policy(|name: &str, _arguments: &serde_json::Value| {
+            ToolPolicyDecision::deny(
+                "test.run_contract",
+                "tool_denied",
+                format!("{name} is denied"),
+            )
+        });
+    let (agent, mut events) = spawn_agent(executor).unwrap();
+
+    let outcome = agent.prompt("double").await.unwrap().result().await;
+    assert!(outcome.is_ok(), "deny must not abort the turn: {outcome:?}");
+    let mut statuses = Vec::new();
+    while let Some(event) = events.recv().await {
+        if event.kind == AgentEventKind::ToolResult {
+            let payload = event.decode_payload::<serde_json::Value>().unwrap();
+            assert_eq!(payload["call_id"], "deny-once");
+            statuses.push(payload["status"].as_str().unwrap_or_default().to_owned());
+        }
+        if event.kind.is_terminal() {
+            break;
+        }
+    }
+    assert_eq!(
+        statuses,
+        vec!["blocked"],
+        "a refused call must have one result, not a blocked and a failed one"
+    );
+}
+
+#[tokio::test]
 async fn outer_and_registry_tool_policy_evidence_are_composed_before_journaling() {
     let provider = ScriptedProvider::new(vec![
         tool_call("policy-1", "registry_policy", r#"{}"#),

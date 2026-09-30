@@ -1088,6 +1088,8 @@ where
                     arguments: call.arguments.clone(),
                 });
 
+                // A policy refusal already emitted its one `blocked` result.
+                let mut policy_refused = false;
                 let execution = if response_truncated {
                     // The provider stopped mid-response, so this call's
                     // arguments may be incomplete. It never reaches admission.
@@ -1166,6 +1168,7 @@ where
                                     // failure: the call never reaches durable
                                     // admission, and the model sees why so it
                                     // can adapt instead of losing the turn.
+                                    policy_refused = true;
                                     hsm_agent_tools::ToolExecution::not_started(
                                         policy_refusal_text(&call.name, disposition, &decision),
                                     )
@@ -1321,24 +1324,26 @@ where
                             .map(|fact| projection_fact_for_call(&call.id, fact)),
                     );
                 }
-                drop(events.emit_lazy(AgentEventKind::ToolResult, || {
-                    let mut tool_result = serde_json::json!({
-                        "call_id": call.id,
-                        "name": call.name,
-                        "status": status,
-                        "outcome": execution.outcome,
-                        "cleanup": execution.cleanup,
-                        "event_detail": match self.event_detail {
-                            EventDetail::Compact => "compact",
-                            EventDetail::Full => "full",
-                        },
-                        "result_bytes": execution.output.len(),
-                    });
-                    if self.event_detail == EventDetail::Full {
-                        tool_result["result"] = serde_json::json!(execution.output.clone());
-                    }
-                    tool_result
-                }));
+                if !policy_refused {
+                    drop(events.emit_lazy(AgentEventKind::ToolResult, || {
+                        let mut tool_result = serde_json::json!({
+                            "call_id": call.id,
+                            "name": call.name,
+                            "status": status,
+                            "outcome": execution.outcome,
+                            "cleanup": execution.cleanup,
+                            "event_detail": match self.event_detail {
+                                EventDetail::Compact => "compact",
+                                EventDetail::Full => "full",
+                            },
+                            "result_bytes": execution.output.len(),
+                        });
+                        if self.event_detail == EventDetail::Full {
+                            tool_result["result"] = serde_json::json!(execution.output.clone());
+                        }
+                        tool_result
+                    }));
+                }
                 pending_transcript.push(TranscriptItem::tool_output_text(
                     call.id.clone(),
                     execution.output.clone(),
