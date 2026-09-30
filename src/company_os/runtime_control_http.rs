@@ -825,6 +825,9 @@ pub(crate) async fn post_runtime_control(
         return Ok(Json(response));
     }
 
+    // Descendant runs (subagent children, fork branches) stamped by an
+    // accepted interrupt/stop in this transaction; delivered live after commit.
+    let mut cascaded_run_ids: Vec<Uuid> = Vec::new();
     let mut response = match request.operation {
         super::runtime_control_protocol::ControlOperation::CancelQueuedInput => {
             match super::run_steer::cancel_queued(run_id) {
@@ -910,32 +913,10 @@ pub(crate) async fn post_runtime_control(
         }
         super::runtime_control_protocol::ControlOperation::Interrupt => {
             match request_durable_cancel_tx(&mut tx, company_id, run_id, &run, &actor).await? {
-                Ok(cancel) => ControlResponse {
-                    schema: RUNTIME_CONTROL_SCHEMA_V1.into(),
-                    request_id: request.request_id,
-                    run_id,
-                    accepted: true,
-                    status: "requested".into(),
-                    error_code: None,
-                    capability: request.operation.clone().capability().into(),
-                    receipt_event_id: None,
-                    payload: json!({
-                        "effect": "cancellation_requested",
-                        "first_request": cancel.first_request,
-                        "delivery": "durable",
-                        "live_delivery_after_commit": true,
-                        "worker_owns_terminal_settlement": true,
-                    }),
-                },
-                Err(code) => {
-                    request.typed_refusal(code, "run is not running; there is nothing to interrupt")
-                }
-            }
-        }
-        super::runtime_control_protocol::ControlOperation::StopTask => {
-            let response =
-                match request_durable_cancel_tx(&mut tx, company_id, run_id, &run, &actor).await? {
-                    Ok(cancel) => ControlResponse {
+                Ok(cancel) => {
+                    cascaded_run_ids =
+                        cascade_cancel_tx(&mut tx, company_id, run_id, &actor).await?;
+                    ControlResponse {
                         schema: RUNTIME_CONTROL_SCHEMA_V1.into(),
                         request_id: request.request_id,
                         run_id,
@@ -945,14 +926,46 @@ pub(crate) async fn post_runtime_control(
                         capability: request.operation.clone().capability().into(),
                         receipt_event_id: None,
                         payload: json!({
-                            "effect": "task_stop_requested",
+                            "effect": "cancellation_requested",
                             "first_request": cancel.first_request,
                             "delivery": "durable",
                             "live_delivery_after_commit": true,
                             "worker_owns_terminal_settlement": true,
-                            "task_stop_state": "requested",
+                            "cascaded_run_ids": &cascaded_run_ids,
                         }),
-                    },
+                    }
+                }
+                Err(code) => {
+                    request.typed_refusal(code, "run is not running; there is nothing to interrupt")
+                }
+            }
+        }
+        super::runtime_control_protocol::ControlOperation::StopTask => {
+            let response =
+                match request_durable_cancel_tx(&mut tx, company_id, run_id, &run, &actor).await? {
+                    Ok(cancel) => {
+                        cascaded_run_ids =
+                            cascade_cancel_tx(&mut tx, company_id, run_id, &actor).await?;
+                        ControlResponse {
+                            schema: RUNTIME_CONTROL_SCHEMA_V1.into(),
+                            request_id: request.request_id,
+                            run_id,
+                            accepted: true,
+                            status: "requested".into(),
+                            error_code: None,
+                            capability: request.operation.clone().capability().into(),
+                            receipt_event_id: None,
+                            payload: json!({
+                                "effect": "task_stop_requested",
+                                "first_request": cancel.first_request,
+                                "delivery": "durable",
+                                "live_delivery_after_commit": true,
+                                "worker_owns_terminal_settlement": true,
+                                "task_stop_state": "requested",
+                                "cascaded_run_ids": &cascaded_run_ids,
+                            }),
+                        }
+                    }
                     Err(code) => {
                         request.typed_refusal(code, "run is not running; there is nothing to stop")
                     }
@@ -1182,6 +1195,7 @@ pub(crate) async fn post_runtime_control(
             "error_code": response.error_code,
             "run_event_id": row.id,
             "task_id": run.task_id,
+            "cascaded_run_ids": &cascaded_run_ids,
         }),
         &governance,
     )
@@ -1209,8 +1223,30 @@ pub(crate) async fn post_runtime_control(
         let _ = super::run_steer::cancel(run_id);
         // Detached tool work must not outlive the run that admitted it.
         let _ = super::detached_work::cancel_run(company_id, run_id);
+        super::run_cancellation::deliver_live_cancel(company_id, &cascaded_run_ids);
     }
     Ok(Json(response))
+}
+
+/// Cascade an accepted cancel to the run's descendants in the same
+/// transaction. The target itself was stamped by [`request_durable_cancel_tx`]
+/// and is never reported as cascaded.
+async fn cascade_cancel_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+    actor: &str,
+) -> Result<Vec<Uuid>, (StatusCode, Json<Value>)> {
+    let mut cascaded = super::run_cancellation::request_cancel_tx(
+        tx,
+        company_id,
+        super::run_cancellation::LiveRunSelector::RunTree(run_id),
+        actor,
+    )
+    .await
+    .map_err(|error| super::db_err("runtime control cascade cancel", error))?;
+    cascaded.retain(|id| *id != run_id);
+    Ok(cascaded)
 }
 
 #[cfg(test)]
@@ -1692,6 +1728,86 @@ mod tests {
             still_requested_at, requested_at,
             "a repeat must not restamp"
         );
+    }
+
+    /// Review finding X1: cancelling a parent run must reach its bound
+    /// subagent child in the same transaction, and the receipt names it.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn interrupt_cascades_to_a_bound_subagent_child_run(pool: sqlx::PgPool) {
+        let fixture = seed_fixture(&pool, "runtime-control-cascade").await;
+        let child_task: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Child task','in_progress',2) RETURNING id",
+        )
+        .bind(fixture.company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed child task");
+        let child_run: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO agent_runs(company_id,task_id,status,external_system,meta)
+               VALUES($1,$2,'running','claude','{"task_lifecycle_authority":"none"}'::jsonb)
+               RETURNING id"#,
+        )
+        .bind(fixture.company_id)
+        .bind(child_task)
+        .fetch_one(&pool)
+        .await
+        .expect("seed child run");
+        sqlx::query(
+            r#"INSERT INTO company_os_subagent_spawns
+               (company_id,parent_run_id,parent_task_id,root_run_id,spawn_depth,role,directive,
+                spawn_key,actor,child_task_id,child_run_id,dispatch_generation,state,
+                dispatch_started_at,bound_at)
+               VALUES($1,$2,$3,$2,1,'worker','child work',$4,'fixture',$5,$6,
+                      gen_random_uuid(),'bound',now(),now())"#,
+        )
+        .bind(fixture.company_id)
+        .bind(fixture.run_id)
+        .bind(fixture.task_id)
+        .bind(format!("sha256:{}", "b".repeat(64)))
+        .bind(child_task)
+        .bind(child_run)
+        .execute(&pool)
+        .await
+        .expect("seed bound spawn");
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-runtime-control-cascade"),
+            Some(pool.clone()),
+        );
+
+        let response = post_runtime_control(
+            State(state),
+            Path((fixture.company_id, fixture.run_id)),
+            fixture.headers,
+            Extension(fixture.admission),
+            Json(request(
+                fixture.run_id,
+                ControlOperation::Interrupt,
+                "interrupt-cascade-1",
+            )),
+        )
+        .await
+        .expect("interrupt parent")
+        .0;
+        assert!(response.accepted, "{:?}", response.payload);
+        assert_eq!(response.payload["cascaded_run_ids"], json!([child_run]));
+
+        let child_requested: bool = sqlx::query_scalar(
+            "SELECT cancel_requested_at IS NOT NULL FROM agent_runs WHERE id=$1",
+        )
+        .bind(child_run)
+        .fetch_one(&pool)
+        .await
+        .expect("read child cancel intent");
+        assert!(child_requested, "the child run carries the parent's cancel");
+        let receipt: SqlxJson<Value> = sqlx::query_scalar(
+            "SELECT payload->'cascaded_run_ids' FROM governance_events WHERE company_id=$1 AND action='agent_run.runtime_control' AND subject_id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(fixture.run_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("read governed receipt");
+        assert_eq!(receipt.0, json!([child_run]));
     }
 
     #[sqlx::test(migrations = "./migrations")]

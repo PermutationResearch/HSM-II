@@ -433,6 +433,15 @@ impl ControlLoopMetrics {
         }
     }
 
+    /// Provider model calls recorded so far as `(ok, error)`, for the periodic
+    /// metrics log line. Reads the same series `/metrics` exports.
+    pub fn llm_request_counts(&self) -> (u64, u64) {
+        (
+            self.llm_requests.with_label_values(&["ok"]).get() as u64,
+            self.llm_requests.with_label_values(&["error"]).get() as u64,
+        )
+    }
+
     /// Record a completed phase.
     pub fn observe_phase(&self, phase: Phase, outcome: PhaseOutcome, seconds: f64) {
         self.phase_duration

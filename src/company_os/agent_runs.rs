@@ -77,6 +77,7 @@ pub(crate) async fn reconcile_leaseless_running_runs(
     .await?;
 
     let mut reconciled = 0_u64;
+    let mut reconciled_sample: Vec<String> = Vec::new();
     for candidate in candidates {
         let mut tx =
             company_os_core::database::begin_tenant_transaction(pool, candidate.company_id).await?;
@@ -169,6 +170,23 @@ pub(crate) async fn reconcile_leaseless_running_runs(
         .await?;
         tx.commit().await?;
         reconciled += 1;
+        if reconciled_sample.len() < 5 {
+            reconciled_sample.push(format!("{}/{}", candidate.company_id, candidate.id));
+        }
+    }
+    if reconciled > 0 {
+        // One alert per sweep, after every transaction committed: an orphaned
+        // run means a worker died without settling, which an operator should
+        // hear about even though the reconciler already cancelled the run.
+        crate::observability::emit_alert(crate::observability::Alert {
+            severity: crate::observability::AlertSeverity::Warning,
+            title: "Orphaned agent runs reconciled".to_string(),
+            message: format!(
+                "Reconciled {reconciled} run(s) that stayed running with no worker lease or heartbeat past the liveness window (company/run, first {}): {}",
+                reconciled_sample.len(),
+                reconciled_sample.join(", ")
+            ),
+        });
     }
     Ok(reconciled)
 }

@@ -838,9 +838,15 @@ pub async fn enter_company_llm_scope(
         .await
         .map_err(|e| e.to_string())?;
     if spent >= daily_cap {
-        return Err(format!(
+        let message = format!(
             "daily LLM spend cap reached ({spent:.4} >= {daily_cap:.4} USD); raise cap or wait for UTC midnight"
-        ));
+        );
+        crate::observability::emit_alert(crate::observability::Alert {
+            severity: crate::observability::AlertSeverity::Warning,
+            title: format!("LLM gateway daily spend cap reached: company {company_id}"),
+            message: format!("company {company_id}: {message}"),
+        });
+        return Err(message);
     }
 
     let monthly_cap = effective_monthly_cap(&policy);
@@ -848,9 +854,15 @@ pub async fn enter_company_llm_scope(
         .await
         .map_err(|e| e.to_string())?;
     if spent >= monthly_cap {
-        return Err(format!(
+        let message = format!(
             "monthly LLM spend cap reached ({spent:.4} >= {monthly_cap:.4} USD)"
-        ));
+        );
+        crate::observability::emit_alert(crate::observability::Alert {
+            severity: crate::observability::AlertSeverity::Warning,
+            title: format!("LLM gateway monthly spend cap reached: company {company_id}"),
+            message: format!("company {company_id}: {message}"),
+        });
+        return Err(message);
     }
 
     if let Some(tid) = thread_id {

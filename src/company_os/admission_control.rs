@@ -634,6 +634,22 @@ async fn confirm_policy(
         ));
     }
 
+    // The kill switch stops live work, not only new admissions: every live
+    // run of the company (every lane, including operator chat) and its
+    // descendants gets a durable cancel request in this transaction.
+    let cancelled_run_ids = if body.kill_switch {
+        super::run_cancellation::request_cancel_tx(
+            &mut tx,
+            company_id,
+            super::run_cancellation::LiveRunSelector::Company,
+            &actor,
+        )
+        .await
+        .map_err(internal)?
+    } else {
+        Vec::new()
+    };
+
     let governance =
         governance_context_tx(&mut tx, company_id, &actor, SCOPE_POLICY, auth.as_ref())
             .await
@@ -650,6 +666,7 @@ async fn confirm_policy(
                 "dailyBudgetCents": body.daily_budget_cents,
                 "agentMonthlyBudgetCents": body.agent_monthly_budget_cents,
             },
+            "cancelledRunIds": &cancelled_run_ids,
             "impactPreview": impact,
         }),
         &governance,
@@ -669,6 +686,17 @@ async fn confirm_policy(
     .await
     .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
+    super::run_cancellation::deliver_live_cancel(company_id, &cancelled_run_ids);
+    if body.kill_switch && (!before.kill_switch || !cancelled_run_ids.is_empty()) {
+        crate::observability::emit_alert(crate::observability::Alert {
+            severity: crate::observability::AlertSeverity::Critical,
+            title: "Company kill switch engaged".to_string(),
+            message: format!(
+                "company {company_id}: kill switch set by {actor}; cancel requested for {} live run(s); governance receipt {receipt_id}",
+                cancelled_run_ids.len()
+            ),
+        });
+    }
 
     let policy = load_policy_snapshot(pool, company_id, body.agent_ref.trim())
         .await
@@ -678,6 +706,7 @@ async fn confirm_policy(
         "receiptId": receipt_id,
         "policy": policy.as_json(),
         "impact": impact,
+        "cancelledRunIds": cancelled_run_ids,
     })))
 }
 
@@ -3535,5 +3564,94 @@ mod override_tests {
             payload["reason"],
             "stop all model calls while the invoice incident is reviewed"
         );
+    }
+
+    /// Review finding L1: the kill switch must reach live runs on every lane,
+    /// and must not rewrite history on finished ones.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn engaging_the_kill_switch_cancels_live_runs_and_spares_finished_ones(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id = task(&pool, company_id, 1).await;
+        let headers = principal(&pool, company_id, "owner", "owner", "hsm_pt_kill_switch_owner").await;
+        sqlx::query(
+            "INSERT INTO company_agents (company_id,name,role,status) VALUES ($1,'codex','worker','active')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("policy agent");
+        let worker_run: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO agent_runs(company_id,task_id,status,external_system,meta)
+               VALUES($1,$2,'running','claude','{"task_lifecycle_authority":"none"}'::jsonb)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("live worker run");
+        let chat_run: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,external_system,status,meta) VALUES($1,'operator-chat','running','{}') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("live chat run");
+        let finished_run: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO agent_runs(company_id,task_id,status,external_system,meta,finished_at)
+               VALUES($1,$2,'success','claude','{"task_lifecycle_authority":"none"}'::jsonb,now())
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("finished run");
+
+        let response = super::confirm_policy(
+            State(state(pool.clone())),
+            Path(company_id),
+            headers,
+            Json(super::PolicyBody {
+                agent_ref: "codex".into(),
+                autonomy_enabled: true,
+                kill_switch: true,
+                max_concurrent_runs: 2,
+                daily_budget_cents: 1_000,
+                agent_monthly_budget_cents: 1_000,
+                actor: None,
+            }),
+        )
+        .await
+        .expect("owner engages the kill switch")
+        .0;
+        let mut expected = vec![worker_run, chat_run];
+        expected.sort_unstable();
+        assert_eq!(response["cancelledRunIds"], serde_json::json!(expected));
+
+        let flags: Vec<(Uuid, bool)> = sqlx::query_as(
+            "SELECT id, cancel_requested_at IS NOT NULL FROM agent_runs WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .fetch_all(&pool)
+        .await
+        .expect("cancel flags");
+        for (run_id, requested) in flags {
+            assert_eq!(
+                requested,
+                run_id != finished_run,
+                "run {run_id}: live runs are stamped, the finished run is not"
+            );
+        }
+        let receipt_id = Uuid::parse_str(response["receiptId"].as_str().unwrap()).unwrap();
+        let payload: serde_json::Value = sqlx::query_scalar(
+            "SELECT payload FROM governance_events WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(receipt_id)
+        .fetch_one(&pool)
+        .await
+        .expect("policy receipt");
+        assert_eq!(payload["cancelledRunIds"], serde_json::json!(expected));
     }
 }

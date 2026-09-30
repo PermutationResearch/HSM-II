@@ -28,6 +28,8 @@
 #   HSM_COMPANY_OS_ALLOW_DEGRADED=1 — allow the UI/API to start without the selected provider credential
 #   HSM_COMPANY_OS_IGNORE_ENV_FILES=1 — ignore repo .env and Console .env.local (CI/diagnostic isolation)
 #   HSM_COMPANY_OS_SKIP_BUILD=1    — launch an existing hsm_console binary without invoking Cargo
+#   HSM_OTEL_LEDGER_PROJECTION=1   — build with `otlp-telemetry` and project finished runs to OpenSearch
+#                                    (docs/company-os/OPENSEARCH_AGENT_TRACES.md)
 #   HSM_CONSOLE_STARTUP_RETRIES   — retry initial hsm_console startup (default 5)
 #   HSM_CONSOLE_STARTUP_RETRY_DELAY_SECS — first retry delay, doubled up to 30s (default 2)
 #   HSM_COMPANY_API_BEARER_FILE    — private stable local API bearer material (default: <HSMII_HOME>/company-os-api.bearer)
@@ -1217,11 +1219,16 @@ prepare_hsm_console_binary() {
     selected_binary="$cargo_target_dir/release/hsm_console"
   fi
 
-  local -a object_store_features=()
+  local -a extra_features=()
   if [[ "${HSM_OBJECT_STORE:-}" == [sS]3 ]]; then
     # The blob API is compiled behind this Cargo feature. Build it whenever
     # the configured store needs it, including the no-default-features lane.
-    object_store_features=(--features s3-object-storage)
+    extra_features=(--features s3-object-storage)
+  fi
+  if [[ "${HSM_OTEL_LEDGER_PROJECTION:-0}" == "1" ]]; then
+    # The ledger span projector is compiled behind this feature. Without it the
+    # flag only logs a warning and no spans reach OpenSearch.
+    extra_features+=(--features otlp-telemetry)
   fi
 
   case "${HSM_COMPANY_OS_SKIP_BUILD:-0}" in
@@ -1232,14 +1239,14 @@ prepare_hsm_console_binary() {
       # never what an operator gets from the launcher.
       if [[ "$build_mode" == "release" ]]; then
         if [[ "${HSM_CARGO_NO_DEFAULT_FEATURES:-0}" == "1" ]]; then
-          cargo build --release --bin hsm_console --no-default-features --features full "${object_store_features[@]}" || return 1
+          cargo build --release --bin hsm_console --no-default-features --features full "${extra_features[@]}" || return 1
         else
-          cargo build --release --bin hsm_console "${object_store_features[@]}" || return 1
+          cargo build --release --bin hsm_console "${extra_features[@]}" || return 1
         fi
       elif [[ "${HSM_CARGO_NO_DEFAULT_FEATURES:-0}" == "1" ]]; then
-        cargo build --bin hsm_console --no-default-features --features full "${object_store_features[@]}" || return 1
+        cargo build --bin hsm_console --no-default-features --features full "${extra_features[@]}" || return 1
       else
-        cargo build --bin hsm_console "${object_store_features[@]}" || return 1
+        cargo build --bin hsm_console "${extra_features[@]}" || return 1
       fi
       ;;
     1)

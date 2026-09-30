@@ -76,6 +76,9 @@ Rules that bind the exporter (`src/company_os/otel_projection.rs`):
    ```
 
    A binary built without `otlp-telemetry` logs a warning and runs normally.
+   `scripts/company-os-up.sh` adds the feature to its Cargo build whenever
+   `HSM_OTEL_LEDGER_PROJECTION=1`, so the launcher path needs only the two
+   variables above.
 
 3. Backfill history (idempotent):
 

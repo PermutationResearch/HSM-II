@@ -432,6 +432,14 @@ async fn run() -> anyhow::Result<()> {
     if !hyper_stigmergy::control_loop_metrics::install(metrics.control_loop.clone()) {
         tracing::warn!("control-loop metrics were already installed; keeping the first handle");
     }
+    // Same rule for alerts: publish the manager before any emitter can run, so
+    // budget/reconciler/gateway-cap alerts reach ALERT_WEBHOOKS instead of only
+    // the log.
+    if !hyper_stigmergy::observability::install_alert_manager(Arc::new(
+        hyper_stigmergy::observability::AlertManager::new(),
+    )) {
+        tracing::warn!("alert manager was already installed; keeping the first handle");
+    }
     let mut health = hyper_stigmergy::observability::HealthChecker::new();
     health.add_check(Box::new(
         hyper_stigmergy::observability::DatabaseHealthCheck::new(observability_db),
