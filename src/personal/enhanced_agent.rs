@@ -4499,10 +4499,12 @@ impl EnhancedPersonalAgent {
     /// Used only to *detect* tool-shaped output, never to execute it.
     fn find_embedded_tool_json(content: &str) -> Option<serde_json::Value> {
         let re = regex::Regex::new(r"(\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})").ok()?;
-        re.captures_iter(content)
+        let found = re
+            .captures_iter(content)
             .filter_map(|cap| cap.get(1))
             .filter_map(|m| serde_json::from_str::<serde_json::Value>(m.as_str()).ok())
-            .find(|v| v.get("tool").and_then(|t| t.as_str()).is_some())
+            .find(|v| v.get("tool").and_then(|t| t.as_str()).is_some());
+        found
     }
 
     /// Emit provider-agnostic incremental input previews so UI can render tool args before execution.
