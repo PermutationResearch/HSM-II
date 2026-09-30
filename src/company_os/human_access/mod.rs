@@ -86,6 +86,12 @@ struct InvitationCreateBody {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct CliGrantBody {
+    idempotency_key: Uuid,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProxyRefusalBody {
     code: String,
@@ -129,6 +135,10 @@ pub(super) fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/human-access/adopt-owner-device",
             post(adopt_owner_device),
+        )
+        .route(
+            "/api/company/companies/:company_id/human-access/cli-grants",
+            post(issue_cli_grant),
         )
         .route(
             "/api/company/companies/:company_id/human-access/proxy-refusals",
@@ -607,6 +617,254 @@ async fn exchange_principal(
         "expires_at": issued.get::<Option<String>,_>("expires_at"),
         "credential": credential,
     })))
+}
+
+fn cli_grant_proof_body(idempotency_key: &str) -> String {
+    canonical_proof_body("hsm.company_os.cli_grant.v2", &[idempotency_key])
+}
+
+/// Stable `grant_failed` refusal. The database error is logged under a request
+/// id and never returned, so no SQL text reaches the Console.
+fn cli_grant_failed(
+    context: &'static str,
+    detail: impl std::fmt::Display,
+) -> (StatusCode, Json<Value>) {
+    let request_id = Uuid::new_v4();
+    tracing::error!(%request_id, context, error = %detail, "human CLI grant failed");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({
+            "error": "Company OS could not record the CLI grant",
+            "code": "grant_failed",
+            "request_id": request_id,
+        })),
+    )
+}
+
+fn cli_grant_issue_error(db: sqlx::Error) -> (StatusCode, Json<Value>) {
+    match db
+        .as_database_error()
+        .and_then(|database| database.code())
+        .as_deref()
+    {
+        Some("55P03") => error(
+            StatusCode::CONFLICT,
+            "conflict_retry",
+            "An earlier request with this idempotency key is still being recorded",
+        ),
+        Some("HC409") => error(
+            StatusCode::CONFLICT,
+            "idempotency_key_conflict",
+            "This idempotency key was already used from a different device",
+        ),
+        // Unreachable while the handler holds its row locks; kept as a
+        // refusal rather than a failure if the routine's own re-check fires.
+        Some("42501") => error(
+            StatusCode::FORBIDDEN,
+            "grant_refused",
+            "Company OS refused this CLI grant",
+        ),
+        _ => cli_grant_failed("issue", db),
+    }
+}
+
+/// Issue an isolated Company OS CLI session for a device-authorized
+/// owner/admin human. The device signature is the credential. One database
+/// routine (`company_human_cli_session_issue`) revokes the membership's
+/// previous CLI session, creates the worker, grants the fixed CLI scopes, and
+/// issues access/refresh credentials; one receipt attributes it to the human
+/// membership. This is the only path by which a human becomes a root grantor,
+/// and only to the worker it creates here.
+async fn issue_cli_grant(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    raw_body: axum::body::Bytes,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "cli_grants_unavailable",
+            "CLI authorization is not available on this Company OS host",
+        ));
+    };
+    let parsed: Value = serde_json::from_slice(&raw_body).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "A JSON body with idempotencyKey is required",
+        )
+    })?;
+    if parsed.get("scopes").is_some() {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "cli_scopes_not_accepted",
+            "Company OS CLI sessions always receive the fixed CLI scopes",
+        ));
+    }
+    let body: CliGrantBody = serde_json::from_value(parsed).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "A JSON body with idempotencyKey is required",
+        )
+    })?;
+    verify_company(pool, company_id).await?;
+    let idempotency_key = body.idempotency_key.to_string();
+    let path = format!("/api/company/companies/{company_id}/human-access/cli-grants");
+    let proof_body = cli_grant_proof_body(&idempotency_key);
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|db| cli_grant_failed("begin", db))?;
+    let device = verify_device_request_tx(
+        &mut tx,
+        &headers,
+        "POST",
+        &path,
+        &body_digest(proof_body.as_bytes()),
+    )
+    .await?;
+    let authorization = sqlx::query(
+        r#"SELECT device_authorization.id, membership.role, membership.status AS membership_status,
+                  identity.status AS identity_status
+             FROM company_device_authorizations device_authorization
+             JOIN company_human_memberships membership
+               ON membership.id=device_authorization.membership_id
+              AND membership.company_id=device_authorization.company_id
+             JOIN human_identities identity ON identity.id=membership.human_identity_id
+            WHERE device_authorization.company_id=$1 AND device_authorization.device_id=$2
+              AND membership.human_identity_id=$3
+              AND device_authorization.status='active'
+              AND (device_authorization.expires_at IS NULL OR device_authorization.expires_at>clock_timestamp())
+            FOR UPDATE OF device_authorization,membership,identity"#,
+    )
+    .bind(company_id)
+    .bind(device.device_id)
+    .bind(device.human_identity_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|db| cli_grant_failed("authorization", db))?
+    .ok_or_else(|| {
+        error(
+            StatusCode::FORBIDDEN,
+            "device_not_authorized",
+            "Request access to use this company on this device",
+        )
+    })?;
+    let authorization_id = authorization.get::<Uuid, _>("id");
+    let role = authorization.get::<String, _>("role");
+    if authorization.get::<String, _>("membership_status") != "active"
+        || authorization.get::<String, _>("identity_status") != "active"
+    {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "membership_inactive",
+            "Your membership in this company is not active",
+        ));
+    }
+    if !matches!(role.as_str(), "owner" | "admin") {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "not_owner_admin",
+            "Only a company owner or administrator can authorize Company OS CLI access",
+        ));
+    }
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|db| cli_grant_failed("tenant context", db))?;
+
+    let agent_name = format!(
+        "companyos-cli-{}",
+        &Uuid::new_v4().simple().to_string()[..20]
+    );
+    let access_token = mint_principal_token();
+    let refresh_token = mint_principal_token();
+    let issued = sqlx::query("SELECT * FROM company_human_cli_session_issue($1,$2,$3,$4,$5,$6)")
+        .bind(company_id)
+        .bind(authorization_id)
+        .bind(&agent_name)
+        .bind(body.idempotency_key)
+        .bind(hash_principal_token(&access_token))
+        .bind(hash_principal_token(&refresh_token))
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(cli_grant_issue_error)?;
+    let grantor = issued.get::<String, _>("grantor");
+    let agent_id = issued.get::<Uuid, _>("agent_id");
+    let scopes = issued.get::<Vec<String>, _>("scopes");
+    let delegation_ids = issued.get::<Vec<Uuid>, _>("delegation_ids");
+    let access_token_id = issued.get::<Uuid, _>("access_token_id");
+    let refresh_token_id = issued.get::<Uuid, _>("refresh_token_id");
+    let refresh_expires_at = issued.get::<Option<String>, _>("refresh_expires_at");
+    let company_slug = issued.get::<String, _>("company_slug");
+    let replaced_sessions = issued.get::<i32, _>("replaced_sessions");
+    let replayed = issued.get::<bool, _>("replayed");
+    let original_receipt_id: Option<Uuid> = if replayed {
+        sqlx::query_scalar(
+            r#"SELECT id FROM governance_events
+                WHERE company_id=$1 AND action='human_cli_session_granted' AND actor=$2
+                  AND payload->>'idempotency_key'=$3
+                ORDER BY created_at, id LIMIT 1"#,
+        )
+        .bind(company_id)
+        .bind(&grantor)
+        .bind(&idempotency_key)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|db| cli_grant_failed("original receipt", db))?
+    } else {
+        None
+    };
+    let receipt_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin) VALUES($1,$2,'human_cli_session_granted','company_agent',$3,$4,'system') RETURNING id",
+    )
+    .bind(company_id)
+    .bind(&grantor)
+    .bind(agent_id.to_string())
+    .bind(sqlx::types::Json(json!({
+        "device_id": device.device_id,
+        "human_identity_id": device.human_identity_id,
+        "device_authorization_id": authorization_id,
+        "membership_role": role,
+        "principal": agent_name,
+        "scopes": scopes,
+        "delegation_ids": delegation_ids,
+        "access_token_id": access_token_id,
+        "refresh_token_id": refresh_token_id,
+        "refresh_expires_at": refresh_expires_at,
+        "idempotency_key": idempotency_key,
+        "replayed": replayed,
+        "replay_of": original_receipt_id,
+        "replaced_sessions": replaced_sessions,
+    })))
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|db| cli_grant_failed("receipt", db))?;
+    tx.commit()
+        .await
+        .map_err(|db| cli_grant_failed("commit", db))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "ok": true,
+            "company_id": company_id,
+            "company_slug": company_slug,
+            "principal": agent_name,
+            "session_id": agent_id,
+            "granted_by": grantor,
+            "scopes": scopes,
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "refresh_expires_at": refresh_expires_at,
+            "receipt_id": receipt_id,
+            "original_receipt_id": original_receipt_id,
+            "replaced_sessions": replaced_sessions,
+            "replayed": replayed,
+        })),
+    ))
 }
 
 /// Reason codes the Console proxy may ledger for a refused forward. A closed
