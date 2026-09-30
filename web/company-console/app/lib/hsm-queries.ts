@@ -573,7 +573,7 @@ function isHsmConnectorAccountAgentGrant(value: BoundaryValue): value is HsmConn
     "status",
     "granted_at",
     "updated_at",
-  ]) && isNumberValue(asObject(value).revision);
+  ]) && hasNumberFields(value, ["revision"]);
 }
 
 function isHsmConnectorAccountAgentChoice(
