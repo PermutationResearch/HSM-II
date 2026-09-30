@@ -284,11 +284,15 @@ async fn owner_device_issues_cli_session_after_legacy_owner_credential_lapsed(po
         body["granted_by"],
         format!("human-membership:{}", human.membership_id)
     );
-    assert_eq!(
-        body["scopes"],
-        json!(CLI_SCOPES),
-        "always exactly the fixed CLI scopes"
-    );
+    // The contract is the scope set; the host's array order is not part of it.
+    let mut granted: Vec<&str> = body["scopes"]
+        .as_array()
+        .expect("scopes array")
+        .iter()
+        .map(|scope| scope.as_str().expect("scope string"))
+        .collect();
+    granted.sort_unstable();
+    assert_eq!(granted, CLI_SCOPES, "always exactly the fixed CLI scopes");
     assert_eq!(body["company_slug"], "cli-grant-owner");
     assert_eq!(body["replaced_sessions"], 0);
 
