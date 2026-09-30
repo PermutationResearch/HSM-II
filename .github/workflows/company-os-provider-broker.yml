@@ -1,0 +1,42 @@
+name: Company OS provider broker
+
+# The broker is the deny-by-default grant validator and ACP adapter launcher
+# behind every governed provider composition (docs/company-os/PROVIDER_BROKER_COMPOSITIONS.md).
+# Its shell contract suite had no CI referrer, so the multi-provider claim was
+# unverified outside developer machines.
+
+on:
+  push:
+    branches: [main, "feat/**", "fix/**", "chore/**"]
+    paths:
+      - ".github/workflows/company-os-provider-broker.yml"
+      - "scripts/provider-broker-implementation"
+      - "scripts/company-os-provider-broker*"
+      - "crates/company-os-provider-broker-cli/**"
+  pull_request:
+    paths:
+      - ".github/workflows/company-os-provider-broker.yml"
+      - "scripts/provider-broker-implementation"
+      - "scripts/company-os-provider-broker*"
+      - "crates/company-os-provider-broker-cli/**"
+  workflow_dispatch:
+
+concurrency:
+  group: company-os-provider-broker-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  broker-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Provider broker contract suite
+        run: bash scripts/company-os-provider-broker.test.sh

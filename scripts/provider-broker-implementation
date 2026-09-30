@@ -199,7 +199,7 @@ verify_run_capability_grant() {
   if [[ -z "$verifying_key_material" ]]; then
     [[ -f "$verifying_key_file" && ! -L "$verifying_key_file" ]] \
       || fail 'protected Company OS run-capability verifying key is required'
-    verifying_key_mode="$(stat -f '%Lp' "$verifying_key_file" 2>/dev/null || stat -c '%a' "$verifying_key_file")"
+    verifying_key_mode="$(stat -c '%a' "$verifying_key_file" 2>/dev/null || stat -f '%Lp' "$verifying_key_file")"
     [[ "$verifying_key_mode" == '600' ]] \
       || fail 'run capability verifying key file must have mode 600'
     verifying_key_material="$(<"$verifying_key_file")"
@@ -397,8 +397,8 @@ if (( mcp_mode == 1 )); then
     || fail 'MCP sidecar cannot find the protected Company OS binding file'
   [[ -f "$bearer_file" && ! -L "$bearer_file" ]] \
     || fail 'MCP sidecar cannot find the protected Company OS bearer file'
-  binding_mode="$(stat -f '%Lp' "$binding_file" 2>/dev/null || stat -c '%a' "$binding_file")"
-  bearer_mode="$(stat -f '%Lp' "$bearer_file" 2>/dev/null || stat -c '%a' "$bearer_file")"
+  binding_mode="$(stat -c '%a' "$binding_file" 2>/dev/null || stat -f '%Lp' "$binding_file")"
+  bearer_mode="$(stat -c '%a' "$bearer_file" 2>/dev/null || stat -f '%Lp' "$bearer_file")"
   [[ "$binding_mode" == '600' && "$bearer_mode" == '600' ]] \
     || fail 'MCP sidecar credential files must have mode 600'
   bound_company_id=""
