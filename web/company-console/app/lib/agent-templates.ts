@@ -98,7 +98,7 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
     tagline: "Handles tickets, drafts replies for escalations",
     does: [
       "Reads and categorises incoming tickets",
-      "Resolves routine questions autonomously",
+      "Drafts answers to routine questions for approval",
       "Drafts replies for complex or sensitive cases",
     ],
     replaces: "Support rep (full-time)",

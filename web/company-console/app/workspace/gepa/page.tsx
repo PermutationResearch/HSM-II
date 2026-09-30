@@ -26,7 +26,7 @@ export default function WorkspaceGepaPage() {
       <div>
         <h1 className="text-[22px] font-semibold tracking-tight text-white">GEPA optimizer</h1>
         <p className="mt-1 text-[13px] text-[#636366]">
-          Prompt → optimized artifact. Gracefully degrades when{" "}
+          Prompt → candidate artifact. Gracefully degrades when{" "}
           <code className="font-mono text-[12px]">HSM_GEPA_SERVICE_URL</code> is unset.
         </p>
       </div>

@@ -3,11 +3,13 @@
 [![Rust](https://img.shields.io/badge/rust-2021-orange.svg)](https://rust-lang.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-> **Every task your agents run makes the next one cheaper. The system compounds — it doesn't reset.**
+> **Agent work that leaves a governed record: evidence, approvals, spend, and memory the next run can reuse.**
+>
+> *Current capability:* runs, approvals, outcomes, and reviewed skills persist across runs. *Ambition, not yet measured:* that reuse makes later work cheaper or better. See [what we claim and why](docs/company-os/DECISION_LEARNING_CLAIM_CONTRACT.md).
 
-Most AI agent setups are stateless pipelines. You run a task, it finishes, and everything learned evaporates. The next time you run the same kind of task, you start from zero.
+Most AI agent setups are stateless pipelines. You run a task, it finishes, and what happened is gone. The next time you run the same kind of task, you start from zero.
 
-HSM-II is different. It's a **multi-agent operating system** built in Rust where agents operate under a five-phase control loop, govern each other, track spend, and distill every execution into durable knowledge that gets reused automatically.
+HSM-II is different. It's a **multi-agent operating system** built in Rust where agents operate under a five-phase control loop, govern each other, track spend, and keep durable records. Successful traces that pass review can be promoted to versioned skills that later runs retrieve.
 
 **[📄 Paper](./documentation/paper.pdf)** · **[🌐 Live Demo](https://permutationresearch.github.io/HSM-II/)** · **[📖 Docs site (VitePress)](./docs-site/README.md)** · **[🔄 Operating Loop](./docs/company-os/operating-loop.md)** · **[🔓 Open Source + Enterprise](./docs/OPEN_SOURCE_AND_ENTERPRISE.md)** · **[📋 Task SOP](./company-files/sop/task_lifecycle_sop.md)**
 
@@ -92,10 +94,10 @@ see the [operator guide](docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md).
 
 | What you have today | What you get with HSM-II |
 |---------------------|--------------------------|
-| Agents that forget everything after each run | Agents that distill every execution into reusable skills |
+| Agents that forget everything after each run | Durable run records; successful traces can be promoted to reviewed, versioned skills |
 | No way to know if agent output is safe to ship | Sovereign Gate — a separate verifier blocks anything with open approvals |
 | Costs you can't track or control | Per-agent spend tracking with hard-stop budgets |
-| One agent doing everything | Specialists coordinated by a Council with Debate mode for high-stakes decisions |
+| One agent doing everything | Specialists coordinated by a Council, with a Debate mode for contested, high-stakes choices |
 | Manual re-runs when something breaks | Automatic Repair — failures re-enter the loop as new signals |
 
 ---
@@ -163,22 +165,22 @@ connector bindings, execution, and ledger evidence.
 
 ---
 
-## How Agents Get Smarter Over Time
+## How Skills Are Reused
 
 **CASS — Continuous Automated Skill Synthesis:**
 
 1. **Harvest** — successful execution traces are captured
 2. **Distill** — repeated patterns become named skills with slugs
 3. **Gate** — skills pass a consensus jury before promotion
-4. **Compound** — next agent that hits the same problem uses the distilled skill instead of reasoning from scratch
+4. **Compound** — the next agent that hits a matching problem can retrieve the distilled skill instead of reasoning from scratch
 
-The result: the first time HSM-II solves a problem takes the full loop. The tenth time costs a fraction.
+The goal is that repeat work costs less than the first attempt. That is not yet measured: there is no published cost or quality comparison of skill reuse against a no-reuse control.
 
 ---
 
 ## Memory Architecture
 
-HSM-II uses a **layered memory stack** — not a single store. Each layer has a different durability, scope, and purpose. Together they ensure that knowledge compounds and context survives crashes, restarts, and context window flushes.
+HSM-II uses a **layered memory stack** — not a single store. Each layer has a different durability, scope, and purpose. Together they keep context and reviewed knowledge available across crashes, restarts, and context window flushes.
 
 ### Layer 1 — Hypergraph World Model (in-process, snapshotted)
 
@@ -250,7 +252,7 @@ When decisions matter, agents form a Council:
 | **Orchestrate** | Medium complexity | Lead agent coordinates specialists |
 | **Debate** | High stakes, contested approach | Full deliberation with evidence contracts and voting |
 
-Every Frame phase runs through a Council before any code is written.
+The operating loop routes the Frame phase through a Council before execution begins.
 
 ---
 
@@ -277,8 +279,8 @@ they are not an onboarding path and are not covered by the release gate.
 ## YC-Bench: Can an AI Agent Run a Profitable Startup for a Full Year?
 
 > **186 runs. 18 AI companies. 1 free model. $0 compute cost.**
-> Every single company turned a profit. The best run returned **5.9× the starting capital**.
-> The only variable between top and bottom: **the quality of the company context**.
+> Every pack ended with a positive average return. The best run returned **5.9× the starting capital**.
+> The only input varied between packs: **the company context**. One model, one simulator, no ablation: treat the ranking as suggestive, not causal.
 
 ---
 
@@ -354,21 +356,21 @@ We ran **18 different company packs** through the same simulation: same model, s
 | Packs with positive average return | **18 / 18 (100%)** |
 | Average return across all 186 runs | **$388K (+94% on $200K)** |
 | Best single run | **agency-agents: $1,189,275 (5.9×)** |
-| Spread between #1 and #18 (same model, same seeds) | **$354K — explained entirely by context quality** |
+| Spread between #1 and #18 (same model, same seeds) | **$354K — context was the only input varied** |
 | Full-year completions | **14 out of 186 runs (7.5%)** |
 | Compute cost | **$0.00** |
 
 ---
 
-### What the Results Prove
+### What the Results Suggest
 
-**The gap is not the model — it's the instructions.**
+**With the model held fixed, the instructions moved the outcome.**
 
-apex-systems averaged **3.0×** return. taches-creative averaged **1.3×**. Same model. Same random seeds. Same simulation engine. The $354K difference in average outcome is entirely explained by the quality and specificity of the company context loaded into the system prompt.
+apex-systems averaged **3.0×** return. taches-creative averaged **1.3×**. Same model. Same random seeds. Same simulation engine. Context was the only input varied, so the $354K difference in average outcome is associated with the company context loaded into the system prompt. With 10–13 runs per pack, one model, and no uncertainty intervals, this is not a causal estimate.
 
-**Explicit decision heuristics are what separate survivors from collapses.**
+**Packs that completed the full year all had explicit decision heuristics.**
 
-Every pack that completed the full year — apex-systems (40%), agentsys-engineering (30%), agency-agents (23%), aeon-intelligence (23%), clawteam-capital (10%) — shares one trait: their VISION and agent briefings contain **mechanical if/then rules**, not just philosophy. Not "be disciplined about clients" but "check `tasks_failed` before every acceptance; block anyone with any failure history, permanently." The difference is specificity.
+Every pack that completed the full year — apex-systems (40%), agentsys-engineering (30%), agency-agents (23%), aeon-intelligence (23%), clawteam-capital (10%) — shares one trait: their VISION and agent briefings contain **mechanical if/then rules**, not just philosophy. Not "be disciplined about clients" but "check `tasks_failed` before every acceptance; block anyone with any failure history, permanently." This is a pattern across 18 packs, not a controlled test of the heuristics.
 
 **Payroll discipline shows up in the numbers.**
 

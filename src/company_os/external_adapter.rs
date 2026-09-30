@@ -1303,15 +1303,16 @@ async fn maybe_send_wake(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        let authorized = super::openapi_connector::generic_connector_credential_authorized_for_agent(
-            pool,
-            company_id,
-            &provider_key.to_ascii_lowercase(),
-            url,
-            run.company_agent_id,
-        )
-        .await
-        .map_err(|_| WakeSendError::Internal("credential authorization failed".to_string()))?;
+        let authorized =
+            super::openapi_connector::generic_connector_credential_authorized_for_agent(
+                pool,
+                company_id,
+                &provider_key.to_ascii_lowercase(),
+                url,
+                run.company_agent_id,
+            )
+            .await
+            .map_err(|_| WakeSendError::Internal("credential authorization failed".to_string()))?;
         if !authorized {
             return Err(WakeSendError::Invalid(
                 "company credential is missing or not granted to this agent".to_string(),
@@ -2012,6 +2013,23 @@ async fn dispatch_external_wake_with_admission(
             ExternalDispatchError::Internal("external adapter wake creation receipt failed")
         })?;
     if let Some((actor, governance)) = authenticated_admission.as_ref() {
+        let launch_principal =
+            super::work_package_governance::principal_identity_ref_tx(&mut tx, company_id, actor)
+                .await
+                .map_err(|error| {
+                    dispatch_database_error(error, "resolve external wake launch principal")
+                })?;
+        let launch =
+            company_os_core::run_launch::launch_record(&company_os_core::run_launch::LaunchFacts {
+                actor: actor.as_str(),
+                principal_ref_kind: launch_principal.map(|(kind, _)| kind),
+                bootstrap_owner: actor.as_str()
+                    == super::work_package_governance::BOOTSTRAP_OWNER_PRINCIPAL,
+                platform_authority: admission
+                    .is_some_and(|(_, admission)| admission.platform_authority),
+                surface: "external_adapter",
+                governance,
+            });
         super::tool_catalog::record_governed_receipt_tx(
             &mut tx,
             company_id,
@@ -2024,6 +2042,7 @@ async fn dispatch_external_wake_with_admission(
                 "task_id": run.task_id,
                 "wake_plan": wake_plan,
                 "diagnostics": diagnostics,
+                "launch": launch,
             }),
             governance,
         )

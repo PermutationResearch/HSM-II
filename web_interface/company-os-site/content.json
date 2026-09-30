@@ -3,7 +3,7 @@
   "publicName": "Company OS",
   "meta": {
     "title": "Company OS - Make the Company Understandable and Executable",
-    "description": "Company OS connects business meaning, governed work, people, AI agents, evidence, and institutional learning in one accountable operating system.",
+    "description": "Company OS connects business meaning, governed work, people, AI agents, evidence, and reviewed institutional memory in one accountable operating system.",
     "themeColor": "#090907"
   },
   "nav": [
@@ -35,11 +35,11 @@
     { "code": "MEANING", "label": "Resolve the company context" },
     { "code": "WORK", "label": "Give the outcome an owner" },
     { "code": "PROOF", "label": "Keep evidence with the result" },
-    { "code": "LEARNING", "label": "Improve the next run" }
+    { "code": "LEARNING", "label": "Propose reviewed improvements" }
   ],
   "proof": {
     "eyebrow": "Proof feed",
-    "headline": "See the work, the evidence, and the next decision.",
+    "headline": "See the work, the evidence, and what still needs a decision.",
     "intro": "An important result should not end as an unexplained answer. Company OS keeps the request, action, evidence, approval state, and outcome together.",
     "feed": [
       {
@@ -109,7 +109,7 @@
   "comparison": {
     "eyebrow": "Category difference",
     "headline": "The company remains, even when the agent session ends.",
-    "intro": "An AI assistant helps inside a conversation. Company OS preserves the company task, authority, evidence, outcome, and learning around the work.",
+    "intro": "An AI assistant helps inside a conversation. Company OS preserves the company task, authority, evidence, outcome, and reviewed lessons around the work.",
     "columns": [
       {
         "title": "Normal AI chat",
@@ -126,7 +126,7 @@
           "Connects requests to owned work, authority, execution, and outcomes.",
           "Uses company knowledge, business definitions, files, and policy.",
           "Keeps important evidence and pauses actions that need approval.",
-          "Turns reviewed outcomes and recurring friction into institutional improvement."
+          "Turns reviewed outcomes and recurring friction into improvement proposals a person approves."
         ]
       }
     ]

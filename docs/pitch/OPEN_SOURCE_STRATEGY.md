@@ -200,7 +200,8 @@ company-os-cloud/
 > ## The Operating System for AI Agents
 >
 > HSM-II Company OS gives your AI agents context governance, workflow contracts,
-> and human-in-the-loop learning — so they get smarter with use, not dumber.
+> and human-in-the-loop approvals — so corrections from use are recorded,
+> reviewed, and never applied silently.
 >
 > [Get Started](../company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md) ·
 > [API Reference](../company-os/ONE_RUNTIME_API.md) · Book a Demo

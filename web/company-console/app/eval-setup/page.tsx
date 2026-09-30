@@ -435,7 +435,7 @@ export default function EvalSetupPage() {
                     })}
                   </div>
                   <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[--nd-text-disabled]">
-                    KPI results verified live · this scorecard feeds the improvement loop
+                    KPI results verified live · this scorecard is available to the improvement review queue
                   </p>
                 </div>
               )}
@@ -494,7 +494,7 @@ export default function EvalSetupPage() {
           <p className="text-[15px] leading-relaxed text-[--nd-text-secondary]">
             Pick the agents, set the KPIs they own for the period, and run a
             review against your live workspace — scored against your own cost
-            of labor. Every result feeds the loop that improves them.
+            of labor. Every result is available to the review queue for improvement proposals.
           </p>
         </div>
 

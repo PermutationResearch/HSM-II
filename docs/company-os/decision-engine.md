@@ -1,4 +1,18 @@
-# Decision engine: governed decision intelligence
+# Decision-engine scope: governed adapters for selected problems
+
+> **Current capability:** `company_decision_solve` supports two decision
+> problems: inventory/service-level policy and rolling-horizon re-optimization.
+> It records caller inputs as assumptions, evaluates and exposes candidate
+> policies, and returns reviewable proofs. The rolling loop returns forecast
+> calibration measures. Proposed actions are not executed; they carry the
+> approval type required for a governed action. The engine does not read company
+> data itself.
+>
+> **Ambition:** Connect governed enterprise context and measured outcomes to a
+> broader set of decision workflows, so state, uncertainty, alternatives,
+> constraints, actions and results can inform later decisions. A complete
+> enterprise semantic layer, broad cross-domain scorecards, and proven general
+> improvement to later decisions are not established capabilities.
 
 Company OS is the substrate a decision engine runs inside, not the engine.
 This document records what the `company_decision_solve` seam provides, which
@@ -63,6 +77,100 @@ the caller carries between calls; it round-trips and replays identically.
 Calibration is the evidence a reviewer uses to decide whether the loop should
 keep being trusted; a persistently positive bias or low coverage is the signal
 to stop auto-proposing and escalate.
+
+## Inventory decision pilot (capability under evaluation)
+
+The pilot proves the Decide → Act → Measure → Learn → Re-solve loop on one
+item against one baseline before any other engine is added. It does not show
+that the loop improves decisions; it produces the evidence a reviewer needs to
+judge that.
+
+| Step | Mechanism |
+|---|---|
+| Decide | `pilot::start` / `pilot::observe` solve and open a `DecisionRecord` (`company_os.inventory_pilot_decision_record.v1`) |
+| Act | `pilot::record_action` stores what was executed. Any order needs `approval_ref` and `action_ref`; a quantity that differs from the recommendation needs `override_reason` and counts as an override. The rolling pipeline carries the executed quantity, not the recommended one. |
+| Measure | `pilot::observe(realized_demand)` closes the record with both arms: the engine as operated, and the predeclared baseline replayed on the same demand |
+| Learn | the rolling demand model updates from the observation, and calibration is reported |
+| Re-solve | the next record opens from the updated model and position |
+
+Each record carries:
+
+- the **source snapshot**: source ref, content digest, as-of, and the demand
+  and period definitions;
+- the **definitions version** (`company_os.inventory_pilot_definitions.v1`);
+- the full proof: assumptions, uncertainty summary, every candidate, and
+  constraint flags;
+- the baseline order;
+- a `decision_digest` over everything known at decision time;
+- the action evidence;
+- the realized outcome.
+
+The baseline (`fixed_order_up_to`), the holding-cost rate, the source snapshot,
+and the minimum period count are fixed at `start` and bound by `setup_digest`.
+A state whose setup was edited afterwards is refused.
+
+`pilot::scorecard` compares the arms on the predeclared measures:
+
+- fill rate;
+- cycle service level;
+- shortage cost;
+- holding cost;
+- total cost;
+- average working capital (on-hand stock at unit cost);
+- the override rate, which is reported for the engine arm only.
+
+Before `min_periods_for_comparison` it compares nothing. The scorecard always
+reports `earned_claim_level: none` and `status: capability_under_evaluation`:
+it covers one item and one run, has no uncertainty interval, and no producing
+code may raise its own claim level ([claim
+contract](./DECISION_LEARNING_CLAIM_CONTRACT.md) §6).
+
+`company_os_core::inventory_pilot_episode` maps each record onto a [Decision
+Episode](./DECISION_EPISODE_CONTRACT.md) without writing anything:
+
+- the candidates, the baseline, and an operator-set option become the sealed
+  alternatives;
+- `decision_digest` becomes `context_digest`;
+- every pilot measure, plus its `baseline_` counterfactual, is a predeclared
+  expected outcome;
+- a followed recommendation resolves as `automated`, with the approval as its
+  authority;
+- an override becomes an `override` intervention plus a `human` resolution;
+- the period's outcome is observed against
+  `inventory_pilot_baseline:<setup_digest>`. Engine-arm measures are `derived`
+  and baseline measures `estimated`.
+
+Callers submit the `OpenDecision` and commands through the authenticated
+episode HTTP adapter.
+
+The Python pilot preflight (`scripts/company_os_decision_learning_pilot.py`) was
+not changed here. Its fixed metric set does not yet include the inventory
+measures.
+
+Agents drive the pilot through `company_decision_solve` with `problem:
+inventory_pilot` and a `pilot_action`:
+
+- `start` takes `inventory` and `pilot_setup`.
+- `record_action` takes `state` and `action`.
+- `observe` takes `state` and `realized_demand`.
+- `scorecard` takes `state`.
+
+Each response (`company_os.inventory_pilot_response.v1`) returns the next
+`state`, the `open_record`, and the `scorecard`. `observe` also returns the
+`closed_record` it measured. The tool stays `read_only`: `record_action` stores
+what the caller reports was executed elsewhere under its approval.
+
+Not wired yet:
+
+- Nothing posts pilot episodes automatically.
+- No pilot has run on real company data.
+
+Verified: `crates/company-os-decision-engine/tests/pilot.rs` (including the
+JSON entry point `pilot::handle`) and
+`crates/company-os-core/tests/inventory_pilot_episode.rs`. The tool file
+`src/tools/decision_engine_tools.rs` and its tests were compiled and run
+against the real engine in a standalone harness, with `Tool`/`ToolOutput`
+copied from `src/tools/mod.rs`. A full root-crate build has not been run.
 
 ## Not shipped
 
