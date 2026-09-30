@@ -270,3 +270,27 @@ export async function adoptLegacyOwnerBinding(identity: DeviceIdentity, companyI
   const body = await readJson(response);
   if (!response.ok) throw new Error(isStringValue(body.error) ? body.error : "Owner authorization could not be adopted");
 }
+
+export type HostCliGrantResult = { status: number; body: JsonObject };
+
+/**
+ * Ask the host to issue a human-owned Company OS CLI session for this device.
+ * The request is device-signed over the idempotency key only; the host always
+ * grants the fixed CLI scopes. The host's status and body are returned as-is
+ * so the caller can map stable refusal codes. A network failure or timeout
+ * throws: the outcome is then unknown, not refused.
+ */
+export async function issueCliGrant(
+  identity: DeviceIdentity,
+  companyIdInput: string,
+  idempotencyKey: string,
+): Promise<HostCliGrantResult> {
+  const companyId = companyIdInput.trim().toLowerCase();
+  if (!COMPANY_ID.test(companyId)) throw new Error("Company selection is invalid");
+  const path = `/api/company/companies/${companyId}/human-access/cli-grants`;
+  const bodyText = JSON.stringify({ idempotencyKey });
+  const proofBodyText = canonicalProofBody("hsm.company_os.cli_grant.v2", [idempotencyKey]);
+  const response = await signedFetch(identity, "POST", path, bodyText, undefined, { proofBodyText });
+  const body = await readJson(response).catch((): JsonObject => ({}));
+  return { status: response.status, body };
+}

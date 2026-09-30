@@ -32,7 +32,7 @@ test("CLI proxy route exports only Next-supported route fields", () => {
   assert.deepEqual(Object.keys(cliProxyRoute).filter((name) => !allowed.has(name)), []);
 });
 
-test("CLI approval requires the existing Console and active company sessions", async () => {
+test("CLI approval keeps the Console operator gate and refuses malformed or cross-origin requests", async () => {
   const unauthenticated = await authorize(new NextRequest("http://console.test/api/cli-auth/authorize", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -40,18 +40,19 @@ test("CLI approval requires the existing Console and active company sessions", a
   }));
   assert.equal(unauthenticated.status, 401);
 
-  const noCompanySession = await authorize(new NextRequest("http://console.test/api/cli-auth/authorize", {
+  const malformed = await authorize(new NextRequest("http://console.test/api/cli-auth/authorize", {
     method: "POST",
     headers: { "content-type": "application/json", cookie: "op_token=cli-route-test-secret" },
     body: "{}",
   }));
-  assert.equal(noCompanySession.status, 409);
+  assert.equal(malformed.status, 400);
+  assert.deepEqual(await malformed.json(), { state: "S-REQ-INVALID", code: "invalid_request" });
 
   const crossOrigin = await authorize(new NextRequest("http://console.test/api/cli-auth/authorize", {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      cookie: "op_token=cli-route-test-secret; hsm_principal_token=principal; hsm_principal_company_id=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      cookie: "op_token=cli-route-test-secret; hsm_human_device=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
       origin: "https://attacker.example",
     },
     body: "{}",

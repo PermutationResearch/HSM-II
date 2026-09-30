@@ -9,7 +9,7 @@ export type CommandSurfaceEntry = {
 const OUTPUT_FLAGS = ["--table", "--quiet"];
 
 export const COMMAND_SURFACE: CommandSurfaceEntry[] = [
-  { command: "login", flags: ["--console-url", "--company", "--scopes", "--device", "--no-open"], sample: ["login", "--device"] },
+  { command: "login", flags: ["--console-url", "--company", "--force", "--device", "--no-open"], sample: ["login", "--device"] },
   { command: "status", flags: [], sample: ["status"] },
   { command: "logout", flags: [], sample: ["logout"] },
   { command: "company", subcommands: ["list", "use", "profile", "invoice-format", "show", "set"], flags: ["--company-id", "--file", "--confirm", "--dry-run"], sample: ["company", "profile", "show"] },
