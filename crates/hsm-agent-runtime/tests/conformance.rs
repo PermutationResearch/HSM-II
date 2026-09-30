@@ -213,10 +213,19 @@ async fn cancellation_still_observes_one_failed_terminal() {
     );
 }
 
-/// Records whether the turn it runs was ever told to cancel.
+/// Signals when the turn it runs stops: the driver drops a cancelled turn's
+/// execution future, so the drop itself is the evidence of cancellation.
 struct CancelObserving {
     started: Arc<Notify>,
     cancelled: Arc<Notify>,
+}
+
+struct NotifyOnDrop(Arc<Notify>);
+
+impl Drop for NotifyOnDrop {
+    fn drop(&mut self) {
+        self.0.notify_one();
+    }
 }
 
 impl TurnExecutor for CancelObserving {
@@ -224,12 +233,12 @@ impl TurnExecutor for CancelObserving {
         &mut self,
         _prompt: Prompt,
         _events: &EventSink,
-        cancellation: TurnCancellation,
+        _cancellation: TurnCancellation,
     ) -> Result<String, AgentError> {
+        let _stopped = NotifyOnDrop(Arc::clone(&self.cancelled));
         self.started.notify_one();
-        cancellation.cancelled().await;
-        self.cancelled.notify_one();
-        Err(AgentError::Cancelled)
+        std::future::pending::<()>().await;
+        Ok("unreachable".to_owned())
     }
 }
 
