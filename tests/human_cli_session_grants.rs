@@ -635,6 +635,25 @@ async fn a_human_still_cannot_root_a_grant_for_any_other_principal(pool: PgPool)
         "CHECK accepted a non-CLI human root"
     );
 
+    // A missing grant_source must not slip through as a NULL comparison.
+    let no_source = sqlx::query(
+        r#"INSERT INTO company_delegations
+           (company_id,grantor,grantee,action_scope,expires_at,metadata,
+            grantor_kind,grantor_id,grantee_kind,grantee_id)
+           VALUES($1,$2,'plain-worker','company_os:tasks',now()+interval '1 hour',
+                  '{}','human_membership',$3,'company_agent',$4)"#,
+    )
+    .bind(human.company_id)
+    .bind(&grantor)
+    .bind(human.membership_id)
+    .bind(worker_id)
+    .execute(&pool)
+    .await;
+    assert!(
+        no_source.is_err(),
+        "CHECK accepted a human root without grant_source"
+    );
+
     // Even a correctly shaped human root is ignored unless its grantee is the
     // isolated CLI worker the issuance routine creates.
     sqlx::query(
