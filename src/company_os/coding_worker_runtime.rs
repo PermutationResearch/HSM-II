@@ -4912,6 +4912,15 @@ esac
         .fetch_one(&pool)
         .await
         .unwrap();
+        // An overseen company: agent auto-suspension denies every tool call
+        // inside the gateway while the company has no active human owner.
+        sqlx::query(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'owner','owner','active')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
         let task_id: Uuid = sqlx::query_scalar(
             "INSERT INTO tasks(company_id,title,display_number,state) VALUES($1,'Coding worker success',1,'in_progress') RETURNING id",
         )

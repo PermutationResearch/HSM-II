@@ -998,6 +998,15 @@ mod tests {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug,display_name,hsmii_home) VALUES ($1,'Bridge policy','/tmp/bridge-policy') RETURNING id",
         ).bind(format!("bridge-policy-{}", Uuid::new_v4())).fetch_one(pool).await.unwrap();
+        // An overseen company: agent auto-suspension denies every tool call
+        // inside the gateway while the company has no active human owner.
+        sqlx::query(
+            "INSERT INTO company_agents (company_id,name,role,status) VALUES ($1,'owner','owner','active')",
+        )
+        .bind(company_id)
+        .execute(pool)
+        .await
+        .unwrap();
         let task_id: Uuid = sqlx::query_scalar(
             "INSERT INTO tasks (company_id,title) VALUES ($1,'Governed edit') RETURNING id",
         )

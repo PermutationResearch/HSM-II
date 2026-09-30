@@ -580,6 +580,7 @@ async fn worker_skill_prompt_enforces_required_permission_authority(pool: PgPool
 async fn ineligible_worker_skill_dispatch_is_refused_and_receipted(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "worker-skill-dispatch-refusal").await;
+    seed_human_owner(&pool, company_id).await;
     seed_worker_skill(
         &pool,
         company_id,
@@ -652,6 +653,19 @@ impl Tool for RecoveredJournalTool {
         self.executions.fetch_add(1, Ordering::SeqCst);
         ToolOutput::success("unexpected execution")
     }
+}
+
+/// Seed the active human owner a company needs before its model-driven work
+/// can dispatch (agent auto-suspension refuses `oversight_vacant` otherwise).
+/// Named `owner` so later `bootstrap_owner_principal` calls recognise it.
+pub(super) async fn seed_human_owner(pool: &PgPool, company_id: Uuid) {
+    sqlx::query(
+        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'owner','owner','active')",
+    )
+    .bind(company_id)
+    .execute(pool)
+    .await
+    .expect("seed human owner");
 }
 
 pub(super) async fn seed_native_receipt_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
@@ -866,6 +880,7 @@ async fn channel_principal_comes_from_active_canonical_assignment(pool: PgPool) 
 async fn execute_worker_refuses_uuid_shaped_name_conflict_before_spend_persistence(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "execute-worker-uuid-name-conflict").await;
+    seed_human_owner(&pool, company_id).await;
     let id_interpretation: Uuid = sqlx::query_scalar(
         "INSERT INTO company_agents(company_id,name,status) VALUES($1,'id-target','active') RETURNING id",
     )
@@ -4809,6 +4824,7 @@ async fn native_preflight_refusal_creates_no_run_and_is_ledgered(pool: PgPool) {
 
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-preflight-refusal-receipt").await;
+    seed_human_owner(&pool, company_id).await;
     sqlx::query(
         "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'preflight-worker','worker','active')",
     )
@@ -4967,6 +4983,7 @@ async fn unknown_subagent_execution_is_refused_and_receipted(pool: PgPool) {
 async fn dispatch_refusal_receipt_records_machine_code_for_code_shaped_bodies(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "dispatch-refusal-receipt-code-shape").await;
+    seed_human_owner(&pool, company_id).await;
     let id_interpretation: Uuid = sqlx::query_scalar(
         "INSERT INTO company_agents(company_id,name,status) VALUES($1,'code-shape-target','active') RETURNING id",
     )

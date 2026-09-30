@@ -2803,9 +2803,12 @@ impl ToolRegistry {
         let span = crate::harness::tool_execution_span(&call.name, envelope);
         let _span_guard = span.enter();
 
+        let suspension_decision =
+            crate::company_os::model_gateway::active_agent_suspension_decision().await;
         let firewall_decision = ToolPolicyDecision::compose(
-            crate::company_os::model_gateway::active_tool_policy_decision(&call.name)
+            suspension_decision
                 .into_iter()
+                .chain(crate::company_os::model_gateway::active_tool_policy_decision(&call.name))
                 .chain(std::iter::once(
                     self.gate.decision_for_tool(&call.name, envelope),
                 )),
@@ -9937,5 +9940,100 @@ mod tests {
                 .expect("batch refusal projection")["reason_code"],
             "credential_boundary_tool_denied"
         );
+    }
+
+    /// Auto-suspension reaches tool admission live: the sealed contract allows
+    /// the tool, yet a company without a human owner refuses it until an owner
+    /// is restored mid-run.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_suspended_run_is_refused_every_tool_until_oversight_returns(pool: sqlx::PgPool) {
+        let company_id: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,'Oversight registry') RETURNING id",
+        )
+        .bind(format!("oversight-registry-{}", uuid::Uuid::new_v4().simple()))
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        let task_id: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'Suspended call',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed task");
+        let policy = json!({"tool_policy": {"test_tool": "allow"}});
+        let contract = crate::company_os::effective_guardrails::resolve_admission_contract(
+            crate::company_os::effective_guardrails::AdmissionGuardrailEvidence {
+                runtime_composition_digest: "sha256:oversight-registry-test",
+                configured_providers: vec!["openrouter".into()],
+                active_runtime_policy: Some(("oversight-test", &policy)),
+                task_id: Some(task_id),
+                task_policy: None,
+                requested_provider: None,
+            },
+        )
+        .expect("admission contract");
+        let gateway = crate::company_os::model_gateway::ActiveLlmGateway::for_tool_test(
+            &pool,
+            company_id,
+            task_id,
+            uuid::Uuid::new_v4(),
+            contract,
+        );
+        let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
+        registry.register(Arc::new(TestTool));
+        let trail_home = tempfile::tempdir().expect("trail home");
+        registry.set_audit_trail(Some(crate::personal::task_trail::TaskTrail::from_home(
+            trail_home.path(),
+        )));
+        let call = ToolCall {
+            name: "test_tool".into(),
+            parameters: json!({"input": "hello"}),
+            call_id: "oversight-call".into(),
+            harness_run: None,
+            idempotency_key: None,
+        };
+
+        let refused = crate::company_os::model_gateway::with_company_llm_scope(
+            gateway.clone(),
+            registry.execute(call.clone()),
+        )
+        .await;
+        assert!(!refused.output.success, "{:?}", refused.output);
+        let evidence = &refused.output.metadata.as_ref().expect("policy metadata")["tool_policy"]
+            ["evidence"];
+        assert!(
+            evidence.as_array().expect("evidence").iter().any(|item| {
+                item["source"] == "company_os.agent_oversight"
+                    && item["reasonCode"] == "oversight_vacant"
+            }),
+            "{evidence}"
+        );
+        let trail = std::fs::read_to_string(trail_home.path().join("memory/task_trail.jsonl"))
+            .expect("tool denial receipt");
+        assert!(
+            trail.lines().any(|line| {
+                let row: Value = serde_json::from_str(line).expect("trail row");
+                row["kind"] == "tool_denied"
+                    && row["tool"] == "test_tool"
+                    && row["reason"].as_str().is_some_and(|reason| reason.contains("no active human owner"))
+            }),
+            "{trail}"
+        );
+
+        sqlx::query(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'owner','owner','active')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("restore an owner");
+        let admitted = crate::company_os::model_gateway::with_company_llm_scope(
+            gateway,
+            registry.execute(call),
+        )
+        .await;
+        assert!(admitted.output.success, "{:?}", admitted.output);
+        assert!(admitted.output.result.contains("hello"));
     }
 }

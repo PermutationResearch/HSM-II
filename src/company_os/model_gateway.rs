@@ -223,6 +223,29 @@ pub fn active_tool_policy_decision(tool_name: &str) -> Option<hsm_agent_tools::T
     ))
 }
 
+/// Live oversight check for the agent this run acts as. The guardrail contract
+/// is sealed when the run starts, so it cannot see a suspension raised
+/// mid-run; this reads the database on every tool call. Outside a Company
+/// gateway it is a no-op; inside one, `None` admits and a read failure denies.
+pub async fn active_agent_suspension_decision() -> Option<hsm_agent_tools::ToolPolicyDecision> {
+    const SOURCE: &str = "company_os.agent_oversight";
+    let gateway = peek_active()?;
+    let agent_ids: Vec<Uuid> = gateway.spend_company_agent_id.into_iter().collect();
+    match super::agent_oversight::suspension(&gateway.pool, gateway.company_id, &agent_ids).await {
+        Ok(None) => None,
+        Ok(Some(suspension)) => Some(hsm_agent_tools::ToolPolicyDecision::deny(
+            SOURCE,
+            suspension.reason_code(),
+            suspension.detail(),
+        )),
+        Err(error) => Some(hsm_agent_tools::ToolPolicyDecision::deny(
+            SOURCE,
+            "agent_oversight_unverifiable",
+            format!("agent oversight could not be verified, so the tool call is refused: {error}"),
+        )),
+    }
+}
+
 /// Charge one dimension against the durable run budget. Outside a Company
 /// gateway this is a no-op so embeddable and personal runtimes keep their own
 /// explicit authorities; inside Company OS absence or exhaustion fails closed.

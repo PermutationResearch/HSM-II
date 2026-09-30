@@ -21,6 +21,7 @@ mod agent_chat_skill_routing;
 pub mod agent_definitions;
 pub mod agent_file_leases;
 mod agent_hooks;
+mod agent_oversight;
 mod agent_runs;
 mod agent_runtime;
 pub mod agent_transport_adapter;

@@ -48,6 +48,14 @@ pub fn router() -> Router<ConsoleState> {
             patch(patch_agent).delete(delete_agent),
         )
         .route(
+            "/api/company/companies/:company_id/agents/:agent_id/suspension",
+            get(super::agent_oversight::get_agent_suspension).post(flag_agent_malfunction),
+        )
+        .route(
+            "/api/company/companies/:company_id/agents/:agent_id/suspension/lift",
+            post(lift_agent_malfunction),
+        )
+        .route(
             "/api/company/tasks/:task_id/llm-context",
             get(get_task_llm_context),
         )
@@ -787,6 +795,45 @@ async fn create_agent(
             .map_err(|message| (StatusCode::BAD_REQUEST, Json(json!({ "error": message }))))?;
     }
     let sort_order = body.sort_order.unwrap_or(0);
+    // Creating an owner/admin is member-reserved; hiring a model-backed agent
+    // is not, so the "before" standing carries the same binding as the new row.
+    let reserved = super::agent_oversight::reserved_agent_change_refusal_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        super::agent_oversight::AgentStanding {
+            role: "",
+            status,
+            adapter_type: body.adapter_type.as_deref(),
+            adapter_config: &cfg,
+        },
+        super::agent_oversight::AgentStanding {
+            role: &role,
+            status,
+            adapter_type: body.adapter_type.as_deref(),
+            adapter_config: &cfg,
+        },
+    )
+    .await
+    .map_err(|error| db_err("create company agent authority", error))?;
+    if let Some(action) = reserved {
+        let refusal = super::agent_oversight::owner_required(action.as_str());
+        if let Err(error) = tx.rollback().await {
+            tracing::warn!(%company_id, %error, "member-reserved create refusal rollback failed");
+        }
+        super::http_worker::record_governance_refusal(
+            &st,
+            company_id,
+            &actor,
+            "company_agent_create_refused",
+            "company_agent",
+            name.clone(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
+    }
     let row = sqlx::query_as::<_, CompanyAgentRow>(
         r#"INSERT INTO company_agents (
                company_id, name, role, title, capabilities, reports_to,
@@ -1339,6 +1386,43 @@ async fn patch_agent(
 
     let sort_order = body.sort_order.unwrap_or(current.sort_order);
 
+    // Member-reserved: granting owner/admin, changing an owner's standing, or
+    // changing a model binding needs an active human owner (or succession).
+    let reserved = super::agent_oversight::reserved_agent_change_refusal_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        super::agent_oversight::AgentStanding {
+            role: &current.role,
+            status: &current.status,
+            adapter_type: current.adapter_type.as_deref(),
+            adapter_config: &current.adapter_config.0,
+        },
+        super::agent_oversight::AgentStanding {
+            role: &role,
+            status: &status,
+            adapter_type: adapter_type.as_deref(),
+            adapter_config: &adapter_config.0,
+        },
+    )
+    .await
+    .map_err(|error| db_err("patch company agent authority", error))?;
+    if let Some(action) = reserved {
+        if let Err(error) = tx.rollback().await {
+            tracing::warn!(%company_id, %agent_id, %error, "member-reserved refusal rollback failed");
+        }
+        record_agent_update_refusal(
+            pool,
+            company_id,
+            agent_id,
+            &actor,
+            &governance,
+            super::agent_oversight::REASON_OWNER_REQUIRED,
+        )
+        .await;
+        return Err(super::agent_oversight::owner_required(action.as_str()));
+    }
+
     if is_active_authority(
         &current.role,
         &current.status,
@@ -1457,6 +1541,92 @@ async fn patch_agent(
     Ok(Json(json!({ "agent": row })))
 }
 
+/// `POST …/agents/:agent_id/suspension` — flag a model-backed agent as
+/// malfunctioning, which suspends its authority until an owner lifts it.
+pub(super) async fn flag_agent_malfunction(
+    State(st): State<ConsoleState>,
+    headers: HeaderMap,
+    Path((company_id, agent_id)): Path<(Uuid, Uuid)>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<super::agent_oversight::SuspensionReasonBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let reason = super::agent_oversight::bounded_reason(&body.reason)?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db_err("flag agent malfunction", error))?;
+    let (actor, governance) =
+        authorize_agent_lifecycle_tx(&mut tx, &headers, &admission, company_id).await?;
+    let response = super::agent_oversight::flag_malfunction_tx(
+        &mut tx,
+        company_id,
+        agent_id,
+        &actor,
+        &governance,
+        &reason,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("flag agent malfunction", error))?;
+    Ok(Json(response))
+}
+
+/// `POST …/agents/:agent_id/suspension/lift` — lift the open malfunction
+/// flag. Restoring an agent's authority is member-reserved.
+pub(super) async fn lift_agent_malfunction(
+    State(st): State<ConsoleState>,
+    headers: HeaderMap,
+    Path((company_id, agent_id)): Path<(Uuid, Uuid)>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<super::agent_oversight::SuspensionReasonBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let reason = super::agent_oversight::bounded_reason(&body.reason)?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db_err("lift agent malfunction", error))?;
+    let (actor, governance) =
+        authorize_agent_lifecycle_tx(&mut tx, &headers, &admission, company_id).await?;
+    let owner = super::agent_oversight::is_active_human_owner_tx(&mut tx, company_id, &actor)
+        .await
+        .map_err(|error| db_err("lift agent malfunction", error))?;
+    if !owner {
+        if let Err(error) = tx.rollback().await {
+            tracing::warn!(%company_id, %agent_id, %error, "malfunction lift refusal rollback failed");
+        }
+        record_agent_update_refusal(
+            pool,
+            company_id,
+            agent_id,
+            &actor,
+            &governance,
+            super::agent_oversight::REASON_OWNER_REQUIRED,
+        )
+        .await;
+        return Err(super::agent_oversight::owner_required(
+            "lifting a malfunction flag",
+        ));
+    }
+    let response = super::agent_oversight::lift_malfunction_tx(
+        &mut tx,
+        company_id,
+        agent_id,
+        &actor,
+        &governance,
+        &reason,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("lift agent malfunction", error))?;
+    Ok(Json(response))
+}
+
 async fn record_agent_update_refusal(
     pool: &PgPool,
     company_id: Uuid,
@@ -1526,6 +1696,30 @@ async fn delete_agent(
             Json(json!({ "error": "agent not found" })),
         ));
     };
+    if target_role.trim().eq_ignore_ascii_case("owner")
+        && !super::agent_oversight::is_active_human_owner_tx(&mut tx, company_id, &actor)
+            .await
+            .map_err(|error| db_err("delete company agent authority", error))?
+    {
+        let refusal = super::agent_oversight::owner_required(
+            super::agent_oversight::ReservedAgentAction::OwnerStandingChange.as_str(),
+        );
+        if let Err(error) = tx.rollback().await {
+            tracing::warn!(%company_id, %agent_id, %error, "member-reserved deletion refusal rollback failed");
+        }
+        super::http_worker::record_governance_refusal(
+            &st,
+            company_id,
+            &actor,
+            "company_agent_delete_refused",
+            "company_agent",
+            agent_id.to_string(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
+    }
     if is_active_authority(&target_role, &target_status, target_adapter_type.as_deref()) {
         let remaining_authorities: i64 = sqlx::query_scalar(
             r#"SELECT count(*) FROM company_agents
@@ -3723,6 +3917,235 @@ mod authority_lifecycle_tests {
         assert_eq!(
             bystander_role, "worker",
             "the refused change still mutated the row — the revocation was observed too late",
+        );
+    }
+
+    /// Seed an active human admin with a principal token.
+    async fn seed_admin(
+        pool: &PgPool,
+        company_id: Uuid,
+    ) -> (String, super::super::http_api::VerifiedMutationAdmission) {
+        let admin_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'ops-admin','admin','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let token = format!("hsmp_ops_admin_{}", Uuid::new_v4().simple());
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,'ops-admin',$2,'owner','company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            &token,
+        ))
+        .bind(admin_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "ops-admin".into(),
+            platform_authority: false,
+        };
+        (token, admission)
+    }
+
+    async fn update_refusal_reasons(pool: &PgPool, company_id: Uuid, agent_id: Uuid) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT payload->>'reason_code' FROM governance_events WHERE company_id=$1 AND action='company_agent_update_refused' AND subject_id=$2 ORDER BY created_at",
+        )
+        .bind(company_id)
+        .bind(agent_id.to_string())
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    /// Member-reserved tier: an admin keeps ordinary lifecycle authority but
+    /// cannot grant owner/admin, change an owner's standing, or rebind a model.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_admin_cannot_take_member_reserved_agent_actions(pool: PgPool) {
+        let (state, company_id, owner_token, owner_admission) = builder_fixture(&pool).await;
+        let (admin_token, admin_admission) = seed_admin(&pool, company_id).await;
+        let owner_id = agent_id_named(&pool, company_id, "owner").await;
+        let worker_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status,adapter_type,adapter_config) VALUES($1,'model-worker','worker','active','claude_code','{\"model\":\"a\"}') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let patch = |token: String, admission: super::super::http_api::VerifiedMutationAdmission, agent_id: Uuid, body: PatchAgentBody| {
+            patch_agent(
+                State(state.clone()),
+                principal_headers(&token, company_id),
+                Path((company_id, agent_id)),
+                Extension(admission),
+                Json(body),
+            )
+        };
+
+        for (agent_id, body) in [
+            (
+                worker_id,
+                PatchAgentBody {
+                    adapter_config: Some(json!({"model": "b"})),
+                    ..PatchAgentBody::default()
+                },
+            ),
+            (
+                worker_id,
+                PatchAgentBody {
+                    adapter_type: Some(json!("codex")),
+                    ..PatchAgentBody::default()
+                },
+            ),
+            (
+                owner_id,
+                PatchAgentBody {
+                    status: Some("paused".into()),
+                    ..PatchAgentBody::default()
+                },
+            ),
+        ] {
+            let refused = patch(admin_token.clone(), admin_admission.clone(), agent_id, body)
+                .await
+                .expect_err("member-reserved edit by an admin");
+            assert_eq!(refused.0, StatusCode::FORBIDDEN);
+            assert_eq!(
+                refused.1 .0["reason_code"],
+                super::super::agent_oversight::REASON_OWNER_REQUIRED
+            );
+        }
+        assert_eq!(
+            update_refusal_reasons(&pool, company_id, worker_id).await,
+            vec![super::super::agent_oversight::REASON_OWNER_REQUIRED; 2]
+        );
+        assert_eq!(
+            update_refusal_reasons(&pool, company_id, owner_id).await,
+            vec![super::super::agent_oversight::REASON_OWNER_REQUIRED]
+        );
+        let (adapter_type, adapter_config): (Option<String>, SqlxJson<Value>) = sqlx::query_as(
+            "SELECT adapter_type,adapter_config FROM company_agents WHERE id=$1",
+        )
+        .bind(worker_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(adapter_type.as_deref(), Some("claude_code"));
+        assert_eq!(adapter_config.0, json!({"model": "a"}));
+
+        let create_admin = create_agent(
+            State(state.clone()),
+            principal_headers(&admin_token, company_id),
+            Path(company_id),
+            Extension(admin_admission.clone()),
+            Json(create_body("second-admin", "admin")),
+        )
+        .await
+        .expect_err("creating an admin is member-reserved");
+        assert_eq!(create_admin.0, StatusCode::FORBIDDEN);
+        let create_receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='company_agent_create_refused' AND subject_id='second-admin'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(create_receipts, 1);
+
+        let delete_owner = delete_agent(
+            State(state.clone()),
+            principal_headers(&admin_token, company_id),
+            Path((company_id, owner_id)),
+            Extension(admin_admission.clone()),
+        )
+        .await
+        .expect_err("removing an owner is member-reserved");
+        assert_eq!(delete_owner.0, StatusCode::FORBIDDEN);
+        let delete_receipt: String = sqlx::query_scalar(
+            "SELECT payload->>'reason' FROM governance_events WHERE company_id=$1 AND action='company_agent_delete_refused' AND subject_id=$2",
+        )
+        .bind(company_id)
+        .bind(owner_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(delete_receipt, super::super::agent_oversight::REASON_OWNER_REQUIRED);
+
+        // Positive controls: skill curation stays an admin action, and the
+        // owner takes the reserved one.
+        patch(
+            admin_token.clone(),
+            admin_admission.clone(),
+            worker_id,
+            PatchAgentBody {
+                skill_refs: Some(vec!["triage".into()]),
+                ..PatchAgentBody::default()
+            },
+        )
+        .await
+        .expect("assigning skills is not a model binding change");
+        patch(
+            owner_token.clone(),
+            owner_admission.clone(),
+            worker_id,
+            PatchAgentBody {
+                adapter_type: Some(json!("codex")),
+                ..PatchAgentBody::default()
+            },
+        )
+        .await
+        .expect("the owner may rebind a model");
+    }
+
+    /// Succession: with no active human owner, an admin may install a human
+    /// agent as owner and nothing else.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_admin_installs_an_owner_only_during_a_vacancy(pool: PgPool) {
+        let company_id: Uuid =
+            sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id")
+                .bind(format!("succession-{}", Uuid::new_v4()))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let (admin_token, admin_admission) = seed_admin(&pool, company_id).await;
+        let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+        let human_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'founder','worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let promote = |role: &str| {
+            patch_agent(
+                State(state.clone()),
+                principal_headers(&admin_token, company_id),
+                Path((company_id, human_id)),
+                Extension(admin_admission.clone()),
+                Json(PatchAgentBody {
+                    role: Some(role.to_string()),
+                    ..PatchAgentBody::default()
+                }),
+            )
+        };
+        let refused = promote("admin")
+            .await
+            .expect_err("succession grants owner only");
+        assert_eq!(refused.0, StatusCode::FORBIDDEN);
+        promote("owner")
+            .await
+            .expect("an admin may restore an owner during a vacancy");
+        let mut tx = pool.begin().await.unwrap();
+        assert!(
+            super::super::agent_oversight::company_has_active_human_owner_tx(&mut tx, company_id)
+                .await
+                .unwrap()
         );
     }
 }
