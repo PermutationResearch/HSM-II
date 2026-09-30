@@ -1194,6 +1194,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/admission-control/overrides"),
     MutationRoutePattern::template("/api/company/companies/*/admission-control/overrides/rollback"),
     MutationRoutePattern::template("/api/company/companies/*/admission-control/policy/confirm"),
+    MutationRoutePattern::template("/api/company/companies/*/admission-control/llm-gateway-policy"),
     MutationRoutePattern::template("/api/company/companies/*/agent-hooks/admission"),
     MutationRoutePattern::template("/api/company/companies/*/agent-hooks/receipts"),
     MutationRoutePattern::template("/api/company/companies/*/flywheel/exploration-canary"),

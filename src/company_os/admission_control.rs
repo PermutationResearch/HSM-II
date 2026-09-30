@@ -681,6 +681,225 @@ async fn confirm_policy(
     })))
 }
 
+const LLM_GATEWAY_POLICY_SCHEMA: &str = "company_os.llm_gateway_policy_receipt.v1";
+const MAX_GATEWAY_SPEND_CAP_USD: f64 = 1_000_000.0;
+const MAX_GATEWAY_THREAD_TURNS: i32 = 100_000;
+const MAX_GATEWAY_COMPLETION_TOKENS_PER_RUN: i32 = 100_000_000;
+
+/// Owner/admin-set model-gateway policy. `None` for a ceiling means "use the
+/// `HSM_GATEWAY_DEFAULT_*` environment value, else the platform default"
+/// (`model_gateway::resolve_ceiling`); it never means unbounded. The BYO
+/// OpenRouter key mode is changed through the credentials flow, not here.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LlmGatewayPolicyBody {
+    llm_kill_switch: bool,
+    #[serde(default)]
+    daily_spend_cap_usd: Option<f64>,
+    #[serde(default)]
+    monthly_spend_cap_usd: Option<f64>,
+    #[serde(default)]
+    max_thread_turns: Option<i32>,
+    #[serde(default)]
+    max_completion_tokens_per_run: Option<i32>,
+    reason: String,
+    #[serde(default)]
+    actor: Option<String>,
+}
+
+fn validate_llm_gateway_policy(body: &LlmGatewayPolicyBody) -> Result<String, ApiError> {
+    for (name, cap) in [
+        ("daily_spend_cap_usd", body.daily_spend_cap_usd),
+        ("monthly_spend_cap_usd", body.monthly_spend_cap_usd),
+    ] {
+        if cap.is_some_and(|value| {
+            !value.is_finite() || value <= 0.0 || value > MAX_GATEWAY_SPEND_CAP_USD
+        }) {
+            return Err(bad_request(format!(
+                "{name} must be omitted or between 0 (exclusive) and {MAX_GATEWAY_SPEND_CAP_USD}"
+            )));
+        }
+    }
+    if let (Some(daily), Some(monthly)) = (body.daily_spend_cap_usd, body.monthly_spend_cap_usd) {
+        if daily > monthly {
+            return Err(bad_request(
+                "daily_spend_cap_usd must not exceed monthly_spend_cap_usd",
+            ));
+        }
+    }
+    if body
+        .max_thread_turns
+        .is_some_and(|turns| !(1..=MAX_GATEWAY_THREAD_TURNS).contains(&turns))
+    {
+        return Err(bad_request(format!(
+            "max_thread_turns must be omitted or between 1 and {MAX_GATEWAY_THREAD_TURNS}"
+        )));
+    }
+    if body
+        .max_completion_tokens_per_run
+        .is_some_and(|tokens| !(1..=MAX_GATEWAY_COMPLETION_TOKENS_PER_RUN).contains(&tokens))
+    {
+        return Err(bad_request(format!(
+            "max_completion_tokens_per_run must be omitted or between 1 and {MAX_GATEWAY_COMPLETION_TOKENS_PER_RUN}"
+        )));
+    }
+    validate_reason(&body.reason)
+}
+
+async fn llm_gateway_policy_row<'e, E>(
+    executor: E,
+    company_id: Uuid,
+    lock: bool,
+) -> Result<Option<Value>, sqlx::Error>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    let sql = format!(
+        r#"SELECT openrouter_key_mode, llm_kill_switch,
+                  daily_spend_cap_usd::float8 AS daily_spend_cap_usd,
+                  monthly_spend_cap_usd::float8 AS monthly_spend_cap_usd,
+                  max_thread_turns, max_completion_tokens_per_run, updated_at::text AS updated_at
+           FROM company_llm_gateway_policy WHERE company_id=$1{}"#,
+        if lock { " FOR UPDATE" } else { "" }
+    );
+    let row = sqlx::query(&sql)
+        .bind(company_id)
+        .fetch_optional(executor)
+        .await?;
+    Ok(row.map(|row| {
+        json!({
+            "openrouterKeyMode": row.get::<String, _>("openrouter_key_mode"),
+            "llmKillSwitch": row.get::<bool, _>("llm_kill_switch"),
+            "dailySpendCapUsd": row.get::<Option<f64>, _>("daily_spend_cap_usd"),
+            "monthlySpendCapUsd": row.get::<Option<f64>, _>("monthly_spend_cap_usd"),
+            "maxThreadTurns": row.get::<Option<i32>, _>("max_thread_turns"),
+            "maxCompletionTokensPerRun": row.get::<Option<i32>, _>("max_completion_tokens_per_run"),
+            "updatedAt": row.get::<String, _>("updated_at"),
+        })
+    }))
+}
+
+/// Read the stored model-gateway policy (`null` when the company has none and
+/// runs on environment or platform defaults).
+async fn get_llm_gateway_policy(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let policy = llm_gateway_policy_row(pool, company_id, false)
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({
+        "schema": LLM_GATEWAY_POLICY_SCHEMA,
+        "companyId": company_id,
+        "policy": policy,
+    })))
+}
+
+/// Set the company's model-gateway kill switch and ceilings. Owner/admin only,
+/// under the policy authority lock, with a before/after governance receipt in
+/// the same transaction. Before this route the table had no writer, so the LLM
+/// kill switch and per-company caps could only be changed with raw SQL.
+async fn put_llm_gateway_policy(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<LlmGatewayPolicyBody>,
+) -> Result<Json<Value>, ApiError> {
+    let reason = validate_llm_gateway_policy(&body)?;
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+
+    let mut tx = pool.begin().await.map_err(internal)?;
+    let claimed_actor = body.actor.as_deref().unwrap_or("");
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    let (actor, auth) = require_company_admin(
+        &mut tx,
+        company_id,
+        &headers,
+        claimed_actor,
+        "only an active company owner or admin may change the model gateway policy",
+    )
+    .await?;
+    let before = llm_gateway_policy_row(&mut *tx, company_id, true)
+        .await
+        .map_err(internal)?;
+    sqlx::query(
+        r#"INSERT INTO company_llm_gateway_policy
+             (company_id,llm_kill_switch,daily_spend_cap_usd,monthly_spend_cap_usd,
+              max_thread_turns,max_completion_tokens_per_run,updated_at)
+           VALUES($1,$2,$3,$4,$5,$6,now())
+           ON CONFLICT(company_id) DO UPDATE SET
+             llm_kill_switch=excluded.llm_kill_switch,
+             daily_spend_cap_usd=excluded.daily_spend_cap_usd,
+             monthly_spend_cap_usd=excluded.monthly_spend_cap_usd,
+             max_thread_turns=excluded.max_thread_turns,
+             max_completion_tokens_per_run=excluded.max_completion_tokens_per_run,
+             updated_at=now()"#,
+    )
+    .bind(company_id)
+    .bind(body.llm_kill_switch)
+    .bind(body.daily_spend_cap_usd)
+    .bind(body.monthly_spend_cap_usd)
+    .bind(body.max_thread_turns)
+    .bind(body.max_completion_tokens_per_run)
+    .execute(&mut *tx)
+    .await
+    .map_err(internal)?;
+    let after = llm_gateway_policy_row(&mut *tx, company_id, false)
+        .await
+        .map_err(internal)?;
+
+    let governance =
+        governance_context_tx(&mut tx, company_id, &actor, SCOPE_POLICY, auth.as_ref())
+            .await
+            .map_err(internal)?;
+    let origin = if auth.is_some() { "system" } else { "external" };
+    let receipt_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO governance_events
+             (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES($1,$2,'authored_llm_gateway_policy_configured','company',$1::text,$3,$4,$5)
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .bind(SqlxJson(with_governance(
+        json!({
+            "schema": LLM_GATEWAY_POLICY_SCHEMA,
+            "reason": reason,
+            "before": before,
+            "after": after,
+        }),
+        &governance,
+    )))
+    .bind(if body.llm_kill_switch {
+        "warning"
+    } else {
+        "info"
+    })
+    .bind(origin)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+
+    Ok(Json(json!({
+        "schema": LLM_GATEWAY_POLICY_SCHEMA,
+        "receiptId": receipt_id,
+        "policy": after,
+    })))
+}
+
 const LEASE_CONFLICT_SCHEMA: &str = "company_os.admission_lease_conflicts.v1";
 const MAX_LEASE_ROWS: i64 = 100;
 
@@ -1552,6 +1771,10 @@ pub fn router() -> Router<ConsoleState> {
             post(confirm_policy),
         )
         .route(
+            "/api/company/companies/:company_id/admission-control/llm-gateway-policy",
+            get(get_llm_gateway_policy).put(put_llm_gateway_policy),
+        )
+        .route(
             "/api/company/companies/:company_id/admission-control/lease-conflicts",
             get(admission_lease_conflicts),
         )
@@ -1608,6 +1831,69 @@ mod tests {
         invalid = body();
         invalid.agent_monthly_budget_cents = 0;
         assert!(validate_policy(&invalid).is_err());
+    }
+
+    fn gateway_body() -> LlmGatewayPolicyBody {
+        LlmGatewayPolicyBody {
+            llm_kill_switch: false,
+            daily_spend_cap_usd: Some(40.0),
+            monthly_spend_cap_usd: Some(400.0),
+            max_thread_turns: Some(300),
+            max_completion_tokens_per_run: Some(250_000),
+            reason: "raise ceilings for the month-end close".into(),
+            actor: None,
+        }
+    }
+
+    #[test]
+    fn gateway_policy_validation_rejects_non_ceilings_and_missing_reason() {
+        assert!(validate_llm_gateway_policy(&gateway_body()).is_ok());
+        let omitted = LlmGatewayPolicyBody {
+            daily_spend_cap_usd: None,
+            monthly_spend_cap_usd: None,
+            max_thread_turns: None,
+            max_completion_tokens_per_run: None,
+            ..gateway_body()
+        };
+        assert!(
+            validate_llm_gateway_policy(&omitted).is_ok(),
+            "an omitted ceiling falls back to the platform default"
+        );
+        for invalid in [
+            LlmGatewayPolicyBody {
+                daily_spend_cap_usd: Some(0.0),
+                ..gateway_body()
+            },
+            LlmGatewayPolicyBody {
+                daily_spend_cap_usd: Some(f64::NAN),
+                ..gateway_body()
+            },
+            LlmGatewayPolicyBody {
+                monthly_spend_cap_usd: Some(-1.0),
+                ..gateway_body()
+            },
+            LlmGatewayPolicyBody {
+                daily_spend_cap_usd: Some(500.0),
+                ..gateway_body()
+            },
+            LlmGatewayPolicyBody {
+                max_thread_turns: Some(0),
+                ..gateway_body()
+            },
+            LlmGatewayPolicyBody {
+                max_completion_tokens_per_run: Some(-5),
+                ..gateway_body()
+            },
+            LlmGatewayPolicyBody {
+                reason: "   ".into(),
+                ..gateway_body()
+            },
+        ] {
+            assert!(
+                validate_llm_gateway_policy(&invalid).is_err(),
+                "{invalid:?}"
+            );
+        }
     }
 
     #[test]
@@ -3156,6 +3442,98 @@ mod override_tests {
                 .expect("held")
                 .contains(&task_id),
             "the original company's hold stands"
+        );
+    }
+
+    fn kill_switch_body() -> super::LlmGatewayPolicyBody {
+        super::LlmGatewayPolicyBody {
+            llm_kill_switch: true,
+            daily_spend_cap_usd: Some(10.0),
+            monthly_spend_cap_usd: None,
+            max_thread_turns: None,
+            max_completion_tokens_per_run: None,
+            reason: "stop all model calls while the invoice incident is reviewed".into(),
+            actor: None,
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_worker_cannot_set_the_model_gateway_policy(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let headers = principal(
+            &pool,
+            company_id,
+            "worker",
+            "worker",
+            "hsm_pt_gateway_worker",
+        )
+        .await;
+        let error = super::put_llm_gateway_policy(
+            State(state(pool.clone())),
+            Path(company_id),
+            headers,
+            Json(kill_switch_body()),
+        )
+        .await
+        .expect_err("a worker principal must not change the gateway policy");
+        assert_eq!(error.0, StatusCode::FORBIDDEN);
+        let rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_llm_gateway_policy WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+        assert_eq!(rows, 0, "a refused write leaves no policy row");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_owner_sets_the_llm_kill_switch_with_a_receipt(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let headers = principal(&pool, company_id, "owner", "owner", "hsm_pt_gateway_owner").await;
+        let response = super::put_llm_gateway_policy(
+            State(state(pool.clone())),
+            Path(company_id),
+            headers,
+            Json(kill_switch_body()),
+        )
+        .await
+        .expect("owner may set the gateway policy")
+        .0;
+        assert_eq!(response["policy"]["llmKillSwitch"], true);
+        assert_eq!(response["policy"]["dailySpendCapUsd"], 10.0);
+
+        let (kill_switch, key_mode): (bool, String) = sqlx::query_as(
+            "SELECT llm_kill_switch, openrouter_key_mode FROM company_llm_gateway_policy WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("policy row");
+        assert!(
+            kill_switch,
+            "the gateway reads this column on every run admission"
+        );
+        assert_eq!(
+            key_mode, "platform",
+            "the writer never changes the key mode"
+        );
+
+        let receipt_id = Uuid::parse_str(response["receiptId"].as_str().unwrap()).unwrap();
+        let (action, payload): (String, serde_json::Value) = sqlx::query_as(
+            "SELECT action, payload FROM governance_events WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(receipt_id)
+        .fetch_one(&pool)
+        .await
+        .expect("receipt");
+        assert_eq!(action, "authored_llm_gateway_policy_configured");
+        assert_eq!(payload["before"], serde_json::Value::Null);
+        assert_eq!(payload["after"]["llmKillSwitch"], true);
+        assert_eq!(
+            payload["reason"],
+            "stop all model calls while the invoice incident is reviewed"
         );
     }
 }

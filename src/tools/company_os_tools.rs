@@ -2496,8 +2496,13 @@ impl Tool for CompanyMemoryAppendTool {
                     .await
                     .unwrap_or_default();
                 if status.is_success() {
-                    ToolOutput::success(format!("memory entry created ({})", status.as_u16()))
-                        .with_metadata(json!({ "url": url, "response": text }))
+                    let (message, evidence_state) =
+                        memory_append_success_summary(status.as_u16(), &text);
+                    ToolOutput::success(message).with_metadata(json!({
+                        "url": url,
+                        "response": text,
+                        "evidence_state": evidence_state,
+                    }))
                 } else {
                     ToolOutput::error(format!(
                         "company_memory_append HTTP {}: {}",
@@ -2508,6 +2513,39 @@ impl Tool for CompanyMemoryAppendTool {
             }
             Err(e) => ToolOutput::error(format!("company_memory_append request failed: {e}")),
         }
+    }
+}
+
+/// Describe a 2xx reply from `POST …/memory` to the model, returning the text and
+/// the evidence state. The route answers 201 with the stored entry, or 202 when
+/// the memory arbitrator quarantined the write as a candidate for human review.
+/// A candidate is not retrievable by any agent, so it must not read as "created".
+fn memory_append_success_summary(status: u16, body: &str) -> (String, &'static str) {
+    let reply: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    if status == 202 {
+        let candidate = reply
+            .get("candidate_id")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        return (
+            format!(
+                "memory NOT stored: quarantined as candidate {candidate} pending human review \
+                 (HTTP 202). No agent can retrieve it until a reviewer admits it; do not rely \
+                 on it as company memory."
+            ),
+            "candidate",
+        );
+    }
+    match reply
+        .get("entry")
+        .and_then(|entry| entry.get("id"))
+        .and_then(Value::as_str)
+    {
+        Some(id) => (
+            format!("memory entry stored as {id} ({status})"),
+            "asserted",
+        ),
+        None => (format!("memory entry stored ({status})"), "asserted"),
     }
 }
 

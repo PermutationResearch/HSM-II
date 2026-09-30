@@ -255,13 +255,23 @@ later layers may only narrow them. Independently, the server-side effect
 classifier always requires human approval for model-authored `code_execution`,
 even when a tool descriptor incorrectly asks for `approval:none`.
 
+Governed writer (2026-09-30, branch `fix/company-os-review-p0s`):
+`PUT /api/company/companies/:company_id/admission-control/llm-gateway-policy`
+sets `llm_kill_switch` and the four ceilings. It is owner/admin only, takes the
+`company_os:policy` authority lock, and writes an
+`authored_llm_gateway_policy_configured` governance receipt carrying the
+operator's reason and the before/after rows in the same transaction. An
+omitted ceiling is stored as NULL, which falls back to the environment and then
+the platform default; it never means unbounded. The route does not change
+`openrouter_key_mode`. `GET` on the same path returns the stored row. Until
+this route existed, the paragraph at the top of this section held: only raw SQL
+could write the table.
+
 Still open, in order:
 
 1. Execute the gateway unit tests above and add a live `sqlx::test` that
    proves an unconfigured company is refused at the platform daily cap.
-2. A governed writer for `company_llm_gateway_policy` so ceilings become
-   receipted company policy instead of host environment.
-3. The counters still outside the sealed run budget: artifact bytes,
+2. The counters still outside the sealed run budget: artifact bytes,
    retention, and queue depth, which slice 5 below owns.
 
 ## Existing canonical controls to preserve

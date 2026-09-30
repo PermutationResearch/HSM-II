@@ -2514,13 +2514,15 @@ async fn get_task_llm_context(
             }
             if !handoff.is_empty() {
                 task_addon.push_str("\n### Task handoff notes (stigmergic)\n\n");
+                task_addon.push_str(super::task_note_fence::UNTRUSTED_NOTES_PREAMBLE);
                 let take = handoff.len().saturating_sub(20);
                 for n in handoff.iter().skip(take) {
-                    let text = n.get("text").and_then(|x| x.as_str()).unwrap_or("");
-                    let actor = n.get("actor").and_then(|x| x.as_str()).unwrap_or("");
-                    let at = n.get("at").and_then(|x| x.as_str()).unwrap_or("");
-                    if !text.is_empty() {
-                        task_addon.push_str(&format!("- **{at}** `{actor}`: {text}\n"));
+                    if let Some(fenced) = super::task_note_fence::render_untrusted_note(
+                        n,
+                        None,
+                        super::http_worker::WORKER_STIGMERGIC_NOTE_MAX_CHARS,
+                    ) {
+                        task_addon.push_str(&fenced);
                     }
                 }
                 task_addon.push('\n');

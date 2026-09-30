@@ -777,3 +777,34 @@ async fn dynamic_workflow_plan_returns_typed_artifact() {
         Some(true)
     );
 }
+
+#[test]
+fn memory_append_reports_quarantine_as_not_stored() {
+    let (message, state) = memory_append_success_summary(
+        202,
+        r#"{"candidate_id":"7c1f5a52-0000-4000-8000-000000000001","memory_id":null,"evidence_state":"candidate"}"#,
+    );
+    assert_eq!(state, "candidate", "a 202 reply is a held candidate");
+    assert!(
+        message.starts_with("memory NOT stored"),
+        "the model must not read a quarantined write as created: {message}"
+    );
+    assert!(
+        message.contains("7c1f5a52-0000-4000-8000-000000000001"),
+        "the candidate id lets a reviewer find the held write: {message}"
+    );
+    assert!(!message.contains("created"), "{message}");
+}
+
+#[test]
+fn memory_append_reports_stored_entry_id() {
+    let (message, state) = memory_append_success_summary(
+        201,
+        r#"{"entry":{"id":"0f3c2a10-0000-4000-8000-000000000002","title":"t"}}"#,
+    );
+    assert_eq!(state, "asserted");
+    assert_eq!(
+        message,
+        "memory entry stored as 0f3c2a10-0000-4000-8000-000000000002 (201)"
+    );
+}
