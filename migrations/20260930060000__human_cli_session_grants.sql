@@ -52,14 +52,16 @@ ALTER TABLE public.company_delegations
                         )
                     )
                 )
+                -- Every comparison is null-safe: a NULL here would make the
+                -- whole CHECK pass.
                 OR (
                     grantor_kind='human_membership'
-                    AND grantee_kind='company_agent'
+                    AND grantee_kind IS NOT DISTINCT FROM 'company_agent'
                     AND parent_delegation_id IS NULL
-                    AND depth=0
-                    AND redelegable=false
-                    AND action_scope IN ('company_os:tasks','company_os:memory','company_os:customers','company_os:connectors','company_os:tools','company_os:workspace_files','company_os:validation')
-                    AND metadata->>'grant_source'='human_cli_session'
+                    AND depth IS NOT DISTINCT FROM 0
+                    AND redelegable IS FALSE
+                    AND coalesce(action_scope,'') IN ('company_os:tasks','company_os:memory','company_os:customers','company_os:connectors','company_os:tools','company_os:workspace_files','company_os:validation')
+                    AND coalesce(metadata->>'grant_source','')='human_cli_session'
                 )
             )
         )
