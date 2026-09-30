@@ -294,10 +294,14 @@ fn upload_content(
 async fn list_packs(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(pool) = st.company_db.as_ref() else {
         return Err(no_db());
     };
+    // Installed manifests are company data; the transport bearer alone does
+    // not bind this read to the company.
+    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
     verify_company(pool, company_id).await?;
     let rows = sqlx::query_as::<
         _,
@@ -930,10 +934,14 @@ async fn resolve_pack_context(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     Query(query): Query<ResolveQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(pool) = st.company_db.as_ref() else {
         return Err(no_db());
     };
+    // The resolved addon can carry internal pack file text, so only a
+    // principal of this company may compile it.
+    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
     verify_company(pool, company_id).await?;
     let task = query.task.trim();
     if task.is_empty() || task.len() > 256 || task.chars().any(char::is_control) {
@@ -1086,5 +1094,94 @@ mod tests {
         assert_eq!(source.bytes, 7);
         assert!(source.digest.starts_with("sha256:"));
         assert_eq!(source.scope.as_deref(), Some("tasks.read"));
+    }
+
+    /// Seeds an active company agent with a principal token and returns the
+    /// headers that authenticate as it.
+    async fn read_principal_headers(pool: &PgPool, company_id: Uuid, name: &str) -> HeaderMap {
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .expect("seed principal");
+        let token = format!("hsmp_pack_read_{}", Uuid::new_v4().simple());
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test','company_agent',$4)",
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(super::super::work_package_governance::hash_principal_token(&token))
+        .bind(principal_id)
+        .execute(pool)
+        .await
+        .expect("seed principal token");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().expect("principal token header"),
+        );
+        headers
+    }
+
+    fn resolve_query() -> ResolveQuery {
+        ResolveQuery {
+            task: "prepare_invoice".into(),
+            locale: None,
+            role: None,
+        }
+    }
+
+    /// Installed manifests and the resolved addon (which can carry internal
+    /// pack file text) are company data: the shared transport bearer alone
+    /// must not read them, only a principal of this company may.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn pack_reads_require_a_principal_of_this_company(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('pack-read','Pack read') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        let other_company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('pack-read-other','Other') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed other company");
+        let own = read_principal_headers(&pool, company_id, "pack-reader").await;
+        let foreign = read_principal_headers(&pool, other_company_id, "foreign-reader").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-pack-read"),
+            Some(pool.clone()),
+        );
+
+        for headers in [HeaderMap::new(), foreign] {
+            let listed = list_packs(State(state.clone()), Path(company_id), headers.clone())
+                .await
+                .expect_err("pack listing needs a principal of this company");
+            assert_eq!(listed.0, StatusCode::UNAUTHORIZED);
+            let resolved = resolve_pack_context(
+                State(state.clone()),
+                Path(company_id),
+                Query(resolve_query()),
+                headers,
+            )
+            .await
+            .expect_err("pack resolution needs a principal of this company");
+            assert_eq!(resolved.0, StatusCode::UNAUTHORIZED);
+        }
+
+        let Json(listing) = list_packs(State(state.clone()), Path(company_id), own.clone())
+            .await
+            .expect("a principal of this company lists its packs");
+        assert_eq!(listing["companyId"], json!(company_id));
+        let Json(resolution) =
+            resolve_pack_context(State(state), Path(company_id), Query(resolve_query()), own)
+                .await
+                .expect("a principal of this company resolves its pack context");
+        assert_eq!(resolution["status"], "no_matching_pack");
     }
 }

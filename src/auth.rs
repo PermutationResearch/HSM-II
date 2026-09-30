@@ -508,13 +508,23 @@ impl PersistentAuthManager {
             // Inject keys directly into the inner AuthManager's map
             let keys_map: HashMap<String, ApiKey> =
                 keys.into_iter().map(|k| (k.id.clone(), k)).collect();
-            // We need to get past the RwLock — use try_write since we're in startup
-            let rt = tokio::runtime::Handle::try_current();
-            if let Ok(handle) = rt {
-                handle.block_on(async {
-                    let mut guard = inner.keys.write().await;
-                    *guard = keys_map;
-                });
+            // `inner` was just constructed above and is not yet shared with
+            // any other task, so the lock is always uncontended here.
+            // try_write is synchronous and does not require a Tokio runtime,
+            // so — unlike the block_on this replaced — it is safe to call
+            // both outside a runtime and from within one (callers like
+            // teamd's #[tokio::main] main() call `load` from inside an
+            // active runtime, where `Handle::block_on` panics with "Cannot
+            // start a runtime from within a runtime").
+            match inner.keys.try_write() {
+                Ok(mut guard) => *guard = keys_map,
+                Err(e) => {
+                    return Err(anyhow!(
+                        "Failed to acquire auth key lock while loading {}: {}",
+                        keys_file.display(),
+                        e
+                    ));
+                }
             }
         }
 
@@ -768,6 +778,42 @@ mod tests {
         assert_eq!(claims.tenant_id, Some("tenant-123".to_string()));
         assert!(claims.permissions.contains(&Permission::Read));
         assert!(claims.permissions.contains(&Permission::Write));
+    }
+
+    #[tokio::test]
+    async fn test_persistent_auth_load_from_within_tokio_runtime() {
+        // Regression test: PersistentAuthManager::load used to reach past its
+        // RwLock via `Handle::try_current().block_on(...)`, which panics with
+        // "Cannot start a runtime from within a runtime" when called from an
+        // already-running runtime — exactly how teamd's #[tokio::main] main()
+        // calls it. #[tokio::test] runs this test body inside a runtime, so
+        // calling `load` here reproduces that call site.
+        let tmp = tempfile::tempdir().unwrap();
+
+        // Persist a key to disk first.
+        {
+            let auth = PersistentAuthManager::new(tmp.path());
+            auth.create_tenant_key(
+                "tenant-x",
+                "Key X".to_string(),
+                vec![Permission::Read],
+                None,
+            )
+            .await
+            .unwrap();
+        }
+
+        // Reload from disk while already inside a Tokio runtime; this must
+        // neither panic nor silently drop the keys it just read.
+        let reloaded = PersistentAuthManager::load(tmp.path())
+            .expect("load should succeed without panicking inside a runtime");
+
+        let keys = reloaded.list_tenant_keys("tenant-x").await;
+        assert_eq!(
+            keys.len(),
+            1,
+            "reloaded auth manager should contain the key persisted before load()"
+        );
     }
 
     #[tokio::test]

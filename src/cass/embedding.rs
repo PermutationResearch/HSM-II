@@ -1,9 +1,25 @@
-//! Embedding engine for semantic skill representation.
+//! Embedding engine for CASS skill retrieval.
 //!
-//! Generates and manipulates vector embeddings for skills and queries.
+//! Vectors come from one of two spaces, recorded in
+//! [`SkillEmbedding::model_version`] and never compared with each other:
+//!
+//! - **Semantic** (`semantic:<backend>:<model>:<dim>`): the Company OS
+//!   embedding provider (`company_memory_hybrid::cached_embed_text`, Ollama or
+//!   an OpenAI-compatible endpoint per `HSM_EMBED_BACKEND` / `HSM_EMBED_MODEL`).
+//!   Opt in with `HSM_CASS_SEMANTIC_EMBEDDINGS=1`.
+//! - **Lexical hash** ([`LEXICAL_HASH_SPACE`]): a deterministic hash of
+//!   whitespace tokens. It rewards shared tokens only and carries no semantic
+//!   similarity. It is the default, and the fallback once the provider fails.
 
 use crate::skill::Skill;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Environment switch that opts CASS into the semantic embedding provider.
+pub const SEMANTIC_EMBEDDINGS_ENV: &str = "HSM_CASS_SEMANTIC_EMBEDDINGS";
+
+/// Space label for lexical hash vectors.
+pub const LEXICAL_HASH_SPACE: &str = "cass-lexical-hash-v1";
 
 /// Vector embedding for a skill
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -11,22 +27,28 @@ pub struct SkillEmbedding {
     pub skill_id: String,
     pub vector: Vec<f32>,
     pub dimension: usize,
+    /// Embedding space that produced `vector`.
     pub model_version: String,
 }
 
 impl SkillEmbedding {
-    pub fn new(skill_id: String, vector: Vec<f32>) -> Self {
+    pub fn new(skill_id: String, vector: Vec<f32>, model_version: impl Into<String>) -> Self {
         let dimension = vector.len();
         Self {
             skill_id,
             vector,
             dimension,
-            model_version: "cass-v1".to_string(),
+            model_version: model_version.into(),
         }
     }
 
     /// Calculate similarity with another embedding
     pub fn similarity(&self, other: &SkillEmbedding, metric: SimilarityMetric) -> f64 {
+        // Vectors from different spaces are not comparable, even when their
+        // widths happen to match.
+        if self.model_version != other.model_version {
+            return 0.0;
+        }
         match metric {
             SimilarityMetric::Cosine => self.cosine_similarity(&other.vector),
             SimilarityMetric::Euclidean => self.euclidean_similarity(&other.vector),
@@ -89,23 +111,51 @@ pub enum SimilarityMetric {
     DotProduct,
 }
 
+/// Parse [`SEMANTIC_EMBEDDINGS_ENV`]; unset or unrecognised values keep the
+/// lexical default.
+fn semantic_embeddings_enabled(value: Option<&str>) -> bool {
+    value.is_some_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+struct SemanticProvider {
+    client: reqwest::Client,
+    /// Cleared on the first provider failure, so an absent or hung provider
+    /// costs one request per engine rather than one per skill.
+    available: AtomicBool,
+}
+
 /// Embedding engine for generating skill embeddings
 pub struct EmbeddingEngine {
+    /// Width of lexical hash vectors; semantic vectors use the provider width.
     dimension: usize,
-    // In a real implementation, this would contain an ML model or API client
+    semantic: Option<SemanticProvider>,
 }
 
 impl EmbeddingEngine {
+    /// Lexical hash embeddings unless [`SEMANTIC_EMBEDDINGS_ENV`] opts in to
+    /// the semantic provider.
     pub fn new() -> Self {
+        Self::with_semantic_provider(semantic_embeddings_enabled(
+            std::env::var(SEMANTIC_EMBEDDINGS_ENV).ok().as_deref(),
+        ))
+    }
+
+    fn with_semantic_provider(enabled: bool) -> Self {
         Self {
-            dimension: 384, // Typical small embedding dimension
+            dimension: 384,
+            semantic: enabled.then(|| SemanticProvider {
+                client: reqwest::Client::new(),
+                available: AtomicBool::new(true),
+            }),
         }
     }
 
     /// Generate embedding for a skill
-    ///
-    /// In production, this would call an embedding API or local model.
-    /// For now, we use a deterministic hash-based embedding.
     pub async fn embed_skill(&self, skill: &Skill) -> anyhow::Result<SkillEmbedding> {
         let text = format!(
             "{} {} {:?}",
@@ -118,28 +168,54 @@ impl EmbeddingEngine {
                 .collect::<Vec<_>>()
         );
 
-        let vector = self.text_to_embedding(&text);
-
-        Ok(SkillEmbedding::new(skill.id.clone(), vector))
+        Ok(self.embed(skill.id.clone(), &text).await)
     }
 
     /// Generate embedding for arbitrary text
     pub async fn embed_text(&self, text: &str) -> anyhow::Result<SkillEmbedding> {
-        let vector = self.text_to_embedding(text);
-        Ok(SkillEmbedding::new("query".to_string(), vector))
+        Ok(self.embed("query".to_string(), text).await)
     }
 
-    /// Deterministic text-to-embedding conversion
+    /// Semantic vector while the provider is enabled and healthy; otherwise a
+    /// lexical hash vector labelled as such.
+    async fn embed(&self, id: String, text: &str) -> SkillEmbedding {
+        if let Some(provider) = &self.semantic {
+            if !text.trim().is_empty() && provider.available.load(Ordering::Relaxed) {
+                match crate::company_os::company_memory_hybrid::cached_embed_text(
+                    &provider.client,
+                    text,
+                )
+                .await
+                {
+                    Ok(vector) => {
+                        let space = format!(
+                            "semantic:{}",
+                            crate::company_os::company_memory_hybrid::current_embedding_space()
+                        );
+                        return SkillEmbedding::new(id, vector, space);
+                    }
+                    Err(error) => {
+                        provider.available.store(false, Ordering::Relaxed);
+                        tracing::warn!(
+                            %error,
+                            "CASS semantic embedding provider unavailable; using lexical hash embeddings for this engine"
+                        );
+                    }
+                }
+            }
+        }
+        SkillEmbedding::new(id, self.lexical_hash_vector(text), LEXICAL_HASH_SPACE)
+    }
+
+    /// Deterministic lexical hash vector.
     ///
-    /// This is a placeholder implementation. In production, use:
-    /// - sentence-transformers (all-MiniLM-L6-v2)
-    /// - OpenAI embeddings API
-    /// - Ollama local embeddings
-    fn text_to_embedding(&self, text: &str) -> Vec<f32> {
+    /// Each whitespace token contributes its 64 hash bits, repeated across the
+    /// vector and weighted by token position. Identical tokens overlap;
+    /// synonyms, inflections, and paraphrases do not.
+    fn lexical_hash_vector(&self, text: &str) -> Vec<f32> {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
 
-        // Simple word hashing for deterministic embeddings
         let words: Vec<&str> = text.split_whitespace().collect();
         let mut embedding = vec![0.0f32; self.dimension];
 
@@ -178,6 +254,7 @@ impl EmbeddingEngine {
         Ok(embeddings)
     }
 
+    /// Width of lexical hash vectors.
     pub fn dimension(&self) -> usize {
         self.dimension
     }
@@ -186,5 +263,57 @@ impl EmbeddingEngine {
 impl Default for EmbeddingEngine {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn embedding(model_version: &str) -> SkillEmbedding {
+        SkillEmbedding::new("skill".to_string(), vec![0.6, 0.8], model_version)
+    }
+
+    #[test]
+    fn similarity_refuses_to_compare_vectors_from_different_spaces() {
+        let semantic = embedding("semantic:ollama:model:2");
+        let lexical = embedding(LEXICAL_HASH_SPACE);
+        for metric in [
+            SimilarityMetric::Cosine,
+            SimilarityMetric::Euclidean,
+            SimilarityMetric::DotProduct,
+        ] {
+            assert_eq!(
+                semantic.similarity(&lexical, metric),
+                0.0,
+                "{metric:?} compared vectors from different embedding spaces"
+            );
+        }
+        let same_space = embedding("semantic:ollama:model:2");
+        assert!((semantic.similarity(&same_space, SimilarityMetric::Cosine) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn semantic_provider_is_opt_in() {
+        for value in [None, Some(""), Some("0"), Some("false"), Some("semantic")] {
+            assert!(
+                !semantic_embeddings_enabled(value),
+                "{value:?} must keep the lexical default"
+            );
+        }
+        for value in ["1", "true", " YES ", "on"] {
+            assert!(
+                semantic_embeddings_enabled(Some(value)),
+                "{value:?} must enable the semantic provider"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn lexical_engine_labels_its_vectors_as_lexical() {
+        let engine = EmbeddingEngine::with_semantic_provider(false);
+        let query = engine.embed_text("rotate api keys").await.expect("embed");
+        assert_eq!(query.model_version, LEXICAL_HASH_SPACE);
+        assert_eq!(query.dimension, engine.dimension());
     }
 }

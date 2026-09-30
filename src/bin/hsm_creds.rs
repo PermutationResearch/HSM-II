@@ -676,11 +676,16 @@ fn parse_import_file(path: &std::path::Path) -> Result<Vec<ImportEntry>> {
     Ok(entries)
 }
 
-/// Overwrite all `KEY=VALUE` lines in `file` that contain a non-trivial value
-/// with `KEY=[REDACTED]`.  Only operates on .env-style files.
+/// Overwrite the plaintext secret in `file` with `[REDACTED]`. Mirrors the
+/// two formats `parse_import_file` accepts: a JSON array (each entry's
+/// `secret` field is rewritten, every other field left untouched) or a
+/// `.env`-style file (`KEY=VALUE` lines have their value replaced).
 fn redact_file(path: &std::path::Path) -> Result<()> {
     let content = read_text_file_limited(path, MAX_IMPORT_FILE_BYTES)
         .with_context(|| format!("read {}", path.display()))?;
+    if content.trim_start().starts_with('[') {
+        return redact_json_import_file(path, &content);
+    }
     let redacted: Vec<String> = content
         .lines()
         .map(|line| {
@@ -695,6 +700,28 @@ fn redact_file(path: &std::path::Path) -> Result<()> {
         })
         .collect();
     std::fs::write(path, redacted.join("\n") + "\n")?;
+    Ok(())
+}
+
+/// Rewrite the `secret` field of every entry in a JSON-array import file to
+/// `[REDACTED]`, preserving every other field (name, tags, agent_scope, and
+/// any field this CLI does not itself read) exactly as written.
+fn redact_json_import_file(path: &std::path::Path, content: &str) -> Result<()> {
+    let mut entries: Vec<serde_json::Value> = serde_json::from_str(content.trim_start())
+        .context("parse JSON import file for redaction")?;
+    for entry in &mut entries {
+        if let Some(object) = entry.as_object_mut() {
+            if object.contains_key("secret") {
+                object.insert(
+                    "secret".to_string(),
+                    serde_json::Value::String("[REDACTED]".to_string()),
+                );
+            }
+        }
+    }
+    let redacted =
+        serde_json::to_string_pretty(&entries).context("serialize redacted JSON import file")?;
+    std::fs::write(path, redacted + "\n")?;
     Ok(())
 }
 
@@ -731,4 +758,61 @@ fn crate_env_var_name(name: &str) -> String {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod redact_file_tests {
+    use super::redact_file;
+
+    fn write_temp(name: &str, content: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "hsm_creds_redact_test_{name}_{}_{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+        ));
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    #[test]
+    fn redacts_json_import_secrets_without_dropping_other_fields() {
+        let path = write_temp(
+            "json",
+            r#"[
+  {"name":"stripe","secret":"sk-live-abcdef1234567890","tags":["billing"],"agent_scope":"finance"},
+  {"name":"padded","secret":"YmFzZTY0cGFkZGluZz09"}
+]"#,
+        );
+        redact_file(&path).unwrap();
+        let rewritten = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+
+        assert!(
+            !rewritten.contains("sk-live-abcdef1234567890"),
+            "plaintext secret must not survive redaction: {rewritten}"
+        );
+        assert!(
+            !rewritten.contains("YmFzZTY0cGFkZGluZz09"),
+            "base64-padded secret must not survive redaction: {rewritten}"
+        );
+        let entries: Vec<serde_json::Value> = serde_json::from_str(&rewritten).unwrap();
+        assert_eq!(entries[0]["secret"], "[REDACTED]");
+        assert_eq!(entries[0]["name"], "stripe");
+        assert_eq!(entries[0]["tags"], serde_json::json!(["billing"]));
+        assert_eq!(entries[0]["agent_scope"], "finance");
+        assert_eq!(entries[1]["secret"], "[REDACTED]");
+        assert_eq!(entries[1]["name"], "padded");
+    }
+
+    #[test]
+    fn redacts_env_import_secrets() {
+        let path = write_temp("env", "# comment\nHSM_VAULT_PASS=hunter2\n\nEMPTY_OK=\n");
+        redact_file(&path).unwrap();
+        let rewritten = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+
+        assert!(!rewritten.contains("hunter2"));
+        assert!(rewritten.contains("HSM_VAULT_PASS=[REDACTED]"));
+        assert!(rewritten.contains("# comment"));
+    }
 }

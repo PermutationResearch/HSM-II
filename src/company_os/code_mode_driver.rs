@@ -415,6 +415,21 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             Ok(parsed) => parsed,
             Err(message) => return failed(started_at, &message),
         };
+        // Validate purely-local arguments before any side effect (persisting
+        // the checkpoint, sending the execute line) commits this cell as
+        // started. This used to be checked only after persist_cell + send_line
+        // had already durably marked active_cell=Some and started the live
+        // cell, so an out-of-range yield_time_ms tore the cell down via
+        // fail_host() without ever clearing the checkpoint: every later exec
+        // then refused with "previous code-mode cell requires reconciliation",
+        // and restore_checkpoints refused for the same reason, permanently
+        // wedging the run's code mode over what is really just a bad argument.
+        let yield_after = parsed
+            .yield_time_ms
+            .map_or(INITIAL_YIELD, Duration::from_millis);
+        if yield_after > MAX_OBSERVATION_YIELD {
+            return failed(started_at, "yield_time_ms exceeds the 60000 ms host limit");
+        }
         if self.checkpoint.active_cell.is_some() {
             return failed(
                 started_at,
@@ -457,22 +472,31 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             );
         }
         if let Err(error) = self.transport.send_line(line).await {
-            return failed(
-                started_at,
-                &format!("failed to start code-mode cell: {error}"),
-            );
+            // The checkpoint was just durably marked active for this
+            // cell_id, but the executor never actually received the execute
+            // line (the transport's session can be stale after a prior
+            // terminate — e.g. HttpCodeModeTransport::terminate deletes its
+            // remote session and nothing reopens it). Roll the checkpoint
+            // back so this dispatch failure surfaces as an ordinary failed
+            // `exec` instead of permanently requiring reconciliation.
+            return match self.persist_cell(None, self.stored.clone()).await {
+                Ok(()) => failed(
+                    started_at,
+                    &format!("failed to start code-mode cell: {error}"),
+                ),
+                Err(rollback_error) => failed(
+                    started_at,
+                    &format!(
+                        "failed to start code-mode cell: {error}; checkpoint rollback also \
+                         failed ({rollback_error}), reconciliation is required"
+                    ),
+                ),
+            };
         }
         self.live = Some(LiveCell {
             session: CellSession::new(cell_id),
             nested_calls_total: 0,
         });
-        let yield_after = parsed
-            .yield_time_ms
-            .map_or(INITIAL_YIELD, Duration::from_millis);
-        if yield_after > MAX_OBSERVATION_YIELD {
-            self.fail_host().await;
-            return failed(started_at, "yield_time_ms exceeds the 60000 ms host limit");
-        }
         self.observe(started_at, yield_after).await
     }
 
@@ -1176,6 +1200,10 @@ mod tests {
         /// observation deadline fires) instead of reporting EOF.
         pend_when_empty: bool,
         terminate_error: Option<String>,
+        /// When true, the *next* `send_line` call fails and resets this back
+        /// to `false` (models a transport whose session went stale, e.g.
+        /// after `HttpCodeModeTransport::terminate` deleted it server-side).
+        fail_next_send: bool,
     }
 
     impl FakeHost {
@@ -1189,6 +1217,7 @@ mod tests {
                 terminated: false,
                 pend_when_empty: false,
                 terminate_error: None,
+                fail_next_send: false,
             }
         }
     }
@@ -1196,6 +1225,10 @@ mod tests {
     #[async_trait::async_trait]
     impl CodeModeHostTransport for &mut FakeHost {
         async fn send_line(&mut self, line: Vec<u8>) -> Result<(), String> {
+            if self.fail_next_send {
+                self.fail_next_send = false;
+                return Err("session not found".to_owned());
+            }
             let mut line = line;
             line.pop(); // strip newline
             self.outbound
@@ -1562,6 +1595,101 @@ mod tests {
             replacement_host.outbound.is_empty(),
             "interrupted code must not be resent"
         );
+    }
+
+    /// Regression test: yield_time_ms validation used to run only after
+    /// persist_cell + send_line had already durably marked active_cell=Some
+    /// and started the live cell, tearing it down via fail_host() on an
+    /// out-of-range value without ever clearing the checkpoint. That
+    /// permanently wedged the run's code mode over a single bad argument —
+    /// unlike `interrupted_cell_cannot_be_reconstructed_or_replayed` above,
+    /// nothing was ever dispatched to the host here, so reconciliation must
+    /// not be required.
+    #[tokio::test]
+    async fn exec_with_out_of_range_yield_time_ms_does_not_wedge_the_checkpoint() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let checkpoints = Arc::new(MemoryCheckpoints::default());
+        let mut host = FakeHost::scripted(&[]);
+        let mut driver = test_driver(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            McpDiscovery::new(0, Duration::from_secs(1)),
+            "admitted-run",
+        )
+        .restore_checkpoints(checkpoints.clone())
+        .await
+        .unwrap();
+
+        let outcome = driver
+            .exec("// @exec: {\"yield_time_ms\": 999999999}\na()")
+            .await;
+        assert!(!outcome.success);
+        assert!(outcome.output.contains("60000 ms host limit"));
+        drop(driver);
+        assert!(
+            host.outbound.is_empty(),
+            "a rejected argument must never reach the host"
+        );
+
+        // A fresh driver must restore from the same checkpoint store without
+        // being told a cell was interrupted, and must be able to start one.
+        let mut fresh_host = FakeHost::scripted(&[json!({"type": "done", "cell_id": 1})]);
+        let mut restored = test_driver(
+            &mut fresh_host,
+            allow_all,
+            tools(&counter),
+            McpDiscovery::new(0, Duration::ZERO),
+            "admitted-run",
+        )
+        .restore_checkpoints(checkpoints)
+        .await
+        .expect("restore must not require reconciliation for a rejected argument");
+        assert!(restored.exec("b()").await.success);
+    }
+
+    /// Regression test: a `send_line` failure right after `persist_cell` had
+    /// already durably marked `active_cell = Some(cell_id)` used to leave the
+    /// checkpoint wedged forever. This is exactly what happens after
+    /// `HttpCodeModeTransport::terminate` deletes its remote session: the
+    /// next `exec`'s `send_line` fails against the now-deleted session, and
+    /// nothing reopens it.
+    #[tokio::test]
+    async fn exec_rolls_back_the_checkpoint_when_send_line_fails() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let checkpoints = Arc::new(MemoryCheckpoints::default());
+        let mut host = FakeHost::scripted(&[]);
+        host.fail_next_send = true;
+        let mut driver = test_driver(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            McpDiscovery::new(0, Duration::from_secs(1)),
+            "admitted-run",
+        )
+        .restore_checkpoints(checkpoints.clone())
+        .await
+        .unwrap();
+
+        let outcome = driver.exec("a()").await;
+        assert!(!outcome.success);
+        assert!(outcome.output.contains("failed to start code-mode cell"));
+        drop(driver);
+
+        // The failed attempt still burned cell_id 1 (next_cell_id advances
+        // unconditionally), so the next successful cell is 2.
+        let mut fresh_host = FakeHost::scripted(&[json!({"type": "done", "cell_id": 2})]);
+        let mut restored = test_driver(
+            &mut fresh_host,
+            allow_all,
+            tools(&counter),
+            McpDiscovery::new(0, Duration::ZERO),
+            "admitted-run",
+        )
+        .restore_checkpoints(checkpoints)
+        .await
+        .expect("restore must not require reconciliation after a send_line failure");
+        assert!(restored.exec("b()").await.success);
     }
 
     #[tokio::test]

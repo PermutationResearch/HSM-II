@@ -39,6 +39,7 @@ use crate::architecture_blueprint::{
 };
 use crate::council::CouncilDecision;
 use crate::council::Proposal;
+use crate::council::{CouncilFactory, CouncilMember, Decision, ModeConfig};
 use crate::federation::trust::TrustEdge;
 use crate::harness::{ApprovalOutcome, ApprovalService, PendingApproval};
 use crate::hyper_stigmergy::{AddBeliefExtras, Belief, BeliefSource, HyperStigmergicMorphogenesis};
@@ -262,11 +263,14 @@ fn default_urgency() -> f64 {
     0.5
 }
 
+/// `accepted` means the council deliberated the proposal and its decision was
+/// recorded for `GET /api/council/decisions`; the outcome is in `decision`.
 #[derive(Serialize)]
 pub struct ProposeResponse {
     pub proposal_id: String,
     pub accepted: bool,
     pub message: String,
+    pub decision: CouncilDecision,
 }
 
 #[derive(Serialize)]
@@ -1013,24 +1017,76 @@ async fn list_council_decisions(State(state): State<ApiState>) -> ApiResult<Vec<
     Ok(Json(guard.council_decisions.clone()))
 }
 
+/// Council size used by the personal agent's council path
+/// (`src/personal/enhanced_agent.rs`, `process_with_council`).
+const COUNCIL_SEATS: usize = 5;
+
+fn council_members_from_world(world: &HyperStigmergicMorphogenesis) -> Vec<CouncilMember> {
+    let coherence = world.global_coherence();
+    world
+        .agents
+        .iter()
+        .take(COUNCIL_SEATS)
+        .map(|agent| CouncilMember {
+            agent_id: agent.id,
+            role: agent.role,
+            expertise_score: agent.calculate_jw(coherence, 3),
+            participation_weight: 1.0,
+        })
+        .collect()
+}
+
 async fn council_propose(
     State(state): State<ApiState>,
     Json(req): Json<ProposeRequest>,
 ) -> ApiResult<ProposeResponse> {
-    let guard = state.inner.read().await;
-    let _world = require_world(&guard.world)?;
-
     let proposal_id = uuid::Uuid::new_v4().to_string();
     let mut proposal = Proposal::new(&proposal_id, &req.title, &req.description, req.proposer_id);
     proposal.complexity = finite_unit_or(req.complexity, default_complexity());
     proposal.urgency = finite_unit_or(req.urgency, default_urgency());
 
-    // Accept the proposal for asynchronous council deliberation.
-    // Full deliberation would be driven by the council engine in the main loop.
+    // Seat the council from the live world and attach its stigmergic context,
+    // then release the lock before deliberating.
+    let members = {
+        let guard = state.inner.read().await;
+        let world = require_world(&guard.world)?;
+        world.enrich_council_proposal(&mut proposal);
+        council_members_from_world(world)
+    };
+    if members.is_empty() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "World has no agents to seat a council".to_string(),
+        )
+            .into());
+    }
+
+    // Deliberate in-process. LLM deliberation is excluded: its Ollama calls
+    // have no timeout by default, and this request waits for the decision.
+    let factory = CouncilFactory::new(ModeConfig {
+        llm_deliberation_enabled: false,
+        ..ModeConfig::default()
+    });
+    let mut council = factory.create_council(&proposal, members)?;
+    let decision = council.evaluate().await?;
+
+    // Record the decision where `GET /api/council/decisions` serves it.
+    {
+        let mut guard = state.inner.write().await;
+        guard.council_decisions.push(decision.clone());
+    }
+
+    let outcome = match &decision.decision {
+        Decision::Approve => "approve".to_string(),
+        Decision::Reject => "reject".to_string(),
+        Decision::Amend { .. } => "amend".to_string(),
+        Decision::Defer { reason } => format!("defer ({reason})"),
+    };
     Ok(Json(ProposeResponse {
         proposal_id,
         accepted: true,
-        message: "Proposal submitted for council deliberation".to_string(),
+        message: format!("Council ({:?}) decided: {outcome}", decision.mode_used),
+        decision,
     }))
 }
 
@@ -1535,6 +1591,56 @@ mod tests {
         assert!(limiter.check(2));
         assert!(limiter.check(2));
         assert!(!limiter.check(2));
+    }
+
+    fn propose_request() -> ProposeRequest {
+        ProposeRequest {
+            title: "Log format cleanup".to_string(),
+            description: "routine update to the log format".to_string(),
+            proposer_id: 0,
+            complexity: 0.2,
+            urgency: 0.3,
+        }
+    }
+
+    #[tokio::test]
+    async fn council_propose_records_the_decision_it_reports() {
+        let world = HyperStigmergicMorphogenesis::new(4);
+        let state = ApiState::new(SharedState::with_world(world));
+        let Json(resp) = council_propose(State(state.clone()), Json(propose_request()))
+            .await
+            .expect("a mounted world must deliberate the proposal");
+        assert!(resp.accepted);
+        assert_eq!(
+            resp.decision.proposal_id, resp.proposal_id,
+            "the reported decision must be for this proposal"
+        );
+        assert!(
+            !resp.decision.participating_agents.is_empty(),
+            "the council must be seated from world agents"
+        );
+        let Json(decisions) = list_council_decisions(State(state))
+            .await
+            .expect("list council decisions");
+        assert_eq!(
+            decisions
+                .iter()
+                .map(|decision| decision.proposal_id.as_str())
+                .collect::<Vec<_>>(),
+            vec![resp.proposal_id.as_str()],
+            "an accepted proposal must be recorded for GET /api/council/decisions"
+        );
+    }
+
+    #[tokio::test]
+    async fn council_propose_without_world_is_refused_and_records_nothing() {
+        let state = ApiState::new(SharedState::new());
+        let result = council_propose(State(state.clone()), Json(propose_request())).await;
+        assert!(
+            matches!(result, Err(ApiError::WorldNotReady)),
+            "no world means no council to deliberate"
+        );
+        assert!(state.inner.read().await.council_decisions.is_empty());
     }
 
     #[test]

@@ -301,15 +301,36 @@ fn balanced_json_around_needle(text: &str, needle: &str) -> Vec<String> {
     let mut search_from = 0;
     while let Some(rel) = text[search_from..].find(needle) {
         let idx = search_from + rel;
-        let Some(start) = text[..idx].rfind('{') else {
-            search_from = idx + needle.len();
-            continue;
-        };
-        if let Some(end) = find_matching_brace(text, start) {
-            out.push(text[start..=end].to_string());
-            search_from = end + 1;
-        } else {
-            search_from = idx + needle.len();
+        // Walk backward over candidate '{'s until we find one whose matching
+        // '}' is at or after the needle, i.e. one that actually encloses it.
+        // The nearest preceding '{' can belong to a nested object that opens
+        // and closes entirely before the needle (e.g.
+        // `{"interaction":{"message":"x"},"status":"waiting_for_interaction"}`,
+        // exactly what the eval prompt asks the model to emit) — matching
+        // that one instead of the real enclosing object used to reset
+        // search_from to a value <= idx, which re-found the same needle at
+        // the same index forever.
+        let mut before = idx;
+        let mut enclosing = None;
+        while let Some(start) = text[..before].rfind('{') {
+            if let Some(end) = find_matching_brace(text, start) {
+                if end >= idx {
+                    enclosing = Some((start, end));
+                    break;
+                }
+            }
+            before = start;
+        }
+        match enclosing {
+            Some((start, end)) => {
+                out.push(text[start..=end].to_string());
+                search_from = end + 1;
+            }
+            None => {
+                // No brace before idx encloses the needle at all; advance
+                // past the needle itself so search_from strictly increases.
+                search_from = idx + needle.len();
+            }
         }
     }
     out
@@ -757,4 +778,38 @@ async fn read_json_response_limited<T: DeserializeOwned>(
         anyhow::bail!("HTTP {status}: {snippet}");
     }
     Ok(serde_json::from_slice(&body)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression test: a nested object that closes before the needle used
+    /// to loop `balanced_json_around_needle` forever, because `search_from`
+    /// was reset to `end + 1` (<= idx) instead of past the needle. This is
+    /// exactly the JSON shape the eval prompt asks the model to produce:
+    /// `{"interaction":{"message":"..."},"status":"waiting_for_interaction"}`.
+    #[test]
+    fn balanced_json_around_needle_terminates_when_nearest_brace_closes_before_needle() {
+        let text = r#"{"interaction":{"message":"x"},"status":"waiting_for_interaction"}"#;
+        let spans = balanced_json_around_needle(text, "waiting_for_interaction");
+        // The outer object is the one that actually contains the needle;
+        // the inner `{"message":"x"}` does not and must not cause a hang.
+        assert_eq!(spans, vec![text.to_string()]);
+    }
+
+    #[test]
+    fn balanced_json_around_needle_finds_multiple_occurrences() {
+        let text = r#"prose {"status":"waiting_for_interaction"} more {"status":"waiting_for_interaction"}"#;
+        let spans = balanced_json_around_needle(text, "waiting_for_interaction");
+        assert_eq!(spans.len(), 2);
+    }
+
+    #[test]
+    fn balanced_json_around_needle_handles_unmatched_needle() {
+        // No '{' before the needle at all: must not loop or panic.
+        let text = "waiting_for_interaction with no braces";
+        let spans = balanced_json_around_needle(text, "waiting_for_interaction");
+        assert!(spans.is_empty());
+    }
 }

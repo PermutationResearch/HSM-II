@@ -11,7 +11,10 @@ use tracing::{error, info, warn};
 
 use hyper_stigmergy::api::{ApiState, HonchoApiState, SharedState};
 use hyper_stigmergy::console::{console_router, ConsoleState};
-use hyper_stigmergy::personal::{gateway, resolve_hsmii_home, EnhancedPersonalAgent, Heartbeat};
+use hyper_stigmergy::ollama_client::{model_route, ModelRoute};
+use hyper_stigmergy::personal::{
+    gateway, resolve_hsmii_home, EnhancedAgentConfig, EnhancedPersonalAgent, Heartbeat,
+};
 use hyper_stigmergy::server::cors::build_cors_layer;
 use hyper_stigmergy::tui_codex_style::{AutocompleteSuggestion, CodexEvent, CodexState};
 use hyper_stigmergy::{ApprovalOutcome, ApprovalService};
@@ -776,7 +779,15 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
         loop {
             tokio::select! {
                 line_result = lines.next_line() => {
-                    let line: String = line_result?.unwrap_or_default();
+                    // `next_line()` returns `Ok(None)` at EOF (Ctrl-D, piped
+                    // input, or `</dev/null`). Treating that the same as a
+                    // blank line (via `unwrap_or_default` + `"" => continue`)
+                    // spun this loop at 100% CPU forever, since the closed
+                    // stream keeps returning `Ok(None)` instantly. Exit the
+                    // loop on EOF so the fall-through `agent.save()` below runs.
+                    let Some(line) = line_result? else {
+                        break;
+                    };
                     match line.as_str() {
                         "exit" | "quit" => break,
                         "" => continue,
@@ -954,8 +965,36 @@ async fn cmd_config(home: &PathBuf, action: ConfigAction) -> Result<()> {
             std::process::Command::new(editor).arg(&path).status()?;
         }
         ConfigAction::Set { key, value } => {
-            println!("Setting {} = {}", key, value);
-            // TODO: Implement config setting
+            let mut agent = EnhancedPersonalAgent::initialize(home).await?;
+            set_config_value(&mut agent.config, &key, &value)?;
+            agent.save().await?;
+            println!("Set {} = {}", key, value);
+        }
+    }
+    Ok(())
+}
+
+/// Applies `hsmii config set <key> <value>` to the loaded config (the same
+/// fields `hsmii config show` prints). The caller persists the change via
+/// `agent.save()`. Unknown keys and unparsable values are refused rather
+/// than silently ignored.
+fn set_config_value(config: &mut EnhancedAgentConfig, key: &str, value: &str) -> Result<()> {
+    fn parse_bool(value: &str) -> Result<bool> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" | "on" | "enabled" => Ok(true),
+            "false" | "0" | "no" | "off" | "disabled" => Ok(false),
+            other => anyhow::bail!("expected a boolean (true/false), got {other:?}"),
+        }
+    }
+    match key {
+        "enable_council" | "council" => config.enable_council = parse_bool(value)?,
+        "enable_cass" | "cass" => config.enable_cass = parse_bool(value)?,
+        "enable_dks" | "dks" => config.enable_dks = parse_bool(value)?,
+        "track_joulework" | "joulework" => config.track_joulework = parse_bool(value)?,
+        other => {
+            anyhow::bail!(
+                "unknown config key {other:?}; known keys: council, cass, dks, joulework"
+            );
         }
     }
     Ok(())
@@ -1767,7 +1806,7 @@ async fn cmd_start_tui(home: &PathBuf) -> Result<()> {
 
                             // Handle slash commands
                             if user_input.starts_with("/") {
-                                handle_slash_command(&user_input, &mut state).await;
+                                handle_slash_command(&user_input, &mut state, &agent).await;
                             } else {
                                 // Set thinking state immediately
                                 state.set_thinking(true);
@@ -1825,7 +1864,7 @@ async fn cmd_start_tui(home: &PathBuf) -> Result<()> {
 
                             // Handle slash commands
                             if user_input.starts_with("/") {
-                                handle_slash_command(&user_input, &mut state).await;
+                                handle_slash_command(&user_input, &mut state, &agent).await;
                             }
                         }
                     }
@@ -1878,6 +1917,24 @@ struct ModelInfo {
     reasoning: bool,
 }
 
+// OpenRouter ids behind `/model claude|kimi|gpt`, checked against the live
+// catalog (https://openrouter.ai/api/v1/models) on 2026-09-26; context windows
+// and per-1M costs below are that catalog's list values. The earlier bare
+// names (`claude-3.5-sonnet`, `kimi-k1.5`, `gpt-4`) matched no route in
+// `OllamaClient` and fell through to local Ollama; the first two are not in the
+// catalog at all.
+const OPENROUTER_CLAUDE: &str = "anthropic/claude-sonnet-5";
+const OPENROUTER_KIMI: &str = "moonshotai/kimi-k3";
+const OPENROUTER_GPT4: &str = "openai/gpt-4";
+
+// Ollama library tags behind `/model qwen3.5|qwen`, checked against
+// https://ollama.com/library on 2026-09-26. `/model qwen3.5` used to announce
+// and list Qwen 3.5 35B A3B but select `qwen3.5-9b-q4km` (the 9B that
+// `scripts/import_qwen9b.sh` creates); `/model qwen` selected `qwen3-8b`, which
+// is not an Ollama tag.
+const OLLAMA_QWEN35_35B_A3B: &str = "qwen3.5:35b-a3b";
+const OLLAMA_QWEN3_8B: &str = "qwen3:8b";
+
 const AVAILABLE_MODELS: &[ModelInfo] = &[
     ModelInfo {
         name: "qwen3-coder:480b-cloud",
@@ -1889,7 +1946,7 @@ const AVAILABLE_MODELS: &[ModelInfo] = &[
         reasoning: false,
     },
     ModelInfo {
-        name: "qwen3.5-35b-a3b",
+        name: OLLAMA_QWEN35_35B_A3B,
         provider: "ollama",
         description: "Qwen 3.5 35B A3B - local model",
         context_window: "128k tokens",
@@ -1900,46 +1957,46 @@ const AVAILABLE_MODELS: &[ModelInfo] = &[
     ModelInfo {
         name: "llama3.2",
         provider: "ollama",
-        description: "Local model - your data stays on your machine",
+        description: "Llama 3.2 - local model, your data stays on your machine",
         context_window: "128k tokens",
         cost_in: "Free",
         cost_out: "Free",
         reasoning: false,
     },
     ModelInfo {
-        name: "claude-3.5-sonnet",
-        provider: "anthropic",
-        description: "Excels at analysis, reasoning, and code review",
-        context_window: "200k tokens",
+        name: OPENROUTER_CLAUDE,
+        provider: "openrouter",
+        description: "Claude Sonnet 5 - analysis, reasoning, and code review",
+        context_window: "1M tokens",
+        cost_in: "$2.00",
+        cost_out: "$10.00",
+        reasoning: true,
+    },
+    ModelInfo {
+        name: OPENROUTER_KIMI,
+        provider: "openrouter",
+        description: "Kimi K3 - large context window for long documents",
+        context_window: "1M tokens",
         cost_in: "$3.00",
         cost_out: "$15.00",
         reasoning: true,
     },
     ModelInfo {
-        name: "kimi-k1.5",
-        provider: "moonshot",
-        description: "Large context window for long documents",
-        context_window: "2M tokens",
-        cost_in: "$3.00",
-        cost_out: "$3.00",
-        reasoning: true,
-    },
-    ModelInfo {
-        name: "gpt-4",
-        provider: "openai",
-        description: "Great for creative tasks and general assistance",
-        context_window: "128k tokens",
+        name: OPENROUTER_GPT4,
+        provider: "openrouter",
+        description: "GPT-4 - creative tasks and general assistance",
+        context_window: "8k tokens",
         cost_in: "$30.00",
         cost_out: "$60.00",
-        reasoning: true,
+        reasoning: false,
     },
     ModelInfo {
-        name: "qwen3-8b",
-        provider: "alibaba",
-        description: "Efficient coding model",
+        name: OLLAMA_QWEN3_8B,
+        provider: "ollama",
+        description: "Qwen 3 8B - efficient coding model",
         context_window: "128k tokens",
-        cost_in: "Free / API",
-        cost_out: "Free / API",
+        cost_in: "Free",
+        cost_out: "Free",
         reasoning: false,
     },
 ];
@@ -1992,10 +2049,11 @@ fn format_model_list(current_model: &str) -> String {
     }
 
     output.push_str("Use `/model <name>` to switch models.\n");
-    output.push_str("\nTo use external models, set your API key:\n");
-    output.push_str("  export ANTHROPIC_API_KEY=sk-...\n");
-    output.push_str("  export OPENAI_API_KEY=sk-...\n");
-    output.push_str("  export MOONSHOT_API_KEY=sk-...");
+    output.push_str("\nThe openrouter models need a key set before starting the agent:\n");
+    output.push_str("  export OPENROUTER_API_KEY=sk-or-...\n");
+    output.push_str(
+        "or, for another OpenAI-compatible endpoint, OPENAI_API_KEY plus OPENAI_BASE_URL.",
+    );
 
     output
 }
@@ -2012,8 +2070,78 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/exit", "Exit the TUI"),
 ];
 
+/// Switches the model the agent actually uses (`OllamaClient::set_model`),
+/// not just the label the TUI displays, then reports the switch. A cloud-only
+/// model with no configured route is refused up front: switching to it would
+/// make every later message fail against local Ollama.
+async fn switch_model(
+    agent: &Arc<Mutex<EnhancedPersonalAgent>>,
+    state: &mut CodexState,
+    model_name: &str,
+    message: &str,
+) {
+    match model_switch_notice(model_name, &model_route(model_name)) {
+        Err(refusal) => state.push_message("system", &refusal),
+        Ok(caveat) => {
+            agent.lock().await.llm.set_model(model_name);
+            state.model = model_name.to_string();
+            match caveat {
+                Some(caveat) => state.push_message("system", &format!("{message}\n\n{caveat}")),
+                None => state.push_message("system", message),
+            }
+        }
+    }
+}
+
+/// Whether `/model` may switch to `model_name` given where its calls would go.
+/// `Err` is the refusal shown instead of switching; `Ok(Some(_))` is a caveat
+/// shown with the switch.
+fn model_switch_notice(model_name: &str, route: &ModelRoute) -> Result<Option<String>, String> {
+    match route {
+        ModelRoute::CloudUnavailable => Err(format!(
+            "❌ Not switched: `{model_name}` is served through OpenRouter, and no cloud route \
+             is configured.\n\nSet `OPENROUTER_API_KEY` (or `OPENAI_API_KEY` plus \
+             `OPENAI_BASE_URL` for another OpenAI-compatible endpoint) and restart the agent."
+        )),
+        ModelRoute::Cloud { wire_model_id } if wire_model_id != model_name => Ok(Some(format!(
+            "⚠️ Requests are sent as `{wire_model_id}`, not `{model_name}` (check `CLOUD_MODEL_ID`)."
+        ))),
+        ModelRoute::Cloud { .. } | ModelRoute::Ollama => Ok(None),
+    }
+}
+
+/// What `/model <name>` switches to: the model id handed to [`switch_model`]
+/// and the announcement shown for it, or `None` for an unknown name. Each
+/// listed `AVAILABLE_MODELS` name is accepted and selects that same model.
+fn model_switch_target(name: &str) -> Option<(&'static str, &'static str)> {
+    let target = match name {
+        "claude" | OPENROUTER_CLAUDE => (OPENROUTER_CLAUDE, "✓ Switched to **Claude Sonnet 5** via OpenRouter\n\nThis model excels at analysis, reasoning, and code review."),
+        "kimi" | OPENROUTER_KIMI => (OPENROUTER_KIMI, "✓ Switched to **Kimi K3** via OpenRouter\n\nLarge context window (1M tokens) for long documents."),
+        "gpt-4" | "gpt" | OPENROUTER_GPT4 => (OPENROUTER_GPT4, "✓ Switched to **GPT-4** via OpenRouter\n\nGreat for creative tasks and general assistance."),
+        "llama" | "llama3.2" | "local" => ("llama3.2", "✓ Switched to **Llama 3.2**\n\nLocal model - your data stays on your machine. Fully private!"),
+        "qwencoder" | "qwen3-coder" | "qwen3-coder:480b-cloud" | "480b-cloud" => (
+            "qwen3-coder:480b-cloud",
+            "✓ Switched to **QwEncoder 480B Cloud**\n\nLarge cloud model.",
+        ),
+        "qwen3.5" | "qwen3.5-35b" | "qwen3.5-35b-a3b" | OLLAMA_QWEN35_35B_A3B => (
+            OLLAMA_QWEN35_35B_A3B,
+            "✓ Switched to **Qwen 3.5 35B A3B**\n\nLocal model - efficient, capable.",
+        ),
+        "qwen" | "qwen3-8b" | OLLAMA_QWEN3_8B => (
+            OLLAMA_QWEN3_8B,
+            "✓ Switched to **Qwen 3 8B**\n\nEfficient coding model.",
+        ),
+        _ => return None,
+    };
+    Some(target)
+}
+
 /// Handle slash commands in TUI
-async fn handle_slash_command(cmd: &str, state: &mut CodexState) {
+async fn handle_slash_command(
+    cmd: &str,
+    state: &mut CodexState,
+    agent: &Arc<Mutex<EnhancedPersonalAgent>>,
+) {
     let parts: Vec<&str> = cmd.split_whitespace().collect();
     let command = parts.first().copied().unwrap_or("");
     let subcommand = parts.get(1).copied().unwrap_or("");
@@ -2054,52 +2182,26 @@ async fn handle_slash_command(cmd: &str, state: &mut CodexState) {
                 "list" => {
                     state.push_message("system", &format_model_list(&state.model));
                 }
-                "claude-3.5-sonnet" | "claude" => {
-                    state.model = "claude-3.5-sonnet".to_string();
-                    state.push_message("system", "✓ Switched to **Claude 3.5 Sonnet**\n\nThis model excels at analysis, reasoning, and code review.");
-                }
-                "kimi" | "kimi-k1.5" => {
-                    state.model = "kimi-k1.5".to_string();
-                    state.push_message("system", "✓ Switched to **Kimi K1.5**\n\nLarge context window (2M tokens) perfect for long documents.");
-                }
-                "gpt-4" | "gpt" => {
-                    state.model = "gpt-4".to_string();
-                    state.push_message("system", "✓ Switched to **GPT-4**\n\nGreat for creative tasks and general assistance.");
-                }
-                "llama" | "llama3.2" | "local" => {
-                    state.model = "llama3.2".to_string();
-                    state.push_message("system", "✓ Switched to **Llama 3.2**\n\nLocal model - your data stays on your machine. Fully private!");
-                }
-                "qwencoder" | "qwen3-coder" | "qwen3-coder:480b-cloud" | "480b-cloud" => {
-                    state.model = "qwen3-coder:480b-cloud".to_string();
-                    state.push_message(
-                        "system",
-                        "✓ Switched to **QwEncoder 480B Cloud**\n\nLarge cloud model.",
-                    );
-                }
-                "qwen3.5" | "qwen3.5-35b" | "qwen3.5-35b-a3b" => {
-                    state.model = "qwen3.5-9b-q4km".to_string();
-                    state.push_message(
-                        "system",
-                        "✓ Switched to **Qwen 3.5 35B A3B**\n\nDefault local model - efficient, capable.",
-                    );
-                }
-                "qwen" | "qwen3-8b" => {
-                    state.model = "qwen3-8b".to_string();
-                    state.push_message(
-                        "system",
-                        "✓ Switched to **Qwen 3 8B**\n\nEfficient coding model.",
-                    );
-                }
-                _ => {
-                    state.push_message(
-                        "system",
-                        &format!(
-                            "❌ Unknown model: `{}`\n\nType `/model list` to see available models.",
-                            subcommand
-                        ),
-                    );
-                }
+                // Switching used to only rewrite the display string
+                // `state.model`; the agent's `llm` (an `OllamaClient`) was
+                // never updated, so subsequent messages still went to the
+                // original model regardless of what `/model` reported.
+                // `OllamaClient::set_model` (src/ollama_client.rs) is the
+                // control-plane setter meant for exactly this command.
+                name => match model_switch_target(name) {
+                    Some((model, announcement)) => {
+                        switch_model(agent, state, model, announcement).await;
+                    }
+                    None => {
+                        state.push_message(
+                            "system",
+                            &format!(
+                                "❌ Unknown model: `{}`\n\nType `/model list` to see available models.",
+                                name
+                            ),
+                        );
+                    }
+                },
             }
         }
 
@@ -2230,7 +2332,13 @@ async fn handle_tui_event(state: &CodexState) -> Result<CodexEvent> {
 
 #[cfg(test)]
 mod tests {
-    use super::truncate_display_chars;
+    use super::{
+        format_model_list, model_switch_notice, model_switch_target, set_config_value,
+        truncate_display_chars, AVAILABLE_MODELS, OPENROUTER_CLAUDE, OPENROUTER_GPT4,
+        OPENROUTER_KIMI,
+    };
+    use hyper_stigmergy::ollama_client::{is_cloud_model_pub, ModelRoute};
+    use hyper_stigmergy::personal::EnhancedAgentConfig;
 
     #[test]
     fn truncate_display_chars_keeps_utf8_boundaries() {
@@ -2240,5 +2348,127 @@ mod tests {
         assert_eq!(truncate_display_chars(value, 1), "é");
         assert_eq!(truncate_display_chars(value, 8), "éclair-分");
         assert_eq!(truncate_display_chars(value, 100), value);
+    }
+
+    /// Regression test: `hsmii config set` used to print "Setting k = v" and
+    /// then do nothing (`// TODO: Implement config setting`), leaving the
+    /// user believing a change happened when it had not.
+    #[test]
+    fn set_config_value_actually_changes_the_field() {
+        let mut config = EnhancedAgentConfig::default();
+        assert!(!config.enable_dks, "test assumes the default is off");
+
+        set_config_value(&mut config, "dks", "true").unwrap();
+        assert!(config.enable_dks);
+
+        set_config_value(&mut config, "enable_dks", "false").unwrap();
+        assert!(!config.enable_dks);
+
+        set_config_value(&mut config, "council", "off").unwrap();
+        assert!(!config.enable_council);
+
+        set_config_value(&mut config, "cass", "0").unwrap();
+        assert!(!config.enable_cass);
+
+        set_config_value(&mut config, "joulework", "yes").unwrap();
+        assert!(config.track_joulework);
+    }
+
+    #[test]
+    fn set_config_value_rejects_unknown_keys_and_bad_values() {
+        let mut config = EnhancedAgentConfig::default();
+        assert!(set_config_value(&mut config, "not_a_real_key", "true").is_err());
+        assert!(set_config_value(&mut config, "dks", "maybe").is_err());
+    }
+
+    /// Regression test: `/model claude|kimi|gpt` selected bare names
+    /// (`claude-3.5-sonnet`, `kimi-k1.5`, `gpt-4`) that `OllamaClient` never
+    /// cloud-routed, so every message went to a local Ollama that lacks them.
+    #[test]
+    fn switchable_cloud_models_are_listed_and_cloud_routed() {
+        for model in [OPENROUTER_CLAUDE, OPENROUTER_KIMI, OPENROUTER_GPT4] {
+            let listed = AVAILABLE_MODELS.iter().find(|info| info.name == model);
+            assert_eq!(
+                listed.map(|info| info.provider),
+                Some("openrouter"),
+                "{model} must be listed as an openrouter model"
+            );
+            assert!(is_cloud_model_pub(model), "{model} must be cloud-routed");
+        }
+    }
+
+    #[test]
+    fn model_list_names_the_env_vars_the_client_reads() {
+        let list = format_model_list("llama3.2");
+        assert!(list.contains("OPENROUTER_API_KEY"), "{list}");
+        for unread in ["ANTHROPIC_API_KEY", "MOONSHOT_API_KEY"] {
+            assert!(!list.contains(unread), "{unread} is never read: {list}");
+        }
+    }
+
+    #[test]
+    fn model_switch_is_refused_without_a_cloud_route_and_flags_overrides() {
+        let refusal = model_switch_notice(OPENROUTER_CLAUDE, &ModelRoute::CloudUnavailable)
+            .expect_err("a cloud-only model with no route must not be switched to");
+        assert!(refusal.contains("OPENROUTER_API_KEY"), "{refusal}");
+
+        let exact = ModelRoute::Cloud {
+            wire_model_id: OPENROUTER_CLAUDE.to_string(),
+        };
+        assert_eq!(model_switch_notice(OPENROUTER_CLAUDE, &exact), Ok(None));
+        assert_eq!(
+            model_switch_notice("llama3.2", &ModelRoute::Ollama),
+            Ok(None)
+        );
+
+        let overridden = ModelRoute::Cloud {
+            wire_model_id: "qwen/qwen3-coder".to_string(),
+        };
+        let caveat = model_switch_notice(OPENROUTER_CLAUDE, &overridden)
+            .expect("an overridden cloud route still switches")
+            .expect("the override must be reported");
+        assert!(caveat.contains("qwen/qwen3-coder"), "{caveat}");
+    }
+
+    /// Regression test: `/model qwen3.5-35b-a3b` was listed and announced as
+    /// Qwen 3.5 35B A3B but switched to `qwen3.5-9b-q4km`, a different model.
+    #[test]
+    fn every_listed_model_switches_to_itself_under_its_listed_name() {
+        for info in AVAILABLE_MODELS {
+            let (model, announcement) = model_switch_target(info.name)
+                .unwrap_or_else(|| panic!("`/model {}` must be accepted", info.name));
+            assert_eq!(
+                model, info.name,
+                "`/model {}` switched elsewhere",
+                info.name
+            );
+            let announced = announcement.split("**").nth(1).unwrap_or_default();
+            assert!(
+                info.description.starts_with(&format!("{announced} - ")),
+                "`/model {}` announces {announced:?} but `/model list` says {:?}",
+                info.name,
+                info.description
+            );
+        }
+    }
+
+    /// Regression test: `/model qwen` selected `qwen3-8b`, which is not an
+    /// Ollama tag, so local Ollama could never serve it.
+    #[test]
+    fn qwen_aliases_select_ollama_library_tags() {
+        for (alias, tag) in [
+            ("qwen3.5", "qwen3.5:35b-a3b"),
+            ("qwen3.5-35b-a3b", "qwen3.5:35b-a3b"),
+            ("qwen", "qwen3:8b"),
+            ("qwen3-8b", "qwen3:8b"),
+        ] {
+            assert_eq!(
+                model_switch_target(alias).map(|(model, _)| model),
+                Some(tag),
+                "`/model {alias}`"
+            );
+            let listed = AVAILABLE_MODELS.iter().find(|info| info.name == tag);
+            assert_eq!(listed.map(|info| info.provider), Some("ollama"), "{tag}");
+        }
     }
 }

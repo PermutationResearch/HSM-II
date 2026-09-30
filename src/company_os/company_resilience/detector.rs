@@ -429,16 +429,20 @@ pub(crate) async fn reconcile_overshoot_observations(
             "overshoot detector company limit must be between 1 and 1000".into(),
         ));
     }
-    let company_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT DISTINCT company_id
-             FROM company_overshoot_detector_policies
-            WHERE effective_at<=transaction_timestamp()
-              AND expires_at>transaction_timestamp()
-            ORDER BY company_id LIMIT $1"#,
-    )
-    .bind(company_limit)
-    .fetch_all(pool)
-    .await?;
+    // `company_overshoot_detector_policies` has FORCE ROW LEVEL SECURITY scoped to
+    // company_id=app_current_company_id() (see
+    // migrations/20260824020000__governed_overshoot_detector_policies.sql), and this discovery
+    // query runs on the bare pool before any per-company tenant context exists (a single tenant
+    // context cannot answer a cross-tenant "which companies have an active policy" question
+    // anyway). Discover candidate companies through `companies`, which has RLS disabled, the
+    // same pattern `control_liveness::canary_tick` and `http_ops`'s admin sweeps use; the
+    // "active policy" filter itself still runs correctly, tenant-scoped, inside
+    // `reconcile_company` -> `load_active_policies` after `company_set_tenant_context`.
+    let company_ids: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM companies ORDER BY id LIMIT $1")
+            .bind(company_limit)
+            .fetch_all(pool)
+            .await?;
     let mut appended = 0;
     for company_id in company_ids {
         appended += reconcile_company(pool, company_id).await?;
@@ -618,5 +622,63 @@ mod tests {
         .await
         .expect("prove operational authority remains unchanged");
         assert_eq!(authority_counts, (1, 1, 0, 0, 0, 0));
+    }
+
+    /// Regression for the discovery query in `reconcile_overshoot_observations`: it used to
+    /// run `SELECT DISTINCT company_id FROM company_overshoot_detector_policies ...` on the
+    /// bare pool. That table is FORCE RLS-gated on `company_id=app_current_company_id()`, and
+    /// no per-company tenant context exists (or can exist, for a query spanning every tenant)
+    /// before a company is even chosen, so under the real `hsm_company_runtime` role that
+    /// query always returned zero rows -- the detector silently reconciled nothing, every
+    /// tick. The default sqlx::test connection role is privileged enough to bypass RLS, which
+    /// is why `approved_persistent_detector_opens_only_observed_evidence` above did not catch
+    /// this. This test pins both halves under the real runtime role: the old query returns
+    /// nothing, and the fixed query (discovering companies through `companies`, which has RLS
+    /// disabled, same as `control_liveness::canary_tick`) finds the company.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn discovery_query_is_not_blocked_by_forced_rls_without_tenant_context(pool: PgPool) {
+        let company_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO companies(id,slug,display_name) VALUES($1,$2,'RLS discovery test')",
+        )
+        .bind(company_id)
+        .bind(format!("overshoot-rls-discovery-{company_id}"))
+        .execute(&pool)
+        .await
+        .expect("insert company");
+
+        let mut tx = pool.begin().await.expect("begin tx");
+        sqlx::query("SET LOCAL ROLE hsm_company_runtime")
+            .execute(&mut *tx)
+            .await
+            .expect("assume the runtime role the reconciler actually runs as");
+
+        let via_policies_table: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT DISTINCT company_id
+                 FROM company_overshoot_detector_policies
+                WHERE effective_at<=transaction_timestamp()
+                  AND expires_at>transaction_timestamp()
+                ORDER BY company_id LIMIT $1"#,
+        )
+        .bind(10_i64)
+        .fetch_all(&mut *tx)
+        .await
+        .expect("query the RLS-gated table");
+        assert!(
+            via_policies_table.is_empty(),
+            "sanity check: without a per-company tenant context, the old discovery query is \
+             blocked by FORCE ROW LEVEL SECURITY and returns nothing for every tenant"
+        );
+
+        let via_companies_table: Vec<Uuid> =
+            sqlx::query_scalar("SELECT id FROM companies ORDER BY id LIMIT $1")
+                .bind(10_i64)
+                .fetch_all(&mut *tx)
+                .await
+                .expect("query the RLS-disabled companies table");
+        assert!(
+            via_companies_table.contains(&company_id),
+            "the fixed discovery query must find the company with no tenant context set"
+        );
     }
 }

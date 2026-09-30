@@ -154,15 +154,19 @@ async fn main() -> anyhow::Result<()> {
     let persistence = Persistence::new(args.data_dir);
     fs::create_dir_all(&persistence.data_dir)?;
 
-    let (world, log_lines, role_prompts, message_log) = load_world(&persistence, args.agent_count)
-        .unwrap_or_else(|_| {
-            (
-                HyperStigmergicMorphogenesis::new(args.agent_count),
-                VecDeque::new(),
-                HashMap::new(),
-                VecDeque::new(),
-            )
-        });
+    let (world, log_lines, role_prompts, message_log) =
+        match load_world(&persistence, args.agent_count) {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                back_up_unreadable_world(&persistence, &e);
+                (
+                    HyperStigmergicMorphogenesis::new(args.agent_count),
+                    VecDeque::new(),
+                    HashMap::new(),
+                    VecDeque::new(),
+                )
+            }
+        };
 
     let (reload_tx, _rx) = broadcast::channel(32);
     let roodb_url = std::env::var("HSM_ROODB_URL")
@@ -385,6 +389,35 @@ fn load_world(persistence: &Persistence, agent_count: usize) -> anyhow::Result<W
     }
 
     Ok((world, log_lines, role_prompts, message_log))
+}
+
+/// A saved world file existed but failed to load (corrupt bincode, or over the size cap). Move it
+/// aside as a timestamped backup instead of letting the caller start a fresh world and silently
+/// overwrite it via `persist_world_with_vault`. Returns the backup path when the rename succeeded.
+fn back_up_unreadable_world(persistence: &Persistence, err: &anyhow::Error) -> Option<PathBuf> {
+    if !persistence.world_path.exists() {
+        eprintln!("[hypergraphd] failed to load world state ({err}); starting fresh");
+        return None;
+    }
+    let backup_path = persistence
+        .data_dir
+        .join(format!("world_state.bincode.corrupt-{}", now_ts()));
+    match fs::rename(&persistence.world_path, &backup_path) {
+        Ok(()) => {
+            eprintln!(
+                "[hypergraphd] failed to load world state ({err}); moved unreadable file to {} and starting fresh",
+                backup_path.display()
+            );
+            Some(backup_path)
+        }
+        Err(rename_err) => {
+            eprintln!(
+                "[hypergraphd] failed to load world state ({err}); also failed to back up unreadable file at {} ({rename_err}); starting fresh WITHOUT preserving it",
+                persistence.world_path.display()
+            );
+            None
+        }
+    }
 }
 
 fn append_event(persistence: &Persistence, line: &str) {
@@ -1652,5 +1685,23 @@ mod tests {
 
         let err = read_string_capped(&path, 3).unwrap_err();
         assert!(err.to_string().contains("file exceeds"));
+    }
+
+    #[test]
+    fn unreadable_world_is_backed_up_not_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let persistence = Persistence::new(dir.path());
+        fs::write(&persistence.world_path, b"not valid bincode").unwrap();
+
+        // Loading a corrupt world file must fail rather than silently succeed with junk.
+        let load_err = load_world(&persistence, 1).unwrap_err();
+
+        let backup = back_up_unreadable_world(&persistence, &load_err)
+            .expect("unreadable world file should be backed up");
+
+        // The original path is now free for a fresh world to be persisted into...
+        assert!(!persistence.world_path.exists());
+        // ...but the original bytes were preserved under the backup path, not destroyed.
+        assert_eq!(fs::read(&backup).unwrap(), b"not valid bincode");
     }
 }

@@ -1131,8 +1131,11 @@ async fn require_company_admin(
 ) -> Result<(String, Option<Value>), ApiError> {
     let (actor, auth) =
         resolve_admin_principal_tx(tx, company_id, headers, claimed_actor, "operator").await?;
+    // Authority principals are humans: a row wired to a model adapter carries
+    // no owner/admin authority whatever its `role` says (review finding AG-3,
+    // same predicate as `http_ops::admit_company_mutation_guard`).
     let is_admin: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
     )
     .bind(company_id)
     .bind(&actor)
@@ -2799,6 +2802,44 @@ mod override_tests {
             .await
             .expect("held")
             .is_empty());
+        assert!(override_ledger_rows(&pool, company_id)
+            .await
+            .expect("ledger")
+            .is_empty());
+    }
+
+    /// Review finding AG-3: `role` on a model-backed agent is a job title, not
+    /// authority. An authenticated agent wired to an adapter whose role reads
+    /// `admin` is refused exactly like a worker.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_model_backed_admin_cannot_override_admission(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id = task(&pool, company_id, 1).await;
+        let headers = principal(
+            &pool,
+            company_id,
+            "model-admin",
+            "admin",
+            "hsm_pt_override_model_admin",
+        )
+        .await;
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type='claude_code' WHERE company_id=$1 AND name='model-admin'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("wire the admin-titled agent to a model adapter");
+
+        let error = apply_override(
+            State(state(pool.clone())),
+            Path(company_id),
+            headers,
+            Json(hold_body(task_id)),
+        )
+        .await
+        .expect_err("a model-backed agent carries no admin authority");
+        assert_eq!(error.0, StatusCode::FORBIDDEN);
         assert!(override_ledger_rows(&pool, company_id)
             .await
             .expect("ledger")

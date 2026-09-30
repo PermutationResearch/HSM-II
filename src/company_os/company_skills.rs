@@ -137,6 +137,10 @@ impl SkillSignature {
 /// operator-controlled `HSM_COMPANY_SKILL_TRUSTED_SIGNERS` map
 /// (`signer=base64_public_key,...`); no key material is stored in the skill
 /// row or accepted as authority from the request itself.
+///
+/// A `sha256-attestation` is only the public content digest restated, so it
+/// can be stored as integrity evidence but never carries a skill to `trusted`:
+/// anyone who can read the digest could otherwise produce one.
 fn verify_skill_signature(signature: &SkillSignature, content_sha256: &str) -> Result<(), String> {
     signature.validate()?;
     let expected_digest = content_sha256.trim();
@@ -145,14 +149,10 @@ fn verify_skill_signature(signature: &SkillSignature, content_sha256: &str) -> R
         return Err("skill signature digest does not match the immutable content hash".into());
     }
     match signature.algorithm.as_str() {
-        "sha256-attestation" => {
-            if signature.signature.trim() != signed_digest
-                && signature.signature.trim() != format!("sha256:{expected_digest}")
-            {
-                return Err("sha256 skill attestation does not reproduce the signed digest".into());
-            }
-            Ok(())
-        }
+        "sha256-attestation" => Err(
+            "a sha256 skill attestation proves integrity only; trust requires an ed25519 signature from a signer in HSM_COMPANY_SKILL_TRUSTED_SIGNERS"
+                .into(),
+        ),
         "ed25519" => {
             let trusted = std::env::var("HSM_COMPANY_SKILL_TRUSTED_SIGNERS").unwrap_or_default();
             let key_b64 = trusted
@@ -1404,6 +1404,23 @@ mod tests {
         quarantined.trust_state = SkillTrustState::Quarantined;
         quarantined.enabled = true;
         assert!(quarantined.validate().is_err());
+    }
+
+    #[test]
+    fn keyless_sha256_attestation_cannot_reach_trusted() {
+        let content_sha256 = "9f2c1e0a";
+        let attestation = SkillSignature {
+            algorithm: "sha256-attestation".into(),
+            signer: "anyone".into(),
+            signed_digest: format!("sha256:{content_sha256}"),
+            signature: format!("sha256:{content_sha256}"),
+        };
+        attestation
+            .validate()
+            .expect("an attestation remains storable integrity evidence");
+        let refusal = verify_skill_signature(&attestation, content_sha256)
+            .expect_err("restating the public content digest must not grant trust");
+        assert!(refusal.contains("ed25519"), "refusal: {refusal}");
     }
 
     fn recommendable_row(

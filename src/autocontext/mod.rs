@@ -370,33 +370,49 @@ impl KnowledgeBase {
     }
 
     /// Find playbooks matching a scenario query, sorted by relevance.
+    ///
+    /// Quality/success boosts only refine the ranking of playbooks that already share
+    /// vocabulary with the query; a playbook with zero lexical overlap is never returned no
+    /// matter how high its quality or success rate is, otherwise a well-validated playbook
+    /// would match every query regardless of topic.
     pub fn find_playbooks(&self, query: &str, top_k: usize) -> Vec<&Playbook> {
         let mut scored: Vec<(&Playbook, f64)> = self
             .playbooks
             .iter()
-            .map(|pb| {
+            .filter_map(|pb| {
                 let relevance = pb.matches_scenario(query);
+                if relevance <= 0.0 {
+                    return None;
+                }
                 let quality_boost = finite_unit_or(pb.quality_score, 0.0) * 0.3;
                 let success_boost = finite_unit_or(pb.success_rate(), 0.0) * 0.2;
-                (pb, relevance + quality_boost + success_boost)
+                let score = relevance + quality_boost + success_boost;
+                (score > 0.1).then_some((pb, score))
             })
-            .filter(|(_, score)| *score > 0.1)
             .collect();
         scored.sort_by(|a, b| b.1.total_cmp(&a.1));
         scored.into_iter().take(top_k).map(|(pb, _)| pb).collect()
     }
 
     /// Find hints matching a query, sorted by relevance.
+    ///
+    /// The confidence boost only refines the ranking of hints that already share vocabulary
+    /// with the query; a hint with zero lexical overlap is never returned no matter how high
+    /// its confidence is, otherwise a confident hint would match every query regardless of
+    /// topic.
     pub fn find_hints(&self, query: &str, top_k: usize) -> Vec<&Hint> {
         let mut scored: Vec<(&Hint, f64)> = self
             .hints
             .iter()
-            .map(|h| {
+            .filter_map(|h| {
                 let relevance = h.matches_trigger(query);
+                if relevance <= 0.0 {
+                    return None;
+                }
                 let confidence_boost = finite_unit_or(h.confidence, 0.0) * 0.3;
-                (h, relevance + confidence_boost)
+                let score = relevance + confidence_boost;
+                (score > 0.1).then_some((h, score))
             })
-            .filter(|(_, score)| *score > 0.1)
             .collect();
         scored.sort_by(|a, b| b.1.total_cmp(&a.1));
         scored.into_iter().take(top_k).map(|(h, _)| h).collect()
@@ -484,6 +500,40 @@ mod tests {
         let results = kb.find_playbooks("search the web", 5);
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].name, "Search");
+    }
+
+    #[test]
+    fn find_playbooks_excludes_zero_relevance_matches_even_with_high_quality() {
+        let mut kb = KnowledgeBase::new();
+        let mut irrelevant = Playbook::new("Unrelated", "desc", "weather forecast rain");
+        // A high quality_score alone must not clear the relevance cutoff: 0.9 * 0.3 = 0.27 >
+        // 0.1, so before the fix this playbook matched every query regardless of topic.
+        irrelevant.quality_score = 0.9;
+        kb.upsert_playbook(irrelevant);
+
+        let results = kb.find_playbooks("deploy the rust service", 5);
+        assert!(
+            results.is_empty(),
+            "a playbook with zero lexical overlap must not match, even with a high quality_score"
+        );
+    }
+
+    #[test]
+    fn find_hints_excludes_zero_relevance_matches_even_with_high_confidence() {
+        let mut kb = KnowledgeBase::new();
+        // confidence 0.8 alone yields a boost of 0.24 > 0.1, so before the fix this hint
+        // matched every query regardless of topic.
+        kb.upsert_hint(Hint::new(
+            "Use grep before read",
+            "weather forecast rain",
+            0.8,
+        ));
+
+        let results = kb.find_hints("deploy the rust service", 5);
+        assert!(
+            results.is_empty(),
+            "a hint with zero lexical overlap must not match, even with high confidence"
+        );
     }
 
     #[test]

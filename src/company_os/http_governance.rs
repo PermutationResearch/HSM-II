@@ -258,8 +258,11 @@ pub(crate) async fn require_policy_admin_tx(
 ) -> Result<(String, Option<Value>), (StatusCode, Json<Value>)> {
     let (actor, auth) =
         resolve_admin_principal_tx(tx, company_id, headers, claimed, "operator").await?;
+    // Authority principals are humans: a row wired to a model adapter carries
+    // no owner/admin authority whatever its `role` says (review finding AG-3,
+    // same predicate as `http_ops::admit_company_mutation_guard`).
     let is_admin: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
     )
     .bind(company_id)
     .bind(&actor)
@@ -857,5 +860,68 @@ mod authority_hardening_tests {
         .await;
         let (status, _) = denied.expect_err("claimed actor refused once tokens exist");
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    /// Review finding AG-3: a model-backed agent's `role` is a job title. An
+    /// authenticated agent wired to an adapter whose role reads `admin` must not
+    /// pass `require_policy_admin_tx`, the gate every policy-rule write uses.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn model_backed_admin_cannot_create_policy_rules(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('policy-rule-model-admin', 'Policy Rule Model Admin') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents (company_id, name, role, status, adapter_type) VALUES ($1, 'model-admin', 'admin', 'active', 'claude_code') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed model-backed admin");
+        let token = "hsm_pt_policy_rule_model_admin";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens (company_id, principal, token_hash, created_by, principal_kind, principal_id) VALUES ($1, 'model-admin', $2, 'test', 'company_agent', $3)",
+        )
+        .bind(company_id)
+        .bind(crate::company_os::work_package_governance::hash_principal_token(token))
+        .bind(agent_id)
+        .execute(&pool)
+        .await
+        .expect("seed principal token");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-policy-rule-model-admin-test"),
+            Some(pool.clone()),
+        );
+
+        let denied = post_policy_rule(
+            State(state),
+            Path(company_id),
+            headers,
+            Json(PostPolicyRuleBody {
+                action_type: "spend".to_string(),
+                risk_level: "high".to_string(),
+                amount_min: None,
+                amount_max: None,
+                decision_mode: "auto".to_string(),
+                actor: Some("model-admin".to_string()),
+            }),
+        )
+        .await;
+        let (status, _) = denied.expect_err("a model-backed agent carries no admin authority");
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let rules: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM policy_rules WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .expect("rule count");
+        assert_eq!(rules, 0, "a refused caller must not have written a rule");
     }
 }

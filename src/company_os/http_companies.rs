@@ -3785,6 +3785,110 @@ async fn spend_summary(
     })))
 }
 
+/// Cycle time (hours) of the specific task that finished first for `company_id`, or `None` if
+/// none has closed yet. Exposed as `time_to_first_value_hours` from `company_ops_overview`.
+///
+/// This is deliberately NOT `MIN(updated_at) - MIN(created_at)` over the whole closed-task set:
+/// those two aggregates are computed independently and can come from two different tasks (e.g.
+/// an old task closed late and a newer task closed early), producing a meaningless timestamp
+/// gap rather than any real task's cycle time. Ordering by completion time and measuring that
+/// one row's own `updated_at - created_at` is the same per-row approach `avg_cycle_hours_30d`
+/// already uses for its average, just for a single row. The outer scalar subquery keeps the
+/// "no closed tasks yet" case a NULL row instead of the zero-row `RowNotFound` a bare
+/// `... LIMIT 1` selected directly would raise.
+async fn first_completed_task_hours(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> Result<Option<f64>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT (
+               SELECT EXTRACT(EPOCH FROM (updated_at - created_at)) / 3600.0
+               FROM tasks
+               WHERE company_id = $1
+                 AND state IN ('done','closed')
+               ORDER BY updated_at ASC
+               LIMIT 1
+           )"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+}
+
+#[cfg(test)]
+mod first_completed_task_hours_tests {
+    use super::*;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn uses_the_earliest_completed_tasks_own_duration_not_two_different_tasks(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('ttfv-two-tasks','TTFV Test') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let now = chrono::Utc::now();
+        // Task A: created long before Task B, but closed LATE -- its own cycle time is ~10 days.
+        sqlx::query(
+            r#"INSERT INTO tasks(company_id,title,display_number,state,created_at,updated_at)
+               VALUES($1,'Old task closed late',1,'done',$2,$3)"#,
+        )
+        .bind(company_id)
+        .bind(now - chrono::Duration::days(20))
+        .bind(now - chrono::Duration::days(10))
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Task B: created after Task A, but is the first to actually CLOSE -- its own cycle
+        // time is only 2 hours.
+        sqlx::query(
+            r#"INSERT INTO tasks(company_id,title,display_number,state,created_at,updated_at)
+               VALUES($1,'New task closed fast',2,'done',$2,$3)"#,
+        )
+        .bind(company_id)
+        .bind(now - chrono::Duration::days(15))
+        .bind(now - chrono::Duration::days(15) + chrono::Duration::hours(2))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let hours = first_completed_task_hours(&pool, company_id)
+            .await
+            .unwrap()
+            .expect("a closed task exists");
+        // The first task to complete is Task B, and its OWN cycle time is 2 hours. The buggy
+        // MIN(updated_at) - MIN(created_at) query would instead pair Task B's completion with
+        // Task A's creation, a ~5-day gap that belongs to neither task.
+        assert!(
+            (hours - 2.0).abs() < 0.01,
+            "expected the first-completed task's own ~2h cycle time, got {hours}h"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn returns_none_when_no_task_has_completed(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('ttfv-none-closed','TTFV None') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO tasks(company_id,title,display_number,state) VALUES($1,'Still open',1,'open')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(
+            first_completed_task_hours(&pool, company_id).await.unwrap(),
+            None
+        );
+    }
+}
+
 pub(crate) async fn company_ops_overview(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -3994,16 +4098,9 @@ pub(crate) async fn company_ops_overview(
     .fetch_one(pool)
     .await
     .map_err(db_err_json)?;
-    let first_completed_hours: Option<f64> = sqlx::query_scalar(
-        r#"SELECT EXTRACT(EPOCH FROM (MIN(updated_at) - MIN(created_at))) / 3600.0
-           FROM tasks
-           WHERE company_id = $1
-             AND state IN ('done','closed')"#,
-    )
-    .bind(company_id)
-    .fetch_one(pool)
-    .await
-    .map_err(db_err_json)?;
+    let first_completed_hours = first_completed_task_hours(pool, company_id)
+        .await
+        .map_err(db_err_json)?;
     let setup_completion_rate = if connected_connectors <= 0 {
         0.0
     } else {

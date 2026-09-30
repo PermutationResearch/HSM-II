@@ -1997,19 +1997,29 @@ async fn get_task_llm_context(
                     Json(json!({ "error": e.to_string() })),
                 )
             })?;
-    let company_context_markdown: Option<String> =
-        sqlx::query_scalar("SELECT context_markdown FROM companies WHERE id = $1")
-            .bind(t.company_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": e.to_string() })),
-                )
-            })?;
+    // `fetch_optional` alone only covers "no row"; `companies.context_markdown`
+    // and `.hsmii_home` are nullable columns with no default, and decoding a
+    // NULL column value directly as `String` fails with a decode error
+    // (sqlx 0.8.6 `PgValueRef::as_str` returns UnexpectedNullError on NULL).
+    // Decode as `Option<String>` (row-present-but-NULL) inside the
+    // `fetch_optional` (row-absent) `Option`, then flatten: both "no company
+    // row" and "row with a NULL column" mean "nothing configured" here,
+    // matching the established `Option<Option<String>>` pattern above.
+    let company_context_markdown: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT context_markdown FROM companies WHERE id = $1",
+    )
+    .bind(t.company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?
+    .flatten();
     let hsmii_home: Option<String> =
-        sqlx::query_scalar("SELECT hsmii_home FROM companies WHERE id = $1")
+        sqlx::query_scalar::<_, Option<String>>("SELECT hsmii_home FROM companies WHERE id = $1")
             .bind(t.company_id)
             .fetch_optional(pool)
             .await
@@ -2018,7 +2028,8 @@ async fn get_task_llm_context(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({ "error": e.to_string() })),
                 )
-            })?;
+            })?
+            .flatten();
     let hsmii_home_for_task = hsmii_home.clone();
     let company_identity: Option<(String, SqlxJson<Value>)> =
         sqlx::query_as("SELECT display_name, metadata FROM companies WHERE id = $1")
@@ -3351,5 +3362,50 @@ mod authority_lifecycle_tests {
             bystander_role, "worker",
             "the refused change still mutated the row — the revocation was observed too late",
         );
+    }
+
+    /// Regression test: `companies.context_markdown` and `.hsmii_home` are
+    /// nullable columns with no default. `get_task_llm_context` used to
+    /// decode them directly as `String` inside `fetch_optional`, which fails
+    /// to decode a NULL column value (sqlx 0.8.6 `PgValueRef::as_str`
+    /// returns `UnexpectedNullError`), so GET .../tasks/:id/llm-context
+    /// returned 500 for every company that had never set either value.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn llm_context_succeeds_for_a_company_with_no_context_markdown_or_hsmii_home(
+        pool: PgPool,
+    ) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(format!("null-context-{}", Uuid::new_v4()))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // context_markdown and hsmii_home are deliberately left unset (NULL).
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id, title) VALUES($1, 'a task') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/agent-llm-context-null-columns"),
+            Some(pool.clone()),
+        );
+
+        let result = get_task_llm_context(
+            State(state),
+            Path(task_id),
+            Query(LlmContextQuery::default()),
+        )
+        .await;
+
+        if let Err((status, Json(body))) = result {
+            panic!(
+                "expected llm-context to succeed for a company with null \
+                 context_markdown/hsmii_home, got {status}: {body}"
+            );
+        }
     }
 }

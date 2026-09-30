@@ -315,8 +315,8 @@ impl StateFirstRuntime {
                     &self.pool,
                     request.company_id,
                     request.run_id,
-                    None,
-                    None,
+                    Some(turn_id),
+                    Some(&settlement_digest),
                     "settlement_idempotency_conflict",
                     "turn was already settled with different input",
                 )

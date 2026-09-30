@@ -817,12 +817,34 @@ fn issuance_matches_claims(issuance: &Value, claims: &RunCapabilityClaims) -> bo
         "workspace_roots": claims.workspace_roots,
         "command_prefixes": claims.command_prefixes,
         "egress_domains": claims.egress_domains,
+        "native_tools": claims.native_tools,
         "allow_subagents": claims.allow_subagents,
         "risk_ceiling": claims.risk_ceiling,
         "issued_at_unix": claims.issued_at_unix,
         "expires_at_unix": claims.expires_at_unix,
         "delegable": claims.delegable,
     });
+    // The signer omits these when unset, and issuance receipts spell "unset"
+    // either as an absent key or as null. Unset must stay unset, and a set
+    // budget ceiling or guardrail digest must match the receipt exactly.
+    let optional_claims_match = [
+        (
+            "budget_monthly_cents",
+            claims.budget_monthly_cents.map(|value| json!(value)),
+        ),
+        (
+            "guardrail_contract_digest",
+            claims
+                .guardrail_contract_digest
+                .as_ref()
+                .map(|value| json!(value)),
+        ),
+    ]
+    .into_iter()
+    .all(|(key, value)| issuance.get(key).filter(|recorded| !recorded.is_null()) == value.as_ref());
+    if !optional_claims_match {
+        return false;
+    }
     if let Some(expected) = expected.as_object_mut() {
         for (key, value) in [
             (
@@ -2915,5 +2937,37 @@ mod tests {
         assert!(issuance_matches_claims(&issuance, &claims));
         issuance["workspace_roots"] = json!(["/"]);
         assert!(!issuance_matches_claims(&issuance, &claims));
+    }
+
+    #[test]
+    fn issuance_receipt_binds_native_tools_budget_and_guardrail_digest() {
+        let unset = claims();
+        let mut claims = claims();
+        claims.budget_monthly_cents = Some(500);
+        claims.guardrail_contract_digest = Some(format!("sha256:{}", "a".repeat(64)));
+        let issued = serde_json::to_value(&claims).unwrap();
+        assert!(issuance_matches_claims(&issued, &claims));
+
+        let mut widened_tools = claims.clone();
+        widened_tools.native_tools.push("bash".into());
+        assert!(
+            !issuance_matches_claims(&issued, &widened_tools),
+            "a grant carrying native tools the issuance never recorded must not match"
+        );
+        let mut raised_budget = claims.clone();
+        raised_budget.budget_monthly_cents = Some(50_000);
+        assert!(!issuance_matches_claims(&issued, &raised_budget));
+        let mut dropped_budget = claims.clone();
+        dropped_budget.budget_monthly_cents = None;
+        assert!(!issuance_matches_claims(&issued, &dropped_budget));
+        let mut other_guardrail = claims.clone();
+        other_guardrail.guardrail_contract_digest = Some(format!("sha256:{}", "b".repeat(64)));
+        assert!(!issuance_matches_claims(&issued, &other_guardrail));
+
+        // Unset optional claims match a receipt that records them as null.
+        let mut issued_unset = serde_json::to_value(&unset).unwrap();
+        issued_unset["budget_monthly_cents"] = Value::Null;
+        issued_unset["guardrail_contract_digest"] = Value::Null;
+        assert!(issuance_matches_claims(&issued_unset, &unset));
     }
 }

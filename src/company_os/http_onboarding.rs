@@ -476,17 +476,18 @@ fn template_defaults(
     }
 }
 
+/// Decision mode a commissioning draft may install for `action`.
+///
+/// Fails closed. A draft is a proposal, not authority to execute (the rule
+/// `normalize_onboarding_draft` already applies to workflows), and no action
+/// type is known safe enough for commissioning to grant `auto`: the templates
+/// only ever request it for `send_message`, an external action. So every
+/// action type — outbound messages, money movement, and names this function
+/// has never seen — needs an approver unless it is always blocked. Explicit
+/// automation is granted later through the governed policy-rule route.
 fn action_safety_mode(action: &str, requested: &str) -> &'static str {
     let action = action.trim().to_ascii_lowercase();
     let requested_blocked = requested.trim().eq_ignore_ascii_case("blocked");
-    let external = matches!(
-        action.as_str(),
-        "send_message" | "send_email" | "resident_message" | "publish_notice" | "publish_campaign"
-    );
-    let money = matches!(
-        action.as_str(),
-        "payment" | "pay_invoice" | "refund" | "credit" | "chargeback" | "payout"
-    );
     let always_blocked = matches!(
         action.as_str(),
         "fine"
@@ -508,14 +509,8 @@ fn action_safety_mode(action: &str, requested: &str) -> &'static str {
     );
     if always_blocked || requested_blocked {
         "blocked"
-    } else if external || money {
-        "admin_required"
     } else {
-        match requested.trim().to_ascii_lowercase().as_str() {
-            "auto" => "auto",
-            "blocked" => "blocked",
-            _ => "admin_required",
-        }
+        "admin_required"
     }
 }
 
@@ -1362,6 +1357,30 @@ mod tests {
             .iter()
             .filter(|rule| matches!(rule.action_type.as_str(), "update_budget" | "cut_lock"))
             .all(|rule| rule.decision_mode == "blocked"));
+    }
+
+    #[test]
+    fn unlisted_action_types_cannot_be_commissioned_as_auto() {
+        let (draft, changed) = normalize_onboarding_draft(draft_with_rules(vec![
+            rule("export_resident_ledger", "auto"),
+            rule("delete_records", "AUTO"),
+            rule("archive_notes", "blocked"),
+        ]));
+        assert!(changed >= 3);
+        let mode = |action: &str| {
+            draft
+                .policy_rules
+                .iter()
+                .find(|rule| rule.action_type == action)
+                .map(|rule| rule.decision_mode.clone())
+        };
+        assert_eq!(
+            mode("export_resident_ledger").as_deref(),
+            Some("admin_required"),
+            "an action type the safety lists do not name must not install as auto"
+        );
+        assert_eq!(mode("delete_records").as_deref(), Some("admin_required"));
+        assert_eq!(mode("archive_notes").as_deref(), Some("blocked"));
     }
 
     #[test]

@@ -2723,3 +2723,103 @@ async fn create_task_refuses_an_owner_persona_above_the_caller(pool: PgPool) {
         .await
         .expect("but it may still own its own work");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn create_task_refuses_a_checked_out_by_above_the_caller(pool: PgPool) {
+    // Same setup as the owner_persona case: the builder holds real task and
+    // assignment authority, so only the org-chart fence can refuse the request.
+    let company_id = assignment_chart(&pool, "assign-create-checkout").await;
+    let token = "hsmp_assignment_checkout_builder_token";
+    let builder_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM company_agents WHERE company_id=$1 AND name='builder'")
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let exec_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM company_agents WHERE company_id=$1 AND name='exec'")
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query(
+        "INSERT INTO company_principal_tokens \
+           (company_id,principal,token_hash,created_by,principal_kind,principal_id) \
+         VALUES ($1,'builder',$2,'exec','company_agent',$3)",
+    )
+    .bind(company_id)
+    .bind(super::super::work_package_governance::hash_principal_token(
+        token,
+    ))
+    .bind(builder_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO company_delegations \
+           (company_id,grantor,grantee,action_scope,status,expires_at, \
+            grantor_kind,grantor_id,grantee_kind,grantee_id) \
+         VALUES ($1,'exec','builder',$2,'active', now() + interval '7 days', \
+                 'company_agent',$3,'company_agent',$4)",
+    )
+    .bind(company_id)
+    .bind(TASK_MUTATION_SCOPE)
+    .bind(exec_id)
+    .bind(builder_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    delegate_assignment_scope(&pool, company_id, "builder", builder_id).await;
+
+    let state = ConsoleState::new(
+        std::path::PathBuf::from("/tmp/hsm-assignment-checkout-direction"),
+        Some(pool.clone()),
+    );
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+        token.parse().unwrap(),
+    );
+
+    let upward: CreateTaskBody = serde_json::from_value(json!({
+        "title": "check this out to my manager",
+        "actor": "builder",
+        "checked_out_by": "mgr",
+    }))
+    .unwrap();
+    let refusal = create_task(
+        State(state.clone()),
+        Path(company_id),
+        headers.clone(),
+        Json(upward),
+    )
+    .await
+    .expect_err("a builder must not open a task checked out to its manager");
+    assert_eq!(refusal.0, StatusCode::FORBIDDEN, "body: {}", refusal.1 .0);
+    assert_eq!(
+        refusal.1 .0["field"], "checked_out_by",
+        "body: {}",
+        refusal.1 .0
+    );
+    let upward_tasks: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM tasks WHERE company_id=$1 AND checked_out_by='mgr'",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        upward_tasks, 0,
+        "a refused create must not persist the task"
+    );
+
+    let own: CreateTaskBody = serde_json::from_value(json!({
+        "title": "checked out to myself",
+        "actor": "builder",
+        "checked_out_by": "builder",
+    }))
+    .unwrap();
+    let _ = create_task(State(state), Path(company_id), headers, Json(own))
+        .await
+        .expect("but it may still check work out to itself");
+}

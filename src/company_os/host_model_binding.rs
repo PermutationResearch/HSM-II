@@ -173,16 +173,22 @@ impl HostModelBinding {
             .split_once('/')
             .map(|(provider, _)| provider)
             .filter(|provider| !provider.is_empty())
-            // The native Ollama client routes `:cloud`, `-cloud`, and `:free`
-            // ids through its OpenRouter-compatible cloud adapter. Preserve
-            // that transport identity in the fallback receipt instead of
-            // labelling the call as local Ollama and hoping the ambient
-            // configuration agrees.
+            // `:free` is an OpenRouter-only tier that the native client sends
+            // through its OpenRouter-compatible cloud adapter; preserve that
+            // transport identity in the fallback receipt. Ollama-hosted
+            // `:cloud`/`-cloud` tags (`qwen3-coder:480b-cloud`) are Ollama ids
+            // that the local daemon serves after `ollama signin`; OpenRouter
+            // has no such ids. They are matched before the vendor-prefix
+            // guesses below because Ollama also publishes vendor-named tags
+            // (`gpt-oss:120b-cloud`).
             .or_else(|| {
-                (lower_model.ends_with(":free")
-                    || lower_model.contains(":cloud")
-                    || lower_model.contains("-cloud"))
-                .then_some("openrouter")
+                if lower_model.ends_with(":free") {
+                    Some("openrouter")
+                } else if lower_model.contains(":cloud") || lower_model.contains("-cloud") {
+                    Some("ollama")
+                } else {
+                    None
+                }
             })
             .or_else(|| {
                 if lower_model.starts_with("gpt-")
@@ -516,12 +522,32 @@ mod tests {
         assert_eq!(binding.fallback_policy, "deny");
     }
 
+    /// Regression: `-cloud`/`:cloud` tags were receipted as `openrouter`, so
+    /// a company-adopted `qwen3-coder:480b-cloud` was sent to OpenRouter, which
+    /// has no such id (its slugs are `qwen/qwen3-coder`), and every call
+    /// failed. The local Ollama daemon serves these tags, including
+    /// vendor-named ones the prefix guesses would otherwise claim.
     #[test]
-    fn adopted_cloud_suffix_uses_the_cloud_transport_identity() {
-        let binding = HostModelBinding::company_adopted_fallback("qwen3-coder:480b-cloud")
-            .expect("cloud model fallback should be representable");
-        assert_eq!(binding.provider, "openrouter");
-        assert_eq!(binding.effective_model, "qwen3-coder:480b-cloud");
+    fn adopted_ollama_cloud_tags_are_receipted_as_the_ollama_daemon() {
+        for tag in [
+            "qwen3-coder:480b-cloud",
+            "kimi-k2.6:cloud",
+            "gpt-oss:120b-cloud",
+        ] {
+            let binding = HostModelBinding::company_adopted_fallback(tag)
+                .expect("cloud tag fallback should be representable");
+            assert_eq!(
+                binding.provider, "ollama",
+                "{tag} is served by the Ollama daemon"
+            );
+            assert_eq!(binding.effective_model, tag);
+        }
+        let free =
+            HostModelBinding::company_adopted_fallback("nemotron-3-super-120b-a12b:free").unwrap();
+        assert_eq!(
+            free.provider, "openrouter",
+            ":free is an OpenRouter-only tier"
+        );
     }
 
     #[test]

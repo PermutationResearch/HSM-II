@@ -3052,10 +3052,6 @@ async fn execute_coding_worker_in_workspace(
                     None
                 }
                 Some(input) = steer_rx.recv() => {
-                    if input.text() == super::run_steer::INTERNAL_CANCEL_QUEUED_SENTINEL {
-                        while steer_rx.try_recv().is_ok() {}
-                        continue;
-                    }
                     let frame = session.emit_steer(input.text().to_owned());
                     match serde_json::to_string(&frame) {
                         Ok(encoded) => {
