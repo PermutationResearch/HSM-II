@@ -157,6 +157,7 @@ impl HttpCodec for ResponsesCodec {
             time_to_first_token_ms: None,
             reasoning,
             usage: responses_usage(&parsed["usage"]),
+            output_truncated: responses_truncated(&parsed),
         })
     }
 
@@ -202,9 +203,12 @@ impl HttpCodec for ResponsesCodec {
                     arguments: parsed["delta"].as_str().unwrap_or_default().to_owned(),
                 }])
             }
-            "response.completed" | "response.done" => {
+            "response.completed" | "response.done" | "response.incomplete" => {
                 let usage = &parsed["response"]["usage"];
                 let mut events = Vec::new();
+                if responses_truncated(&parsed["response"]) {
+                    events.push(ProviderStreamEvent::OutputTruncated);
+                }
                 // The completed response carries every output item in full,
                 // so reasoning items are captured once here rather than
                 // reassembled from deltas.
@@ -243,6 +247,12 @@ impl HttpCodec for ResponsesCodec {
             _ => Ok(Vec::new()),
         }
     }
+}
+
+/// An `incomplete` Responses payload stopped at `max_output_tokens`.
+fn responses_truncated(response: &Value) -> bool {
+    response["status"].as_str() == Some("incomplete")
+        && response["incomplete_details"]["reason"].as_str() == Some("max_output_tokens")
 }
 
 /// Responses `input_tokens` includes cached input; the cached share is
@@ -544,6 +554,41 @@ mod tests {
             }
         ));
         assert_eq!(events[2], ProviderStreamEvent::Done);
+    }
+
+    #[test]
+    fn incomplete_at_max_output_tokens_is_truncated_in_body_and_stream() {
+        let truncated = codec()
+            .decode(
+                br#"{
+                "status":"incomplete",
+                "incomplete_details":{"reason":"max_output_tokens"},
+                "output":[{"type":"message","content":[{"type":"output_text","text":"part"}]}],
+                "usage":{"total_tokens":5}
+            }"#,
+            )
+            .unwrap();
+        assert!(truncated.output_truncated);
+        let complete = codec()
+            .decode(br#"{"status":"completed","output":[],"usage":{"total_tokens":1}}"#)
+            .unwrap();
+        assert!(!complete.output_truncated);
+
+        let events = codec()
+            .decode_sse(
+                Some("response.incomplete"),
+                r#"{"response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[]}}"#,
+            )
+            .unwrap();
+        assert!(
+            events.contains(&ProviderStreamEvent::OutputTruncated),
+            "{events:?}"
+        );
+        assert_eq!(
+            events.last(),
+            Some(&ProviderStreamEvent::Done),
+            "an incomplete response still finishes the stream"
+        );
     }
 
     #[test]

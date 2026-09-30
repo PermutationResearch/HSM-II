@@ -374,3 +374,78 @@ async fn without_a_detach_host_the_tool_call_blocks_the_turn() {
     );
     release.notify_waiters();
 }
+
+/// A tool that runs until its future is dropped, and records that drop.
+struct RunsUntilDropped {
+    started: Arc<AtomicUsize>,
+    dropped: Arc<tokio::sync::Notify>,
+}
+
+struct NotifyOnDrop(Arc<tokio::sync::Notify>);
+
+impl Drop for NotifyOnDrop {
+    fn drop(&mut self) {
+        self.0.notify_one();
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for RunsUntilDropped {
+    fn name(&self) -> &str {
+        "runs_until_dropped"
+    }
+
+    fn definition(&self) -> hsm_agent_tools::ToolDefinition {
+        hsm_agent_tools::ToolDefinition::function(
+            self.name(),
+            "Runs until cancelled.",
+            serde_json::json!({"type": "object"}),
+        )
+    }
+
+    async fn execute(&self, _input: ToolInput, _context: ToolContext<'_>) -> ToolExecution {
+        let _drop_signal = NotifyOnDrop(Arc::clone(&self.dropped));
+        self.started.fetch_add(1, Ordering::SeqCst);
+        std::future::pending::<()>().await;
+        ToolExecution::text("unreachable")
+    }
+}
+
+#[tokio::test]
+async fn cancelling_the_turn_stops_a_spawned_tool_instead_of_orphaning_it() {
+    let provider = ScriptedProvider::new(vec![tool_call("c1", "runs_until_dropped", "{}")]);
+    let started = Arc::new(AtomicUsize::new(0));
+    let dropped = Arc::new(tokio::sync::Notify::new());
+    let tools = Tools::builder()
+        .tool(RunsUntilDropped {
+            started: Arc::clone(&started),
+            dropped: Arc::clone(&dropped),
+        })
+        .build()
+        .unwrap();
+    let host = Arc::new(MemoryDetachHost::new());
+    let journal = Arc::new(LandingJournal::default());
+    let executor = executor(provider, RecoveryCapability::ReconcileOnly)
+        .tools(tools)
+        .tool_journal(Arc::clone(&journal) as Arc<dyn ToolExecutionJournal>)
+        .detach_host(Arc::clone(&host) as Arc<dyn DetachedWorkHost>);
+    let (agent, _events) = spawn_agent(executor).unwrap();
+
+    let turn = agent.prompt("go").await.unwrap();
+    wait_until_started(&started).await;
+    assert!(turn.cancel());
+    let outcome = tokio::time::timeout(Duration::from_secs(5), turn.result())
+        .await
+        .expect("a cancelled turn resolves");
+    assert!(matches!(
+        outcome,
+        Err(hsm_agent_core::AgentError::Cancelled)
+    ));
+    tokio::time::timeout(Duration::from_secs(5), dropped.notified())
+        .await
+        .expect("the in-flight tool must be aborted with its turn, not left running");
+    assert!(
+        host.running(&journal.session_id()).is_empty(),
+        "an aborted call is not handed to the detach host"
+    );
+}

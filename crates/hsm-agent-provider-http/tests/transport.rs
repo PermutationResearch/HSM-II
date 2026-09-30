@@ -113,6 +113,7 @@ impl HttpCodec for BufferedCodec {
             time_to_first_token_ms: None,
             reasoning: Vec::new(),
             usage: Default::default(),
+            output_truncated: false,
         })
     }
 }
@@ -216,6 +217,8 @@ async fn finish_marker_stops_host_stream_without_waiting_for_eof() {
 
     assert_eq!(response.message, "hello");
     assert_eq!(reads.load(Ordering::SeqCst), 1);
+    let encoded = stream.recv().await.unwrap();
+    assert_eq!(encoded.kind, AgentEventKind::ModelRequestEncoded);
     let delta = stream.recv().await.unwrap();
     assert_eq!(delta.kind, AgentEventKind::AssistantDelta);
 }

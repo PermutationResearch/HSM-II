@@ -88,13 +88,13 @@ impl Tool for EnvironmentTool {
     }
 
     fn description(&self) -> &str {
-        "Get or set environment variables."
+        "Read the environment that agent subprocesses run with. Host secrets are \
+         never exposed, and the host environment cannot be changed."
     }
 
     fn parameters_schema(&self) -> Value {
         object_schema(vec![
             ("get", "Name of environment variable to get", false),
-            ("set", "JSON object of variables to set", false),
             (
                 "list",
                 "List all environment variables (default: false)",
@@ -104,30 +104,32 @@ impl Tool for EnvironmentTool {
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
-        if let Some(var_name) = params.get("get").and_then(|v| v.as_str()) {
-            match std::env::var(var_name) {
-                Ok(value) => ToolOutput::success(value),
-                Err(_) => {
-                    ToolOutput::error(format!("Environment variable '{}' not found", var_name))
-                }
+        // The model sees exactly the sealed subprocess environment, never the
+        // host process's own variables (API keys, database URLs, HSM_* policy
+        // knobs). The host environment is process-global and shared by every
+        // tenant, so no agent may write it.
+        let visible = crate::tools::subprocess_env::sealed_env_pairs();
+        if params.get("set").is_some() {
+            ToolOutput::error(
+                "Refused: agents cannot change the host process environment. It is shared \
+                 by every run and tenant; pass per-command variables in the command instead.",
+            )
+        } else if let Some(var_name) = params.get("get").and_then(|v| v.as_str()) {
+            match visible.iter().find(|(name, _)| name == var_name) {
+                Some((_, value)) => ToolOutput::success(value.clone()),
+                None => ToolOutput::error(format!(
+                    "Environment variable '{var_name}' is not visible to agents"
+                )),
             }
-        } else if let Some(vars) = params.get("set").and_then(|v| v.as_object()) {
-            for (key, value) in vars {
-                if let Some(val_str) = value.as_str() {
-                    std::env::set_var(key, val_str);
-                }
-            }
-            ToolOutput::success(format!("Set {} environment variables", vars.len()))
         } else if params
             .get("list")
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
         {
-            let vars: std::collections::HashMap<String, String> = std::env::vars().collect();
-            let list: Vec<String> = vars.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
+            let list: Vec<String> = visible.iter().map(|(k, v)| format!("{k}={v}")).collect();
             ToolOutput::success(list.join("\n"))
         } else {
-            ToolOutput::error("Specify 'get', 'set', or 'list'")
+            ToolOutput::error("Specify 'get' or 'list'")
         }
     }
 }
@@ -1055,5 +1057,37 @@ impl Tool for ArchiveCreateTool {
 impl Default for ArchiveCreateTool {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn env_never_reveals_or_writes_the_host_environment() {
+        let key = "HSM_ENV_TOOL_TEST_API_KEY";
+        let secret = "sk-env-tool-secret-that-must-not-leak";
+        std::env::set_var(key, secret);
+        let tool = EnvironmentTool::new();
+
+        let get = tool.execute(json!({"get": key})).await;
+        assert!(!get.success, "a host secret must not be readable");
+        let list = tool.execute(json!({"list": true})).await;
+        assert!(list.success);
+        assert!(!list.result.contains(secret), "{}", list.result);
+        assert!(!list.result.contains(key), "{}", list.result);
+        assert!(
+            list.result.contains("PATH="),
+            "the sealed allowlist is visible"
+        );
+
+        let set = tool
+            .execute(json!({"set": {"HSM_ENV_TOOL_TEST_WRITE": "x"}}))
+            .await;
+        assert!(!set.success);
+        assert!(std::env::var("HSM_ENV_TOOL_TEST_WRITE").is_err());
+        std::env::remove_var(key);
     }
 }

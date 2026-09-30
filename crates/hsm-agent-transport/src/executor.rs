@@ -976,6 +976,7 @@ where
                     },
                     "message_bytes": response.message.len(),
                     "tool_call_count": response.tool_calls.len(),
+                    "output_truncated": response.output_truncated,
                     "total_tokens": response.total_tokens,
                     "provider_usage": response.provider_usage.clone(),
                     "time_to_first_token_ms": response.time_to_first_token_ms,
@@ -993,8 +994,18 @@ where
             if response.tool_calls.is_empty() {
                 if response.message.is_empty() {
                     return Err(AgentError::Turn(
-                        "provider returned neither assistant content nor tool calls".to_owned(),
+                        if response.output_truncated {
+                            "provider hit its output-token limit before producing any content"
+                        } else {
+                            "provider returned neither assistant content nor tool calls"
+                        }
+                        .to_owned(),
                     ));
+                }
+                let mut response = response;
+                if response.output_truncated {
+                    // A cut-off answer must not pass as a complete one.
+                    response.message.push_str(TRUNCATED_RESPONSE_MARKER);
                 }
                 pending_transcript.push(TranscriptItem::assistant_with_reasoning(
                     response.message.clone(),
@@ -1017,6 +1028,7 @@ where
                 )));
             }
 
+            let response_truncated = response.output_truncated;
             let calls = response.tool_calls;
             pending_messages.push(ChatMessage::assistant_response(
                 response.message.clone(),
@@ -1076,7 +1088,16 @@ where
                     arguments: call.arguments.clone(),
                 });
 
-                let execution = if self.deferred_tool_discovery
+                let execution = if response_truncated {
+                    // The provider stopped mid-response, so this call's
+                    // arguments may be incomplete. It never reaches admission.
+                    hsm_agent_tools::ToolExecution::not_started(format!(
+                        "tool `{}` was not executed: the response that requested it was cut off \
+                         at the output-token limit, so its arguments may be incomplete. \
+                         Re-issue the call in a shorter response if it is still needed.",
+                        call.name
+                    ))
+                } else if self.deferred_tool_discovery
                     && call.name == hsm_agent_tools::tool_search::TOOL_SEARCH_NAME
                 {
                     match serde_json::from_str::<hsm_agent_tools::tool_search::SearchInput>(
@@ -1141,55 +1162,60 @@ where
                                             "tool_policy": decision,
                                         })
                                     }));
-                                    return Err(AgentError::Turn(format!(
-                                        "tool policy {disposition}: {reason_code}"
-                                    )));
-                                }
-                                match self
-                                    .tool_journal
-                                    .as_ref()
-                                    .expect("registered tools checked above")
-                                    .admit(events.session_id(), self.turn, &call, &self.trace)
-                                    .await
-                                    .map_err(|error| {
-                                        AgentError::Turn(format!(
-                                            "tool admission could not be journaled: {error}"
-                                        ))
-                                    })? {
-                                    ToolAdmission::Execute => {
-                                        let (mut result, detached) = execute_or_detach(
-                                            self.detach_host.clone(),
-                                            self.turn,
-                                            Arc::clone(tool),
-                                            input,
-                                            events.session_id().to_owned(),
-                                            &call,
-                                        )
-                                        .await;
-                                        if detached {
-                                            drop(events.emit_lazy(
-                                                AgentEventKind::ToolResult,
-                                                || {
-                                                    serde_json::json!({
-                                                        "call_id": call.id,
-                                                        "name": call.name,
-                                                        "status": "detached",
-                                                        "detached": true,
-                                                    })
-                                                },
-                                            ));
-                                        }
-                                        result.tool_policy =
-                                            Some(match result.tool_policy.take() {
-                                                Some(registry_decision) => {
-                                                    ToolPolicyDecision::compose([
-                                                        decision.clone(),
-                                                        registry_decision,
-                                                    ])
-                                                }
-                                                None => decision.clone(),
-                                            });
-                                        self.tool_journal
+                                    // A refusal is an observation, not a turn
+                                    // failure: the call never reaches durable
+                                    // admission, and the model sees why so it
+                                    // can adapt instead of losing the turn.
+                                    hsm_agent_tools::ToolExecution::not_started(
+                                        policy_refusal_text(&call.name, disposition, &decision),
+                                    )
+                                    .with_tool_policy(decision)
+                                } else {
+                                    match self
+                                        .tool_journal
+                                        .as_ref()
+                                        .expect("registered tools checked above")
+                                        .admit(events.session_id(), self.turn, &call, &self.trace)
+                                        .await
+                                        .map_err(|error| {
+                                            AgentError::Turn(format!(
+                                                "tool admission could not be journaled: {error}"
+                                            ))
+                                        })? {
+                                        ToolAdmission::Execute => {
+                                            let (mut result, detached) = execute_or_detach(
+                                                self.detach_host.clone(),
+                                                self.turn,
+                                                Arc::clone(tool),
+                                                input,
+                                                events.session_id().to_owned(),
+                                                &call,
+                                            )
+                                            .await;
+                                            if detached {
+                                                drop(events.emit_lazy(
+                                                    AgentEventKind::ToolResult,
+                                                    || {
+                                                        serde_json::json!({
+                                                            "call_id": call.id,
+                                                            "name": call.name,
+                                                            "status": "detached",
+                                                            "detached": true,
+                                                        })
+                                                    },
+                                                ));
+                                            }
+                                            result.tool_policy =
+                                                Some(match result.tool_policy.take() {
+                                                    Some(registry_decision) => {
+                                                        ToolPolicyDecision::compose([
+                                                            decision.clone(),
+                                                            registry_decision,
+                                                        ])
+                                                    }
+                                                    None => decision.clone(),
+                                                });
+                                            self.tool_journal
                                         .as_ref()
                                         .expect("registered tools checked above")
                                         .complete(
@@ -1205,22 +1231,22 @@ where
                                                 "tool result could not be journaled after execution: {error}"
                                             ))
                                         })?;
-                                        if let Some(store) = self.spill_store.as_ref() {
-                                            let spilled = spill_tool_result(
-                                                Arc::clone(store),
-                                                events.session_id(),
-                                                self.turn,
-                                                &call.id,
-                                                &result.output,
-                                                self.spill_preview_bytes,
-                                            )
-                                            .await
-                                            .map_err(|error| {
-                                                AgentError::ReconciliationRequired(format!(
+                                            if let Some(store) = self.spill_store.as_ref() {
+                                                let spilled = spill_tool_result(
+                                                    Arc::clone(store),
+                                                    events.session_id(),
+                                                    self.turn,
+                                                    &call.id,
+                                                    &result.output,
+                                                    self.spill_preview_bytes,
+                                                )
+                                                .await
+                                                .map_err(|error| {
+                                                    AgentError::ReconciliationRequired(format!(
                                                 "tool result spill could not be persisted: {error}"
                                             ))
-                                            })?;
-                                            let observation = PendingObservationProjection::from_spilled_with_reducer(
+                                                })?;
+                                                let observation = PendingObservationProjection::from_spilled_with_reducer(
                                                 self.observation_projection_policy,
                                                 result.output.clone(),
                                                 &spilled,
@@ -1228,20 +1254,21 @@ where
                                                 self.evidence_reducer.as_deref(),
                                             )
                                             .await;
-                                            let compact = observation.compact_text().to_owned();
-                                            pending_observations
-                                                .insert(call.id.clone(), observation);
-                                            ToolExecution {
-                                                output: compact,
-                                                ..result
+                                                let compact = observation.compact_text().to_owned();
+                                                pending_observations
+                                                    .insert(call.id.clone(), observation);
+                                                ToolExecution {
+                                                    output: compact,
+                                                    ..result
+                                                }
+                                            } else {
+                                                result
                                             }
-                                        } else {
-                                            result
                                         }
-                                    }
-                                    ToolAdmission::Replay(result) => result,
-                                    ToolAdmission::ReconciliationRequired(reason) => {
-                                        return Err(AgentError::ReconciliationRequired(reason));
+                                        ToolAdmission::Replay(result) => result,
+                                        ToolAdmission::ReconciliationRequired(reason) => {
+                                            return Err(AgentError::ReconciliationRequired(reason));
+                                        }
                                     }
                                 }
                             }
@@ -1431,7 +1458,11 @@ async fn execute_or_detach(
     };
     let spawned_session = session_id.clone();
     let spawned_call = call.id.clone();
-    let mut handle = tokio::spawn(async move {
+    // Dropping a tokio JoinHandle detaches the task. If this future is
+    // dropped (turn cancelled, request dropped), the tool must stop with it
+    // rather than keep running with no journaled result, so the handle is
+    // aborted on drop until it is explicitly handed to the detach host.
+    let mut guard = AbortOnDrop(Some(tokio::spawn(async move {
         tool.execute(
             input,
             ToolContext {
@@ -1440,13 +1471,13 @@ async fn execute_or_detach(
             },
         )
         .await
-    });
+    })));
     enum Raced {
         Joined(Result<ToolExecution, tokio::task::JoinError>),
         Detach(String),
     }
     let raced = tokio::select! {
-        joined = &mut handle => Raced::Joined(joined),
+        joined = guard.handle_mut() => Raced::Joined(joined),
         reason = host.detach_requested(&session_id, &call.id) => Raced::Detach(reason),
     };
     match raced {
@@ -1462,11 +1493,70 @@ async fn execute_or_detach(
                 call_id: call.id.clone(),
                 tool_name: call.name.clone(),
                 reason: reason.clone(),
-                handle,
+                handle: guard.release(),
             });
             (detached_stub(&call.id, &call.name, &reason), true)
         }
     }
+}
+
+/// Owns a spawned tool task and aborts it when dropped, unless ownership was
+/// transferred with [`AbortOnDrop::release`].
+struct AbortOnDrop(Option<tokio::task::JoinHandle<ToolExecution>>);
+
+impl AbortOnDrop {
+    fn handle_mut(&mut self) -> &mut tokio::task::JoinHandle<ToolExecution> {
+        self.0
+            .as_mut()
+            .expect("the handle is present until released")
+    }
+
+    fn release(mut self) -> tokio::task::JoinHandle<ToolExecution> {
+        self.0.take().expect("the handle is released exactly once")
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+/// Appended to a final answer the provider cut off at its output-token limit.
+const TRUNCATED_RESPONSE_MARKER: &str =
+    "\n\n[response truncated: the model reached its output-token limit before finishing]";
+
+/// Model-visible text for a call the typed policy refused before admission.
+/// It states that nothing ran, so the model cannot mistake it for a partial
+/// effect, and carries the decisive reason and any approval reference.
+fn policy_refusal_text(tool: &str, disposition: &str, decision: &ToolPolicyDecision) -> String {
+    let decisive = decision.decisive_evidence();
+    let reasons = decisive
+        .iter()
+        .map(|evidence| format!("{} ({})", evidence.reason_code, evidence.detail))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let approval = decisive
+        .iter()
+        .find_map(|evidence| evidence.approval_request_id.as_deref());
+    let mut text = format!(
+        "tool `{tool}` was not executed: policy decision `{disposition}`. Reason: {}.",
+        if reasons.is_empty() {
+            "tool_policy_refused"
+        } else {
+            reasons.as_str()
+        }
+    );
+    match (disposition, approval) {
+        ("prompt", Some(reference)) => text.push_str(&format!(
+            " Human approval is required (approval reference `{reference}`); do not retry until it is granted."
+        )),
+        ("prompt", None) => text.push_str(" Human approval is required; do not retry until it is granted."),
+        _ => text.push_str(" Do not retry this call; continue without it or explain what is blocked."),
+    }
+    text
 }
 
 fn projection_fact_for_call(call_id: &str, fact: ToolProjectionFact) -> ProjectionFact {

@@ -7,6 +7,34 @@ use tokio::sync::oneshot;
 const MAX_DOCKER_OUTPUT_BYTES: usize = 100 * 1024;
 const DOCKER_CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Resource and privilege bounds for every agent `bash` container. Output
+/// and wall-clock are bounded elsewhere; these stop a fork bomb, a memory
+/// hog, or a CPU spin from taking the host with it. Capabilities that the
+/// bind-mounted workspace needs (file ownership and permission overrides)
+/// are kept; raw sockets, device nodes, and privilege escalation are not.
+const DOCKER_BASH_CONTAINMENT_ARGS: &[&str] = &[
+    "--memory",
+    "2g",
+    "--memory-swap",
+    "2g",
+    "--pids-limit",
+    "512",
+    "--cpus",
+    "2",
+    "--security-opt",
+    "no-new-privileges",
+    "--cap-drop",
+    "NET_RAW",
+    "--cap-drop",
+    "MKNOD",
+    "--cap-drop",
+    "SYS_CHROOT",
+    "--cap-drop",
+    "AUDIT_WRITE",
+    "--cap-drop",
+    "SETFCAP",
+];
+
 struct DockerCancellationGuard(Option<oneshot::Sender<()>>);
 
 impl DockerCancellationGuard {
@@ -125,6 +153,7 @@ async fn run_in_docker_with_staging(
     } {
         create.arg(a);
     }
+    create.args(DOCKER_BASH_CONTAINMENT_ARGS);
     if staged {
         create.args([
             "-v",
@@ -342,6 +371,41 @@ mod tests {
             start.env("FAKE_DOCKER_SLEEP", "1");
         }
         (create, start)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agent_containers_are_created_with_resource_and_privilege_bounds() {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let workspace = tempfile::tempdir().expect("workspace");
+        let (driver, log, _started) = fake_docker_driver(&temp);
+        for staged in [false, true] {
+            let _ = super::super::thread_workspace::with_tool_workspace_root(
+                workspace.path().to_path_buf(),
+                with_docker_test_driver(
+                    driver.clone(),
+                    run_in_docker_with_staging("true", None, Duration::from_secs(2), staged),
+                ),
+            )
+            .await;
+        }
+        let calls = std::fs::read_to_string(log).expect("read driver log");
+        let creates: Vec<&str> = calls
+            .lines()
+            .filter(|line| line.starts_with("create "))
+            .collect();
+        assert_eq!(creates.len(), 2, "{calls}");
+        for create in creates {
+            for bound in [
+                "--memory 2g",
+                "--pids-limit 512",
+                "--cpus 2",
+                "--security-opt no-new-privileges",
+                "--cap-drop NET_RAW",
+            ] {
+                assert!(create.contains(bound), "missing `{bound}` in: {create}");
+            }
+        }
     }
 
     #[cfg(unix)]

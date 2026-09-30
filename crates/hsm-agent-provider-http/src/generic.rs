@@ -71,6 +71,8 @@ pub enum ProviderStreamEvent {
         cache_creation_input_tokens: Option<u64>,
         reported_cost_usd: Option<String>,
     },
+    /// The provider stopped at its output-token limit.
+    OutputTruncated,
     Done,
 }
 
@@ -461,6 +463,7 @@ struct StreamAccumulator {
     cache_creation_input_tokens: Option<u64>,
     reported_cost_usd: Option<String>,
     time_to_first_token_ms: Option<u64>,
+    output_truncated: bool,
     done: bool,
 }
 
@@ -553,6 +556,10 @@ impl StreamAccumulator {
                 }
                 Ok(None)
             }
+            ProviderStreamEvent::OutputTruncated => {
+                self.output_truncated = true;
+                Ok(None)
+            }
             ProviderStreamEvent::Done => {
                 self.done = true;
                 Ok(None)
@@ -604,6 +611,7 @@ impl StreamAccumulator {
             time_to_first_token_ms: self.time_to_first_token_ms,
             reasoning,
             usage: self.usage,
+            output_truncated: self.output_truncated,
         })
     }
 }

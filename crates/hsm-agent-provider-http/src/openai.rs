@@ -126,6 +126,7 @@ impl HttpCodec for OpenAiCodec {
                 reported_cost_usd: reported_cost_usd(&parsed["usage"]),
             }),
             time_to_first_token_ms: None,
+            output_truncated: parsed["choices"][0]["finish_reason"].as_str() == Some("length"),
             usage: TokenUsage::from_openai_chat(&parsed["usage"]),
             reasoning: parsed["choices"][0]["message"]["reasoning_content"]
                 .as_str()
@@ -160,6 +161,9 @@ impl HttpCodec for OpenAiCodec {
             return Err(format!("provider stream error: {error}"));
         }
         let mut events = Vec::new();
+        if parsed["choices"][0]["finish_reason"].as_str() == Some("length") {
+            events.push(ProviderStreamEvent::OutputTruncated);
+        }
         if let Some(content) = parsed["choices"][0]["delta"]["content"].as_str() {
             if !content.is_empty() {
                 events.push(ProviderStreamEvent::TextDelta(content.to_owned()));
@@ -330,5 +334,46 @@ impl Service<ProviderAttempt> for OpenAiCompatibleModel {
 
     fn call(&mut self, attempt: ProviderAttempt) -> Self::Future {
         self.0.call(attempt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn codec() -> OpenAiCodec {
+        OpenAiCodec {
+            model: "local-test".into(),
+        }
+    }
+
+    #[test]
+    fn length_finish_reason_marks_the_response_truncated() {
+        let truncated = codec()
+            .decode(br#"{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}]}"#)
+            .unwrap();
+        assert!(truncated.output_truncated);
+        let complete = codec()
+            .decode(br#"{"choices":[{"message":{"content":"done"},"finish_reason":"stop"}]}"#)
+            .unwrap();
+        assert!(!complete.output_truncated);
+    }
+
+    #[test]
+    fn streamed_length_finish_reason_emits_truncation() {
+        let events = codec()
+            .decode_sse(
+                None,
+                r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#,
+            )
+            .unwrap();
+        assert!(
+            events.contains(&ProviderStreamEvent::OutputTruncated),
+            "{events:?}"
+        );
+        let events = codec()
+            .decode_sse(None, r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#)
+            .unwrap();
+        assert!(!events.contains(&ProviderStreamEvent::OutputTruncated));
     }
 }
