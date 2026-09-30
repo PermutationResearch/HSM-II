@@ -2379,7 +2379,7 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "global", "methods": ["POST"], "path": "/api/company/task-handoffs/{handoff_id}/actions/token", "summary": "Issue signed approval action tokens for chat buttons" },
         { "scope": "global", "methods": ["POST"], "path": "/api/company/task-handoffs/actions/verify", "summary": "Verify signed approval action and apply handoff decision" },
         { "scope": "global", "methods": ["GET"], "path": "/api/company/runtime/activity", "summary": "Runtime activity heartbeat for smart inactivity timeouts" },
-        { "scope": "global", "methods": ["GET"], "path": "/api/company/runtime/events/stream", "summary": "SSE stream for background completion notifications" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/:company_id/runtime/events/stream", "summary": "SSE stream of this company's live runtime events (company read principal required)" },
         { "scope": "global", "methods": ["GET"], "path": "/api/company/runtime/portability-matrix", "summary": "Terminal backend portability matrix (local/docker/ssh/daytona/modal/singularity) with hibernation hints" },
         { "scope": "global", "methods": ["POST"], "path": "/api/company/improvement-runs/{run_id}/decision", "summary": "Decision on improvement run" },
         { "scope": "global", "methods": ["POST"], "path": "/api/company/go-live-checklist/{item_id}/complete", "summary": "Complete checklist item" }
@@ -4926,6 +4926,54 @@ async fn run_admitted_agent_chat(
     actor: String,
     turn_context: VerifiedTurnContext,
     body: AgentChatBody,
+    message: String,
+    bearer_sha: Option<String>,
+    expected_binding: Option<(HostModelBinding, Uuid)>,
+) -> axum::response::Response {
+    if st.company_db.is_none() {
+        return no_db().into_response();
+    }
+    // The turn, its settlement, and its queue release run as one owned task.
+    // Axum drops the handler future when the client disconnects; if the turn
+    // ran inline, settle and release would never run, the run would stay
+    // `running`, and the thread would refuse every new turn until the
+    // stale-run reaper. Explicit cancellation goes through run steering.
+    let st = st.clone();
+    let turn = tokio::spawn(async move {
+        run_and_settle_admitted_agent_chat(
+            &st,
+            company_id,
+            thread_id,
+            actor,
+            turn_context,
+            body,
+            message,
+            bearer_sha,
+            expected_binding,
+        )
+        .await
+    });
+    match turn.await {
+        Ok(response) => response,
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "agent_chat_turn_task_failed",
+                "detail": error.to_string(),
+                "thread_id": thread_id,
+            })),
+        )
+            .into_response(),
+    }
+}
+
+async fn run_and_settle_admitted_agent_chat(
+    st: &ConsoleState,
+    company_id: Uuid,
+    thread_id: Uuid,
+    actor: String,
+    turn_context: VerifiedTurnContext,
+    body: AgentChatBody,
     mut message: String,
     bearer_sha: Option<String>,
     expected_binding: Option<(HostModelBinding, Uuid)>,
@@ -5291,6 +5339,23 @@ async fn run_admitted_agent_chat_inner(
         }
     };
     let session_id = super::detached_work::agent_chat_session_id(company_id, run_id);
+    // Operator Interrupt/StopTask reach this turn through run steering; the
+    // registration deregisters when this function returns.
+    let operator_cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (operator_cancel_tx, mut operator_cancel_rx) = tokio::sync::watch::channel(false);
+    let steer_cancelled = Arc::clone(&operator_cancelled);
+    let (_steer_session, _steer_inputs) = super::run_steer::register_with_cancel(
+        run_id,
+        false,
+        Arc::new(move || {
+            // `false` once the turn has ended and dropped its receiver.
+            let accepted = operator_cancel_tx.send(true).is_ok();
+            if accepted {
+                steer_cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            accepted
+        }),
+    );
     let result: Result<String, String> = async {
         let transport_config =
             super::agent_transport_adapter::ChatTransportConfig::from_company_gateway(
@@ -5344,7 +5409,10 @@ async fn run_admitted_agent_chat_inner(
             }),
         )
         .await;
-        let selected = agent_chat_tool_names(&*registry.lock().await, &prompt);
+        let selected = super::effective_guardrails::contract_executable_tools(
+            &gateway.guardrail_contract,
+            agent_chat_tool_names(&*registry.lock().await, &prompt),
+        );
         // Tool file paths resolve inside this thread's own workspace, never
         // against the host: hsm_console refuses rootless tool paths.
         let workspace_root = crate::harness::ensure_thread_workspace_on_disk(
@@ -5470,8 +5538,14 @@ async fn run_admitted_agent_chat_inner(
                     executor,
                 )
                 .map_err(|error| error.to_string())?;
+                let cancel = async move {
+                    tokio::select! {
+                        () = tokio::time::sleep(timeout) => {}
+                        _ = operator_cancel_rx.wait_for(|cancelled| *cancelled) => {}
+                    }
+                };
                 match runtime
-                    .run_turn_with_cancel(prompt, |_| Ok(()), tokio::time::sleep(timeout))
+                    .run_turn_with_cancel(prompt, |_| Ok(()), cancel)
                     .await
                     .map_err(|error| error.to_string())?
                 {
@@ -5553,9 +5627,18 @@ async fn run_admitted_agent_chat_inner(
             if !queued_inputs.is_empty() {
                 let _ = super::agent_chat_queue::release(pool, company_id, thread_id, run_id).await;
             }
-            if let Err(error) =
-                super::prompt_receipts::settle_agent_chat_run(pool, company_id, run_id, "error")
-                    .await
+            let terminal_status = if operator_cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+                "cancelled"
+            } else {
+                "error"
+            };
+            if let Err(error) = super::prompt_receipts::settle_agent_chat_run(
+                pool,
+                company_id,
+                run_id,
+                terminal_status,
+            )
+            .await
             {
                 skill_routing
                     .record_terminal_outcome(

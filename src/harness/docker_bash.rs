@@ -7,11 +7,16 @@ use tokio::sync::oneshot;
 const MAX_DOCKER_OUTPUT_BYTES: usize = 100 * 1024;
 const DOCKER_CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// `alpine:3.20` pinned to its multi-arch index digest (verified 2026-09-30
+/// by hashing the registry manifest). A tag moves under the host without
+/// review; a digest cannot, so the same grant always runs the same image.
+pub const PINNED_ALPINE_IMAGE: &str =
+    "alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc";
+
 /// Resource and privilege bounds for every agent `bash` container. Output
 /// and wall-clock are bounded elsewhere; these stop a fork bomb, a memory
-/// hog, or a CPU spin from taking the host with it. Capabilities that the
-/// bind-mounted workspace needs (file ownership and permission overrides)
-/// are kept; raw sockets, device nodes, and privilege escalation are not.
+/// hog, or a CPU spin from taking the host with it. The container runs as
+/// the host user (see `container_user`), so it needs no capabilities at all.
 const DOCKER_BASH_CONTAINMENT_ARGS: &[&str] = &[
     "--memory",
     "2g",
@@ -24,16 +29,49 @@ const DOCKER_BASH_CONTAINMENT_ARGS: &[&str] = &[
     "--security-opt",
     "no-new-privileges",
     "--cap-drop",
-    "NET_RAW",
-    "--cap-drop",
-    "MKNOD",
-    "--cap-drop",
-    "SYS_CHROOT",
-    "--cap-drop",
-    "AUDIT_WRITE",
-    "--cap-drop",
-    "SETFCAP",
+    "ALL",
 ];
+
+/// The host user the container runs as. Files the agent writes into the
+/// bind-mounted workspace stay owned by the operator, and nothing in the
+/// container runs as root.
+fn container_user() -> String {
+    #[cfg(unix)]
+    {
+        // SAFETY: getuid/getgid cannot fail and touch no memory.
+        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        format!("{uid}:{gid}")
+    }
+    #[cfg(not(unix))]
+    {
+        "65534:65534".to_owned()
+    }
+}
+
+/// The agent image: the pinned default, or an operator override that must
+/// itself be pinned by digest. A tag-only override is refused rather than
+/// silently run.
+fn agent_container_image() -> Result<String, String> {
+    match std::env::var("HSM_DOCKER_IMAGE") {
+        Ok(image) if !image.trim().is_empty() => {
+            let image = image.trim();
+            if is_digest_pinned(image) {
+                Ok(image.to_owned())
+            } else {
+                Err(format!(
+                    "HSM_DOCKER_IMAGE must be pinned by digest (name@sha256:<64 hex>); refusing the mutable reference `{image}`"
+                ))
+            }
+        }
+        _ => Ok(PINNED_ALPINE_IMAGE.to_owned()),
+    }
+}
+
+fn is_digest_pinned(image: &str) -> bool {
+    image.rsplit_once("@sha256:").is_some_and(|(name, digest)| {
+        !name.is_empty() && digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
 
 struct DockerCancellationGuard(Option<oneshot::Sender<()>>);
 
@@ -127,11 +165,14 @@ async fn run_in_docker_with_staging(
             .to_string()
     })?;
 
-    let image = std::env::var("HSM_DOCKER_IMAGE").unwrap_or_else(|_| "alpine:3.20".into());
+    let image = agent_container_image()?;
     let docker_bin = docker_binary();
     let host_root = root.to_string_lossy().to_string();
     let container_name = format!("hsm-bash-{}", uuid::Uuid::new_v4().simple());
 
+    // A staged run copies the workspace into the container's own /tmp,
+    // which the non-root user can write; the live workspace is bind-mounted.
+    let container_root = if staged { "/tmp/ws" } else { "/ws" };
     let work_in_container = match working_dir {
         Some(w) => {
             let p = super::thread_workspace::resolve_tool_fs_path(w)?;
@@ -139,9 +180,9 @@ async fn run_in_docker_with_staging(
                 .strip_prefix(&root)
                 .map_err(|_| "working_dir must be under the active thread workspace".to_string())?;
             let rel_s = rel.to_string_lossy().replace('\\', "/");
-            format!("/ws/{}", rel_s.trim_start_matches('/'))
+            format!("{container_root}/{}", rel_s.trim_start_matches('/'))
         }
-        None => "/ws".to_string(),
+        None => container_root.to_string(),
     };
 
     let mut create = tokio::process::Command::new(&docker_bin);
@@ -154,21 +195,28 @@ async fn run_in_docker_with_staging(
         create.arg(a);
     }
     create.args(DOCKER_BASH_CONTAINMENT_ARGS);
+    create.args(["--user", &container_user()]);
     if staged {
         create.args([
             "-v",
             &format!("{}:/source:ro", host_root),
             "-w",
-            "/",
+            "/tmp",
             &image,
             "sh",
             "-c",
-            "mkdir -p /ws && cp -R /source/. /ws/ && cd \"$2\" && exec sh -c \"$1\"",
+            "mkdir -p /tmp/ws && cp -R /source/. /tmp/ws/ && cd \"$2\" && exec sh -c \"$1\"",
             "hsm-staged-shell",
             command,
             &work_in_container,
         ]);
     } else {
+        // Only the workspace and a bounded scratch /tmp are writable.
+        create.args([
+            "--read-only",
+            "--tmpfs",
+            "/tmp:rw,exec,nosuid,nodev,size=512m",
+        ]);
         create.args([
             "-v",
             &format!("{}:/ws:rw", host_root),
@@ -395,16 +443,42 @@ mod tests {
             .filter(|line| line.starts_with("create "))
             .collect();
         assert_eq!(creates.len(), 2, "{calls}");
-        for create in creates {
+        let user = format!("--user {}", container_user());
+        for create in &creates {
             for bound in [
                 "--memory 2g",
                 "--pids-limit 512",
                 "--cpus 2",
                 "--security-opt no-new-privileges",
-                "--cap-drop NET_RAW",
+                "--cap-drop ALL",
+                user.as_str(),
+                PINNED_ALPINE_IMAGE,
             ] {
                 assert!(create.contains(bound), "missing `{bound}` in: {create}");
             }
+        }
+        // The live run writes only the bind-mounted workspace and a bounded
+        // /tmp; the staged run needs its writable layer for the copy.
+        assert!(creates[0].contains("--read-only"), "{}", creates[0]);
+        assert!(creates[0].contains("/ws:rw"), "{}", creates[0]);
+        assert!(!creates[1].contains("--read-only"), "{}", creates[1]);
+        assert!(creates[1].contains("/tmp/ws"), "{}", creates[1]);
+    }
+
+    #[test]
+    fn agent_image_overrides_must_be_pinned_by_digest() {
+        assert!(is_digest_pinned(PINNED_ALPINE_IMAGE));
+        assert!(is_digest_pinned(
+            "ghcr.io/company/runner@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"
+        ));
+        for mutable in [
+            "alpine:3.20",
+            "alpine:latest",
+            "alpine",
+            "@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",
+            "alpine@sha256:not-a-digest",
+        ] {
+            assert!(!is_digest_pinned(mutable), "{mutable} must be refused");
         }
     }
 

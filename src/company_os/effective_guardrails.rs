@@ -354,6 +354,20 @@ pub(crate) fn tool_decision_from_contract(
     }
 }
 
+/// The subset of `names` the sealed contract will execute, in input order.
+/// A route advertises only these: a tool the model can see but policy refuses
+/// produces refusal churn, and a contract `prompt` has no approval issuer on
+/// a route that cannot park the call.
+pub(crate) fn contract_executable_tools(
+    contract: &EffectiveGuardrailContract,
+    names: Vec<String>,
+) -> Vec<String> {
+    names
+        .into_iter()
+        .filter(|name| tool_decision_from_contract(contract, name).is_executable())
+        .collect()
+}
+
 /// Translate the admitted thresholds into the existing semantic compaction
 /// module. This adapter does not alter the gate or compaction algorithm.
 pub(crate) fn context_config_from_contract(
@@ -427,6 +441,38 @@ mod tests {
                 max_quote_lines: 8
             }
         ));
+    }
+
+    #[test]
+    fn only_contract_allowed_tools_are_advertised() {
+        let contract = resolve_admission_contract(AdmissionGuardrailEvidence {
+            runtime_composition_digest: "sha256:composition",
+            configured_providers: vec!["openai".into()],
+            active_runtime_policy: None,
+            task_id: Some(uuid::Uuid::nil()),
+            task_policy: Some(&json!({"guardrails": {
+                "tool_policy": {"company_create_task": "prompt", "grep": "deny"}
+            }})),
+            requested_provider: None,
+        })
+        .expect("valid admitted contract");
+
+        let advertised = contract_executable_tools(
+            &contract,
+            [
+                "read",
+                "bash",
+                "company_create_task",
+                "grep",
+                "list_directory",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        );
+
+        // `bash` has no decision (fails closed), a `prompt` cannot be parked
+        // on an advertising route, and a task-layer `deny` narrows the baseline.
+        assert_eq!(advertised, vec!["read", "list_directory"]);
     }
 
     #[sqlx::test(migrations = "./migrations")]

@@ -13,8 +13,8 @@ pub(super) fn router() -> Router<ConsoleState> {
     Router::new()
         .route("/api/company/runtime/activity", get(get_runtime_activity))
         .route(
-            "/api/company/runtime/events/stream",
-            get(stream_runtime_events),
+            "/api/company/companies/:company_id/runtime/events/stream",
+            get(stream_company_runtime_events),
         )
         .route(
             "/api/company/runtime/portability-matrix",
@@ -4925,50 +4925,46 @@ pub(super) async fn stream_task_events(
         .into_response()
 }
 
-async fn stream_runtime_events(
-) -> Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>> {
+/// Live runtime events for one company. The read principal must belong to
+/// `company_id`, and only events stamped with that company at publication
+/// are delivered, so one tenant never observes another's tool arguments or
+/// model output.
+async fn stream_company_runtime_events(
+    Path(company_id): Path<Uuid>,
+    State(st): State<ConsoleState>,
+    headers: HeaderMap,
+) -> Result<
+    Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>>,
+    (StatusCode, Json<Value>),
+> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    require_company_read_principal(pool, company_id, &headers).await?;
     let rx = crate::runtime_control::subscribe_completions();
-    let out = stream::unfold(rx, |mut rx| async move {
-        let evt = match rx.recv().await {
-            Ok(v) => v,
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                crate::runtime_control::CompletionEvent {
-                    event_type: "lagged".to_string(),
-                    task_key: None,
-                    tool_name: None,
-                    call_id: None,
-                    success: false,
-                    message: "runtime event stream lagged".to_string(),
-                    ts_ms: Utc::now().timestamp_millis(),
-                    input: None,
-                    stream_event: None,
-                    output_len: None,
-                    structured_data: None,
-                    host_model_binding: None,
-                    provider: None,
-                    model: None,
-                    requested_model: None,
-                    effective_model: None,
-                    model_source: None,
-                    fallback_reason: None,
-                    usage: None,
-                    cost_usd: None,
-                    retry: None,
-                    compaction: None,
-                    requires_action: None,
-                    hooks: None,
-                    task_progress: None,
-                    context: None,
-                    permission: None,
-                    mcp: None,
+    let out = stream::unfold(rx, move |mut rx| async move {
+        let evt = loop {
+            match rx.recv().await {
+                Ok(evt) if evt.company_id == Some(company_id) => break evt,
+                Ok(_) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    let mut lagged = crate::runtime_control::CompletionEvent::background_completion(
+                        "",
+                        false,
+                        format!("runtime event stream lagged; {skipped} events were dropped"),
+                    );
+                    lagged.event_type = "lagged".to_string();
+                    lagged.task_key = None;
+                    lagged.company_id = Some(company_id);
+                    break lagged;
                 }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
             }
-            Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
         };
         let json = serde_json::to_string(&evt).unwrap_or_else(|_| "{}".to_string());
         Some((Ok(Event::default().data(json)), rx))
     });
-    Sse::new(out).keep_alive(KeepAlive::default())
+    Ok(Sse::new(out).keep_alive(KeepAlive::default()))
 }
 
 async fn runtime_portability_matrix() -> Json<Value> {

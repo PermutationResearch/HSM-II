@@ -52,6 +52,10 @@ impl Drop for EnvRestore {
     }
 }
 
+/// Both tests rewrite process-wide env (provider URL, credentials), so they
+/// must not overlap.
+static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct AbortOnDrop(JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
@@ -113,6 +117,7 @@ async fn seed_owner_authority(pool: &PgPool, company_id: Uuid) -> String {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn canonical_agent_chat_route_preserves_authority_journals_and_settlement(pool: PgPool) {
+    let _env_lock = ENV_LOCK.lock().await;
     let env = EnvRestore::capture(&[
         "HSM_COMPANY_API_BEARER_TOKEN",
         "HSM_COMPANY_PRINCIPAL_TOKEN",
@@ -483,4 +488,378 @@ async fn canonical_agent_chat_route_preserves_authority_journals_and_settlement(
     .await
     .expect("assistant settlement message");
     assert_eq!(assistant_messages, 1);
+}
+
+/// A client that disconnects mid-turn must not strand the thread: the turn
+/// still settles, and the same thread accepts the next turn.
+#[sqlx::test(migrations = "./migrations")]
+async fn dropped_agent_chat_request_still_settles_and_frees_the_thread(pool: PgPool) {
+    let _env_lock = ENV_LOCK.lock().await;
+    let env = EnvRestore::capture(&[
+        "HSM_COMPANY_API_BEARER_TOKEN",
+        "HSM_COMPANY_PRINCIPAL_TOKEN",
+        "HSM_COMPANY_API_ALLOW_NO_AUTH",
+        "HSM_COMPANY_API_BASE",
+        "HSM_COMPANY_CREDENTIALS_KEY",
+        "HSM_COMPANY_CREDENTIALS_KEY_ID",
+        "HSM_HARNESS_CHECKPOINT_DIR",
+        "HSM_HARNESS_TOOL_CHECKPOINT_DIR",
+        "HSM_TOOL_APPROVAL_LIST",
+        "OLLAMA_URL",
+        "OPENROUTER_API_KEY",
+        "OPENROUTER_BASE_URL",
+    ]);
+    env.set(
+        "HSM_COMPANY_CREDENTIALS_KEY",
+        "base64:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+    );
+    env.set("HSM_COMPANY_CREDENTIALS_KEY_ID", "agent-chat-route-test");
+    let mutation_evidence = tempfile::tempdir().expect("mutation evidence directory");
+    env.set("HSM_HARNESS_CHECKPOINT_DIR", mutation_evidence.path());
+    env.set("HSM_HARNESS_TOOL_CHECKPOINT_DIR", mutation_evidence.path());
+    env.set("HSM_TOOL_APPROVAL_LIST", "");
+    env.remove("HSM_COMPANY_API_ALLOW_NO_AUTH");
+    env.remove("OPENROUTER_API_KEY");
+    env.remove("OPENROUTER_BASE_URL");
+
+    let company_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO companies(slug,display_name) VALUES($1,'AgentChat disconnect proof') RETURNING id",
+    )
+    .bind(format!("agent-chat-disconnect-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await
+    .expect("create company");
+    let owner_token = seed_owner_authority(&pool, company_id).await;
+    const TRANSPORT_BEARER: &str = "agent-chat-disconnect-transport-bearer";
+    env.set("HSM_COMPANY_API_BEARER_TOKEN", TRANSPORT_BEARER);
+    env.set("HSM_COMPANY_PRINCIPAL_TOKEN", &owner_token);
+
+    const MODEL: &str = "ollama/agent-chat-disconnect-proof";
+    sqlx::query(
+        "INSERT INTO company_active_model(company_id,model_id,adopted_by) VALUES($1,$2,'route-test')",
+    )
+    .bind(company_id)
+    .bind(MODEL)
+    .execute(&pool)
+    .await
+    .expect("adopt exact route model");
+
+    // The first provider call parks until the test has dropped the client,
+    // so the disconnect lands while the turn is in flight.
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let provider_hits = Arc::new(AtomicUsize::new(0));
+    let (route_reached, route_release, route_hits) = (
+        Arc::clone(&reached),
+        Arc::clone(&release),
+        Arc::clone(&provider_hits),
+    );
+    let provider = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(_body): Json<Value>| {
+            let request_number = route_hits.fetch_add(1, Ordering::SeqCst) + 1;
+            let (reached, release) = (Arc::clone(&route_reached), Arc::clone(&route_release));
+            async move {
+                if request_number == 1 {
+                    reached.notify_one();
+                    release.notified().await;
+                }
+                Json(json!({
+                    "model": MODEL,
+                    "choices": [{
+                        "message": {"role": "assistant", "content": "Settled after disconnect."}
+                    }],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13}
+                }))
+            }
+        }),
+    );
+    let (provider_base, _provider_server) = serve(provider).await;
+    env.set("OLLAMA_URL", &provider_base);
+
+    let state = ConsoleState::new(
+        PathBuf::from("/tmp/hsm-agent-chat-disconnect-proof"),
+        Some(pool.clone()),
+    );
+    let (company_base, _company_server) = serve(console_router(state)).await;
+    env.set("HSM_COMPANY_API_BASE", &company_base);
+    let chat_url = format!("{company_base}/api/company/companies/{company_id}/agent-chat");
+
+    let first_url = chat_url.clone();
+    let first_token = owner_token.clone();
+    let first = tokio::spawn(async move {
+        let _ = reqwest::Client::new()
+            .post(first_url)
+            .bearer_auth(TRANSPORT_BEARER)
+            .header(PRINCIPAL_TOKEN_HEADER, first_token)
+            .json(&json!({"message": "Answer after the client has gone."}))
+            .send()
+            .await;
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(60), reached.notified())
+        .await
+        .expect("the turn reaches the provider");
+    first.abort();
+    let _ = first.await;
+    // Give the server time to observe the closed connection before the
+    // provider answers.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    release.notify_one();
+
+    let mut run_status = String::from("running");
+    for _ in 0..200 {
+        run_status = sqlx::query_scalar(
+            r#"SELECT status FROM agent_runs
+               WHERE company_id=$1 AND external_system='operator-chat'
+               ORDER BY started_at DESC LIMIT 1"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load AgentChat run");
+        if run_status != "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        run_status, "success",
+        "a disconnected turn must still settle instead of stranding its run"
+    );
+
+    let thread_id: Uuid = sqlx::query_scalar("SELECT id FROM chat_threads WHERE company_id=$1")
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("the disconnected turn's thread");
+    let response = reqwest::Client::new()
+        .post(&chat_url)
+        .bearer_auth(TRANSPORT_BEARER)
+        .header(PRINCIPAL_TOKEN_HEADER, &owner_token)
+        .json(&json!({"message": "Next turn on the same thread.", "thread_id": thread_id}))
+        .send()
+        .await
+        .expect("call AgentChat on the same thread");
+    let status = response.status();
+    let body: Value = response.json().await.expect("AgentChat JSON response");
+    assert!(
+        status.is_success(),
+        "the thread must accept a new turn after a disconnect, got {status}: {body}"
+    );
+    assert_eq!(body["reply"], "Settled after disconnect.");
+}
+
+/// Operator Interrupt/StopTask reach a live AgentChat turn through run
+/// steering, and the run settles as cancelled rather than error.
+#[sqlx::test(migrations = "./migrations")]
+async fn operator_cancel_reaches_a_live_agent_chat_turn(pool: PgPool) {
+    let _env_lock = ENV_LOCK.lock().await;
+    let env = EnvRestore::capture(&[
+        "HSM_COMPANY_API_BEARER_TOKEN",
+        "HSM_COMPANY_PRINCIPAL_TOKEN",
+        "HSM_COMPANY_API_ALLOW_NO_AUTH",
+        "HSM_COMPANY_API_BASE",
+        "HSM_COMPANY_CREDENTIALS_KEY",
+        "HSM_COMPANY_CREDENTIALS_KEY_ID",
+        "HSM_HARNESS_CHECKPOINT_DIR",
+        "HSM_HARNESS_TOOL_CHECKPOINT_DIR",
+        "HSM_TOOL_APPROVAL_LIST",
+        "OLLAMA_URL",
+        "OPENROUTER_API_KEY",
+        "OPENROUTER_BASE_URL",
+    ]);
+    env.set(
+        "HSM_COMPANY_CREDENTIALS_KEY",
+        "base64:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+    );
+    env.set("HSM_COMPANY_CREDENTIALS_KEY_ID", "agent-chat-route-test");
+    let mutation_evidence = tempfile::tempdir().expect("mutation evidence directory");
+    env.set("HSM_HARNESS_CHECKPOINT_DIR", mutation_evidence.path());
+    env.set("HSM_HARNESS_TOOL_CHECKPOINT_DIR", mutation_evidence.path());
+    env.set("HSM_TOOL_APPROVAL_LIST", "");
+    env.remove("HSM_COMPANY_API_ALLOW_NO_AUTH");
+    env.remove("OPENROUTER_API_KEY");
+    env.remove("OPENROUTER_BASE_URL");
+
+    let company_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO companies(slug,display_name) VALUES($1,'AgentChat interrupt proof') RETURNING id",
+    )
+    .bind(format!("agent-chat-interrupt-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await
+    .expect("create company");
+    let owner_token = seed_owner_authority(&pool, company_id).await;
+    const TRANSPORT_BEARER: &str = "agent-chat-interrupt-transport-bearer";
+    env.set("HSM_COMPANY_API_BEARER_TOKEN", TRANSPORT_BEARER);
+    env.set("HSM_COMPANY_PRINCIPAL_TOKEN", &owner_token);
+
+    const MODEL: &str = "ollama/agent-chat-interrupt-proof";
+    sqlx::query(
+        "INSERT INTO company_active_model(company_id,model_id,adopted_by) VALUES($1,$2,'route-test')",
+    )
+    .bind(company_id)
+    .bind(MODEL)
+    .execute(&pool)
+    .await
+    .expect("adopt exact route model");
+
+    // The provider never answers: only the operator cancel can end the turn.
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let route_reached = Arc::clone(&reached);
+    let provider = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(_body): Json<Value>| {
+            let reached = Arc::clone(&route_reached);
+            async move {
+                reached.notify_one();
+                std::future::pending::<()>().await;
+                Json(json!({}))
+            }
+        }),
+    );
+    let (provider_base, _provider_server) = serve(provider).await;
+    env.set("OLLAMA_URL", &provider_base);
+
+    let state = ConsoleState::new(
+        PathBuf::from("/tmp/hsm-agent-chat-interrupt-proof"),
+        Some(pool.clone()),
+    );
+    let (company_base, _company_server) = serve(console_router(state)).await;
+    env.set("HSM_COMPANY_API_BASE", &company_base);
+
+    let chat_url = format!("{company_base}/api/company/companies/{company_id}/agent-chat");
+    let token = owner_token.clone();
+    let turn = tokio::spawn(async move {
+        reqwest::Client::new()
+            .post(chat_url)
+            .bearer_auth(TRANSPORT_BEARER)
+            .header(PRINCIPAL_TOKEN_HEADER, token)
+            .json(&json!({"message": "Wait for an answer that never comes."}))
+            .send()
+            .await
+            .expect("AgentChat response after cancel")
+            .status()
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(60), reached.notified())
+        .await
+        .expect("the turn reaches the provider");
+
+    let run_id: Uuid = sqlx::query_scalar(
+        r#"SELECT id FROM agent_runs
+           WHERE company_id=$1 AND external_system='operator-chat' AND status='running'"#,
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("the live AgentChat run");
+    assert_eq!(
+        hyper_stigmergy::company_os::run_steer::cancel(run_id),
+        Ok(true),
+        "operator cancel must reach a live AgentChat turn"
+    );
+
+    let status = tokio::time::timeout(std::time::Duration::from_secs(30), turn)
+        .await
+        .expect("the cancelled turn returns")
+        .expect("turn task");
+    assert!(
+        !status.is_success(),
+        "a cancelled turn is not a success: {status}"
+    );
+    let run_status: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id=$1")
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("settled run");
+    assert_eq!(run_status, "cancelled");
+}
+
+/// The live runtime feed is per company: a principal receives only its own
+/// company's events and cannot open another company's stream.
+#[sqlx::test(migrations = "./migrations")]
+async fn runtime_event_stream_is_scoped_to_the_principals_company(pool: PgPool) {
+    let _env_lock = ENV_LOCK.lock().await;
+    let env = EnvRestore::capture(&[
+        "HSM_COMPANY_API_BEARER_TOKEN",
+        "HSM_COMPANY_API_ALLOW_NO_AUTH",
+    ]);
+    env.remove("HSM_COMPANY_API_ALLOW_NO_AUTH");
+    const TRANSPORT_BEARER: &str = "runtime-scope-transport-bearer";
+    env.set("HSM_COMPANY_API_BEARER_TOKEN", TRANSPORT_BEARER);
+
+    let mut companies = Vec::new();
+    for label in ["a", "b"] {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,'Runtime scope proof') RETURNING id",
+        )
+        .bind(format!("runtime-scope-{label}-{}", Uuid::new_v4().simple()))
+        .fetch_one(&pool)
+        .await
+        .expect("create company");
+        let token = seed_owner_authority(&pool, company_id).await;
+        companies.push((company_id, token));
+    }
+    let (company_a, token_a) = companies[0].clone();
+    let (company_b, _) = companies[1].clone();
+
+    let state = ConsoleState::new(
+        PathBuf::from("/tmp/hsm-runtime-scope-proof"),
+        Some(pool.clone()),
+    );
+    let (base, _server) = serve(console_router(state)).await;
+    let client = reqwest::Client::new();
+    let stream_url =
+        |company: Uuid| format!("{base}/api/company/companies/{company}/runtime/events/stream");
+
+    let refused = client
+        .get(stream_url(company_b))
+        .bearer_auth(TRANSPORT_BEARER)
+        .header(PRINCIPAL_TOKEN_HEADER, &token_a)
+        .send()
+        .await
+        .expect("request company B's stream");
+    assert!(
+        refused.status().is_client_error(),
+        "company A's principal must not open company B's stream, got {}",
+        refused.status()
+    );
+
+    let mut stream = client
+        .get(stream_url(company_a))
+        .bearer_auth(TRANSPORT_BEARER)
+        .header(PRINCIPAL_TOKEN_HEADER, &token_a)
+        .send()
+        .await
+        .expect("open company A's stream");
+    assert!(stream.status().is_success(), "{}", stream.status());
+
+    use hyper_stigmergy::runtime_control::{publish_completion, CompletionEvent};
+    let mut foreign = CompletionEvent::tool_start("grep", "call-b", "company B secret".into());
+    foreign.company_id = Some(company_b);
+    publish_completion(foreign);
+    let mut unscoped = CompletionEvent::tool_start("grep", "call-none", "no company".into());
+    unscoped.company_id = None;
+    publish_completion(unscoped);
+    let mut own = CompletionEvent::tool_start("grep", "call-a", "company A event".into());
+    own.company_id = Some(company_a);
+    publish_completion(own);
+
+    let mut received = String::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !received.contains("call-a") {
+        let chunk = tokio::time::timeout_at(deadline, stream.chunk())
+            .await
+            .expect("company A's event arrives")
+            .expect("read stream chunk")
+            .expect("stream stays open");
+        received.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    assert!(
+        !received.contains("call-b"),
+        "company B's event leaked: {received}"
+    );
+    assert!(
+        !received.contains("call-none"),
+        "an unscoped event leaked: {received}"
+    );
 }

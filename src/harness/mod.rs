@@ -116,7 +116,9 @@ pub use council_socratic::{
 pub use deeplink::{parse_hsm_deeplink, DeepLinkAction};
 #[cfg(test)]
 pub(crate) use docker_bash::with_docker_test_driver;
-pub use docker_bash::{docker_bash_enabled, run_in_docker, run_in_docker_staged};
+pub use docker_bash::{
+    docker_bash_enabled, run_in_docker, run_in_docker_staged, PINNED_ALPINE_IMAGE,
+};
 pub use events::{HarnessEvent, TransitionParams};
 pub use lh_contract::{
     HarnessRunEnvelope, LhActorRole, LhArtifactRef, LhContextScope, LhToolInvocationEnvelope,

@@ -105,6 +105,11 @@ pub struct CompletionEvent {
     pub permission: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp: Option<Value>,
+    /// Owning company, stamped at the publication seam from the active
+    /// company scope. A company stream delivers only its own events, and an
+    /// event published outside any company scope reaches no company stream.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<uuid::Uuid>,
 }
 
 impl CompletionEvent {
@@ -153,6 +158,7 @@ impl CompletionEvent {
             context: None,
             permission: None,
             mcp: None,
+            company_id: None,
         }
     }
 
@@ -191,6 +197,7 @@ impl CompletionEvent {
             context: None,
             permission: None,
             mcp: None,
+            company_id: None,
         }
     }
 
@@ -225,6 +232,7 @@ impl CompletionEvent {
             context: None,
             permission: None,
             mcp: None,
+            company_id: None,
         }
     }
 
@@ -258,6 +266,7 @@ impl CompletionEvent {
             context: None,
             permission: None,
             mcp: None,
+            company_id: None,
         }
     }
 
@@ -291,6 +300,7 @@ impl CompletionEvent {
             context: None,
             permission: None,
             mcp: None,
+            company_id: None,
         }
     }
 
@@ -332,6 +342,7 @@ impl CompletionEvent {
             context: None,
             permission: None,
             mcp: None,
+            company_id: None,
         }
     }
 
@@ -365,6 +376,7 @@ impl CompletionEvent {
             context: None,
             permission: None,
             mcp: None,
+            company_id: None,
         }
     }
 
@@ -399,6 +411,7 @@ impl CompletionEvent {
             context: None,
             permission: None,
             mcp: None,
+            company_id: None,
         }
     }
 }
@@ -671,6 +684,9 @@ pub fn subscribe_completions() -> broadcast::Receiver<CompletionEvent> {
 pub fn publish_completion(mut event: CompletionEvent) {
     if event.task_key.is_none() {
         event.task_key = COMPLETION_TASK_KEY.try_with(Clone::clone).ok();
+    }
+    if event.company_id.is_none() {
+        event.company_id = crate::company_os::model_gateway::active_company_id();
     }
     // The model gateway scope is the runtime's immutable authority boundary.
     // Producers should not have to remember to copy the binding onto every

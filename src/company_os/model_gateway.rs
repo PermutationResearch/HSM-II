@@ -124,6 +124,11 @@ where
         .await
 }
 
+/// The company whose gateway scope the current future runs under.
+pub fn active_company_id() -> Option<Uuid> {
+    ACTIVE.try_with(|gateway| gateway.company_id).ok()
+}
+
 pub fn active_host_model_binding() -> Option<HostModelBinding> {
     ACTIVE_HOST_MODEL_BINDING
         .try_with(|binding| (**binding).clone())
