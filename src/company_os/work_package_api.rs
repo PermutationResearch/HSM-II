@@ -3175,7 +3175,8 @@ async fn revoke_delegation(
 /// List full delegation lifecycle history. `effective` distinguishes grants
 /// usable now without hiding revoked or expired authority from operators.
 /// Like `company_active_delegation`, it never counts a model-backed grantor
-/// as owner/admin (review finding AG-3).
+/// as owner/admin (review finding AG-3), and it honours a human root only
+/// through `company_human_cli_delegation_root_is_live`.
 async fn list_delegations(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -3192,7 +3193,8 @@ async fn list_delegations(
     let rows = sqlx::query(
         r#"SELECT id, grantor, grantee, action_scope, status,
                   (status='active' AND expires_at > now()
-                   AND grantor_kind='company_agent' AND EXISTS (SELECT 1 FROM company_agents ga WHERE ga.id=d.grantor_id AND ga.company_id=d.company_id AND ga.status='active' AND lower(ga.role) IN ('owner','admin') AND ga.adapter_type IS NULL)
+                   AND ((grantor_kind='company_agent' AND EXISTS (SELECT 1 FROM company_agents ga WHERE ga.id=d.grantor_id AND ga.company_id=d.company_id AND ga.status='active' AND lower(ga.role) IN ('owner','admin') AND ga.adapter_type IS NULL))
+                     OR company_human_cli_delegation_root_is_live(d.company_id, d.id))
                   AND ((grantee_kind='company_agent' AND EXISTS (SELECT 1 FROM company_agents ge WHERE ge.id=d.grantee_id AND ge.company_id=d.company_id AND ge.status='active'))
                      OR (grantee_kind='agent_binding' AND EXISTS (SELECT 1 FROM agent_bindings gb WHERE gb.id=d.grantee_id AND gb.company_id=d.company_id AND gb.status='active'))
                      OR (grantee_kind='human_membership' AND EXISTS (

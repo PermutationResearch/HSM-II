@@ -85,6 +85,8 @@ async fn resolve_cli_principal(
         r#"SELECT action_scope FROM company_delegations
             WHERE company_id=$1 AND grantee_kind='company_agent' AND grantee_id=$2
               AND status='active' AND expires_at>now()
+              AND (grantor_kind<>'human_membership'
+                   OR company_human_cli_delegation_root_is_live(company_id, id))
             ORDER BY action_scope"#,
     )
     .bind(company_id)
