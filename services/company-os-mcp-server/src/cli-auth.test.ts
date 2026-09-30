@@ -311,16 +311,19 @@ test("login with a live stored session reports it and never opens the browser", 
   const store = new MemoryCredentialStore();
   storedSession(store);
   const opened: string[] = [];
+  let requests = 0;
   const auth = new CompanyOsCliAuth({
     credentialStore: store,
     browserAuthorization: { async authorize(url) { opened.push(url); return "unused"; } },
     fetchImpl: async (input) => {
+      requests += 1;
       assert.equal(input.toString(), "https://console.example/api/cli-auth/session");
       return Response.json(liveSession);
     },
   });
   const result = await auth.login({ consoleUrl: "https://console.example", company: "acme" });
   assert.deepEqual(opened, []);
+  assert.equal(requests, 1, "the preflight reuses its own status response");
   assert.equal(result.already_signed_in, true);
   assert.match(String(result.message), /Already signed in to acme until 2026-12-25T00:00:00Z/);
   assert.equal(JSON.stringify(result).includes("rotating-refresh"), false);
@@ -370,9 +373,10 @@ test("login --force replaces a live session without the status preflight", async
       });
     },
   });
-  await auth.login({ consoleUrl: "https://console.example", force: true });
+  const result = await auth.login({ consoleUrl: "https://console.example", force: true });
   assert.equal(opened, true);
-  assert.deepEqual(requested, ["/api/cli-auth/token"]);
+  assert.deepEqual(requested, ["/api/cli-auth/token", "/api/cli-auth/revoke"], "no status preflight; the replaced session is revoked");
+  assert.equal(result.previous_session, "revoked");
 });
 
 test("device login with a live stored session never starts a device authorization", async () => {
@@ -390,4 +394,71 @@ test("device login with a live stored session never starts a device authorizatio
   const result = await auth.loginDevice({ consoleUrl: "https://console.example" });
   assert.equal(result.already_signed_in, true);
   assert.equal(requested.includes("/api/cli-auth/device"), false);
+});
+
+function grantedToken(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    token_type: "Bearer", access_token: "a", expires_in: 900, refresh_token: "new-refresh",
+    refresh_expires_at: "2027-01-01T00:00:00Z", session_id: "session-9",
+    company_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", company_slug: "other",
+    principal: "companyos-cli-session-9", scopes: ["company_os:tasks"],
+    ...overrides,
+  };
+}
+
+test("logging in to another company revokes the stored session instead of orphaning it", async () => {
+  const store = new MemoryCredentialStore();
+  storedSession(store);
+  const revoked: Array<Record<string, unknown>> = [];
+  const auth = new CompanyOsCliAuth({
+    credentialStore: store,
+    browserAuthorization: { async authorize() { return "one-time-code"; } },
+    fetchImpl: async (input, init) => {
+      const path = new URL(input.toString()).pathname;
+      assert.notEqual(path, "/api/cli-auth/session", "a different company needs no status preflight");
+      if (path === "/api/cli-auth/revoke") {
+        revoked.push(JSON.parse(String(init?.body)));
+        return Response.json({ revoked: true });
+      }
+      return Response.json(grantedToken());
+    },
+  });
+  const result = await auth.login({ consoleUrl: "https://console.example", company: "other" });
+  assert.deepEqual(revoked, [{ company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", refresh_token: "rotating-refresh" }]);
+  assert.equal(result.previous_session, "revoked");
+  assert.equal(JSON.parse(store.value ?? "").refresh_token, "new-refresh");
+  assert.equal(JSON.stringify(result).includes("rotating-refresh"), false);
+});
+
+test("a failed revoke of the previous session is reported and does not block the new login", async () => {
+  for (const failure of ["http", "network"] as const) {
+    const store = new MemoryCredentialStore();
+    storedSession(store);
+    const auth = new CompanyOsCliAuth({
+      credentialStore: store,
+      browserAuthorization: { async authorize() { return "one-time-code"; } },
+      fetchImpl: async (input) => {
+        if (input.toString().endsWith("/api/cli-auth/revoke")) {
+          if (failure === "network") throw new TypeError("fetch failed");
+          return Response.json({ error: "unavailable" }, { status: 503 });
+        }
+        return Response.json(grantedToken());
+      },
+    });
+    const result = await auth.login({ consoleUrl: "https://console.example", company: "other" });
+    assert.equal(result.previous_session, "revoke_failed", failure);
+    assert.equal(JSON.parse(store.value ?? "").refresh_token, "new-refresh", failure);
+  }
+});
+
+test("an unreachable console fails the preflight with a clear message", async () => {
+  const store = new MemoryCredentialStore();
+  storedSession(store);
+  const auth = new CompanyOsCliAuth({
+    credentialStore: store,
+    browserAuthorization: { async authorize() { throw new Error("unused"); } },
+    fetchImpl: async () => { throw new TypeError("fetch failed"); },
+  });
+  await assert.rejects(auth.login({ consoleUrl: "https://console.example" }), /Company OS Console at https:\/\/console\.example is unreachable/);
+  assert.equal(JSON.parse(store.value ?? "").refresh_token, "rotating-refresh", "the stored session is untouched");
 });
