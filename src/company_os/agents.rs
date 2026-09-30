@@ -180,8 +180,13 @@ async fn authorize_agent_lifecycle_tx(
     Ok((actor, governance))
 }
 
-fn is_active_authority(role: &str, status: &str) -> bool {
-    status == "active" && matches!(role.to_ascii_lowercase().as_str(), "owner" | "admin")
+/// Mirrors every owner/admin gate: a model-backed agent (adapter_type set)
+/// holds no authority whatever its role says (review finding AG-3), so it can
+/// neither be "the last owner/admin" nor count as a remaining one.
+fn is_active_authority(role: &str, status: &str, adapter_type: Option<&str>) -> bool {
+    adapter_type.is_none()
+        && status == "active"
+        && matches!(role.to_ascii_lowercase().as_str(), "owner" | "admin")
 }
 
 #[derive(Deserialize)]
@@ -1297,11 +1302,16 @@ async fn patch_agent(
 
     let sort_order = body.sort_order.unwrap_or(current.sort_order);
 
-    if is_active_authority(&current.role, &current.status) && !is_active_authority(&role, &status) {
+    if is_active_authority(
+        &current.role,
+        &current.status,
+        current.adapter_type.as_deref(),
+    ) && !is_active_authority(&role, &status, adapter_type.as_deref())
+    {
         let remaining_authorities: i64 = sqlx::query_scalar(
             r#"SELECT count(*) FROM company_agents
                WHERE company_id=$1 AND id<>$2 AND status='active'
-                 AND lower(role) IN ('owner','admin')"#,
+                 AND lower(role) IN ('owner','admin') AND adapter_type IS NULL"#,
         )
         .bind(company_id)
         .bind(agent_id)
@@ -1318,7 +1328,7 @@ async fn patch_agent(
 
     if role != current.role && matches!(role.to_ascii_lowercase().as_str(), "owner" | "admin") {
         let actor_id: Uuid = sqlx::query_scalar(
-            "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin')",
+            "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL",
         )
         .bind(company_id)
         .bind(&actor)
@@ -1448,8 +1458,8 @@ async fn delete_agent(
         .map_err(|error| db_err("delete company agent", error))?;
     let (actor, governance) =
         authorize_agent_lifecycle_tx(&mut tx, &headers, &admission, company_id).await?;
-    let target: Option<(String, String, String)> = sqlx::query_as(
-        r#"SELECT name,role,status FROM company_agents
+    let target: Option<(String, String, String, Option<String>)> = sqlx::query_as(
+        r#"SELECT name,role,status,adapter_type FROM company_agents
            WHERE id=$1 AND company_id=$2 FOR UPDATE"#,
     )
     .bind(agent_id)
@@ -1457,17 +1467,17 @@ async fn delete_agent(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| db_err("delete company agent", error))?;
-    let Some((target_name, target_role, target_status)) = target else {
+    let Some((target_name, target_role, target_status, target_adapter_type)) = target else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "agent not found" })),
         ));
     };
-    if is_active_authority(&target_role, &target_status) {
+    if is_active_authority(&target_role, &target_status, target_adapter_type.as_deref()) {
         let remaining_authorities: i64 = sqlx::query_scalar(
             r#"SELECT count(*) FROM company_agents
                WHERE company_id=$1 AND id<>$2 AND status='active'
-                 AND lower(role) IN ('owner','admin')"#,
+                 AND lower(role) IN ('owner','admin') AND adapter_type IS NULL"#,
         )
         .bind(company_id)
         .bind(agent_id)
@@ -3159,6 +3169,156 @@ mod authority_lifecycle_tests {
         .await
         .unwrap();
         assert_eq!(delete_receipt_actor, "authority-admin");
+    }
+
+    async fn agent_id_named(pool: &PgPool, company_id: Uuid, name: &str) -> Uuid {
+        sqlx::query_scalar("SELECT id FROM company_agents WHERE company_id=$1 AND name=$2")
+            .bind(company_id)
+            .bind(name)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn agent_role_and_adapter(pool: &PgPool, agent_id: Uuid) -> (String, Option<String>) {
+        sqlx::query_as("SELECT role,adapter_type FROM company_agents WHERE id=$1")
+            .bind(agent_id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    /// An admin-titled agent wired to a model adapter: AG-3 says it holds no
+    /// owner/admin authority, so it must never stand in for a human one.
+    async fn insert_model_backed_admin(pool: &PgPool, company_id: Uuid) -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status,adapter_type) VALUES($1,'model-admin','admin','active','claude_code') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn clear_model_admin_adapter(pool: &PgPool, company_id: Uuid) {
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'",
+        )
+        .bind(company_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_model_backed_admin_is_not_remaining_authority_for_owner_demotion(pool: PgPool) {
+        let (state, company_id, owner_token, owner_admission) = builder_fixture(&pool).await;
+        let owner_id = agent_id_named(&pool, company_id, "owner").await;
+        insert_model_backed_admin(&pool, company_id).await;
+        let demote = || {
+            patch_agent(
+                State(state.clone()),
+                principal_headers(&owner_token, company_id),
+                Path((company_id, owner_id)),
+                Extension(owner_admission.clone()),
+                Json(PatchAgentBody {
+                    role: Some("worker".to_string()),
+                    ..PatchAgentBody::default()
+                }),
+            )
+        };
+
+        let (status, Json(refusal)) = demote()
+            .await
+            .expect_err("a model-backed admin cannot inherit the company's authority");
+        assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
+        assert_eq!(
+            refusal["error"],
+            "cannot remove the last active owner or admin"
+        );
+        assert_eq!(
+            agent_role_and_adapter(&pool, owner_id).await.0,
+            "owner",
+            "the refused demotion must leave the owner in place"
+        );
+
+        // Control: the same agent without an adapter IS remaining authority.
+        clear_model_admin_adapter(&pool, company_id).await;
+        demote()
+            .await
+            .expect("a human admin remains, so the owner may step down");
+        assert_eq!(agent_role_and_adapter(&pool, owner_id).await.0, "worker");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_model_backed_admin_is_not_remaining_authority_for_owner_deletion(pool: PgPool) {
+        let (state, company_id, owner_token, owner_admission) = builder_fixture(&pool).await;
+        let owner_id = agent_id_named(&pool, company_id, "owner").await;
+        insert_model_backed_admin(&pool, company_id).await;
+
+        let (status, Json(refusal)) = delete_agent(
+            State(state),
+            principal_headers(&owner_token, company_id),
+            Path((company_id, owner_id)),
+            Extension(owner_admission),
+        )
+        .await
+        .expect_err("a model-backed admin cannot inherit the company's authority");
+        assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
+        assert_eq!(
+            refusal["error"],
+            "cannot delete the last active owner or admin"
+        );
+        assert_eq!(
+            agent_role_and_adapter(&pool, owner_id).await.0,
+            "owner",
+            "the refused deletion must leave the owner in place"
+        );
+    }
+
+    /// Wiring the last human owner to a model adapter removes its authority as
+    /// surely as demoting it, even though `role` never changes.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn wiring_the_last_human_authority_to_a_model_adapter_is_refused(pool: PgPool) {
+        let (state, company_id, owner_token, owner_admission) = builder_fixture(&pool).await;
+        let owner_id = agent_id_named(&pool, company_id, "owner").await;
+        insert_model_backed_admin(&pool, company_id).await;
+        let wire_owner = || {
+            patch_agent(
+                State(state.clone()),
+                principal_headers(&owner_token, company_id),
+                Path((company_id, owner_id)),
+                Extension(owner_admission.clone()),
+                Json(PatchAgentBody {
+                    adapter_type: Some(json!("claude_code")),
+                    ..PatchAgentBody::default()
+                }),
+            )
+        };
+
+        let (status, Json(refusal)) = wire_owner()
+            .await
+            .expect_err("the last human authority cannot become model-backed");
+        assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
+        assert_eq!(
+            refusal["error"],
+            "cannot remove the last active owner or admin"
+        );
+        assert_eq!(
+            agent_role_and_adapter(&pool, owner_id).await,
+            ("owner".to_string(), None),
+            "the refused patch must leave the owner human"
+        );
+
+        // Control: once another human admin exists, the same patch is allowed.
+        clear_model_admin_adapter(&pool, company_id).await;
+        wire_owner()
+            .await
+            .expect("a human admin remains, so the owner may be wired to an adapter");
+        assert_eq!(
+            agent_role_and_adapter(&pool, owner_id).await.1.as_deref(),
+            Some("claude_code")
+        );
     }
 
     /// Bead tbh.1.2.5.1, the sixth acceptance clause: "authorized lifecycle

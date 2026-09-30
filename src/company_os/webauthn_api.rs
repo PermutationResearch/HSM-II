@@ -193,7 +193,7 @@ async fn require_owner_or_admin(
     actor: &str,
 ) -> Result<(), (StatusCode, Json<Value>)> {
     let allowed: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
     )
     .bind(company_id)
     .bind(actor)
@@ -1315,6 +1315,72 @@ mod tests {
             .rollback()
             .await
             .expect("rollback enabled policy transaction");
+    }
+
+    /// Review finding AG-3: `require_owner_or_admin` gates WebAuthn
+    /// enrollment; a model-backed agent must be refused even when its `role`
+    /// reads `admin`. Tested directly against the guard (as
+    /// `approval_signature_requirement_is_company_policy_controlled` above
+    /// tests `verify_human_approval_tx` directly) since `registration_finish`
+    /// reaches this guard before any ceremony configuration or lookup, and no
+    /// WebAuthn ceremony state is needed to exercise it.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_model_backed_admin_cannot_pass_the_webauthn_enrollment_guard(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('webauthn-model-admin','WebAuthn model admin') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'model-admin','admin','active')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Before any adapter wiring, the admin-titled agent clears the guard
+        // exactly like a human admin would.
+        let mut tx = pool.begin().await.unwrap();
+        require_owner_or_admin(&mut tx, company_id, "model-admin")
+            .await
+            .expect("an active admin-titled agent must pass before it is wired to a model adapter");
+        tx.rollback().await.unwrap();
+
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type='claude_code' WHERE company_id=$1 AND name='model-admin'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        let error = require_owner_or_admin(&mut tx, company_id, "model-admin")
+            .await
+            .expect_err("a model-backed admin carries no WebAuthn enrollment authority");
+        assert_eq!(error.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            error.1 .0["error"],
+            "active owner/admin principal required for WebAuthn enrollment"
+        );
+        tx.rollback().await.unwrap();
+
+        // Positive control: strip the adapter wiring and the identical
+        // admin-titled principal clears the gate again.
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        require_owner_or_admin(&mut tx, company_id, "model-admin")
+            .await
+            .expect("a human admin without a model adapter clears the WebAuthn enrollment guard");
+        tx.rollback().await.unwrap();
     }
 
     #[test]

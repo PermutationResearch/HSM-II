@@ -1185,6 +1185,86 @@ async fn keyed_task_create_handoff_and_requires_human_do_not_repeat_mutations(po
     );
 }
 
+/// Review finding AG-3: `role` on a model-backed agent is a job title, not
+/// authority. This admin-titled agent is wired to a model adapter and is
+/// deliberately NOT the handoff sender, so success can only come from the
+/// owner/admin clause — which the guard must refuse.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_model_backed_admin_cannot_create_a_handoff_for_another_sender(pool: PgPool) {
+    let (company_id, task_id) = test_company_and_task(&pool, "model-admin-handoff-authority").await;
+    let headers = governed_task_headers(&pool, company_id, "model-admin").await;
+    sqlx::query(
+        "UPDATE company_agents SET role='admin', adapter_type='claude_code' WHERE company_id=$1 AND name='model-admin'",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .expect("wire the admin-titled agent to a model adapter");
+    let model_admin_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM company_agents WHERE company_id=$1 AND name='model-admin'",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("model-admin id");
+    delegate_assignment_scope(&pool, company_id, "model-admin", model_admin_id).await;
+    let state = ConsoleState::new(
+        std::path::PathBuf::from("/tmp/hsm-model-admin-handoff-authority"),
+        Some(pool.clone()),
+    );
+    let body = || PostTaskHandoffBody {
+        from_agent: "alice".into(),
+        to_agent: "bob".into(),
+        handoff_contract: json!({}),
+        review_contract: json!({}),
+        notes: String::new(),
+    };
+
+    let refused = post_task_handoff(
+        State(state.clone()),
+        Path((company_id, task_id)),
+        headers.clone(),
+        Json(body()),
+    )
+    .await
+    .expect_err("a model-backed admin carries no handoff-creation authority for another sender");
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        refused.1["error"],
+        "only the handoff sender or an authenticated owner/admin may create a handoff"
+    );
+    let handoff_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM task_handoffs WHERE company_id=$1 AND task_id=$2")
+            .bind(company_id)
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .expect("count");
+    assert_eq!(handoff_count, 0, "the refused handoff leaves no row behind");
+
+    // Positive control: clearing the adapter wiring alone restores this
+    // admin-titled agent's authority to create a handoff on someone else's
+    // behalf, isolating the guard as the only difference.
+    sqlx::query(
+        "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .expect("clear adapter wiring");
+    let created = post_task_handoff(
+        State(state),
+        Path((company_id, task_id)),
+        headers,
+        Json(body()),
+    )
+    .await
+    .expect("a human-titled admin may create a handoff for another sender");
+    assert_eq!(created.0, StatusCode::CREATED);
+    assert_eq!(created.1["handoff"]["from_agent"], "alice");
+    assert_eq!(created.1["handoff"]["to_agent"], "bob");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn checkout_snapshot_failure_rolls_back_checkout(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "checkout-snapshot-atomic").await;
@@ -1740,6 +1820,75 @@ async fn direct_authoritative_state_requires_an_authenticated_owner_or_admin(poo
     )
     .await
     .unwrap();
+    assert_eq!(closed.0["task"]["state"], "done");
+}
+
+/// Review finding AG-3: `role` on a model-backed agent is a job title, not
+/// authority. An admin-titled agent wired to a model adapter is refused a
+/// direct authoritative state transition exactly like the plain worker
+/// above.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_model_backed_admin_cannot_direct_authoritative_state(pool: PgPool) {
+    let (company_id, task_id) = test_company_and_task(&pool, "model-admin-direct-state-role").await;
+    let state = ConsoleState::new(
+        std::path::PathBuf::from("/tmp/hsm-model-admin-direct-state-role"),
+        Some(pool.clone()),
+    );
+    let headers = principal_headers(&pool, company_id, "model-admin", "admin").await;
+    sqlx::query(
+        "UPDATE company_agents SET adapter_type='claude_code' WHERE company_id=$1 AND name='model-admin'",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .expect("wire the admin-titled agent to a model adapter");
+
+    let denied = patch_task_state(
+        State(state.clone()),
+        Path(task_id),
+        headers.clone(),
+        Json(PatchTaskStateBody {
+            state: "done".into(),
+            actor: "model-admin".into(),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect_err("a model-backed admin carries no direct task authority");
+    assert_eq!(denied.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        denied.1["error"],
+        "active owner/admin role required for task authority"
+    );
+    let unchanged: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("state");
+    assert_eq!(unchanged, "open");
+
+    // Positive control: clearing the adapter wiring turns this into the
+    // exact owner/admin success the sibling test above proves, isolating
+    // the guard as the only difference.
+    sqlx::query(
+        "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .expect("clear adapter wiring");
+    let closed = patch_task_state(
+        State(state),
+        Path(task_id),
+        headers,
+        Json(PatchTaskStateBody {
+            state: "done".into(),
+            actor: "model-admin".into(),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("a human-titled admin may direct task authority");
     assert_eq!(closed.0["task"]["state"], "done");
 }
 

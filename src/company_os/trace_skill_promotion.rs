@@ -954,7 +954,8 @@ async fn verify_trace_skill_promotion_inner(
     let administrative_verifier: bool = sqlx::query_scalar(
         r#"SELECT EXISTS(SELECT 1 FROM company_agents
                           WHERE company_id=$1 AND name=$2 AND status='active'
-                            AND lower(role) IN ('owner','admin'))"#,
+                            AND lower(role) IN ('owner','admin')
+                            AND adapter_type IS NULL)"#,
     )
     .bind(company_id)
     .bind(&verifier)
@@ -2953,6 +2954,143 @@ mod governance_adoption_tests {
         .await
         .unwrap();
         assert_eq!(stored, ("trusted body".into(), "manual".into()));
+    }
+
+    /// Review finding AG-3: the owner/admin rank exemption for trace-promotion
+    /// approval must exclude a model-backed agent even when its `role` reads
+    /// `admin`. Delegation enforcement is disabled here so the earlier
+    /// unscoped-bearer guard in `trace_governance_tx` does not itself refuse
+    /// an undelegated principal before this gate is reached; the verifier
+    /// holds no delegation for `company_os:trace_promotion`, so
+    /// `delegated_approval` stays false and only `administrative_verifier`
+    /// decides the outcome.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_model_backed_admin_cannot_verify_a_trace_promotion(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO companies(slug,display_name,metadata)
+               VALUES('trace-model-admin-verify','Trace model admin verify',
+                      '{"work_package_policy":{"enforce_delegation":false}}')
+               RETURNING id"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let trace_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_run_traces (company_id,actor,prompt_hash,outcome) VALUES ($1,'worker','model-admin-trace','error') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let promotion_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO trace_skill_promotions (company_id,trace_id,proposed_skill_slug) VALUES ($1,$2,'model-admin-reject-skill') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(trace_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'model-admin','admin','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let token = "hsm_trace_model_admin_verify_token";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'model-admin',$2,'test','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(token))
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type='claude_code' WHERE company_id=$1 AND name='model-admin'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-trace-model-admin-verify"),
+            Some(pool.clone()),
+        );
+
+        let error = verify_trace_skill_promotion(
+            State(state.clone()),
+            Path((company_id, promotion_id)),
+            headers.clone(),
+            Json(VerifyTraceSkillPromotionBody {
+                decision: "reject".into(),
+                verifier: Some("model-admin".into()),
+                notes: None,
+                require_re_run_success: Some(false),
+                regression_eval_run_id: None,
+            }),
+        )
+        .await
+        .expect_err("a model-backed admin carries no trace-promotion approval authority");
+        assert_eq!(error.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            error.1 .0["error"],
+            "trace promotion approval requires an owner/admin or an explicit delegated approval scope"
+        );
+
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM trace_skill_promotions WHERE id=$1")
+                .bind(promotion_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            status, "proposed",
+            "the refused decision must not mutate the promotion"
+        );
+        let refusal_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND subject_id=$2 AND action='trace_skill_promotion_refused' AND payload->'detail'->>'error'='trace promotion approval requires an owner/admin or an explicit delegated approval scope'",
+        )
+        .bind(company_id)
+        .bind(promotion_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            refusal_count, 1,
+            "the model-backed admin's refusal must be receipted"
+        );
+
+        // Positive control: strip the adapter wiring from the identical
+        // admin-titled principal and the same decision now clears the gate.
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let Json(rejected) = verify_trace_skill_promotion(
+            State(state),
+            Path((company_id, promotion_id)),
+            headers,
+            Json(VerifyTraceSkillPromotionBody {
+                decision: "reject".into(),
+                verifier: Some("model-admin".into()),
+                notes: None,
+                require_re_run_success: Some(false),
+                regression_eval_run_id: None,
+            }),
+        )
+        .await
+        .expect("a human admin without a model adapter clears the approval gate");
+        assert_eq!(rejected["status"], "rejected");
     }
 
     #[sqlx::test(migrations = "./migrations")]

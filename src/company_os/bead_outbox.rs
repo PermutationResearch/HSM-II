@@ -877,7 +877,7 @@ async fn require_operator(
         ));
     }
     let authorized: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
     )
     .bind(company_id)
     .bind(&principal)
@@ -1615,6 +1615,91 @@ mod tests {
         assert_eq!(detail["operation"]["id"], prepared.id.to_string());
         assert_eq!(detail["events"].as_array().unwrap().len(), 1);
         assert_eq!(detail["attempts"].as_array().unwrap().len(), 0);
+    }
+
+    /// AG-3: `role` on a model-backed agent is a job title, not authority.
+    /// An authenticated `admin`-titled agent wired to a model adapter is
+    /// refused by `require_operator` exactly like a worker would be, even
+    /// though the identical token setup for a human admin succeeds (see
+    /// `operator_queries_are_authenticated_bounded_and_tenant_scoped`).
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_model_backed_admin_cannot_query_operator_endpoints(pool: PgPool) {
+        use crate::company_os::work_package_governance::{
+            hash_principal_token, PRINCIPAL_TOKEN_HEADER,
+        };
+
+        let (company_id, _task_id) = seed(&pool, "bead-outbox-model-admin-query").await;
+        let admin_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents (company_id,name,role,status) VALUES ($1,'model-admin','admin','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_principal_tokens (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+             VALUES ($1,'model-admin',$2,'test','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(hash_principal_token("hsm_pt_outbox_model_admin"))
+        .bind(admin_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE company_agents SET adapter_type='claude_code' WHERE id=$1")
+            .bind(admin_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            PRINCIPAL_TOKEN_HEADER,
+            "hsm_pt_outbox_model_admin".parse().unwrap(),
+        );
+        let state = ConsoleState::new("/tmp/hsm-outbox-model-admin".into(), Some(pool.clone()));
+
+        let refused = get_operations(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Query(OutboxQuery {
+                status: None,
+                operation: None,
+                limit: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            refused.1 .0["error"],
+            "active owner/admin principal required"
+        );
+
+        // Positive control: stripping the adapter binding restores the same
+        // human-admin identity's access to the identical query, so the
+        // refusal above is caused by `adapter_type`, not by some other gap
+        // in this setup.
+        sqlx::query("UPDATE company_agents SET adapter_type=NULL WHERE id=$1")
+            .bind(admin_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let allowed = get_operations(
+            State(state),
+            Path(company_id),
+            headers,
+            Query(OutboxQuery {
+                status: None,
+                operation: None,
+                limit: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(allowed["principal"], "model-admin");
     }
 
     #[sqlx::test(migrations = "./migrations")]

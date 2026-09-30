@@ -1627,6 +1627,76 @@ async fn http_apply_rejects_a_forged_free_text_verifier(pool: PgPool) {
     );
 }
 
+/// AG-3: `role` on a model-backed agent is a job title, not authority.
+/// `seed_curation_admission` grants a `company_os:self_improvement`
+/// delegation regardless of role, which is enough to clear mutation
+/// admission for an `admin`-titled agent wired to a model adapter -- but
+/// `force` apply is a stricter, owner/admin-only decision that a delegation
+/// does not satisfy. The force-admin check runs before any proposal row is
+/// read, so a fabricated proposal id is enough to isolate this exact gate.
+#[sqlx::test(migrations = "./migrations")]
+async fn http_force_apply_refuses_a_model_backed_admin(pool: PgPool) {
+    let company_id = seed_company(&pool, "si-apply-model-admin").await;
+    let (headers, admission) = seed_curation_admission(&pool, company_id, "model-admin").await;
+    sqlx::query(
+        "UPDATE company_agents SET role='admin', adapter_type='claude_code' WHERE company_id=$1 AND name='model-admin'",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let state = ConsoleState::new(
+        std::path::PathBuf::from("/tmp/hsm-si-apply-model-admin"),
+        Some(pool.clone()),
+    );
+    let proposal_id = Uuid::new_v4();
+
+    let refused = post_apply_proposal(
+        State(state.clone()),
+        Path((company_id, proposal_id)),
+        headers.clone(),
+        Extension(admission.clone()),
+        Json(ApplyBody {
+            approved_by: Some("model-admin".to_string()),
+            force: Some(true),
+        }),
+    )
+    .await
+    .expect_err("a model-backed agent carries no owner/admin authority for force apply");
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        refused.1 .0["error"],
+        "force apply requires an authenticated owner/admin"
+    );
+
+    // Positive control: stripping the adapter binding clears this exact
+    // gate. The call still fails -- the proposal id is fabricated -- but
+    // with a different, later-stage refusal, proving the AG-3 gate
+    // specifically no longer blocks this identity once `adapter_type` is
+    // cleared.
+    sqlx::query(
+        "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let past_the_gate = post_apply_proposal(
+        State(state),
+        Path((company_id, proposal_id)),
+        headers,
+        Extension(admission),
+        Json(ApplyBody {
+            approved_by: Some("model-admin".to_string()),
+            force: Some(true),
+        }),
+    )
+    .await
+    .expect_err("the fabricated proposal id still does not exist");
+    assert_eq!(past_the_gate.0, StatusCode::NOT_FOUND);
+    assert_eq!(past_the_gate.1 .0["error"], "proposal not found");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn apply_refuses_legacy_pass_without_retained_evidence(pool: PgPool) {
     let company_id = seed_company(&pool, "si-apply-missing-bytes").await;

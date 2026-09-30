@@ -2,6 +2,56 @@
 
 use super::*;
 
+/// Review finding AG-3: `role` on a model-backed agent is a job title, not
+/// authority. An admin-titled agent wired to a model adapter needs the same
+/// separate `company_os:assignments` delegation the plain worker below
+/// needs, because `assignment_mutation_guard_tx`'s owner/admin bypass
+/// excludes model-backed agents.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_model_backed_admin_cannot_bypass_assignment_delegation(pool: PgPool) {
+    let (company_id, _) = test_company_and_task(&pool, "model-admin-assignment-scope").await;
+    let headers = governed_task_headers(&pool, company_id, "model-admin").await;
+    sqlx::query(
+        "UPDATE company_agents SET role='admin', adapter_type='claude_code' WHERE company_id=$1 AND name='model-admin'",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .expect("wire the admin-titled agent to a model adapter");
+    let state = ConsoleState::new(
+        std::path::PathBuf::from("/tmp/hsm-model-admin-assignment-scope"),
+        Some(pool.clone()),
+    );
+    let body = || CreateTaskBody {
+        title: "model-admin self-checkout".into(),
+        checked_out_by: Some("model-admin".into()),
+        actor: Some("model-admin".into()),
+        ..CreateTaskBody::default()
+    };
+
+    let refused = create_task_inner(state.clone(), company_id, headers.clone(), body())
+        .await
+        .expect_err("a model-backed admin carries no assignment bypass");
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    assert_eq!(refused.1["scope"], "company_os:assignments");
+
+    // Positive control: clearing the adapter wiring alone (no delegation
+    // change) restores the owner/admin bypass, isolating the guard as the
+    // only difference between refusal and success.
+    sqlx::query(
+        "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .expect("clear adapter wiring");
+    let created = create_task_inner(state, company_id, headers, body())
+        .await
+        .expect("a human-titled admin bypasses assignment delegation");
+    assert_eq!(created.0, StatusCode::CREATED);
+    assert_eq!(created.1["task"]["checked_out_by"], "model-admin");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn task_scope_alone_cannot_assign_work(pool: PgPool) {
     let (company_id, _) = test_company_and_task(&pool, "assignment-scope-required").await;

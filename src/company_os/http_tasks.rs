@@ -160,7 +160,7 @@ async fn assignment_mutation_guard_tx(
         task_governance.get("auth_mode").and_then(Value::as_str) == Some("principal_token");
     let is_owner_or_admin = if authenticated {
         sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
         )
         .bind(company_id)
         .bind(actor)
@@ -281,7 +281,7 @@ async fn require_human_task_authority_tx(
         ));
     }
     let is_owner_or_admin: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
     )
     .bind(company_id)
     .bind(actor)
@@ -5184,7 +5184,7 @@ async fn post_task_handoff(
         && actor != body.from_agent.trim()
     {
         let privileged: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND role IN ('owner','admin'))",
+            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND role IN ('owner','admin') AND adapter_type IS NULL)",
         )
         .bind(company_id)
         .bind(&actor)

@@ -432,7 +432,7 @@ async fn adopt_model(
             r#"SELECT EXISTS(
                  SELECT 1 FROM company_agents
                  WHERE company_id=$1 AND name=$2 AND status='active'
-                   AND lower(role) IN ('owner','admin')
+                   AND lower(role) IN ('owner','admin') AND adapter_type IS NULL
                )"#,
         )
         .bind(company_id)
@@ -1229,6 +1229,139 @@ mod tests {
             .await
             .expect("recommend");
         assert!(none.is_none(), "no model clears a 0.99 floor");
+    }
+
+    /// AG-3: `role` on a model-backed agent is a job title, not authority. A
+    /// `company_os:tools` delegation clears mutation admission for an
+    /// `admin`-titled agent wired to a model adapter (without it, revalidation
+    /// would refuse before this test ever reached the force-adoption check),
+    /// but `force` adoption is a stricter, owner/admin-only decision that a
+    /// delegation does not satisfy.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_model_backed_admin_cannot_force_adopt(pool: PgPool) {
+        let company_id = seed_company(&pool, "mg-force-model-admin").await;
+
+        let owner_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role) VALUES($1,'delegation-root','owner') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let admin_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,adapter_type) VALUES($1,'model-admin','admin','claude_code') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let token = "hsmp_mg_force_model_admin";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'model-admin',$2,'test','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(token))
+        .bind(admin_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        // A `company_os:tools` delegation clears mutation admission for this
+        // model-backed agent. Without it, `revalidate_mutation_admission_tx`
+        // would already refuse the request (its own owner/admin exemption
+        // also excludes model-backed agents) before this call ever reached
+        // the force-adoption check this test is about.
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'delegation-root','model-admin',$2,now()+interval '1 hour',
+                       'company_agent',$3,'company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::SCOPE_TOOLS)
+        .bind(owner_id)
+        .bind(admin_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let state = ConsoleState::new("/tmp/hsm-mg-force-model-admin".into(), Some(pool.clone()));
+
+        let refused = adopt_model(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "model-admin".to_string(),
+                platform_authority: false,
+            }),
+            Json(AdoptBody {
+                model_id: "anthropic/claude-3.5-haiku".to_string(),
+                baseline_model: None,
+                adopted_by: None,
+                force: Some(true),
+            }),
+        )
+        .await
+        .expect_err("a model-backed agent carries no owner/admin authority for force adoption");
+        assert_eq!(refused.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            refused.1 .0["error"],
+            "force adoption requires an authenticated owner/admin principal"
+        );
+        let adopted: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM company_active_model WHERE company_id=$1)",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            !adopted,
+            "a refused force-adoption must not write an active model"
+        );
+
+        // Positive control: stripping the adapter binding restores the same
+        // delegated identity's owner/admin standing. The identical forced
+        // adoption -- for a candidate with no eval evidence, which would
+        // otherwise be blocked -- now succeeds outright because `force` is
+        // honored once the actor clears the owner/admin check.
+        sqlx::query("UPDATE company_agents SET adapter_type=NULL WHERE id=$1")
+            .bind(admin_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let allowed = adopt_model(
+            State(state),
+            Path(company_id),
+            headers,
+            Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "model-admin".to_string(),
+                platform_authority: false,
+            }),
+            Json(AdoptBody {
+                model_id: "anthropic/claude-3.5-haiku".to_string(),
+                baseline_model: None,
+                adopted_by: None,
+                force: Some(true),
+            }),
+        )
+        .await
+        .expect("a human-equivalent admin may force adoption")
+        .0;
+        assert_eq!(allowed["ok"], true);
+        assert_eq!(allowed["forced"], true);
+        let active = resolve_runtime_model(&pool, company_id)
+            .await
+            .expect("resolve");
+        assert_eq!(active.as_deref(), Some("anthropic/claude-3.5-haiku"));
     }
 
     #[sqlx::test(migrations = "./migrations")]

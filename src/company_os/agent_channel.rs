@@ -2156,7 +2156,7 @@ async fn require_authenticated_moderator_tx(
         ));
     }
     let is_admin: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
     )
     .bind(company_id)
     .bind(&actor)
@@ -2375,7 +2375,7 @@ async fn post_member(
                AND (c.created_by=$3 OR EXISTS(
                  SELECT 1 FROM company_agents a
                  WHERE a.company_id=$1 AND a.name=$3 AND a.status='active'
-                   AND lower(a.role) IN ('owner','admin')
+                   AND lower(a.role) IN ('owner','admin') AND a.adapter_type IS NULL
                )))"#,
     )
     .bind(company_id)
@@ -3633,6 +3633,148 @@ mod tests {
         assert_eq!(hidden_presence.0, StatusCode::CONFLICT);
     }
 
+    /// Review finding AG-3: `role` on a model-backed agent is a job title,
+    /// not authority. Unlike `alice` (the channel creator) above, this
+    /// admin-titled agent is wired to a model adapter and is deliberately
+    /// NOT the creator, so any success here can only come from the
+    /// owner/admin clause — which the guard must refuse.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_model_backed_admin_cannot_add_a_channel_member(pool: PgPool) {
+        use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
+
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named("model-admin-membership".into()),
+            "alice",
+        )
+        .await
+        .expect("channel");
+
+        let model_admin_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'model-admin','admin','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("model-backed admin agent");
+        let model_admin_token = "hsmp_channel_model_admin_membership";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'model-admin',$2,'test','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(hash_principal_token(model_admin_token))
+        .bind(model_admin_id)
+        .execute(&pool)
+        .await
+        .expect("principal token");
+        // tbh.1 fail-closed default: a live token is not authority on its
+        // own; the admission layer still needs company_os:tasks delegated —
+        // deliberately unrelated to the owner/admin authorization clause
+        // this test targets.
+        let grantor_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'delegation-root','owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active', role='owner' RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("grantor");
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'delegation-root','model-admin',$2,now()+interval '1 hour',
+                       'company_agent',$3,'company_agent',$4)
+               ON CONFLICT DO NOTHING"#,
+        )
+        .bind(company_id)
+        .bind(SCOPE_TASKS)
+        .bind(grantor_id)
+        .bind(model_admin_id)
+        .execute(&pool)
+        .await
+        .expect("delegation");
+
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type='claude_code' WHERE company_id=$1 AND name='model-admin'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("wire the admin-titled agent to a model adapter");
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            PRINCIPAL_TOKEN_HEADER,
+            model_admin_token.parse().expect("header"),
+        );
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-channel-model-admin-membership"),
+            Some(pool.clone()),
+        );
+
+        let refused = post_member(
+            State(state.clone()),
+            Path((company_id, channel.id)),
+            headers.clone(),
+            Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "model-admin".into(),
+                platform_authority: false,
+            }),
+            Json(MemberBody {
+                principal: "eve".into(),
+                principal_kind: None,
+            }),
+        )
+        .await
+        .expect_err("a model-backed admin carries no add-member authority");
+        assert_eq!(refused.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            refused.1["error"],
+            "named-channel creator or active owner/admin required"
+        );
+        assert_eq!(
+            receipt_count(&pool, company_id, MEMBERSHIP_RECEIPT_ACTION).await,
+            0,
+            "the refused add leaves no membership receipt"
+        );
+
+        // Positive control: clearing the adapter wiring turns this into the
+        // exact "owner adds member" success proved above, isolating the
+        // guard as the only difference.
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("clear adapter wiring");
+
+        let (allowed, _) = post_member(
+            State(state),
+            Path((company_id, channel.id)),
+            headers,
+            Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "model-admin".into(),
+                platform_authority: false,
+            }),
+            Json(MemberBody {
+                principal: "eve".into(),
+                principal_kind: None,
+            }),
+        )
+        .await
+        .expect("a human-titled admin may add a channel member");
+        assert_eq!(allowed, StatusCode::CREATED);
+        assert_eq!(
+            receipt_count(&pool, company_id, MEMBERSHIP_RECEIPT_ACTION).await,
+            1
+        );
+    }
+
     #[sqlx::test(migrations = "./migrations")]
     async fn queue_cap_refuses_before_receipt_or_sequence_promotion(pool: PgPool) {
         let company_id = company(&pool).await;
@@ -4814,6 +4956,94 @@ mod tests {
         .expect("authenticated owner reads visibility ledger");
         assert_eq!(ledger["entries"][0]["message_id"], json!(message.id));
         assert!(ledger["entries"][0].get("body").is_none());
+    }
+
+    /// Review finding AG-3: `role` on a model-backed agent is a job title,
+    /// not authority. An admin-titled agent wired to a model adapter is
+    /// refused moderation-ledger authority exactly like the unauthenticated
+    /// and worker cases above.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_model_backed_admin_cannot_read_the_moderation_ledger(pool: PgPool) {
+        use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
+
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named("model-admin-moderation".into()),
+            "alice",
+        )
+        .await
+        .expect("channel");
+        let model_admin_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'model-admin','admin','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("model-backed admin agent");
+        let model_admin_token = "hsmp_channel_model_admin_moderation";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'model-admin',$2,'test','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(hash_principal_token(model_admin_token))
+        .bind(model_admin_id)
+        .execute(&pool)
+        .await
+        .expect("principal token");
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type='claude_code' WHERE company_id=$1 AND name='model-admin'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("wire the admin-titled agent to a model adapter");
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            PRINCIPAL_TOKEN_HEADER,
+            model_admin_token.parse().expect("header"),
+        );
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-channel-model-admin-moderation"),
+            Some(pool.clone()),
+        );
+
+        let refused = get_moderation_ledger(
+            State(state.clone()),
+            Path((company_id, channel.id)),
+            Query(ModerationLedgerQuery { limit: None }),
+            headers.clone(),
+        )
+        .await
+        .expect_err("a model-backed admin carries no moderation authority");
+        assert_eq!(refused.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            refused.1["error"],
+            "active owner/admin principal required for channel moderation"
+        );
+
+        // Positive control: clearing the adapter wiring alone restores this
+        // admin-titled agent's moderation authority, isolating the guard as
+        // the only difference between refusal and success.
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("clear adapter wiring");
+
+        let allowed = get_moderation_ledger(
+            State(state),
+            Path((company_id, channel.id)),
+            Query(ModerationLedgerQuery { limit: None }),
+            headers,
+        )
+        .await
+        .expect("a human-titled admin may read the moderation ledger");
+        assert_eq!(allowed.0["entries"], json!([]));
     }
 
     #[sqlx::test(migrations = "./migrations")]

@@ -2190,7 +2190,7 @@ async fn patch_work_package_policy(
     // Resolve the admin's registry id rather than just asserting the boolean:
     // the definer routine re-checks owner/admin standing itself, so the
     // identity has to travel with the request.
-    let actor_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin')")
+    let actor_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL")
         .bind(company_id).bind(&actor).fetch_optional(&mut *tx).await.map_err(|e| db_err("work_package_api.policy.admin", e))?;
     let Some(actor_id) = actor_id else {
         return Err((
@@ -3370,7 +3370,7 @@ async fn patch_delegation_expiry_warning_window(
     let (actor, auth) =
         work_package_admin_principal_tx(&mut tx, company_id, &headers, &claimed).await?;
     let actor_id: Uuid = sqlx::query_scalar(
-        "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin')",
+        "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL",
     )
     .bind(company_id)
     .bind(&actor)
