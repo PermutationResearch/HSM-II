@@ -668,6 +668,13 @@ pub(crate) fn compose_console(
     } = public;
     let app = console
         .merge(auth.0)
+        // Reads that present a principal token must authenticate it for the
+        // one company they address; mutation admission does the same for
+        // writes.
+        .layer(from_fn_with_state(
+            state.clone(),
+            crate::company_os::require_presented_principal,
+        ))
         .layer(from_fn_with_state(
             state.clone(),
             crate::company_os::require_company_mutation_admission,

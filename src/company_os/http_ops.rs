@@ -98,7 +98,10 @@ fn configured_company_api_transport_token() -> Option<String> {
         })
 }
 
-fn require_company_api_transport(headers: &HeaderMap, path: &str) -> Result<(), StatusCode> {
+pub(super) fn require_company_api_transport(
+    headers: &HeaderMap,
+    path: &str,
+) -> Result<(), StatusCode> {
     let explicit_test_no_auth = [
         "HSM_COMPANY_API_ALLOW_NO_AUTH",
         "HSM_COMPANY_OS_TEST_ALLOW_NO_AUTH",
@@ -2930,6 +2933,24 @@ async fn automation_tick(pool: &PgPool, state: &ConsoleState) -> Result<(), sqlx
             "leaseless-run reconciliation failed: {e}"
         ),
     }
+    match super::interrupted_effects::reconcile_interrupted_prepared_effects(
+        pool,
+        super::interrupted_effects::INTERRUPTED_EFFECT_STALE_SECONDS,
+        20,
+    )
+    .await
+    {
+        Ok(0) => {}
+        Ok(reconciled) => tracing::warn!(
+            target: "hsm_company_automation",
+            reconciled,
+            "prepared tool effects that never settled were classified for reconciliation"
+        ),
+        Err(e) => tracing::warn!(
+            target: "hsm_company_automation",
+            "interrupted-effect reconciliation failed: {e}"
+        ),
+    }
     match super::subagent_delegation::reconcile_terminal_bound_subagent_spawns(pool, 20).await {
         Ok(0) => {}
         Ok(reconciled) => tracing::warn!(
@@ -4549,7 +4570,68 @@ async fn record_automation_job_failure(
     tx.commit().await
 }
 
+/// Age after which a claimed automation job that never settled is reclaimed.
+///
+/// A claim is `pending -> running` with no lease, and only the claiming tick
+/// moves a job out of `running`. A crash mid-job therefore left it `running`
+/// forever, and its unique idempotency key blocked re-enqueueing it, so an
+/// SLA escalation could silently never fire (2026-09-30 teardown, S-4). Ticks
+/// run one at a time per process, so a process never reclaims its own live
+/// job; the window only has to outlast a job on another replica.
+const AUTOMATION_JOB_RUNNING_STALE_SECONDS: i64 = 2 * 3_600;
+
+/// Return automation jobs stuck in `running` past the stale window to the
+/// normal failure path: a retry with backoff, or a dead letter once attempts
+/// are exhausted. The interrupted run counts as an attempt, so a job that
+/// crashes the process every time still ends in the dead-letter table.
+async fn reclaim_stale_automation_jobs(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let stale = sqlx::query_as::<_, (Uuid, Uuid, String, SqlxJson<Value>, i32, i32)>(
+        r#"SELECT id, company_id, kind, payload, attempts, max_attempts
+           FROM automation_jobs
+           WHERE status = 'running'
+             AND updated_at + make_interval(secs => $1::double precision) < NOW()
+           ORDER BY updated_at ASC
+           LIMIT 20"#,
+    )
+    .bind(AUTOMATION_JOB_RUNNING_STALE_SECONDS)
+    .fetch_all(pool)
+    .await?;
+    let mut reclaimed = 0_u64;
+    for (job_id, company_id, kind, payload, attempts, max_attempts) in stale {
+        match record_automation_job_failure(
+            pool,
+            job_id,
+            company_id,
+            &kind,
+            &payload.0,
+            attempts + 1,
+            max_attempts,
+            "automation job stopped while running and was reclaimed",
+        )
+        .await
+        {
+            Ok(()) => reclaimed += 1,
+            // Settled between the scan and the write.
+            Err(sqlx::Error::RowNotFound) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(reclaimed)
+}
+
 async fn process_due_automation_jobs(pool: &PgPool) -> Result<(), sqlx::Error> {
+    match reclaim_stale_automation_jobs(pool).await {
+        Ok(0) => {}
+        Ok(reclaimed) => tracing::warn!(
+            target: "hsm_company_automation",
+            reclaimed,
+            "automation jobs stuck in running were reclaimed"
+        ),
+        Err(error) => tracing::warn!(
+            target: "hsm_company_automation",
+            "automation job reclaim failed: {error}"
+        ),
+    }
     let jobs = sqlx::query_as::<_, (Uuid, Uuid, String, SqlxJson<Value>, i32, i32)>(
         r#"SELECT id, company_id, kind, payload, attempts, max_attempts
            FROM automation_jobs

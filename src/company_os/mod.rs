@@ -229,6 +229,7 @@ mod human_access;
 pub mod identity;
 pub(crate) mod intelligence_operator;
 pub mod intelligence_signals;
+mod interrupted_effects;
 pub(crate) mod investor_demo;
 pub mod ledger_checkpoints;
 pub mod markdown_toc;
@@ -270,6 +271,7 @@ pub mod paperclip_sync;
 mod patch_registry;
 mod pdf_text;
 pub(crate) mod pre_write_guardrails;
+mod principal_presentation;
 pub mod production_readiness;
 mod promotion_gates;
 mod promotion_registry;
@@ -432,6 +434,7 @@ pub use daemon_scheduler::start_daemon_scheduler;
 pub use execution_controller::start_execution_controller_supervisor;
 pub(crate) use http_api::require_company_api_auth;
 pub(crate) use http_api::require_company_mutation_admission;
+pub(crate) use principal_presentation::require_presented_principal;
 pub(super) use http_api::{build_llm_vision_alignment_addon, derive_issue_key_prefix};
 pub use http_api::{
     router, start_automation_worker, start_native_worker_reclaimer, start_oauth_refresh_worker,

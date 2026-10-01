@@ -21,8 +21,21 @@ In the Company's MCP registry, add a server with these fields:
 | Protocol version | `2025-06-18` |
 | Optional environment reference | `SOLANA_RPC_URL` |
 
+A company cannot launch a stdio server the host operator has not listed.
+Before registering, the operator adds the exact command line to
+`HSM_MCP_STDIO_ALLOWED` in the Company OS runtime environment, as a JSON array
+of argv arrays, then restarts the runtime:
+
+```bash
+HSM_MCP_STDIO_ALLOWED='[["node","/absolute/path/to/scripts/solana-readonly-mcp.mjs"]]'
+```
+
+The match is exact, argument for argument. Any other command or argument is
+refused with `mcp_stdio_launch_not_allowlisted`.
+
 The registry records a connector descriptor digest and starts the connector
-untrusted. Review that exact digest, trust the connector, connect, discover its tools, and promote
+untrusted. Review that exact digest and have a principal other than the one
+that registered it trust the connector. Then connect, discover its tools, and promote
 each desired tool as `read_only`. The tool names are
 `solana_wallet_balances`, `solana_recent_signatures`, and
 `solana_transaction`. The registry's normal admission and receipt path then
@@ -33,9 +46,12 @@ pin the deployed checkout or copy the script to an immutable installation and
 review source updates before replacing it.
 
 The default RPC is `https://api.mainnet-beta.solana.com`. For reliable
-production reads, set `SOLANA_RPC_URL` to an approved RPC endpoint in the
-Company OS runtime environment and add the variable name to `env_refs`. The
-registry stores only the variable name. The RPC provider sees queried public
+production reads, add `SOLANA_RPC_URL` to `env_refs` and set the value in the
+Company OS runtime environment under the company's namespace:
+`COMPANY_<company id, 32 uppercase hex digits without hyphens>_SOLANA_RPC_URL`.
+The server process still receives it as `SOLANA_RPC_URL`. One runtime
+environment serves every company, so a company's references resolve only
+inside its own namespace. The registry stores only the variable name. The RPC provider sees queried public
 addresses; choose one consistent with the company's data policy.
 
 ## Evidence boundary

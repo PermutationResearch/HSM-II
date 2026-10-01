@@ -4924,41 +4924,96 @@ async fn run_admitted_agent_chat(
     bearer_sha: Option<String>,
     expected_binding: Option<(HostModelBinding, Uuid)>,
 ) -> axum::response::Response {
-    let Some(pool) = st.company_db.as_ref() else {
+    let Some(pool) = st.company_db.clone() else {
         return no_db().into_response();
     };
+    let settle_pool = pool.clone();
+    let st = st.clone();
     let run_id = Uuid::new_v4();
-    let receipt_actor = actor.clone();
-    let result = run_admitted_agent_chat_inner(
-        st,
-        pool,
-        company_id,
-        thread_id,
-        run_id,
-        actor,
-        turn_context,
-        body,
-        &mut message,
-        bearer_sha,
-        expected_binding,
-    )
-    .await;
-    if !result.status().is_success() {
-        // release() refuses to replay an input already owned by a dispatch.
-        let _ = super::agent_chat_queue::release(pool, company_id, thread_id, run_id).await;
-        super::http_worker::record_governance_refusal(
-            st,
+    // A client disconnect drops this handler's future. The turn runs on its
+    // own task so that drop cannot cancel it between claiming the thread and
+    // settling the run; a cancelled turn left the thread refusing every new
+    // turn until the leaseless-run reconciler cancelled the run, a day later
+    // by default (2026-09-30 teardown, S-3).
+    let turn = tokio::spawn(async move {
+        let receipt_actor = actor.clone();
+        let result = run_admitted_agent_chat_inner(
+            &st,
+            &pool,
             company_id,
-            &receipt_actor,
-            "agent_chat_dispatch_refused",
-            "chat_thread",
-            thread_id.to_string(),
-            result.status(),
-            &json!({"error":"agent_chat_turn_failed", "run_id":run_id, "thread_id":thread_id}),
+            thread_id,
+            run_id,
+            actor,
+            turn_context,
+            body,
+            &mut message,
+            bearer_sha,
+            expected_binding,
         )
         .await;
+        if !result.status().is_success() {
+            // release() refuses to replay an input already owned by a dispatch.
+            let _ = super::agent_chat_queue::release(&pool, company_id, thread_id, run_id).await;
+            super::http_worker::record_governance_refusal(
+                &st,
+                company_id,
+                &receipt_actor,
+                "agent_chat_dispatch_refused",
+                "chat_thread",
+                thread_id.to_string(),
+                result.status(),
+                &json!({"error":"agent_chat_turn_failed", "run_id":run_id, "thread_id":thread_id}),
+            )
+            .await;
+        }
+        result
+    });
+    match turn.await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::error!(
+                %company_id,
+                %thread_id,
+                %run_id,
+                %error,
+                "AgentChat turn task ended without a response"
+            );
+            // A panic skipped the turn's own settlement. Settle the run if it
+            // was opened (RowNotFound means it never was, or already settled)
+            // and release the claim so the thread accepts the next turn.
+            match super::prompt_receipts::settle_agent_chat_run(
+                &settle_pool,
+                company_id,
+                run_id,
+                "error",
+            )
+            .await
+            {
+                Ok(()) | Err(sqlx::Error::RowNotFound) => {}
+                Err(settle_error) => tracing::error!(
+                    %company_id,
+                    %run_id,
+                    error = %settle_error,
+                    "AgentChat run could not be settled after its task ended"
+                ),
+            }
+            if let Err(release_error) =
+                super::agent_chat_queue::release(&settle_pool, company_id, thread_id, run_id).await
+            {
+                tracing::error!(
+                    %company_id,
+                    %run_id,
+                    error = %release_error,
+                    "AgentChat claim could not be released after its task ended"
+                );
+            }
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"agent_chat_turn_failed", "run_id":run_id, "thread_id":thread_id})),
+            )
+                .into_response()
+        }
     }
-    result
 }
 
 async fn run_admitted_agent_chat_inner(
