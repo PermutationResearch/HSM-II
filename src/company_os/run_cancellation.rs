@@ -172,6 +172,35 @@ pub(crate) async fn inherit_parent_cancel_tx(
     Ok(stamped.is_some())
 }
 
+/// How often a lane without a lease heartbeat re-reads its durable cancel row.
+pub(crate) const DURABLE_CANCEL_POLL: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Resolve once `run_id` carries a durable cancel request. For lanes that have
+/// no lease heartbeat (AgentChat), this is how a per-run interrupt, an agent
+/// pause, or the company kill switch reaches the live turn, on any host. A
+/// read error is retried on the next poll rather than treated as a cancel.
+pub(crate) async fn durable_cancel_requested(pool: sqlx::PgPool, company_id: Uuid, run_id: Uuid) {
+    let mut interval = tokio::time::interval(DURABLE_CANCEL_POLL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        let requested: Result<Option<bool>, sqlx::Error> = sqlx::query_scalar(
+            "SELECT cancel_requested_at IS NOT NULL FROM agent_runs WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .fetch_optional(&pool)
+        .await;
+        match requested {
+            Ok(Some(true)) => return,
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%company_id, %run_id, %error, "durable cancel poll failed; retrying");
+            }
+        }
+    }
+}
+
 /// Best-effort in-process delivery after the stamping transaction commits.
 /// The durable row stays authoritative; a run with no live session on this
 /// host is reached by its lease heartbeat instead.

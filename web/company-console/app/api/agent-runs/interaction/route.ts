@@ -110,15 +110,21 @@ export async function POST(req: NextRequest) {
         ? pendingApproval.approval_key
         : resumeToken;
       if (approvalKey) {
-        await fetchExpectOk(`${UPSTREAM}/api/approvals/decide`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            key: approvalKey,
-            outcome: action === "reject" ? "deny" : "allow",
-            actor: "operator_interaction",
-          }),
-        }, "approval decision");
+        // hsm_console decides approvals on the company-scoped tool-call
+        // approval route; the legacy /api/approvals/decide exists only on
+        // hsm-api and personal_agent, so this button 404'd against Company OS.
+        await fetchExpectOk(
+          `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tool-call-approvals/decision`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              approval_key: approvalKey,
+              decision: action === "reject" ? "reject" : "approve",
+            }),
+          },
+          "approval decision",
+        );
       }
     } else if (kind === "elicitation") {
       const elicitationAction = action === "reject" ? "decline" : "accept";

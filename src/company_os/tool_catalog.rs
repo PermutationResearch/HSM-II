@@ -2791,7 +2791,12 @@ mod tests {
         let pending = prepare("send-1")
             .await
             .expect_err("an external mutation without a human decision must not run");
-        assert_eq!(pending.0, StatusCode::PRECONDITION_REQUIRED, "{:?}", pending.1);
+        assert_eq!(
+            pending.0,
+            StatusCode::PRECONDITION_REQUIRED,
+            "{:?}",
+            pending.1
+        );
         assert_eq!(pending.1 .0["code"], "external_effect_approval_required");
         assert_eq!(executions().await, 0, "no claim before a human decides");
         let approval_key = pending.1 .0["approval_key"].as_str().unwrap().to_string();

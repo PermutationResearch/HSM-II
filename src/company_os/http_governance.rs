@@ -66,6 +66,30 @@ struct ListGovernanceQuery {
     action: Option<String>,
     subject_id: Option<String>,
     limit: Option<i64>,
+    /// Keyset cursor from a previous page's `next_before`
+    /// (`<created_at>|<id>`); returns strictly older events.
+    before: Option<String>,
+}
+
+/// Parse a `next_before` cursor into its (created_at, id) key.
+fn parse_before_cursor(
+    cursor: Option<&str>,
+) -> Result<Option<(chrono::DateTime<chrono::Utc>, Uuid)>, (StatusCode, Json<Value>)> {
+    let Some(cursor) = cursor.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let invalid = || {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"before must be a next_before cursor from a previous page"})),
+        )
+    };
+    let (at, id) = cursor.rsplit_once('|').ok_or_else(invalid)?;
+    let at = chrono::DateTime::parse_from_rfc3339(at)
+        .map_err(|_| invalid())?
+        .with_timezone(&chrono::Utc);
+    let id = Uuid::parse_str(id).map_err(|_| invalid())?;
+    Ok(Some((at, id)))
 }
 
 async fn list_governance(
@@ -93,18 +117,25 @@ async fn list_governance(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
+    let before = parse_before_cursor(query.before.as_deref())?;
+    // Keyset paging over (created_at, id): an auditor can walk the whole
+    // ledger page by page instead of seeing only the newest 200 events.
     let rows = sqlx::query_as::<_, GovRow>(
-        r#"SELECT id, actor, action, subject_type, subject_id, payload, origin, created_at::text
+        r#"SELECT id, actor, action, subject_type, subject_id, payload, origin,
+                  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at
            FROM governance_events
            WHERE company_id = $1
              AND ($2::text IS NULL OR action = $2)
              AND ($3::text IS NULL OR subject_id = $3)
+             AND ($5::timestamptz IS NULL OR (created_at, id) < ($5, $6))
            ORDER BY created_at DESC, id DESC LIMIT $4"#,
     )
     .bind(company_id)
     .bind(action)
     .bind(subject_id)
     .bind(limit)
+    .bind(before.map(|(at, _)| at))
+    .bind(before.map(|(_, id)| id))
     .fetch_all(pool)
     .await
     .map_err(|e| {
@@ -113,8 +144,15 @@ async fn list_governance(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    let next_before = (rows.len() as i64 == limit)
+        .then(|| {
+            rows.last()
+                .map(|row| format!("{}|{}", row.created_at, row.id))
+        })
+        .flatten();
     Ok(Json(json!({
         "events": rows,
+        "next_before": next_before,
         "filters": {"action": action, "subject_id": subject_id, "limit": limit},
     })))
 }

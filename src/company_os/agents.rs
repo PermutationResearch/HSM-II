@@ -1577,7 +1577,7 @@ pub(super) async fn flag_agent_malfunction(
         .map_err(|error| db_err("flag agent malfunction", error))?;
     let (actor, governance) =
         authorize_agent_lifecycle_tx(&mut tx, &headers, &admission, company_id).await?;
-    let response = super::agent_oversight::flag_malfunction_tx(
+    let mut response = super::agent_oversight::flag_malfunction_tx(
         &mut tx,
         company_id,
         agent_id,
@@ -1586,9 +1586,22 @@ pub(super) async fn flag_agent_malfunction(
         &reason,
     )
     .await?;
+    // Suspension denies new authority; it must also stop work already in
+    // flight, or a malfunctioning agent keeps calling its model (and spending)
+    // until each turn times out.
+    let cancelled_run_ids = super::run_cancellation::request_cancel_tx(
+        &mut tx,
+        company_id,
+        super::run_cancellation::LiveRunSelector::Agent(agent_id),
+        &actor,
+    )
+    .await
+    .map_err(|error| db_err("flag agent malfunction", error))?;
     tx.commit()
         .await
         .map_err(|error| db_err("flag agent malfunction", error))?;
+    super::run_cancellation::deliver_live_cancel(company_id, &cancelled_run_ids);
+    response["cancelled_run_ids"] = json!(cancelled_run_ids);
     Ok(Json(response))
 }
 

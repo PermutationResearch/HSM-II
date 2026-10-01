@@ -338,17 +338,12 @@ async fn post_company_runtime_chat_completion(
             ));
         }
     }
-    let llm_permit = st
-        .llm_gateway_run_sem
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|_| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "error": "too many concurrent LLM gateway runs; retry shortly" })),
-            )
-        })?;
+    let llm_permit = st.acquire_llm_permit().await.ok_or_else(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "too many concurrent LLM gateway runs; retry shortly" })),
+        )
+    })?;
     let run_id = Uuid::new_v4();
     super::prompt_receipts::start_runtime_chat_run(
         pool,
@@ -5191,9 +5186,9 @@ async fn run_admitted_agent_chat_inner(
         )
             .into_response();
     }
-    let _llm_permit = match st.llm_gateway_run_sem.clone().acquire_owned().await {
-        Ok(p) => p,
-        Err(_) => {
+    let _llm_permit = match st.acquire_llm_permit().await {
+        Some(p) => p,
+        None => {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(json!({
@@ -5514,6 +5509,19 @@ async fn run_admitted_agent_chat_inner(
         .microcompaction(hsm_agent_context::MicrocompactionPolicy::default());
 
         let timeout = std::time::Duration::from_secs(operator_worker_timeout_secs());
+        // The turn ends at its timeout or when its run is cancelled, whichever
+        // comes first. Chat has no lease heartbeat, so it watches its own
+        // durable cancel row; that is how an interrupt, an agent pause, or the
+        // company kill switch reaches a turn already in flight.
+        let cancel_watch = {
+            let pool = pool.clone();
+            async move {
+                tokio::select! {
+                    _ = tokio::time::sleep(timeout) => {}
+                    _ = super::run_cancellation::durable_cancel_requested(pool, company_id, run_id) => {}
+                }
+            }
+        };
         self::model_gateway::with_company_llm_scope(
             gateway,
             super::model_gateway::with_host_model_binding(host_model_binding.clone(), async move {
@@ -5524,7 +5532,7 @@ async fn run_admitted_agent_chat_inner(
                 )
                 .map_err(|error| error.to_string())?;
                 match runtime
-                    .run_turn_with_cancel(prompt, |_| Ok(()), tokio::time::sleep(timeout))
+                    .run_turn_with_cancel(prompt, |_| Ok(()), cancel_watch)
                     .await
                     .map_err(|error| error.to_string())?
                 {
@@ -5970,17 +5978,12 @@ async fn run_news_digest(
         // the kill switch apply against the sealed run, and the executor
         // resolves the exact host model binding minted above instead of any
         // ambient default.
-        let _llm_permit = st
-            .llm_gateway_run_sem
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| {
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({ "error": "too many concurrent LLM gateway runs; retry shortly" })),
-                )
-            })?;
+        let _llm_permit = st.acquire_llm_permit().await.ok_or_else(|| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "too many concurrent LLM gateway runs; retry shortly" })),
+            )
+        })?;
         let gateway = self::model_gateway::enter_company_llm_scope(
             &pool,
             st.company_db_executor.as_ref(),

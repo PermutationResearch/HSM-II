@@ -552,6 +552,28 @@ async fn revalidate_mutation_principal_tx(
     Ok((actor, governance))
 }
 
+fn mutation_path_is_membership_self_service(path: &str) -> bool {
+    path.contains("/human-access/") || path.starts_with("/api/company/cli-auth/")
+}
+
+/// True when the token authenticates a human membership whose role is viewer.
+async fn principal_token_is_viewer_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    principal_token_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS(
+             SELECT 1 FROM company_principal_tokens token
+               JOIN company_human_memberships membership
+                 ON membership.company_id=token.company_id AND membership.id=token.principal_id
+              WHERE token.id=$1 AND token.principal_kind='human_membership'
+                AND membership.role='viewer')"#,
+    )
+    .bind(principal_token_id)
+    .fetch_one(&mut **tx)
+    .await
+}
+
 fn is_company_mutation(method: &Method, path: &str) -> bool {
     matches!(
         *method,
@@ -2303,6 +2325,23 @@ async fn admit_company_mutation_guard(
             Json(json!({ "error": "principal token identity changed during admission" })),
         ));
     }
+    // A viewer (board member, investor, auditor) reads; it never mutates.
+    // Enforced here, once, rather than by each resolver remembering to leave
+    // `viewer` out of its role list. Membership self-service (invitations,
+    // devices, CLI sessions) keeps its own role checks.
+    if !mutation_path_is_membership_self_service(path)
+        && principal_token_is_viewer_tx(&mut tx, principal_token_id)
+            .await
+            .map_err(|error| db_err("mutation admission", error))?
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "a viewer membership is read-only and cannot change company state",
+                "code": "viewer_read_only",
+            })),
+        ));
+    }
     let governance = super::work_package_governance::governance_context_preflight_tx(
         &mut tx,
         company_id,
@@ -3525,6 +3564,9 @@ async fn reclaim_expired_native_worker_runs(
         let body = super::http_worker::ExecuteTaskWorkerBody {
             actor: Some(candidate.actor.clone()),
             risk_level: Some("high".to_string()),
+            // Unattended work at high risk is exactly the work no human
+            // reads before it lands, so it gets the independent review pass.
+            ralph_iterations: Some(UNATTENDED_REVIEW_ITERATIONS),
             resume_if_stale: true,
             ..Default::default()
         };
@@ -3817,6 +3859,11 @@ async fn note_native_worker_reclaim_refusal(
     Ok(ReclaimRefusalOutcome::DeadLettered)
 }
 
+/// Review iterations for scheduler- and recovery-dispatched runs. They are
+/// dispatched at `risk_level: "high"` with no human watching, and the request
+/// default (`None`) skipped the reviewer entirely.
+const UNATTENDED_REVIEW_ITERATIONS: u8 = 1;
+
 /// Dispatch newly eligible unattended work through the canonical native
 /// execute-worker lane. This creates a renewable lease, stable run/session,
 /// generation-fenced receipts, and the private recovery journal. Historical
@@ -3836,9 +3883,19 @@ async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleSt
         .map(|value| value.clamp(1, 20))
         .unwrap_or(3);
     let sql = format!(
-        r#"SELECT t.id AS task_id,
+        // Fair share: rank eligible tasks within each company, then fill the
+        // global batch round-robin by that rank. A single company's
+        // high-priority backlog can no longer take every slot on every tick.
+        r#"WITH eligible AS (
+           SELECT t.id AS task_id,
                   t.company_id,
-                  assignment.actor
+                  assignment.actor,
+                  t.priority,
+                  t.updated_at,
+                  row_number() OVER (
+                    PARTITION BY t.company_id
+                    ORDER BY t.priority DESC, t.updated_at ASC, t.id ASC
+                  ) AS company_rank
            FROM tasks t
            CROSS JOIN LATERAL (
              SELECT COALESCE(
@@ -3909,7 +3966,10 @@ async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleSt
              ) < $2
              AND {dependency_gate}
              AND {external_claim_gate}
-           ORDER BY t.priority DESC, t.updated_at ASC, t.id ASC
+           )
+           SELECT task_id, company_id, actor
+           FROM eligible
+           ORDER BY company_rank ASC, priority DESC, updated_at ASC, task_id ASC
            LIMIT $1"#,
         dependency_gate = super::task_admission::FRONTIER_DEPENDENCY_GATE_SQL,
         external_claim_gate = super::task_admission::EXTERNAL_CLAIM_SETTLED_GATE_SQL,
@@ -3932,6 +3992,7 @@ async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleSt
             actor: Some(candidate.actor.clone()),
             skill_slug: Some("operator-chat".to_string()),
             risk_level: Some("high".to_string()),
+            ralph_iterations: Some(UNATTENDED_REVIEW_ITERATIONS),
             resume_if_stale: false,
             ..Default::default()
         };

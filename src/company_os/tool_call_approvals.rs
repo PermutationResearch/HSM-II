@@ -601,9 +601,17 @@ mod tests {
         .await
         .expect("seed model-backed agent");
         let run_id = Uuid::new_v4();
-        admit_tool_call(&pool, company_id, run_id, None, KEY, "send_email", "tool=send_email")
-            .await
-            .expect("admit");
+        admit_tool_call(
+            &pool,
+            company_id,
+            run_id,
+            None,
+            KEY,
+            "send_email",
+            "tool=send_email",
+        )
+        .await
+        .expect("admit");
 
         for agent in ["sales-bot", "run:00000000-0000-0000-0000-000000000099"] {
             let refused = decide(&pool, company_id, agent, "approve").await;
@@ -621,7 +629,10 @@ mod tests {
         .fetch_one(&pool)
         .await
         .expect("load request");
-        assert_eq!(still_pending, "pending", "a refused decider decides nothing");
+        assert_eq!(
+            still_pending, "pending",
+            "a refused decider decides nothing"
+        );
 
         decide(&pool, company_id, "operator:alice", "approve")
             .await
@@ -722,7 +733,10 @@ mod tests {
         .fetch_one(&pool)
         .await
         .expect("refusal receipt");
-        assert_eq!(receipt, super::super::agent_oversight::REASON_OWNER_REQUIRED);
+        assert_eq!(
+            receipt,
+            super::super::agent_oversight::REASON_OWNER_REQUIRED
+        );
         let pending: String = sqlx::query_scalar(
             "SELECT status FROM company_approval_requests WHERE company_id=$1 AND subject_id=$2",
         )

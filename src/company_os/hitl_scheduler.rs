@@ -1825,7 +1825,9 @@ mod override_signature_tests {
                VALUES($1,'sales-bot',$2,$3,'company_agent',$4)"#,
         )
         .bind(fx.company_id)
-        .bind(super::super::work_package_governance::hash_principal_token(bot_token))
+        .bind(super::super::work_package_governance::hash_principal_token(
+            bot_token,
+        ))
         .bind(&owner_name)
         .bind(bot_id)
         .execute(&pool)

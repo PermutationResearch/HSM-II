@@ -722,7 +722,10 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert_eq!(queued, 0, "a stopped direct turn leaves nothing claimed or queued");
+        assert_eq!(
+            queued, 0,
+            "a stopped direct turn leaves nothing claimed or queued"
+        );
 
         sqlx::query("UPDATE company_autonomy_policies SET kill_switch=false WHERE company_id=$1")
             .bind(company)

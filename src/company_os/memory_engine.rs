@@ -29,6 +29,8 @@ type MemSearchRow = (
     Option<String>,
     Option<DateTime<Utc>>,
     Option<DateTime<Utc>>,
+    Option<String>,
+    Option<String>,
 );
 
 use crate::console::ConsoleState;
@@ -2215,7 +2217,8 @@ pub async fn build_memory_context_addon(
     let ids: Vec<Uuid> = matches.iter().map(|m| m.id).collect();
     let rows: Vec<MemSearchRow> =
         sqlx::query_as(
-            r#"SELECT e.id, e.title, COALESCE(e.redacted_body, e.body), e.summary_l1, e.entity_type, e.event_date, e.document_date
+            r#"SELECT e.id, e.title, COALESCE(e.redacted_body, e.body), e.summary_l1, e.entity_type, e.event_date, e.document_date,
+                      e.source_type, e.written_by
                FROM company_memory_entries e
                JOIN unnest($1::uuid[]) WITH ORDINALITY AS u(id, ord) ON e.id = u.id
                ORDER BY u.ord"#,
@@ -2226,12 +2229,28 @@ pub async fn build_memory_context_addon(
     let row_map: HashMap<Uuid, _> = rows.into_iter().map(|row| (row.0, row)).collect();
     let mut markdown = format!("## {heading}\n\n");
     for matched in &matches {
-        let Some((_, title, body, summary_l1, entity_type, event_date, document_date)) =
-            row_map.get(&matched.id)
+        let Some((
+            _,
+            title,
+            body,
+            summary_l1,
+            entity_type,
+            event_date,
+            document_date,
+            source_type,
+            written_by,
+        )) = row_map.get(&matched.id)
         else {
             continue;
         };
         markdown.push_str(&format!("### {title}\n"));
+        // Provenance travels with the fact, so the model can weigh a record a
+        // person wrote differently from one an agent asserted.
+        markdown.push_str(&format!(
+            "- provenance: source={} written_by={}\n",
+            provenance_label(source_type.as_deref()),
+            provenance_label(written_by.as_deref()),
+        ));
         if !matched.matched_via.is_empty() {
             markdown.push_str(&format!(
                 "- matched via: {}\n",
@@ -2271,6 +2290,20 @@ pub async fn build_memory_context_addon(
         match_count: matches.len(),
         matches,
     })
+}
+
+fn provenance_label(value: Option<&str>) -> String {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            value
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(80)
+                .collect::<String>()
+        })
+        .unwrap_or_else(|| "unrecorded".to_string())
 }
 
 async fn get_retrieval_debug(

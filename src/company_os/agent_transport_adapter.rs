@@ -860,6 +860,24 @@ fn split_cycle_key(idempotency_key: &str) -> Result<(&str, u64), TransportError>
     Ok((session_id, turn))
 }
 
+/// Default output bound for one AgentChat model call.
+const DEFAULT_MAX_OUTPUT_TOKENS: u64 = 16_384;
+
+fn max_output_tokens() -> u64 {
+    std::env::var("HSM_AGENT_CHAT_MAX_OUTPUT_TOKENS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS)
+        .clamp(256, 131_072)
+}
+
+/// Whether a finish reason means the reply stopped before the model finished:
+/// it hit the output bound (`length`) or a provider filter cut it
+/// (`content_filter`). Either way the text must not be committed as complete.
+fn finish_reason_is_incomplete(finish_reason: Option<&str>) -> bool {
+    matches!(finish_reason, Some("length" | "content_filter"))
+}
+
 async fn dispatch(
     inner: Arc<Inner>,
     attempt: ProviderAttempt,
@@ -880,7 +898,13 @@ async fn dispatch(
             }
         })).collect::<Vec<_>>(),
         "stream": false,
+        // An explicit output bound: without it the provider default decides
+        // how much a single turn may generate and spend.
+        "max_tokens": max_output_tokens(),
     });
+    if !attempt.tools.is_empty() {
+        body["tool_choice"] = json!("auto");
+    }
     if let Some(marker) = super::model_gateway::openrouter_prompt_cache_marker(
         &inner.config.base_url,
         &inner.config.model,
@@ -1047,10 +1071,21 @@ async fn dispatch(
                 inner.config.model
             )));
         }
-        let message = parsed["choices"][0]["message"]["content"]
+        let mut message = parsed["choices"][0]["message"]["content"]
             .as_str()
             .unwrap_or_default()
             .to_owned();
+        // A refusal arrives in its own field with empty content. Committing
+        // it as an empty reply would hide that the model declined.
+        if message.trim().is_empty() {
+            if let Some(refusal) = parsed["choices"][0]["message"]["refusal"]
+                .as_str()
+                .map(str::trim)
+                .filter(|refusal| !refusal.is_empty())
+            {
+                message = format!("[the model declined to answer] {refusal}");
+            }
+        }
         let tool_calls = match parse_provider_tool_calls(&parsed) {
             Ok(tool_calls) => tool_calls,
             Err(error) => {
@@ -1171,7 +1206,9 @@ async fn dispatch(
             time_to_first_token_ms: None,
             reasoning: Vec::new(),
             usage: TokenUsage::from_openai_chat(&usage),
-            output_truncated: parsed["choices"][0]["finish_reason"].as_str() == Some("length"),
+            output_truncated: finish_reason_is_incomplete(
+                parsed["choices"][0]["finish_reason"].as_str(),
+            ),
         });
     }
 
@@ -1370,6 +1407,18 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+
+    #[test]
+    fn a_filtered_or_cut_reply_is_never_complete() {
+        assert!(finish_reason_is_incomplete(Some("length")));
+        assert!(
+            finish_reason_is_incomplete(Some("content_filter")),
+            "a provider filter cut the reply; committing it as complete hides that"
+        );
+        assert!(!finish_reason_is_incomplete(Some("stop")));
+        assert!(!finish_reason_is_incomplete(Some("tool_calls")));
+        assert!(!finish_reason_is_incomplete(None));
+    }
 
     #[test]
     fn tool_results_cross_into_the_model_context_only_inside_a_fence() {

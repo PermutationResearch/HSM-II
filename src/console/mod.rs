@@ -322,6 +322,29 @@ impl ConsoleState {
             .unwrap_or(4)
     }
 
+    fn llm_permit_wait() -> std::time::Duration {
+        let seconds = std::env::var("HSM_COMPANY_LLM_PERMIT_WAIT_SECS")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(120)
+            .clamp(1, 900);
+        std::time::Duration::from_secs(seconds)
+    }
+
+    /// Take one LLM-run permit, waiting at most `HSM_COMPANY_LLM_PERMIT_WAIT_SECS`
+    /// (default 120 s). The pool is shared by every company on this host, so an
+    /// unbounded wait let a few slow runs stall every tenant's chat and workers
+    /// indefinitely. `None` means the caller should refuse or settle, not wait.
+    pub async fn acquire_llm_permit(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        tokio::time::timeout(
+            Self::llm_permit_wait(),
+            self.llm_gateway_run_sem.clone().acquire_owned(),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+    }
+
     pub fn new(home: PathBuf, company_db: Option<PgPool>) -> Self {
         let company_db_executor = company_db.clone();
         let company_db_reconciliation = company_db.clone();
