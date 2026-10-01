@@ -582,12 +582,13 @@ mod tests {
             count: 2,
             fingerprint: fingerprint_ids(["a", "b"]),
         };
-        let decision = decide(&spec, Ok(&probe), &CheckState::default());
+        let checked_at = Utc::now();
+        let decision = decide(&spec, Ok(&probe), &CheckState::default(), checked_at.timestamp());
         CheckEvaluation {
             spec,
             probe: Some(probe),
             decision,
-            checked_at: Utc::now(),
+            checked_at,
         }
     }
 

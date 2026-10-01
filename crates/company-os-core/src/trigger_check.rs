@@ -27,6 +27,11 @@
 //!   exact same matching set, so a standing condition alerts once, not every
 //!   tick. Dropping below the threshold clears the remembered set, so a later
 //!   recurrence alerts again.
+//! * Notices are rate-limited (`min_interval_minutes`, default 60) and can be
+//!   held during `quiet_hours`. A held notice is deferred, not dropped: the
+//!   set is not marked reported, so the next check after the window sends it.
+//!   Interruption studies (Chen et al., CHI 2025; Lepine et al., 2025) found
+//!   gated, less frequent proactive messages were preferred and less costly.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -111,10 +116,42 @@ pub struct EscalateWhen {
     pub value: i64,
 }
 
-/// Where a `Notify` outcome goes: a registered operator notice target.
+/// Default minimum gap between two notices from one subscription.
+pub const DEFAULT_NOTIFY_MIN_INTERVAL_MINUTES: u32 = 60;
+/// Upper bound on `min_interval_minutes` (one week).
+pub const MAX_NOTIFY_MIN_INTERVAL_MINUTES: u32 = 10_080;
+/// Bound on `quiet_hours.utc_offset_minutes` (UTC-14:00 to UTC+14:00).
+pub const MAX_UTC_OFFSET_MINUTES: i32 = 840;
+
+/// A daily window, in a fixed UTC offset, during which notices are held.
+/// `start_hour == 22, end_hour == 7` wraps past midnight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuietHours {
+    pub start_hour: u8,
+    pub end_hour: u8,
+    pub utc_offset_minutes: i32,
+}
+
+impl QuietHours {
+    pub fn contains(&self, now_unix: i64) -> bool {
+        let local_minute =
+            (now_unix.div_euclid(60) + i64::from(self.utc_offset_minutes)).rem_euclid(1_440);
+        let hour = (local_minute / 60) as u8;
+        if self.start_hour < self.end_hour {
+            hour >= self.start_hour && hour < self.end_hour
+        } else {
+            hour >= self.start_hour || hour < self.end_hour
+        }
+    }
+}
+
+/// Where a `Notify` outcome goes (a registered operator notice target) and
+/// how often it may go there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NotifySpec {
     pub target_id: Uuid,
+    pub min_interval_minutes: u32,
+    pub quiet_hours: Option<QuietHours>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,6 +215,63 @@ struct RawEscalateWhen {
 #[serde(deny_unknown_fields)]
 struct RawNotify {
     target_id: Uuid,
+    #[serde(default)]
+    min_interval_minutes: Option<u32>,
+    #[serde(default)]
+    quiet_hours: Option<RawQuietHours>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawQuietHours {
+    start_hour: u8,
+    end_hour: u8,
+    #[serde(default)]
+    utc_offset_minutes: i32,
+}
+
+fn parse_notify(raw: RawNotify) -> Result<NotifySpec, TriggerCheckError> {
+    let min_interval_minutes = raw
+        .min_interval_minutes
+        .unwrap_or(DEFAULT_NOTIFY_MIN_INTERVAL_MINUTES);
+    if min_interval_minutes > MAX_NOTIFY_MIN_INTERVAL_MINUTES {
+        return Err(invalid(
+            "notify.min_interval_minutes",
+            format!("must be at most {MAX_NOTIFY_MIN_INTERVAL_MINUTES}"),
+        ));
+    }
+    let quiet_hours = match raw.quiet_hours {
+        None => None,
+        Some(q) => {
+            if q.start_hour > 23 || q.end_hour > 23 {
+                return Err(invalid("notify.quiet_hours", "hours must be 0 to 23"));
+            }
+            if q.start_hour == q.end_hour {
+                // Equal bounds read as either "never" or "always"; neither is
+                // a safe way to configure a notice channel.
+                return Err(invalid(
+                    "notify.quiet_hours",
+                    "start_hour and end_hour must differ",
+                ));
+            }
+            if q.utc_offset_minutes.abs() > MAX_UTC_OFFSET_MINUTES {
+                return Err(invalid(
+                    "notify.quiet_hours.utc_offset_minutes",
+                    format!("must be within ±{MAX_UTC_OFFSET_MINUTES}"),
+                ));
+            }
+            Some(QuietHours {
+                start_hour: q.start_hour,
+                end_hour: q.end_hour,
+                utc_offset_minutes: q.utc_offset_minutes,
+            })
+        }
+    };
+    Ok(NotifySpec {
+        target_id: raw.target_id,
+        min_interval_minutes,
+        quiet_hours,
+    })
 }
 
 #[derive(Deserialize)]
@@ -309,9 +403,7 @@ impl TriggerCheckSpec {
                 value: raw.escalate_when.value,
             },
             on_change_only: raw.on_change_only.unwrap_or(true),
-            notify: raw.notify.map(|n| NotifySpec {
-                target_id: n.target_id,
-            }),
+            notify: raw.notify.map(parse_notify).transpose()?,
         })
     }
 }
@@ -383,6 +475,9 @@ pub enum QuietReason {
     Unchanged,
     /// The probe failed with the error already escalated.
     SameProbeError,
+    /// A notice is due but held by `min_interval_minutes` or `quiet_hours`;
+    /// it is sent by the next check outside the window.
+    NotifyDeferred,
 }
 
 impl QuietReason {
@@ -391,6 +486,7 @@ impl QuietReason {
             Self::BelowThreshold => "below_threshold",
             Self::Unchanged => "unchanged",
             Self::SameProbeError => "same_probe_error",
+            Self::NotifyDeferred => "notify_deferred",
         }
     }
 }
@@ -422,6 +518,8 @@ pub struct CheckState {
     pub last_count: Option<i64>,
     /// Error text of the last failed probe; cleared by a successful probe.
     pub last_probe_error: Option<String>,
+    /// Unix seconds of the last `Notify` outcome; drives the rate limit.
+    pub last_notified_at: Option<i64>,
     pub quiet_streak: i64,
 }
 
@@ -437,11 +535,13 @@ pub struct CheckDecision {
     pub transition: bool,
 }
 
-/// Decide one check. `probe` is the probe's result, or its error text.
+/// Decide one check at `now_unix` (seconds). `probe` is the probe's result,
+/// or its error text.
 pub fn decide(
     spec: &TriggerCheckSpec,
     probe: Result<&ProbeResult, &str>,
     previous: &CheckState,
+    now_unix: i64,
 ) -> CheckDecision {
     let (outcome, probe_error, reported_fingerprint, last_count) = match probe {
         Err(error) => {
@@ -481,14 +581,33 @@ pub fn decide(
                     previous.reported_fingerprint.clone(),
                     Some(result.count),
                 )
-            } else {
-                let outcome = if spec.notify.is_some() {
-                    CheckOutcome::Notify
+            } else if let Some(notify) = spec.notify {
+                let held_by_quiet_hours = notify
+                    .quiet_hours
+                    .is_some_and(|quiet| quiet.contains(now_unix));
+                let held_by_rate_limit = previous.last_notified_at.is_some_and(|last| {
+                    now_unix.saturating_sub(last) < i64::from(notify.min_interval_minutes) * 60
+                });
+                if held_by_quiet_hours || held_by_rate_limit {
+                    // Not marked reported: the next check outside the window
+                    // sends it.
+                    (
+                        CheckOutcome::Quiet(QuietReason::NotifyDeferred),
+                        None,
+                        previous.reported_fingerprint.clone(),
+                        Some(result.count),
+                    )
                 } else {
-                    CheckOutcome::Escalate
-                };
+                    (
+                        CheckOutcome::Notify,
+                        None,
+                        Some(result.fingerprint.clone()),
+                        Some(result.count),
+                    )
+                }
+            } else {
                 (
-                    outcome,
+                    CheckOutcome::Escalate,
                     None,
                     Some(result.fingerprint.clone()),
                     Some(result.count),
@@ -509,6 +628,11 @@ pub fn decide(
             reported_fingerprint,
             last_count,
             last_probe_error: probe_error.clone(),
+            last_notified_at: if kind == OutcomeKind::Notify {
+                Some(now_unix)
+            } else {
+                previous.last_notified_at
+            },
             quiet_streak,
         },
         probe_error,
@@ -520,6 +644,9 @@ pub fn decide(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// 2026-10-01T12:00:00Z.
+    const NOW: i64 = 1_790_856_000;
 
     fn spec_json(query: &str, args: Value) -> Value {
         json!({
@@ -649,9 +776,10 @@ mod tests {
             reported_fingerprint: Some("sha256:old".into()),
             last_count: Some(3),
             last_probe_error: None,
+            last_notified_at: None,
             quiet_streak: 0,
         };
-        let decision = decide(&overdue_spec(), Ok(&probe(0, &[])), &previous);
+        let decision = decide(&overdue_spec(), Ok(&probe(0, &[])), &previous, NOW);
         assert_eq!(decision.outcome, CheckOutcome::Quiet(QuietReason::BelowThreshold));
         assert_eq!(decision.next_state.reported_fingerprint, None);
         assert_eq!(decision.next_state.quiet_streak, 1);
@@ -662,20 +790,20 @@ mod tests {
     fn same_set_escalates_once_then_stays_quiet() {
         let spec = overdue_spec();
         let result = probe(2, &["t1", "t2"]);
-        let first = decide(&spec, Ok(&result), &CheckState::default());
+        let first = decide(&spec, Ok(&result), &CheckState::default(), NOW);
         assert_eq!(first.outcome, CheckOutcome::Escalate);
         assert!(first.transition);
 
-        let second = decide(&spec, Ok(&result), &first.next_state);
+        let second = decide(&spec, Ok(&result), &first.next_state, NOW);
         assert_eq!(second.outcome, CheckOutcome::Quiet(QuietReason::Unchanged));
         assert!(second.transition);
 
-        let third = decide(&spec, Ok(&result), &second.next_state);
+        let third = decide(&spec, Ok(&result), &second.next_state, NOW);
         assert_eq!(third.outcome, CheckOutcome::Quiet(QuietReason::Unchanged));
         assert!(!third.transition, "a quiet streak must not log every tick");
         assert_eq!(third.next_state.quiet_streak, 2);
 
-        let changed = decide(&spec, Ok(&probe(3, &["t1", "t2", "t3"])), &third.next_state);
+        let changed = decide(&spec, Ok(&probe(3, &["t1", "t2", "t3"])), &third.next_state, NOW);
         assert_eq!(changed.outcome, CheckOutcome::Escalate);
         assert_eq!(changed.next_state.quiet_streak, 0);
     }
@@ -684,9 +812,9 @@ mod tests {
     fn recurrence_after_clearing_reports_again() {
         let spec = overdue_spec();
         let result = probe(1, &["t1"]);
-        let first = decide(&spec, Ok(&result), &CheckState::default());
-        let cleared = decide(&spec, Ok(&probe(0, &[])), &first.next_state);
-        let again = decide(&spec, Ok(&result), &cleared.next_state);
+        let first = decide(&spec, Ok(&result), &CheckState::default(), NOW);
+        let cleared = decide(&spec, Ok(&probe(0, &[])), &first.next_state, NOW);
+        let again = decide(&spec, Ok(&result), &cleared.next_state, NOW);
         assert_eq!(again.outcome, CheckOutcome::Escalate);
     }
 
@@ -695,8 +823,8 @@ mod tests {
         let mut spec = overdue_spec();
         spec.on_change_only = false;
         let result = probe(1, &["t1"]);
-        let first = decide(&spec, Ok(&result), &CheckState::default());
-        let second = decide(&spec, Ok(&result), &first.next_state);
+        let first = decide(&spec, Ok(&result), &CheckState::default(), NOW);
+        let second = decide(&spec, Ok(&result), &first.next_state, NOW);
         assert_eq!(second.outcome, CheckOutcome::Escalate);
         assert!(!second.transition);
     }
@@ -706,8 +834,10 @@ mod tests {
         let mut spec = overdue_spec();
         spec.notify = Some(NotifySpec {
             target_id: Uuid::nil(),
+            min_interval_minutes: DEFAULT_NOTIFY_MIN_INTERVAL_MINUTES,
+            quiet_hours: None,
         });
-        let decision = decide(&spec, Ok(&probe(1, &["t1"])), &CheckState::default());
+        let decision = decide(&spec, Ok(&probe(1, &["t1"])), &CheckState::default(), NOW);
         assert_eq!(decision.outcome, CheckOutcome::Notify);
         assert_eq!(decision.next_state.last_outcome, Some(OutcomeKind::Notify));
     }
@@ -717,15 +847,18 @@ mod tests {
         let mut spec = overdue_spec();
         spec.notify = Some(NotifySpec {
             target_id: Uuid::nil(),
+            min_interval_minutes: DEFAULT_NOTIFY_MIN_INTERVAL_MINUTES,
+            quiet_hours: None,
         });
         let previous = CheckState {
             last_outcome: Some(OutcomeKind::Quiet),
             reported_fingerprint: Some("sha256:kept".into()),
             last_count: Some(4),
             last_probe_error: None,
+            last_notified_at: None,
             quiet_streak: 9,
         };
-        let decision = decide(&spec, Err("relation does not exist"), &previous);
+        let decision = decide(&spec, Err("relation does not exist"), &previous, NOW);
         assert_eq!(decision.outcome, CheckOutcome::Escalate);
         assert_eq!(decision.probe_error.as_deref(), Some("relation does not exist"));
         assert_eq!(
@@ -740,22 +873,136 @@ mod tests {
     #[test]
     fn repeated_probe_error_escalates_once() {
         let spec = overdue_spec();
-        let first = decide(&spec, Err("timeout"), &CheckState::default());
+        let first = decide(&spec, Err("timeout"), &CheckState::default(), NOW);
         assert_eq!(first.outcome, CheckOutcome::Escalate);
-        let repeat = decide(&spec, Err("timeout"), &first.next_state);
+        let repeat = decide(&spec, Err("timeout"), &first.next_state, NOW);
         assert_eq!(repeat.outcome, CheckOutcome::Quiet(QuietReason::SameProbeError));
-        let different = decide(&spec, Err("permission denied"), &repeat.next_state);
+        let different = decide(&spec, Err("permission denied"), &repeat.next_state, NOW);
         assert_eq!(different.outcome, CheckOutcome::Escalate);
-        let recovered = decide(&spec, Ok(&probe(0, &[])), &different.next_state);
+        let recovered = decide(&spec, Ok(&probe(0, &[])), &different.next_state, NOW);
         assert_eq!(recovered.next_state.last_probe_error, None);
-        let again = decide(&spec, Err("timeout"), &recovered.next_state);
+        let again = decide(&spec, Err("timeout"), &recovered.next_state, NOW);
         assert_eq!(again.outcome, CheckOutcome::Escalate, "a recovery re-arms the error");
 
         let mut always = overdue_spec();
         always.on_change_only = false;
-        let first = decide(&always, Err("timeout"), &CheckState::default());
-        let repeat = decide(&always, Err("timeout"), &first.next_state);
+        let first = decide(&always, Err("timeout"), &CheckState::default(), NOW);
+        let repeat = decide(&always, Err("timeout"), &first.next_state, NOW);
         assert_eq!(repeat.outcome, CheckOutcome::Escalate);
+    }
+
+
+    fn notify_spec(min_interval_minutes: u32, quiet_hours: Option<QuietHours>) -> TriggerCheckSpec {
+        let mut spec = overdue_spec();
+        spec.notify = Some(NotifySpec {
+            target_id: Uuid::nil(),
+            min_interval_minutes,
+            quiet_hours,
+        });
+        spec
+    }
+
+    #[test]
+    fn notify_options_parse_with_defaults_and_bounds() {
+        let base = |notify: Value| {
+            json!({ "check": {
+                "schema": TRIGGER_CHECK_SCHEMA_V1,
+                "probe": { "kind": "ledger_count", "query": "trigger_errors" },
+                "escalate_when": { "op": "gt", "value": 0 },
+                "notify": notify
+            }})
+        };
+        let id = Uuid::nil();
+        let spec = TriggerCheckSpec::from_filter_spec(&base(json!({ "target_id": id })))
+            .unwrap()
+            .unwrap();
+        let notify = spec.notify.unwrap();
+        assert_eq!(notify.min_interval_minutes, DEFAULT_NOTIFY_MIN_INTERVAL_MINUTES);
+        assert_eq!(notify.quiet_hours, None);
+
+        let spec = TriggerCheckSpec::from_filter_spec(&base(json!({
+            "target_id": id,
+            "min_interval_minutes": 0,
+            "quiet_hours": { "start_hour": 22, "end_hour": 7, "utc_offset_minutes": -240 }
+        })))
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            spec.notify.unwrap().quiet_hours,
+            Some(QuietHours { start_hour: 22, end_hour: 7, utc_offset_minutes: -240 })
+        );
+
+        for bad in [
+            json!({ "target_id": id, "min_interval_minutes": 10_081 }),
+            json!({ "target_id": id, "quiet_hours": { "start_hour": 24, "end_hour": 7 } }),
+            json!({ "target_id": id, "quiet_hours": { "start_hour": 7, "end_hour": 7 } }),
+            json!({ "target_id": id, "quiet_hours": { "start_hour": 1, "end_hour": 7, "utc_offset_minutes": 900 } }),
+            json!({ "target_id": id, "quiet_hours": { "start_hour": 1, "end_hour": 7, "tz": "UTC" } }),
+        ] {
+            assert!(
+                TriggerCheckSpec::from_filter_spec(&base(bad.clone())).is_err(),
+                "accepted {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn quiet_hours_contain_the_right_local_hours() {
+        // 22:00–07:00 at UTC-4. NOW is 12:00 UTC = 08:00 local.
+        let night = QuietHours { start_hour: 22, end_hour: 7, utc_offset_minutes: -240 };
+        assert!(!night.contains(NOW));
+        assert!(night.contains(NOW - 2 * 3600), "06:00 local is inside");
+        assert!(night.contains(NOW + 14 * 3600), "22:00 local is inside");
+        assert!(!night.contains(NOW + 13 * 3600), "21:00 local is outside");
+        // Non-wrapping 09:00–17:00 UTC.
+        let day = QuietHours { start_hour: 9, end_hour: 17, utc_offset_minutes: 0 };
+        assert!(day.contains(NOW));
+        assert!(!day.contains(NOW + 5 * 3600), "17:00 is the exclusive end");
+    }
+
+    #[test]
+    fn rate_limit_defers_and_does_not_mark_reported() {
+        let spec = notify_spec(60, None);
+        let first = decide(&spec, Ok(&probe(1, &["t1"])), &CheckState::default(), NOW);
+        assert_eq!(first.outcome, CheckOutcome::Notify);
+        assert_eq!(first.next_state.last_notified_at, Some(NOW));
+
+        // A new set 10 minutes later is held by the 60-minute limit ...
+        let held = decide(&spec, Ok(&probe(2, &["t1", "t2"])), &first.next_state, NOW + 600);
+        assert_eq!(held.outcome, CheckOutcome::Quiet(QuietReason::NotifyDeferred));
+        assert_eq!(
+            held.next_state.reported_fingerprint,
+            first.next_state.reported_fingerprint,
+            "a held notice must not mark the new set reported"
+        );
+        assert_eq!(held.next_state.last_notified_at, Some(NOW));
+
+        // ... and sent once the window has passed.
+        let sent = decide(&spec, Ok(&probe(2, &["t1", "t2"])), &held.next_state, NOW + 3_600);
+        assert_eq!(sent.outcome, CheckOutcome::Notify);
+        assert_eq!(sent.next_state.last_notified_at, Some(NOW + 3_600));
+    }
+
+    #[test]
+    fn quiet_hours_defer_then_release() {
+        let night = QuietHours { start_hour: 22, end_hour: 7, utc_offset_minutes: -240 };
+        let spec = notify_spec(0, Some(night));
+        let at_night = NOW - 2 * 3600; // 06:00 local
+        let held = decide(&spec, Ok(&probe(1, &["t1"])), &CheckState::default(), at_night);
+        assert_eq!(held.outcome, CheckOutcome::Quiet(QuietReason::NotifyDeferred));
+        let morning = decide(&spec, Ok(&probe(1, &["t1"])), &held.next_state, NOW);
+        assert_eq!(morning.outcome, CheckOutcome::Notify);
+    }
+
+    #[test]
+    fn escalation_is_never_rate_limited() {
+        // Without `notify` the rate limit does not apply: escalations are
+        // tasks, which the dispatch gates already throttle.
+        let spec = overdue_spec();
+        let first = decide(&spec, Ok(&probe(1, &["t1"])), &CheckState::default(), NOW);
+        let second = decide(&spec, Ok(&probe(2, &["t1", "t2"])), &first.next_state, NOW + 1);
+        assert_eq!(second.outcome, CheckOutcome::Escalate);
+        assert_eq!(second.next_state.last_notified_at, None);
     }
 
     #[test]

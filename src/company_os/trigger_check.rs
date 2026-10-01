@@ -73,6 +73,7 @@ struct DeliveryStateRow {
     check_last_probe_error: Option<String>,
     check_quiet_streak: i64,
     check_last_checked_at: Option<DateTime<Utc>>,
+    check_last_notified_at: Option<DateTime<Utc>>,
 }
 
 pub(crate) async fn load_state(
@@ -82,7 +83,7 @@ pub(crate) async fn load_state(
     let row = sqlx::query_as::<_, DeliveryStateRow>(
         r#"SELECT check_last_outcome, check_reported_fingerprint,
                   check_last_count, check_last_probe_error, check_quiet_streak,
-                  check_last_checked_at
+                  check_last_checked_at, check_last_notified_at
            FROM company_trigger_delivery_state
            WHERE subscription_id = $1"#,
     )
@@ -96,6 +97,7 @@ pub(crate) async fn load_state(
                 reported_fingerprint: row.check_reported_fingerprint,
                 last_count: row.check_last_count,
                 last_probe_error: row.check_last_probe_error,
+                last_notified_at: row.check_last_notified_at.map(|at| at.timestamp()),
                 quiet_streak: row.check_quiet_streak,
             },
             check_last_checked_at: row.check_last_checked_at,
@@ -156,8 +158,8 @@ pub(crate) async fn evaluate(
         .unwrap_or_else(|| checked_at - ChronoDuration::hours(FIRST_CHECK_LOOKBACK_HOURS));
     let probe = run_probe(pool, company_id, &spec.query, since).await;
     let decision = match &probe {
-        Ok(result) => decide(&spec, Ok(result), &state.check),
-        Err(error) => decide(&spec, Err(error.as_str()), &state.check),
+        Ok(result) => decide(&spec, Ok(result), &state.check, checked_at.timestamp()),
+        Err(error) => decide(&spec, Err(error.as_str()), &state.check, checked_at.timestamp()),
     };
     Ok(Some(CheckEvaluation {
         spec,
@@ -293,8 +295,8 @@ pub(crate) async fn record_attempt_tx(
                        (subscription_id, company_id, last_attempted_at, last_attempt_outcome,
                         check_last_outcome, check_quiet_reason, check_reported_fingerprint,
                         check_last_count, check_last_probe_error, check_quiet_streak,
-                        check_last_checked_at, updated_at)
-                   VALUES ($1, $2, now(), $3, $4, $5, $6, $7, $8, $9, $10, now())
+                        check_last_checked_at, check_last_notified_at, updated_at)
+                   VALUES ($1, $2, now(), $3, $4, $5, $6, $7, $8, $9, $10, $11, now())
                    ON CONFLICT (subscription_id) DO UPDATE
                    SET last_attempted_at = now(),
                        last_attempt_outcome = EXCLUDED.last_attempt_outcome,
@@ -305,6 +307,7 @@ pub(crate) async fn record_attempt_tx(
                        check_last_probe_error = EXCLUDED.check_last_probe_error,
                        check_quiet_streak = EXCLUDED.check_quiet_streak,
                        check_last_checked_at = EXCLUDED.check_last_checked_at,
+                       check_last_notified_at = EXCLUDED.check_last_notified_at,
                        updated_at = now()"#,
             )
             .bind(subscription_id)
@@ -317,6 +320,10 @@ pub(crate) async fn record_attempt_tx(
             .bind(next.last_probe_error.as_deref())
             .bind(next.quiet_streak)
             .bind(eval.checked_at)
+            .bind(
+                next.last_notified_at
+                    .and_then(|secs| DateTime::<Utc>::from_timestamp(secs, 0)),
+            )
             .execute(&mut **tx)
             .await?;
         }

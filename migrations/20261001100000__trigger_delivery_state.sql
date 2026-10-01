@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS public.company_trigger_delivery_state (
     check_last_probe_error TEXT,
     check_quiet_streak    BIGINT NOT NULL DEFAULT 0 CHECK (check_quiet_streak >= 0),
     check_last_checked_at TIMESTAMPTZ,
+    -- Last notify outcome; drives the notice rate limit.
+    check_last_notified_at TIMESTAMPTZ,
     updated_at            TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

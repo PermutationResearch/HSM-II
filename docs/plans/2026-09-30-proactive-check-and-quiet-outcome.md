@@ -164,6 +164,24 @@ for HTTP callers:
 **Idempotency.** The idempotency key is per checked occurrence, so a retry
 reuses the queued row.
 
+**Rate limit and quiet hours.** `notify` takes two optional settings:
+- `min_interval_minutes`: default 60, at most 10,080.
+- `quiet_hours`: `{start_hour, end_hour, utc_offset_minutes}`. The window may
+  wrap past midnight. There is no company timezone column, so the offset is
+  explicit.
+
+A notice due inside either window becomes quiet with reason
+`notify_deferred`. The new set is not marked reported, so the first check
+outside the window sends it. For a daemon, that means the next cron occurrence.
+
+Escalations are not rate-limited, because the dispatch gates already throttle
+tasks.
+
+Basis: gated, less frequent suggestions were preferred by 80–90% of users,
+against 47% for an aggressive variant (Chen et al., CHI 2025,
+arXiv 2410.04596). Model-initiated task switching was the strongest predictor
+of performance decline (Lepine et al., arXiv 2505.10742).
+
 **Failure.** If the notice cannot be queued, the caller escalates instead. A
 broken notice path never hides work.
 
