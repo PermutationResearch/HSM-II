@@ -338,7 +338,7 @@ async fn post_company_runtime_chat_completion(
             ));
         }
     }
-    let llm_permit = st.acquire_llm_permit().await.ok_or_else(|| {
+    let llm_permit = st.acquire_llm_permit(company_id).await.ok_or_else(|| {
         (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({ "error": "too many concurrent LLM gateway runs; retry shortly" })),
@@ -5186,7 +5186,7 @@ async fn run_admitted_agent_chat_inner(
         )
             .into_response();
     }
-    let _llm_permit = match st.acquire_llm_permit().await {
+    let _llm_permit = match st.acquire_llm_permit(company_id).await {
         Some(p) => p,
         None => {
             return (
@@ -5978,7 +5978,7 @@ async fn run_news_digest(
         // the kill switch apply against the sealed run, and the executor
         // resolves the exact host model binding minted above instead of any
         // ambient default.
-        let _llm_permit = st.acquire_llm_permit().await.ok_or_else(|| {
+        let _llm_permit = st.acquire_llm_permit(company_id).await.ok_or_else(|| {
             (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(json!({ "error": "too many concurrent LLM gateway runs; retry shortly" })),

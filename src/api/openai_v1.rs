@@ -262,7 +262,7 @@ pub(crate) struct CompanyRuntimeChatScope {
     pub(crate) gateway: ActiveLlmGateway,
     /// Concurrency permit for the company gateway, released once the provider
     /// turn settles rather than when the handler returns (streams outlive it).
-    pub(crate) llm_permit: tokio::sync::OwnedSemaphorePermit,
+    pub(crate) llm_permit: crate::console::LlmRunPermit,
 }
 
 struct OpenAiRuntimeExecutor {

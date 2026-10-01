@@ -307,10 +307,20 @@ pub struct ConsoleState {
     pub worker_init_sem: Arc<tokio::sync::Semaphore>,
     /// Limits concurrent Company OS LLM-driving requests (agent-chat + execute-worker paths).
     pub llm_gateway_run_sem: Arc<Semaphore>,
+    /// Per-company share of `llm_gateway_run_sem`, created on first use, so
+    /// one company's runs cannot hold every permit on this host.
+    pub llm_company_run_sems: Arc<std::sync::Mutex<HashMap<uuid::Uuid, Arc<Semaphore>>>>,
     /// Process-wide SIGINT cancellation propagated through every active HTTP
     /// handler. Dropping the handler future drops an in-flight provider/tool
     /// future; ambiguous external effects remain reconciliation-required.
     pub runtime_shutdown: RuntimeShutdown,
+}
+
+/// Held for the duration of one LLM-driving run: a slot in the company's share
+/// and a slot in the host pool, both released on drop.
+pub struct LlmRunPermit {
+    _company: tokio::sync::OwnedSemaphorePermit,
+    _global: tokio::sync::OwnedSemaphorePermit,
 }
 
 impl ConsoleState {
@@ -331,18 +341,47 @@ impl ConsoleState {
         std::time::Duration::from_secs(seconds)
     }
 
-    /// Take one LLM-run permit, waiting at most `HSM_COMPANY_LLM_PERMIT_WAIT_SECS`
-    /// (default 120 s). The pool is shared by every company on this host, so an
-    /// unbounded wait let a few slow runs stall every tenant's chat and workers
-    /// indefinitely. `None` means the caller should refuse or settle, not wait.
-    pub async fn acquire_llm_permit(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
-        tokio::time::timeout(
-            Self::llm_permit_wait(),
-            self.llm_gateway_run_sem.clone().acquire_owned(),
-        )
+    /// Permits one company may hold at once: `HSM_COMPANY_LLM_MAX_CONCURRENT_PER_COMPANY`,
+    /// default half the host pool (at least 1), never more than the pool.
+    fn llm_company_permits() -> usize {
+        let global = Self::llm_gateway_permits();
+        std::env::var("HSM_COMPANY_LLM_MAX_CONCURRENT_PER_COMPANY")
+            .ok()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or_else(|| (global / 2).max(1))
+            .min(global)
+    }
+
+    fn llm_company_semaphore(&self, company_id: uuid::Uuid) -> Arc<Semaphore> {
+        let mut sems = self
+            .llm_company_run_sems
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sems.entry(company_id)
+            .or_insert_with(|| Arc::new(Semaphore::new(Self::llm_company_permits())))
+            .clone()
+    }
+
+    /// Take one LLM-run permit for `company_id`, waiting at most
+    /// `HSM_COMPANY_LLM_PERMIT_WAIT_SECS` (default 120 s) in total. The company's
+    /// own share is taken first, then a slot in the host pool, so one tenant's
+    /// slow runs cannot occupy every slot and an unbounded wait cannot stall
+    /// every tenant. `None` means the caller should refuse or settle, not wait.
+    pub async fn acquire_llm_permit(&self, company_id: uuid::Uuid) -> Option<LlmRunPermit> {
+        let company = self.llm_company_semaphore(company_id);
+        let global = self.llm_gateway_run_sem.clone();
+        tokio::time::timeout(Self::llm_permit_wait(), async move {
+            let company = company.acquire_owned().await.ok()?;
+            let global = global.acquire_owned().await.ok()?;
+            Some(LlmRunPermit {
+                _company: company,
+                _global: global,
+            })
+        })
         .await
         .ok()
-        .and_then(Result::ok)
+        .flatten()
     }
 
     pub fn new(home: PathBuf, company_db: Option<PgPool>) -> Self {
@@ -359,6 +398,7 @@ impl ConsoleState {
             paperclip: None,
             worker_init_sem: Arc::new(tokio::sync::Semaphore::new(1)),
             llm_gateway_run_sem: Arc::new(Semaphore::new(Self::llm_gateway_permits())),
+            llm_company_run_sems: Arc::new(std::sync::Mutex::new(HashMap::new())),
             runtime_shutdown: RuntimeShutdown::default(),
         }
     }
@@ -382,6 +422,7 @@ impl ConsoleState {
             paperclip: Some(layer),
             worker_init_sem: Arc::new(tokio::sync::Semaphore::new(1)),
             llm_gateway_run_sem: Arc::new(Semaphore::new(Self::llm_gateway_permits())),
+            llm_company_run_sems: Arc::new(std::sync::Mutex::new(HashMap::new())),
             runtime_shutdown: RuntimeShutdown::default(),
         }
     }
@@ -416,6 +457,7 @@ impl ConsoleState {
             paperclip: None,
             worker_init_sem: Arc::new(tokio::sync::Semaphore::new(1)),
             llm_gateway_run_sem: Arc::new(Semaphore::new(Self::llm_gateway_permits())),
+            llm_company_run_sems: Arc::new(std::sync::Mutex::new(HashMap::new())),
             runtime_shutdown: RuntimeShutdown::default(),
         }
     }

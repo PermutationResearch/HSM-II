@@ -506,13 +506,176 @@ async fn decide_tool_call_approval(
     Ok(Json(receipt))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExternalEffectApprovalBody {
+    approval_key: String,
+    tool_name: String,
+    summary: String,
+    #[serde(default)]
+    requester_ref: Option<String>,
+}
+
+const EXTERNAL_TOOL_NAME_MAX_CHARS: usize = 128;
+const EXTERNAL_SUMMARY_MAX_CHARS: usize = 2_000;
+const EXTERNAL_REQUESTER_REF_MAX_CHARS: usize = 128;
+
+fn valid_external_approval_key(key: &str) -> bool {
+    key.strip_prefix("approval:v1:").is_some_and(|digest| {
+        digest.len() == 64
+            && digest
+                .chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+    })
+}
+
+fn bounded_field(
+    value: &str,
+    max_chars: usize,
+    code: &'static str,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    let value = value.trim();
+    if value.is_empty() || value.chars().count() > max_chars || value.chars().any(char::is_control)
+    {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            code,
+            format!("must be 1..={max_chars} characters without control characters"),
+        ));
+    }
+    Ok(value.to_string())
+}
+
+/// `POST …/external-effect-approvals` — a service outside the Rust core (the
+/// MailOps CRM, call, and connector executors) asks for permission to run one
+/// exact effect. A human-approved grant for that `approval_key` is consumed
+/// now (200), or a pending request is recorded for a person to decide on the
+/// tool-call decision route (428), or a recent rejection refuses it (403).
+/// The decision itself never happens here, and agents cannot decide.
+async fn request_external_effect_approval(
+    State(state): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<ExternalEffectApprovalBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let approval_key = body.approval_key.trim();
+    if !valid_external_approval_key(approval_key) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "external_approval_key_invalid",
+            "approval_key must be approval:v1: followed by 64 lowercase hex characters",
+        ));
+    }
+    let tool_name = bounded_field(
+        &body.tool_name,
+        EXTERNAL_TOOL_NAME_MAX_CHARS,
+        "external_approval_tool_name_invalid",
+    )?;
+    let mut summary = bounded_field(
+        &body.summary,
+        EXTERNAL_SUMMARY_MAX_CHARS,
+        "external_approval_summary_invalid",
+    )?;
+    if let Some(reference) = body.requester_ref.as_deref() {
+        let reference = bounded_field(
+            reference,
+            EXTERNAL_REQUESTER_REF_MAX_CHARS,
+            "external_approval_requester_ref_invalid",
+        )?;
+        summary = format!("{summary} (request {reference})");
+    }
+    admission.require_company(company_id)?;
+    let pool = state.company_db.as_ref().ok_or_else(super::no_db)?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(db_error("external_approval_transaction_failed"))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let (actor, _governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let outcome = admit_approval_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        None,
+        None,
+        approval_key,
+        &tool_name,
+        &summary,
+    )
+    .await
+    .map_err(db_error("external_approval_admission_failed"))?;
+    // Commit every outcome: a consumed grant must stay consumed, and a pending
+    // request must stay visible to the people who decide it.
+    tx.commit()
+        .await
+        .map_err(db_error("external_approval_commit_failed"))?;
+    Ok(match outcome {
+        ToolCallApproval::Allowed {
+            approval_request_id,
+            decided_by,
+        } => (
+            StatusCode::OK,
+            Json(json!({
+                "status": "allowed",
+                "approval_request_id": approval_request_id,
+                "approval_key": approval_key,
+                "decided_by": decided_by,
+                "one_shot": true,
+            })),
+        ),
+        ToolCallApproval::Pending {
+            approval_request_id,
+        } => (
+            StatusCode::PRECONDITION_REQUIRED,
+            Json(json!({
+                "status": "approval_required",
+                "approval_request_id": approval_request_id,
+                "approval_key": approval_key,
+                "decision_route": format!(
+                    "/api/company/companies/{company_id}/tool-call-approvals/decision"
+                ),
+            })),
+        ),
+        ToolCallApproval::Rejected {
+            approval_request_id,
+            decided_by,
+        } => (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "status": "approval_rejected",
+                "approval_request_id": approval_request_id,
+                "approval_key": approval_key,
+                "decided_by": decided_by,
+            })),
+        ),
+    })
+}
+
 /// Operator decisions on pending tool-call approvals. The route takes the
 /// canonical authority lock and revalidates admission in its own transaction.
+/// External services request approvals for their own effects on the sibling
+/// route; only people decide them.
 pub fn router() -> Router<ConsoleState> {
-    Router::new().route(
-        "/api/company/companies/:company_id/tool-call-approvals/decision",
-        post(decide_tool_call_approval),
-    )
+    Router::new()
+        .route(
+            "/api/company/companies/:company_id/tool-call-approvals/decision",
+            post(decide_tool_call_approval),
+        )
+        .route(
+            "/api/company/companies/:company_id/external-effect-approvals",
+            post(request_external_effect_approval),
+        )
 }
 
 #[cfg(test)]
@@ -587,6 +750,99 @@ mod tests {
         assert!(
             matches!(again, ToolCallApproval::Pending { .. }),
             "the grant is single-use: {again:?}"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_external_service_runs_only_on_a_consumed_human_grant(pool: PgPool) {
+        let company_id = seed_company(&pool, "external-effect-approval").await;
+        let grantor_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'owner','owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed owner");
+        let service_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'mailops-service','member','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed service principal");
+        let token = "hsmp_external_effect_service_token";
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,'mailops-service',$2,'owner','company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            token,
+        ))
+        .bind(service_id)
+        .execute(&pool)
+        .await
+        .expect("seed token");
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES($1,'owner','mailops-service',$2,now()+interval '1 hour','company_agent',$3,'company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::SCOPE_TOOLS)
+        .bind(grantor_id)
+        .bind(service_id)
+        .execute(&pool)
+        .await
+        .expect("seed delegation");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "mailops-service".into(),
+            platform_authority: false,
+        };
+        let request = || {
+            let state = state.clone();
+            let headers = headers.clone();
+            let admission = admission.clone();
+            async move {
+                request_external_effect_approval(
+                    State(state),
+                    Path(company_id),
+                    headers,
+                    Extension(admission),
+                    Json(ExternalEffectApprovalBody {
+                        approval_key: KEY.to_string(),
+                        tool_name: "sales.crm_write".to_string(),
+                        summary: "Update deal 42 stage to won".to_string(),
+                        requester_ref: Some("appr-1".to_string()),
+                    }),
+                )
+                .await
+                .expect("external approval request")
+                .0
+            }
+        };
+
+        assert_eq!(
+            request().await,
+            StatusCode::PRECONDITION_REQUIRED,
+            "nothing runs before a person decides"
+        );
+        decide(&pool, company_id, "operator:alice", "approve")
+            .await
+            .expect("a person approves");
+        assert_eq!(request().await, StatusCode::OK, "the approved effect runs");
+        assert_eq!(
+            request().await,
+            StatusCode::PRECONDITION_REQUIRED,
+            "the grant is single-use"
         );
     }
 

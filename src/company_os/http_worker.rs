@@ -5420,7 +5420,7 @@ async fn execute_worker_inner_for_surface_timed(
             dispatch_generation = %dispatch_identity.dispatch_generation,
         );
         let work = async move {
-            let _llm_permit_worker = match st_bg.acquire_llm_permit().await {
+            let _llm_permit_worker = match st_bg.acquire_llm_permit(task_company_id).await {
                 Some(p) => p,
                 None => {
                     tracing::warn!(target: "hsm_llm_gateway", "execute-worker: no LLM permit within the bounded wait");

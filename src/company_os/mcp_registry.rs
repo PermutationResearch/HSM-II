@@ -429,6 +429,11 @@ async fn remove_registry_session(key: &RegistrySessionKey) {
     registry_sessions().lock().await.remove(key);
 }
 
+/// The digest a person approves when they trust a connector. `env_refs` name
+/// host environment variables the child process receives, so they are part
+/// of what is being trusted: a digest that omitted them let a registrant add
+/// secrets to a launch the truster never saw. Empty `env_refs` leave the
+/// digest unchanged, so connectors without them keep their trusted digest.
 fn source_descriptor_digest(
     registry_name: Option<&str>,
     source_version: Option<&str>,
@@ -436,8 +441,9 @@ fn source_descriptor_digest(
     endpoint_url: Option<&str>,
     command: Option<&str>,
     args: &[String],
+    env_refs: &[String],
 ) -> String {
-    let descriptor = json!({
+    let mut descriptor = json!({
         "registry_name": registry_name,
         "source_version": source_version,
         "transport": transport,
@@ -445,6 +451,12 @@ fn source_descriptor_digest(
         "command": command,
         "args": args,
     });
+    if !env_refs.is_empty() {
+        let mut sorted = env_refs.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        descriptor["env_refs"] = json!(sorted);
+    }
     let bytes = serde_json::to_vec(&descriptor).expect("JSON descriptor is serializable");
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
@@ -1246,6 +1258,7 @@ async fn add_registry_connector(
         endpoint_url.as_deref(),
         command.as_deref(),
         &args,
+        &env_refs,
     );
     let auth_state = if auth_mode == "none" {
         "not_required"
@@ -1546,10 +1559,20 @@ async fn trust_registry_connector(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| db_err("mcp trust registrant", e))?;
-    if let Some(reason) = registrant
-        .as_deref()
-        .and_then(|registrant| launch_policy::self_trust_refusal(registrant, &actor))
-    {
+    // Trust lets a process reach the host and its env_refs; it is a person's
+    // judgement, like an approval, so a model-driven principal cannot give it.
+    let model_driven =
+        super::agent_oversight::principal_is_model_driven_tx(&mut tx, company_id, &actor)
+            .await
+            .map_err(|e| db_err("mcp trust principal", e))?;
+    let refusal_reason = if model_driven {
+        Some("an agent cannot trust an MCP connector; a person must review and trust it")
+    } else {
+        registrant
+            .as_deref()
+            .and_then(|registrant| launch_policy::self_trust_refusal(registrant, &actor))
+    };
+    if let Some(reason) = refusal_reason {
         drop(tx);
         let body = json!({ "error": reason, "reason_code": "mcp_connector_self_trust_refused" });
         super::http_worker::record_governance_refusal(
@@ -2544,6 +2567,7 @@ fn directory_entry_from(record: &Value) -> Option<DirectoryEntry> {
             Some(&url),
             None,
             &[],
+            &[],
         );
         return Some(DirectoryEntry {
             registry_name,
@@ -2594,6 +2618,7 @@ fn directory_entry_from(record: &Value) -> Option<DirectoryEntry> {
         None,
         Some(command),
         &args,
+        &[],
     );
     Some(DirectoryEntry {
         registry_name,
@@ -2900,6 +2925,21 @@ async fn install_from_directory(
     } else {
         Vec::new()
     };
+    // A credential turns into an env_ref for a stdio server, so the installed
+    // row's digest must cover it; the directory's advertised digest does not.
+    let source_digest = if env_refs.is_empty() {
+        entry.source_digest.clone()
+    } else {
+        source_descriptor_digest(
+            Some(&entry.registry_name),
+            Some(&entry.version),
+            &entry.transport,
+            entry.endpoint_url.as_deref(),
+            entry.command.as_deref(),
+            &entry.args,
+            &env_refs,
+        )
+    };
     let protocol_version = body
         .protocol_version
         .as_deref()
@@ -2961,7 +3001,7 @@ async fn install_from_directory(
     .bind(protocol_version.as_deref())
     .bind(&entry.registry_name)
     .bind(&entry.version)
-    .bind(&entry.source_digest)
+    .bind(&source_digest)
     .bind(auth_state)
     .fetch_one(&mut *tx)
     .await
@@ -2987,7 +3027,7 @@ async fn install_from_directory(
             "transport": entry.transport,
             "directory": directory_base(),
             "source_version": entry.version,
-            "source_digest": entry.source_digest,
+            "source_digest": source_digest,
             "trust_state": "untrusted",
         }),
         &governance,
@@ -3389,6 +3429,7 @@ mod tests {
             None,
             Some("npx"),
             &chrome.args,
+            &[],
         );
         assert_eq!(
             chrome.source_digest.as_deref(),

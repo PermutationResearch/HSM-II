@@ -1801,6 +1801,10 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // The tool-call approval decision: SCOPE_TOOLS lock and revalidation, then
     // the decision and its governed receipt, in one transaction.
     MutationRoutePattern::template("/api/company/companies/*/tool-call-approvals/decision"),
+    // An external service's request for one exact effect: SCOPE_TOOLS lock and
+    // revalidation, then grant consumption or a pending request, one
+    // transaction. The decision stays on the route above.
+    MutationRoutePattern::template("/api/company/companies/*/external-effect-approvals"),
     // The provider-neutral runtime_event.v2 append: SCOPE_TASKS lock and
     // revalidation ahead of the validated envelope insert.
     MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/execution-events/v2"),
