@@ -10,7 +10,7 @@ use tokio::process::Command;
 
 use super::{Tool, ToolOutput};
 
-const DEFAULT_IMAGE: &str = "alpine:latest";
+const DEFAULT_IMAGE: &str = crate::harness::PINNED_ALPINE_IMAGE;
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 const MAX_TIMEOUT_MS: u64 = 15 * 60 * 1000;
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 128 * 1024;

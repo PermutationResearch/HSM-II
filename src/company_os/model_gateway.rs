@@ -547,8 +547,10 @@ async fn record_tree_spend_refusal_tx(
     .await
 }
 
+/// Borrows the scoped gateway instead of cloning it: every runtime event
+/// (including each streamed delta) reads this at publication.
 pub fn active_company_id() -> Option<Uuid> {
-    Some(peek_active()?.company_id)
+    ACTIVE.try_with(|gateway| gateway.company_id).ok()
 }
 
 /// Task, run, branch, budget, and agent attribution for `spend_events` while gateway scope is active.

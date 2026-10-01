@@ -1010,8 +1010,9 @@ export type RuntimeSseScope = {
 
 function eventMatchesScope(payload: JsonObject, scope: RuntimeSseScope): boolean {
   const taskKey = isStringValue(payload.task_key) ? payload.task_key : null;
-  // Events without a task_key are process-level (e.g. background_completion for
-  // internal bookkeeping). Always forward these so the UI doesn't miss lifecycle events.
+  // The server already delivers only this company's events, so an event
+  // without a task_key is still in scope; forward it so the UI doesn't miss
+  // lifecycle events.
   if (!taskKey) return true;
   // Forward if the event's task_key contains the current taskId or companyId.
   // The Rust runtime sets task_key to values like "<taskId>" or "<companyId>:<taskId>".
@@ -1028,7 +1029,12 @@ export async function forwardRuntimeSseAsNdjson(
   onRuntimePayload?: RuntimePayloadHandler,
   scope?: RuntimeSseScope,
 ): Promise<void> {
-  const url = `${upstreamBase.replace(/\/+$/, "")}/api/company/runtime/events/stream`;
+  // The runtime feed is company-scoped: the server delivers only events for
+  // this company to its read principal, so there is nothing to mirror
+  // without one.
+  const companyId = scope?.companyId?.trim();
+  if (!companyId) return;
+  const url = `${upstreamBase.replace(/\/+$/, "")}/api/company/companies/${encodeURIComponent(companyId)}/runtime/events/stream`;
   let res: Response;
   try {
     res = await fetch(url, {
