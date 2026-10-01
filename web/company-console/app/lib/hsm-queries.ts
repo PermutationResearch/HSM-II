@@ -1538,7 +1538,7 @@ export function useConnectorAccountAgentGrants(
         grants: parseArray(response.grants, isHsmConnectorAccountAgentGrant),
       };
     },
-    enabled: !!accountId,
+    enabled: !!companyId && !!accountId,
   });
 }
 
