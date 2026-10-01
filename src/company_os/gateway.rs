@@ -209,7 +209,7 @@ fn gateway_db_error(error: impl std::fmt::Display) -> (StatusCode, Json<Value>) 
     )
 }
 
-fn bounded_gateway_text(value: &str) -> Result<String, (StatusCode, Json<Value>)> {
+pub(crate) fn bounded_gateway_text(value: &str) -> Result<String, (StatusCode, Json<Value>)> {
     if value.len() > MAX_GATEWAY_TEXT_BYTES {
         return Err((
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -665,11 +665,70 @@ async fn post_outbound(
         super::work_package_governance::SCOPE_TOOLS,
     )
     .await?;
+    let request = OutboundRequest {
+        platform,
+        connector_key: body.connector_key.as_deref(),
+        external_workspace_id: &body.external_workspace_id,
+        external_thread_id: &body.external_thread_id,
+        task_id: body.task_id,
+        text: &text,
+        artifact_refs: &body.artifact_refs,
+        idempotency_key: &idempotency_key,
+    };
+    let queued = queue_outbound_tx(&mut tx, company_id, &actor, &governance, &request).await?;
+    tx.commit().await.map_err(gateway_db_error)?;
+    match queued {
+        OutboundQueued::Reused(body) => Ok((StatusCode::OK, Json(body))),
+        OutboundQueued::Queued(body) => Ok((StatusCode::ACCEPTED, Json(body))),
+        OutboundQueued::ApprovalPending(body) => {
+            Err((StatusCode::PRECONDITION_REQUIRED, Json(body)))
+        }
+        OutboundQueued::ApprovalRejected(body) => Err((StatusCode::FORBIDDEN, Json(body))),
+    }
+}
+
+/// One outbound message, already validated: `text` bounded by
+/// `bounded_gateway_text` and `idempotency_key` derived by
+/// `outbound_idempotency_key`.
+pub(crate) struct OutboundRequest<'a> {
+    pub platform: GatewayPlatform,
+    pub connector_key: Option<&'a str>,
+    pub external_workspace_id: &'a str,
+    pub external_thread_id: &'a str,
+    pub task_id: Uuid,
+    pub text: &'a str,
+    pub artifact_refs: &'a [String],
+    pub idempotency_key: &'a str,
+}
+
+/// What `queue_outbound_tx` did. Every variant leaves rows the caller must
+/// commit: a pending or rejected approval request is evidence too.
+pub(crate) enum OutboundQueued {
+    Reused(Value),
+    Queued(Value),
+    ApprovalPending(Value),
+    ApprovalRejected(Value),
+}
+
+/// Queue one outbound gateway message inside the caller's transaction:
+/// connector policy, idempotency, thread binding, approval, outbox row,
+/// gateway event and governance receipt. The caller owns admission (an HTTP
+/// principal or a system worker identity) and the commit.
+pub(crate) async fn queue_outbound_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    governance: &Value,
+    request: &OutboundRequest<'_>,
+) -> Result<OutboundQueued, (StatusCode, Json<Value>)> {
+    let platform = request.platform;
+    let text: &str = request.text;
+    let idempotency_key: &str = request.idempotency_key;
     let connector: Option<(Uuid, SqlxJson<Value>)> = if platform == GatewayPlatform::Email {
         let management = super::email_control_plane::resolve_for_gateway(
-            &mut tx,
+            &mut *tx,
             company_id,
-            body.connector_key.as_deref(),
+            request.connector_key,
         )
         .await
         .map_err(gateway_db_error)?;
@@ -678,7 +737,7 @@ async fn post_outbound(
                 StatusCode::FAILED_DEPENDENCY,
                 Json(json!({
                     "error": "email connector is not connected in Company OS",
-                    "connector_key": body.connector_key,
+                    "connector_key": request.connector_key,
                 })),
             ));
         };
@@ -709,7 +768,7 @@ async fn post_outbound(
         )
         .bind(company_id)
         .bind(platform.as_str())
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(gateway_db_error)?
     };
@@ -730,7 +789,7 @@ async fn post_outbound(
     }
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!("gateway:outbound:{company_id}:{idempotency_key}"))
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(gateway_db_error)?;
     let existing: Option<(Uuid, String, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
@@ -742,23 +801,19 @@ async fn post_outbound(
            WHERE outbox.company_id=$1 AND outbox.idempotency_key=$2"#,
     )
     .bind(company_id)
-    .bind(&idempotency_key)
-    .fetch_optional(&mut *tx)
+    .bind(idempotency_key)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(gateway_db_error)?;
     if let Some((outbox_id, status, event_id, receipt_id)) = existing {
-        tx.commit().await.map_err(gateway_db_error)?;
-        return Ok((
-            StatusCode::OK,
-            Json(json!({
-                "reused": true,
-                "outbox_id": outbox_id,
-                "event_id": event_id,
-                "receipt_id": receipt_id,
-                "status": status,
-                "idempotency_key": idempotency_key,
-            })),
-        ));
+        return Ok(OutboundQueued::Reused(json!({
+            "reused": true,
+            "outbox_id": outbox_id,
+            "event_id": event_id,
+            "receipt_id": receipt_id,
+            "status": status,
+            "idempotency_key": idempotency_key,
+        })));
     }
     let thread_id: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT id FROM company_gateway_threads
@@ -767,10 +822,10 @@ async fn post_outbound(
     )
     .bind(company_id)
     .bind(platform.as_str())
-    .bind(body.external_workspace_id.trim())
-    .bind(body.external_thread_id.trim())
-    .bind(body.task_id)
-    .fetch_optional(&mut *tx)
+    .bind(request.external_workspace_id.trim())
+    .bind(request.external_thread_id.trim())
+    .bind(request.task_id)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(gateway_db_error)?;
     let Some(thread_id) = thread_id else {
@@ -784,24 +839,24 @@ async fn post_outbound(
             company_id,
             platform,
             connector_id,
-            &body.external_workspace_id,
-            &body.external_thread_id,
-            body.task_id,
-            &text,
-            &body.artifact_refs,
+            request.external_workspace_id,
+            request.external_thread_id,
+            request.task_id,
+            text,
+            request.artifact_refs,
         );
         let summary = format!(
             "Send {} message to thread {}: {}",
             platform.as_str(),
-            body.external_thread_id.trim(),
+            request.external_thread_id.trim(),
             text.chars().take(600).collect::<String>()
         );
         let outcome = super::tool_call_approvals::admit_approval_tx(
-            &mut tx,
+            &mut *tx,
             company_id,
-            &actor,
+            actor,
             None,
-            Some(body.task_id),
+            Some(request.task_id),
             &approval_key,
             OUTBOUND_APPROVAL_TOOL,
             &summary,
@@ -820,11 +875,9 @@ async fn post_outbound(
             super::tool_call_approvals::ToolCallApproval::Pending {
                 approval_request_id,
             } => {
-                // Commit the pending request so a human can decide it; nothing is queued.
-                tx.commit().await.map_err(gateway_db_error)?;
-                return Err((
-                    StatusCode::PRECONDITION_REQUIRED,
-                    Json(json!({
+                // The caller commits the pending request so a human can
+                // decide it; nothing is queued.
+                return Ok(OutboundQueued::ApprovalPending(json!({
                         "error": "outbound send requires human approval; nothing was queued",
                         "status": "approval_required",
                         "approval_request_id": approval_request_id,
@@ -833,24 +886,19 @@ async fn post_outbound(
                             "/api/company/companies/{company_id}/tool-call-approvals/decision"
                         ),
                         "queued": false,
-                    })),
-                ));
+                })));
             }
             super::tool_call_approvals::ToolCallApproval::Rejected {
                 approval_request_id,
                 decided_by,
             } => {
-                tx.commit().await.map_err(gateway_db_error)?;
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    Json(json!({
+                return Ok(OutboundQueued::ApprovalRejected(json!({
                         "error": "a human rejected this outbound message; nothing was queued",
                         "status": "approval_rejected",
                         "approval_request_id": approval_request_id,
                         "decided_by": decided_by,
                         "queued": false,
-                    })),
-                ));
+                })));
             }
         }
     } else {
@@ -868,15 +916,15 @@ async fn post_outbound(
     .bind(outbox_id)
     .bind(company_id)
     .bind(thread_id)
-    .bind(body.task_id)
+    .bind(request.task_id)
     .bind(connector_id)
     .bind(platform.as_str())
-    .bind(body.external_workspace_id.trim())
-    .bind(body.external_thread_id.trim())
-    .bind(&text)
-    .bind(SqlxJson(json!(body.artifact_refs)))
-    .bind(&idempotency_key)
-    .execute(&mut *tx)
+    .bind(request.external_workspace_id.trim())
+    .bind(request.external_thread_id.trim())
+    .bind(text)
+    .bind(SqlxJson(json!(request.artifact_refs)))
+    .bind(idempotency_key)
+    .execute(&mut **tx)
     .await
     .map_err(gateway_db_error)?;
     let event_payload = json!({
@@ -884,7 +932,7 @@ async fn post_outbound(
         "outbox_id": outbox_id,
         "connector_id": connector_id,
         "text": text,
-        "artifact_refs": body.artifact_refs,
+        "artifact_refs": request.artifact_refs,
     });
     sqlx::query(
         r#"INSERT INTO company_gateway_events (
@@ -895,10 +943,10 @@ async fn post_outbound(
     .bind(event_id)
     .bind(company_id)
     .bind(thread_id)
-    .bind(body.task_id)
+    .bind(request.task_id)
     .bind(platform.as_str())
     .bind(format!("outbound:{idempotency_key}:queued"))
-    .bind(&actor)
+    .bind(actor)
     .bind(SqlxJson(event_payload.clone()))
     .bind(SqlxJson(json!({
         "decision": "admitted",
@@ -906,9 +954,9 @@ async fn post_outbound(
         "policy": policy.0,
         "approval": approval,
     })))
-    .bind(SqlxJson(json!(body.artifact_refs)))
+    .bind(SqlxJson(json!(request.artifact_refs)))
     .bind(receipt_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(gateway_db_error)?;
     sqlx::query(
@@ -918,24 +966,20 @@ async fn post_outbound(
     )
     .bind(receipt_id)
     .bind(company_id)
-    .bind(&actor)
+    .bind(actor)
     .bind(outbox_id.to_string())
-    .bind(SqlxJson(with_governance(event_payload, &governance)))
-    .execute(&mut *tx)
+    .bind(SqlxJson(with_governance(event_payload, governance)))
+    .execute(&mut **tx)
     .await
     .map_err(gateway_db_error)?;
-    tx.commit().await.map_err(gateway_db_error)?;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(json!({
-            "reused": false,
-            "outbox_id": outbox_id,
-            "event_id": event_id,
-            "receipt_id": receipt_id,
-            "status": "queued",
-            "idempotency_key": idempotency_key,
-        })),
-    ))
+    Ok(OutboundQueued::Queued(json!({
+        "reused": false,
+        "outbox_id": outbox_id,
+        "event_id": event_id,
+        "receipt_id": receipt_id,
+        "status": "queued",
+        "idempotency_key": idempotency_key,
+    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1338,6 +1382,9 @@ async fn get_contract() -> Json<Value> {
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
+        // Operator notice targets register gateway threads, so they ship
+        // with the gateway routes and its feature gate.
+        .merge(super::operator_notice::router())
         .route("/api/company/gateway/contract", get(get_contract))
         .route(
             "/api/company/companies/:company_id/gateway/inbound",

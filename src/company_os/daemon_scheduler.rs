@@ -19,6 +19,12 @@
 //!   same transaction as the wake, and the wake's own coalescing key (derived
 //!   from the scheduled occurrence) absorbs an at-most-once race.
 //! - Gate: `HSM_DAEMON_SCHEDULER=0` disables the loop (default enabled).
+//! - Proactive check: a subscription with `filter_spec.check` runs an
+//!   allow-listed ledger probe (`trigger_check`) before waking. A quiet
+//!   occurrence advances the watermark and writes delivery state only; a notify
+//!   occurrence queues one operator notice instead of a wake. The wake event
+//!   carries only the stable part of the check (query and outcome) because the
+//!   event is hashed into the wake's coalescing key.
 
 use std::str::FromStr;
 use std::time::Duration;
@@ -31,7 +37,9 @@ use sqlx::types::Json as SqlxJson;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::trigger_check::{self, AttemptOutcome, CheckEvaluation};
 use super::work_package_api::perform_daemon_wake_tx;
+use company_os_core::trigger_check::CheckOutcome;
 
 /// Actor recorded on every scheduler-initiated wake receipt.
 const SCHEDULER_ACTOR: &str = "daemon-scheduler";
@@ -171,6 +179,134 @@ pub async fn daemon_scheduler_tick(pool: &PgPool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+enum CheckStep {
+    /// The occurrence was handled without a wake (quiet, notified, invalid
+    /// check, or state unavailable).
+    Handled,
+    /// Wake as before; `Some` carries the escalating check for the receipt.
+    Wake(Option<CheckEvaluation>),
+}
+
+async fn advance_quiet_watermark(
+    pool: &PgPool,
+    sub: &ScheduledSubRow,
+    eval: Option<&CheckEvaluation>,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    if let Some(eval) = eval {
+        trigger_check::record_quiet_tx(&mut tx, sub.company_id, sub.id, eval).await?;
+    }
+    sqlx::query(
+        r#"UPDATE company_trigger_subscriptions
+           SET last_fired_at = now(), last_error = NULL, updated_at = now()
+           WHERE id = $1"#,
+    )
+    .bind(sub.id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
+/// Evaluate the subscription's optional proactive check for a due occurrence.
+async fn run_check(
+    pool: &PgPool,
+    sub: &ScheduledSubRow,
+    spec: &Value,
+    daemon_content: &str,
+) -> CheckStep {
+    let state = match trigger_check::load_state(pool, sub.id).await {
+        Ok(state) => state,
+        Err(error) => {
+            // Transient: leave the watermark so the next tick retries.
+            tracing::warn!(
+                target: "hsm_daemon_scheduler",
+                subscription_id = %sub.id,
+                %error,
+                "cannot load trigger delivery state; retrying next tick"
+            );
+            return CheckStep::Handled;
+        }
+    };
+    let eval = match trigger_check::evaluate(pool, sub.company_id, spec, &state).await {
+        Ok(None) => return CheckStep::Wake(None),
+        Ok(Some(eval)) => eval,
+        Err(error) => {
+            record_failure_watermark(pool, sub.id, &format!("invalid trigger check: {error}"))
+                .await;
+            return CheckStep::Handled;
+        }
+    };
+    match eval.decision.outcome {
+        CheckOutcome::Escalate => CheckStep::Wake(Some(eval)),
+        CheckOutcome::Quiet(_) => {
+            if let Err(error) = advance_quiet_watermark(pool, sub, Some(&eval)).await {
+                tracing::warn!(
+                    target: "hsm_daemon_scheduler",
+                    subscription_id = %sub.id,
+                    %error,
+                    "cannot record quiet occurrence; retrying next tick"
+                );
+            }
+            CheckStep::Handled
+        }
+        CheckOutcome::Notify => {
+            let headline = daemon_headline(daemon_content);
+            match super::operator_notice::deliver_check_notice(
+                pool,
+                sub.company_id,
+                sub.id,
+                &headline,
+                &eval,
+            )
+            .await
+            {
+                Ok(_) => {
+                    if let Err(error) = advance_quiet_watermark(pool, sub, None).await {
+                        tracing::warn!(
+                            target: "hsm_daemon_scheduler",
+                            subscription_id = %sub.id,
+                            %error,
+                            "notice queued but watermark not advanced"
+                        );
+                    }
+                    CheckStep::Handled
+                }
+                // A notice that cannot be queued must not hide the work.
+                Err(error) => {
+                    tracing::warn!(
+                        target: "hsm_daemon_scheduler",
+                        subscription_id = %sub.id,
+                        %error,
+                        "operator notice failed; waking the daemon instead"
+                    );
+                    CheckStep::Wake(Some(eval))
+                }
+            }
+        }
+    }
+}
+
+/// First non-empty body line of DAEMON.md (heading marks stripped), skipping
+/// the YAML frontmatter block, for operator notices.
+fn daemon_headline(content: &str) -> String {
+    let mut lines = content.lines().peekable();
+    if lines.peek().map(|line| line.trim()) == Some("---") {
+        lines.next();
+        for line in lines.by_ref() {
+            if line.trim() == "---" {
+                break;
+            }
+        }
+    }
+    lines
+        .map(|line| line.trim().trim_start_matches('#').trim())
+        .find(|line| !line.is_empty())
+        .unwrap_or("Scheduled daemon check")
+        .chars()
+        .take(160)
+        .collect()
+}
+
 /// Advance the watermark outside the wake transaction — used on failed fires
 /// so a permanently broken wake cannot retry-flood every tick; it will only be
 /// attempted again at the next cron occurrence.
@@ -271,6 +407,10 @@ async fn fire_subscription_if_due(pool: &PgPool, sub: &ScheduledSubRow, now: Dat
         .await;
         return;
     };
+    let check = match run_check(pool, sub, spec, &content).await {
+        CheckStep::Handled => return,
+        CheckStep::Wake(check) => check,
+    };
     let source = spec
         .get("source")
         .and_then(Value::as_str)
@@ -278,12 +418,18 @@ async fn fire_subscription_if_due(pool: &PgPool, sub: &ScheduledSubRow, now: Dat
     // The scheduled occurrence is part of the event, so the wake's coalescing
     // key is stable for this occurrence: a racing duplicate fire coalesces
     // onto the open run instead of creating a second task/bead.
-    let event = json!({
+    let mut event = json!({
         "kind": "schedule",
         "subscription_id": sub.id,
         "cron": expr,
         "scheduled_for": scheduled_for.to_rfc3339(),
     });
+    if let Some(check) = check.as_ref() {
+        event["check"] = json!({
+            "query": check.spec.query.name(),
+            "outcome": "escalate",
+        });
+    }
     let auth = json!({ "auth_mode": "daemon_scheduler_internal" });
 
     let tx = match pool.begin().await {
@@ -329,6 +475,25 @@ async fn fire_subscription_if_due(pool: &PgPool, sub: &ScheduledSubRow, now: Dat
                     "watermark update failed; rolling back wake"
                 );
                 return;
+            }
+            if let Some(check) = check.as_ref() {
+                if let Err(e) = trigger_check::record_attempt_tx(
+                    &mut tx,
+                    sub.company_id,
+                    sub.id,
+                    AttemptOutcome::Success,
+                    Some(check),
+                )
+                .await
+                {
+                    tracing::warn!(
+                        target: "hsm_daemon_scheduler",
+                        subscription_id = %sub.id,
+                        error = %e,
+                        "check state update failed; rolling back wake"
+                    );
+                    return;
+                }
             }
             match tx.commit().await {
                 Ok(()) => tracing::info!(
@@ -680,5 +845,149 @@ mod tests {
                 .await
                 .expect("load tail");
         assert!(last_error.is_some(), "the 201st candidate must be examined");
+    }
+}
+
+#[cfg(test)]
+mod proactive_check_tests {
+    //! Daemon-scheduler behaviour of `filter_spec.check`.
+    use super::*;
+
+    async fn seed_daemon_sub(pool: &PgPool, slug: &str, check: Value) -> (Uuid, Uuid) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ($1, $1) RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .expect("seed company");
+        let content = std::fs::read_to_string(".agents/daemons/company-os-docs-drift/DAEMON.md")
+            .expect("sample DAEMON.md (test runs from repo root)");
+        let sub = sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO company_trigger_subscriptions
+               (company_id, connector_key, provider_key, account_ref, event_type, trigger_kind,
+                filter_spec, action_type, action_payload, status, created_by, created_at)
+               VALUES ($1, 'company_os_daemon', 'authored_work_package', 'company-os-docs-drift',
+                       'cron("0 15 * * 1")', 'schedule', $2, 'company_daemon_wake', '{}'::jsonb,
+                       'active', 'test', now() - interval '30 days')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(SqlxJson(json!({
+            "daemon_id": "company-os-docs-drift",
+            "source": "test-install",
+            "trigger": { "trigger": "cron(\"0 15 * * 1\")", "trigger_kind": "schedule" },
+            "daemon_content": content,
+            "check": check,
+        })))
+        .fetch_one(pool)
+        .await
+        .expect("seed schedule subscription");
+        (company_id, sub)
+    }
+
+    fn check(query: &str, op: &str, value: i64) -> Value {
+        json!({
+            "schema": company_os_core::trigger_check::TRIGGER_CHECK_SCHEMA_V1,
+            "probe": { "kind": "ledger_count", "query": query },
+            "escalate_when": { "op": op, "value": value }
+        })
+    }
+
+    async fn task_count(pool: &PgPool, company_id: Uuid) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM tasks WHERE company_id = $1")
+            .bind(company_id)
+            .fetch_one(pool)
+            .await
+            .expect("task count")
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn quiet_occurrence_advances_watermark_without_a_wake(pool: PgPool) {
+        let (company_id, sub) =
+            seed_daemon_sub(&pool, "daemon-check-quiet", check("trigger_errors", "gt", 0)).await;
+
+        daemon_scheduler_tick(&pool).await.expect("first tick");
+        daemon_scheduler_tick(&pool).await.expect("second tick");
+
+        assert_eq!(task_count(&pool, company_id).await, 0, "quiet must not wake");
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id = $1 AND actor = $2",
+        )
+        .bind(company_id)
+        .bind(SCHEDULER_ACTOR)
+        .fetch_one(&pool)
+        .await
+        .expect("receipt count");
+        assert_eq!(receipts, 0, "quiet occurrences write no governance receipt");
+        let fired: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT last_fired_at FROM company_trigger_subscriptions WHERE id = $1",
+        )
+        .bind(sub)
+        .fetch_one(&pool)
+        .await
+        .expect("subscription");
+        assert!(fired.is_some(), "a quiet occurrence is a handled occurrence");
+        let quiet_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_trigger_delivery_log WHERE subscription_id = $1 AND outcome = 'quiet'",
+        )
+        .bind(sub)
+        .fetch_one(&pool)
+        .await
+        .expect("log count");
+        assert_eq!(quiet_rows, 1, "the consumed occurrence is checked once");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn escalating_check_wakes_and_records_state(pool: PgPool) {
+        // `gte 0` always holds, so the check escalates.
+        let (company_id, sub) = seed_daemon_sub(
+            &pool,
+            "daemon-check-escalate",
+            check("trigger_errors", "gte", 0),
+        )
+        .await;
+
+        daemon_scheduler_tick(&pool).await.expect("tick");
+
+        assert!(task_count(&pool, company_id).await >= 1, "escalation wakes the daemon");
+        let (attempt, outcome): (String, Option<String>) = sqlx::query_as(
+            "SELECT last_attempt_outcome, check_last_outcome FROM company_trigger_delivery_state WHERE subscription_id = $1",
+        )
+        .bind(sub)
+        .fetch_one(&pool)
+        .await
+        .expect("state row");
+        assert_eq!(attempt, "success");
+        assert_eq!(outcome.as_deref(), Some("escalate"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn invalid_check_advances_watermark_and_never_wakes(pool: PgPool) {
+        let (company_id, sub) =
+            seed_daemon_sub(&pool, "daemon-check-invalid", json!({ "schema": "nope" })).await;
+
+        daemon_scheduler_tick(&pool).await.expect("tick");
+
+        assert_eq!(task_count(&pool, company_id).await, 0);
+        let last_error: Option<String> = sqlx::query_scalar(
+            "SELECT last_error FROM company_trigger_subscriptions WHERE id = $1",
+        )
+        .bind(sub)
+        .fetch_one(&pool)
+        .await
+        .expect("subscription");
+        assert!(
+            last_error.is_some_and(|e| e.starts_with("invalid trigger check")),
+            "the invalid check is surfaced on the subscription"
+        );
+    }
+
+    #[test]
+    fn daemon_headline_skips_frontmatter_fences() {
+        assert_eq!(daemon_headline("---\nid: x\n---\n# Docs drift\nbody"), "Docs drift");
+        assert_eq!(daemon_headline("---\nid: x\n---\n"), "Scheduled daemon check");
+        assert_eq!(daemon_headline("\n\n## Weekly review\n"), "Weekly review");
+        assert_eq!(daemon_headline(""), "Scheduled daemon check");
     }
 }

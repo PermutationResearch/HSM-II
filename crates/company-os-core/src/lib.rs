@@ -40,6 +40,7 @@ pub mod task_admission;
 pub mod task_type;
 pub mod tenant;
 pub mod thin_status;
+pub mod trigger_check;
 pub mod wait_condition;
 pub mod workflow_definition;
 pub mod workflow_frame;
