@@ -533,6 +533,41 @@ prepare_hsm_console_binary`,
   assert.match(readFileSync(cargoLog, "utf8"), /build --bin hsm_console --features s3-object-storage/);
 });
 
+test("enabled ledger span projection compiles the OTLP feature into the console", () => {
+  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-company-os-otlp-build-"));
+  const binary = resolve(fixture, "target", "debug", "hsm_console");
+  const cargoLog = resolve(fixture, "cargo.log");
+  mkdirSync(resolve(fixture, "target", "debug"), { recursive: true });
+  writeExecutable(binary, "exit 0\n");
+  const { HSM_OBJECT_STORE: _unusedStore, ...baseEnv } = process.env;
+  const result = spawnSync(
+    "bash",
+    [
+      "-c",
+      `${consoleLaunchFunctions()}
+ROOT="$1"
+HSM_CONSOLE_BUILD_COMPLETE=0
+HSM_COMPANY_OS_SKIP_BUILD=0
+cargo() { printf '%s\\n' "$*" >> "$HSM_TEST_CARGO_LOG"; }
+prepare_hsm_console_binary`,
+      "probe",
+      fixture,
+    ],
+    {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: {
+        ...baseEnv,
+        CARGO_TARGET_DIR: resolve(fixture, "target"),
+        HSM_OTEL_LEDGER_PROJECTION: "1",
+        HSM_TEST_CARGO_LOG: cargoLog,
+      },
+    },
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(readFileSync(cargoLog, "utf8"), /build --bin hsm_console --features otlp-telemetry/);
+});
+
 test("early hsm_console exit reports the child status alongside migration output", () => {
   const fixture = mkdtempSync(resolve(tmpdir(), "hsm-company-os-early-exit-"));
   const binary = resolve(fixture, "hsm_console");

@@ -47,11 +47,15 @@ Do not silently turn a human-facing field into a stable discriminator.
 The existing Prometheus names are part of the observability surface. Their
 labels are closed enums and must remain bounded:
 
-- `hsm_http_requests_total`, `hsm_http_request_duration_seconds`,
-  `hsm_active_connections`, `hsm_llm_requests_total`,
+- `hsm_llm_requests_total` and `hsm_llm_request_seconds` use `outcome`
+  (`ok`/`error`); `hsm_llm_tokens_total` uses `direction`. The scalar series
+  `hsm_http_requests_total`, `hsm_http_request_duration_seconds`,
+  `hsm_active_connections`, `hsm_legacy_llm_requests_total`,
   `hsm_llm_latency_milliseconds`, `hsm_tool_executions_total`,
   `hsm_failures_total`, `hsm_council_decisions_total`,
-  `hsm_promises_kept_total`, and `hsm_promises_broken_total` have no labels.
+  `hsm_promises_kept_total`, and `hsm_promises_broken_total` were removed:
+  nothing incremented them, so they exported a permanent zero. A metric may be
+  registered only together with its emitter.
 - `hsm_phase_duration_seconds` uses `phase,outcome`.
 - `hsm_phase_entries_total` uses `phase,outcome`.
 - `hsm_phase_tokens_total` uses `phase,direction`.

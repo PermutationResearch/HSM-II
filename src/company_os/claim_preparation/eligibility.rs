@@ -205,17 +205,21 @@ pub(super) async fn evaluate_claim_eligibility_after_task_lock_tx(
     )
     .await
     .map_err(ClaimPreparationError::internal)?;
-    if agent.budget_monthly_cents.is_some_and(|limit| limit > 0)
-        && agent_spend.unresolved_events > 0
-    {
+    // A NULL / non-positive agent budget inherits the company default; it is
+    // never an unbounded claim.
+    let agent_cap = super::super::spend_identity::effective_monthly_cap_for_budget_tx(
+        tx,
+        request.company_id,
+        agent.budget_monthly_cents,
+    )
+    .await
+    .map_err(ClaimPreparationError::internal)?;
+    if agent_spend.unresolved_events > 0 {
         return Err(ClaimPreparationError::eligibility_refusal(
             "agent_spend_identity_unresolved",
         ));
     }
-    if agent
-        .budget_monthly_cents
-        .is_some_and(|limit| limit > 0 && agent_spend.spend_cents >= i64::from(limit))
-    {
+    if agent_spend.spend_cents >= agent_cap.cents {
         return Err(ClaimPreparationError::eligibility_refusal(
             "agent_monthly_budget_exhausted",
         ));

@@ -230,6 +230,44 @@ async fn refused(
     })))
 }
 
+/// Outcome of the cost-incurring budget gate.
+#[derive(Debug)]
+enum BudgetGate {
+    Allowed(Value),
+    Refused(&'static str),
+}
+
+/// Budget gate for a cost-incurring tool call. The cap is always finite: an
+/// agent with no positive `budget_monthly_cents` inherits the company default
+/// (see `spend_identity::effective_agent_monthly_cap_cents_tx`), so a NULL
+/// budget is never an unbounded one.
+async fn evaluate_cost_budget_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    agent: &super::spend_identity::ResolvedSpendAgent,
+) -> Result<BudgetGate, ApiError> {
+    let cap = super::spend_identity::effective_agent_monthly_cap_cents_tx(tx, company_id, agent)
+        .await
+        .map_err(|error| internal("resolve hook monthly budget cap", error))?;
+    let spend = super::spend_identity::monthly_agent_spend_tx(tx, company_id, agent.id)
+        .await
+        .map_err(|error| internal("load hook budget usage", error))?;
+    if spend.unresolved_events > 0 {
+        return Ok(BudgetGate::Refused("agent_spend_identity_unresolved"));
+    }
+    if spend.spend_cents >= cap.cents {
+        return Ok(BudgetGate::Refused("agent_monthly_budget_exhausted"));
+    }
+    Ok(BudgetGate::Allowed(json!({
+        "allowed": true,
+        "company_agent_id": agent.id,
+        "spend_cents": spend.spend_cents,
+        "budget_cents": cap.cents,
+        "budget_source": cap.source.as_str(),
+        "remaining_cents": cap.cents - spend.spend_cents,
+    })))
+}
+
 async fn post_admission(
     State(state): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -367,47 +405,34 @@ async fn post_admission(
             )
             .await;
         };
-        let cap = i64::from(agent.budget_monthly_cents.unwrap_or(0).max(0));
-        let spend = super::spend_identity::monthly_agent_spend_tx(&mut tx, company_id, agent.id)
-            .await
-            .map_err(|error| internal("load hook budget usage", error))?;
-        if cap > 0 && spend.unresolved_events > 0 {
-            return refused(
-                tx,
-                company_id,
-                body.task_id,
-                &actor,
-                &body.call_id,
-                &body.tool_name,
-                &body.effect,
-                &body.input_digest,
-                &governance,
-                "agent_spend_identity_unresolved",
-            )
-            .await;
+        match evaluate_cost_budget_tx(&mut tx, company_id, &agent).await? {
+            BudgetGate::Allowed(allowed) => budget = allowed,
+            BudgetGate::Refused(reason) => {
+                if reason == "agent_monthly_budget_exhausted" {
+                    crate::observability::emit_alert(crate::observability::Alert {
+                        severity: crate::observability::AlertSeverity::Warning,
+                        title: format!("Agent monthly budget exhausted: agent {} (company {company_id})", agent.id),
+                        message: format!(
+                            "Cost-incurring tool call {} refused for agent {} (company {company_id}, task {}): monthly cap reached",
+                            body.tool_name, agent.id, body.task_id
+                        ),
+                    });
+                }
+                return refused(
+                    tx,
+                    company_id,
+                    body.task_id,
+                    &actor,
+                    &body.call_id,
+                    &body.tool_name,
+                    &body.effect,
+                    &body.input_digest,
+                    &governance,
+                    reason,
+                )
+                .await;
+            }
         }
-        if cap > 0 && spend.spend_cents >= cap {
-            return refused(
-                tx,
-                company_id,
-                body.task_id,
-                &actor,
-                &body.call_id,
-                &body.tool_name,
-                &body.effect,
-                &body.input_digest,
-                &governance,
-                "agent_monthly_budget_exhausted",
-            )
-            .await;
-        }
-        budget = json!({
-            "allowed": true,
-            "company_agent_id": agent.id,
-            "spend_cents": spend.spend_cents,
-            "budget_cents": if cap > 0 { Some(cap) } else { None },
-            "remaining_cents": if cap > 0 { Some(cap - spend.spend_cents) } else { None },
-        });
     }
 
     let verifier = if body.effect.high_stakes {
@@ -790,6 +815,119 @@ mod tests {
         assert!(bounded("call-1", MAX_CALL_ID));
         assert!(!bounded("bad\ncall", MAX_CALL_ID));
         assert!(!bounded(&"x".repeat(MAX_CALL_ID + 1), MAX_CALL_ID));
+    }
+
+    /// Seed a company with one active agent, an optional company default cap,
+    /// and current-month spend bound to that agent.
+    async fn seed_budget_scenario(
+        pool: &sqlx::PgPool,
+        slug: &str,
+        agent_budget_cents: Option<i32>,
+        company_default_cents: Option<i32>,
+        spend_cents: i64,
+    ) -> Uuid {
+        let company_id: Uuid =
+            sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id")
+                .bind(slug)
+                .fetch_one(pool)
+                .await
+                .expect("seed company");
+        let agent_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_agents(company_id,name,status,budget_monthly_cents)
+               VALUES($1,'budget-hook-agent','active',$2) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(agent_budget_cents)
+        .fetch_one(pool)
+        .await
+        .expect("seed agent");
+        if let Some(default_cents) = company_default_cents {
+            sqlx::query(
+                r#"INSERT INTO company_llm_gateway_policy
+                       (company_id,agent_default_monthly_budget_cents)
+                   VALUES($1,$2)"#,
+            )
+            .bind(company_id)
+            .bind(default_cents)
+            .execute(pool)
+            .await
+            .expect("seed company default budget");
+        }
+        sqlx::query(
+            r#"INSERT INTO spend_events(company_id,company_agent_id,kind,amount)
+               VALUES($1,$2,'llm',$3::bigint::numeric/100)"#,
+        )
+        .bind(company_id)
+        .bind(agent_id)
+        .bind(spend_cents)
+        .execute(pool)
+        .await
+        .expect("seed spend");
+        company_id
+    }
+
+    async fn budget_gate(pool: &sqlx::PgPool, company_id: Uuid) -> BudgetGate {
+        let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+            .await
+            .expect("begin tenant transaction");
+        let agent = super::super::spend_identity::resolve_active_spend_agent_tx(
+            &mut tx,
+            company_id,
+            "budget-hook-agent",
+        )
+        .await
+        .expect("resolve agent")
+        .expect("agent resolves");
+        let gate = evaluate_cost_budget_tx(&mut tx, company_id, &agent)
+            .await
+            .expect("budget gate evaluates");
+        tx.rollback().await.expect("rollback");
+        gate
+    }
+
+    // Not run in the session that wrote it (no build/test allowed there).
+    #[sqlx::test(migrations = "./migrations")]
+    async fn null_budget_agent_over_company_default_is_refused(pool: sqlx::PgPool) {
+        // The company default (not the environment) is set so the result does
+        // not depend on HSM_AGENT_DEFAULT_MONTHLY_BUDGET_CENTS.
+        let company_id =
+            seed_budget_scenario(&pool, "hook-null-budget-over", None, Some(10_000), 12_000).await;
+        match budget_gate(&pool, company_id).await {
+            BudgetGate::Refused(reason) => assert_eq!(reason, "agent_monthly_budget_exhausted"),
+            other => panic!("a NULL-budget agent over the company default must be refused: {other:?}"),
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn zero_budget_agent_inherits_company_default_instead_of_being_unbounded(
+        pool: sqlx::PgPool,
+    ) {
+        let company_id =
+            seed_budget_scenario(&pool, "hook-zero-budget-over", Some(0), Some(10_000), 12_000)
+                .await;
+        match budget_gate(&pool, company_id).await {
+            BudgetGate::Refused(reason) => assert_eq!(reason, "agent_monthly_budget_exhausted"),
+            other => panic!("an explicit zero must not disable the cap: {other:?}"),
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn explicit_agent_budget_wins_over_company_default(pool: sqlx::PgPool) {
+        let company_id = seed_budget_scenario(
+            &pool,
+            "hook-explicit-budget-wins",
+            Some(50_000),
+            Some(10_000),
+            12_000,
+        )
+        .await;
+        match budget_gate(&pool, company_id).await {
+            BudgetGate::Allowed(budget) => {
+                assert_eq!(budget["budget_cents"], 50_000);
+                assert_eq!(budget["budget_source"], "agent");
+            }
+            other => panic!("the agent's own larger budget must govern: {other:?}"),
+        }
     }
 
     #[test]

@@ -2226,13 +2226,27 @@ async fn agent_budget_status(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    let default_cap = super::spend_identity::company_default_agent_monthly_cap(pool, company_id)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
     let agents: Vec<Value> = rows
         .into_iter()
         .map(|r| {
-            let budget = r
+            // Same resolution the hard stop enforces: an agent with no positive
+            // budget is reported against the inherited company default, never
+            // as "unbudgeted".
+            let explicit = r
                 .get::<Option<i32>, _>("budget_monthly_cents")
-                .unwrap_or(0)
-                .max(0);
+                .filter(|cents| *cents > 0);
+            let (budget, budget_source) = match explicit {
+                Some(cents) => (i64::from(cents), "agent"),
+                None => (default_cap.cents, default_cap.source.as_str()),
+            };
             let spend_cents = (r.get::<f64, _>("spend_usd") * 100.0).round() as i64;
             let pct = if budget > 0 {
                 Some((spend_cents as f64 / budget as f64) * 100.0)
@@ -2250,6 +2264,7 @@ async fn agent_budget_status(
                 "name": r.get::<String, _>("name"),
                 "role": r.get::<String, _>("role"),
                 "budget_monthly_cents": budget,
+                "budget_source": budget_source,
                 "spend_monthly_cents": spend_cents,
                 "usage_percent": pct,
                 "status": status,
@@ -2292,10 +2307,25 @@ pub(crate) async fn enforce_resolved_agent_monthly_budget(
     company_id: Uuid,
     agent: &super::spend_identity::ResolvedSpendAgent,
 ) -> Result<(), (StatusCode, Json<Value>)> {
-    let budget = agent.budget_monthly_cents.unwrap_or(0).max(0);
-    if budget <= 0 {
-        return Ok(());
-    }
+    // NULL / non-positive budgets inherit the company default; they are never
+    // "unbounded". A failed default lookup blocks execution like a failed
+    // usage query does.
+    let budget = super::spend_identity::effective_agent_monthly_cap_cents(pool, company_id, agent)
+        .await
+        .map_err(|error| {
+            tracing::error!(
+                target: "hsm_company_budget",
+                %company_id,
+                company_agent_id = %agent.id,
+                %error,
+                "agent monthly budget cap lookup failed"
+            );
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "budget usage unavailable; execution blocked" })),
+            )
+        })?
+        .cents;
     let monthly = super::spend_identity::monthly_agent_spend(pool, company_id, agent.id)
         .await
         .map_err(|error| {

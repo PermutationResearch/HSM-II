@@ -1515,6 +1515,22 @@ async fn patch_agent(
         )
     })?;
 
+    // Dispatch consults status only for new admissions, so a pause (or any
+    // non-active status) must also reach the agent's live runs and their
+    // descendants, in this transaction.
+    let cancelled_run_ids = if body.status.is_some() && row.status != "active" {
+        super::run_cancellation::request_cancel_tx(
+            &mut tx,
+            company_id,
+            super::run_cancellation::LiveRunSelector::Agent(agent_id),
+            &actor,
+        )
+        .await
+        .map_err(|error| db_err("patch company agent run cancellation", error))?
+    } else {
+        Vec::new()
+    };
+
     super::tool_catalog::record_governed_receipt_tx(
         &mut tx,
         company_id,
@@ -1531,6 +1547,7 @@ async fn patch_agent(
             "reports_to": row.reports_to,
             "skill_refs_changed": body.skill_refs.is_some(),
             "skill_ref_count": body.skill_refs.as_ref().map(Vec::len),
+            "cancelled_run_ids": &cancelled_run_ids,
         }),
         &governance,
     )
@@ -1538,7 +1555,8 @@ async fn patch_agent(
     tx.commit()
         .await
         .map_err(|error| db_err("patch company agent", error))?;
-    Ok(Json(json!({ "agent": row })))
+    super::run_cancellation::deliver_live_cancel(company_id, &cancelled_run_ids);
+    Ok(Json(json!({ "agent": row, "cancelled_run_ids": cancelled_run_ids })))
 }
 
 /// `POST …/agents/:agent_id/suspension` — flag a model-backed agent as
@@ -4165,6 +4183,102 @@ mod authority_lifecycle_tests {
             super::super::agent_oversight::company_has_active_human_owner_tx(&mut tx, company_id)
                 .await
                 .unwrap()
+        );
+    }
+
+    /// Review finding X2: pausing an agent must reach its live runs, not only
+    /// future dispatch. Another agent's run is untouched.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn pausing_an_agent_requests_cancel_of_its_live_runs_only(pool: PgPool) {
+        let (state, company_id, token, admission) = builder_fixture(&pool).await;
+        let seed_agent = |name: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(
+                    "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'worker','active') RETURNING id",
+                )
+                .bind(company_id)
+                .bind(name)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let paused_agent = seed_agent("pause-target").await;
+        let other_agent = seed_agent("keeps-running").await;
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Live work','in_progress',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let seed_run = |agent_id: Uuid| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(
+                    r#"INSERT INTO agent_runs(company_id,task_id,status,external_system,meta,company_agent_id)
+                       VALUES($1,$2,'running','claude','{"task_lifecycle_authority":"none"}'::jsonb,$3)
+                       RETURNING id"#,
+                )
+                .bind(company_id)
+                .bind(task_id)
+                .bind(agent_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let paused_run = seed_run(paused_agent).await;
+        let other_run = seed_run(other_agent).await;
+
+        let Json(updated) = patch_agent(
+            State(state),
+            principal_headers(&token, company_id),
+            Path((company_id, paused_agent)),
+            Extension(admission),
+            Json(PatchAgentBody {
+                status: Some("paused".into()),
+                ..PatchAgentBody::default()
+            }),
+        )
+        .await
+        .expect("owner pauses a worker agent");
+        assert_eq!(updated["agent"]["status"], "paused");
+        assert_eq!(updated["cancelled_run_ids"], json!([paused_run]));
+
+        let cancel_requested = |run_id: Uuid| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT cancel_requested_at IS NOT NULL FROM agent_runs WHERE id=$1",
+                )
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        assert!(
+            cancel_requested(paused_run).await,
+            "the paused agent's running run carries a durable cancel request"
+        );
+        assert!(
+            !cancel_requested(other_run).await,
+            "another agent's run is not cancelled"
+        );
+        let receipt: SqlxJson<Value> = sqlx::query_scalar(
+            "SELECT payload->'cancelled_run_ids' FROM governance_events WHERE company_id=$1 AND action='company_agent_updated' AND subject_id=$2",
+        )
+        .bind(company_id)
+        .bind(paused_agent.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            receipt.0,
+            json!([paused_run]),
+            "the receipt names the cancelled runs"
         );
     }
 }
