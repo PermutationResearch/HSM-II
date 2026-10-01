@@ -269,7 +269,8 @@ jobs:
         working-directory: web/company-console
         run: npm ci
       - name: Company Console typecheck
-        run: npx tsc -p web/company-console/tsconfig.json --noEmit
+        working-directory: web/company-console
+        run: npm run typecheck
       - name: Company Console production build
         working-directory: web/company-console
         run: npm run build
