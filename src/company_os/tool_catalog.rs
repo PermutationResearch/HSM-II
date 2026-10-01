@@ -2731,6 +2731,98 @@ mod tests {
         assert_eq!(executions, 0, "denied effect must not acquire a claim");
     }
 
+    #[sqlx::test(migrations = "./migrations")]
+    async fn external_mutation_needs_a_consumed_human_approval(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('tool-effect-approval','Tool effect approval') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_tool_catalog(company_id,tool_key,display_name) VALUES($1,'gmail.send','Send email')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let headers = governed_headers(&pool, company_id).await;
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "tool-owner".into(),
+            platform_authority: false,
+        };
+        let args = json!({"to":"client@example.test","subject":"Invoice"});
+        let prepare = |key: &'static str| {
+            let pool = pool.clone();
+            let headers = headers.clone();
+            let admission = admission.clone();
+            let args = args.clone();
+            async move {
+                super::super::governed_effect::prepare_catalog_effect(
+                    &pool,
+                    &headers,
+                    &admission,
+                    company_id,
+                    "gmail.send",
+                    &args,
+                    &json!({}),
+                    super::super::work_package_governance::SCOPE_TOOLS,
+                    "external_mutation",
+                    "sha256:test-descriptor",
+                    Some(key),
+                )
+                .await
+            }
+        };
+        let executions = || {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*) FROM company_tool_executions WHERE company_id=$1",
+                )
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+
+        let pending = prepare("send-1")
+            .await
+            .expect_err("an external mutation without a human decision must not run");
+        assert_eq!(pending.0, StatusCode::PRECONDITION_REQUIRED, "{:?}", pending.1);
+        assert_eq!(pending.1 .0["code"], "external_effect_approval_required");
+        assert_eq!(executions().await, 0, "no claim before a human decides");
+        let approval_key = pending.1 .0["approval_key"].as_str().unwrap().to_string();
+
+        let mut tx = pool.begin().await.unwrap();
+        super::super::tool_call_approvals::decide_tool_call_approval_tx(
+            &mut tx,
+            company_id,
+            &approval_key,
+            "operator:alice",
+            "approve",
+            None,
+            &json!({}),
+        )
+        .await
+        .expect("a person approves");
+        tx.commit().await.unwrap();
+
+        let prepared = prepare("send-2")
+            .await
+            .expect("the approved call runs, even under a new idempotency key");
+        assert_eq!(prepared.effect_class, "external_mutation");
+        assert_eq!(executions().await, 1);
+
+        let again = prepare("send-3")
+            .await
+            .expect_err("the grant is single-use");
+        assert_eq!(again.0, StatusCode::PRECONDITION_REQUIRED);
+        assert_eq!(executions().await, 1);
+    }
+
     #[test]
     fn tool_source_projection_redacts_auth_and_config_credentials() {
         let source = json!({

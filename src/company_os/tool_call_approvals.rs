@@ -351,6 +351,15 @@ pub(crate) async fn decide_tool_call_approval_tx(
             "the requesting run cannot decide its own tool call",
         ));
     }
+    // Separation by name alone let one agent approve another agent's send.
+    // A decision is a human act: model-driven principals are refused whatever
+    // scope they hold.
+    if super::agent_oversight::principal_is_model_driven_tx(tx, company_id, actor)
+        .await
+        .map_err(db_error("tool_call_approval_decider_lookup_failed"))?
+    {
+        return Err(super::agent_oversight::decider_not_human());
+    }
     let request_payload: SqlxJson<Value> = row.get("request_payload");
     super::agent_oversight::require_declared_approval_authority_tx(
         tx,
@@ -579,6 +588,44 @@ mod tests {
             matches!(again, ToolCallApproval::Pending { .. }),
             "the grant is single-use: {again:?}"
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_model_driven_principal_cannot_decide_an_approval(pool: PgPool) {
+        let company_id = seed_company(&pool, "tool-approval-agent-decider").await;
+        sqlx::query(
+            "INSERT INTO company_agents(company_id,name,role,status,adapter_type) VALUES($1,'sales-bot','member','active','claude')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("seed model-backed agent");
+        let run_id = Uuid::new_v4();
+        admit_tool_call(&pool, company_id, run_id, None, KEY, "send_email", "tool=send_email")
+            .await
+            .expect("admit");
+
+        for agent in ["sales-bot", "run:00000000-0000-0000-0000-000000000099"] {
+            let refused = decide(&pool, company_id, agent, "approve").await;
+            assert_eq!(
+                refused,
+                Err(StatusCode::FORBIDDEN),
+                "{agent} must not be able to approve another run's call"
+            );
+        }
+        let still_pending: String = sqlx::query_scalar(
+            "SELECT status FROM company_approval_requests WHERE company_id=$1 AND subject_id=$2",
+        )
+        .bind(company_id)
+        .bind(KEY)
+        .fetch_one(&pool)
+        .await
+        .expect("load request");
+        assert_eq!(still_pending, "pending", "a refused decider decides nothing");
+
+        decide(&pool, company_id, "operator:alice", "approve")
+            .await
+            .expect("a person can still approve");
     }
 
     #[sqlx::test(migrations = "./migrations")]

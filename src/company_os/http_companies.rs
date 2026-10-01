@@ -4840,13 +4840,7 @@ async fn post_agent_chat(
         {
             Ok(outcome) => outcome,
             Err(error) => {
-                let status = match &error {
-                    super::agent_chat_queue::QueueError::Database(_) => {
-                        StatusCode::INTERNAL_SERVER_ERROR
-                    }
-                    super::agent_chat_queue::QueueError::Conflict(_) => StatusCode::CONFLICT,
-                    super::agent_chat_queue::QueueError::Invalid(_) => StatusCode::BAD_REQUEST,
-                };
+                let status = error.status();
                 return (
                     status,
                     Json(json!({
@@ -4997,11 +4991,11 @@ async fn run_admitted_agent_chat_inner(
         {
             Ok((input_id, inputs)) => (Some((input_id, message.clone())), inputs),
             Err(error) => {
-                return (
-                    StatusCode::CONFLICT,
-                    Json(json!({"error":error.to_string()})),
-                )
-                    .into_response()
+                let status = match error {
+                    super::agent_chat_queue::QueueError::Stopped(_) => StatusCode::LOCKED,
+                    _ => StatusCode::CONFLICT,
+                };
+                return (status, Json(json!({"error":error.to_string()}))).into_response();
             }
         }
     } else {
@@ -5020,11 +5014,15 @@ async fn run_admitted_agent_chat_inner(
         match claim {
             Ok(inputs) => (None, inputs),
             Err(error) => {
+                let status = match error {
+                    super::agent_chat_queue::QueueError::Stopped(_) => StatusCode::LOCKED,
+                    _ => StatusCode::CONFLICT,
+                };
                 return (
-                    StatusCode::CONFLICT,
+                    status,
                     Json(json!({"error":error.to_string(),"thread_id":thread_id})),
                 )
-                    .into_response()
+                    .into_response();
             }
         }
     };
