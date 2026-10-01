@@ -871,6 +871,8 @@ test("persona assistant contract adapts beads memory and async sidecars", () => 
   const runtime = read("web/company-console/app/lib/agent-chat-runtime.ts");
   const agentChatServer = read("web/company-console/app/lib/agent-chat-server.ts");
   const worker = read("src/company_os/http_worker.rs");
+  // The worker's exec-identity prompt text lives in this module since 0bb8feb3.
+  const workerSkillPrompt = read("src/company_os/http_worker/worker_skill_prompt.rs");
   const runtimeBadge = read("web/company-console/app/components/console/AgentChatRuntimeBadge.tsx");
   const trlPack = read("docs/pitch/TRL_EVIDENCE_PACK.md");
   const dependencyDoc = read("docs/company-os/PERSONA_SIDECAR_DEPENDENCY_INTEGRATION.md");
@@ -1001,8 +1003,9 @@ test("persona assistant contract adapts beads memory and async sidecars", () => 
   assert.match(runtime, /return \{[\s\S]*sidecars, sidecarSummary[\s\S]*\}/);
   assert.doesNotMatch(agentChatServer, /node:child_process|execFile\s*\(|collectPersonaSidecarRunEvidence/);
   assert.match(agentChatServer, /company_persona_sidecar_status/);
-  assert.match(worker, /company_persona_sidecar_status/);
-  assert.match(worker, /call this before claiming those sidecars are ready, degraded, linked, or unavailable/);
+  assert.match(worker, /company_worker_exec_identity_markdown_with_risk\(/, "worker must build its prompt from the exec-identity module");
+  assert.match(workerSkillPrompt, /company_persona_sidecar_status/);
+  assert.match(workerSkillPrompt, /call this before claiming those sidecars are ready, degraded, linked, or unavailable/);
   assert.match(onboarding, /company_persona_["']\s*\+\s*["']side["']\s*\+\s*["']car_status/);
   assert.match(read("src/personal/enhanced_agent.rs"), /company_persona_sidecar_status/);
   assert.match(read("src/tools/mod.rs"), /FinalizeResponseTool/);
