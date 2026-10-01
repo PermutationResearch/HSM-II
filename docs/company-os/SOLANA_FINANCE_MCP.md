@@ -19,7 +19,7 @@ In the Company's MCP registry, add a server with these fields:
 | Args | Absolute path to `scripts/solana-readonly-mcp.mjs` in this checkout |
 | Auth mode | `none` |
 | Protocol version | `2025-06-18` |
-| Optional environment reference | `SOLANA_RPC_URL` |
+| Optional environment reference | `COMPANY_<company UUID without hyphens, uppercase>_MCP_SOLANA_RPC_URL` |
 
 The registry records a connector descriptor digest and starts the connector
 untrusted. Review that exact digest, trust the connector, connect, discover its tools, and promote
@@ -33,9 +33,10 @@ pin the deployed checkout or copy the script to an immutable installation and
 review source updates before replacing it.
 
 The default RPC is `https://api.mainnet-beta.solana.com`. For reliable
-production reads, set `SOLANA_RPC_URL` to an approved RPC endpoint in the
-Company OS runtime environment and add the variable name to `env_refs`. The
-registry stores only the variable name. The RPC provider sees queried public
+production reads, set `COMPANY_<company UUID without hyphens, uppercase>_MCP_SOLANA_RPC_URL`
+to an approved RPC endpoint in the Company OS runtime environment and add that
+exact variable name to `env_refs`. The registry stores only the variable name.
+The RPC provider sees queried public
 addresses; choose one consistent with the company's data policy.
 
 ## Evidence boundary

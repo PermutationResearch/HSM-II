@@ -76,16 +76,21 @@ test("device authorization carries the requested company into browser selection"
   assert.deepEqual((await review.json()).scopes, ["company_os:tasks"]);
 });
 
-test("CLI proxy replaces caller authority and strips unrelated headers", async () => {
+test("CLI proxy checks the session before lending transport and strips unrelated headers", async () => {
   const originalFetch = globalThis.fetch;
   let forwarded;
+  const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const accessToken = "a".repeat(48);
   globalThis.fetch = async (input, init) => {
+    if (String(input).endsWith("/api/company/cli-auth/session")) {
+      assert.equal(new Headers(init.headers).get("authorization"), "Bearer cli-route-internal-transport");
+      assert.deepEqual(JSON.parse(init.body), { company_id: companyId, refresh_token: accessToken });
+      return Response.json({ authenticated: true, company_id: companyId, scopes: ["company_os:tasks"] });
+    }
     forwarded = { input: String(input), init };
     return Response.json({ ok: true });
   };
   try {
-    const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    const accessToken = "a".repeat(48);
     const response = await proxy(new NextRequest(`http://console.test/api/cli-proxy/api/company/companies/${companyId}/tasks?state=open`, {
       method: "POST",
       headers: {
@@ -109,6 +114,82 @@ test("CLI proxy replaces caller authority and strips unrelated headers", async (
     assert.equal(headers.get("x-hsm-request-id"), "request-1");
     assert.equal(headers.has("cookie"), false);
     assert.equal(headers.has("x-forwarded-for"), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("CLI proxy refuses a token-shaped string, global broker routes and another company", async () => {
+  const originalFetch = globalThis.fetch;
+  const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const otherCompany = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const token = "a".repeat(48);
+  const calls = [];
+  globalThis.fetch = async (input) => {
+    calls.push(String(input));
+    return Response.json({ error: "invalid credential" }, { status: 401 });
+  };
+  try {
+    const headers = { authorization: `Bearer ${token}`, "x-hsm-principal-company-id": companyId };
+    const tasks = await proxy(new NextRequest(`http://console.test/api/cli-proxy/api/company/companies/${companyId}/tasks`, { headers }), {
+      params: Promise.resolve({ path: ["api", "company", "companies", companyId, "tasks"] }),
+    });
+    assert.equal(tasks.status, 401);
+    assert.deepEqual(calls, ["http://127.0.0.1:3847/api/company/cli-auth/session"]);
+
+    const global = await proxy(new NextRequest("http://console.test/api/cli-proxy/api/company/companies", { headers }), {
+      params: Promise.resolve({ path: ["api", "company", "companies"] }),
+    });
+    assert.equal(global.status, 403);
+    const crossCompany = await proxy(new NextRequest(`http://console.test/api/cli-proxy/api/company/companies/${otherCompany}/tasks`, { headers }), {
+      params: Promise.resolve({ path: ["api", "company", "companies", otherCompany, "tasks"] }),
+    });
+    assert.equal(crossCompany.status, 403);
+    const bootstrap = await proxy(new NextRequest(`http://console.test/api/cli-proxy/api/company/companies/${companyId}/human-access/invitations`, { headers }), {
+      params: Promise.resolve({ path: ["api", "company", "companies", companyId, "human-access", "invitations"] }),
+    });
+    assert.equal(bootstrap.status, 403);
+    const approvalDecision = await proxy(new NextRequest(`http://console.test/api/cli-proxy/api/company/companies/${companyId}/workflow-approvals/id/decision`, {
+      method: "POST", headers,
+    }), {
+      params: Promise.resolve({ path: ["api", "company", "companies", companyId, "workflow-approvals", "id", "decision"] }),
+    });
+    assert.equal(approvalDecision.status, 403);
+    const operatorCanary = await proxy(new NextRequest(`http://console.test/api/cli-proxy/api/company/companies/${companyId}/operator/canary`, {
+      method: "POST", headers,
+    }), {
+      params: Promise.resolve({ path: ["api", "company", "companies", companyId, "operator", "canary"] }),
+    });
+    assert.equal(operatorCanary.status, 403);
+    const queryCrossCompany = await proxy(new NextRequest(`http://console.test/api/cli-proxy/api/company/companies/${companyId}/tasks?company_id=${otherCompany}`, { headers }), {
+      params: Promise.resolve({ path: ["api", "company", "companies", companyId, "tasks"] }),
+    });
+    assert.equal(queryCrossCompany.status, 403);
+    const duplicateQueryCompany = await proxy(new NextRequest(`http://console.test/api/cli-proxy/api/company/companies/${companyId}/tasks?company_id=${companyId}&company_id=${otherCompany}`, { headers }), {
+      params: Promise.resolve({ path: ["api", "company", "companies", companyId, "tasks"] }),
+    });
+    assert.equal(duplicateQueryCompany.status, 403);
+    assert.equal(calls.length, 1, "refused paths never receive the service bearer");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("CLI proxy does not treat an impossible host 200 as authenticated", async () => {
+  const originalFetch = globalThis.fetch;
+  const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const token = "a".repeat(48);
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return Response.json({ authenticated: true, company_id: companyId, scopes: [] });
+  };
+  try {
+    const response = await proxy(new NextRequest(`http://console.test/api/cli-proxy/api/company/companies/${companyId}/tasks`, {
+      headers: { authorization: `Bearer ${token}`, "x-hsm-principal-company-id": companyId },
+    }), { params: Promise.resolve({ path: ["api", "company", "companies", companyId, "tasks"] }) });
+    assert.equal(response.status, 401);
+    assert.equal(calls, 1);
   } finally {
     globalThis.fetch = originalFetch;
   }

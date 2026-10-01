@@ -2,7 +2,12 @@
 // Read-only Solana evidence for the Company OS MCP registry. No wallet keys.
 import readline from "node:readline";
 
-const RPC_URL = process.env.SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com";
+const SCOPED_RPC_URLS = Object.entries(process.env).filter(([name, value]) =>
+  /^COMPANY_[0-9A-F]{32}_MCP_SOLANA_RPC_URL$/.test(name) && value);
+if (SCOPED_RPC_URLS.length > 1) {
+  throw new Error("Solana MCP received more than one company RPC setting");
+}
+const RPC_URL = SCOPED_RPC_URLS[0]?.[1] || process.env.SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com";
 const TOKEN_PROGRAMS = [
   "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
   "TokenzQdBNbLqP5VEhdkAS6EPFqoULaLBKxJqF5tH3t",

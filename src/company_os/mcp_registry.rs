@@ -505,13 +505,13 @@ fn connector_config(connector: &McpConnectorRow) -> Result<McpServer, (StatusCod
             .startup_timeout(Duration::from_secs(DISCOVERY_TIMEOUT_SECS))
             .tool_timeout(Duration::from_secs(DISCOVERY_TIMEOUT_SECS));
         for reference in &connector.env_refs {
-            validate_env_ref_name(reference).map_err(|error| bad_request(&error))?;
-            config = config.env(reference.clone(), resolve_credential_reference(reference)?);
+            validate_env_ref_name(reference, connector.company_id).map_err(|error| bad_request(&error))?;
+            config = config.env(reference.clone(), resolve_credential_reference(reference, connector.company_id)?);
         }
         if let Some(reference) = connector.credential_ref.as_deref() {
             config = config.env(
                 reference.to_owned(),
-                resolve_credential_reference(reference)?,
+                resolve_credential_reference(reference, connector.company_id)?,
             );
         }
         return Ok(config);
@@ -533,13 +533,13 @@ fn connector_config(connector: &McpConnectorRow) -> Result<McpServer, (StatusCod
                 .as_deref()
                 .ok_or_else(|| bad_request("api_key connector has no credential reference"))?;
             let header = connector.auth_header.as_deref().unwrap_or("X-API-Key");
-            config = config.header(header.to_owned(), resolve_credential_reference(reference)?);
+            config = config.header(header.to_owned(), resolve_credential_reference(reference, connector.company_id)?);
         }
         "bearer" | "oauth2" => {
             let reference = connector.credential_ref.as_deref().ok_or_else(|| {
                 bad_request("authenticated connector has no credential reference")
             })?;
-            config = config.bearer_token(resolve_credential_reference(reference)?);
+            config = config.bearer_token(resolve_credential_reference(reference, connector.company_id)?);
         }
         _ => return Err(bad_request("unsupported connector authentication mode")),
     }
@@ -616,18 +616,16 @@ async fn open_registry_session(
 ///
 /// A missing or empty variable is a dependency failure, not a bad request: the
 /// row is well-formed, the runtime just is not carrying the secret it names.
-fn resolve_credential_reference(reference: &str) -> Result<String, (StatusCode, Json<Value>)> {
+fn resolve_credential_reference(
+    reference: &str,
+    company_id: Option<Uuid>,
+) -> Result<String, (StatusCode, Json<Value>)> {
     // Rows registered before the reserved-name rule existed are refused here,
     // at the only point a reference turns into a value.
-    if is_reserved_runtime_env(reference) {
+    if let Err(reason) = validate_env_ref_name(reference, company_id) {
         return Err((
             StatusCode::FORBIDDEN,
-            Json(json!({
-                "error": format!(
-                    "credential reference `{reference}` names a runtime credential and is never \
-                     resolved for a registered MCP server"
-                )
-            })),
+            Json(json!({ "error": reason })),
         ));
     }
     let value = std::env::var(reference).map_err(|_| {
@@ -750,11 +748,8 @@ fn validate_stdio_args(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Variable-name prefixes that carry this runtime's own authority: the
-/// credential vault master key and every other `HSM_*` secret, database URLs
-/// and libpq settings, and platform cloud credentials. A company-registered MCP
-/// server must never receive them; a company names its own variable instead
-/// (for example `ACME_CRM_TOKEN`).
+/// Reserved runtime names remain denied even if a caller tries to give them a
+/// company-shaped alias. Tenant secrets must use the exact company namespace.
 const RESERVED_RUNTIME_ENV_PREFIXES: &[&str] = &[
     "HSM_",
     "DATABASE_",
@@ -796,7 +791,7 @@ fn is_reserved_runtime_env(name: &str) -> bool {
 /// An environment reference is a variable name. A value would be a secret at
 /// rest in a table nothing redacts, and a name reserved for the runtime's own
 /// authority would hand that authority to a company-registered child process.
-fn validate_env_ref_name(name: &str) -> Result<(), String> {
+fn validate_env_ref_name(name: &str, company_id: Option<Uuid>) -> Result<(), String> {
     if is_reserved_runtime_env(name) {
         return Err(format!(
             "`{name}` is reserved for the Company OS runtime's own credentials and is never \
@@ -812,13 +807,21 @@ fn validate_env_ref_name(name: &str) -> Result<(), String> {
             .bytes()
             .next()
             .is_some_and(|byte| byte.is_ascii_digit());
-    if valid {
-        Ok(())
-    } else {
-        Err(format!(
+    if !valid {
+        return Err(format!(
             "`{name}` is not an environment variable name; env_refs carries names, never values"
-        ))
+        ));
     }
+    let Some(company_id) = company_id else {
+        return Err("MCP credential references require a company-owned connector".into());
+    };
+    let prefix = format!("COMPANY_{}_MCP_", company_id.simple()).to_ascii_uppercase();
+    if !name.starts_with(&prefix) || name.len() == prefix.len() {
+        return Err(format!(
+            "`{name}` is outside the company's MCP credential namespace `{prefix}*`"
+        ));
+    }
+    Ok(())
 }
 
 fn validate_auth_header(name: &str) -> Result<String, String> {
@@ -1081,7 +1084,7 @@ async fn add_registry_connector(
         }
     }
     for reference in &env_refs {
-        validate_env_ref_name(reference).map_err(|error| bad_request(&error))?;
+        validate_env_ref_name(reference, Some(company_id)).map_err(|error| bad_request(&error))?;
     }
     let protocol_version = body
         .protocol_version
@@ -1122,7 +1125,7 @@ async fn add_registry_connector(
         .filter(|value| !value.is_empty())
         .map(str::to_string);
     if let Some(ref reference) = credential_ref {
-        validate_env_ref_name(reference).map_err(|error| bad_request(&error))?;
+        validate_env_ref_name(reference, Some(company_id)).map_err(|error| bad_request(&error))?;
     }
     let executor_namespace = body
         .executor_namespace
@@ -1288,7 +1291,7 @@ async fn patch_registry_connector(
         validate_registry_endpoint(endpoint.trim()).map_err(|error| bad_request(&error))?;
     }
     if let Some(ref credential_ref) = body.credential_ref {
-        validate_env_ref_name(credential_ref.trim()).map_err(|error| bad_request(&error))?;
+        validate_env_ref_name(credential_ref.trim(), Some(company_id)).map_err(|error| bad_request(&error))?;
     }
     if let Some(ref status) = body.status {
         if !matches!(status.trim(), "available" | "disabled") {
@@ -1569,7 +1572,7 @@ async fn authenticate_registry_connector(
                     "connector has no credential reference; connector was de-trusted",
                 ));
             };
-            if resolve_credential_reference(reference).is_err() {
+            if resolve_credential_reference(reference, row.company_id).is_err() {
                 de_trust_registry_connector_tx(
                     &mut tx,
                     company_id,
@@ -2782,7 +2785,7 @@ async fn install_from_directory(
         .filter(|value| !value.is_empty())
         .map(str::to_string);
     if let Some(ref reference) = credential_ref {
-        validate_env_ref_name(reference).map_err(|error| bad_request(&error))?;
+        validate_env_ref_name(reference, Some(company_id)).map_err(|error| bad_request(&error))?;
     }
     let auth_mode = if credential_ref.is_some() && entry.transport == "http" {
         "bearer"
@@ -2986,10 +2989,11 @@ mod tests {
 
     #[test]
     fn credential_references_are_environment_names_only() {
-        assert!(validate_env_ref_name("GITHUB_TOKEN").is_ok());
-        assert!(validate_env_ref_name("1PASSWORD").is_err());
-        assert!(validate_env_ref_name("sk-live-secret-value").is_err());
-        assert!(validate_env_ref_name("TOKEN; echo leaked").is_err());
+        let company = Some(Uuid::nil());
+        assert!(validate_env_ref_name("COMPANY_00000000000000000000000000000000_MCP_GITHUB_TOKEN", company).is_ok());
+        assert!(validate_env_ref_name("1PASSWORD", company).is_err());
+        assert!(validate_env_ref_name("sk-live-secret-value", company).is_err());
+        assert!(validate_env_ref_name("TOKEN; echo leaked", company).is_err());
     }
 
     #[test]
@@ -3145,16 +3149,18 @@ mod tests {
 
     #[test]
     fn env_refs_carry_names_never_values() {
-        assert!(validate_env_ref_name("ACME_TOKEN").is_ok());
-        assert!(validate_env_ref_name("_private").is_ok());
-        assert!(validate_env_ref_name("sk-live-abc123").is_err());
-        assert!(validate_env_ref_name("2FOO").is_err());
-        assert!(validate_env_ref_name("has space").is_err());
-        assert!(validate_env_ref_name("").is_err());
+        let company = Some(Uuid::nil());
+        assert!(validate_env_ref_name("COMPANY_00000000000000000000000000000000_MCP_ACME_TOKEN", company).is_ok());
+        assert!(validate_env_ref_name("_private", company).is_err());
+        assert!(validate_env_ref_name("sk-live-abc123", company).is_err());
+        assert!(validate_env_ref_name("2FOO", company).is_err());
+        assert!(validate_env_ref_name("has space", company).is_err());
+        assert!(validate_env_ref_name("", company).is_err());
     }
 
     #[test]
     fn env_refs_never_name_runtime_credentials() {
+        let company = Some(Uuid::nil());
         for reserved in [
             "HSM_COMPANY_CREDENTIALS_KEY",
             "hsm_company_credentials_key",
@@ -3165,18 +3171,25 @@ mod tests {
             "ANTHROPIC_API_KEY",
             "AWS_SECRET_ACCESS_KEY",
             "JWT_SECRET",
+            "HOME",
+            "PATH",
+            "FOO_SECRET",
+            "GITHUB_TOKEN",
         ] {
-            assert!(validate_env_ref_name(reserved).is_err(), "{reserved}");
+            assert!(validate_env_ref_name(reserved, company).is_err(), "{reserved}");
             assert_eq!(
-                resolve_credential_reference(reserved)
+                resolve_credential_reference(reserved, company)
                     .expect_err("a reserved name is never resolved")
                     .0,
                 StatusCode::FORBIDDEN,
                 "{reserved}"
             );
         }
-        assert!(validate_env_ref_name("ACME_CRM_TOKEN").is_ok());
-        assert!(validate_env_ref_name("COMPANY_OPENAI_KEY").is_ok());
+        let own = "COMPANY_00000000000000000000000000000000_MCP_GITHUB_TOKEN";
+        let other = "COMPANY_00000000000000000000000000000001_MCP_GITHUB_TOKEN";
+        assert!(validate_env_ref_name(own, company).is_ok());
+        assert!(validate_env_ref_name(other, company).is_err());
+        assert!(validate_env_ref_name(own, None).is_err());
     }
 
     #[sqlx::test(migrations = "./migrations")]
