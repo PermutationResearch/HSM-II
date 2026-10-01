@@ -855,3 +855,86 @@ async fn goal_completion_rolls_back_when_its_governance_receipt_fails(pool: PgPo
         "goal update must roll back with its receipt"
     );
 }
+
+async fn seed_running_automation_job(
+    pool: &PgPool,
+    company_id: Uuid,
+    key: &str,
+    attempts: i32,
+    age_seconds: i64,
+) -> Uuid {
+    sqlx::query_scalar(
+        r#"INSERT INTO automation_jobs
+               (company_id,kind,status,idempotency_key,attempts,max_attempts,updated_at)
+           VALUES ($1,'sla_escalation','running',$2,$3,5,
+                   now()-make_interval(secs => $4::double precision))
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(key)
+    .bind(attempts)
+    .bind(age_seconds)
+    .fetch_one(pool)
+    .await
+    .expect("seed running automation job")
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn automation_jobs_stuck_running_are_retried_then_dead_lettered(pool: PgPool) {
+    let company_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO companies (slug, display_name) VALUES ('automation-reclaim', 'Automation reclaim') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("seed company");
+    let crashed =
+        seed_running_automation_job(&pool, company_id, "sla-escalation:crashed", 0, 3 * 3_600)
+            .await;
+    let exhausted =
+        seed_running_automation_job(&pool, company_id, "sla-escalation:exhausted", 4, 3 * 3_600)
+            .await;
+    let live = seed_running_automation_job(&pool, company_id, "sla-escalation:live", 0, 300).await;
+
+    let reclaimed = reclaim_stale_automation_jobs(&pool)
+        .await
+        .expect("reclaim stale automation jobs");
+    assert_eq!(
+        reclaimed, 2,
+        "only the two jobs past the window are reclaimed"
+    );
+
+    let job = |id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (String, i32)>(
+                "SELECT status, attempts FROM automation_jobs WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .expect("load automation job")
+        }
+    };
+    assert_eq!(
+        job(crashed).await,
+        ("pending".to_string(), 1),
+        "a crashed job is retried, and the crash counts as an attempt"
+    );
+    assert_eq!(
+        job(exhausted).await,
+        ("dead_letter".to_string(), 5),
+        "a crash on the last attempt dead-letters the job"
+    );
+    assert_eq!(
+        job(live).await,
+        ("running".to_string(), 0),
+        "a job inside the window is left alone"
+    );
+    let dead_letters: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM automation_dead_letters WHERE job_id=$1")
+            .bind(exhausted)
+            .fetch_one(&pool)
+            .await
+            .expect("count dead letters");
+    assert_eq!(dead_letters, 1);
+}

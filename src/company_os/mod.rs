@@ -229,6 +229,7 @@ mod human_access;
 pub mod identity;
 pub(crate) mod intelligence_operator;
 pub mod intelligence_signals;
+mod interrupted_effects;
 pub(crate) mod investor_demo;
 pub mod ledger_checkpoints;
 pub mod markdown_toc;
