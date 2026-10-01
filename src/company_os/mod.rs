@@ -234,6 +234,7 @@ pub mod intelligence_signals;
 mod interrupted_effects;
 pub(crate) mod investor_demo;
 pub mod ledger_checkpoints;
+pub(crate) mod company_journal;
 pub mod markdown_toc;
 pub(crate) mod memory_admission;
 pub mod memory_arbitrator;

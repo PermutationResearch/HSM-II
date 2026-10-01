@@ -2976,6 +2976,10 @@ async fn automation_tick(pool: &PgPool, state: &ConsoleState) -> Result<(), sqlx
             "leaseless-run reconciliation failed: {e}"
         ),
     }
+    // Seal ledger rows committed since the last tick onto each company's
+    // journal chain and sign checkpoints over the new heads. Fail-soft: pending
+    // digests stay queued for the next tick.
+    super::company_journal::seal_pending_companies(pool).await;
     match super::interrupted_effects::reconcile_interrupted_prepared_effects(
         pool,
         super::interrupted_effects::INTERRUPTED_EFFECT_STALE_SECONDS,

@@ -368,6 +368,9 @@ async fn every_canonical_event_ledger_has_the_command_binding_trigger(pool: PgPo
         "company_connector_oauth_state_events",
         "company_authority_events",
         "company_tool_catalog_events",
+        "company_approval_request_events",
+        "company_autonomy_policy_events",
+        "company_gateway_policy_events",
     ];
     let trigger_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_trigger

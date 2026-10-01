@@ -466,11 +466,18 @@ type WithCompany = { company_id?: string };
 type WithConfirm = { confirm?: boolean; approval_id?: string };
 
 /**
- * Synchronous confirmation gate. `permissive` passes; `strict` needs a human
- * operator's `confirm=true`; `bound` needs an `approval_id`, which the client
- * verifies against the authoritative inbox inside the mutating request itself
- * (`CompanyOsMcpClient.request`) before anything leaves the process, so a
- * model-driven session cannot self-approve (review finding AG-5).
+ * Synchronous confirmation gate. `permissive` passes; `strict` needs
+ * `confirm=true`; `bound` needs an `approval_id`, which the client verifies
+ * against the authoritative inbox inside the mutating request itself
+ * (`CompanyOsMcpClient.request`) before anything leaves the process.
+ *
+ * `confirm=true` is asserted by whoever calls the tool, which may be a model,
+ * so `strict` is an intent check, not an authority boundary. Authority is
+ * enforced by Company OS itself: approval decisions are refused for
+ * model-driven principals on every decision table, and external effects
+ * (sends, catalog mutations, MailOps executors) need a consumed human grant.
+ * Use `bound` when the MCP client itself must not mutate without a human
+ * approval id.
  */
 function requireConfirmation(client: CompanyOsMcpClient, action: string, params: WithConfirm & WithCompany): void {
   if (client.approvalMode === "permissive") return;

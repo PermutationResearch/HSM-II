@@ -572,8 +572,15 @@ async fn request_external_effect_approval(
         EXTERNAL_TOOL_NAME_MAX_CHARS,
         "external_approval_tool_name_invalid",
     )?;
+    // The summary is prose a person reads before deciding; line breaks and
+    // tabs are folded to spaces rather than refused.
+    let folded: String = body
+        .summary
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
     let mut summary = bounded_field(
-        &body.summary,
+        &folded,
         EXTERNAL_SUMMARY_MAX_CHARS,
         "external_approval_summary_invalid",
     )?;
