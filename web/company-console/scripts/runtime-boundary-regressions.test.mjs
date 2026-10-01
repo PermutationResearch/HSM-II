@@ -92,10 +92,14 @@ test("task ownership lookup is lightweight, bounded, and cannot recurse into Con
   );
   const route = read("app/api/company/[[...path]]/route.ts");
   assert.match(route, /upstreamSharesOrigin\(UPSTREAM, req\.nextUrl\.origin\)/);
-  assert.match(route, /\["tasks", taskId, "company"\]/);
-  assert.match(route, /readBoundedUtf8Body\(response\.body, TASK_COMPANY_LOOKUP_MAX_BYTES\)/);
-  assert.doesNotMatch(route, /\["tasks", taskId, "llm-context"\]/);
+  assert.match(route, /lookupTaskCompanyId\(UPSTREAM, taskId\)/);
   assert.doesNotMatch(route, /response\.json\(\)/);
+  // The Console and CLI proxies share one task-ownership lookup.
+  const lookup = read("app/lib/task-company-lookup.ts");
+  assert.match(lookup, /\["tasks", taskId, "company"\]/);
+  assert.match(lookup, /readBoundedUtf8Body\(response\.body, TASK_COMPANY_LOOKUP_MAX_BYTES\)/);
+  assert.doesNotMatch(lookup, /\["tasks", taskId, "llm-context"\]/);
+  assert.doesNotMatch(lookup, /response\.json\(\)/);
 });
 
 test("flat workspace delete rejects null and array JSON shapes", () => {

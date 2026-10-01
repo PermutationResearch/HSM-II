@@ -98,7 +98,10 @@ fn configured_company_api_transport_token() -> Option<String> {
         })
 }
 
-fn require_company_api_transport(headers: &HeaderMap, path: &str) -> Result<(), StatusCode> {
+pub(super) fn require_company_api_transport(
+    headers: &HeaderMap,
+    path: &str,
+) -> Result<(), StatusCode> {
     let explicit_test_no_auth = [
         "HSM_COMPANY_API_ALLOW_NO_AUTH",
         "HSM_COMPANY_OS_TEST_ALLOW_NO_AUTH",
