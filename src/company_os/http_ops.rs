@@ -697,6 +697,11 @@ use super::work_package_governance::{
 };
 
 const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
+    // First: an external_ref is caller-chosen text and must never select
+    // another route family's scope (e.g. a ref containing "tool-call-approvals").
+    MutationScopeRule::contains("/external-records/", SCOPE_TASKS),
+    MutationScopeRule::contains("/process-definitions", SCOPE_TASKS),
+    MutationScopeRule::contains("/process-instances", SCOPE_TASKS),
     MutationScopeRule::exact("/api/company/telemetry/v1/ingest", SCOPE_ANY),
     MutationScopeRule::exact("/api/company/connectors/presets", SCOPE_ANY),
     MutationScopeRule::prefix("/api/company/contracts/versions", SCOPE_ANY),
@@ -910,6 +915,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/gateway/outbox", SCOPE_TOOLS),
     MutationScopeRule::contains("/native-action-approvals", SCOPE_TASKS),
     MutationScopeRule::contains("/tool-call-approvals", SCOPE_TOOLS),
+    MutationScopeRule::contains("/external-effect-approvals", SCOPE_TOOLS),
     MutationScopeRule::contains("/cli-auth/", SCOPE_POLICY),
     // Human-access routes are a specialised identity lane like `/cli-auth/`:
     // the handler authenticates a server-held device key (and mints principal
@@ -1805,6 +1811,14 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // revalidation, then grant consumption or a pending request, one
     // transaction. The decision stays on the route above.
     MutationRoutePattern::template("/api/company/companies/*/external-effect-approvals"),
+    // External records upsert: SCOPE_TASKS lock and revalidation, then the DML
+    // and its governed receipt, one transaction.
+    MutationRoutePattern::method_template("PUT", "/api/company/companies/*/external-records/*/*"),
+    // Process definitions and instances: SCOPE_TASKS lock and revalidation
+    // with their DML and receipts in one transaction.
+    MutationRoutePattern::template("/api/company/companies/*/process-definitions"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/process-instances"),
+    MutationRoutePattern::template("/api/company/companies/*/process-instances/*/cancel"),
     // The provider-neutral runtime_event.v2 append: SCOPE_TASKS lock and
     // revalidation ahead of the validated envelope insert.
     MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/execution-events/v2"),
@@ -3024,6 +3038,15 @@ async fn automation_tick(pool: &PgPool, state: &ConsoleState) -> Result<(), sqlx
     }
     if let Err(e) = recover_stale_in_progress_tasks(pool).await {
         tracing::warn!(target: "hsm_company_automation", "stale task recovery failed: {e}");
+    }
+    // Durable multi-day processes: create the current step's task, advance on
+    // its terminal state, and alert once when a step runs past its due time.
+    match super::process_instances::advance_due_instances(pool).await {
+        Ok(0) => {}
+        Ok(transitions) => {
+            tracing::info!(target: "hsm.process_instances", transitions, "process instances advanced")
+        }
+        Err(e) => tracing::warn!(target: "hsm.process_instances", "process instance advance failed: {e}"),
     }
     canonical_auto_dispatch_eligible_tasks(pool, state).await;
     if let Err(e) = auto_complete_finished_goals(pool).await {

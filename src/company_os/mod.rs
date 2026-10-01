@@ -235,6 +235,8 @@ mod interrupted_effects;
 pub(crate) mod investor_demo;
 pub mod ledger_checkpoints;
 pub(crate) mod company_journal;
+pub(crate) mod external_records;
+pub(crate) mod process_instances;
 pub mod markdown_toc;
 pub(crate) mod memory_admission;
 pub mod memory_arbitrator;
