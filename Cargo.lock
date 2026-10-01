@@ -1099,6 +1099,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "company-os-remote-exec"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.21.7",
+ "company-os-command-runner",
+ "company-os-core",
+ "company-os-run-capability",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "company-os-run-capability"
 version = "0.1.0"
 dependencies = [

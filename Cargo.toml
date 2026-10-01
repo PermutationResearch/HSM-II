@@ -17,6 +17,7 @@ members = [
     "crates/company-os-provider-evidence-cli",
     "crates/company-os-pack-cli",
     "crates/company-os-run-capability",
+    "crates/company-os-remote-exec",
     "crates/company-os-decision-engine",
     "crates/companyos-device",
     "crates/companyos-ida-broker",
