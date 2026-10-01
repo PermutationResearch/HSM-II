@@ -1660,6 +1660,14 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/memory/*/edges"),
     MutationRoutePattern::template("/api/company/companies/*/memory-edges/*"),
     MutationRoutePattern::template("/api/company/companies/*/memory-candidates/*/review"),
+    // Watched-source refresh/disable. Serialization argument: each handler
+    // opens ONE transaction in which `memory_source_watch::authorize_mutation_tx`
+    // takes the SCOPE_MEMORY authority lock FIRST and then revalidates the
+    // admission (tenant binding, provenance, principal, delegation) before the
+    // UPDATE, governed receipt, and commit. Creation (`/memory/source-watches`)
+    // is already covered by `/memory/*` above; these 3-segment paths are not.
+    MutationRoutePattern::template("/api/company/companies/*/memory/source-watches/*/refresh"),
+    MutationRoutePattern::template("/api/company/companies/*/memory/source-watches/*/disable"),
     // hsm-self-resolving-principal-admission-zwzy, validation-claim family
     // (claude-fable batch). Serialization argument: each handler opens ONE
     // transaction; `authorize_validation_tx` takes it BY VALUE, locks the
