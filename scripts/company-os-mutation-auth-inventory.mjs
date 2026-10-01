@@ -1047,6 +1047,11 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   // registration caveat as `admit_tx`.
   ['authorize', ['src/company_os/state_first_runtime/http.rs']],
   ['authorize_agent_lifecycle_tx', ['src/company_os/agents.rs']],
+  // The watched-source family's shared guard on the caller's transaction:
+  // company binding, canonical SCOPE_MEMORY lock, admission revalidation; the
+  // route's DML, governed receipt and commit then run on that transaction.
+  // Create, refresh and disable are all registered handler-owned.
+  ['authorize_mutation_tx', ['src/company_os/memory_source_watch.rs']],
   // Starts a tenant transaction, locks connector authority and revalidates
   // the caller before returning that same transaction to the OAuth handler.
   ['authorize_oauth_mutation', ['src/company_os/connector_oauth.rs']],
