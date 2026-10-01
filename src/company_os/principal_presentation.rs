@@ -74,7 +74,10 @@ pub(crate) async fn require_presented_principal(
     let (scope, token) = {
         let headers = request.headers();
         let path = request.uri().path();
-        let token = header_value(headers, super::work_package_governance::PRINCIPAL_TOKEN_HEADER);
+        let token = header_value(
+            headers,
+            super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+        );
         let scope = classify(
             matches!(*request.method(), Method::GET | Method::HEAD),
             path,
@@ -108,7 +111,11 @@ pub(crate) async fn require_presented_principal(
                     .await
                     .map_err(|error| super::db_err("presented principal task company", error))?;
             let Some(owner) = owner else {
-                return Err(refusal(StatusCode::NOT_FOUND, "task_not_found", "task not found"));
+                return Err(refusal(
+                    StatusCode::NOT_FOUND,
+                    "task_not_found",
+                    "task not found",
+                ));
             };
             if claimed.is_some_and(|claimed| claimed != owner) {
                 return Err(scope_refusal(Refusal::CompanyMismatch));

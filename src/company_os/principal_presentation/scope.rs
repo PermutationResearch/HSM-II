@@ -16,7 +16,10 @@ pub(crate) enum ReadScope {
     Company(Uuid),
     /// Look up the task's company, require it to match `claimed` when the
     /// caller named one, then authenticate the token for it.
-    Task { task_id: Uuid, claimed: Option<Uuid> },
+    Task {
+        task_id: Uuid,
+        claimed: Option<Uuid>,
+    },
     /// Refuse before any database work.
     Refuse(Refusal),
 }
@@ -221,7 +224,11 @@ mod tests {
             ReadScope::Refuse(Refusal::CompanyMismatch)
         );
         assert_eq!(
-            read("/api/company/hitl/preferences", Some(&format!("company_id={B}")), Some(A)),
+            read(
+                "/api/company/hitl/preferences",
+                Some(&format!("company_id={B}")),
+                Some(A)
+            ),
             ReadScope::Refuse(Refusal::CompanyMismatch)
         );
     }
@@ -233,7 +240,11 @@ mod tests {
             ReadScope::Refuse(Refusal::CompanyUnbound)
         );
         assert_eq!(
-            read(&format!("/api/company/companies/{}/x", A.replace('-', "")), None, None),
+            read(
+                &format!("/api/company/companies/{}/x", A.replace('-', "")),
+                None,
+                None
+            ),
             ReadScope::Refuse(Refusal::CompanyUnbound),
             "simple-form UUIDs are refused so the gate and the extractor cannot disagree"
         );
@@ -242,11 +253,19 @@ mod tests {
     #[test]
     fn a_malformed_header_or_query_company_is_refused() {
         assert_eq!(
-            read(&format!("/api/company/companies/{A}"), None, Some("not-a-uuid")),
+            read(
+                &format!("/api/company/companies/{A}"),
+                None,
+                Some("not-a-uuid")
+            ),
             ReadScope::Refuse(Refusal::CompanyUnbound)
         );
         assert_eq!(
-            read("/api/company/hitl/preferences", Some("company_id=%61aaa"), Some(A)),
+            read(
+                "/api/company/hitl/preferences",
+                Some("company_id=%61aaa"),
+                Some(A)
+            ),
             ReadScope::Refuse(Refusal::CompanyUnbound)
         );
     }
@@ -255,11 +274,17 @@ mod tests {
     fn task_reads_resolve_the_company_from_the_task() {
         assert_eq!(
             read(&format!("/api/company/tasks/{T}/context"), None, Some(A)),
-            ReadScope::Task { task_id: id(T), claimed: Some(id(A)) }
+            ReadScope::Task {
+                task_id: id(T),
+                claimed: Some(id(A))
+            }
         );
         assert_eq!(
             read(&format!("/api/company/tasks/{T}/context"), None, None),
-            ReadScope::Task { task_id: id(T), claimed: None }
+            ReadScope::Task {
+                task_id: id(T),
+                claimed: None
+            }
         );
     }
 
@@ -270,7 +295,11 @@ mod tests {
             ReadScope::Company(id(A))
         );
         assert_eq!(
-            read("/api/company/hitl/preferences", Some(&format!("company_id={A}")), None),
+            read(
+                "/api/company/hitl/preferences",
+                Some(&format!("company_id={A}")),
+                None
+            ),
             ReadScope::Company(id(A))
         );
     }
