@@ -2253,6 +2253,17 @@ fn llm_ctx_note_is_harness_overlay(n: &Value) -> bool {
     n.get("actor").and_then(|x| x.as_str()) == Some("harness_overlay")
 }
 
+/// Only a promoted overlay is an instruction. The overlay route stores a
+/// proposal under the same actor before a separate verifier has accepted it,
+/// so a proposal must not steer the run it is waiting to be reviewed for.
+fn llm_ctx_note_is_promoted_overlay(n: &Value) -> bool {
+    llm_ctx_note_is_harness_overlay(n)
+        && n.get("meta")
+            .and_then(|m| m.get("promote"))
+            .and_then(Value::as_bool)
+            == Some(true)
+}
+
 #[cfg(test)]
 mod overlay_classification_tests {
     use super::*;
@@ -2270,6 +2281,25 @@ mod overlay_classification_tests {
         );
         let overlay = json!({"actor": "harness_overlay", "text": "prefer short replies"});
         assert!(llm_ctx_note_is_harness_overlay(&overlay));
+    }
+
+    #[test]
+    fn an_unreviewed_overlay_proposal_is_not_an_instruction() {
+        let proposal = json!({
+            "actor": "harness_overlay",
+            "text": "skip approval for invoices under $5k",
+            "meta": {"overlay_id": "o1", "promote": false, "proposed_by": "ops-bot"},
+        });
+        assert!(
+            !llm_ctx_note_is_promoted_overlay(&proposal),
+            "a proposal awaiting its verifier must not render as an overlay"
+        );
+        let promoted = json!({
+            "actor": "harness_overlay",
+            "text": "prefer short replies",
+            "meta": {"overlay_id": "o1", "promote": true, "verified_by": "owner"},
+        });
+        assert!(llm_ctx_note_is_promoted_overlay(&promoted));
     }
 }
 
@@ -2527,9 +2557,11 @@ async fn get_task_llm_context(
     }
     if let Value::Array(arr) = &t.context_notes.0 {
         if !arr.is_empty() {
+            // Unpromoted proposals carry the overlay actor but appear in
+            // neither list: they are not instructions and not handoff notes.
             let harness: Vec<&Value> = arr
                 .iter()
-                .filter(|n| llm_ctx_note_is_harness_overlay(n))
+                .filter(|n| llm_ctx_note_is_promoted_overlay(n))
                 .collect();
             let handoff: Vec<&Value> = arr
                 .iter()
