@@ -21,16 +21,20 @@ pub enum MarkerKind {
     Constraint,
     ToolResult,
     GovernanceReceipt,
+    /// An approval, rejection, or refusal, or the identity of one. A summary
+    /// that drops "this send was rejected" lets the next turn redo it.
+    Approval,
     HandoffFact,
     Interruption,
     TruncationReceipt,
 }
 
-pub const CRITICAL_MARKERS: [MarkerKind; 5] = [
+pub const CRITICAL_MARKERS: [MarkerKind; 6] = [
     MarkerKind::TaskObjective,
     MarkerKind::Decision,
     MarkerKind::Constraint,
     MarkerKind::GovernanceReceipt,
+    MarkerKind::Approval,
     MarkerKind::TruncationReceipt,
 ];
 
@@ -70,7 +74,7 @@ pub struct QualityReport {
 /// Score a compacted summary against the inventoried source markers.
 ///
 /// - Any lost **critical** marker (objective, decision, constraint, governance
-///   receipt, truncation receipt) → `Fail`.
+///   receipt, approval, truncation receipt) → `Fail`.
 /// - Lost non-critical markers → `Degraded`.
 /// - Everything preserved → `Pass`.
 /// - Empty inventory → `NotApplicable` (never a free `Pass`).
@@ -169,7 +173,11 @@ mod tests {
 
     #[test]
     fn truncation_and_governance_receipts_are_critical() {
-        for kind in [MarkerKind::TruncationReceipt, MarkerKind::GovernanceReceipt] {
+        for kind in [
+            MarkerKind::TruncationReceipt,
+            MarkerKind::GovernanceReceipt,
+            MarkerKind::Approval,
+        ] {
             let markers = [marker(kind, "receipt-xyz")];
             let report = score_compaction(&markers, "no receipts here");
             assert_eq!(report.verdict, Verdict::Fail, "{kind:?} loss must fail");
@@ -254,6 +262,17 @@ pub const MAX_EVIDENCE_CHARS: usize = 120;
 
 fn bounded_evidence(text: &str) -> String {
     text.trim().chars().take(MAX_EVIDENCE_CHARS).collect()
+}
+
+/// An approval identity anywhere on a line, including JSON tool output
+/// (`"approval_key":"approval:v1:…"`). The match itself is the evidence, so it
+/// is a literal slice of the source that a summary can preserve verbatim.
+fn approval_token_pattern() -> &'static regex::Regex {
+    static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    PATTERN.get_or_init(|| {
+        regex::Regex::new(r#"(?i)approval_(?:id|key)["']?\s*[:=]\s*["']?[A-Za-z0-9._:-]+"#)
+            .expect("static approval-token pattern")
+    })
 }
 
 fn file_reference_pattern() -> &'static regex::Regex {
@@ -356,11 +375,23 @@ pub fn inventory_markers_with_rules<'a>(
                 ("handoff:", MarkerKind::HandoffFact),
                 ("interruption:", MarkerKind::Interruption),
                 ("governance receipt", MarkerKind::GovernanceReceipt),
+                ("approval:", MarkerKind::Approval),
+                ("approved:", MarkerKind::Approval),
+                ("rejected:", MarkerKind::Approval),
+                ("refusal:", MarkerKind::Approval),
             ];
             for (prefix, kind) in tagged {
                 if lower.starts_with(prefix) {
                     push_marker(&mut seen, &mut markers, kind, bounded_evidence(trimmed));
                 }
+            }
+            for found in approval_token_pattern().find_iter(trimmed) {
+                push_marker(
+                    &mut seen,
+                    &mut markers,
+                    MarkerKind::Approval,
+                    bounded_evidence(found.as_str()),
+                );
             }
             for (kind, pattern) in &lowered_rules {
                 if lower.contains(pattern.as_str()) {
@@ -494,6 +525,49 @@ mod inventory_tests {
         assert!(has(MarkerKind::GovernanceReceipt, "rcpt-42"));
         assert!(has(MarkerKind::HandoffFact, "codex owns"));
         assert!(has(MarkerKind::Interruption, "session cut"));
+    }
+
+    #[test]
+    fn approvals_rejections_and_approval_ids_are_inventoried() {
+        let markers = inv(&[
+            (
+                "assistant",
+                "Approval: owner approved the March invoice send\nRejected: discount over 10%",
+            ),
+            (
+                "tool",
+                r#"{"status":"pending","approval_key":"approval:v1:9f3c","tool":"send_email"}"#,
+            ),
+            ("user", "Refusal: no wire transfers this week"),
+        ]);
+        let approvals: Vec<&str> = markers
+            .iter()
+            .filter(|m| m.kind == MarkerKind::Approval)
+            .map(|m| m.evidence.as_str())
+            .collect();
+        for needle in [
+            "March invoice",
+            "discount over 10%",
+            "approval:v1:9f3c",
+            "no wire transfers",
+        ] {
+            assert!(
+                approvals.iter().any(|e| e.contains(needle)),
+                "{needle} must inventory as an approval: {approvals:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn mentioning_approvals_in_prose_is_not_a_marker() {
+        let markers = inv(&[(
+            "assistant",
+            "I will ask for approval before sending anything.",
+        )]);
+        assert!(
+            markers.iter().all(|m| m.kind != MarkerKind::Approval),
+            "prose about approvals is not an approval: {markers:?}"
+        );
     }
 
     #[test]

@@ -103,6 +103,7 @@ pub fn default_pinned_sink_kinds() -> Vec<GateMarkerKind> {
         GateMarkerKind::Decision,
         GateMarkerKind::Constraint,
         GateMarkerKind::GovernanceReceipt,
+        GateMarkerKind::Approval,
         GateMarkerKind::TruncationReceipt,
     ]
 }
@@ -269,6 +270,7 @@ pub enum GateMarkerKind {
     Constraint,
     ToolResult,
     GovernanceReceipt,
+    Approval,
     HandoffFact,
     Interruption,
     TruncationReceipt,

@@ -220,6 +220,7 @@ fn rule_key(rule: &GuidelineRule) -> (String, &str) {
         MarkerKind::Constraint => "constraint",
         MarkerKind::ToolResult => "tool_result",
         MarkerKind::GovernanceReceipt => "governance_receipt",
+        MarkerKind::Approval => "approval",
         MarkerKind::HandoffFact => "handoff_fact",
         MarkerKind::Interruption => "interruption",
         MarkerKind::TruncationReceipt => "truncation_receipt",
