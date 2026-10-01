@@ -4341,16 +4341,23 @@ async fn build_company_chat_context(pool: &PgPool, company_id: Uuid, actor: &str
 
     #[derive(sqlx::FromRow)]
     struct ContextMapRow {
+        id: Uuid,
         title: String,
         body: String,
         summary_l1: Option<String>,
+        source: String,
+        written_by: Option<String>,
+        writer_model: Option<String>,
+        run_id: Option<Uuid>,
     }
     if let Ok(rows) = sqlx::query_as::<_, ContextMapRow>(
-        r#"SELECT title, body, summary_l1
+        r#"SELECT id, title, body, summary_l1, source, written_by, writer_model, run_id
            FROM company_memory_entries
            WHERE company_id = $1
              AND scope = 'shared'
              AND is_latest = true
+             AND (valid_from IS NULL OR valid_from <= NOW())
+             AND (valid_to IS NULL OR valid_to >= NOW())
              AND artifact_type = 'context_map'
            ORDER BY CASE WHEN kind = 'broadcast' THEN 0 ELSE 1 END, updated_at DESC
            LIMIT 4"#,
@@ -4364,14 +4371,27 @@ async fn build_company_chat_context(pool: &PgPool, company_id: Uuid, actor: &str
             out.push_str(
                 "Compact reusable map of this recurring company context. Use it to orient first; verify details with tools/memory before acting.\n\n",
             );
+            out.push_str(super::task_note_fence::UNTRUSTED_MEMORY_PREAMBLE);
             for row in &rows {
                 let body = row
                     .summary_l1
                     .as_deref()
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(&row.body);
-                let snippet: String = body.chars().take(900).collect();
-                out.push_str(&format!("### {}\n{}\n\n", row.title, snippet.trim()));
+                let provenance = super::task_note_fence::MemoryProvenance {
+                    id: row.id.to_string(),
+                    written_by: row.written_by.as_deref(),
+                    writer_model: row.writer_model.as_deref(),
+                    source: Some(row.source.as_str()),
+                    run_id: row.run_id.map(|r| r.to_string()),
+                };
+                out.push_str(&super::task_note_fence::render_untrusted_memory(
+                    &provenance,
+                    &row.title,
+                    body,
+                    900,
+                ));
+                out.push('\n');
             }
         }
     }

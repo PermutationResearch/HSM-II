@@ -1733,6 +1733,64 @@ async fn http_force_apply_refuses_a_model_backed_admin(pool: PgPool) {
     assert_eq!(past_the_gate.1 .0["error"], "proposal not found");
 }
 
+/// Approvals are decided by people: a model-backed owner (no `force`) must not
+/// be recorded as the apply's `approved_by`, and the refusal is receipted.
+#[sqlx::test(migrations = "./migrations")]
+async fn http_apply_refuses_a_model_driven_decider_and_receipts_it(pool: PgPool) {
+    let company_id = seed_company(&pool, "si-apply-model-decider").await;
+    let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
+    let proposal_id = seed_replay_passed_proposal(
+        &pool,
+        company_id,
+        failure_id,
+        "Use the verified patch rule.",
+        "A model must not approve its own class of patch.",
+    )
+    .await;
+    let (headers, admission) = seed_curation_admission(&pool, company_id, "model-owner").await;
+    sqlx::query(
+        "UPDATE company_agents SET adapter_type='claude_code' WHERE company_id=$1 AND name='model-owner'",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let state = ConsoleState::new(
+        std::path::PathBuf::from("/tmp/hsm-si-apply-model-decider"),
+        Some(pool.clone()),
+    );
+    let refused = post_apply_proposal(
+        State(state),
+        Path((company_id, proposal_id)),
+        headers,
+        Extension(admission),
+        Json(ApplyBody {
+            approved_by: Some("model-owner".to_string()),
+            force: Some(false),
+        }),
+    )
+    .await
+    .expect_err("a model-driven principal cannot decide an apply");
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    assert_eq!(refused.1 .0["code"], "approval_decider_not_human");
+    let applies: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM self_improvement_applies WHERE proposal_id=$1")
+            .bind(proposal_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(applies, 0, "a refused decider must leave no apply row");
+    let receipt: Value = sqlx::query_scalar(
+        "SELECT payload FROM governance_events WHERE company_id=$1 AND action='self_improvement_apply_refused' AND subject_id=$2",
+    )
+    .bind(company_id)
+    .bind(proposal_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("decider refusal receipt");
+    assert_eq!(receipt["reason"], "approval_decider_not_human");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn apply_refuses_legacy_pass_without_retained_evidence(pool: PgPool) {
     let company_id = seed_company(&pool, "si-apply-missing-bytes").await;
@@ -2038,6 +2096,35 @@ async fn learned_evidence_is_default_off_and_excludes_rolled_back_proposals(pool
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn learned_evidence_excludes_rolled_back_skill_even_when_proposal_applied(pool: PgPool) {
+    let company_id = seed_company(&pool, "si-inject-skill-status").await;
+    let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
+    let proposal_id = seed_applied_proposal_with_skill(&pool, company_id, failure_id).await;
+    sqlx::query(
+        "UPDATE self_improvement_skills SET status='rolled_back', rolled_back_at=now() WHERE proposal_id=$1",
+    )
+    .bind(proposal_id)
+    .execute(&pool)
+    .await
+    .expect("mark skill rolled back");
+    let mut out = String::new();
+    append_learned_skills_section_with_config(
+        &mut out,
+        &pool,
+        company_id,
+        LearnedSkillInjectionConfig {
+            enabled: true,
+            ..LearnedSkillInjectionConfig::default()
+        },
+    )
+    .await;
+    assert!(
+        !out.contains("Validate args against the tool schema"),
+        "skill status alone must exclude injection, got: {out:?}"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn learned_evidence_join_requires_proposal_and_skill_tenant_to_match(pool: PgPool) {
     let source_company = seed_company(&pool, "si-inject-source-tenant").await;
     let source_failure = seed_failure(&pool, source_company, "schema_mismatch").await;
@@ -2174,13 +2261,33 @@ async fn ineffective_patch_rolls_back_and_reenqueues(pool: PgPool) {
             .expect("status");
     assert_eq!(status, "rolled_back");
 
-    let skills: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM self_improvement_skills WHERE proposal_id=$1")
-            .bind(proposal_id)
-            .fetch_one(&pool)
-            .await
-            .expect("skills");
-    assert_eq!(skills, 0, "rolled-back skill row must be deleted");
+    let (skill_status, rolled_back_at_set, rolled_back_apply): (String, bool, Option<Uuid>) =
+        sqlx::query_as(
+            "SELECT status, rolled_back_at IS NOT NULL, rolled_back_apply_id FROM self_improvement_skills WHERE proposal_id=$1",
+        )
+        .bind(proposal_id)
+        .fetch_one(&pool)
+        .await
+        .expect("rolled-back skill row must be retained, not deleted");
+    assert_eq!(skill_status, "rolled_back");
+    assert!(rolled_back_at_set, "rollback timestamp must be recorded");
+    assert_eq!(rolled_back_apply, Some(apply_id));
+
+    let mut injected = String::new();
+    append_learned_skills_section_with_config(
+        &mut injected,
+        &pool,
+        company_id,
+        LearnedSkillInjectionConfig {
+            enabled: true,
+            ..LearnedSkillInjectionConfig::default()
+        },
+    )
+    .await;
+    assert!(
+        !injected.contains("Validate args against the tool schema"),
+        "rolled-back skill must no longer be injected, got: {injected:?}"
+    );
 
     let apply_outcome: String =
         sqlx::query_scalar("SELECT outcome FROM self_improvement_applies WHERE id=$1")

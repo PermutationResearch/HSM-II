@@ -1081,6 +1081,14 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
         "POST",
         "/api/company/companies/*/company-skills/*/lifecycle",
     ),
+    // Restore-version owns one tenant transaction: SCOPE_TOOLS lock, exact
+    // admission revalidation, active-human-owner check, the candidate-only
+    // restore write (the version trigger attributes it to the actor), and the
+    // governance receipt.
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/company-skills/*/restore-version",
+    ),
     MutationRoutePattern::template("/api/company/companies/*/shared-packages/publish"),
     MutationRoutePattern::template("/api/company/companies/*/shared-packages/*/install"),
     MutationRoutePattern::template("/api/company/companies/*/thread-sessions/*/join"),

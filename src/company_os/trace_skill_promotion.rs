@@ -1282,6 +1282,8 @@ async fn verify_trace_skill_promotion_inner(
         skill_version: Option<String>,
         scorer_version: Option<String>,
         dataset_content_hash: Option<String>,
+        model_id: Option<String>,
+        model_source: Option<String>,
     }
     let regression_eval_run_id = body.regression_eval_run_id.ok_or_else(|| {
         (
@@ -1293,7 +1295,8 @@ async fn verify_trace_skill_promotion_inner(
         )
     })?;
     let eval = sqlx::query_as::<_, RegressionEvalEvidence>(
-        r#"SELECT passed,n_tasks,skill_slug,skill_version,scorer_version,dataset_content_hash
+        r#"SELECT passed,n_tasks,skill_slug,skill_version,scorer_version,dataset_content_hash,
+                  model_id,model_source
              FROM company_eval_runs
             WHERE id=$1 AND company_id=$2
             FOR SHARE"#,
@@ -1343,6 +1346,16 @@ async fn verify_trace_skill_promotion_inner(
             })),
         ));
     }
+
+    // Record the model the regression eval ran on only when a governed
+    // authority named it (`model_source`); a bare caller-labelled `model_id`
+    // is unattributed and stays out of the promotion evidence.
+    let validated_on_model = match (eval.model_id.as_deref(), eval.model_source.as_deref()) {
+        (Some(model), Some(source)) if !model.trim().is_empty() && !source.trim().is_empty() => {
+            Some(model.trim().to_string())
+        }
+        _ => None,
+    };
 
     let compound_timer = crate::control_loop_metrics::PhaseTimer::start(
         crate::control_loop_metrics::Phase::Compound,
@@ -1422,6 +1435,7 @@ async fn verify_trace_skill_promotion_inner(
                 "trace-skill-promotion verify {} with exact successful rerun",
                 promotion_id
             ),
+            validated_on_model,
         }),
         import_format: "company_skill".into(),
         skill_path: format!("trace2skill://{}", row.trace_id),
@@ -2885,7 +2899,9 @@ mod governance_adoption_tests {
             wrong_revision.1 .0["code"],
             json!("trace_skill_regression_eval_not_attributable")
         );
-        sqlx::query("UPDATE company_eval_runs SET skill_version=$2 WHERE id=$1")
+        sqlx::query(
+            "UPDATE company_eval_runs SET skill_version=$2, model_id='probe-model-1', model_source='parity_probe' WHERE id=$1",
+        )
             .bind(eval_id)
             .bind(&digest)
             .execute(&pool)
@@ -2901,6 +2917,18 @@ mod governance_adoption_tests {
         .unwrap();
         assert_eq!(promoted["status"], json!("promoted"));
         assert_eq!(promoted["evidence_task_count"], json!(3));
+        let validated_on_model: Option<String> = sqlx::query_scalar(
+            "SELECT promotion_evidence->>'validated_on_model' FROM company_skills WHERE company_id=$1 AND slug='repeatable-skill'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            validated_on_model.as_deref(),
+            Some("probe-model-1"),
+            "promotion evidence must record the governed model the regression eval ran on"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

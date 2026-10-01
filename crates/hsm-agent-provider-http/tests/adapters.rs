@@ -28,6 +28,7 @@ fn attempt(messages: Vec<ChatMessage>) -> ProviderAttempt {
         messages,
         tools: Vec::new(),
         detached_call_ids: Vec::new(),
+        tool_choice: hsm_agent_transport::ToolChoice::Auto,
         recovery_capability: RecoveryCapability::ReconcileOnly,
         idempotency_key: "adapter-session:2".into(),
         attempt: 1,

@@ -37,7 +37,7 @@ use hsm_agent_core::AgentEventKind;
 use hsm_agent_transport::{
     tower::Service, CacheRequestIdentity, ChatResponse, ChatRole, ProviderAttempt,
     ProviderToolCall, ProviderUsage, RecoveryCapability, SpillStore, TokenUsage, ToolAdmission,
-    ToolExecutionJournal, TransportError,
+    ToolChoice, ToolExecutionJournal, TransportError,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -594,21 +594,46 @@ impl ToolExecutionJournal for RunScopeToolExecutionJournal {
             .ok_or_else(|| "tool completion has no matching admitted execution".to_owned())?;
         let output = serde_json::to_value(result)
             .map_err(|error| format!("serialize exact tool execution: {error}"))?;
+        // The exact tool result and the run's untrusted-ingest taint land in
+        // ONE transaction: a result the model can later read can never be
+        // durable without the taint that its contents may carry, and a taint
+        // write failure fails the completion closed like any persistence error.
+        let mut tx = company_os_core::database::begin_tenant_transaction(
+            self.run.pool(),
+            self.run.company_id(),
+        )
+        .await
+        .map_err(|error| format!("begin tool result transaction: {error}"))?;
         scope
-            .append(&CheckpointRecord::ToolResult {
-                key: scope.key().clone(),
-                call_id: call.id.clone(),
-                tool_name: call.name.clone(),
-                status: if result.success() {
-                    "succeeded".to_owned()
-                } else {
-                    "failed".to_owned()
+            .append_tx(
+                &mut tx,
+                &CheckpointRecord::ToolResult {
+                    key: scope.key().clone(),
+                    call_id: call.id.clone(),
+                    tool_name: call.name.clone(),
+                    status: if result.success() {
+                        "succeeded".to_owned()
+                    } else {
+                        "failed".to_owned()
+                    },
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    output: output.clone(),
                 },
-                duration_ms: started.elapsed().as_millis() as u64,
-                output,
-            })
+            )
             .await
             .map_err(|error| format!("persist exact tool result after execution: {error:#}"))?;
+        super::run_untrusted_ingest::note_tool_result_tx(
+            &mut tx,
+            self.run.company_id(),
+            self.run.run_id(),
+            &call.name,
+            &output,
+        )
+        .await
+        .map_err(|error| format!("record untrusted tool result ingest: {error}"))?;
+        tx.commit()
+            .await
+            .map_err(|error| format!("commit exact tool result: {error}"))?;
         Ok(())
     }
 
@@ -642,6 +667,29 @@ impl ToolExecutionJournal for RunScopeToolExecutionJournal {
         )
         .await
         .map_err(|error| format!("persist detached tool landing: {error}"))?;
+        // Detached output reaches the model as a later user-role message, so
+        // it taints the run in the same transaction that makes it durable.
+        let landed_value = serde_json::to_value(&landed.result)
+            .map_err(|error| format!("serialize detached tool result: {error}"))?;
+        super::run_untrusted_ingest::note_tool_result_tx(
+            &mut tx,
+            self.run.company_id(),
+            self.run.run_id(),
+            &landed.tool_name,
+            &landed_value,
+        )
+        .await
+        .map_err(|error| format!("record untrusted detached result ingest: {error}"))?;
+        super::run_untrusted_ingest::note_tx(
+            &mut tx,
+            self.run.company_id(),
+            self.run.run_id(),
+            "detached_output",
+            &landed.call_id,
+            Some(landed.tool_name.as_str()),
+        )
+        .await
+        .map_err(|error| format!("record untrusted detached output ingest: {error}"))?;
         tx.commit()
             .await
             .map_err(|error| format!("commit detached tool landing: {error}"))?;
@@ -871,11 +919,63 @@ fn max_output_tokens() -> u64 {
         .clamp(256, 131_072)
 }
 
-/// Whether a finish reason means the reply stopped before the model finished:
-/// it hit the output bound (`length`) or a provider filter cut it
-/// (`content_filter`). Either way the text must not be committed as complete.
+/// Stop reasons that mean the reply ended before the model finished: it hit an
+/// output or context bound, or a provider filter or refusal cut it. Providers
+/// and gateways spell these differently (OpenAI `length`/`content_filter`,
+/// Anthropic-style `max_tokens`/`refusal`, Responses-style `max_output_tokens`,
+/// Gemini-style `safety`), so every known spelling is matched, case-insensitively.
+const INCOMPLETE_STOP_REASONS: &[&str] = &[
+    "length",
+    "max_tokens",
+    "max_output_tokens",
+    "model_context_window_exceeded",
+    "content_filter",
+    "refusal",
+    "safety",
+];
+
+/// Whether one finish/stop reason means the reply stopped before the model
+/// finished. Either way the text must not be committed as complete.
 fn finish_reason_is_incomplete(finish_reason: Option<&str>) -> bool {
-    matches!(finish_reason, Some("length" | "content_filter"))
+    finish_reason.is_some_and(|reason| {
+        let reason = reason.trim();
+        INCOMPLETE_STOP_REASONS
+            .iter()
+            .any(|known| reason.eq_ignore_ascii_case(known))
+    })
+}
+
+/// Whether a chat-completions body reports an incomplete reply on any of the
+/// places gateways put the stop reason: `choices[0].finish_reason`, the
+/// gateway-preserved `choices[0].native_finish_reason`, or a top-level
+/// `stop_reason`.
+fn response_is_incomplete(body: &Value) -> bool {
+    [
+        body["choices"][0]["finish_reason"].as_str(),
+        body["choices"][0]["native_finish_reason"].as_str(),
+        body["stop_reason"].as_str(),
+    ]
+    .into_iter()
+    .any(finish_reason_is_incomplete)
+}
+
+/// Wire value for the requested tool-choice mode. `None` means the field is
+/// omitted entirely (no tools to choose from). Ollama's OpenAI-compatible
+/// endpoint does not honour `required`, `none` or a named function, so it is
+/// always sent `auto` rather than a control it would silently ignore.
+fn tool_choice_wire(provider: &str, choice: &ToolChoice, has_tools: bool) -> Option<Value> {
+    if !has_tools {
+        return None;
+    }
+    if provider.trim().eq_ignore_ascii_case("ollama") {
+        return Some(json!("auto"));
+    }
+    Some(match choice {
+        ToolChoice::Auto => json!("auto"),
+        ToolChoice::Required => json!("required"),
+        ToolChoice::None => json!("none"),
+        ToolChoice::Named(name) => json!({"type": "function", "function": {"name": name}}),
+    })
 }
 
 async fn dispatch(
@@ -902,8 +1002,12 @@ async fn dispatch(
         // how much a single turn may generate and spend.
         "max_tokens": max_output_tokens(),
     });
-    if !attempt.tools.is_empty() {
-        body["tool_choice"] = json!("auto");
+    if let Some(tool_choice) = tool_choice_wire(
+        &inner.config.provider,
+        &attempt.tool_choice,
+        !attempt.tools.is_empty(),
+    ) {
+        body["tool_choice"] = tool_choice;
     }
     if let Some(marker) = super::model_gateway::openrouter_prompt_cache_marker(
         &inner.config.base_url,
@@ -1071,23 +1175,8 @@ async fn dispatch(
                 inner.config.model
             )));
         }
-        let mut message = parsed["choices"][0]["message"]["content"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        // A refusal arrives in its own field with empty content. Committing
-        // it as an empty reply would hide that the model declined.
-        if message.trim().is_empty() {
-            if let Some(refusal) = parsed["choices"][0]["message"]["refusal"]
-                .as_str()
-                .map(str::trim)
-                .filter(|refusal| !refusal.is_empty())
-            {
-                message = format!("[the model declined to answer] {refusal}");
-            }
-        }
-        let tool_calls = match parse_provider_tool_calls(&parsed) {
-            Ok(tool_calls) => tool_calls,
+        let completion = match parse_chat_completion_body(&parsed) {
+            Ok(completion) => completion,
             Err(error) => {
                 if let Some(lease) = capacity.as_ref() {
                     let _ = lease.release().await;
@@ -1095,31 +1184,14 @@ async fn dispatch(
                 return Err(error);
             }
         };
-        if message.is_empty() && tool_calls.is_empty() {
-            if let Some(lease) = capacity.as_ref() {
-                let _ = lease.release().await;
-            }
-            return Err(TransportError::ambiguous(
-                "provider accepted the request but returned neither message content nor tool calls",
-            ));
-        }
-        let usage = parsed.get("usage").cloned().unwrap_or_else(|| json!({}));
-        let prompt_tokens = usage
-            .get("prompt_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or_default();
-        let completion_tokens = usage
-            .get("completion_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or_default();
-        let reported_total_tokens = usage.get("total_tokens").and_then(Value::as_u64);
-        let total_tokens =
-            reported_total_tokens.unwrap_or(prompt_tokens.saturating_add(completion_tokens));
-        let cost = parsed
-            .get("cost")
-            .and_then(Value::as_f64)
-            .or_else(|| usage.get("cost").and_then(Value::as_f64))
-            .or_else(|| usage.get("total_cost").and_then(Value::as_f64));
+        let ParsedChatCompletion {
+            response,
+            usage,
+            prompt_tokens,
+            completion_tokens,
+            total_tokens,
+            cost,
+        } = completion;
         if let Some(lease) = capacity.as_ref() {
             let budget = super::model_gateway::charge_active_provider_response_budget(
                 &lease.response_budget_key(),
@@ -1182,34 +1254,7 @@ async fn dispatch(
                     ))
                 })?;
         }
-        return Ok(ChatResponse {
-            message,
-            tool_calls,
-            total_tokens: reported_total_tokens,
-            provider_usage: Some(ProviderUsage {
-                input_tokens: usage.get("prompt_tokens").and_then(Value::as_u64),
-                output_tokens: usage.get("completion_tokens").and_then(Value::as_u64),
-                cached_input_tokens: usage
-                    .pointer("/prompt_tokens_details/cached_tokens")
-                    .and_then(Value::as_u64)
-                    .or_else(|| usage.get("prompt_cache_hit_tokens").and_then(Value::as_u64)),
-                cache_miss_input_tokens: usage
-                    .get("prompt_cache_miss_tokens")
-                    .and_then(Value::as_u64),
-                cache_creation_input_tokens: usage
-                    .get("cache_creation_input_tokens")
-                    .and_then(Value::as_u64),
-                reported_cost_usd: cost
-                    .filter(|value| value.is_finite() && *value >= 0.0)
-                    .map(|value| value.to_string()),
-            }),
-            time_to_first_token_ms: None,
-            reasoning: Vec::new(),
-            usage: TokenUsage::from_openai_chat(&usage),
-            output_truncated: finish_reason_is_incomplete(
-                parsed["choices"][0]["finish_reason"].as_str(),
-            ),
-        });
+        return Ok(response);
     }
 
     if let Some(lease) = capacity.as_ref() {
@@ -1361,6 +1406,112 @@ fn parse_provider_tool_calls(
         .collect()
 }
 
+/// What one accepted chat-completions body yields: the transport response plus
+/// the raw figures the live path charges against the run budget.
+struct ParsedChatCompletion {
+    response: ChatResponse,
+    usage: Value,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    /// Provider-reported total when present, else prompt plus completion.
+    total_tokens: u64,
+    cost: Option<f64>,
+}
+
+/// Parses an accepted OpenAI-compatible chat-completions body. Pure, so the
+/// live dispatch path and the production-run replay builder
+/// ([`replay_chat_response_from_body`]) cannot drift: both read content, the
+/// refusal fallback, tool calls, usage and incompleteness through this one
+/// function. Errors are the same ambiguous classifications the live path used
+/// before the extraction (accepted request, unusable answer).
+fn parse_chat_completion_body(parsed: &Value) -> Result<ParsedChatCompletion, TransportError> {
+    let mut message = parsed["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    // A refusal arrives in its own field with empty content. Committing
+    // it as an empty reply would hide that the model declined.
+    if message.trim().is_empty() {
+        if let Some(refusal) = parsed["choices"][0]["message"]["refusal"]
+            .as_str()
+            .map(str::trim)
+            .filter(|refusal| !refusal.is_empty())
+        {
+            message = format!("[the model declined to answer] {refusal}");
+        }
+    }
+    let tool_calls = parse_provider_tool_calls(parsed)?;
+    if message.is_empty() && tool_calls.is_empty() {
+        return Err(TransportError::ambiguous(
+            "provider accepted the request but returned neither message content nor tool calls",
+        ));
+    }
+    let usage = parsed.get("usage").cloned().unwrap_or_else(|| json!({}));
+    let prompt_tokens = usage
+        .get("prompt_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    let completion_tokens = usage
+        .get("completion_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    let reported_total_tokens = usage.get("total_tokens").and_then(Value::as_u64);
+    let total_tokens =
+        reported_total_tokens.unwrap_or(prompt_tokens.saturating_add(completion_tokens));
+    let cost = parsed
+        .get("cost")
+        .and_then(Value::as_f64)
+        .or_else(|| usage.get("cost").and_then(Value::as_f64))
+        .or_else(|| usage.get("total_cost").and_then(Value::as_f64));
+    let response = ChatResponse {
+        message,
+        tool_calls,
+        total_tokens: reported_total_tokens,
+        provider_usage: Some(ProviderUsage {
+            input_tokens: usage.get("prompt_tokens").and_then(Value::as_u64),
+            output_tokens: usage.get("completion_tokens").and_then(Value::as_u64),
+            cached_input_tokens: usage
+                .pointer("/prompt_tokens_details/cached_tokens")
+                .and_then(Value::as_u64)
+                .or_else(|| usage.get("prompt_cache_hit_tokens").and_then(Value::as_u64)),
+            cache_miss_input_tokens: usage
+                .get("prompt_cache_miss_tokens")
+                .and_then(Value::as_u64),
+            cache_creation_input_tokens: usage
+                .get("cache_creation_input_tokens")
+                .and_then(Value::as_u64),
+            reported_cost_usd: cost
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .map(|value| value.to_string()),
+        }),
+        time_to_first_token_ms: None,
+        reasoning: Vec::new(),
+        usage: TokenUsage::from_openai_chat(&usage),
+        output_truncated: response_is_incomplete(parsed),
+    };
+    Ok(ParsedChatCompletion {
+        response,
+        usage,
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
+        cost,
+    })
+}
+
+/// Replay frame for one journaled provider body: the accepted
+/// `ProviderAcceptedResponse.response` text, parsed exactly as the live path
+/// parsed it.
+pub(crate) fn replay_chat_response_from_body(
+    body: &str,
+) -> Result<hsm_agent_transport::ReplayChatResponse, String> {
+    let parsed: Value = serde_json::from_str(body)
+        .map_err(|error| format!("journaled provider response is not JSON: {error}"))?;
+    let completion = parse_chat_completion_body(&parsed)
+        .map_err(|error| format!("journaled provider response is unusable: {error}"))?;
+    Ok(completion.response.into())
+}
+
 impl Service<ProviderAttempt> for HttpChatService {
     type Response = ChatResponse;
     type Error = TransportError;
@@ -1415,9 +1566,127 @@ mod tests {
             finish_reason_is_incomplete(Some("content_filter")),
             "a provider filter cut the reply; committing it as complete hides that"
         );
+        for reason in [
+            "max_tokens",
+            "max_output_tokens",
+            "model_context_window_exceeded",
+            "refusal",
+            "safety",
+            "  LENGTH ",
+            "Content_Filter",
+        ] {
+            assert!(
+                finish_reason_is_incomplete(Some(reason)),
+                "{reason:?} stops the reply before the model finished"
+            );
+        }
         assert!(!finish_reason_is_incomplete(Some("stop")));
         assert!(!finish_reason_is_incomplete(Some("tool_calls")));
+        assert!(!finish_reason_is_incomplete(Some("end_turn")));
         assert!(!finish_reason_is_incomplete(None));
+
+        // Every place a gateway may report the stop reason is consulted.
+        assert!(response_is_incomplete(
+            &json!({"choices":[{"finish_reason":"length"}]})
+        ));
+        assert!(
+            response_is_incomplete(
+                &json!({"choices":[{"finish_reason":"stop","native_finish_reason":"MAX_TOKENS"}]})
+            ),
+            "a gateway that normalises finish_reason must not hide the native reason"
+        );
+        assert!(response_is_incomplete(
+            &json!({"choices":[{"finish_reason":"stop"}],"stop_reason":"refusal"})
+        ));
+        assert!(!response_is_incomplete(
+            &json!({"choices":[{"finish_reason":"stop","native_finish_reason":"STOP"}],"stop_reason":"end_turn"})
+        ));
+        assert!(!response_is_incomplete(&json!({})));
+    }
+
+    #[test]
+    fn requested_tool_choice_maps_to_the_wire_only_when_tools_exist() {
+        let wire = |provider: &str, choice: ToolChoice, has_tools: bool| {
+            tool_choice_wire(provider, &choice, has_tools)
+        };
+        assert_eq!(
+            wire("openrouter", ToolChoice::Auto, true),
+            Some(json!("auto"))
+        );
+        assert_eq!(
+            wire("openrouter", ToolChoice::Required, true),
+            Some(json!("required"))
+        );
+        assert_eq!(
+            wire("openrouter", ToolChoice::None, true),
+            Some(json!("none"))
+        );
+        assert_eq!(
+            wire("openrouter", ToolChoice::Named("lookup".into()), true),
+            Some(json!({"type":"function","function":{"name":"lookup"}}))
+        );
+        assert_eq!(
+            wire("openrouter", ToolChoice::Required, false),
+            None,
+            "tool_choice without tools is rejected by providers"
+        );
+        for choice in [
+            ToolChoice::Required,
+            ToolChoice::None,
+            ToolChoice::Named("lookup".into()),
+        ] {
+            assert_eq!(
+                wire("ollama", choice, true),
+                Some(json!("auto")),
+                "ollama does not honour forced tool choice"
+            );
+        }
+        assert_eq!(ToolChoice::default(), ToolChoice::Auto);
+    }
+
+    #[test]
+    fn one_body_parses_the_same_for_the_live_path_and_the_replay_builder() {
+        let body = json!({
+            "model": "test-model",
+            "choices": [{
+                "finish_reason": "length",
+                "message": {
+                    "content": "partial",
+                    "tool_calls": [{
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "lookup", "arguments": "{\"q\":\"x\"}"}
+                    }]
+                }
+            }],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14}
+        });
+        let live = parse_chat_completion_body(&body).expect("body is usable");
+        assert_eq!(live.response.message, "partial");
+        assert_eq!(live.response.tool_calls.len(), 1);
+        assert_eq!(live.response.tool_calls[0].name, "lookup");
+        assert_eq!(live.response.total_tokens, Some(14));
+        assert!(live.response.output_truncated);
+        assert_eq!((live.prompt_tokens, live.completion_tokens), (10, 4));
+
+        let replay = replay_chat_response_from_body(&body.to_string()).expect("replayable");
+        let from_live = ChatResponse::from(replay);
+        assert_eq!(from_live.message, live.response.message);
+        assert_eq!(from_live.tool_calls, live.response.tool_calls);
+        assert_eq!(from_live.total_tokens, live.response.total_tokens);
+        assert_eq!(from_live.usage, live.response.usage);
+        assert_eq!(from_live.output_truncated, live.response.output_truncated);
+
+        let refusal =
+            json!({"choices":[{"finish_reason":"stop","message":{"content":"","refusal":"no"}}]});
+        let refused = parse_chat_completion_body(&refusal).unwrap();
+        assert_eq!(
+            refused.response.message,
+            "[the model declined to answer] no"
+        );
+        let empty = json!({"choices":[{"finish_reason":"stop","message":{"content":""}}]});
+        assert!(parse_chat_completion_body(&empty).is_err());
+        assert!(replay_chat_response_from_body("not json").is_err());
     }
 
     #[test]
@@ -1556,6 +1825,7 @@ mod tests {
             messages: vec![ChatMessage::text(ChatRole::User, "hello")],
             tools: Vec::new(),
             detached_call_ids: Vec::new(),
+            tool_choice: hsm_agent_transport::ToolChoice::Auto,
             recovery_capability: RecoveryCapability::ReconcileOnly,
             idempotency_key: key.to_owned(),
             attempt: 1,

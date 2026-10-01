@@ -376,6 +376,10 @@ pub fn router() -> Router<ConsoleState> {
             get(verify_agent_run),
         )
         .route(
+            "/api/company/companies/:company_id/agent-runs/:run_id/replay-recording",
+            get(super::tool_cycle_journal::get_run_replay_recording),
+        )
+        .route(
             "/api/company/companies/:company_id/agent-runs/:run_id/feedback",
             post(post_run_feedback),
         )

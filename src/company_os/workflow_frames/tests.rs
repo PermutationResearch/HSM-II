@@ -739,10 +739,10 @@ async fn approval_inbox_is_company_scoped_bounded_and_never_exposes_raw_request_
 }
 
 #[test]
-fn model_backed_agents_never_hold_owner_admin_approval_authority() {
+fn model_backed_agents_never_decide_a_workflow_approval() {
     let allowed = workflow_approval_authority_allowed;
-    // DRI approvals fall back to owner/admin standing, which a model-backed
-    // admin does not hold; the same human-backed admin does.
+    // DRI approvals fall back to owner/admin standing, which a human-backed
+    // admin holds and a model-backed admin does not.
     assert!(!allowed(
         "dri",
         "model-admin",
@@ -762,20 +762,37 @@ fn model_backed_agents_never_hold_owner_admin_approval_authority() {
     assert!(allowed("admin", "model-admin", None, Some("admin"), false));
     assert!(!allowed("owner", "owner", None, Some("worker"), true));
     assert!(allowed("owner", "owner", None, Some("worker"), false));
-    // Naming a model-backed agent explicitly is not role-derived authority.
-    assert!(allowed(
+    // Naming a model-backed agent explicitly, as the DRI or as the authority
+    // itself, no longer lets it decide: decisions are human acts, as the
+    // human-only-decider trigger on company_approval_requests enforces.
+    assert!(!allowed(
         "dri",
         "model-dri",
         Some("Model-DRI"),
         Some("worker"),
         true
     ));
-    assert!(allowed(
+    assert!(!allowed(
         "release-bot",
         "release-bot",
         None,
         Some("worker"),
         true
+    ));
+    // The same named assignments still admit a human.
+    assert!(allowed(
+        "dri",
+        "human-dri",
+        Some("Human-DRI"),
+        Some("worker"),
+        false
+    ));
+    assert!(allowed(
+        "release-manager",
+        "release-manager",
+        None,
+        Some("worker"),
+        false
     ));
     // A blank authority never matches an actor that has no active role.
     assert!(!allowed("", "anyone", None, None, false));
@@ -819,6 +836,211 @@ async fn advance_to_ship_approval(
     (approval_id, request_payload.0["decision_envelope"].clone())
 }
 
+fn principal_token_headers(raw: &str) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+        raw.parse().unwrap(),
+    );
+    headers
+}
+
+/// A verified human member's principal token; returns its principal text
+/// (`human-membership:<uuid>`).
+async fn seed_human_membership_token(
+    pool: &PgPool,
+    company_id: Uuid,
+    approver_agent_id: Uuid,
+    raw_token: &str,
+) -> String {
+    let human_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO human_identities(display_name) VALUES('Workflow decider') RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("seed human identity");
+    let membership_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_human_memberships(company_id,human_identity_id,role,approved_by_principal_kind,approved_by_principal_id) VALUES($1,$2,'member','company_agent',$3) RETURNING id",
+    )
+    .bind(company_id)
+    .bind(human_id)
+    .bind(approver_agent_id)
+    .fetch_one(pool)
+    .await
+    .expect("seed human membership");
+    let device_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO human_devices(human_identity_id,display_name,public_key_base64,key_thumbprint) VALUES($1,'Desktop','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',$2) RETURNING id",
+    )
+    .bind(human_id)
+    .bind(super::super::work_package_governance::hash_principal_token(
+        &format!("device-{raw_token}"),
+    ))
+    .fetch_one(pool)
+    .await
+    .expect("seed human device");
+    let authorization_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_device_authorizations(company_id,membership_id,device_id,approved_by_principal_kind,approved_by_principal_id,approval_source) VALUES($1,$2,$3,'company_agent',$4,'owner_approval') RETURNING id",
+    )
+    .bind(company_id)
+    .bind(membership_id)
+    .bind(device_id)
+    .bind(approver_agent_id)
+    .fetch_one(pool)
+    .await
+    .expect("authorize human device");
+    let principal: String = sqlx::query_scalar(
+        "SELECT principal FROM company_human_principal_token_issue($1,$2,$3,60)",
+    )
+    .bind(company_id)
+    .bind(authorization_id)
+    .bind(super::super::work_package_governance::hash_principal_token(
+        raw_token,
+    ))
+    .fetch_one(pool)
+    .await
+    .expect("issue human membership token");
+    assert_eq!(principal, format!("human-membership:{membership_id}"));
+    principal
+}
+
+/// Only people decide a workflow approval: a token bound to a runtime agent
+/// binding is refused (403, receipted) even as the task's named DRI, and a
+/// human membership principal named as DRI decides it.
+#[sqlx::test(migrations = "./migrations")]
+async fn only_human_principals_decide_a_workflow_approval(pool: PgPool) {
+    let fixture = seed_service_fixture(&pool).await;
+    let (approval_id, envelope) = advance_to_ship_approval(&pool, &fixture).await;
+    // Delegation admission is not what this test exercises: the company opts
+    // out so a binding token and a human member reach the decision gates.
+    sqlx::query(
+        r#"UPDATE companies
+           SET metadata = jsonb_set(
+                 COALESCE(metadata, '{}'::jsonb), '{work_package_policy}',
+                 COALESCE(metadata->'work_package_policy', '{}'::jsonb)
+                   || '{"enforce_delegation":"false"}'::jsonb)
+           WHERE id=$1"#,
+    )
+    .bind(fixture.company_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let workflow_task_id: Uuid = sqlx::query_scalar(
+        "SELECT workflow_task_id FROM company_workflow_frames WHERE company_id=$1 AND approval_request_id=$2",
+    )
+    .bind(fixture.company_id)
+    .bind(approval_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let name_dri = |dri: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query("UPDATE tasks SET owner_persona=$3 WHERE company_id=$1 AND id=$2")
+                .bind(fixture.company_id)
+                .bind(workflow_task_id)
+                .bind(dri)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    let state = ConsoleState::new(
+        std::path::PathBuf::from("/tmp/hsm-workflow-human-deciders"),
+        Some(pool.clone()),
+    );
+
+    let binding_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_bindings(company_id,label,runtime_kind) VALUES($1,'workflow-runtime','test') RETURNING id",
+    )
+    .bind(fixture.company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let binding_raw = format!("hsmp_workflow_binding_{}", fixture.company_id);
+    sqlx::query(
+        "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'workflow-runtime',$2,'test','agent_binding',$3)",
+    )
+    .bind(fixture.company_id)
+    .bind(super::super::work_package_governance::hash_principal_token(
+        &binding_raw,
+    ))
+    .bind(binding_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    name_dri("workflow-runtime".to_owned()).await;
+    let refused = decide_approval(
+        State(state.clone()),
+        Path((fixture.company_id, approval_id)),
+        principal_token_headers(&binding_raw),
+        Extension(super::super::http_api::VerifiedMutationAdmission {
+            company_id: fixture.company_id,
+            actor: "workflow-runtime".to_owned(),
+            platform_authority: false,
+        }),
+        Json(bound_approval_body(
+            &envelope,
+            "approved",
+            "binding-decider",
+        )),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        refused.1 .0["code"],
+        super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN
+    );
+    let receipt: Value = sqlx::query_scalar(
+        "SELECT payload FROM task_events WHERE company_id=$1 AND event_type='dispatch_refused' AND payload->>'approval_request_id'=$2 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(fixture.company_id)
+    .bind(approval_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("binding decider refusal receipt");
+    assert_eq!(
+        receipt["reason"],
+        super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN
+    );
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM company_approval_requests WHERE id=$1")
+            .bind(approval_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "pending", "a refused binding decides nothing");
+
+    let approver_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_agents(company_id,name,role,status)
+           VALUES($1,'workflow-membership-approver','owner','active')
+           ON CONFLICT(company_id,name) DO UPDATE SET status='active'
+           RETURNING id"#,
+    )
+    .bind(fixture.company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let human_raw = format!("hsmp_workflow_human_{}", fixture.company_id);
+    let human =
+        seed_human_membership_token(&pool, fixture.company_id, approver_id, &human_raw).await;
+    name_dri(human.clone()).await;
+    let approved = decide_approval(
+        State(state),
+        Path((fixture.company_id, approval_id)),
+        principal_token_headers(&human_raw),
+        Extension(super::super::http_api::VerifiedMutationAdmission {
+            company_id: fixture.company_id,
+            actor: human,
+            platform_authority: false,
+        }),
+        Json(bound_approval_body(&envelope, "approved", "human-decider")),
+    )
+    .await
+    .expect("a human member named as DRI decides");
+    assert_eq!(approved.0["status"], "approved");
+}
+
 /// AG-3 through the handler: a model-backed admin that is not the DRI cannot
 /// decide a DRI approval on owner/admin standing; with its adapter cleared the
 /// same agent and the same request are admitted.
@@ -854,8 +1076,8 @@ async fn model_backed_admin_cannot_decide_dri_approval_as_owner_admin(pool: PgPo
     .unwrap_err();
     assert_eq!(refused.0, StatusCode::FORBIDDEN);
     assert_eq!(
-        refused.1 .0["error"],
-        "workflow_approval_authority_required"
+        refused.1 .0["code"],
+        super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN
     );
     let receipt: Value = sqlx::query_scalar(
         "SELECT payload FROM task_events WHERE company_id=$1 AND event_type='dispatch_refused' AND payload->>'approval_request_id'=$2 ORDER BY created_at DESC LIMIT 1",
@@ -865,7 +1087,10 @@ async fn model_backed_admin_cannot_decide_dri_approval_as_owner_admin(pool: PgPo
     .fetch_one(&pool)
     .await
     .expect("workflow approval refusal receipt");
-    assert_eq!(receipt["reason"], "workflow_approval_authority_required");
+    assert_eq!(
+        receipt["reason"],
+        super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN
+    );
     let status: String =
         sqlx::query_scalar("SELECT status FROM company_approval_requests WHERE id=$1")
             .bind(approval_id)

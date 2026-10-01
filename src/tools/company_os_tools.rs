@@ -2211,7 +2211,9 @@ impl Tool for CompanyMemorySearchTool {
             .filter(|s| !s.is_empty());
 
         let needle = q.map(|s| s.to_string());
-        let mut extra_query: Vec<(&str, String)> = Vec::new();
+        // Model recall asks for current versions only; superseded history is
+        // an operator question, not something a worker should reason from.
+        let mut extra_query: Vec<(&str, String)> = vec![("latest_only", "true".to_string())];
         for (key, field) in [
             ("context_key", "context_key"),
             ("artifact_type", "artifact_type"),

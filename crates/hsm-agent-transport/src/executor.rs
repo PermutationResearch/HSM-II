@@ -897,6 +897,7 @@ where
             let attempt = ProviderAttempt {
                 messages: self.messages_for(&projection.items, &projected_pending),
                 detached_call_ids: landed_call_ids.clone(),
+                tool_choice: crate::ToolChoice::Auto,
                 tools: self.model_visible_tool_definitions(),
                 recovery_capability: self.recovery_capability,
                 idempotency_key: format!("{}:{}", events.session_id(), self.turn),

@@ -34,6 +34,7 @@ pub mod asupersync_region;
 pub mod attended_session;
 mod run_capability_actions;
 mod run_capability_grant;
+pub(crate) mod run_untrusted_ingest;
 #[cfg(feature = "asupersync-runtime")]
 pub use hsm_asupersync_runtime_adapter as asupersync_runtime_adapter;
 pub mod background_jobs;

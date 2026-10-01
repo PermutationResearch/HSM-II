@@ -31,6 +31,9 @@ type MemSearchRow = (
     Option<DateTime<Utc>>,
     Option<String>,
     Option<String>,
+    // writer_model, run_id: provenance carried into the prompt fence.
+    Option<String>,
+    Option<Uuid>,
 );
 
 use crate::console::ConsoleState;
@@ -45,9 +48,15 @@ use super::memory_retrieval::{
     text_for_embedding_l0_l1, RetrievalPath, RetrievalSurface,
 };
 use super::memory_summaries::derive_summary_l0_l1;
+use super::task_note_fence::{
+    render_untrusted_memory, MemoryProvenance, UNTRUSTED_MEMORY_PREAMBLE,
+};
 use super::no_db;
 
 const DEFAULT_CHUNK_CHARS: usize = 1_600;
+/// Cap on one fenced memory entry in a prompt. The pieces inside (summary, two
+/// supporting chunks) are already truncated; this bounds the sum.
+const MEMORY_FENCE_ENTRY_MAX_CHARS: usize = 1_600;
 const DEFAULT_CHUNK_OVERLAP: usize = 180;
 const MAX_INGEST_TEXT_CHARS: usize = 250_000;
 const MAX_WEB_INGEST_BYTES: usize = 4 * 1024 * 1024;
@@ -2218,7 +2227,7 @@ pub async fn build_memory_context_addon(
     let rows: Vec<MemSearchRow> =
         sqlx::query_as(
             r#"SELECT e.id, e.title, COALESCE(e.redacted_body, e.body), e.summary_l1, e.entity_type, e.event_date, e.document_date,
-                      e.source_type, e.written_by
+                      e.source_type, e.written_by, e.writer_model, e.run_id
                FROM company_memory_entries e
                JOIN unnest($1::uuid[]) WITH ORDINALITY AS u(id, ord) ON e.id = u.id
                ORDER BY u.ord"#,
@@ -2227,10 +2236,10 @@ pub async fn build_memory_context_addon(
         .fetch_all(pool)
         .await?;
     let row_map: HashMap<Uuid, _> = rows.into_iter().map(|row| (row.0, row)).collect();
-    let mut markdown = format!("## {heading}\n\n");
+    let mut markdown = format!("## {heading}\n\n{UNTRUSTED_MEMORY_PREAMBLE}");
     for matched in &matches {
         let Some((
-            _,
+            id,
             title,
             body,
             summary_l1,
@@ -2239,39 +2248,37 @@ pub async fn build_memory_context_addon(
             document_date,
             source_type,
             written_by,
+            writer_model,
+            run_id,
         )) = row_map.get(&matched.id)
         else {
             continue;
         };
-        markdown.push_str(&format!("### {title}\n"));
-        // Provenance travels with the fact, so the model can weigh a record a
-        // person wrote differently from one an agent asserted.
-        markdown.push_str(&format!(
-            "- provenance: source={} written_by={}\n",
-            provenance_label(source_type.as_deref()),
-            provenance_label(written_by.as_deref()),
-        ));
+        // Everything below is writer-controlled text, so it all sits inside
+        // the fence; only the provenance the fence names is trusted metadata.
+        let mut inner = String::new();
         if !matched.matched_via.is_empty() {
-            markdown.push_str(&format!(
+            inner.push_str(&format!(
                 "- matched via: {}\n",
                 matched.matched_via.join(", ")
             ));
         }
         if let Some(entity_type) = entity_type {
-            markdown.push_str(&format!("- entity: {entity_type}\n"));
+            inner.push_str(&format!("- entity: {entity_type}\n"));
         }
         if let Some(event_date) = event_date {
-            markdown.push_str(&format!("- event date: {event_date}\n"));
+            inner.push_str(&format!("- event date: {event_date}\n"));
         } else if let Some(document_date) = document_date {
-            markdown.push_str(&format!("- document date: {document_date}\n"));
+            inner.push_str(&format!("- document date: {document_date}\n"));
         }
         let body_use = summary_l1
             .as_ref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(body);
-        markdown.push_str(&format!("{}\n", truncate_chars(body_use, 600)));
+        inner.push_str(&truncate_chars(body_use, 600));
+        inner.push('\n');
         if !matched.supporting_chunks.is_empty() {
-            markdown.push_str("Supporting chunks:\n");
+            inner.push_str("Supporting chunks:\n");
             for SupportingChunk {
                 text,
                 modality,
@@ -2280,9 +2287,22 @@ pub async fn build_memory_context_addon(
             } in matched.supporting_chunks.iter().take(2)
             {
                 let label = source_label.as_deref().unwrap_or(modality);
-                markdown.push_str(&format!("- [{label}] {}\n", truncate_chars(text, 180)));
+                inner.push_str(&format!("- [{label}] {}\n", truncate_chars(text, 180)));
             }
         }
+        let provenance = MemoryProvenance {
+            id: id.to_string(),
+            written_by: written_by.as_deref(),
+            writer_model: writer_model.as_deref(),
+            source: source_type.as_deref(),
+            run_id: run_id.map(|r| r.to_string()),
+        };
+        markdown.push_str(&render_untrusted_memory(
+            &provenance,
+            title,
+            &inner,
+            MEMORY_FENCE_ENTRY_MAX_CHARS,
+        ));
         markdown.push('\n');
     }
     Ok(MemoryContextAddon {
@@ -2290,20 +2310,6 @@ pub async fn build_memory_context_addon(
         match_count: matches.len(),
         matches,
     })
-}
-
-fn provenance_label(value: Option<&str>) -> String {
-    value
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|value| {
-            value
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(80)
-                .collect::<String>()
-        })
-        .unwrap_or_else(|| "unrecorded".to_string())
 }
 
 async fn get_retrieval_debug(

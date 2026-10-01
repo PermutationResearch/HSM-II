@@ -1599,6 +1599,20 @@ struct ApprovalPolicySignals {
     high_stakes_effect: bool,
     configured_tool: bool,
     low_reputation: bool,
+    /// The Company run has read untrusted content (`run_untrusted_ingest`)
+    /// and this call has a mutating effect.
+    tainted_session: bool,
+}
+
+/// Effects that change something. Once a Company run has read untrusted
+/// content, each of these needs a person: the run may be acting on
+/// instructions inside that content. Reads and plain network requests stay
+/// ungated so the run can keep researching.
+fn taint_gated_effect(effect: RuntimeToolEffect) -> bool {
+    !matches!(
+        effect,
+        RuntimeToolEffect::ReadOnly | RuntimeToolEffect::NetworkRequest
+    )
 }
 
 fn approval_policy_decision(
@@ -1651,6 +1665,14 @@ fn approval_policy_decision(
             "low_reputation_requires_approval",
             "low or unavailable reputation requires human approval",
             "reputation_allows_without_approval",
+            approval_request_id,
+        ),
+        source(
+            signals.tainted_session,
+            "tool_registry.untrusted_input",
+            "tainted_session_requires_approval",
+            "the run has read untrusted input; a person approves its mutating effects",
+            "session_not_tainted",
             approval_request_id,
         ),
     ])
@@ -3153,6 +3175,35 @@ impl ToolRegistry {
             );
             let approval_required_by_effect =
                 approval_required_for_effect(runtime_preflight.effect);
+            // Inside a Company run, a mutating effect of a run that has read
+            // untrusted content prompts. The ledger read happens only for a
+            // gated effect, and fails closed: an unreadable ledger prompts.
+            let approval_required_by_taint = match crate::company_os::model_gateway::peek_active() {
+                Some(gateway) if taint_gated_effect(runtime_preflight.effect) => {
+                    match tokio::time::timeout_at(
+                        deadline,
+                        crate::company_os::run_untrusted_ingest::run_is_tainted(
+                            &gateway.pool,
+                            gateway.company_id,
+                            gateway.run_id,
+                        ),
+                    )
+                    .await
+                    {
+                        Ok(Ok(tainted)) => tainted,
+                        Ok(Err(error)) => {
+                            tracing::warn!(
+                                run_id = %gateway.run_id,
+                                %error,
+                                "untrusted-input ledger read failed; prompting"
+                            );
+                            true
+                        }
+                        Err(_) => true,
+                    }
+                }
+                _ => false,
+            };
             let task_scope = lock_unpoisoned(&self.shared.task_state)
                 .as_ref()
                 .map(|state| {
@@ -3180,6 +3231,7 @@ impl ToolRegistry {
                         high_stakes_effect: approval_required_by_effect,
                         configured_tool: !set.is_empty() && set.contains(&call.name),
                         low_reputation: approval_required_by_reputation,
+                        tainted_session: approval_required_by_taint,
                     },
                     &key,
                 ),
@@ -6546,6 +6598,7 @@ mod tests {
                 high_stakes_effect: true,
                 configured_tool: false,
                 low_reputation: false,
+                tainted_session: false,
             },
             "approval:v1:payload-bound",
         );
@@ -6558,6 +6611,33 @@ mod tests {
             evidence.approval_request_id.as_deref() == Some("approval:v1:payload-bound")
         }));
         assert!(!prompted.is_executable());
+    }
+
+    #[test]
+    fn a_tainted_session_prompts_its_mutating_effects() {
+        let tainted = approval_policy_decision(
+            ApprovalPolicySignals {
+                tainted_session: true,
+                ..ApprovalPolicySignals::default()
+            },
+            "approval:v1:tainted",
+        );
+        assert_eq!(
+            tainted.disposition,
+            hsm_agent_tools::ToolPolicyDisposition::Prompt
+        );
+        let evidence = tainted.decisive_evidence();
+        assert_eq!(evidence.len(), 1);
+        assert_eq!(
+            evidence[0].detail,
+            "the run has read untrusted input; a person approves its mutating effects"
+        );
+        assert!(taint_gated_effect(RuntimeToolEffect::FileModification));
+        assert!(taint_gated_effect(RuntimeToolEffect::DatabaseMutation));
+        assert!(taint_gated_effect(RuntimeToolEffect::CodeExecution));
+        assert!(taint_gated_effect(RuntimeToolEffect::UnclassifiedMutation));
+        assert!(!taint_gated_effect(RuntimeToolEffect::ReadOnly));
+        assert!(!taint_gated_effect(RuntimeToolEffect::NetworkRequest));
     }
 
     #[test]

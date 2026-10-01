@@ -184,9 +184,14 @@ pub(crate) async fn principal_suspension_tx(
 }
 
 /// True when `principal` is driven by a model: a model-backed agent row, a
-/// runtime agent binding, or a run's own requester identity (`run:<id>`).
-/// Humans (agent rows without a model adapter, human memberships, operators)
-/// are not. This is the same classification [`principal_suspension_tx`] uses.
+/// runtime agent binding, a run's own requester identity (`run:<id>`), or an
+/// active principal token authenticating as `principal` that is bound to an
+/// agent binding or to a company agent that is missing or model-backed. The
+/// token clause matters because a token's principal text need not equal its
+/// agent's current name. Humans (agent rows without a model adapter,
+/// `human_membership` tokens, operators) are not. The SQL twin is
+/// `public.company_principal_is_model_driven` (migration 20261001130000);
+/// both must agree.
 pub(crate) async fn principal_is_model_driven_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -196,10 +201,24 @@ pub(crate) async fn principal_is_model_driven_tx(
     if principal.starts_with("run:") {
         return Ok(true);
     }
+    // The identity tables carry tenant RLS; a read without the tenant context
+    // would see no rows and classify a model as human.
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut **tx)
+        .await?;
     sqlx::query_scalar(
         r#"SELECT EXISTS(SELECT 1 FROM company_agents
                           WHERE company_id=$1 AND name=$2 AND adapter_type IS NOT NULL)
-               OR EXISTS(SELECT 1 FROM agent_bindings WHERE company_id=$1 AND label=$2)"#,
+               OR EXISTS(SELECT 1 FROM agent_bindings WHERE company_id=$1 AND label=$2)
+               OR EXISTS(SELECT 1 FROM company_principal_tokens token
+                           LEFT JOIN company_agents agent
+                             ON agent.company_id=token.company_id AND agent.id=token.principal_id
+                          WHERE token.company_id=$1 AND token.principal=$2
+                            AND token.status='active'
+                            AND (token.principal_kind='agent_binding'
+                                 OR (token.principal_kind='company_agent'
+                                     AND (agent.id IS NULL OR agent.adapter_type IS NOT NULL))))"#,
     )
     .bind(company_id)
     .bind(principal)

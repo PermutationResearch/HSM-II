@@ -652,11 +652,12 @@ async fn admit_next(
 }
 
 /// Who may decide a workflow approval. `dri` accepts the task's DRI by name or
-/// an owner/admin; any other authority names an actor or a role. A model-backed
-/// agent never holds owner/admin authority (review finding AG-3), so it cannot
-/// satisfy an owner/admin fallback or an authority naming either role, whether
-/// through its role or its name. Naming a model-backed agent directly (as DRI or
-/// as the authority itself) remains an explicit, non-privileged assignment.
+/// an owner/admin; any other authority names an actor or a role. A decision is
+/// a human act: a model-driven principal never decides, whether named as DRI,
+/// named as the authority itself, or holding a matching role. This agrees with
+/// the human-only-decider trigger (migration 20261001100000) on
+/// `company_approval_requests`; `decide_approval` refuses such a principal
+/// before this check, with its own reason code.
 fn workflow_approval_authority_allowed(
     authority: &str,
     actor: &str,
@@ -665,15 +666,15 @@ fn workflow_approval_authority_allowed(
     model_backed: bool,
 ) -> bool {
     use super::separate_verifier::normalize_actor;
+    if model_backed {
+        return false;
+    }
     let actor = normalize_actor(actor);
     let role = active_role.map(normalize_actor).unwrap_or_default();
     let authority = normalize_actor(authority);
     let is_privileged = |name: &str| matches!(name, "owner" | "admin");
     if authority == "dri" {
-        dri_actor.is_some_and(|dri| normalize_actor(dri) == actor)
-            || (is_privileged(role.as_str()) && !model_backed)
-    } else if is_privileged(authority.as_str()) {
-        !model_backed && (actor == authority || role == authority)
+        dri_actor.is_some_and(|dri| normalize_actor(dri) == actor) || is_privileged(role.as_str())
     } else {
         // A blank authority must not match an actor without an active role.
         !authority.is_empty() && (actor == authority || role == authority)
@@ -782,6 +783,38 @@ async fn decide_approval(
             "workflow approval",
         )?;
     }
+    // A decision is a human act. The human-only-decider trigger would refuse
+    // the decision write below as well, but as a 500; refuse here as a
+    // governed 403 with a receipt. The classification follows agent rows,
+    // runtime bindings, run identities and the authenticating token.
+    let decider_is_model_driven =
+        super::agent_oversight::principal_is_model_driven_tx(&mut tx, company_id, &actor)
+            .await
+            .map_err(internal)?;
+    if decider_is_model_driven {
+        let refusal = super::agent_oversight::decider_not_human();
+        if let Err(error) = tx.rollback().await {
+            tracing::warn!(%company_id, %approval_id, %error, "workflow approval refusal rollback failed");
+        }
+        super::execution_log::append_fire_and_forget(
+            state
+                .company_db
+                .as_ref()
+                .expect("begin_write requires a database"),
+            row.workflow_task_id,
+            company_id,
+            "dispatch_refused",
+            &actor,
+            json!({
+                "reason": super::agent_oversight::REASON_DECIDER_NOT_HUMAN,
+                "approval_request_id": approval_id,
+                "http_status": StatusCode::FORBIDDEN.as_u16(),
+                "detail": refusal.1 .0.clone(),
+            }),
+        )
+        .await;
+        return Err(refusal);
+    }
     // The role counts only while the agent is active; model_backed holds for
     // any status so an inactive model-backed row cannot pass by name either.
     let standing: Option<(Option<String>, bool)> = sqlx::query_as(
@@ -799,7 +832,7 @@ async fn decide_approval(
         &actor,
         row.dri_actor.as_deref(),
         active_role.as_deref(),
-        model_backed,
+        model_backed || decider_is_model_driven,
     );
     if !authority_allowed {
         let refusal = (

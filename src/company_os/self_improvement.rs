@@ -1506,6 +1506,9 @@ async fn persist_apply_artifacts_tx(
            SET title = EXCLUDED.title,
                body_markdown = EXCLUDED.body_markdown,
                target_surface = EXCLUDED.target_surface,
+               status = 'active',
+               rolled_back_at = NULL,
+               rolled_back_apply_id = NULL,
                updated_at = now()"#,
     )
     .bind(company_id)
@@ -1541,10 +1544,11 @@ async fn post_apply_proposal(
     )
     .await;
     if let Err(SiError::Http(status, body)) = &result {
-        if *status == StatusCode::FORBIDDEN
-            && body.get("error").and_then(Value::as_str)
-                == Some("force apply requires an authenticated owner/admin")
-        {
+        let force_refused = body.get("error").and_then(Value::as_str)
+            == Some("force apply requires an authenticated owner/admin");
+        let decider_refused = body.get("code").and_then(Value::as_str)
+            == Some(super::agent_oversight::REASON_DECIDER_NOT_HUMAN);
+        if *status == StatusCode::FORBIDDEN && (force_refused || decider_refused) {
             super::http_worker::record_governance_refusal(
                 &st,
                 company_id,
@@ -2016,6 +2020,14 @@ async fn authenticate_apply_principal_tx(
             ));
         }
     }
+    // Approvals are decided by people: refuse before `approved_by` is written
+    // when the authenticated principal is itself model-driven. (The internal
+    // non-HTTP auto-cycle branch supplies its own system verifier and does not
+    // pass through here.)
+    if super::agent_oversight::principal_is_model_driven_tx(tx, company_id, &actor).await? {
+        let (status, body) = super::agent_oversight::decider_not_human();
+        return Err(SiError::Http(status, body.0));
+    }
     Ok(actor)
 }
 
@@ -2366,7 +2378,7 @@ async fn check_effectiveness_core_tx(
     };
     let learned_skill_id: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT id FROM self_improvement_skills
-           WHERE company_id=$1 AND proposal_id=$2
+           WHERE company_id=$1 AND proposal_id=$2 AND status='active'
            ORDER BY created_at,id LIMIT 1 FOR SHARE"#,
     )
     .bind(company_id)
@@ -2377,7 +2389,7 @@ async fn check_effectiveness_core_tx(
     let rollback_eligibility = json!({
         "schema": "company_os.self_improvement_rollback_eligibility.v1",
         "eligible": rollback_eligible,
-        "mechanism": "mark_proposal_rolled_back_and_remove_learned_skill",
+        "mechanism": "mark_proposal_rolled_back_and_retain_learned_skill_as_rolled_back",
         "proposal_id": row.proposal_id,
         "apply_id": apply_id,
         "learned_skill_id": learned_skill_id,
@@ -2781,7 +2793,7 @@ async fn append_learned_skills_section_with_config(
            FROM self_improvement_skills s
            JOIN self_improvement_proposals p
              ON p.id = s.proposal_id AND p.company_id = s.company_id
-           WHERE s.company_id = $1 AND p.status = 'applied'
+           WHERE s.company_id = $1 AND s.status = 'active' AND p.status = 'applied'
            ORDER BY s.updated_at DESC
            LIMIT $2"#,
     )
@@ -3341,8 +3353,8 @@ async fn record_unresolved_class(
 }
 
 /// Roll back an applied patch that measured ineffective: mark the proposal
-/// `rolled_back`, delete its learned-skill row (so it stops being injected into
-/// prompts), flag the apply, and leave a `system`-origin governance receipt. The
+/// `rolled_back`, mark its learned-skill row `rolled_back` (retained as evidence,
+/// but no longer injected into prompts), flag the apply, and leave a `system`-origin governance receipt. The
 /// proposal moving to `rolled_back` re-opens its failure for `generate_proposals`.
 async fn rollback_ineffective_patch(
     pool: &PgPool,
@@ -3366,13 +3378,19 @@ async fn rollback_ineffective_patch(
         tx.rollback().await.ok();
         return Ok(());
     }
-    // Stop the ineffective skill from being injected into future prompts.
+    // Stop the ineffective skill from being injected into future prompts while
+    // retaining the row (and its body) as evidence of what was withdrawn.
     sqlx::query(
-        r#"DELETE FROM self_improvement_skills
+        r#"UPDATE self_improvement_skills
+           SET status = 'rolled_back',
+               rolled_back_at = now(),
+               rolled_back_apply_id = $3,
+               updated_at = now()
            WHERE company_id = $1 AND proposal_id = $2"#,
     )
     .bind(company_id)
     .bind(proposal_id)
+    .bind(apply_id)
     .execute(&mut *tx)
     .await?;
     sqlx::query(
