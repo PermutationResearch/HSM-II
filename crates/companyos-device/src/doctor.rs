@@ -1,6 +1,6 @@
 use crate::{
-    built_in_adapters, control_daemon, executable_on_path, read_policy, write_default_policy,
-    DaemonAction, DevicePaths,
+    built_in_adapters, control_daemon, executable_on_path, read_policy, session_migrate_binary,
+    session_migrate_version, write_default_policy, DaemonAction, DevicePaths,
 };
 use serde::Serialize;
 use std::{env, fs, process::Command};
@@ -147,6 +147,48 @@ pub fn run_doctor(paths: &DevicePaths, fix: bool, version: &str) -> DoctorReport
                 format!("{keychain} not available; local sessions remain usable"),
             ));
         }
+    }
+
+    match (session_migrate_binary(), session_migrate_version()) {
+        (None, _) => checks.push(warn_check(
+            "session-migrate",
+            "not installed; run `companyos migrate install` to add the local migration engine",
+        )),
+        (Some(binary), None) => checks.push(warn_check(
+            "session-migrate",
+            format!("{binary} was found, but its --version probe failed"),
+        )),
+        (Some(binary), Some(version))
+            if version != crate::PINNED_SESSION_MIGRATE_VERSION =>
+        {
+            checks.push(warn_check(
+                "session-migrate",
+                format!(
+                    "{binary} reports {version}; Company OS requires {}; run `companyos migrate upgrade`",
+                    crate::PINNED_SESSION_MIGRATE_VERSION
+                ),
+            ))
+        }
+        (Some(binary), Some(version)) if cfg!(target_os = "macos") => {
+            checks.push(warn_check(
+                "session-migrate",
+                format!(
+                    "{binary} {version} available; macOS permits best-effort Claude Code and Codex routes only, and upstream certifies Linux only"
+                ),
+            ))
+        }
+        (Some(binary), Some(version)) if !cfg!(target_os = "linux") => {
+            checks.push(warn_check(
+                "session-migrate",
+                format!(
+                    "{binary} {version} found, but Company OS migration is disabled on this platform"
+                ),
+            ))
+        }
+        (Some(binary), Some(version)) => checks.push(ok_check(
+            "session-migrate",
+            format!("{binary} {version} available for local native-session migration"),
+        )),
     }
 
     let path = env::var_os("PATH");

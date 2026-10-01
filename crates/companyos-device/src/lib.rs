@@ -18,6 +18,7 @@ use uuid::Uuid;
 mod daemon_runtime;
 mod doctor;
 mod harness_runtime;
+mod migration;
 #[cfg(unix)]
 mod pty;
 mod service;
@@ -25,6 +26,10 @@ mod service;
 pub use daemon_runtime::{call_daemon, probe_daemon, run_daemon, DaemonHealth, DaemonState};
 pub use doctor::{run_doctor, DoctorCheck, DoctorReport, DoctorSeverity};
 pub use harness_runtime::{HarnessEvent, HarnessSession};
+pub use migration::{
+    run_migration_command, session_migrate_binary, session_migrate_version,
+    validate_migration_policy, PINNED_SESSION_MIGRATE_VERSION,
+};
 pub use service::{control_daemon, DaemonAction};
 
 pub const POLICY_SCHEMA: &str = "companyos.device-policy.v1";
@@ -325,9 +330,18 @@ pub struct DevicePolicy {
 
 impl Default for DevicePolicy {
     fn default() -> Self {
+        let mut allowed_harnesses: Vec<String> = built_in_adapters()
+            .iter()
+            .map(|adapter| adapter.id.into())
+            .collect();
+        for format in migration::NATIVE_SESSION_FORMATS {
+            if !allowed_harnesses.iter().any(|allowed| allowed == format) {
+                allowed_harnesses.push((*format).into());
+            }
+        }
         Self {
             schema: POLICY_SCHEMA.into(),
-            allowed_harnesses: built_in_adapters().iter().map(|a| a.id.into()).collect(),
+            allowed_harnesses,
             denied_harnesses: Vec::new(),
             allowed_model_providers: Vec::new(),
             require_company_gateway: false,

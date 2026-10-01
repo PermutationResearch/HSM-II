@@ -13,7 +13,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn usage() {
     println!(
-        "Company OS {VERSION}\n\nUSAGE:\n  companyos open\n  companyos status [--json]\n  companyos doctor [--fix]\n  companyos daemon start|stop|restart|status\n  companyos harness launch <id> --workspace <path> [--json]\n  companyos harness attach|events|pause|resume|stop <session-id> [--json]\n  companyos harness input <session-id> <text> [--raw] [--json]\n  companyos policy validate <file.yaml>\n  companyos adapters list\n  companyos telemetry explain\n  companyos enroll --org <org> --token <token>\n  companyos update\n\nLocal/personal mode is accountless and sends no telemetry by default."
+        "Company OS {VERSION}\n\nUSAGE:\n  companyos open\n  companyos status [--json]\n  companyos doctor [--fix]\n  companyos daemon start|stop|restart|status\n  companyos harness launch <id> --workspace <path> [--json]\n  companyos harness attach|events|pause|resume|stop <session-id> [--json]\n  companyos harness input <session-id> <text> [--raw] [--json]\n  companyos migrate install|upgrade|<session-migrate command...>\n  companyos policy validate <file.yaml>\n  companyos adapters list\n  companyos telemetry explain\n  companyos enroll --org <org> --token <token>\n  companyos update\n\nLocal/personal mode is accountless and sends no telemetry by default."
     );
 }
 
@@ -35,6 +35,7 @@ fn main() -> ExitCode {
         [command, rest @ ..] if command == "doctor" => doctor(&paths, rest),
         [command, rest @ ..] if command == "daemon" => daemon(&paths, rest),
         [command, rest @ ..] if command == "harness" => harness(&paths, rest),
+        [command, rest @ ..] if command == "migrate" => migrate(&paths, rest),
         [command, rest @ ..] if command == "policy" => policy(rest),
         [command, rest @ ..] if command == "adapters" => adapters(&paths, rest),
         [command, rest @ ..] if command == "telemetry" => telemetry(&paths, rest),
@@ -49,6 +50,41 @@ fn main() -> ExitCode {
         _ => {
             eprintln!("Unknown command. Run `companyos --help`.");
             ExitCode::from(2)
+        }
+    }
+}
+
+fn migrate(paths: &DevicePaths, args: &[String]) -> ExitCode {
+    if args.is_empty() || (args.len() == 1 && matches!(args[0].as_str(), "--help" | "-h")) {
+        println!(
+            "Usage: companyos migrate install|upgrade|<session-migrate command...>\n\nExamples:\n  companyos migrate inspect /path/to/session.jsonl\n  companyos migrate catalog refresh\n  companyos migrate transfer SESSION_UUID --from claude --to codex --cwd \"$PWD\"\n\nThe command runs locally. Transfer requires --from and --to; convert/import require --format and --to."
+        );
+        return ExitCode::SUCCESS;
+    }
+    if !args
+        .first()
+        .is_some_and(|action| matches!(action.as_str(), "install" | "upgrade"))
+    {
+        let policy = match read_policy(paths) {
+            Ok(policy) => policy,
+            Err(error) => {
+                eprintln!("Policy error: {error}");
+                return ExitCode::from(1);
+            }
+        };
+        if let Err(error) = companyos_device::validate_migration_policy(&policy, args) {
+            eprintln!("Session migration blocked: {error}");
+            return ExitCode::from(1);
+        }
+    }
+    match companyos_device::run_migration_command(args) {
+        Ok(status) => match status.code() {
+            Some(code) => ExitCode::from(code.clamp(0, u8::MAX as i32) as u8),
+            None => ExitCode::from(1),
+        },
+        Err(error) => {
+            eprintln!("Session migration failed: {error}");
+            ExitCode::from(1)
         }
     }
 }

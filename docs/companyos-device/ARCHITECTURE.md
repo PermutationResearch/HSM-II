@@ -78,3 +78,15 @@ The endpoint-by-endpoint integration decision is recorded in
 [CONTROL_PLANE_JOIN_MAP.md](CONTROL_PLANE_JOIN_MAP.md). Managed inventory uses
 the existing tenant-scoped runtime-daemon ledger; the anonymous fleet telemetry
 collector remains a separate, non-authoritative product-health surface.
+
+## Native coding-session migration
+
+`companyos migrate` is an endpoint-local CLI workflow. Native session stores
+belong to the employee's machine, so the hosted Console and AgentChat do not
+read or upload transcript bodies. A future graphical workflow must invoke the
+local device capability and return only the content-free migration manifest.
+
+The bridge exposes all 18 upstream formats on Linux. On macOS it permits
+best-effort transfers between Claude Code and Codex only; the pinned upstream
+0.11.0 release identifies Linux as its supported operating system, so this
+macOS path is not upstream-certified. Windows migration is disabled.
