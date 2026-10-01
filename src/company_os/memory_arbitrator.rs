@@ -1740,6 +1740,56 @@ pub struct ConsolidationWriteRequest {
     pub method: String,
 }
 
+/// Restore the `derives` lineage of a consolidation that was held in
+/// quarantine and later approved by a human.
+///
+/// The quarantine payload stores the memory content but not its parents; the
+/// admission receipt written for the same candidate does
+/// (`consolidation_parent_ids`). Parents that no longer exist in the company
+/// are skipped. Returns the number of edges written; 0 for a candidate that
+/// was not a consolidation.
+pub(crate) async fn restore_consolidation_lineage_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    candidate_id: Uuid,
+    memory_id: Uuid,
+) -> Result<u64, sqlx::Error> {
+    let lineage: Option<(Option<String>, Vec<Uuid>)> = sqlx::query_as(
+        r#"SELECT consolidation_method, consolidation_parent_ids
+           FROM company_memory_admission_receipts
+           WHERE company_id = $1 AND candidate_id = $2
+             AND cardinality(consolidation_parent_ids) > 0
+           ORDER BY created_at DESC
+           LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(candidate_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((method, parent_ids)) = lineage else {
+        return Ok(0);
+    };
+    let written = sqlx::query(
+        r#"INSERT INTO memory_edges(
+               company_id, from_memory_id, to_memory_id, relation_type, confidence, metadata)
+           SELECT $1, $2, parent.id, 'derives', 1.0, $4
+           FROM company_memory_entries parent
+           WHERE parent.company_id = $1 AND parent.id = ANY($3::uuid[]) AND parent.id <> $2
+           ON CONFLICT (from_memory_id, to_memory_id, relation_type) DO NOTHING"#,
+    )
+    .bind(company_id)
+    .bind(memory_id)
+    .bind(&parent_ids)
+    .bind(sqlx::types::Json(serde_json::json!({
+        "source": "memory_consolidation",
+        "method": method,
+        "restored_from_candidate": candidate_id,
+    })))
+    .execute(&mut **tx)
+    .await?;
+    Ok(written.rows_affected())
+}
+
 /// Create one canonical memory derived from 2..=64 verified parent memories.
 ///
 /// The operation owns its transaction so a rejected lineage can commit its

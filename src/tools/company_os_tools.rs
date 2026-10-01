@@ -151,6 +151,7 @@ const TOOL_WEB_SEARCH: &str = "company_web_search";
 const TOOL_WEB_RUN: &str = "company_web_run";
 const TOOL_MEMORY_SEARCH: &str = "company_memory_search";
 const TOOL_MEMORY_APPEND: &str = "company_memory_append";
+const TOOL_MEMORY_CONSOLIDATE: &str = "company_memory_consolidate";
 const TOOL_MEMORY_INGEST_FILE: &str = "company_memory_ingest_file";
 const TOOL_MEMORY_INGEST_WEB: &str = "company_memory_ingest_web";
 const TOOL_MEMORY_LIST_ARTIFACTS: &str = "company_memory_list_artifacts";
@@ -2512,6 +2513,122 @@ impl Tool for CompanyMemoryAppendTool {
                 }
             }
             Err(e) => ToolOutput::error(format!("company_memory_append request failed: {e}")),
+        }
+    }
+}
+
+/// Submit a consolidation draft for a memory consolidation candidate. The draft
+/// is held in quarantine for human review; it never becomes live directly.
+pub struct CompanyMemoryConsolidateTool {
+    client: Client,
+}
+
+impl CompanyMemoryConsolidateTool {
+    pub fn new() -> Self {
+        Self {
+            client: company_memory_http_client(),
+        }
+    }
+}
+
+impl Default for CompanyMemoryConsolidateTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyMemoryConsolidateTool {
+    fn name(&self) -> &str {
+        TOOL_MEMORY_CONSOLIDATE
+    }
+
+    fn description(&self) -> &str {
+        "Submit ONE consolidated memory for a consolidation candidate \
+         (POST /api/company/companies/{company_id}/memory-consolidation/{candidate_id}/draft). \
+         Use only when a task asks you to consolidate memories and gives a `candidate_id`. \
+         Keep every distinct fact from the listed memories, add nothing new, and state \
+         disagreements instead of resolving them. The draft is quarantined for human review; \
+         it is not live until a person approves it."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "company_id": { "type": "string" },
+                "task_id": { "type": "string" },
+                "candidate_id": { "type": "string", "description": "The candidate id from the task." },
+                "title": { "type": "string", "description": "Short title, at most 200 characters." },
+                "body": { "type": "string", "description": "The consolidated memory as plain sentences." }
+            },
+            "required": ["candidate_id", "title", "body"]
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let base = company_api_base();
+        let mut company_id = resolve_company_id_param(&params);
+        if company_id.is_none() {
+            let Some(task_id) = resolve_task_id(&params) else {
+                return ToolOutput::error(
+                    "company_memory_consolidate: set company_id or HSM_COMPANY_ID, or task_id / HSM_COMPANY_TASK_ID",
+                );
+            };
+            match resolve_from_llm_context(&self.client, &base, &task_id).await {
+                Ok((cid, _)) => company_id = Some(cid),
+                Err(e) => return ToolOutput::error(e),
+            }
+        }
+        let Some(company_id) = company_id else {
+            return ToolOutput::error("company_memory_consolidate: missing company_id");
+        };
+        let field = |name: &str| {
+            params
+                .get(name)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
+        let Some(candidate_id) = field("candidate_id") else {
+            return ToolOutput::error("company_memory_consolidate: candidate_id required");
+        };
+        if uuid::Uuid::parse_str(&candidate_id).is_err() {
+            return ToolOutput::error("company_memory_consolidate: candidate_id must be a UUID");
+        }
+        let (Some(title), Some(body)) = (field("title"), field("body")) else {
+            return ToolOutput::error("company_memory_consolidate: title and body required");
+        };
+        let url = format!(
+            "{base}/api/company/companies/{company_id}/memory-consolidation/{candidate_id}/draft"
+        );
+        let req = apply_company_bearer(
+            self.client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .json(&json!({ "title": title, "body": body })),
+        );
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default();
+                if status.is_success() {
+                    ToolOutput::success(
+                        "Consolidation draft submitted. It is quarantined for human review and is not live until approved.",
+                    )
+                    .with_metadata(json!({ "url": url, "response": text }))
+                } else {
+                    ToolOutput::error(format!(
+                        "company_memory_consolidate HTTP {}: {}",
+                        status.as_u16(),
+                        text.chars().take(600).collect::<String>()
+                    ))
+                }
+            }
+            Err(e) => ToolOutput::error(format!("company_memory_consolidate request failed: {e}")),
         }
     }
 }
@@ -7244,6 +7361,7 @@ impl CompanyToolsBatchTool {
         ins(Arc::new(CompanyWebExtractTool::new()));
         ins(Arc::new(CompanyMemorySearchTool::new()));
         ins(Arc::new(CompanyMemoryAppendTool::new()));
+        ins(Arc::new(CompanyMemoryConsolidateTool::new()));
         ins(Arc::new(CompanyMemoryIngestFileTool::new()));
         ins(Arc::new(CompanyMemoryIngestWebTool::new()));
         ins(Arc::new(CompanyMemoryListArtifactsTool::new()));

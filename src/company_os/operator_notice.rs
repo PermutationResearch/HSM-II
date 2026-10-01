@@ -111,29 +111,6 @@ const TARGET_COLUMNS_SQL: &str = r#"t.id, t.company_id, t.thread_id, t.label, t.
       JOIN company_gateway_threads th
         ON th.company_id = t.company_id AND th.id = t.thread_id"#;
 
-async fn admit_tx<'a>(
-    pool: &'a PgPool,
-    headers: &HeaderMap,
-    admission: &VerifiedMutationAdmission,
-    company_id: Uuid,
-) -> Result<(Transaction<'a, Postgres>, String, Value), ApiError> {
-    admission.require_company(company_id)?;
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| db_error("operator notice transaction", e))?;
-    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_CONNECTORS).await?;
-    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
-        &mut tx,
-        headers,
-        admission,
-        SCOPE_CONNECTORS,
-    )
-    .await?;
-    require_owner_or_admin_tx(&mut tx, company_id, &actor).await?;
-    Ok((tx, actor, governance))
-}
-
 async fn insert_receipt_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -181,7 +158,20 @@ async fn post_register_target(
             "label must be 1 to {MAX_LABEL_CHARS} characters"
         )));
     }
-    let (mut tx, actor, governance) = admit_tx(pool, &headers, &admission, company_id).await?;
+    admission.require_company(company_id)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_error("operator notice transaction", e))?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_CONNECTORS).await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        SCOPE_CONNECTORS,
+    )
+    .await?;
+    require_owner_or_admin_tx(&mut tx, company_id, &actor).await?;
     let thread: Option<(String, String)> = sqlx::query_as(
         r#"SELECT platform, status FROM company_gateway_threads
            WHERE company_id = $1 AND id = $2"#,
@@ -262,7 +252,20 @@ async fn post_revoke_target(
     let Some(ref pool) = st.company_db else {
         return Err(super::no_db());
     };
-    let (mut tx, actor, governance) = admit_tx(pool, &headers, &admission, company_id).await?;
+    admission.require_company(company_id)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_error("operator notice transaction", e))?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_CONNECTORS).await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        SCOPE_CONNECTORS,
+    )
+    .await?;
+    require_owner_or_admin_tx(&mut tx, company_id, &actor).await?;
     let revoked = sqlx::query(
         r#"UPDATE company_operator_notice_targets
            SET status = 'revoked', revoked_by = $3, revoked_at = now(), updated_at = now()

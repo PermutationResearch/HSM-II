@@ -237,6 +237,7 @@ pub(crate) mod memory_admission;
 pub mod memory_arbitrator;
 pub(crate) mod memory_communities;
 pub(crate) mod memory_engine;
+pub mod memory_consolidation;
 pub mod memory_source_watch;
 pub mod memory_jsonld;
 pub(crate) mod memory_ppr;
