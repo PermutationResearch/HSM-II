@@ -1850,9 +1850,8 @@ mod tests {
         .await
         .expect_err("admitted identity mismatch must fail closed");
         assert_eq!(forged.0, StatusCode::UNAUTHORIZED);
-        assert_eq!(
-            receiver.try_recv(),
-            Err(mpsc::error::TryRecvError::Empty),
+        assert!(
+            matches!(receiver.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
             "refused guidance must not reach the worker queue",
         );
     }
