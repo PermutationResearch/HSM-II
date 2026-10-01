@@ -197,7 +197,7 @@ export default function IntelligencePage() {
         void qc.invalidateQueries({ queryKey: ["hsm", "store-promotions", apiBase, companyId] });
       },
     });
-  const { ingestMemory, retryArtifact } = useIntelligenceMemoryMutations({
+  const { ingestMemory, retryArtifact, updateMemory } = useIntelligenceMemoryMutations({
     apiBase,
     companyId,
     onIngestSuccess: () => {
@@ -208,6 +208,10 @@ export default function IntelligencePage() {
       invalidateMemory();
     },
     onRetrySuccess: invalidateMemory,
+    onUpdateSuccess: () => {
+      invalidateMemory();
+      void qc.invalidateQueries({ queryKey: ["hsm", "memory-retrieval-debug", apiBase, companyId] });
+    },
   });
   const stats = intel
     ? [
@@ -337,6 +341,7 @@ export default function IntelligencePage() {
           audioIngestText={audioIngestText}
           setAudioIngestText={setAudioIngestText}
           ingestMemory={ingestMemory}
+          updateMemory={updateMemory}
           artifacts={artifacts}
           artifactsLoading={artifactsLoading}
           retryArtifact={retryArtifact}

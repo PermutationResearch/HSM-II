@@ -1,7 +1,9 @@
 "use client";
 
+import { useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 
+import { Pencil, Save, X } from "lucide-react";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app/components/ui/card";
@@ -19,11 +21,25 @@ type MemoryMetricsResponse = {
   error?: string;
 };
 type IngestRequest = { endpoint: "web" | "file" | "image" | "audio"; body: JsonObject };
+type MemoryUpdateVariables = { memoryId: string; title?: string; body?: string };
+type MemoryUpdateResult = { candidate_id?: string; evidence_state?: string };
 type MutationControl<TArg> = {
   isPending: boolean;
   isError: boolean;
   error: Error | null;
   mutate: (argument: TArg) => void;
+};
+type MemoryUpdateControl = {
+  isPending: boolean;
+  isError: boolean;
+  error: Error | null;
+  data?: MemoryUpdateResult;
+  variables?: MemoryUpdateVariables;
+  mutate: (
+    argument: MemoryUpdateVariables,
+    options?: { onSuccess?: (result: MemoryUpdateResult) => void },
+  ) => void;
+  reset: () => void;
 };
 
 type IntelligenceMemoryTabProps = {
@@ -37,6 +53,7 @@ type IntelligenceMemoryTabProps = {
   audioIngestText: string;
   setAudioIngestText: Dispatch<SetStateAction<string>>;
   ingestMemory: MutationControl<IngestRequest>;
+  updateMemory: MemoryUpdateControl;
   artifacts: HsmMemoryArtifact[];
   artifactsLoading: boolean;
   retryArtifact: MutationControl<string>;
@@ -66,6 +83,7 @@ export function IntelligenceMemoryTab({
   audioIngestText,
   setAudioIngestText,
   ingestMemory,
+  updateMemory,
   artifacts,
   artifactsLoading,
   retryArtifact,
@@ -83,6 +101,21 @@ export function IntelligenceMemoryTab({
   setSelectedMemoryId,
   memoryInspect,
 }: IntelligenceMemoryTabProps) {
+  const [editingMemoryId, setEditingMemoryId] = useState<string | null>(null);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [bodyDraft, setBodyDraft] = useState("");
+  const currentMemory = memoryInspect?.memory;
+  const editingCurrentMemory = Boolean(currentMemory && editingMemoryId === currentMemory.id);
+  const updateMatchesCurrentMemory = Boolean(
+    currentMemory && updateMemory.variables?.memoryId === currentMemory.id,
+  );
+  const trimmedTitle = titleDraft.trim();
+  const trimmedBody = bodyDraft.trim();
+  const editIsValid = trimmedTitle.length > 0 && trimmedBody.length > 0;
+  const editIsDirty = Boolean(
+    currentMemory && (trimmedTitle !== currentMemory.title || trimmedBody !== currentMemory.body),
+  );
+
   return (
         <TabsContent value="memory" className="space-y-4 pt-2">
           <div className="grid gap-4 xl:grid-cols-[1.2fr_0.8fr]">
@@ -417,20 +450,115 @@ export function IntelligenceMemoryTab({
                 ) : (
                   <>
                     <div className="rounded border border-admin-border p-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="text-sm font-medium text-foreground">{memoryInspect.memory.title}</p>
-                        <Badge variant={memoryInspect.memory.is_latest ? "default" : "outline"} className="text-[9px]">
-                          v{memoryInspect.memory.version}
-                        </Badge>
-                        {memoryInspect.memory.entity_type ? (
-                          <Badge variant="secondary" className="text-[9px]">
-                            {memoryInspect.memory.entity_type}
-                          </Badge>
-                        ) : null}
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-sm font-medium text-foreground">{memoryInspect.memory.title}</p>
+                            <Badge variant={memoryInspect.memory.is_latest ? "default" : "outline"} className="text-[9px]">
+                              v{memoryInspect.memory.version}
+                            </Badge>
+                            {memoryInspect.memory.entity_type ? (
+                              <Badge variant="secondary" className="text-[9px]">
+                                {memoryInspect.memory.entity_type}
+                              </Badge>
+                            ) : null}
+                          </div>
+                          {editingCurrentMemory ? (
+                            <div className="mt-3 space-y-2">
+                              <label className="block space-y-1 text-[10px] text-muted-foreground">
+                                <span>Title</span>
+                                <Input
+                                  aria-label="Memory title"
+                                  className="h-8 border-admin-border bg-black/20 text-xs text-foreground"
+                                  value={titleDraft}
+                                  onChange={(event) => setTitleDraft(event.target.value)}
+                                />
+                              </label>
+                              <label className="block space-y-1 text-[10px] text-muted-foreground">
+                                <span>Memory text</span>
+                                <textarea
+                                  aria-label="Memory text"
+                                  className="min-h-28 w-full resize-y rounded border border-admin-border bg-black/20 p-2 text-xs text-foreground"
+                                  value={bodyDraft}
+                                  onChange={(event) => setBodyDraft(event.target.value)}
+                                />
+                              </label>
+                            </div>
+                          ) : (
+                            <p className="mt-2 whitespace-pre-wrap text-[11px] text-muted-foreground">
+                              {memoryInspect.memory.body}
+                            </p>
+                          )}
+                        </div>
+                        {!editingCurrentMemory ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 border-admin-border text-[10px]"
+                            onClick={() => {
+                              updateMemory.reset();
+                              setTitleDraft(memoryInspect.memory.title);
+                              setBodyDraft(memoryInspect.memory.body);
+                              setEditingMemoryId(memoryInspect.memory.id);
+                            }}
+                          >
+                            <Pencil className="mr-1 h-3 w-3" />
+                            Edit memory
+                          </Button>
+                        ) : (
+                          <div className="flex shrink-0 gap-2">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 border-admin-border text-[10px]"
+                              disabled={updateMemory.isPending || !editIsValid || !editIsDirty}
+                              onClick={() => {
+                                const patch: MemoryUpdateVariables = { memoryId: memoryInspect.memory.id };
+                                if (trimmedTitle !== memoryInspect.memory.title) patch.title = trimmedTitle;
+                                if (trimmedBody !== memoryInspect.memory.body) patch.body = trimmedBody;
+                                updateMemory.mutate(patch, {
+                                  onSuccess: () => setEditingMemoryId(null),
+                                });
+                              }}
+                            >
+                              {updateMemory.isPending ? <span>Saving…</span> : <><Save className="mr-1 h-3 w-3" />Save</>}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-2 text-[10px]"
+                              disabled={updateMemory.isPending}
+                              onClick={() => {
+                                setEditingMemoryId(null);
+                                updateMemory.reset();
+                              }}
+                            >
+                              <X className="mr-1 h-3 w-3" />Cancel
+                            </Button>
+                          </div>
+                        )}
                       </div>
-                      <p className="mt-2 text-[11px] text-muted-foreground">
-                        {memoryInspect.memory.summary_l1 || memoryInspect.memory.body}
-                      </p>
+                      {editingCurrentMemory && (!editIsValid || !editIsDirty) ? (
+                        <p className="mt-2 text-[10px] text-muted-foreground">
+                          Keep a non-empty title and memory text, and change at least one field to save.
+                        </p>
+                      ) : null}
+                      {updateMatchesCurrentMemory && updateMemory.isError ? (
+                        <p role="alert" className="mt-2 text-[10px] text-destructive">
+                          {updateMemory.error?.message ?? "Memory update failed."}
+                        </p>
+                      ) : null}
+                      {updateMatchesCurrentMemory && updateMemory.data ? (
+                        updateMemory.data.evidence_state === "candidate" ? (
+                          <p role="status" className="mt-2 text-[10px] text-amber-300">
+                            Edit retained for review as candidate {updateMemory.data.candidate_id ?? "(ID unavailable)"}. The current memory stays active until approval.
+                          </p>
+                        ) : (
+                          <p role="status" className="mt-2 text-[10px] text-emerald-300">
+                            Memory updated. Its version and source history remain available below.
+                          </p>
+                        )
+                      ) : null}
                       <div className="mt-2 flex flex-wrap gap-3 font-mono text-[9px] text-muted-foreground">
                         <span>artifacts {memoryInspect.memory.source_artifact_count}</span>
                         <span>chunks {memoryInspect.memory.chunk_count}</span>

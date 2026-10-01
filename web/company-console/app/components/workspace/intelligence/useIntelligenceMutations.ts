@@ -4,7 +4,13 @@ import { useMutation } from "@tanstack/react-query";
 
 import { isNumberValue, isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 
-type ApiMutationResponse = { error?: string; promoted?: number; imported?: number };
+type ApiMutationResponse = {
+  error?: string;
+  promoted?: number;
+  imported?: number;
+  candidate_id?: string;
+  evidence_state?: string;
+};
 
 async function readMutationResponse(response: Response): Promise<ApiMutationResponse> {
   const raw: JsonValue = await response.json().catch(() => ({}));
@@ -13,6 +19,8 @@ async function readMutationResponse(response: Response): Promise<ApiMutationResp
     error: isStringValue(value.error) ? value.error : undefined,
     promoted: isNumberValue(value.promoted) ? value.promoted : undefined,
     imported: isNumberValue(value.imported) ? value.imported : undefined,
+    candidate_id: isStringValue(value.candidate_id) ? value.candidate_id : undefined,
+    evidence_state: isStringValue(value.evidence_state) ? value.evidence_state : undefined,
   };
 }
 
@@ -98,12 +106,14 @@ export function useIntelligencePromotionMutations({
 }
 
 type IngestRequest = { endpoint: "web" | "file" | "image" | "audio"; body: JsonObject };
+type MemoryUpdateRequest = { memoryId: string; title?: string; body?: string };
 
 type MemoryMutationScope = {
   apiBase: string;
   companyId: string | null;
   onIngestSuccess: () => void;
   onRetrySuccess: () => void;
+  onUpdateSuccess: () => void;
 };
 
 export function useIntelligenceMemoryMutations({
@@ -111,6 +121,7 @@ export function useIntelligenceMemoryMutations({
   companyId,
   onIngestSuccess,
   onRetrySuccess,
+  onUpdateSuccess,
 }: MemoryMutationScope) {
   const ingestMemory = useMutation({
     mutationFn: async ({ endpoint, body }: IngestRequest) => checkedMutation(await fetch(`${apiBase}/api/company/companies/${companyId}/memory/ingest/${endpoint}`, {
@@ -124,5 +135,14 @@ export function useIntelligenceMemoryMutations({
     mutationFn: async (artifactId: string) => checkedMutation(await fetch(`${apiBase}/api/company/companies/${companyId}/memory/artifacts/${artifactId}/retry`, { method: "POST" })),
     onSuccess: onRetrySuccess,
   });
-  return { ingestMemory, retryArtifact };
+  const updateMemory = useMutation({
+    mutationFn: async ({ memoryId, title, body }: MemoryUpdateRequest) =>
+      checkedMutation(await fetch(`${apiBase}/api/company/companies/${companyId}/memory/${encodeURIComponent(memoryId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title, body }),
+      })),
+    onSuccess: onUpdateSuccess,
+  });
+  return { ingestMemory, retryArtifact, updateMemory };
 }
