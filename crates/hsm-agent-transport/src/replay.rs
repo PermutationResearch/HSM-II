@@ -55,6 +55,22 @@ impl From<ReplayChatResponse> for ChatResponse {
     }
 }
 
+impl From<ChatResponse> for ReplayChatResponse {
+    /// Captures the replayable part of a live response. Provider-reported
+    /// usage and latency are observations of the original call, not inputs a
+    /// replay can reproduce, so they are dropped.
+    fn from(value: ChatResponse) -> Self {
+        Self {
+            message: value.message,
+            tool_calls: value.tool_calls,
+            total_tokens: value.total_tokens,
+            reasoning: value.reasoning,
+            usage: value.usage,
+            output_truncated: value.output_truncated,
+        }
+    }
+}
+
 /// Explicit fault override for one replayed provider call.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -234,6 +250,33 @@ impl ReplayRecording {
         };
         recording.validate()?;
         Ok(recording)
+    }
+
+    /// Serializes the recording as `AgentEvent` JSONL, one
+    /// `model.call.completed` event per frame, so that
+    /// [`Self::from_jsonl`] (and `hsm_agent --replay-jsonl`) accepts it.
+    /// A fault-only frame has no response to record and is refused: faults
+    /// belong in the override sidecar, never in the evidence stream.
+    pub fn to_jsonl(&self) -> Result<String, ReplayError> {
+        self.validate()?;
+        let mut out = String::new();
+        for (index, frame) in self.frames.iter().enumerate() {
+            let response = frame.response.as_ref().ok_or_else(|| {
+                ReplayError::Invalid(format!(
+                    "frame {index} has no response and cannot be written as AgentEvent JSONL"
+                ))
+            })?;
+            let event = serde_json::json!({
+                "protocol_version": 1,
+                "session_id": self.session_id,
+                "seq": index as u64 + 1,
+                "type": "model.call.completed",
+                "payload": { "response": response },
+            });
+            out.push_str(&event.to_string());
+            out.push('\n');
+        }
+        Ok(out)
     }
 
     /// Applies a validated sidecar without changing the captured responses or
@@ -557,6 +600,7 @@ mod tests {
             messages: vec![],
             tools: vec![],
             detached_call_ids: Vec::new(),
+            tool_choice: crate::ToolChoice::Auto,
             recovery_capability: RecoveryCapability::ReconcileOnly,
             idempotency_key: "replay-session:1".into(),
             attempt: 1,
@@ -626,6 +670,56 @@ mod tests {
             recording.frames[0].response.as_ref().unwrap().message,
             "from jsonl"
         );
+    }
+
+    #[test]
+    fn recording_round_trips_through_agent_event_jsonl() {
+        let mut fixture = recording();
+        fixture.session_id = "round-trip".into();
+        let jsonl = fixture.to_jsonl().unwrap();
+        assert_eq!(jsonl.lines().count(), fixture.frames.len());
+        let restored = ReplayRecording::from_jsonl(&jsonl).unwrap();
+        assert_eq!(restored.session_id, "round-trip");
+        assert_eq!(restored.expected_calls, fixture.expected_calls);
+        assert_eq!(
+            restored.frames[0].response.as_ref().unwrap().message,
+            fixture.frames[0].response.as_ref().unwrap().message
+        );
+    }
+
+    #[test]
+    fn fault_only_frames_are_not_written_as_evidence() {
+        let mut fixture = recording();
+        fixture.frames[0].response = None;
+        fixture.frames[0].fault = Some(ReplayFault::Hang);
+        assert!(matches!(
+            fixture.to_jsonl(),
+            Err(ReplayError::Invalid(message)) if message.contains("no response")
+        ));
+    }
+
+    #[test]
+    fn chat_response_converts_to_its_replayable_subset() {
+        let live = ChatResponse {
+            message: "hello".into(),
+            tool_calls: vec![crate::ProviderToolCall {
+                id: "call_1".into(),
+                name: "lookup".into(),
+                arguments: "{}".into(),
+            }],
+            total_tokens: Some(12),
+            provider_usage: Some(crate::ProviderUsage::default()),
+            time_to_first_token_ms: Some(5),
+            reasoning: Vec::new(),
+            usage: crate::TokenUsage::default(),
+            output_truncated: true,
+        };
+        let replay = ReplayChatResponse::from(live.clone());
+        let back = ChatResponse::from(replay);
+        assert_eq!(back.message, live.message);
+        assert_eq!(back.tool_calls, live.tool_calls);
+        assert_eq!(back.total_tokens, Some(12));
+        assert!(back.output_truncated);
     }
 
     #[test]

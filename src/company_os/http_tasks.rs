@@ -840,6 +840,18 @@ async fn post_task_stigmergic_note(
     let company_id = task_company_id_tx(&mut tx, task_id).await?;
     let (actor, governance) =
         task_mutation_guard_tx(&mut tx, company_id, &headers, &body.actor, "operator").await?;
+    // Harness overlays render into prompts outside the untrusted-note fence.
+    // Only POST …/harness-overlay may write one; a generic note carrying the
+    // overlay labels is refused rather than silently relabelled.
+    if note_claims_harness_overlay(&actor, body.meta.as_ref()) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "harness overlays are written only through the harness-overlay route",
+                "code": "note_overlay_label_reserved",
+            })),
+        ));
+    }
 
     // Typed evidence classes (hsm-doctrine-evidence-classes-0act): a note that
     // declares `meta.verification` is validated and stamped before it can
@@ -1064,6 +1076,48 @@ async fn delete_task_conversation(
         "memory_entries_removed": memory_ids.len(),
         "receipt_id": receipt_id,
     })))
+}
+
+/// True when a generic note carries a label that readers treat as a harness
+/// overlay: the reserved actor, or `meta.kind` (see [`note_is_harness_overlay`]).
+/// Other metadata, including `artifact_kind`, stays free-form: it never
+/// changes how a note renders or whether it counts as an overlay proposal.
+fn note_claims_harness_overlay(actor: &str, meta: Option<&Value>) -> bool {
+    const OVERLAY: &str = "harness_overlay";
+    actor.trim().eq_ignore_ascii_case(OVERLAY)
+        || meta
+            .and_then(|meta| meta.get("kind"))
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case(OVERLAY))
+}
+
+#[cfg(test)]
+mod overlay_label_tests {
+    use super::*;
+
+    #[test]
+    fn generic_notes_cannot_carry_overlay_labels() {
+        assert!(note_claims_harness_overlay("harness_overlay", None));
+        assert!(note_claims_harness_overlay(
+            "sales-bot",
+            Some(&json!({"kind": "harness_overlay"}))
+        ));
+        assert!(note_claims_harness_overlay(
+            "sales-bot",
+            Some(&json!({"kind": " Harness_Overlay "}))
+        ));
+        assert!(
+            !note_claims_harness_overlay(
+                "sales-bot",
+                Some(&json!({"artifact_kind": "harness_overlay"}))
+            ),
+            "artifact_kind is free-form metadata and confers no overlay treatment"
+        );
+        assert!(!note_claims_harness_overlay(
+            "sales-bot",
+            Some(&json!({"kind": "mcp_operation_evidence"}))
+        ));
+    }
 }
 
 fn note_is_harness_overlay(n: &Value) -> bool {

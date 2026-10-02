@@ -338,17 +338,12 @@ async fn post_company_runtime_chat_completion(
             ));
         }
     }
-    let llm_permit = st
-        .llm_gateway_run_sem
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|_| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "error": "too many concurrent LLM gateway runs; retry shortly" })),
-            )
-        })?;
+    let llm_permit = st.acquire_llm_permit(company_id).await.ok_or_else(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "too many concurrent LLM gateway runs; retry shortly" })),
+        )
+    })?;
     let run_id = Uuid::new_v4();
     super::prompt_receipts::start_runtime_chat_run(
         pool,
@@ -2379,7 +2374,7 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "global", "methods": ["POST"], "path": "/api/company/task-handoffs/{handoff_id}/actions/token", "summary": "Issue signed approval action tokens for chat buttons" },
         { "scope": "global", "methods": ["POST"], "path": "/api/company/task-handoffs/actions/verify", "summary": "Verify signed approval action and apply handoff decision" },
         { "scope": "global", "methods": ["GET"], "path": "/api/company/runtime/activity", "summary": "Runtime activity heartbeat for smart inactivity timeouts" },
-        { "scope": "global", "methods": ["GET"], "path": "/api/company/runtime/events/stream", "summary": "SSE stream for background completion notifications" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/runtime/events/stream", "summary": "SSE stream of this company's live runtime events (company read principal required)" },
         { "scope": "global", "methods": ["GET"], "path": "/api/company/runtime/portability-matrix", "summary": "Terminal backend portability matrix (local/docker/ssh/daytona/modal/singularity) with hibernation hints" },
         { "scope": "global", "methods": ["POST"], "path": "/api/company/improvement-runs/{run_id}/decision", "summary": "Decision on improvement run" },
         { "scope": "global", "methods": ["POST"], "path": "/api/company/go-live-checklist/{item_id}/complete", "summary": "Complete checklist item" }
@@ -4346,16 +4341,23 @@ async fn build_company_chat_context(pool: &PgPool, company_id: Uuid, actor: &str
 
     #[derive(sqlx::FromRow)]
     struct ContextMapRow {
+        id: Uuid,
         title: String,
         body: String,
         summary_l1: Option<String>,
+        source: String,
+        written_by: Option<String>,
+        writer_model: Option<String>,
+        run_id: Option<Uuid>,
     }
     if let Ok(rows) = sqlx::query_as::<_, ContextMapRow>(
-        r#"SELECT title, body, summary_l1
+        r#"SELECT id, title, body, summary_l1, source, written_by, writer_model, run_id
            FROM company_memory_entries
            WHERE company_id = $1
              AND scope = 'shared'
              AND is_latest = true
+             AND (valid_from IS NULL OR valid_from <= NOW())
+             AND (valid_to IS NULL OR valid_to >= NOW())
              AND artifact_type = 'context_map'
            ORDER BY CASE WHEN kind = 'broadcast' THEN 0 ELSE 1 END, updated_at DESC
            LIMIT 4"#,
@@ -4369,14 +4371,27 @@ async fn build_company_chat_context(pool: &PgPool, company_id: Uuid, actor: &str
             out.push_str(
                 "Compact reusable map of this recurring company context. Use it to orient first; verify details with tools/memory before acting.\n\n",
             );
+            out.push_str(super::task_note_fence::UNTRUSTED_MEMORY_PREAMBLE);
             for row in &rows {
                 let body = row
                     .summary_l1
                     .as_deref()
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(&row.body);
-                let snippet: String = body.chars().take(900).collect();
-                out.push_str(&format!("### {}\n{}\n\n", row.title, snippet.trim()));
+                let provenance = super::task_note_fence::MemoryProvenance {
+                    id: row.id.to_string(),
+                    written_by: row.written_by.as_deref(),
+                    writer_model: row.writer_model.as_deref(),
+                    source: Some(row.source.as_str()),
+                    run_id: row.run_id.map(|r| r.to_string()),
+                };
+                out.push_str(&super::task_note_fence::render_untrusted_memory(
+                    &provenance,
+                    &row.title,
+                    body,
+                    900,
+                ));
+                out.push('\n');
             }
         }
     }
@@ -4840,13 +4855,7 @@ async fn post_agent_chat(
         {
             Ok(outcome) => outcome,
             Err(error) => {
-                let status = match &error {
-                    super::agent_chat_queue::QueueError::Database(_) => {
-                        StatusCode::INTERNAL_SERVER_ERROR
-                    }
-                    super::agent_chat_queue::QueueError::Conflict(_) => StatusCode::CONFLICT,
-                    super::agent_chat_queue::QueueError::Invalid(_) => StatusCode::BAD_REQUEST,
-                };
+                let status = error.status();
                 return (
                     status,
                     Json(json!({
@@ -4926,45 +4935,164 @@ async fn run_admitted_agent_chat(
     actor: String,
     turn_context: VerifiedTurnContext,
     body: AgentChatBody,
+    message: String,
+    bearer_sha: Option<String>,
+    expected_binding: Option<(HostModelBinding, Uuid)>,
+) -> axum::response::Response {
+    if st.company_db.is_none() {
+        return no_db().into_response();
+    }
+    // The turn, its settlement, and its queue release run as one owned task.
+    // Axum drops the handler future when the client disconnects; if the turn
+    // ran inline, settle and release would never run, the run would stay
+    // `running`, and the thread would refuse every new turn until the
+    // stale-run reaper. Explicit cancellation goes through run steering.
+    // A detached task no longer ends when SIGINT drops the handler, so it
+    // watches the runtime shutdown itself; the interrupt middleware answers
+    // the client, and the leaseless reaper owns any turn cut off here.
+    let st = st.clone();
+    let turn = tokio::spawn(async move {
+        let shutdown = st.runtime_shutdown.clone();
+        tokio::select! {
+            biased;
+            () = shutdown.cancelled() => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": "Company OS interrupted by SIGINT",
+                    "code": "runtime_interrupted",
+                    "effect_outcome": "reconciliation_required_if_started",
+                    "thread_id": thread_id,
+                })),
+            )
+                .into_response(),
+            response = run_and_settle_admitted_agent_chat(
+                &st,
+                company_id,
+                thread_id,
+                actor,
+                turn_context,
+                body,
+                message,
+                bearer_sha,
+                expected_binding,
+            ) => response,
+        }
+    });
+    match turn.await {
+        Ok(response) => response,
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "agent_chat_turn_task_failed",
+                "detail": error.to_string(),
+                "thread_id": thread_id,
+            })),
+        )
+            .into_response(),
+    }
+}
+
+async fn run_and_settle_admitted_agent_chat(
+    st: &ConsoleState,
+    company_id: Uuid,
+    thread_id: Uuid,
+    actor: String,
+    turn_context: VerifiedTurnContext,
+    body: AgentChatBody,
     mut message: String,
     bearer_sha: Option<String>,
     expected_binding: Option<(HostModelBinding, Uuid)>,
 ) -> axum::response::Response {
-    let Some(pool) = st.company_db.as_ref() else {
+    let Some(pool) = st.company_db.clone() else {
         return no_db().into_response();
     };
+    let settle_pool = pool.clone();
+    let st = st.clone();
     let run_id = Uuid::new_v4();
-    let receipt_actor = actor.clone();
-    let result = run_admitted_agent_chat_inner(
-        st,
-        pool,
-        company_id,
-        thread_id,
-        run_id,
-        actor,
-        turn_context,
-        body,
-        &mut message,
-        bearer_sha,
-        expected_binding,
-    )
-    .await;
-    if !result.status().is_success() {
-        // release() refuses to replay an input already owned by a dispatch.
-        let _ = super::agent_chat_queue::release(pool, company_id, thread_id, run_id).await;
-        super::http_worker::record_governance_refusal(
-            st,
+    // A client disconnect drops this handler's future. The turn runs on its
+    // own task so that drop cannot cancel it between claiming the thread and
+    // settling the run; a cancelled turn left the thread refusing every new
+    // turn until the leaseless-run reconciler cancelled the run, a day later
+    // by default (2026-09-30 teardown, S-3).
+    let turn = tokio::spawn(async move {
+        let receipt_actor = actor.clone();
+        let result = run_admitted_agent_chat_inner(
+            &st,
+            &pool,
             company_id,
-            &receipt_actor,
-            "agent_chat_dispatch_refused",
-            "chat_thread",
-            thread_id.to_string(),
-            result.status(),
-            &json!({"error":"agent_chat_turn_failed", "run_id":run_id, "thread_id":thread_id}),
+            thread_id,
+            run_id,
+            actor,
+            turn_context,
+            body,
+            &mut message,
+            bearer_sha,
+            expected_binding,
         )
         .await;
+        if !result.status().is_success() {
+            // release() refuses to replay an input already owned by a dispatch.
+            let _ = super::agent_chat_queue::release(&pool, company_id, thread_id, run_id).await;
+            super::http_worker::record_governance_refusal(
+                &st,
+                company_id,
+                &receipt_actor,
+                "agent_chat_dispatch_refused",
+                "chat_thread",
+                thread_id.to_string(),
+                result.status(),
+                &json!({"error":"agent_chat_turn_failed", "run_id":run_id, "thread_id":thread_id}),
+            )
+            .await;
+        }
+        result
+    });
+    match turn.await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::error!(
+                %company_id,
+                %thread_id,
+                %run_id,
+                %error,
+                "AgentChat turn task ended without a response"
+            );
+            // A panic skipped the turn's own settlement. Settle the run if it
+            // was opened (RowNotFound means it never was, or already settled)
+            // and release the claim so the thread accepts the next turn.
+            match super::prompt_receipts::settle_agent_chat_run(
+                &settle_pool,
+                company_id,
+                run_id,
+                "error",
+            )
+            .await
+            {
+                Ok(()) | Err(sqlx::Error::RowNotFound) => {}
+                Err(settle_error) => tracing::error!(
+                    %company_id,
+                    %run_id,
+                    error = %settle_error,
+                    "AgentChat run could not be settled after its task ended"
+                ),
+            }
+            if let Err(release_error) =
+                super::agent_chat_queue::release(&settle_pool, company_id, thread_id, run_id).await
+            {
+                tracing::error!(
+                    %company_id,
+                    %run_id,
+                    error = %release_error,
+                    "AgentChat claim could not be released after its task ended"
+                );
+            }
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"agent_chat_turn_failed", "run_id":run_id, "thread_id":thread_id})),
+            )
+                .into_response()
+        }
     }
-    result
 }
 
 async fn run_admitted_agent_chat_inner(
@@ -4997,11 +5125,11 @@ async fn run_admitted_agent_chat_inner(
         {
             Ok((input_id, inputs)) => (Some((input_id, message.clone())), inputs),
             Err(error) => {
-                return (
-                    StatusCode::CONFLICT,
-                    Json(json!({"error":error.to_string()})),
-                )
-                    .into_response()
+                let status = match error {
+                    super::agent_chat_queue::QueueError::Stopped(_) => StatusCode::LOCKED,
+                    _ => StatusCode::CONFLICT,
+                };
+                return (status, Json(json!({"error":error.to_string()}))).into_response();
             }
         }
     } else {
@@ -5020,11 +5148,15 @@ async fn run_admitted_agent_chat_inner(
         match claim {
             Ok(inputs) => (None, inputs),
             Err(error) => {
+                let status = match error {
+                    super::agent_chat_queue::QueueError::Stopped(_) => StatusCode::LOCKED,
+                    _ => StatusCode::CONFLICT,
+                };
                 return (
-                    StatusCode::CONFLICT,
+                    status,
                     Json(json!({"error":error.to_string(),"thread_id":thread_id})),
                 )
-                    .into_response()
+                    .into_response();
             }
         }
     };
@@ -5138,9 +5270,9 @@ async fn run_admitted_agent_chat_inner(
         )
             .into_response();
     }
-    let _llm_permit = match st.llm_gateway_run_sem.clone().acquire_owned().await {
-        Ok(p) => p,
-        Err(_) => {
+    let _llm_permit = match st.acquire_llm_permit(company_id).await {
+        Some(p) => p,
+        None => {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(json!({
@@ -5291,6 +5423,26 @@ async fn run_admitted_agent_chat_inner(
         }
     };
     let session_id = super::detached_work::agent_chat_session_id(company_id, run_id);
+    // Operator Interrupt/StopTask reach this turn through run steering; the
+    // registration deregisters when this function returns.
+    let operator_cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (operator_cancel_tx, mut operator_cancel_rx) = tokio::sync::watch::channel(false);
+    let steer_cancelled = Arc::clone(&operator_cancelled);
+    let (_steer_session, _steer_inputs) = super::run_steer::register_with_cancel(
+        run_id,
+        false,
+        Arc::new(move || {
+            // Mark before waking the turn so its settlement always sees the
+            // cancel; `send` fails once the turn has ended and dropped its
+            // receiver, and then nothing was cancelled.
+            steer_cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+            let accepted = operator_cancel_tx.send(true).is_ok();
+            if !accepted {
+                steer_cancelled.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+            accepted
+        }),
+    );
     let result: Result<String, String> = async {
         let transport_config =
             super::agent_transport_adapter::ChatTransportConfig::from_company_gateway(
@@ -5344,7 +5496,10 @@ async fn run_admitted_agent_chat_inner(
             }),
         )
         .await;
-        let selected = agent_chat_tool_names(&*registry.lock().await, &prompt);
+        let selected = super::effective_guardrails::contract_executable_tools(
+            &gateway.guardrail_contract,
+            agent_chat_tool_names(&*registry.lock().await, &prompt),
+        );
         // Tool file paths resolve inside this thread's own workspace, never
         // against the host: hsm_console refuses rootless tool paths.
         let workspace_root = crate::harness::ensure_thread_workspace_on_disk(
@@ -5461,6 +5616,12 @@ async fn run_admitted_agent_chat_inner(
         .microcompaction(hsm_agent_context::MicrocompactionPolicy::default());
 
         let timeout = std::time::Duration::from_secs(operator_worker_timeout_secs());
+        // The turn ends at its timeout or when its run is cancelled, whichever
+        // comes first. Chat has no lease heartbeat, so it watches its own
+        // durable cancel row; that is how an interrupt, an agent pause, or the
+        // company kill switch reaches a turn already in flight.
+        let durable_cancel =
+            super::run_cancellation::durable_cancel_requested(pool.clone(), company_id, run_id);
         self::model_gateway::with_company_llm_scope(
             gateway,
             super::model_gateway::with_host_model_binding(host_model_binding.clone(), async move {
@@ -5470,8 +5631,19 @@ async fn run_admitted_agent_chat_inner(
                     executor,
                 )
                 .map_err(|error| error.to_string())?;
+                // Only an accepted operator cancel ends the turn early: a
+                // dropped sender (`Err`) disables that branch instead of
+                // cancelling, so the timeout still bounds the turn. The
+                // durable cancel row reaches a turn from any host.
+                let cancel = async move {
+                    tokio::select! {
+                        () = tokio::time::sleep(timeout) => {}
+                        Ok(_) = operator_cancel_rx.wait_for(|cancelled| *cancelled) => {}
+                        () = durable_cancel => {}
+                    }
+                };
                 match runtime
-                    .run_turn_with_cancel(prompt, |_| Ok(()), tokio::time::sleep(timeout))
+                    .run_turn_with_cancel(prompt, |_| Ok(()), cancel)
                     .await
                     .map_err(|error| error.to_string())?
                 {
@@ -5553,9 +5725,18 @@ async fn run_admitted_agent_chat_inner(
             if !queued_inputs.is_empty() {
                 let _ = super::agent_chat_queue::release(pool, company_id, thread_id, run_id).await;
             }
-            if let Err(error) =
-                super::prompt_receipts::settle_agent_chat_run(pool, company_id, run_id, "error")
-                    .await
+            let terminal_status = if operator_cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+                "cancelled"
+            } else {
+                "error"
+            };
+            if let Err(error) = super::prompt_receipts::settle_agent_chat_run(
+                pool,
+                company_id,
+                run_id,
+                terminal_status,
+            )
+            .await
             {
                 skill_routing
                     .record_terminal_outcome(
@@ -5917,17 +6098,12 @@ async fn run_news_digest(
         // the kill switch apply against the sealed run, and the executor
         // resolves the exact host model binding minted above instead of any
         // ambient default.
-        let _llm_permit = st
-            .llm_gateway_run_sem
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| {
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({ "error": "too many concurrent LLM gateway runs; retry shortly" })),
-                )
-            })?;
+        let _llm_permit = st.acquire_llm_permit(company_id).await.ok_or_else(|| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "too many concurrent LLM gateway runs; retry shortly" })),
+            )
+        })?;
         let gateway = self::model_gateway::enter_company_llm_scope(
             &pool,
             st.company_db_executor.as_ref(),

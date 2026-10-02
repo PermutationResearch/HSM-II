@@ -5027,3 +5027,63 @@ async fn dispatch_refusal_receipt_records_machine_code_for_code_shaped_bodies(po
         "code-shaped bodies must ledger the machine code, not the prose error"
     );
 }
+
+#[test]
+fn default_review_iterations_enables_verifier_for_consequential_native_work() {
+    for risk in ["medium", "high", "critical", " HIGH ", "Medium"] {
+        assert_eq!(
+            default_review_iterations(None, Some(risk), true, false, false),
+            1,
+            "risk {risk:?} on the native backend must default to one reviewer cycle"
+        );
+    }
+}
+
+#[test]
+fn default_review_iterations_stays_off_for_low_unset_or_unknown_risk() {
+    for risk in [Some("low"), None, Some("urgent"), Some(""), Some("  ")] {
+        assert_eq!(
+            default_review_iterations(None, risk, true, false, false),
+            0,
+            "risk {risk:?} must not turn the verifier on"
+        );
+    }
+}
+
+#[test]
+fn default_review_iterations_honours_explicit_values() {
+    assert_eq!(
+        default_review_iterations(Some(0), Some("critical"), true, false, false),
+        0,
+        "an explicit Some(0) opts out of the default"
+    );
+    assert_eq!(
+        default_review_iterations(Some(3), Some("low"), true, false, false),
+        3,
+        "an explicit count is kept regardless of risk"
+    );
+    assert_eq!(
+        default_review_iterations(Some(9), None, true, false, false),
+        5,
+        "an explicit count is capped at 5"
+    );
+}
+
+#[test]
+fn default_review_iterations_withheld_when_it_cannot_be_honoured() {
+    assert_eq!(
+        default_review_iterations(None, Some("high"), false, false, false),
+        0,
+        "a non-native backend cannot host the reviewer, so no default is applied"
+    );
+    assert_eq!(
+        default_review_iterations(None, Some("high"), true, true, false),
+        0,
+        "prepared-knowledge runs are validated to zero Ralph iterations"
+    );
+    assert_eq!(
+        default_review_iterations(None, Some("high"), true, false, true),
+        0,
+        "trace-skill-candidate runs are validated to zero Ralph iterations"
+    );
+}

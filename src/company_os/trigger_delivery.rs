@@ -34,7 +34,14 @@ pub struct TriggerDeliveryContext {
     /// leave these unset and retain their existing system delivery event.
     pub authenticated_actor: Option<String>,
     pub governance: Option<Value>,
+    /// Identity of one inbound delivery (provider delivery id, or a digest of
+    /// the payload). A repeat inside [`DELIVERY_DEDUPE_WINDOW_DAYS`] creates no
+    /// second task.
+    pub delivery_key: Option<String>,
 }
+
+/// How long a delivery key suppresses a repeat delivery of the same event.
+const DELIVERY_DEDUPE_WINDOW_DAYS: i32 = 7;
 
 #[derive(Clone, Debug)]
 pub struct TriggerDeliveryOutcome {
@@ -183,6 +190,59 @@ fn webhook_secret_matches(
     header_matches || body_matches
 }
 
+/// Task created by an earlier successful delivery of the same key, if any.
+/// Holds a transaction-scoped lock on the key so concurrent repeats serialize.
+async fn prior_delivery_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    sub: &TriggerSubRow,
+    key: &str,
+) -> Result<Option<Value>, sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("trigger_delivery:{}:{key}", sub.id))
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query_scalar(
+        r#"SELECT detail->'task_id' FROM company_trigger_delivery_log
+           WHERE subscription_id=$1 AND outcome='success'
+             AND detail->>'delivery_key'=$2
+             AND created_at > now() - make_interval(days => $3)
+           ORDER BY created_at DESC LIMIT 1"#,
+    )
+    .bind(sub.id)
+    .bind(key)
+    .bind(DELIVERY_DEDUPE_WINDOW_DAYS)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+/// Delivery identity for a webhook: the sender's delivery id when it sends
+/// one, otherwise a digest of the event payload, so a sender's retry of the
+/// same event is recognized either way.
+fn webhook_delivery_key(headers: &HeaderMap, event: Option<&Value>) -> Option<String> {
+    const DELIVERY_ID_HEADERS: &[&str] = &[
+        "x-company-os-delivery-id",
+        "x-github-delivery",
+        "x-delivery-id",
+        "idempotency-key",
+    ];
+    for name in DELIVERY_ID_HEADERS {
+        if let Some(id) = headers
+            .get(*name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && id.len() <= 256)
+        {
+            return Some(format!("header:{name}:{id}"));
+        }
+    }
+    let event = event?;
+    use sha2::{Digest, Sha256};
+    Some(format!(
+        "payload:sha256:{:x}",
+        Sha256::digest(event.to_string().as_bytes())
+    ))
+}
+
 pub(crate) async fn deliver_subscription(
     pool: &PgPool,
     sub: &TriggerSubRow,
@@ -244,10 +304,13 @@ pub(crate) async fn deliver_subscription(
     if let Some(ref event) = ctx.event_payload {
         if !event.is_null() {
             let event = redact_value(event);
+            let rendered =
+                serde_json::to_string_pretty(&event).unwrap_or_else(|_| event.to_string());
             spec.push_str("\n\n## Trigger event\n");
-            spec.push_str(
-                &serde_json::to_string_pretty(&event).unwrap_or_else(|_| event.to_string()),
-            );
+            spec.push_str(&super::task_note_fence::render_untrusted_event(
+                &format!("{} trigger subscription {}", sub.trigger_kind, sub.id),
+                &rendered,
+            ));
         }
     }
     spec = redact_secret_text(&spec);
@@ -295,6 +358,43 @@ pub(crate) async fn deliver_subscription(
             };
         }
     };
+
+    if let Some(key) = ctx.delivery_key.as_deref() {
+        match prior_delivery_tx(&mut tx, sub, key).await {
+            Ok(None) => {}
+            Ok(Some(prior_task)) => {
+                let _ = tx.rollback().await;
+                let detail = json!({
+                    "reason": "duplicate_delivery",
+                    "delivery_key": key,
+                    "task_id": prior_task,
+                });
+                log_delivery(pool, sub.company_id, sub.id, "skipped", detail.clone()).await;
+                return TriggerDeliveryOutcome {
+                    outcome: "skipped".into(),
+                    detail,
+                    task_id: None,
+                };
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                let _ = tx.rollback().await;
+                log_delivery(
+                    pool,
+                    sub.company_id,
+                    sub.id,
+                    "error",
+                    json!({ "error": msg }),
+                )
+                .await;
+                return TriggerDeliveryOutcome {
+                    outcome: "error".into(),
+                    detail: json!({ "error": msg }),
+                    task_id: None,
+                };
+            }
+        }
+    }
 
     let display_n = match next_task_display_number_tx(&mut tx, sub.company_id).await {
         Ok(n) => n,
@@ -377,6 +477,41 @@ pub(crate) async fn deliver_subscription(
                     };
                 }
             }
+            // A keyed delivery records its success inside the task's transaction,
+            // so a concurrent repeat (serialized on the key lock) sees it.
+            if let Some(key) = ctx.delivery_key.as_deref() {
+                let keyed_log = sqlx::query(
+                    r#"INSERT INTO company_trigger_delivery_log (company_id, subscription_id, outcome, detail)
+                       VALUES ($1, $2, 'success', $3)"#,
+                )
+                .bind(sub.company_id)
+                .bind(sub.id)
+                .bind(SqlxJson(json!({
+                    "task_id": task_id,
+                    "title": title,
+                    "trigger_kind": sub.trigger_kind,
+                    "delivery_key": key,
+                })))
+                .execute(&mut *tx)
+                .await;
+                if let Err(error) = keyed_log {
+                    let msg = error.to_string();
+                    let _ = tx.rollback().await;
+                    log_delivery(
+                        pool,
+                        sub.company_id,
+                        sub.id,
+                        "error",
+                        json!({ "error": msg }),
+                    )
+                    .await;
+                    return TriggerDeliveryOutcome {
+                        outcome: "error".into(),
+                        detail: json!({ "error": msg }),
+                        task_id: None,
+                    };
+                }
+            }
             if let Err(e) = tx.commit().await {
                 let msg = e.to_string();
                 log_delivery(
@@ -406,7 +541,9 @@ pub(crate) async fn deliver_subscription(
                 "title": title,
                 "trigger_kind": sub.trigger_kind,
             });
-            log_delivery(pool, sub.company_id, sub.id, "success", detail.clone()).await;
+            if ctx.delivery_key.is_none() {
+                log_delivery(pool, sub.company_id, sub.id, "success", detail.clone()).await;
+            }
             if ctx.authenticated_actor.is_none() {
                 emit_governance_trigger(
                     pool,
@@ -586,6 +723,9 @@ async fn post_manual_trigger_deliver(
             force: true,
             authenticated_actor: Some(actor),
             governance: Some(governance),
+            // An operator's manual delivery is a deliberate act; it is never
+            // collapsed into an earlier one.
+            delivery_key: None,
         },
     )
     .await;
@@ -659,12 +799,14 @@ async fn post_webhook_trigger_deliver(
             None
         };
 
+    let delivery_key = webhook_delivery_key(&headers, event_payload.as_ref());
     let result = deliver_subscription(
         pool,
         &sub,
         TriggerDeliveryContext {
             event_payload,
             force: true,
+            delivery_key,
             ..Default::default()
         },
     )

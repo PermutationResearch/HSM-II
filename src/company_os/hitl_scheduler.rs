@@ -415,6 +415,36 @@ async fn record_override_inner(
         super::work_package_governance::SCOPE_POLICY,
     )
     .await?;
+    // An override records what a person decided. Three same-direction
+    // overrides flip the preference to `auto`, and `auto` lets run capabilities
+    // through without asking, so a model-driven principal recording overrides
+    // could train its own gate open. Refuse it whatever scope it holds.
+    if super::agent_oversight::principal_is_model_driven_tx(&mut tx, body.company_id, &actor)
+        .await
+        .map_err(db_err)?
+    {
+        drop(tx);
+        let (status, Json(refusal)) = (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "a human override must be recorded by a person; an agent cannot record one",
+                "code": "hitl_override_requires_human",
+                "reason_code": "hitl_override_requires_human",
+            })),
+        );
+        super::http_worker::record_governance_refusal(
+            &st,
+            body.company_id,
+            &actor,
+            "hitl_override_refused",
+            "hitl_override",
+            body.action_kind.clone(),
+            status,
+            &refusal,
+        )
+        .await;
+        return Err((status, Json(refusal)));
+    }
 
     // An override may only be presented as signed if both halves are present;
     // the column CHECK enforces the same pairing at rest.
@@ -1766,6 +1796,81 @@ mod override_signature_tests {
         );
         let (key_id, signature) = stored_signature(&pool, fx.company_id).await;
         assert!(key_id.is_none() && signature.is_none());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_agent_cannot_record_a_human_override(pool: PgPool) {
+        // Three same-direction overrides flip a preference to `auto`, which
+        // lets run capabilities through unasked. An agent holding policy scope
+        // must not be able to train its own gate open.
+        let fx = fixture(&pool, "hitl-agent-override", false).await;
+        let (owner_id, owner_name): (Uuid, String) = sqlx::query_as(
+            "SELECT id, name FROM company_agents WHERE company_id=$1 AND role='owner' AND adapter_type IS NULL LIMIT 1",
+        )
+        .bind(fx.company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("bootstrap owner");
+        let bot_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status,adapter_type) VALUES($1,'sales-bot','member','active','claude') RETURNING id",
+        )
+        .bind(fx.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let bot_token = "hsmp_hitl_agent_override_token";
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,'sales-bot',$2,$3,'company_agent',$4)"#,
+        )
+        .bind(fx.company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            bot_token,
+        ))
+        .bind(&owner_name)
+        .bind(bot_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES($1,$2,'sales-bot',$3,now()+interval '1 hour','company_agent',$4,'company_agent',$5)"#,
+        )
+        .bind(fx.company_id)
+        .bind(&owner_name)
+        .bind(super::super::work_package_governance::SCOPE_POLICY)
+        .bind(owner_id)
+        .bind(bot_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let body = override_body(&fx);
+        let bot = Fixture {
+            owner_token: bot_token.to_string(),
+            ..fx
+        };
+        assert_eq!(
+            post_override(&pool, &bot, body, "/tmp/hsm-hitl-agent-override").await,
+            Code::FORBIDDEN
+        );
+        let recorded: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM hitl_override_events WHERE company_id=$1")
+                .bind(bot.company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(recorded, 0, "a refused override leaves no record");
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='hitl_override_refused'",
+        )
+        .bind(bot.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(receipts, 1, "the refusal is receipted");
     }
 
     #[sqlx::test(migrations = "./migrations")]

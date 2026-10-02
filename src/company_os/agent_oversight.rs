@@ -39,6 +39,7 @@ pub(crate) const CODE_AGENT_SUSPENDED: &str = "agent_suspended";
 pub(crate) const REASON_OVERSIGHT_VACANT: &str = "oversight_vacant";
 pub(crate) const REASON_MALFUNCTION_FLAGGED: &str = "agent_malfunction_flagged";
 pub(crate) const REASON_OWNER_REQUIRED: &str = "member_reserved_owner_required";
+pub(crate) const REASON_DECIDER_NOT_HUMAN: &str = "approval_decider_not_human";
 /// Approval request payload key a producer sets to reserve the decision.
 pub(crate) const REQUIRED_AUTHORITY_KEY: &str = "required_authority";
 
@@ -182,6 +183,61 @@ pub(crate) async fn principal_suspension_tx(
     }
 }
 
+/// True when `principal` is driven by a model: a model-backed agent row, a
+/// runtime agent binding, a run's own requester identity (`run:<id>`), or an
+/// active principal token authenticating as `principal` that is bound to an
+/// agent binding or to a company agent that is missing or model-backed. The
+/// token clause matters because a token's principal text need not equal its
+/// agent's current name. Humans (agent rows without a model adapter,
+/// `human_membership` tokens, operators) are not. The SQL twin is
+/// `public.company_principal_is_model_driven` (migration 20261001130000);
+/// both must agree.
+pub(crate) async fn principal_is_model_driven_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    principal: &str,
+) -> Result<bool, sqlx::Error> {
+    let principal = principal.trim();
+    if principal.starts_with("run:") {
+        return Ok(true);
+    }
+    // The identity tables carry tenant RLS; a read without the tenant context
+    // would see no rows and classify a model as human.
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query_scalar(
+        r#"SELECT EXISTS(SELECT 1 FROM company_agents
+                          WHERE company_id=$1 AND name=$2 AND adapter_type IS NOT NULL)
+               OR EXISTS(SELECT 1 FROM agent_bindings WHERE company_id=$1 AND label=$2)
+               OR EXISTS(SELECT 1 FROM company_principal_tokens token
+                           LEFT JOIN company_agents agent
+                             ON agent.company_id=token.company_id AND agent.id=token.principal_id
+                          WHERE token.company_id=$1 AND token.principal=$2
+                            AND token.status='active'
+                            AND (token.principal_kind='agent_binding'
+                                 OR (token.principal_kind='company_agent'
+                                     AND (agent.id IS NULL OR agent.adapter_type IS NOT NULL))))"#,
+    )
+    .bind(company_id)
+    .bind(principal)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+/// 403 for an approval decision attempted by a model-driven principal.
+pub(crate) fn decider_not_human() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "error": "approvals are decided by people; an agent cannot approve or reject them",
+            "code": REASON_DECIDER_NOT_HUMAN,
+            "reason_code": REASON_DECIDER_NOT_HUMAN,
+        })),
+    )
+}
+
 /// True when `actor` is an active owner agent row with no model adapter.
 pub(crate) async fn is_active_human_owner_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -217,7 +273,7 @@ pub(crate) fn owner_required(reserved_action: &str) -> (StatusCode, Json<Value>)
 pub(crate) fn is_reserved_authority_refusal(refusal: &(StatusCode, Json<Value>)) -> bool {
     matches!(
         refusal.1 .0.get("code").and_then(Value::as_str),
-        Some(REASON_OWNER_REQUIRED | "approval_authority_unknown")
+        Some(REASON_OWNER_REQUIRED | REASON_DECIDER_NOT_HUMAN | "approval_authority_unknown")
     )
 }
 

@@ -212,6 +212,10 @@ pub struct SkillPromotionEvidence {
     #[serde(default)]
     pub gate_verdicts: Vec<String>,
     pub regression_command: String,
+    /// Model the regression eval ran on, when known. Absent (not serialized)
+    /// when unknown so evidence hashes recorded before this field stay stable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validated_on_model: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -1251,6 +1255,357 @@ async fn post_skill_lifecycle(
     })))
 }
 
+pub const COMPANY_SKILL_VERSION_RESTORED_ACTION: &str = "company_skill_version_restored";
+const COMPANY_SKILL_VERSION_RESTORE_REFUSED_ACTION: &str = "company_skill_version_restore_refused";
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SkillRestoreVersionBody {
+    version_seq: i32,
+    expected_version: String,
+    reason: String,
+}
+
+/// Contract-bearing columns captured by `company_skill_version_snapshot`.
+#[derive(Debug, Deserialize)]
+struct SkillVersionSnapshot {
+    name: String,
+    description: String,
+    skill_path: String,
+    source: String,
+    owner_ref: String,
+    metadata: Value,
+    permissions: Value,
+    required_tools: Vec<String>,
+    expected_artifacts: Value,
+    eval_fixtures: Value,
+    import_format: String,
+}
+
+/// Roll the transaction back, ledger the refusal outside it, and hand the
+/// refusal back for the caller to return. A receipt is evidence, not control
+/// flow: its failure never replaces the refusal.
+async fn refuse_skill_restore(
+    st: &ConsoleState,
+    tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    slug: &str,
+    refusal: (StatusCode, Json<Value>),
+) -> (StatusCode, Json<Value>) {
+    if let Err(error) = tx.rollback().await {
+        tracing::warn!(%company_id, %error, "skill version restore refusal rollback failed");
+    }
+    super::http_worker::record_governance_refusal(
+        st,
+        company_id,
+        actor,
+        COMPANY_SKILL_VERSION_RESTORE_REFUSED_ACTION,
+        "company_skill",
+        slug.to_string(),
+        refusal.0,
+        &refusal.1 .0,
+    )
+    .await;
+    refusal
+}
+
+/// Restore a prior retained skill version as a NEW version of the same skill.
+///
+/// Member-reserved: only an active human owner may restore. The restore never
+/// re-promotes or re-trusts: the skill lands as an unpromoted `candidate`,
+/// disabled, `reviewed`, with its promotion evidence cleared, and must pass the
+/// normal lifecycle and promotion lanes again. History stays append-only; the
+/// version trigger records this write as a new row attributed to the actor.
+async fn post_skill_restore_version(
+    State(st): State<ConsoleState>,
+    Path((company_id, slug)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<SkillRestoreVersionBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(super::no_db());
+    };
+    admission.require_company(company_id)?;
+    let slug = slug.trim().to_string();
+    let reason = body.reason.trim().to_string();
+    if body.version_seq < 1 {
+        return Err(skill_lifecycle_error(
+            StatusCode::BAD_REQUEST,
+            "versionSeq must be a positive version sequence number",
+        ));
+    }
+    if body.expected_version.trim().is_empty() || body.expected_version.len() > 128 {
+        return Err(skill_lifecycle_error(
+            StatusCode::BAD_REQUEST,
+            "expectedVersion is required and must be bounded",
+        ));
+    }
+    if reason.is_empty() || reason.chars().count() > 2000 {
+        return Err(skill_lifecycle_error(
+            StatusCode::BAD_REQUEST,
+            "reason is required and must be at most 2000 characters",
+        ));
+    }
+
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| {
+            skill_lifecycle_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("skill restore transaction failed: {error}"),
+            )
+        })?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let is_owner = super::agent_oversight::is_active_human_owner_tx(&mut tx, company_id, &actor)
+        .await
+        .map_err(|error| {
+            skill_lifecycle_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("skill restore authority lookup failed: {error}"),
+            )
+        })?;
+    if !is_owner {
+        let refusal = super::agent_oversight::owner_required("restoring a company skill version");
+        return Err(refuse_skill_restore(&st, tx, company_id, &actor, &slug, refusal).await);
+    }
+
+    let row: Option<(Uuid, String, String, String, SqlxJson<Value>)> = sqlx::query_as(
+        r#"SELECT id,version,content_sha256,lifecycle,metadata
+             FROM company_skills
+            WHERE company_id=$1 AND slug=$2
+            FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(&slug)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| {
+        skill_lifecycle_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("skill restore lookup failed: {error}"),
+        )
+    })?;
+    let Some((skill_id, version, previous_content_sha256, lifecycle, current_metadata)) = row
+    else {
+        return Err(skill_lifecycle_error(
+            StatusCode::NOT_FOUND,
+            "company skill not found",
+        ));
+    };
+    if version != body.expected_version {
+        return Err(skill_lifecycle_error(
+            StatusCode::CONFLICT,
+            format!(
+                "skill version changed; expected {}, actual {version}",
+                body.expected_version
+            ),
+        ));
+    }
+    if lifecycle == SkillLifecycle::Retired.as_str() {
+        return Err(skill_lifecycle_error_value(
+            StatusCode::CONFLICT,
+            json!({
+                "code": "skill_retired",
+                "error": "retired skills cannot be restored; retirement is terminal",
+            }),
+        ));
+    }
+
+    type RetainedVersion = (
+        String,
+        String,
+        String,
+        String,
+        SqlxJson<Value>,
+        Option<String>,
+    );
+    let retained: Option<RetainedVersion> = sqlx::query_as(
+        r#"SELECT v.declared_version, v.governance_class, v.content_sha256,
+                  v.body_sha256, v.snapshot, b.body
+             FROM company_skill_versions v
+             LEFT JOIN company_skill_bodies b
+               ON b.company_id = v.company_id AND b.body_sha256 = v.body_sha256
+            WHERE v.company_id=$1 AND v.skill_id=$2 AND v.version_seq=$3"#,
+    )
+    .bind(company_id)
+    .bind(skill_id)
+    .bind(body.version_seq)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| {
+        skill_lifecycle_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("skill version lookup failed: {error}"),
+        )
+    })?;
+    let Some((
+        declared_version,
+        governance_class,
+        content_sha256,
+        body_sha256,
+        snapshot,
+        retained_body,
+    )) = retained
+    else {
+        return Err(skill_lifecycle_error_value(
+            StatusCode::NOT_FOUND,
+            json!({"code":"skill_version_not_found","error":"no such version for this skill"}),
+        ));
+    };
+    let Some(retained_body) = retained_body else {
+        let refusal = skill_lifecycle_error_value(
+            StatusCode::CONFLICT,
+            json!({
+                "code": "skill_version_body_not_retained",
+                "error": "the bytes of this version were not retained; it cannot be restored",
+                "versionSeq": body.version_seq,
+            }),
+        );
+        return Err(refuse_skill_restore(&st, tx, company_id, &actor, &slug, refusal).await);
+    };
+    let actual_body_sha256 = format!("{:x}", Sha256::digest(retained_body.as_bytes()));
+    if actual_body_sha256 != body_sha256 {
+        let refusal = skill_lifecycle_error_value(
+            StatusCode::CONFLICT,
+            json!({
+                "code": "skill_version_body_digest_mismatch",
+                "error": "retained body does not match the recorded digest; refusing to restore",
+                "versionSeq": body.version_seq,
+            }),
+        );
+        return Err(refuse_skill_restore(&st, tx, company_id, &actor, &slug, refusal).await);
+    }
+    let snapshot: SkillVersionSnapshot = serde_json::from_value(snapshot.0).map_err(|error| {
+        skill_lifecycle_error_value(
+            StatusCode::CONFLICT,
+            json!({
+                "code": "skill_version_snapshot_invalid",
+                "error": format!("stored version snapshot is unreadable: {error}"),
+            }),
+        )
+    })?;
+
+    // Never re-promote or re-trust: whatever the old version carried, the
+    // restored skill is a reviewed, disabled candidate with no promotion
+    // evidence. Enabling and promotion go through their own governed lanes.
+    let current_generation = current_metadata
+        .0
+        .get("reload_generation")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let next_generation = current_generation.saturating_add(1);
+    let mut metadata = snapshot.metadata;
+    let Some(metadata_object) = metadata.as_object_mut() else {
+        return Err(skill_lifecycle_error(
+            StatusCode::CONFLICT,
+            "stored version metadata is not an object",
+        ));
+    };
+    metadata_object.insert(
+        "trust_state".into(),
+        json!(SkillTrustState::Reviewed.as_str()),
+    );
+    metadata_object.insert("enabled".into(), json!(false));
+    metadata_object.insert("reload_generation".into(), json!(next_generation));
+
+    // The version trigger attributes this write to the route actor.
+    sqlx::query("SELECT set_config('hsm.company_actor', $1, true)")
+        .bind(&actor)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            skill_lifecycle_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("skill restore actor binding failed: {error}"),
+            )
+        })?;
+    sqlx::query(
+        r#"UPDATE company_skills
+              SET name=$3, description=$4, body=$5, skill_path=$6, source=$7,
+                  version=$8, owner_ref=$9, metadata=$10, permissions=$11,
+                  required_tools=$12, expected_artifacts=$13, eval_fixtures=$14,
+                  governance_class=$15, import_format=$16, content_sha256=$17,
+                  lifecycle='candidate', promotion_evidence='null'::jsonb,
+                  updated_at=now()
+            WHERE company_id=$1 AND id=$2"#,
+    )
+    .bind(company_id)
+    .bind(skill_id)
+    .bind(&snapshot.name)
+    .bind(&snapshot.description)
+    .bind(&retained_body)
+    .bind(&snapshot.skill_path)
+    .bind(&snapshot.source)
+    .bind(&declared_version)
+    .bind(&snapshot.owner_ref)
+    .bind(SqlxJson(metadata))
+    .bind(SqlxJson(snapshot.permissions))
+    .bind(&snapshot.required_tools)
+    .bind(SqlxJson(snapshot.expected_artifacts))
+    .bind(SqlxJson(snapshot.eval_fixtures))
+    .bind(&governance_class)
+    .bind(&snapshot.import_format)
+    .bind(&content_sha256)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        skill_lifecycle_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("skill restore update failed: {error}"),
+        )
+    })?;
+
+    let receipt_id = super::tool_catalog::record_governed_receipt_returning_id_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        COMPANY_SKILL_VERSION_RESTORED_ACTION,
+        "company_skill",
+        &skill_id.to_string(),
+        json!({
+            "slug": slug,
+            "from_version_seq": body.version_seq,
+            "body_sha256": body_sha256,
+            "previous_content_sha256": previous_content_sha256,
+            "reason": reason,
+        }),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(|error| {
+        skill_lifecycle_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("skill restore commit failed: {error}"),
+        )
+    })?;
+    Ok(Json(json!({
+        "skillId": skill_id,
+        "slug": slug,
+        "restoredFromVersionSeq": body.version_seq,
+        "version": declared_version,
+        "lifecycle": SkillLifecycle::Candidate.as_str(),
+        "trustState": SkillTrustState::Reviewed.as_str(),
+        "enabled": false,
+        "reloadGeneration": next_generation,
+        "contentSha256": content_sha256,
+        "receiptId": receipt_id,
+    })))
+}
+
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route("/api/company/company-skills/contract", get(get_contract))
@@ -1269,6 +1624,10 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/company-skills/:slug/lifecycle",
             post(post_skill_lifecycle),
+        )
+        .route(
+            "/api/company/companies/:company_id/company-skills/:slug/restore-version",
+            post(post_skill_restore_version),
         )
         .merge(expression_pack::router())
 }
@@ -1308,6 +1667,7 @@ mod tests {
                 trace_ids: vec!["trace-1".into()],
                 gate_verdicts: vec!["eval_pack:pass".into()],
                 regression_command: "cargo test release_audit".into(),
+                validated_on_model: None,
             }),
             import_format: "company_skill".into(),
             skill_path: "skills/release-audit/SKILL.md".into(),
@@ -1442,5 +1802,334 @@ mod tests {
         assert!(recommendable_row("promoted", "trusted", false)
             .into_candidate()
             .is_none());
+    }
+    #[test]
+    fn promotion_evidence_omits_unknown_model_so_existing_hashes_stay_stable() {
+        let mut evidence = SkillPromotionEvidence {
+            reviewer: "release-council".into(),
+            trace_ids: vec!["trace-1".into()],
+            gate_verdicts: vec!["eval_pack:pass".into()],
+            regression_command: "cargo test release_audit".into(),
+            validated_on_model: None,
+        };
+        let unknown = serde_json::to_value(&evidence).unwrap();
+        assert!(
+            unknown.get("validated_on_model").is_none(),
+            "unknown model must not serialize: {unknown}"
+        );
+        let legacy: SkillPromotionEvidence = serde_json::from_value(unknown).unwrap();
+        assert_eq!(legacy, evidence, "legacy evidence deserializes unchanged");
+
+        evidence.validated_on_model = Some("probe-model-1".into());
+        let known = serde_json::to_value(&evidence).unwrap();
+        assert_eq!(known["validated_on_model"], json!("probe-model-1"));
+    }
+
+    mod restore_version {
+        use super::*;
+        use axum::http::HeaderMap;
+        use sqlx::PgPool;
+
+        async fn seed_company(pool: &PgPool, slug: &str) -> Uuid {
+            sqlx::query_scalar(
+                "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+            )
+            .bind(slug)
+            .fetch_one(pool)
+            .await
+            .expect("seed company")
+        }
+
+        /// A principal token plus SCOPE_TOOLS delegation for `name`, mirroring
+        /// the self-improvement fixture. `adapter` wires the agent to a model.
+        async fn seed_admission(
+            pool: &PgPool,
+            company_id: Uuid,
+            name: &str,
+            role: &str,
+            adapter: Option<&str>,
+        ) -> (HeaderMap, VerifiedMutationAdmission) {
+            let principal_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,$3,'active') RETURNING id",
+            )
+            .bind(company_id)
+            .bind(name)
+            .bind(role)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if let Some(adapter) = adapter {
+                sqlx::query(
+                    "UPDATE company_agents SET adapter_type=$3 WHERE company_id=$1 AND id=$2",
+                )
+                .bind(company_id)
+                .bind(principal_id)
+                .bind(adapter)
+                .execute(pool)
+                .await
+                .unwrap();
+            }
+            let raw = format!("hsmp_skill_restore_{name}_{company_id}");
+            sqlx::query(
+                "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test','company_agent',$4)",
+            )
+            .bind(company_id)
+            .bind(name)
+            .bind(crate::company_os::work_package_governance::hash_principal_token(&raw))
+            .bind(principal_id)
+            .execute(pool)
+            .await
+            .unwrap();
+            let grantor: Uuid = sqlx::query_scalar(
+                "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active' RETURNING id",
+            )
+            .bind(company_id)
+            .bind(format!("delegation-root-{name}"))
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                r#"INSERT INTO company_delegations
+                   (company_id,grantor,grantee,action_scope,expires_at,
+                    grantor_kind,grantor_id,grantee_kind,grantee_id)
+                   VALUES ($1,$2,$3,$4,now()+interval '1 hour',
+                           'company_agent',$5,'company_agent',$6)"#,
+            )
+            .bind(company_id)
+            .bind(format!("delegation-root-{name}"))
+            .bind(name)
+            .bind(crate::company_os::work_package_governance::SCOPE_TOOLS)
+            .bind(grantor)
+            .bind(principal_id)
+            .execute(pool)
+            .await
+            .unwrap();
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                raw.parse().unwrap(),
+            );
+            (
+                headers,
+                VerifiedMutationAdmission {
+                    company_id,
+                    actor: name.to_string(),
+                    platform_authority: false,
+                },
+            )
+        }
+
+        /// Version 1 is the imported `# v1` body; version 2 is a promoted,
+        /// trusted, enabled `# v2` body at declared version 1.0.0.
+        async fn seed_promoted_skill(pool: &PgPool, company_id: Uuid, slug: &str) -> Uuid {
+            let skill_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO company_skills(company_id,slug,name,description,body,skill_path,source) \
+                 VALUES($1,$2,'Skill','desc','# v1','skills/x.md','test') RETURNING id",
+            )
+            .bind(company_id)
+            .bind(slug)
+            .fetch_one(pool)
+            .await
+            .expect("seed skill");
+            sqlx::query(
+                r#"UPDATE company_skills
+                      SET body='# v2', version='1.0.0', lifecycle='promoted',
+                          required_tools=ARRAY['company_update_task'],
+                          permissions='[{"permission":"company_os:tasks","required":true}]'::jsonb,
+                          expected_artifacts='[{"kind":"report","required":true}]'::jsonb,
+                          eval_fixtures='[{"fixture_id":"f","prompt":"p","acceptance":{}}]'::jsonb,
+                          promotion_evidence='{"reviewer":"r","regression_command":"c"}'::jsonb,
+                          content_sha256=repeat('a',64),
+                          metadata='{"trust_state":"trusted","enabled":true,"reload_generation":3}'::jsonb
+                    WHERE id=$1"#,
+            )
+            .bind(skill_id)
+            .execute(pool)
+            .await
+            .expect("promote skill");
+            skill_id
+        }
+
+        fn restore_body(version_seq: i32, expected_version: &str) -> Json<SkillRestoreVersionBody> {
+            Json(SkillRestoreVersionBody {
+                version_seq,
+                expected_version: expected_version.into(),
+                reason: "roll back a bad edit".into(),
+            })
+        }
+
+        #[sqlx::test(migrations = "./migrations")]
+        async fn owner_restore_yields_a_disabled_candidate_attributed_to_the_actor(pool: PgPool) {
+            let company_id = seed_company(&pool, "skill-restore-owner").await;
+            let skill_id = seed_promoted_skill(&pool, company_id, "restorable").await;
+            let (headers, admission) =
+                seed_admission(&pool, company_id, "owner-restorer", "owner", None).await;
+            let state = ConsoleState::new(
+                std::path::PathBuf::from("/tmp/hsm-skill-restore-owner"),
+                Some(pool.clone()),
+            );
+
+            let Json(restored) = post_skill_restore_version(
+                State(state),
+                Path((company_id, "restorable".to_string())),
+                headers,
+                Extension(admission),
+                restore_body(1, "1.0.0"),
+            )
+            .await
+            .expect("an active human owner restores a retained version");
+            assert_eq!(restored["lifecycle"], json!("candidate"));
+            assert_eq!(restored["enabled"], json!(false));
+
+            let (body, version, lifecycle, evidence, metadata): (
+                String,
+                String,
+                String,
+                SqlxJson<Value>,
+                SqlxJson<Value>,
+            ) = sqlx::query_as(
+                "SELECT body,version,lifecycle,promotion_evidence,metadata FROM company_skills WHERE id=$1",
+            )
+            .bind(skill_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(body, "# v1", "the retained v1 bytes are restored");
+            assert_eq!(version, "0.0.0-imported");
+            assert_eq!(lifecycle, "candidate", "restore never re-promotes");
+            assert!(evidence.0.is_null(), "promotion evidence is cleared");
+            assert_eq!(metadata.0["trust_state"], json!("reviewed"));
+            assert_eq!(metadata.0["enabled"], json!(false));
+            assert_eq!(metadata.0["reload_generation"], json!(4));
+
+            // The restore is a NEW version row written under the route actor.
+            let (max_seq, actor, kind): (i32, String, String) = sqlx::query_as(
+                "SELECT version_seq,actor,change_kind FROM company_skill_versions WHERE skill_id=$1 ORDER BY version_seq DESC LIMIT 1",
+            )
+            .bind(skill_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(max_seq, 3, "history is appended, never rewritten");
+            assert_eq!(actor, "owner-restorer", "version actor is the route actor");
+            assert_eq!(kind, "lifecycle_changed");
+
+            let receipt: SqlxJson<Value> = sqlx::query_scalar(
+                "SELECT payload FROM governance_events WHERE company_id=$1 AND action='company_skill_version_restored' AND subject_id=$2",
+            )
+            .bind(company_id)
+            .bind(skill_id.to_string())
+            .fetch_one(&pool)
+            .await
+            .expect("restore receipt");
+            assert_eq!(receipt.0["from_version_seq"], json!(1));
+            assert_eq!(receipt.0["previous_content_sha256"], json!("a".repeat(64)));
+            assert_eq!(receipt.0["reason"], json!("roll back a bad edit"));
+            assert_eq!(receipt.0["body_sha256"].as_str().map(str::len), Some(64));
+        }
+
+        #[sqlx::test(migrations = "./migrations")]
+        async fn adapter_backed_admin_is_refused_and_receipted(pool: PgPool) {
+            let company_id = seed_company(&pool, "skill-restore-admin").await;
+            let skill_id = seed_promoted_skill(&pool, company_id, "guarded").await;
+            let (headers, admission) = seed_admission(
+                &pool,
+                company_id,
+                "model-admin",
+                "admin",
+                Some("claude_code"),
+            )
+            .await;
+            let state = ConsoleState::new(
+                std::path::PathBuf::from("/tmp/hsm-skill-restore-admin"),
+                Some(pool.clone()),
+            );
+
+            let refused = post_skill_restore_version(
+                State(state),
+                Path((company_id, "guarded".to_string())),
+                headers,
+                Extension(admission),
+                restore_body(1, "1.0.0"),
+            )
+            .await
+            .expect_err("a model-backed admin carries no owner authority");
+            assert_eq!(refused.0, StatusCode::FORBIDDEN);
+            assert_eq!(
+                refused.1 .0["reason_code"],
+                json!("member_reserved_owner_required")
+            );
+
+            let (body, lifecycle): (String, String) =
+                sqlx::query_as("SELECT body,lifecycle FROM company_skills WHERE id=$1")
+                    .bind(skill_id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!((body.as_str(), lifecycle.as_str()), ("# v2", "promoted"));
+            let receipts: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='company_skill_version_restore_refused' AND subject_id='guarded'",
+            )
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(receipts, 1, "the refusal must be ledgered");
+        }
+
+        #[sqlx::test(migrations = "./migrations")]
+        async fn version_without_a_retained_body_is_a_409_and_receipted(pool: PgPool) {
+            let company_id = seed_company(&pool, "skill-restore-no-body").await;
+            let skill_id = seed_promoted_skill(&pool, company_id, "unretained").await;
+            // Pre-retention history: a version row whose bytes were never kept.
+            sqlx::query(
+                r#"INSERT INTO company_skill_versions
+                   (company_id,skill_id,version_seq,declared_version,lifecycle,governance_class,
+                    content_sha256,body_sha256,change_kind,actor,snapshot)
+                   VALUES ($1,$2,99,'0.0.1','imported','read_only',
+                           '', repeat('f',64),'created','legacy','{}'::jsonb)"#,
+            )
+            .bind(company_id)
+            .bind(skill_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let (headers, admission) =
+                seed_admission(&pool, company_id, "owner-no-body", "owner", None).await;
+            let state = ConsoleState::new(
+                std::path::PathBuf::from("/tmp/hsm-skill-restore-no-body"),
+                Some(pool.clone()),
+            );
+
+            let refused = post_skill_restore_version(
+                State(state),
+                Path((company_id, "unretained".to_string())),
+                headers,
+                Extension(admission),
+                restore_body(99, "1.0.0"),
+            )
+            .await
+            .expect_err("an unretained body cannot be restored");
+            assert_eq!(refused.0, StatusCode::CONFLICT);
+            assert_eq!(
+                refused.1 .0["code"],
+                json!("skill_version_body_not_retained")
+            );
+            let lifecycle: String =
+                sqlx::query_scalar("SELECT lifecycle FROM company_skills WHERE id=$1")
+                    .bind(skill_id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(lifecycle, "promoted", "a refused restore changes nothing");
+            let receipts: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='company_skill_version_restore_refused' AND subject_id='unretained'",
+            )
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(receipts, 1, "the refusal must be ledgered");
+        }
     }
 }

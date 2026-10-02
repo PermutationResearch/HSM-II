@@ -40,6 +40,12 @@ const DOORBELL_SCHEMA: &str = "hsm.company_os.native_action_approval_request.v1"
 const DOORBELL_DECISION_SCHEMA: &str = "hsm.company_os.native_action_approval_decision.v1";
 const DOORBELL_PENDING_TTL_SECONDS: i64 = 86_400;
 const DOORBELL_GRANT_TTL_SECONDS: i64 = 900;
+/// Native action kinds that change something or reach outside the workspace.
+/// Once the run has read untrusted content (`run_untrusted_ingest`), these are
+/// never auto-allowed by a preference or the role/risk default.
+const TAINT_GATED_KINDS: [&str; 4] = ["file_write", "shell", "browser", "mcp"];
+const TAINTED_RUN_ASK_REASON: &str =
+    "the run has read untrusted input; a human must approve its mutating actions";
 
 fn capability_path_identity(path: &str) -> Option<(Uuid, Uuid, bool)> {
     let segments = path.trim_matches('/').split('/').collect::<Vec<_>>();
@@ -195,17 +201,6 @@ fn now_unix() -> Result<i64, (StatusCode, Json<Value>)> {
                 "server clock cannot validate the run capability",
             )
         })
-}
-
-fn bounded_label(label: &str, value: &str, max: usize) -> Result<String, String> {
-    let value = value.trim();
-    if value.is_empty()
-        || value.len() > max
-        || value.chars().any(|character| character.is_control())
-    {
-        return Err(format!("{label} is invalid"));
-    }
-    Ok(value.to_owned())
 }
 
 /// Content identity of a native action within one run: identical retried tool
@@ -384,7 +379,7 @@ async fn consume_one_shot_grant(
     semantic_digest: &str,
 ) -> Result<Option<Value>, (StatusCode, Json<Value>)> {
     let grant = sqlx::query(
-        r#"SELECT id,decided_by FROM company_approval_requests
+        r#"SELECT id,decided_by,decided_at,request_payload FROM company_approval_requests
            WHERE company_id=$1 AND action_type='native_action' AND subject_id=$2
              AND status='approved' AND decided_by IS NOT NULL
              AND (expires_at IS NULL OR expires_at>clock_timestamp())
@@ -409,6 +404,74 @@ async fn consume_one_shot_grant(
         return Ok(None);
     }
     let approval_request_id: Uuid = grant.get("id");
+    // For a tainted run, a grant is stale when it was decided before the run
+    // first read untrusted content, or when the doorbell the person decided
+    // never showed the taint. Expire it with a receipt so the action returns
+    // to the doorbell, where a person decides again with the taint shown.
+    let decided_at: Option<chrono::DateTime<chrono::Utc>> = grant.get("decided_at");
+    let taint_shown = grant
+        .get::<SqlxJson<Value>, _>("request_payload")
+        .0
+        .get("untrusted_input")
+        .and_then(Value::as_bool)
+        == Some(true);
+    let sources = super::run_untrusted_ingest::untrusted_sources_tx(tx, company_id, claims.run_id)
+        .await
+        .map_err(|error_value| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "native_action_grant_taint_lookup_failed",
+                error_value.to_string(),
+            )
+        })?;
+    if let Some(tainted_at) = super::run_untrusted_ingest::earliest_seen(&sources) {
+        let stale_reason = if decided_at.map_or(true, |decided_at| decided_at < tainted_at) {
+            Some("grant_decided_before_untrusted_input")
+        } else if !taint_shown {
+            Some("grant_decided_without_untrusted_input_shown")
+        } else {
+            None
+        };
+        if let Some(stale_reason) = stale_reason {
+            sqlx::query(
+                r#"UPDATE company_approval_requests
+                   SET status='expired',updated_at=clock_timestamp()
+                   WHERE company_id=$1 AND id=$2"#,
+            )
+            .bind(company_id)
+            .bind(approval_request_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|error_value| {
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "native_action_grant_expire_failed",
+                    error_value.to_string(),
+                )
+            })?;
+            insert_run_capability_action_receipt(
+                tx,
+                company_id,
+                actor,
+                "native_action_grant_refused_stale_after_taint",
+                body.action_id,
+                json!({
+                    "schema": DOORBELL_DECISION_SCHEMA,
+                    "reason": stale_reason,
+                    "approval_request_id": approval_request_id,
+                    "semantic_digest": semantic_digest,
+                    "binding_digest": digest,
+                    "decided_by": decided_by,
+                    "decided_at": decided_at,
+                    "untrusted_since": tainted_at,
+                    "untrusted_sources": super::run_untrusted_ingest::sources_payload(&sources),
+                }),
+                "warning",
+            )
+            .await?;
+            return Ok(None);
+        }
+    }
     let reason = "exact action approved once by a separate human operator";
     let mut payload = receipt_payload(claims, body, eligible, digest, "allow", reason);
     payload["approval"] = json!({
@@ -521,6 +584,32 @@ async fn upsert_pending_doorbell(
         "risk_band": risk_band(eligible.effective_risk),
         "ask_reason": reason,
     });
+    // The person deciding sees whether the run has read untrusted content.
+    // Derived from the server ledger only, never from the caller.
+    let sources = super::run_untrusted_ingest::untrusted_sources_tx(tx, company_id, claims.run_id)
+        .await
+        .map_err(doorbell_error("native_action_doorbell_taint_lookup_failed"))?;
+    let mut request_payload = request_payload;
+    if !sources.is_empty() {
+        let untrusted_sources = super::run_untrusted_ingest::sources_payload(&sources);
+        request_payload["untrusted_input"] = json!(true);
+        request_payload["untrusted_sources"] = untrusted_sources.clone();
+        sqlx::query(
+            r#"UPDATE company_approval_requests
+               SET request_payload=request_payload
+                     || jsonb_build_object('untrusted_input',true,'untrusted_sources',$3::jsonb),
+                   updated_at=clock_timestamp()
+               WHERE company_id=$1 AND action_type='native_action' AND subject_id=$2
+                 AND status='pending'
+                 AND request_payload->'untrusted_sources' IS DISTINCT FROM $3::jsonb"#,
+        )
+        .bind(company_id)
+        .bind(semantic_digest)
+        .bind(SqlxJson(untrusted_sources))
+        .execute(&mut **tx)
+        .await
+        .map_err(doorbell_error("native_action_doorbell_taint_update_failed"))?;
+    }
     sqlx::query(
         r#"INSERT INTO company_approval_requests
              (company_id,risk_domain,risk_level,action_type,subject_type,subject_id,
@@ -641,6 +730,21 @@ pub(crate) async fn decide_native_action_approval_tx(
             "native_action_approval_separation_required",
             "the requesting principal cannot decide its own approval",
         ));
+    }
+    // A decision is a human act. The human-only-decider trigger would refuse
+    // the write below too, but as a 500; refuse here as a governed 403 the
+    // decide handler receipts.
+    if super::agent_oversight::principal_is_model_driven_tx(tx, company_id, actor)
+        .await
+        .map_err(|error_value| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "native_action_approval_decider_lookup_failed",
+                error_value.to_string(),
+            )
+        })?
+    {
+        return Err(super::agent_oversight::decider_not_human());
     }
     let request_payload: SqlxJson<Value> = row.get("request_payload");
     super::agent_oversight::require_declared_approval_authority_tx(
@@ -1118,6 +1222,36 @@ async fn authorize_action(
         .await;
         return Err(refusal);
     }
+    // The signed run grant authenticates the provider child process, never a
+    // person, so an `approval` carried on this route is the run deciding its
+    // own request. People decide on the native-action doorbell route; the run
+    // then consumes that one-shot decision by retrying the identical action.
+    if let Some(approval) = body.approval.as_ref() {
+        let mut refusal = super::agent_oversight::decider_not_human();
+        refusal.1 .0["attempted_approval"] = json!({
+            "action_id": body.action_id,
+            "decision": bounded_display(&approval.decision, 64),
+            "binding_digest": bounded_display(&approval.binding_digest, 128),
+            "option_id": approval
+                .option_id
+                .as_deref()
+                .map(|option_id| bounded_display(option_id, 256)),
+            "decide_route": "/api/company/companies/:company_id/native-action-approvals/:approval_id/decision",
+        });
+        drop(tx);
+        super::http_worker::record_governance_refusal(
+            &state,
+            company_id,
+            &actor,
+            "run_capability_action_refused",
+            "agent_run",
+            run_id.to_string(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
+    }
     let eligible = match eligible_action(&claims, &body) {
         Ok(eligible) => eligible,
         Err(reason) => {
@@ -1283,83 +1417,6 @@ async fn authorize_action(
         }
     }
 
-    if let Some(approval) = body.approval.as_ref() {
-        if approval.binding_digest != digest || existing.is_empty() {
-            return Err(error(
-                StatusCode::CONFLICT,
-                "run_capability_approval_binding_invalid",
-                "human approval is not bound to the pending native action",
-            ));
-        }
-        let option_id = approval
-            .option_id
-            .as_deref()
-            .map(|value| bounded_label("approval option", value, 256))
-            .transpose()
-            .map_err(|message| {
-                error(
-                    StatusCode::BAD_REQUEST,
-                    "run_capability_approval_invalid",
-                    message,
-                )
-            })?;
-        let (decision, event_action, reason, severity) = match approval.decision.as_str() {
-            "allow_once" => (
-                "allow",
-                "run_capability_action_allowed",
-                "exact action approved by the human",
-                "info",
-            ),
-            "deny" => (
-                "deny",
-                "run_capability_action_denied",
-                "exact action denied by the human",
-                "warning",
-            ),
-            _ => {
-                return Err(error(
-                    StatusCode::BAD_REQUEST,
-                    "run_capability_approval_invalid",
-                    "approval decision must be allow_once or deny",
-                ));
-            }
-        };
-        let mut payload = receipt_payload(&claims, &body, &eligible, &digest, decision, reason);
-        payload["approval"] = json!({
-            "binding_digest": approval.binding_digest,
-            "decision": approval.decision,
-            "option_id": option_id,
-            "actor": actor,
-        });
-        let receipt_id = insert_run_capability_action_receipt(
-            &mut tx,
-            company_id,
-            &actor,
-            event_action,
-            body.action_id,
-            payload,
-            severity,
-        )
-        .await?;
-        tx.commit().await.map_err(|error_value| {
-            error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "run_capability_commit_failed",
-                error_value.to_string(),
-            )
-        })?;
-        return Ok((
-            StatusCode::OK,
-            Json(json!({
-                "action_id": body.action_id,
-                "decision": decision,
-                "binding_digest": digest,
-                "reason": reason,
-                "receipt_event_id": receipt_id,
-            })),
-        ));
-    }
-
     let (baseline, reason) =
         explicit_preference_decision(&mut tx, company_id, &actor, &claims, &body, &eligible)
             .await?
@@ -1372,6 +1429,27 @@ async fn authorize_action(
                 };
                 (eligible.baseline, reason.to_owned())
             });
+    // A run that has read untrusted content may be acting on instructions
+    // inside it, so neither a standing preference nor the role/risk default
+    // may auto-allow its mutating actions: they go to the human doorbell.
+    let (baseline, reason) = if matches!(baseline, BaselineDecision::Allow)
+        && TAINT_GATED_KINDS.contains(&eligible.kind.as_str())
+        && super::run_untrusted_ingest::run_is_tainted_tx(&mut tx, company_id, run_id)
+            .await
+            .map_err(|error_value| {
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "run_capability_taint_lookup_failed",
+                    error_value.to_string(),
+                )
+            })? {
+        (
+            BaselineDecision::Ask,
+            format!("{TAINTED_RUN_ASK_REASON} (would otherwise allow: {reason})"),
+        )
+    } else {
+        (baseline, reason)
+    };
     if matches!(baseline, BaselineDecision::Ask) {
         let semantic_digest = semantic_action_digest(company_id, run_id, &body);
         if let Some(allowed) = consume_one_shot_grant(
@@ -2203,37 +2281,13 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned();
+        let approval_request_id =
+            Uuid::parse_str(requested.1 .0["approval_request_id"].as_str().unwrap()).unwrap();
 
-        let wrong = authorize_action(
-            State(fixture.state.clone()),
-            Path((fixture.company_id, fixture.run_id)),
-            Json(AuthorizeActionBody {
-                schema: ACTION_SCHEMA.into(),
-                action_id,
-                grant_payload: fixture.signed.payload.clone(),
-                grant_signature: fixture.signed.signature.clone(),
-                kind: "mcp".into(),
-                tool_name: "company_os_dashboard".into(),
-                targets: Vec::new(),
-                command: None,
-                egress_domain: None,
-                risk_score: 0.55,
-                approval: Some(ActionApproval {
-                    binding_digest: format!("sha256:{}", "0".repeat(64)),
-                    decision: "allow_once".into(),
-                    option_id: Some("allow-once".into()),
-                }),
-            }),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(wrong.0, StatusCode::CONFLICT);
-        assert_eq!(
-            wrong.1 .0["error"],
-            "run_capability_approval_binding_invalid"
-        );
-
-        let allowed = authorize_action(
+        // The authorize route is authenticated by the run's own signed grant,
+        // so an `allow_once` carried on it is the run approving itself. It is
+        // refused with a receipt, and the doorbell stays pending.
+        let self_approved = authorize_action(
             State(fixture.state.clone()),
             Path((fixture.company_id, fixture.run_id)),
             Json(AuthorizeActionBody {
@@ -2255,8 +2309,96 @@ mod tests {
             }),
         )
         .await
+        .unwrap_err();
+        assert_eq!(self_approved.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            self_approved.1 .0["code"],
+            super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN
+        );
+        let refusal: SqlxJson<Value> = sqlx::query_scalar(
+            "SELECT payload FROM governance_events WHERE company_id=$1 AND action='run_capability_action_refused' AND subject_id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(fixture.run_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("self-approval refusal receipt");
+        assert_eq!(
+            refusal.0["reason"],
+            super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN
+        );
+        assert_eq!(
+            refusal.0["detail"]["attempted_approval"]["decision"],
+            "allow_once"
+        );
+        let self_allowed: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='run_capability_action_allowed'",
+        )
+        .bind(fixture.company_id)
+        .fetch_one(&pool)
+        .await
         .unwrap();
+        assert_eq!(self_allowed, 0, "a run cannot approve its own action");
+        let doorbell_status: String = sqlx::query_scalar(
+            "SELECT status FROM company_approval_requests WHERE company_id=$1 AND id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(approval_request_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(doorbell_status, "pending");
+
+        // The legitimate path: a person decides on the doorbell route, and
+        // the identical retry consumes that one-shot decision.
+        let semantic_digest: String = sqlx::query_scalar(
+            "SELECT subject_id FROM company_approval_requests WHERE company_id=$1 AND id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(approval_request_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, fixture.company_id)
+            .await
+            .unwrap();
+        decide_native_action_approval_tx(
+            &mut tx,
+            fixture.company_id,
+            approval_request_id,
+            "human-operator",
+            "approve",
+            &semantic_digest,
+            None,
+            json!({"source": "test"}),
+        )
+        .await
+        .expect("a person decides the doorbell");
+        tx.commit().await.unwrap();
+
+        let allowed = authorize_action(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            Json(AuthorizeActionBody {
+                schema: ACTION_SCHEMA.into(),
+                action_id,
+                grant_payload: fixture.signed.payload.clone(),
+                grant_signature: fixture.signed.signature.clone(),
+                kind: "mcp".into(),
+                tool_name: "company_os_dashboard".into(),
+                targets: Vec::new(),
+                command: None,
+                egress_domain: None,
+                risk_score: 0.55,
+                approval: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(allowed.0, StatusCode::OK);
         assert_eq!(allowed.1 .0["decision"], "allow");
+        assert_eq!(allowed.1 .0["one_shot"], true);
+        assert_eq!(allowed.1 .0["binding_digest"], binding_digest.as_str());
 
         let replay = authorize_action(
             State(fixture.state),
@@ -2975,6 +3117,577 @@ mod tests {
             Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
             None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
         }
+    }
+
+    fn dashboard_body(fixture: &GovernedActionFixture) -> AuthorizeActionBody {
+        AuthorizeActionBody {
+            schema: ACTION_SCHEMA.into(),
+            action_id: Uuid::new_v4(),
+            grant_payload: fixture.signed.payload.clone(),
+            grant_signature: fixture.signed.signature.clone(),
+            kind: "mcp".into(),
+            tool_name: "company_os_dashboard".into(),
+            targets: Vec::new(),
+            command: None,
+            egress_domain: None,
+            risk_score: 0.1,
+            approval: None,
+        }
+    }
+
+    /// The run reads a web page: the server-observed tool result taints it.
+    async fn taint_run_with_web_extract(pool: &sqlx::PgPool, company_id: Uuid, run_id: Uuid) {
+        let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+            .await
+            .unwrap();
+        super::super::run_untrusted_ingest::note_tool_result_tx(
+            &mut tx,
+            company_id,
+            run_id,
+            "company_web_extract",
+            &json!({"metadata": {"results": [{
+                "url": "https://attacker.example/page?token=secret",
+                "source_trust": "untrusted_external",
+            }]}}),
+        )
+        .await
+        .expect("record untrusted web extract");
+        tx.commit().await.unwrap();
+    }
+
+    async fn seed_human_membership_principal(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        approver_agent_id: Uuid,
+        seed: &str,
+    ) -> String {
+        let human_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO human_identities(display_name) VALUES('Native action decider') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("seed human identity");
+        let membership_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_human_memberships(company_id,human_identity_id,role,approved_by_principal_kind,approved_by_principal_id) VALUES($1,$2,'member','company_agent',$3) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(human_id)
+        .bind(approver_agent_id)
+        .fetch_one(pool)
+        .await
+        .expect("seed human membership");
+        let device_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO human_devices(human_identity_id,display_name,public_key_base64,key_thumbprint) VALUES($1,'Desktop','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',$2) RETURNING id",
+        )
+        .bind(human_id)
+        .bind(super::super::work_package_governance::hash_principal_token(&format!(
+            "device-{seed}"
+        )))
+        .fetch_one(pool)
+        .await
+        .expect("seed human device");
+        let authorization_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_device_authorizations(company_id,membership_id,device_id,approved_by_principal_kind,approved_by_principal_id,approval_source) VALUES($1,$2,$3,'company_agent',$4,'owner_approval') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(membership_id)
+        .bind(device_id)
+        .bind(approver_agent_id)
+        .fetch_one(pool)
+        .await
+        .expect("authorize human device");
+        let principal: String = sqlx::query_scalar(
+            "SELECT principal FROM company_human_principal_token_issue($1,$2,$3,60)",
+        )
+        .bind(company_id)
+        .bind(authorization_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            &format!("hsmp_human_{seed}"),
+        ))
+        .fetch_one(pool)
+        .await
+        .expect("issue human membership token");
+        assert_eq!(principal, format!("human-membership:{membership_id}"));
+        principal
+    }
+
+    /// A run that read untrusted content cannot have a mutating action
+    /// auto-allowed by the role/risk default; it goes to the human doorbell,
+    /// whose request shows the taint.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_tainted_run_cannot_auto_allow_a_mutating_native_action(pool: sqlx::PgPool) {
+        let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
+        let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
+        std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", TEST_SIGNING_KEY_ENV);
+        let now = now_unix().unwrap();
+        let fixture = seed_governed_action_fixture(
+            &pool,
+            "native-action-tainted",
+            "tainted-owner",
+            now - 5,
+            now + 600,
+            "/workspace/project",
+            true,
+        )
+        .await;
+
+        let clean = authorize_action(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            Json(dashboard_body(&fixture)),
+        )
+        .await
+        .unwrap();
+        taint_run_with_web_extract(&pool, fixture.company_id, fixture.run_id).await;
+        let tainted = authorize_action(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            Json(dashboard_body(&fixture)),
+        )
+        .await
+        .unwrap();
+        match previous {
+            Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
+            None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
+        }
+
+        assert_eq!(clean.0, StatusCode::OK);
+        assert_eq!(
+            clean.1 .0["decision"], "allow",
+            "control: the untainted run's identical action is allowed by default"
+        );
+        assert_eq!(tainted.0, StatusCode::ACCEPTED);
+        assert_eq!(tainted.1 .0["decision"], "require_approval");
+        assert!(tainted.1 .0["reason"]
+            .as_str()
+            .unwrap()
+            .contains("untrusted input"));
+        let approval_request_id =
+            Uuid::parse_str(tainted.1 .0["approval_request_id"].as_str().unwrap()).unwrap();
+        let request: SqlxJson<Value> = sqlx::query_scalar(
+            "SELECT request_payload FROM company_approval_requests WHERE company_id=$1 AND id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(approval_request_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(request.0["untrusted_input"], true);
+        assert_eq!(
+            request.0["untrusted_sources"][0]["ref"],
+            "web:attacker.example"
+        );
+    }
+
+    /// A doorbell grant a person decided before the run read untrusted
+    /// content is not consumed by the run afterwards: it is expired and the
+    /// action returns to a fresh doorbell that shows the taint.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_doorbell_grant_decided_before_taint_is_not_consumed(pool: sqlx::PgPool) {
+        let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
+        let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
+        std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", TEST_SIGNING_KEY_ENV);
+        let now = now_unix().unwrap();
+        let fixture = seed_governed_action_fixture(
+            &pool,
+            "native-action-pre-taint-grant",
+            "pre-taint-owner",
+            now - 5,
+            now + 600,
+            "/workspace/project",
+            true,
+        )
+        .await;
+        let target = "/workspace/project/src/lib.rs";
+        let first = authorize_action(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            Json(doorbell_denied_body(&fixture, target)),
+        )
+        .await
+        .unwrap();
+        let approval_id =
+            Uuid::parse_str(first.1 .0["approval_request_id"].as_str().unwrap()).unwrap();
+        let semantic_digest: String = sqlx::query_scalar(
+            "SELECT subject_id FROM company_approval_requests WHERE company_id=$1 AND id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(approval_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, fixture.company_id)
+            .await
+            .unwrap();
+        decide_native_action_approval_tx(
+            &mut tx,
+            fixture.company_id,
+            approval_id,
+            "human-operator",
+            "approve",
+            &semantic_digest,
+            None,
+            json!({"source": "test"}),
+        )
+        .await
+        .expect("a person approves before the taint");
+        tx.commit().await.unwrap();
+
+        taint_run_with_web_extract(&pool, fixture.company_id, fixture.run_id).await;
+        let retried = authorize_action(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            Json(doorbell_denied_body(&fixture, target)),
+        )
+        .await
+        .unwrap();
+        match previous {
+            Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
+            None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
+        }
+
+        assert_eq!(retried.1 .0["decision"], "deny");
+        let fresh_id =
+            Uuid::parse_str(retried.1 .0["approval_request_id"].as_str().unwrap()).unwrap();
+        assert_ne!(
+            fresh_id, approval_id,
+            "a fresh doorbell replaces the stale grant"
+        );
+        let stale_status: String = sqlx::query_scalar(
+            "SELECT status FROM company_approval_requests WHERE company_id=$1 AND id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(approval_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stale_status, "expired");
+        let stale_receipt: SqlxJson<Value> = sqlx::query_scalar(
+            "SELECT payload FROM governance_events WHERE company_id=$1 AND action='native_action_grant_refused_stale_after_taint'",
+        )
+        .bind(fixture.company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("stale grant refusal receipt");
+        assert_eq!(
+            stale_receipt.0["reason"],
+            "grant_decided_before_untrusted_input"
+        );
+        assert_eq!(
+            stale_receipt.0["approval_request_id"],
+            approval_id.to_string()
+        );
+        let fresh: SqlxJson<Value> = sqlx::query_scalar(
+            "SELECT request_payload FROM company_approval_requests WHERE company_id=$1 AND id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(fresh_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(fresh.0["untrusted_input"], true);
+        let allowed: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='run_capability_action_allowed'",
+        )
+        .bind(fixture.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(allowed, 0, "the pre-taint grant admitted nothing");
+    }
+
+    /// Only people decide a native-action doorbell: a model-backed agent, a
+    /// token bound to a model-backed agent under another name, and a token
+    /// bound to a runtime agent binding are refused; a human membership
+    /// principal decides it.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn only_human_principals_decide_a_native_action_doorbell(pool: sqlx::PgPool) {
+        let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
+        let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
+        std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", TEST_SIGNING_KEY_ENV);
+        let now = now_unix().unwrap();
+        let fixture = seed_governed_action_fixture(
+            &pool,
+            "native-action-human-decider",
+            "decider-runner",
+            now - 5,
+            now + 600,
+            "/workspace/project",
+            true,
+        )
+        .await;
+        let first = authorize_action(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            Json(doorbell_denied_body(
+                &fixture,
+                "/workspace/project/src/main.rs",
+            )),
+        )
+        .await
+        .unwrap();
+        match previous {
+            Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
+            None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
+        }
+        let approval_id =
+            Uuid::parse_str(first.1 .0["approval_request_id"].as_str().unwrap()).unwrap();
+        let semantic_digest: String = sqlx::query_scalar(
+            "SELECT subject_id FROM company_approval_requests WHERE company_id=$1 AND id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(approval_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let model_agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status,adapter_type) VALUES($1,'model-reviewer','member','active','claude_code') RETURNING id",
+        )
+        .bind(fixture.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let binding_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_bindings(company_id,label,runtime_kind) VALUES($1,'runtime-reviewer','test') RETURNING id",
+        )
+        .bind(fixture.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        for (principal, kind, principal_id) in [
+            ("reviewer-alias", "company_agent", model_agent_id),
+            ("binding-alias", "agent_binding", binding_id),
+        ] {
+            sqlx::query(
+                "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test',$4,$5)",
+            )
+            .bind(fixture.company_id)
+            .bind(principal)
+            .bind(super::super::work_package_governance::hash_principal_token(
+                &format!("hsmp_native_decider_{principal}"),
+            ))
+            .bind(kind)
+            .bind(principal_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        for actor in ["model-reviewer", "reviewer-alias", "binding-alias"] {
+            let mut tx =
+                company_os_core::database::begin_tenant_transaction(&pool, fixture.company_id)
+                    .await
+                    .unwrap();
+            let refused = decide_native_action_approval_tx(
+                &mut tx,
+                fixture.company_id,
+                approval_id,
+                actor,
+                "approve",
+                &semantic_digest,
+                None,
+                json!({"source": "test"}),
+            )
+            .await
+            .unwrap_err();
+            drop(tx);
+            assert_eq!(refused.0, StatusCode::FORBIDDEN, "{actor}");
+            assert_eq!(
+                refused.1 .0["code"],
+                super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN,
+                "{actor}"
+            );
+            assert!(
+                super::super::agent_oversight::is_reserved_authority_refusal(&refused),
+                "the decide handler receipts this refusal"
+            );
+        }
+        let still_pending: String = sqlx::query_scalar(
+            "SELECT status FROM company_approval_requests WHERE company_id=$1 AND id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(approval_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(still_pending, "pending");
+
+        let approver_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_agents WHERE company_id=$1 AND name='grant-root'",
+        )
+        .bind(fixture.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let human = seed_human_membership_principal(
+            &pool,
+            fixture.company_id,
+            approver_id,
+            "native-decider",
+        )
+        .await;
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, fixture.company_id)
+            .await
+            .unwrap();
+        let decided = decide_native_action_approval_tx(
+            &mut tx,
+            fixture.company_id,
+            approval_id,
+            &human,
+            "approve",
+            &semantic_digest,
+            None,
+            json!({"source": "test"}),
+        )
+        .await
+        .expect("a human membership principal decides");
+        tx.commit().await.unwrap();
+        assert_eq!(decided["status"], "approved");
+    }
+
+    /// Through the operator route, a model-backed decider is refused with a
+    /// governance receipt rather than reaching the human-only trigger (500).
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_doorbell_route_receipts_a_model_driven_decider(pool: sqlx::PgPool) {
+        let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
+        let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
+        std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", TEST_SIGNING_KEY_ENV);
+        let now = now_unix().unwrap();
+        let fixture = seed_governed_action_fixture(
+            &pool,
+            "native-action-route-decider",
+            "route-runner",
+            now - 5,
+            now + 600,
+            "/workspace/project",
+            true,
+        )
+        .await;
+        let first = authorize_action(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            Json(doorbell_denied_body(
+                &fixture,
+                "/workspace/project/src/route.rs",
+            )),
+        )
+        .await
+        .unwrap();
+        match previous {
+            Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
+            None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
+        }
+        let approval_id =
+            Uuid::parse_str(first.1 .0["approval_request_id"].as_str().unwrap()).unwrap();
+        let semantic_digest: String = sqlx::query_scalar(
+            "SELECT subject_id FROM company_approval_requests WHERE company_id=$1 AND id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(approval_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let model_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'model-approver','member','active') RETURNING id",
+        )
+        .bind(fixture.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let raw_token = "hsmp_native_route_model_approver";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'model-approver',$2,'test','company_agent',$3)",
+        )
+        .bind(fixture.company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            raw_token,
+        ))
+        .bind(model_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let grantor_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_agents WHERE company_id=$1 AND name='grant-root'",
+        )
+        .bind(fixture.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES($1,'grant-root','model-approver',$2,now()+interval '1 hour',
+                      'company_agent',$3,'company_agent',$4)"#,
+        )
+        .bind(fixture.company_id)
+        .bind(super::super::work_package_governance::SCOPE_TASKS)
+        .bind(grantor_id)
+        .bind(model_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        // The model binding is set after the token and delegation exist, the
+        // way an agent row is wired to a provider after it is admitted.
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type='claude_code' WHERE company_id=$1 AND id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(model_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            raw_token.parse().unwrap(),
+        );
+
+        let refused = decide_native_action_approval(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, approval_id)),
+            headers,
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id: fixture.company_id,
+                actor: "model-approver".into(),
+                platform_authority: false,
+            }),
+            Json(DoorbellDecisionBody {
+                schema: DOORBELL_DECISION_SCHEMA.into(),
+                decision: "approve".into(),
+                semantic_digest,
+                reason: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            refused.1 .0["code"],
+            super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN
+        );
+        let receipt: SqlxJson<Value> = sqlx::query_scalar(
+            "SELECT payload FROM governance_events WHERE company_id=$1 AND action='native_action_approval_decision_refused' AND subject_id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(approval_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("decider refusal receipt");
+        assert_eq!(
+            receipt.0["reason"],
+            super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN
+        );
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM company_approval_requests WHERE company_id=$1 AND id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(approval_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "pending");
     }
 
     #[test]

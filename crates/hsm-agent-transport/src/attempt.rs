@@ -336,6 +336,22 @@ impl TraceContext {
     }
 }
 
+/// Which tool, if any, the model is asked to call. Adapters map this onto
+/// their wire format; a provider without the control falls back to `Auto`.
+/// The executor requests `Auto` unless a host policy says otherwise.
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub enum ToolChoice {
+    /// The model decides whether to call a tool.
+    #[default]
+    Auto,
+    /// The model must call some tool.
+    Required,
+    /// The model must not call a tool.
+    None,
+    /// The model must call this named tool.
+    Named(String),
+}
+
 /// One dispatch attempt travelling through the Tower stack.
 ///
 /// Cloneable because `tower::retry` retains a clone for the next attempt; the
@@ -351,6 +367,8 @@ pub struct ProviderAttempt {
     pub detached_call_ids: Vec<String>,
     /// Model-visible function definitions for this call.
     pub tools: Vec<ToolDefinition>,
+    /// Requested tool-choice mode. Only meaningful when `tools` is non-empty.
+    pub tool_choice: ToolChoice,
     /// Trusted recovery capability selected by the executor. The journal
     /// persists this exact value so retry authority and recovery evidence
     /// cannot be configured independently.

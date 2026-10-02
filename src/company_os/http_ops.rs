@@ -13,8 +13,8 @@ pub(super) fn router() -> Router<ConsoleState> {
     Router::new()
         .route("/api/company/runtime/activity", get(get_runtime_activity))
         .route(
-            "/api/company/runtime/events/stream",
-            get(stream_runtime_events),
+            "/api/company/companies/:company_id/runtime/events/stream",
+            get(stream_company_runtime_events),
         )
         .route(
             "/api/company/runtime/portability-matrix",
@@ -98,7 +98,10 @@ fn configured_company_api_transport_token() -> Option<String> {
         })
 }
 
-fn require_company_api_transport(headers: &HeaderMap, path: &str) -> Result<(), StatusCode> {
+pub(super) fn require_company_api_transport(
+    headers: &HeaderMap,
+    path: &str,
+) -> Result<(), StatusCode> {
     let explicit_test_no_auth = [
         "HSM_COMPANY_API_ALLOW_NO_AUTH",
         "HSM_COMPANY_OS_TEST_ALLOW_NO_AUTH",
@@ -583,6 +586,28 @@ async fn revalidate_mutation_principal_tx(
     Ok((actor, governance))
 }
 
+fn mutation_path_is_membership_self_service(path: &str) -> bool {
+    path.contains("/human-access/") || path.starts_with("/api/company/cli-auth/")
+}
+
+/// True when the token authenticates a human membership whose role is viewer.
+async fn principal_token_is_viewer_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    principal_token_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS(
+             SELECT 1 FROM company_principal_tokens token
+               JOIN company_human_memberships membership
+                 ON membership.company_id=token.company_id AND membership.id=token.principal_id
+              WHERE token.id=$1 AND token.principal_kind='human_membership'
+                AND membership.role='viewer')"#,
+    )
+    .bind(principal_token_id)
+    .fetch_one(&mut **tx)
+    .await
+}
+
 fn is_company_mutation(method: &Method, path: &str) -> bool {
     matches!(
         *method,
@@ -706,6 +731,11 @@ use super::work_package_governance::{
 };
 
 const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
+    // First: an external_ref is caller-chosen text and must never select
+    // another route family's scope (e.g. a ref containing "tool-call-approvals").
+    MutationScopeRule::contains("/external-records/", SCOPE_TASKS),
+    MutationScopeRule::contains("/process-definitions", SCOPE_TASKS),
+    MutationScopeRule::contains("/process-instances", SCOPE_TASKS),
     MutationScopeRule::exact("/api/company/telemetry/v1/ingest", SCOPE_ANY),
     MutationScopeRule::exact("/api/company/connectors/presets", SCOPE_ANY),
     MutationScopeRule::prefix("/api/company/contracts/versions", SCOPE_ANY),
@@ -919,6 +949,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/gateway/outbox", SCOPE_TOOLS),
     MutationScopeRule::contains("/native-action-approvals", SCOPE_TASKS),
     MutationScopeRule::contains("/tool-call-approvals", SCOPE_TOOLS),
+    MutationScopeRule::contains("/external-effect-approvals", SCOPE_TOOLS),
     MutationScopeRule::contains("/cli-auth/", SCOPE_POLICY),
     // Human-access routes are a specialised identity lane like `/cli-auth/`:
     // the handler authenticates a server-held device key (and mints principal
@@ -1084,6 +1115,14 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::method_template(
         "POST",
         "/api/company/companies/*/company-skills/*/lifecycle",
+    ),
+    // Restore-version owns one tenant transaction: SCOPE_TOOLS lock, exact
+    // admission revalidation, active-human-owner check, the candidate-only
+    // restore write (the version trigger attributes it to the actor), and the
+    // governance receipt.
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/company-skills/*/restore-version",
     ),
     MutationRoutePattern::template("/api/company/companies/*/shared-packages/publish"),
     MutationRoutePattern::template("/api/company/companies/*/shared-packages/*/install"),
@@ -1817,6 +1856,18 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // The tool-call approval decision: SCOPE_TOOLS lock and revalidation, then
     // the decision and its governed receipt, in one transaction.
     MutationRoutePattern::template("/api/company/companies/*/tool-call-approvals/decision"),
+    // An external service's request for one exact effect: SCOPE_TOOLS lock and
+    // revalidation, then grant consumption or a pending request, one
+    // transaction. The decision stays on the route above.
+    MutationRoutePattern::template("/api/company/companies/*/external-effect-approvals"),
+    // External records upsert: SCOPE_TASKS lock and revalidation, then the DML
+    // and its governed receipt, one transaction.
+    MutationRoutePattern::method_template("PUT", "/api/company/companies/*/external-records/*/*"),
+    // Process definitions and instances: SCOPE_TASKS lock and revalidation
+    // with their DML and receipts in one transaction.
+    MutationRoutePattern::template("/api/company/companies/*/process-definitions"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/process-instances"),
+    MutationRoutePattern::template("/api/company/companies/*/process-instances/*/cancel"),
     // The provider-neutral runtime_event.v2 append: SCOPE_TASKS lock and
     // revalidation ahead of the validated envelope insert.
     MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/execution-events/v2"),
@@ -2339,6 +2390,23 @@ async fn admit_company_mutation_guard(
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "principal token identity changed during admission" })),
+        ));
+    }
+    // A viewer (board member, investor, auditor) reads; it never mutates.
+    // Enforced here, once, rather than by each resolver remembering to leave
+    // `viewer` out of its role list. Membership self-service (invitations,
+    // devices, CLI sessions) keeps its own role checks.
+    if !mutation_path_is_membership_self_service(path)
+        && principal_token_is_viewer_tx(&mut tx, principal_token_id)
+            .await
+            .map_err(|error| db_err("mutation admission", error))?
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "a viewer membership is read-only and cannot change company state",
+                "code": "viewer_read_only",
+            })),
         ));
     }
     let governance = super::work_package_governance::governance_context_preflight_tx(
@@ -2971,6 +3039,28 @@ async fn automation_tick(pool: &PgPool, state: &ConsoleState) -> Result<(), sqlx
             "leaseless-run reconciliation failed: {e}"
         ),
     }
+    // Seal ledger rows committed since the last tick onto each company's
+    // journal chain and sign checkpoints over the new heads. Fail-soft: pending
+    // digests stay queued for the next tick.
+    super::company_journal::seal_pending_companies(pool).await;
+    match super::interrupted_effects::reconcile_interrupted_prepared_effects(
+        pool,
+        super::interrupted_effects::INTERRUPTED_EFFECT_STALE_SECONDS,
+        20,
+    )
+    .await
+    {
+        Ok(0) => {}
+        Ok(reconciled) => tracing::warn!(
+            target: "hsm_company_automation",
+            reconciled,
+            "prepared tool effects that never settled were classified for reconciliation"
+        ),
+        Err(e) => tracing::warn!(
+            target: "hsm_company_automation",
+            "interrupted-effect reconciliation failed: {e}"
+        ),
+    }
     match super::subagent_delegation::reconcile_terminal_bound_subagent_spawns(pool, 20).await {
         Ok(0) => {}
         Ok(reconciled) => tracing::warn!(
@@ -2997,6 +3087,15 @@ async fn automation_tick(pool: &PgPool, state: &ConsoleState) -> Result<(), sqlx
     }
     if let Err(e) = recover_stale_in_progress_tasks(pool).await {
         tracing::warn!(target: "hsm_company_automation", "stale task recovery failed: {e}");
+    }
+    // Durable multi-day processes: create the current step's task, advance on
+    // its terminal state, and alert once when a step runs past its due time.
+    match super::process_instances::advance_due_instances(pool).await {
+        Ok(0) => {}
+        Ok(transitions) => {
+            tracing::info!(target: "hsm.process_instances", transitions, "process instances advanced")
+        }
+        Err(e) => tracing::warn!(target: "hsm.process_instances", "process instance advance failed: {e}"),
     }
     canonical_auto_dispatch_eligible_tasks(pool, state).await;
     if let Err(e) = auto_complete_finished_goals(pool).await {
@@ -3545,6 +3644,9 @@ async fn reclaim_expired_native_worker_runs(
         let body = super::http_worker::ExecuteTaskWorkerBody {
             actor: Some(candidate.actor.clone()),
             risk_level: Some("high".to_string()),
+            // Unattended work at high risk is exactly the work no human
+            // reads before it lands, so it gets the independent review pass.
+            ralph_iterations: Some(UNATTENDED_REVIEW_ITERATIONS),
             resume_if_stale: true,
             ..Default::default()
         };
@@ -3837,6 +3939,11 @@ async fn note_native_worker_reclaim_refusal(
     Ok(ReclaimRefusalOutcome::DeadLettered)
 }
 
+/// Review iterations for scheduler- and recovery-dispatched runs. They are
+/// dispatched at `risk_level: "high"` with no human watching, and the request
+/// default (`None`) skipped the reviewer entirely.
+const UNATTENDED_REVIEW_ITERATIONS: u8 = 1;
+
 /// Dispatch newly eligible unattended work through the canonical native
 /// execute-worker lane. This creates a renewable lease, stable run/session,
 /// generation-fenced receipts, and the private recovery journal. Historical
@@ -3856,9 +3963,19 @@ async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleSt
         .map(|value| value.clamp(1, 20))
         .unwrap_or(3);
     let sql = format!(
-        r#"SELECT t.id AS task_id,
+        // Fair share: rank eligible tasks within each company, then fill the
+        // global batch round-robin by that rank. A single company's
+        // high-priority backlog can no longer take every slot on every tick.
+        r#"WITH eligible AS (
+           SELECT t.id AS task_id,
                   t.company_id,
-                  assignment.actor
+                  assignment.actor,
+                  t.priority,
+                  t.updated_at,
+                  row_number() OVER (
+                    PARTITION BY t.company_id
+                    ORDER BY t.priority DESC, t.updated_at ASC, t.id ASC
+                  ) AS company_rank
            FROM tasks t
            CROSS JOIN LATERAL (
              SELECT COALESCE(
@@ -3929,7 +4046,10 @@ async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleSt
              ) < $2
              AND {dependency_gate}
              AND {external_claim_gate}
-           ORDER BY t.priority DESC, t.updated_at ASC, t.id ASC
+           )
+           SELECT task_id, company_id, actor
+           FROM eligible
+           ORDER BY company_rank ASC, priority DESC, updated_at ASC, task_id ASC
            LIMIT $1"#,
         dependency_gate = super::task_admission::FRONTIER_DEPENDENCY_GATE_SQL,
         external_claim_gate = super::task_admission::EXTERNAL_CLAIM_SETTLED_GATE_SQL,
@@ -3952,6 +4072,7 @@ async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleSt
             actor: Some(candidate.actor.clone()),
             skill_slug: Some("operator-chat".to_string()),
             risk_level: Some("high".to_string()),
+            ralph_iterations: Some(UNATTENDED_REVIEW_ITERATIONS),
             resume_if_stale: false,
             ..Default::default()
         };
@@ -4606,7 +4727,68 @@ async fn record_automation_job_failure(
     tx.commit().await
 }
 
+/// Age after which a claimed automation job that never settled is reclaimed.
+///
+/// A claim is `pending -> running` with no lease, and only the claiming tick
+/// moves a job out of `running`. A crash mid-job therefore left it `running`
+/// forever, and its unique idempotency key blocked re-enqueueing it, so an
+/// SLA escalation could silently never fire (2026-09-30 teardown, S-4). Ticks
+/// run one at a time per process, so a process never reclaims its own live
+/// job; the window only has to outlast a job on another replica.
+const AUTOMATION_JOB_RUNNING_STALE_SECONDS: i64 = 2 * 3_600;
+
+/// Return automation jobs stuck in `running` past the stale window to the
+/// normal failure path: a retry with backoff, or a dead letter once attempts
+/// are exhausted. The interrupted run counts as an attempt, so a job that
+/// crashes the process every time still ends in the dead-letter table.
+async fn reclaim_stale_automation_jobs(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let stale = sqlx::query_as::<_, (Uuid, Uuid, String, SqlxJson<Value>, i32, i32)>(
+        r#"SELECT id, company_id, kind, payload, attempts, max_attempts
+           FROM automation_jobs
+           WHERE status = 'running'
+             AND updated_at + make_interval(secs => $1::double precision) < NOW()
+           ORDER BY updated_at ASC
+           LIMIT 20"#,
+    )
+    .bind(AUTOMATION_JOB_RUNNING_STALE_SECONDS)
+    .fetch_all(pool)
+    .await?;
+    let mut reclaimed = 0_u64;
+    for (job_id, company_id, kind, payload, attempts, max_attempts) in stale {
+        match record_automation_job_failure(
+            pool,
+            job_id,
+            company_id,
+            &kind,
+            &payload.0,
+            attempts + 1,
+            max_attempts,
+            "automation job stopped while running and was reclaimed",
+        )
+        .await
+        {
+            Ok(()) => reclaimed += 1,
+            // Settled between the scan and the write.
+            Err(sqlx::Error::RowNotFound) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(reclaimed)
+}
+
 async fn process_due_automation_jobs(pool: &PgPool) -> Result<(), sqlx::Error> {
+    match reclaim_stale_automation_jobs(pool).await {
+        Ok(0) => {}
+        Ok(reclaimed) => tracing::warn!(
+            target: "hsm_company_automation",
+            reclaimed,
+            "automation jobs stuck in running were reclaimed"
+        ),
+        Err(error) => tracing::warn!(
+            target: "hsm_company_automation",
+            "automation job reclaim failed: {error}"
+        ),
+    }
     let jobs = sqlx::query_as::<_, (Uuid, Uuid, String, SqlxJson<Value>, i32, i32)>(
         r#"SELECT id, company_id, kind, payload, attempts, max_attempts
            FROM automation_jobs
@@ -4982,50 +5164,46 @@ pub(super) async fn stream_task_events(
         .into_response()
 }
 
-async fn stream_runtime_events(
-) -> Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>> {
+/// Live runtime events for one company. The read principal must belong to
+/// `company_id`, and only events stamped with that company at publication
+/// are delivered, so one tenant never observes another's tool arguments or
+/// model output.
+async fn stream_company_runtime_events(
+    Path(company_id): Path<Uuid>,
+    State(st): State<ConsoleState>,
+    headers: HeaderMap,
+) -> Result<
+    Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>>,
+    (StatusCode, Json<Value>),
+> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    require_company_read_principal(pool, company_id, &headers).await?;
     let rx = crate::runtime_control::subscribe_completions();
-    let out = stream::unfold(rx, |mut rx| async move {
-        let evt = match rx.recv().await {
-            Ok(v) => v,
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                crate::runtime_control::CompletionEvent {
-                    event_type: "lagged".to_string(),
-                    task_key: None,
-                    tool_name: None,
-                    call_id: None,
-                    success: false,
-                    message: "runtime event stream lagged".to_string(),
-                    ts_ms: Utc::now().timestamp_millis(),
-                    input: None,
-                    stream_event: None,
-                    output_len: None,
-                    structured_data: None,
-                    host_model_binding: None,
-                    provider: None,
-                    model: None,
-                    requested_model: None,
-                    effective_model: None,
-                    model_source: None,
-                    fallback_reason: None,
-                    usage: None,
-                    cost_usd: None,
-                    retry: None,
-                    compaction: None,
-                    requires_action: None,
-                    hooks: None,
-                    task_progress: None,
-                    context: None,
-                    permission: None,
-                    mcp: None,
+    let out = stream::unfold(rx, move |mut rx| async move {
+        let evt = loop {
+            match rx.recv().await {
+                Ok(evt) if evt.company_id == Some(company_id) => break evt,
+                Ok(_) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    let mut lagged = crate::runtime_control::CompletionEvent::background_completion(
+                        "",
+                        false,
+                        format!("runtime event stream lagged; {skipped} events were dropped"),
+                    );
+                    lagged.event_type = "lagged".to_string();
+                    lagged.task_key = None;
+                    lagged.company_id = Some(company_id);
+                    break lagged;
                 }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
             }
-            Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
         };
         let json = serde_json::to_string(&evt).unwrap_or_else(|_| "{}".to_string());
         Some((Ok(Event::default().data(json)), rx))
     });
-    Sse::new(out).keep_alive(KeepAlive::default())
+    Ok(Sse::new(out).keep_alive(KeepAlive::default()))
 }
 
 async fn runtime_portability_matrix() -> Json<Value> {

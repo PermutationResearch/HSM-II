@@ -87,6 +87,7 @@ fn attempt() -> ProviderAttempt {
         messages: vec![ChatMessage::text(ChatRole::User, "hello")],
         tools: Vec::new(),
         detached_call_ids: Vec::new(),
+        tool_choice: hsm_agent_transport::ToolChoice::Auto,
         recovery_capability: RecoveryCapability::ReconcileOnly,
         idempotency_key: "session-a:7".into(),
         attempt: 1,

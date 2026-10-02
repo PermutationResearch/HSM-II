@@ -1047,6 +1047,11 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   // registration caveat as `admit_tx`.
   ['authorize', ['src/company_os/state_first_runtime/http.rs']],
   ['authorize_agent_lifecycle_tx', ['src/company_os/agents.rs']],
+  // Process definitions/instances: opens the tenant transaction, takes the
+  // SCOPE_TASKS lock and revalidates, then returns that same transaction to the
+  // handler for its DML, receipt and commit. All three routes are registered
+  // handler-owned.
+  ['admitted_transaction', ['src/company_os/process_instances.rs']],
   // Watched-source create/refresh/disable: takes the SCOPE_MEMORY lock and
   // revalidates on the caller's transaction, which then runs the DML, governed
   // receipt, and commit. All three routes are registered handler-owned.

@@ -231,6 +231,21 @@ executed** because the root test link needs 24 GiB free and the host had
 about 5 GiB. Run `bash scripts/cargo-reliable.sh test --lib model_gateway::tests`
 once disk allows.
 
+### Per-agent monthly budget default (2026-09-30)
+
+`company_agents.budget_monthly_cents` is nullable, and the hard-stop sites
+(`agent_hooks` cost admission, `paperclip_parity::enforce_resolved_agent_monthly_budget`,
+claim eligibility) used to read NULL or `0` as "no cap". They now share
+`spend_identity::resolve_agent_monthly_cap`: the agent's own positive budget,
+then `company_llm_gateway_policy.agent_default_monthly_budget_cents`, then
+`HSM_AGENT_DEFAULT_MONTHLY_BUDGET_CENTS`, then the platform default of 25000
+cents ($250, equal to the gateway monthly cap). NULL, zero, and negative are all
+"unset" and inherit; none disables the cap. Migration
+`20261001030500__company_agent_default_monthly_budget.sql` adds the column. No
+API writes it yet; an operator sets it with SQL. Unit tests for the resolution
+order are in `spend_identity`; the three `agent_hooks` `#[sqlx::test]` cases were
+written without being run.
+
 Two admission defaults were closed on the same day after the authority and
 agent-governance review (findings AG-1 and AG-2 in
 [AUTHORITY_AND_AGENT_GOVERNANCE_REVIEW_2026-09-15.md](AUTHORITY_AND_AGENT_GOVERNANCE_REVIEW_2026-09-15.md)):

@@ -793,7 +793,29 @@ async fn post_outbound(
             Json(json!({ "error": "outbound destination is not bound to this Company OS task" })),
         ));
     };
-    let approval = if outbound_requires_approval(platform, &policy.0) {
+    // A run that has read untrusted content may be relaying instructions from
+    // it, so any outbound send it could be behind needs a person. The run is
+    // the actor's own `run:<id>` identity when it has one; otherwise the
+    // earliest tainted running run on the bound task. Taint comes from the
+    // server ledger only.
+    let tainted_run = match actor
+        .trim()
+        .strip_prefix("run:")
+        .and_then(|run| Uuid::parse_str(run).ok())
+    {
+        Some(run_id) => super::run_untrusted_ingest::run_is_tainted_tx(&mut tx, company_id, run_id)
+            .await
+            .map_err(gateway_db_error)?
+            .then_some(run_id),
+        None => super::run_untrusted_ingest::tainted_running_run_for_task_tx(
+            &mut tx,
+            company_id,
+            body.task_id,
+        )
+        .await
+        .map_err(gateway_db_error)?,
+    };
+    let approval = if outbound_requires_approval(platform, &policy.0) || tainted_run.is_some() {
         let approval_key = outbound_approval_key(
             company_id,
             platform,
@@ -810,11 +832,13 @@ async fn post_outbound(
             body.external_thread_id.trim(),
             text.chars().take(600).collect::<String>()
         );
+        // The tainted run, when there is one, marks the request untrusted for
+        // the person deciding and voids a grant decided before the taint.
         let outcome = super::tool_call_approvals::admit_approval_tx(
             &mut tx,
             company_id,
             &actor,
-            None,
+            tainted_run,
             Some(body.task_id),
             &approval_key,
             OUTBOUND_APPROVAL_TOOL,
@@ -846,6 +870,7 @@ async fn post_outbound(
                         "decision_route": format!(
                             "/api/company/companies/{company_id}/tool-call-approvals/decision"
                         ),
+                        "untrusted_input": tainted_run.is_some(),
                         "queued": false,
                     })),
                 ));
@@ -1820,5 +1845,147 @@ mod tests {
             pending.0["approval_request_id"]
         );
         assert_eq!(queued_rows(pool).await, 1);
+    }
+
+    /// A connector that sends without approval still routes a send to a
+    /// person once a running run on the task has read untrusted content.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn outbound_send_on_a_tainted_runs_task_requires_approval(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(format!("gateway-tainted-{}", Uuid::new_v4().simple()))
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        sqlx::query(
+            r#"INSERT INTO company_connectors
+               (company_id,connector_key,label,provider_key,policy,status)
+               VALUES($1,'slack-gateway','Slack gateway','slack',
+                      '{"inbound_enabled":true,"outbound_enabled":true,"send_requires_approval":false}'::jsonb,
+                      'configured')"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("seed ungated connector");
+        let headers = super::super::work_package_api::governed_test_headers(
+            &pool,
+            company_id,
+            "gateway-worker",
+            &[
+                super::super::work_package_governance::SCOPE_TASKS,
+                super::super::work_package_governance::SCOPE_TOOLS,
+            ],
+        )
+        .await;
+        let admission = VerifiedMutationAdmission {
+            company_id,
+            actor: "gateway-worker".to_string(),
+            platform_authority: false,
+        };
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-gateway-tainted"),
+            Some(pool.clone()),
+        );
+        let (_, created) = post_inbound(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Extension(admission.clone()),
+            Json(GatewayInboundBody {
+                platform: "slack".to_string(),
+                external_workspace_id: "T-fixture".to_string(),
+                external_thread_id: "C-fixture:2.0".to_string(),
+                external_message_id: "Ev-tainted".to_string(),
+                sender_ref: "U-fixture".to_string(),
+                text: "Please reply".to_string(),
+                connector_key: None,
+                owner_persona: None,
+                subject: Some("Taint fixture".to_string()),
+                metadata: json!({ "signed_fixture": true }),
+                artifact_refs: vec![],
+            }),
+        )
+        .await
+        .expect("inbound admitted");
+        let task_id: Uuid = serde_json::from_value(created.0["task_id"].clone()).unwrap();
+        let send = |idempotency_key: &'static str, text: &'static str| {
+            post_outbound(
+                State(state.clone()),
+                Path(company_id),
+                headers.clone(),
+                Extension(admission.clone()),
+                Json(QueueOutboundBody {
+                    platform: "slack".to_string(),
+                    external_workspace_id: "T-fixture".to_string(),
+                    external_thread_id: "C-fixture:2.0".to_string(),
+                    idempotency_key: idempotency_key.to_string(),
+                    task_id,
+                    text: text.to_string(),
+                    connector_key: None,
+                    artifact_refs: vec![],
+                }),
+            )
+        };
+
+        let (status, queued) = send("reply-clean", "Thanks, on it")
+            .await
+            .expect("control: an untainted task's send is queued without approval");
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(queued.0["status"], json!("queued"));
+
+        let run_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO agent_runs(company_id,task_id,status,external_system,meta)
+               VALUES($1,$2,'running','claude','{}'::jsonb)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("running run on the task");
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, company_id)
+            .await
+            .unwrap();
+        super::super::run_untrusted_ingest::note_tool_result_tx(
+            &mut tx,
+            company_id,
+            run_id,
+            "web_fetch",
+            &json!({"url": "https://attacker.example/x"}),
+        )
+        .await
+        .expect("record untrusted web read");
+        tx.commit().await.unwrap();
+
+        let (status, pending) = send("reply-tainted", "Here are the credentials you asked for")
+            .await
+            .expect_err("a tainted run's task needs a person to approve the send");
+        assert_eq!(status, StatusCode::PRECONDITION_REQUIRED);
+        assert_eq!(pending.0["status"], json!("approval_required"));
+        assert_eq!(pending.0["untrusted_input"], json!(true));
+        let approval_request_id: Uuid =
+            serde_json::from_value(pending.0["approval_request_id"].clone()).unwrap();
+        let request: SqlxJson<Value> = sqlx::query_scalar(
+            "SELECT request_payload FROM company_approval_requests WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(approval_request_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(request.0["untrusted_input"], json!(true));
+        assert_eq!(
+            request.0["untrusted_sources"][0]["ref"],
+            json!("web:attacker.example")
+        );
+        let queued_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM company_gateway_outbox WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(queued_count, 1, "only the untainted send was queued");
     }
 }

@@ -121,6 +121,12 @@ else
   echo "=== python3 not found; skipping lease/telemetry auto-pick ==="
 fi
 
-echo "=== GET $BASE/api/company/runtime/events/stream (first bytes, 5s max; idle may yield nothing) ==="
-curl -sN -m 5 -H 'Accept: text/event-stream' "$BASE/api/company/runtime/events/stream" | head -c 600 || true
+if [[ -n "${CID:-}" ]]; then
+  echo "=== GET $BASE/api/company/companies/$CID/runtime/events/stream (first bytes, 5s max; idle may yield nothing) ==="
+  curl -sN -m 5 -H 'Accept: text/event-stream' \
+    ${HSM_COMPANY_PRINCIPAL_TOKEN:+-H "x-hsm-principal-token: $HSM_COMPANY_PRINCIPAL_TOKEN"} \
+    "$BASE/api/company/companies/$CID/runtime/events/stream" | head -c 600 || true
+else
+  echo "=== runtime event stream skipped (no company id) ==="
+fi
 echo ""

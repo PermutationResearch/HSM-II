@@ -18,6 +18,112 @@ use super::http_api::VerifiedMutationAdmission;
 
 pub(crate) type HttpError = (StatusCode, Json<Value>);
 
+const EXTERNAL_MUTATION: &str = "external_mutation";
+const EXTERNAL_EFFECT_APPROVAL_SCHEMA: &str = "hsm.company_os.external_effect_approval.v1";
+const APPROVAL_SUMMARY_ARGS_CHARS: usize = 600;
+
+enum ExternalEffectApproval {
+    Granted(Value),
+    Refused(HttpError),
+}
+
+/// Approval identity for one exact external effect. `input_digest` already
+/// binds the company, tool, arguments, effect class and catalog/descriptor
+/// digests, so a grant authorizes exactly this call once. The caller's
+/// idempotency key is deliberately not bound: a retry of the same call after a
+/// human decides must find the grant.
+fn external_effect_approval_key(company_id: Uuid, tool_key: &str, input_digest: &str) -> String {
+    let identity = json!({
+        "schema": EXTERNAL_EFFECT_APPROVAL_SCHEMA,
+        "company_id": company_id,
+        "tool_key": tool_key,
+        "input_digest": input_digest,
+    });
+    format!(
+        "approval:v1:{:x}",
+        Sha256::digest(identity.to_string().as_bytes())
+    )
+}
+
+fn flow_uuid(flow: &Value, key: &str) -> Option<Uuid> {
+    flow.get(key)
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value.trim()).ok())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn admit_external_effect_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    tool_key: &str,
+    input_digest: &str,
+    args: &Value,
+    caller_flow: &Value,
+) -> Result<ExternalEffectApproval, HttpError> {
+    let approval_key = external_effect_approval_key(company_id, tool_key, input_digest);
+    let shown_args: String = super::work_package_governance::redact_value(args)
+        .to_string()
+        .chars()
+        .take(APPROVAL_SUMMARY_ARGS_CHARS)
+        .collect();
+    let summary = format!("Run external tool {tool_key} with {shown_args}");
+    let outcome = super::tool_call_approvals::admit_approval_tx(
+        tx,
+        company_id,
+        actor,
+        flow_uuid(caller_flow, "run_id"),
+        flow_uuid(caller_flow, "task_id"),
+        &approval_key,
+        tool_key,
+        &summary,
+    )
+    .await
+    .map_err(|error| super::db_err("governed effect approval", error))?;
+    Ok(match outcome {
+        super::tool_call_approvals::ToolCallApproval::Allowed {
+            approval_request_id,
+            decided_by,
+        } => ExternalEffectApproval::Granted(json!({
+            "approval_request_id": approval_request_id,
+            "approval_key": approval_key,
+            "decided_by": decided_by,
+        })),
+        super::tool_call_approvals::ToolCallApproval::Pending {
+            approval_request_id,
+        } => ExternalEffectApproval::Refused((
+            StatusCode::PRECONDITION_REQUIRED,
+            Json(json!({
+                "error": "this tool changes something outside the company and needs a human approval; nothing was run",
+                "code": "external_effect_approval_required",
+                "status": "approval_required",
+                "approval_request_id": approval_request_id,
+                "approval_key": approval_key,
+                "tool_key": tool_key,
+                "decision_route": format!(
+                    "/api/company/companies/{company_id}/tool-call-approvals/decision"
+                ),
+                "executed": false,
+            })),
+        )),
+        super::tool_call_approvals::ToolCallApproval::Rejected {
+            approval_request_id,
+            decided_by,
+        } => ExternalEffectApproval::Refused((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "a human rejected this external tool call; nothing was run",
+                "code": "external_effect_approval_rejected",
+                "status": "approval_rejected",
+                "approval_request_id": approval_request_id,
+                "decided_by": decided_by,
+                "tool_key": tool_key,
+                "executed": false,
+            })),
+        )),
+    })
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PreparedGovernedEffect {
     pub execution_id: Uuid,
@@ -258,6 +364,35 @@ pub(crate) async fn prepare_catalog_effect(
         &catalog_digest,
         &descriptor_digest,
     ));
+    // An external mutation leaves the company and cannot be recalled, so it
+    // consumes a human decision bound to this exact effect, in the transaction
+    // that records the claim. The effect class comes from the target tool, not
+    // from whichever wrapper (company_tool_call, MCP, HTTP) reached this route.
+    let human_approval = if effect_class == EXTERNAL_MUTATION {
+        match admit_external_effect_tx(
+            &mut tx,
+            company_id,
+            &actor,
+            tool_key,
+            &input_digest,
+            args,
+            caller_flow,
+        )
+        .await?
+        {
+            ExternalEffectApproval::Granted(approval) => Some(approval),
+            ExternalEffectApproval::Refused(refusal) => {
+                // Commit so the pending (or rejected) request stays visible to
+                // the humans who must decide it. No effect intent was written.
+                tx.commit()
+                    .await
+                    .map_err(|error| super::db_err("governed effect approval commit", error))?;
+                return Err(refusal);
+            }
+        }
+    } else {
+        None
+    };
     let execution_id = Uuid::new_v4();
     let mut flow = super::work_package_governance::redact_value(caller_flow);
     if !flow.is_object() {
@@ -272,6 +407,7 @@ pub(crate) async fn prepare_catalog_effect(
         "catalog_digest": catalog_digest.clone(),
         "descriptor_digest": descriptor_digest.clone(),
         "prepared_at": chrono::Utc::now().to_rfc3339(),
+        "human_approval": human_approval,
     });
 
     let inserted: Option<Uuid> = sqlx::query_scalar(

@@ -455,6 +455,17 @@ pub async fn acquire_active_provider_capacity(
         company_os_core::database::begin_tenant_transaction(&gateway.pool, gateway.company_id)
             .await
             .map_err(|error| error.to_string())?;
+    // Company-wide kill switch and daily/monthly spend caps are re-checked on
+    // every provider call, not only when the run entered its gateway scope.
+    // Refusal (with its receipt) commits before returning.
+    if let Some(message) =
+        enforce_company_spend_caps_tx(&mut tx, gateway.company_id, gateway.run_id).await?
+    {
+        if let Err(error) = tx.commit().await {
+            tracing::warn!(target: "hsm_llm_gateway", %error, "company spend refusal commit failed; refusal stands");
+        }
+        return Err(message);
+    }
     // The run-tree spend ceiling is decided here, before the network boundary,
     // for every run of the tree: a child over the tree's ceiling is refused
     // even when its own sealed per-run budget has room. The refusal is a
@@ -547,8 +558,10 @@ async fn record_tree_spend_refusal_tx(
     .await
 }
 
+/// Borrows the scoped gateway instead of cloning it: every runtime event
+/// (including each streamed delta) reads this at publication.
 pub fn active_company_id() -> Option<Uuid> {
-    Some(peek_active()?.company_id)
+    ACTIVE.try_with(|gateway| gateway.company_id).ok()
 }
 
 /// Task, run, branch, budget, and agent attribution for `spend_events` while gateway scope is active.
@@ -591,7 +604,12 @@ struct PolicyRow {
     max_completion_tokens_per_run: Option<i32>,
 }
 
-async fn load_policy(pool: &PgPool, company_id: Uuid) -> Result<PolicyRow, sqlx::Error> {
+/// Accepts a pool or a transaction connection so the per-call admission
+/// re-check reads the policy inside its own transaction.
+async fn load_policy<'e, E>(executor: E, company_id: Uuid) -> Result<PolicyRow, sqlx::Error>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     let row = sqlx::query_as::<_, PolicySql>(
         r#"SELECT openrouter_key_mode, llm_kill_switch,
                   daily_spend_cap_usd::float8 AS daily_spend_cap_usd,
@@ -600,7 +618,7 @@ async fn load_policy(pool: &PgPool, company_id: Uuid) -> Result<PolicyRow, sqlx:
            FROM company_llm_gateway_policy WHERE company_id = $1"#,
     )
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?;
 
     Ok(row.map(|r| r.into()).unwrap_or_default())
@@ -759,7 +777,10 @@ async fn count_thread_turns(pool: &PgPool, thread_id: Uuid) -> Result<i64, sqlx:
     .await
 }
 
-async fn sum_gateway_cost_day(pool: &PgPool, company_id: Uuid) -> Result<f64, sqlx::Error> {
+async fn sum_gateway_cost_day<'e, E>(executor: E, company_id: Uuid) -> Result<f64, sqlx::Error>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     let now = Utc::now();
     let start = now.date_naive().and_hms_opt(0, 0, 0).unwrap().and_utc();
     let v: Option<f64> = sqlx::query_scalar(
@@ -768,12 +789,15 @@ async fn sum_gateway_cost_day(pool: &PgPool, company_id: Uuid) -> Result<f64, sq
     )
     .bind(company_id)
     .bind(start)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await?;
     Ok(v.unwrap_or(0.0))
 }
 
-async fn sum_gateway_cost_month(pool: &PgPool, company_id: Uuid) -> Result<f64, sqlx::Error> {
+async fn sum_gateway_cost_month<'e, E>(executor: E, company_id: Uuid) -> Result<f64, sqlx::Error>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     let now = Utc::now();
     let start = NaiveDate::from_ymd_opt(now.year(), now.month(), 1)
         .unwrap()
@@ -786,9 +810,166 @@ async fn sum_gateway_cost_month(pool: &PgPool, company_id: Uuid) -> Result<f64, 
     )
     .bind(company_id)
     .bind(start)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await?;
     Ok(v.unwrap_or(0.0))
+}
+
+const KILL_SWITCH_REFUSAL_MESSAGE: &str = "LLM gateway kill switch is enabled for this company";
+
+fn daily_cap_refusal_message(spent: f64, cap: f64) -> String {
+    format!("daily LLM spend cap reached ({spent:.4} >= {cap:.4} USD); raise cap or wait for UTC midnight")
+}
+
+fn monthly_cap_refusal_message(spent: f64, cap: f64) -> String {
+    format!("monthly LLM spend cap reached ({spent:.4} >= {cap:.4} USD)")
+}
+
+/// Governance action recorded when a model call is refused by the company-wide
+/// kill switch or daily/monthly spend cap at per-call admission.
+pub const COMPANY_SPEND_REFUSED_ACTION: &str = "company_llm_budget.refused";
+
+/// Why the per-call company-wide check refused a provider call.
+#[derive(Debug, Clone, PartialEq)]
+enum CompanySpendRefusal {
+    KillSwitch,
+    DailyCap { spent: f64, cap: f64 },
+    MonthlyCap { spent: f64, cap: f64 },
+}
+
+impl CompanySpendRefusal {
+    /// Same strings `enter_company_llm_scope` returns for the same conditions.
+    fn message(&self) -> String {
+        match self {
+            Self::KillSwitch => KILL_SWITCH_REFUSAL_MESSAGE.to_string(),
+            Self::DailyCap { spent, cap } => daily_cap_refusal_message(*spent, *cap),
+            Self::MonthlyCap { spent, cap } => monthly_cap_refusal_message(*spent, *cap),
+        }
+    }
+
+    fn reason_code(&self) -> &'static str {
+        match self {
+            Self::KillSwitch => "llm_kill_switch",
+            Self::DailyCap { .. } => "daily_spend_cap",
+            Self::MonthlyCap { .. } => "monthly_spend_cap",
+        }
+    }
+}
+
+/// Decision order matches `enter_company_llm_scope`: kill switch, then the
+/// daily cap, then the monthly cap. A cap is reached at `spent >= cap`.
+fn company_spend_refusal(
+    kill_switch: bool,
+    daily: (f64, f64),
+    monthly: (f64, f64),
+) -> Option<CompanySpendRefusal> {
+    if kill_switch {
+        return Some(CompanySpendRefusal::KillSwitch);
+    }
+    if daily.0 >= daily.1 {
+        return Some(CompanySpendRefusal::DailyCap {
+            spent: daily.0,
+            cap: daily.1,
+        });
+    }
+    if monthly.0 >= monthly.1 {
+        return Some(CompanySpendRefusal::MonthlyCap {
+            spent: monthly.0,
+            cap: monthly.1,
+        });
+    }
+    None
+}
+
+/// Per-call company-wide admission, inside the provider-attempt transaction.
+///
+/// `enter_company_llm_scope` checks the kill switch and spend caps once when a
+/// run enters its gateway scope; a long run (or many concurrent runs) can pass
+/// that check and then spend past the cap. This re-checks on every provider
+/// call under the same advisory lock `spend.rs` takes before recording spend,
+/// so the check serializes with spend recording for the company. On refusal it
+/// writes the system governance receipt and returns the refusal message; the
+/// caller commits (the receipt is evidence, not control flow) and returns it.
+/// Gateway cost rows are written after a call completes, so concurrent
+/// in-flight calls are not counted until they are recorded.
+async fn enforce_company_spend_caps_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+) -> Result<Option<String>, String> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtext('hsm.company-budget.v1'),hashtext($1::text))",
+    )
+    .bind(company_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| format!("company spend budget lock failed: {error}"))?;
+    let policy = load_policy(&mut **tx, company_id)
+        .await
+        .map_err(|error| format!("company spend policy check failed: {error}"))?;
+    let (daily_cap, monthly_cap) = (effective_daily_cap(&policy), effective_monthly_cap(&policy));
+    // The kill switch short-circuits before any sum is read.
+    let (spent_day, spent_month) = if policy.llm_kill_switch {
+        (0.0, 0.0)
+    } else {
+        (
+            sum_gateway_cost_day(&mut **tx, company_id)
+                .await
+                .map_err(|error| format!("company daily spend check failed: {error}"))?,
+            sum_gateway_cost_month(&mut **tx, company_id)
+                .await
+                .map_err(|error| format!("company monthly spend check failed: {error}"))?,
+        )
+    };
+    let Some(refusal) = company_spend_refusal(
+        policy.llm_kill_switch,
+        (spent_day, daily_cap),
+        (spent_month, monthly_cap),
+    ) else {
+        return Ok(None);
+    };
+    let message = refusal.message();
+    // A receipt failure must not replace the refusal: the call is refused
+    // either way, so log the lost evidence and let the caller refuse.
+    if let Err(error) = record_company_spend_refusal_tx(tx, company_id, run_id, &refusal).await {
+        tracing::warn!(target: "hsm_llm_gateway", %error, %company_id, %run_id, "company spend refusal receipt failed; refusal stands");
+    }
+    Ok(Some(message))
+}
+
+async fn record_company_spend_refusal_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+    refusal: &CompanySpendRefusal,
+) -> Result<Uuid, sqlx::Error> {
+    let (window, spent, cap) = match refusal {
+        CompanySpendRefusal::KillSwitch => ("kill_switch", None, None),
+        CompanySpendRefusal::DailyCap { spent, cap } => ("utc_day", Some(*spent), Some(*cap)),
+        CompanySpendRefusal::MonthlyCap { spent, cap } => ("utc_month", Some(*spent), Some(*cap)),
+    };
+    // Reachable only inside the admitted gateway scope of a governed run, so
+    // the refusal opts into system origin like other runtime receipts.
+    sqlx::query_scalar(
+        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, 'system', $2, 'agent_run', $3, $4, 'warning', 'system')
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(COMPANY_SPEND_REFUSED_ACTION)
+    .bind(run_id.to_string())
+    .bind(sqlx::types::Json(serde_json::json!({
+        "schema": "hsm.company_os.company_llm_budget_refusal.v1",
+        "reason_code": refusal.reason_code(),
+        "run_id": run_id,
+        "window": window,
+        "spent_usd": spent,
+        "cap_usd": cap,
+        "message": refusal.message(),
+        "refused_at": "provider_capacity_acquisition",
+    })))
+    .fetch_one(&mut **tx)
+    .await
 }
 
 /// Validates quotas, resolves OpenRouter key mode, and installs the active gateway scope.
@@ -823,7 +1004,7 @@ pub async fn enter_company_llm_scope(
     }
 
     if policy.llm_kill_switch {
-        return Err("LLM gateway kill switch is enabled for this company".to_string());
+        return Err(KILL_SWITCH_REFUSAL_MESSAGE.to_string());
     }
 
     // Paid work needs a resolvable price before it is admitted. Provider-reported
@@ -838,9 +1019,13 @@ pub async fn enter_company_llm_scope(
         .await
         .map_err(|e| e.to_string())?;
     if spent >= daily_cap {
-        return Err(format!(
-            "daily LLM spend cap reached ({spent:.4} >= {daily_cap:.4} USD); raise cap or wait for UTC midnight"
-        ));
+        let message = daily_cap_refusal_message(spent, daily_cap);
+        crate::observability::emit_alert(crate::observability::Alert {
+            severity: crate::observability::AlertSeverity::Warning,
+            title: format!("LLM gateway daily spend cap reached: company {company_id}"),
+            message: format!("company {company_id}: {message}"),
+        });
+        return Err(message);
     }
 
     let monthly_cap = effective_monthly_cap(&policy);
@@ -848,9 +1033,13 @@ pub async fn enter_company_llm_scope(
         .await
         .map_err(|e| e.to_string())?;
     if spent >= monthly_cap {
-        return Err(format!(
-            "monthly LLM spend cap reached ({spent:.4} >= {monthly_cap:.4} USD)"
-        ));
+        let message = monthly_cap_refusal_message(spent, monthly_cap);
+        crate::observability::emit_alert(crate::observability::Alert {
+            severity: crate::observability::AlertSeverity::Warning,
+            title: format!("LLM gateway monthly spend cap reached: company {company_id}"),
+            message: format!("company {company_id}: {message}"),
+        });
+        return Err(message);
     }
 
     if let Some(tid) = thread_id {
@@ -1423,6 +1612,163 @@ mod tests {
         assert_eq!(resolve_ceiling(Some(-1.0), Some(0.0), 25.0), 25.0);
         assert_eq!(resolve_ceiling(None, Some(-5), 200), 200);
         assert_eq!(resolve_ceiling(Some(0), Some(90), 200), 90);
+    }
+
+    #[test]
+    fn company_spend_refusal_orders_kill_switch_then_daily_then_monthly() {
+        assert_eq!(
+            company_spend_refusal(true, (99.0, 1.0), (99.0, 1.0)),
+            Some(CompanySpendRefusal::KillSwitch),
+            "the kill switch wins over any cap"
+        );
+        assert_eq!(
+            company_spend_refusal(false, (1.0, 1.0), (99.0, 1.0)),
+            Some(CompanySpendRefusal::DailyCap { spent: 1.0, cap: 1.0 }),
+            "a cap is reached at spent == cap, and daily is decided before monthly"
+        );
+        assert_eq!(
+            company_spend_refusal(false, (0.5, 1.0), (2.0, 2.0)),
+            Some(CompanySpendRefusal::MonthlyCap { spent: 2.0, cap: 2.0 })
+        );
+        assert_eq!(company_spend_refusal(false, (0.5, 1.0), (1.5, 2.0)), None);
+    }
+
+    #[test]
+    fn per_call_refusal_messages_match_the_scope_entry_strings() {
+        assert_eq!(
+            CompanySpendRefusal::DailyCap { spent: 2.0, cap: 1.0 }.message(),
+            "daily LLM spend cap reached (2.0000 >= 1.0000 USD); raise cap or wait for UTC midnight"
+        );
+        assert_eq!(
+            CompanySpendRefusal::MonthlyCap { spent: 3.0, cap: 2.5 }.message(),
+            "monthly LLM spend cap reached (3.0000 >= 2.5000 USD)"
+        );
+        assert_eq!(
+            CompanySpendRefusal::KillSwitch.message(),
+            "LLM gateway kill switch is enabled for this company"
+        );
+    }
+
+    async fn seed_company_with_gateway_policy(
+        pool: &PgPool,
+        slug: &str,
+        daily_cap: f64,
+        kill_switch: bool,
+    ) -> Uuid {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_llm_gateway_policy(company_id,daily_spend_cap_usd,llm_kill_switch) VALUES($1,$2,$3)",
+        )
+        .bind(company_id)
+        .bind(daily_cap)
+        .bind(kill_switch)
+        .execute(pool)
+        .await
+        .unwrap();
+        company_id
+    }
+
+    async fn company_spend_receipt_reasons(
+        pool: &PgPool,
+        company_id: Uuid,
+        run_id: Uuid,
+    ) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT payload->>'reason_code' FROM governance_events WHERE company_id=$1 AND action=$2 AND subject_id=$3",
+        )
+        .bind(company_id)
+        .bind(COMPANY_SPEND_REFUSED_ACTION)
+        .bind(run_id.to_string())
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn per_call_check_refuses_over_the_daily_cap_and_ledgers_the_refusal(pool: PgPool) {
+        let company_id = seed_company_with_gateway_policy(&pool, "per-call-cap", 1.0, false).await;
+        let run_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO llm_gateway_events(company_id,run_id,provider,model,cost_usd) VALUES($1,$2,'gateway','fixture',2.0)",
+        )
+        .bind(company_id)
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, company_id)
+            .await
+            .unwrap();
+        let refused = enforce_company_spend_caps_tx(&mut tx, company_id, run_id)
+            .await
+            .unwrap()
+            .expect("recorded spend over the daily cap must refuse the call");
+        tx.commit().await.unwrap();
+
+        assert!(
+            refused.starts_with("daily LLM spend cap reached"),
+            "refusal must reuse the scope-entry message, got {refused:?}"
+        );
+        assert_eq!(
+            company_spend_receipt_reasons(&pool, company_id, run_id).await,
+            vec!["daily_spend_cap".to_string()],
+            "the refusal must leave exactly one governance receipt"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn per_call_check_refuses_when_the_kill_switch_is_flipped_mid_run(pool: PgPool) {
+        let company_id = seed_company_with_gateway_policy(&pool, "per-call-kill", 100.0, true).await;
+        let run_id = Uuid::new_v4();
+
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, company_id)
+            .await
+            .unwrap();
+        let refused = enforce_company_spend_caps_tx(&mut tx, company_id, run_id)
+            .await
+            .unwrap()
+            .expect("the kill switch must refuse the call");
+        tx.commit().await.unwrap();
+
+        assert_eq!(refused, "LLM gateway kill switch is enabled for this company");
+        assert_eq!(
+            company_spend_receipt_reasons(&pool, company_id, run_id).await,
+            vec!["llm_kill_switch".to_string()]
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn per_call_check_admits_under_the_cap_without_a_receipt(pool: PgPool) {
+        let company_id = seed_company_with_gateway_policy(&pool, "per-call-ok", 100.0, false).await;
+        let run_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO llm_gateway_events(company_id,run_id,provider,model,cost_usd) VALUES($1,$2,'gateway','fixture',0.5)",
+        )
+        .bind(company_id)
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, company_id)
+            .await
+            .unwrap();
+        let verdict = enforce_company_spend_caps_tx(&mut tx, company_id, run_id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        assert_eq!(verdict, None, "spend under both caps must be admitted");
+        assert!(company_spend_receipt_reasons(&pool, company_id, run_id)
+            .await
+            .is_empty());
     }
 
     #[sqlx::test(migrations = "./migrations")]

@@ -1200,6 +1200,17 @@ pub(crate) async fn bind_subagent_run_tx(
                 }),
             )
             .await?;
+            // A cancel that walked this tree while the spawn was mid-dispatch
+            // could not see the child; the child inherits it in this binding
+            // transaction and its lease heartbeat delivers it.
+            super::run_cancellation::inherit_parent_cancel_tx(
+                tx,
+                company_id,
+                spawn.parent_run_id,
+                child_run_id,
+            )
+            .await
+            .map_err(|error| format!("subagent parent cancel inheritance failed: {error}"))?;
             Ok(SubagentRunBinding { bound: true })
         }
         "bound" if spawn.child_run_id == Some(child_run_id) => {

@@ -341,6 +341,7 @@ fn gate_marker_kind_serde_names_match_the_lcm_contract() {
         (GateMarkerKind::Constraint, "\"constraint\""),
         (GateMarkerKind::ToolResult, "\"tool_result\""),
         (GateMarkerKind::GovernanceReceipt, "\"governance_receipt\""),
+        (GateMarkerKind::Approval, "\"approval\""),
         (GateMarkerKind::HandoffFact, "\"handoff_fact\""),
         (GateMarkerKind::Interruption, "\"interruption\""),
         (GateMarkerKind::TruncationReceipt, "\"truncation_receipt\""),
@@ -350,6 +351,20 @@ fn gate_marker_kind_serde_names_match_the_lcm_contract() {
     assert!(
         hsm_agent_context::default_pinned_sink_kinds().contains(&GateMarkerKind::HashlineAnchor)
     );
+}
+
+#[test]
+fn every_critical_marker_maps_to_a_default_pinned_gate_kind() {
+    // The gate adapters convert MarkerKind -> GateMarkerKind by serde name with
+    // `.expect`, so a kind added to one enum and not the other is a runtime
+    // panic, and a critical kind that is not pinned can be evicted.
+    let pinned = hsm_agent_context::default_pinned_sink_kinds();
+    for kind in hsm_agent_context::semantic_quality::CRITICAL_MARKERS {
+        let name = serde_json::to_value(kind).unwrap();
+        let gate: GateMarkerKind = serde_json::from_value(name.clone())
+            .unwrap_or_else(|_| panic!("{name} has no GateMarkerKind"));
+        assert!(pinned.contains(&gate), "{name} is critical but not pinned by default");
+    }
 }
 
 #[test]

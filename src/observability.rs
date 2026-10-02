@@ -3,40 +3,34 @@
 //! Provides metrics, health checks, distributed tracing, and alerting hooks.
 
 use axum::{extract::State, http::StatusCode, response::Json, Router};
-use prometheus::{Counter, Encoder, Gauge, Histogram, Registry, TextEncoder};
+use prometheus::{Encoder, Registry, TextEncoder};
 
 use crate::control_loop_metrics::ControlLoopMetrics;
 use reqwest::redirect::Policy as RedirectPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgPool;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::time::interval;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
-/// Global metrics registry
+/// Global metrics registry.
+///
+/// Holds only collectors that something increments. `MetricsRegistry` used to
+/// also export ten scalar collectors (`hsm_http_requests_total`,
+/// `hsm_http_request_duration_seconds`, `hsm_active_connections`,
+/// `hsm_legacy_llm_requests_total`, `hsm_llm_latency_milliseconds`,
+/// `hsm_tool_executions_total`, `hsm_failures_total`,
+/// `hsm_council_decisions_total`, `hsm_promises_kept_total`,
+/// `hsm_promises_broken_total`). No code path ever incremented any of them, so
+/// `/metrics` reported a permanent zero that looked like "no traffic". They were
+/// removed rather than left as inert series; a new collector belongs here only
+/// together with its emitter. LLM traffic is measured by the control-loop
+/// series (`hsm_llm_requests_total{outcome}`, `hsm_llm_request_seconds`).
 pub struct MetricsRegistry {
     registry: Registry,
-    /// Total HTTP requests
-    pub http_requests_total: Counter,
-    /// HTTP request duration
-    pub http_request_duration: Histogram,
-    /// Active connections
-    pub active_connections: Gauge,
-    /// LLM requests
-    pub llm_requests_total: Counter,
-    /// LLM latency
-    pub llm_latency_ms: Histogram,
-    /// Tool executions
-    pub tool_executions_total: Counter,
-    /// Failed operations
-    pub failures_total: Counter,
-    /// Council decisions
-    pub council_decisions_total: Counter,
-    /// Agent promises kept/broken
-    pub promises_kept: Counter,
-    pub promises_broken: Counter,
     /// Signal → Frame → Execute → Gate → Compound → Repair instrumentation.
     ///
     /// Shares this registry, so `/metrics` exports it with everything else, and
@@ -50,78 +44,11 @@ pub struct MetricsRegistry {
 impl MetricsRegistry {
     pub fn new() -> anyhow::Result<Self> {
         let registry = Registry::new();
-
-        let http_requests_total =
-            Counter::new("hsm_http_requests_total", "Total HTTP requests received")?;
-        registry.register(Box::new(http_requests_total.clone()))?;
-
-        let http_request_duration = Histogram::with_opts(
-            prometheus::HistogramOpts::new(
-                "hsm_http_request_duration_seconds",
-                "HTTP request duration in seconds",
-            )
-            .buckets(vec![
-                0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
-            ]),
-        )?;
-        registry.register(Box::new(http_request_duration.clone()))?;
-
-        let active_connections =
-            Gauge::new("hsm_active_connections", "Number of active connections")?;
-        registry.register(Box::new(active_connections.clone()))?;
-
-        // The control-loop registry owns the documented
-        // `hsm_llm_requests_total{outcome}` series. Keep this legacy scalar
-        // reporter counter on a distinct name so both registries can share the
-        // same Prometheus namespace without failing boot on duplicate
-        // collector registration.
-        let llm_requests_total =
-            Counter::new("hsm_legacy_llm_requests_total", "Total LLM requests")?;
-        registry.register(Box::new(llm_requests_total.clone()))?;
-
-        let llm_latency_ms = Histogram::with_opts(
-            prometheus::HistogramOpts::new(
-                "hsm_llm_latency_milliseconds",
-                "LLM request latency in milliseconds",
-            )
-            .buckets(vec![
-                50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0,
-            ]),
-        )?;
-        registry.register(Box::new(llm_latency_ms.clone()))?;
-
-        let tool_executions_total =
-            Counter::new("hsm_tool_executions_total", "Total tool executions")?;
-        registry.register(Box::new(tool_executions_total.clone()))?;
-
-        let failures_total = Counter::new("hsm_failures_total", "Total failed operations")?;
-        registry.register(Box::new(failures_total.clone()))?;
-
-        let council_decisions_total =
-            Counter::new("hsm_council_decisions_total", "Total council decisions")?;
-        registry.register(Box::new(council_decisions_total.clone()))?;
-
-        let promises_kept = Counter::new("hsm_promises_kept_total", "Total promises kept")?;
-        registry.register(Box::new(promises_kept.clone()))?;
-
-        let promises_broken = Counter::new("hsm_promises_broken_total", "Total promises broken")?;
-        registry.register(Box::new(promises_broken.clone()))?;
-
         let control_loop = std::sync::Arc::new(ControlLoopMetrics::register(&registry)?);
 
         Ok(Self {
             control_loop,
             registry,
-            http_requests_total,
-            http_request_duration,
-            active_connections,
-            llm_requests_total,
-            llm_latency_ms,
-            tool_executions_total,
-            failures_total,
-            council_decisions_total,
-            promises_kept,
-            promises_broken,
         })
     }
 
@@ -367,12 +294,7 @@ impl AlertManager {
     pub async fn send_alert(&self, alert: Alert) {
         if self.webhooks.is_empty() {
             warn!("No alert webhooks configured, logging locally");
-            error!(
-                severity = ?alert.severity,
-                title = %alert.title,
-                message = %alert.message,
-                "ALERT"
-            );
+            log_alert_locally(&alert);
             return;
         }
 
@@ -418,6 +340,88 @@ pub enum AlertSeverity {
     Info,
     Warning,
     Critical,
+}
+
+/// Suppress repeats of the same alert title for this long, so a hot loop that
+/// keeps hitting the same refusal cannot flood the webhooks.
+pub const ALERT_DEDUPE_WINDOW: Duration = Duration::from_secs(5 * 60);
+/// Upper bound on remembered titles. Titles are meant to be static strings; if
+/// a caller ever embeds variable text, memory stays bounded and the surplus
+/// alerts are delivered undeduplicated rather than dropped.
+const ALERT_DEDUPE_MAX_TITLES: usize = 256;
+
+static ALERT_MANAGER: OnceLock<Arc<AlertManager>> = OnceLock::new();
+static ALERT_LAST_SENT: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+
+/// Install the process-wide alert manager, mirroring
+/// `control_loop_metrics::install`. The first install wins; `false` means one
+/// was already installed and this one was ignored. Uninstalled is a valid state
+/// (unit tests, binaries that never boot observability): `emit_alert` then only
+/// logs.
+pub fn install_alert_manager(manager: Arc<AlertManager>) -> bool {
+    ALERT_MANAGER.set(manager).is_ok()
+}
+
+/// Pure dedupe decision: `true` when an alert with `title` should be delivered
+/// at `now`, recording it; `false` when the same title was already admitted
+/// within `window`. Expired entries are pruned on every call.
+fn alert_dedupe_admit(
+    last_sent: &mut HashMap<String, Instant>,
+    title: &str,
+    now: Instant,
+    window: Duration,
+) -> bool {
+    last_sent.retain(|_, sent_at| now.saturating_duration_since(*sent_at) < window);
+    if last_sent.contains_key(title) {
+        return false;
+    }
+    if last_sent.len() < ALERT_DEDUPE_MAX_TITLES {
+        last_sent.insert(title.to_string(), now);
+    }
+    true
+}
+
+fn log_alert_locally(alert: &Alert) {
+    error!(
+        severity = ?alert.severity,
+        title = %alert.title,
+        message = %alert.message,
+        "ALERT"
+    );
+}
+
+/// Fire-and-forget alert from synchronous or asynchronous code.
+///
+/// Delivered through the installed [`AlertManager`] on the current tokio
+/// runtime. With no manager installed, or no runtime current, the alert is
+/// logged at `error!` instead so it is never silently lost. The same title is
+/// suppressed for [`ALERT_DEDUPE_WINDOW`].
+pub fn emit_alert(alert: Alert) {
+    let admitted = {
+        let mut last_sent = ALERT_LAST_SENT
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        alert_dedupe_admit(
+            &mut last_sent,
+            &alert.title,
+            Instant::now(),
+            ALERT_DEDUPE_WINDOW,
+        )
+    };
+    if !admitted {
+        debug!(title = %alert.title, "alert suppressed by dedupe window");
+        return;
+    }
+    match (ALERT_MANAGER.get(), tokio::runtime::Handle::try_current()) {
+        (Some(manager), Ok(handle)) => {
+            let manager = Arc::clone(manager);
+            handle.spawn(async move {
+                manager.send_alert(alert).await;
+            });
+        }
+        _ => log_alert_locally(&alert),
+    }
 }
 
 /// Initialize tracing with structured logging
@@ -489,12 +493,12 @@ pub async fn start_metrics_reporter(metrics: Arc<MetricsRegistry>) {
     loop {
         interval.tick().await;
 
-        // Log current metrics
+        // Log the counters that are actually emitted: provider model calls
+        // completed by the LLM client and the agent transport adapter.
+        let (llm_ok, llm_error) = metrics.control_loop.llm_request_counts();
         info!(
-            http_requests = metrics.http_requests_total.get(),
-            llm_requests = metrics.llm_requests_total.get(),
-            tool_executions = metrics.tool_executions_total.get(),
-            failures = metrics.failures_total.get(),
+            llm_requests_ok = llm_ok,
+            llm_requests_error = llm_error,
             "Metrics snapshot"
         );
     }
@@ -505,13 +509,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_metrics_registry() {
+    fn metrics_export_has_no_never_incremented_series() {
         let metrics = MetricsRegistry::new().unwrap();
-        metrics.http_requests_total.inc();
-        metrics.http_requests_total.inc();
+        metrics.control_loop.observe_llm_request(true, 3, 5, 0.5);
 
         let output = metrics.export_prometheus().unwrap();
-        assert!(output.contains("hsm_http_requests_total"));
+        assert!(
+            output.contains("hsm_llm_requests_total{outcome=\"ok\"} 1"),
+            "the emitted LLM series must be exported: {output}"
+        );
+        for dead in [
+            "hsm_http_requests_total",
+            "hsm_http_request_duration_seconds",
+            "hsm_active_connections",
+            "hsm_legacy_llm_requests_total",
+            "hsm_llm_latency_milliseconds",
+            "hsm_tool_executions_total",
+            "hsm_failures_total",
+            "hsm_council_decisions_total",
+            "hsm_promises_kept_total",
+            "hsm_promises_broken_total",
+        ] {
+            assert!(
+                !output.contains(dead),
+                "{dead} has no emitter and must not be exported"
+            );
+        }
     }
 
     #[test]
@@ -536,6 +559,43 @@ mod tests {
     fn parses_portable_df_available_percent() {
         let output = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk1 100 91 9 91% /\n";
         assert_eq!(parse_df_available_percent(output).unwrap(), 9.0);
+    }
+
+    #[test]
+    fn alert_dedupe_suppresses_repeats_inside_the_window_only() {
+        let mut seen = HashMap::new();
+        let window = Duration::from_secs(300);
+        let t0 = Instant::now();
+
+        assert!(alert_dedupe_admit(&mut seen, "budget", t0, window));
+        assert!(
+            !alert_dedupe_admit(&mut seen, "budget", t0 + Duration::from_secs(299), window),
+            "the same title inside the window is suppressed"
+        );
+        assert!(
+            alert_dedupe_admit(&mut seen, "other", t0 + Duration::from_secs(1), window),
+            "a different title is independent"
+        );
+        assert!(
+            alert_dedupe_admit(&mut seen, "budget", t0 + Duration::from_secs(301), window),
+            "the title is admitted again once the window has elapsed"
+        );
+    }
+
+    #[test]
+    fn alert_dedupe_memory_is_bounded_and_fails_open() {
+        let mut seen = HashMap::new();
+        let window = Duration::from_secs(300);
+        let t0 = Instant::now();
+        for index in 0..(ALERT_DEDUPE_MAX_TITLES + 10) {
+            assert!(alert_dedupe_admit(
+                &mut seen,
+                &format!("title-{index}"),
+                t0,
+                window
+            ));
+        }
+        assert_eq!(seen.len(), ALERT_DEDUPE_MAX_TITLES);
     }
 
     #[test]

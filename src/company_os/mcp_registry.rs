@@ -28,6 +28,8 @@
 //! transactions — it admits, connects, then re-validates before writing, so an
 //! unauthenticated caller can never make this process dial out.
 
+mod launch_policy;
+
 use std::{
     collections::HashMap,
     sync::{Arc, OnceLock},
@@ -427,6 +429,11 @@ async fn remove_registry_session(key: &RegistrySessionKey) {
     registry_sessions().lock().await.remove(key);
 }
 
+/// The digest a person approves when they trust a connector. `env_refs` name
+/// host environment variables the child process receives, so they are part
+/// of what is being trusted: a digest that omitted them let a registrant add
+/// secrets to a launch the truster never saw. Empty `env_refs` leave the
+/// digest unchanged, so connectors without them keep their trusted digest.
 fn source_descriptor_digest(
     registry_name: Option<&str>,
     source_version: Option<&str>,
@@ -434,8 +441,9 @@ fn source_descriptor_digest(
     endpoint_url: Option<&str>,
     command: Option<&str>,
     args: &[String],
+    env_refs: &[String],
 ) -> String {
-    let descriptor = json!({
+    let mut descriptor = json!({
         "registry_name": registry_name,
         "source_version": source_version,
         "transport": transport,
@@ -443,6 +451,12 @@ fn source_descriptor_digest(
         "command": command,
         "args": args,
     });
+    if !env_refs.is_empty() {
+        let mut sorted = env_refs.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        descriptor["env_refs"] = json!(sorted);
+    }
     let bytes = serde_json::to_vec(&descriptor).expect("JSON descriptor is serializable");
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
@@ -509,6 +523,9 @@ async fn connector_config(
             .ok_or_else(|| bad_request("stdio connector has no command to spawn"))?;
         validate_stdio_command(command).map_err(|error| bad_request(&error))?;
         validate_stdio_args(&connector.args).map_err(|error| bad_request(&error))?;
+        // Rows registered before the allowlist existed are refused here, at
+        // the only point a row turns into a process.
+        require_stdio_launch_allowed(command, &connector.args)?;
         let mut config = McpServer::stdio(command.clone())
             .args(connector.args.clone())
             .startup_timeout(Duration::from_secs(DISCOVERY_TIMEOUT_SECS))
@@ -799,6 +816,53 @@ fn validate_stdio_args(args: &[String]) -> Result<(), String> {
         return Err("stdio arguments cannot contain control characters".to_string());
     }
     Ok(())
+}
+
+/// The host's permitted stdio launches: a JSON array of exact argv arrays, for
+/// example `[["/usr/local/bin/github-mcp-server","stdio"]]`.
+///
+/// A stdio connector runs a child process as the Company OS user, on the host
+/// every company shares. The character rules above cannot make that safe:
+/// `/bin/sh -c …`, `node -e …`, and `npx -y <any package>` are plain
+/// executables with plain arguments. So a company may launch only a command
+/// line the host operator listed, matched argument for argument. Unset, empty,
+/// or unparseable permits no stdio launch at all.
+const STDIO_ALLOWLIST_ENV: &str = "HSM_MCP_STDIO_ALLOWED";
+
+fn configured_stdio_allowlist() -> Vec<Vec<String>> {
+    let Ok(raw) = std::env::var(STDIO_ALLOWLIST_ENV) else {
+        return Vec::new();
+    };
+    launch_policy::parse_stdio_allowlist(&raw).unwrap_or_else(|error| {
+        tracing::warn!(
+            %error,
+            "{STDIO_ALLOWLIST_ENV} is not a JSON array of argv arrays; no stdio MCP launch is permitted"
+        );
+        Vec::new()
+    })
+}
+
+fn require_stdio_launch_allowed(
+    command: &str,
+    args: &[String],
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if launch_policy::stdio_launch_allowed(command, args, &configured_stdio_allowlist()) {
+        return Ok(());
+    }
+    let launch: Vec<&str> = std::iter::once(command)
+        .chain(args.iter().map(String::as_str))
+        .collect();
+    Err((
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "error": format!(
+                "this host does not permit that stdio MCP launch; the operator must list the \
+                 exact command line in {STDIO_ALLOWLIST_ENV}"
+            ),
+            "reason_code": "mcp_stdio_launch_not_allowlisted",
+            "launch": launch,
+        })),
+    ))
 }
 
 /// Variable-name prefixes that carry this runtime's own authority: the
@@ -1129,6 +1193,7 @@ async fn add_registry_connector(
             }
             validate_stdio_command(command).map_err(|error| bad_request(&error))?;
             validate_stdio_args(&args).map_err(|error| bad_request(&error))?;
+            require_stdio_launch_allowed(command, &args)?;
         }
     }
     for reference in &env_refs {
@@ -1228,6 +1293,7 @@ async fn add_registry_connector(
         endpoint_url.as_deref(),
         command.as_deref(),
         &args,
+        &env_refs,
     );
     let auth_state = if auth_mode == "none" {
         "not_required"
@@ -1517,6 +1583,46 @@ async fn trust_registry_connector(
         "company_os:connectors",
     )
     .await?;
+    // Separation of duties: trusting a connector lets it reach the host, so
+    // the principal that registered it cannot also vouch for it.
+    let registrant: Option<String> = sqlx::query_scalar(
+        "SELECT created_by FROM company_mcp_connectors
+          WHERE company_id=$1 AND connector_key=$2 FOR UPDATE",
+    )
+    .bind(company_id)
+    .bind(&connector_key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| db_err("mcp trust registrant", e))?;
+    // Trust lets a process reach the host and its env_refs; it is a person's
+    // judgement, like an approval, so a model-driven principal cannot give it.
+    let model_driven =
+        super::agent_oversight::principal_is_model_driven_tx(&mut tx, company_id, &actor)
+            .await
+            .map_err(|e| db_err("mcp trust principal", e))?;
+    let refusal_reason = if model_driven {
+        Some("an agent cannot trust an MCP connector; a person must review and trust it")
+    } else {
+        registrant
+            .as_deref()
+            .and_then(|registrant| launch_policy::self_trust_refusal(registrant, &actor))
+    };
+    if let Some(reason) = refusal_reason {
+        drop(tx);
+        let body = json!({ "error": reason, "reason_code": "mcp_connector_self_trust_refused" });
+        super::http_worker::record_governance_refusal(
+            &st,
+            company_id,
+            &actor,
+            "mcp_connector_trust_refused",
+            "mcp_connector",
+            connector_key.clone(),
+            StatusCode::FORBIDDEN,
+            &body,
+        )
+        .await;
+        return Err((StatusCode::FORBIDDEN, Json(body)));
+    }
     let row = sqlx::query_as::<_, McpConnectorRow>(&format!(
         "UPDATE company_mcp_connectors
             SET trust_state='trusted', trusted_by=$4, trusted_at=now(),
@@ -2496,6 +2602,7 @@ fn directory_entry_from(record: &Value) -> Option<DirectoryEntry> {
             Some(&url),
             None,
             &[],
+            &[],
         );
         return Some(DirectoryEntry {
             registry_name,
@@ -2546,6 +2653,7 @@ fn directory_entry_from(record: &Value) -> Option<DirectoryEntry> {
         None,
         Some(command),
         &args,
+        &[],
     );
     Some(DirectoryEntry {
         registry_name,
@@ -2819,6 +2927,13 @@ async fn install_from_directory(
             "that server is not in the directory, or publishes no connectable transport",
         ));
     };
+    if entry.transport == "stdio" {
+        let command = entry
+            .command
+            .as_deref()
+            .ok_or_else(|| bad_request("directory stdio entry has no command"))?;
+        require_stdio_launch_allowed(command, &entry.args)?;
+    }
 
     let connector_key = body
         .connector_key
@@ -2844,6 +2959,21 @@ async fn install_from_directory(
         credential_ref.iter().cloned().collect()
     } else {
         Vec::new()
+    };
+    // A credential turns into an env_ref for a stdio server, so the installed
+    // row's digest must cover it; the directory's advertised digest does not.
+    let source_digest = if env_refs.is_empty() {
+        entry.source_digest.clone()
+    } else {
+        source_descriptor_digest(
+            Some(&entry.registry_name),
+            Some(&entry.version),
+            &entry.transport,
+            entry.endpoint_url.as_deref(),
+            entry.command.as_deref(),
+            &entry.args,
+            &env_refs,
+        )
     };
     let protocol_version = body
         .protocol_version
@@ -2906,7 +3036,7 @@ async fn install_from_directory(
     .bind(protocol_version.as_deref())
     .bind(&entry.registry_name)
     .bind(&entry.version)
-    .bind(&entry.source_digest)
+    .bind(&source_digest)
     .bind(auth_state)
     .fetch_one(&mut *tx)
     .await
@@ -2932,7 +3062,7 @@ async fn install_from_directory(
             "transport": entry.transport,
             "directory": directory_base(),
             "source_version": entry.version,
-            "source_digest": entry.source_digest,
+            "source_digest": source_digest,
             "trust_state": "untrusted",
         }),
         &governance,
@@ -3228,6 +3358,7 @@ mod tests {
             "JWT_SECRET",
         ] {
             assert!(validate_env_ref_name(reserved).is_err(), "{reserved}");
+
         }
         assert!(validate_env_ref_name("ACME_CRM_TOKEN").is_ok());
         assert!(validate_env_ref_name("COMPANY_OPENAI_KEY").is_ok());
@@ -3393,6 +3524,7 @@ mod tests {
             None,
             Some("npx"),
             &chrome.args,
+            &[],
         );
         assert_eq!(
             chrome.source_digest.as_deref(),
@@ -3497,6 +3629,135 @@ mod tests {
                 .is_none(),
             "promotion is what makes a discovered tool runnable"
         );
+    }
+
+    /// A connector-scoped principal named `name`, as request headers.
+    async fn connector_principal(pool: &sqlx::PgPool, company_id: Uuid, name: &str) -> HeaderMap {
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let raw = format!("hsmp_{}_test", Uuid::new_v4());
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id)
+             VALUES($1,$2,$3,$2,'company_agent',$4)",
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(super::super::work_package_governance::hash_principal_token(&raw))
+        .bind(principal_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let grantor_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'delegation-root','owner','active')
+             ON CONFLICT(company_id,name) DO UPDATE SET status='active', role='owner' RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'delegation-root',$2,$3,now()+interval '1 hour',
+                       'company_agent',$4,'company_agent',$5)
+               ON CONFLICT DO NOTHING"#,
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(super::super::work_package_governance::SCOPE_CONNECTORS)
+        .bind(grantor_id)
+        .bind(principal_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            raw.parse().unwrap(),
+        );
+        headers
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn self_trust_is_refused_and_ledgered(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('mcp-self-trust', 'MCP self trust') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let registrant = connector_principal(&pool, company_id, "connector-registrant").await;
+        let reviewer = connector_principal(&pool, company_id, "connector-reviewer").await;
+        let digest = format!("sha256:{}", "b".repeat(64));
+        sqlx::query(
+            "INSERT INTO company_mcp_connectors
+               (company_id, connector_key, label, provider_key, auth_mode, endpoint_url,
+                created_by, source_digest, trust_state)
+             VALUES ($1,'acme_mcp','Acme MCP','acme','none','https://mcp.acme.test/mcp',
+                     'connector-registrant',$2,'untrusted')",
+        )
+        .bind(company_id)
+        .bind(&digest)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-mcp-self-trust"),
+            Some(pool.clone()),
+        );
+
+        let refused = trust_registry_connector(
+            State(state.clone()),
+            Path((company_id, "acme_mcp".to_string())),
+            registrant,
+            Json(TrustConnectorBody {
+                source_digest: digest.clone(),
+            }),
+        )
+        .await
+        .expect_err("the registrant must not trust its own connector");
+        assert_eq!(refused.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            refused.1 .0["reason_code"],
+            "mcp_connector_self_trust_refused"
+        );
+        let still_untrusted: String = sqlx::query_scalar(
+            "SELECT trust_state FROM company_mcp_connectors WHERE company_id=$1 AND connector_key='acme_mcp'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(still_untrusted, "untrusted");
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events
+              WHERE company_id=$1 AND action='mcp_connector_trust_refused'
+                AND subject_id='acme_mcp' AND actor='connector-registrant'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(receipts, 1, "the refusal is ledgered");
+
+        let trusted = trust_registry_connector(
+            State(state),
+            Path((company_id, "acme_mcp".to_string())),
+            reviewer,
+            Json(TrustConnectorBody {
+                source_digest: digest,
+            }),
+        )
+        .await
+        .expect("another connector principal may trust it");
+        assert_eq!(trusted.0["connector"]["trust_state"], "trusted");
     }
 
     #[sqlx::test(migrations = "./migrations")]

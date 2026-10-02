@@ -5,6 +5,12 @@
 //! sensitive. Only redacted metadata may leave this module.
 
 use anyhow::{anyhow, Context, Result};
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    Json,
+};
+use hsm_agent_transport::{ReplayChatResponse, ReplayFrame, ReplayRecording};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -14,6 +20,7 @@ use super::{
     tool_cycle_resume::{CheckpointRecord, CycleKey},
     workspace_catalog::{decrypt_company_secret_stored_for, encrypt_credential_secret_for},
 };
+use crate::console::ConsoleState;
 
 /// Authenticated, task-local authority for one native Company OS run's private
 /// tool-cycle journal. The pool and tenant/run IDs are supplied by the worker
@@ -465,6 +472,364 @@ pub async fn load(
         .collect()
 }
 
+/// Most journaled model calls one replay export will read. A run beyond this
+/// is refused rather than silently truncated: a partial recording would replay
+/// as a different conversation.
+const MAX_REPLAY_EXPORT_CYCLES: usize = 500;
+/// Upper bound on the exported `jsonl` text.
+const MAX_REPLAY_EXPORT_BYTES: usize = 16 * 1024 * 1024;
+
+/// Why a run could not be turned into a replay recording.
+#[derive(Debug)]
+pub(crate) enum RunRecordingError {
+    /// The run has no journaled provider response to replay.
+    NoModelCalls,
+    /// The run exceeds an export bound.
+    TooLarge(String),
+    /// The private journal could not be read, decrypted, or verified.
+    Journal(String),
+    /// The journal verified but its content is not a replayable recording.
+    Unusable(String),
+}
+
+impl std::fmt::Display for RunRecordingError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoModelCalls => formatter.write_str("run has no journaled model responses"),
+            Self::TooLarge(detail) => write!(formatter, "run is too large to export: {detail}"),
+            Self::Journal(detail) => write!(formatter, "private journal failed closed: {detail}"),
+            Self::Unusable(detail) => write!(formatter, "journal is not replayable: {detail}"),
+        }
+    }
+}
+
+/// Build a keyless replay recording from one production run's private
+/// tool-cycle journal.
+///
+/// Every cycle (one model call) contributes the LAST
+/// `ProviderAcceptedResponse` journaled for it, in turn order, parsed by the
+/// same pure function the live transport used on that body
+/// ([`super::agent_transport_adapter::replay_chat_response_from_body`]), so
+/// the replayed frame is what the transport originally returned. A cycle with
+/// no accepted response (crash before the provider answered) is not a model
+/// call that completed and contributes no frame. Decryption or identity
+/// failure is a hard error: a recording is evidence, never best-effort.
+///
+/// The result is NOT redacted; callers that expose it must pass it through
+/// [`redact_recording`] first.
+pub(crate) async fn recording_from_run(
+    pool: &PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+) -> std::result::Result<ReplayRecording, RunRecordingError> {
+    let cycles: Vec<(String, i64)> = sqlx::query_as(
+        r#"SELECT cycle_session_id,cycle_turn
+             FROM company_tool_cycle_journal_heads
+            WHERE company_id=$1 AND run_id=$2
+            ORDER BY cycle_turn ASC, cycle_session_id ASC
+            LIMIT $3"#,
+    )
+    .bind(company_id)
+    .bind(run_id)
+    .bind(MAX_REPLAY_EXPORT_CYCLES as i64 + 1)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| RunRecordingError::Journal(format!("enumerate cycles: {error}")))?;
+    if cycles.len() > MAX_REPLAY_EXPORT_CYCLES {
+        return Err(RunRecordingError::TooLarge(format!(
+            "more than {MAX_REPLAY_EXPORT_CYCLES} journaled model calls"
+        )));
+    }
+    let mut session_id: Option<String> = None;
+    let mut frames = Vec::new();
+    for (cycle_session, turn) in cycles {
+        match session_id.as_deref() {
+            Some(existing) if existing != cycle_session => {
+                return Err(RunRecordingError::Unusable(
+                    "the run's journal spans more than one session".to_owned(),
+                ));
+            }
+            Some(_) => {}
+            None => session_id = Some(cycle_session.clone()),
+        }
+        let turn = u64::try_from(turn)
+            .map_err(|_| RunRecordingError::Journal("a journal turn is negative".to_owned()))?;
+        let key = CycleKey {
+            session_id: cycle_session,
+            turn,
+        };
+        let records = load(pool, company_id, run_id, &key)
+            .await
+            .map_err(|error| RunRecordingError::Journal(format!("{error:#}")))?;
+        let accepted = records
+            .iter()
+            .rev()
+            .find_map(|checkpoint| match &checkpoint.record {
+                CheckpointRecord::ProviderAcceptedResponse { response, .. } => {
+                    Some(response.as_str())
+                }
+                _ => None,
+            });
+        let Some(body) = accepted else {
+            continue;
+        };
+        let response = super::agent_transport_adapter::replay_chat_response_from_body(body)
+            .map_err(|error| RunRecordingError::Unusable(format!("turn {turn}: {error}")))?;
+        frames.push(ReplayFrame {
+            response: Some(response),
+            fault: None,
+        });
+    }
+    let Some(session_id) = session_id.filter(|_| !frames.is_empty()) else {
+        return Err(RunRecordingError::NoModelCalls);
+    };
+    let recording = ReplayRecording {
+        schema: "hsm.agent.replay.v1".to_owned(),
+        session_id,
+        expected_calls: frames.len(),
+        frames,
+    };
+    recording
+        .validate()
+        .map_err(|error| RunRecordingError::Unusable(error.to_string()))?;
+    Ok(recording)
+}
+
+/// Redact a recording before it leaves the private journal boundary. Tool-call
+/// `arguments` are raw JSON text, which key-based redaction cannot see into, so
+/// they are parsed, redacted structurally, and re-encoded (text that is not
+/// JSON is redacted as a plain string). Message text gets the same secret
+/// scrubbing every other Company OS projection applies.
+pub(crate) fn redact_recording(recording: &ReplayRecording) -> ReplayRecording {
+    use super::work_package_governance::redact_value;
+
+    let redact_text = |text: &str| -> String {
+        match redact_value(&Value::String(text.to_owned())) {
+            Value::String(redacted) => redacted,
+            _ => String::new(),
+        }
+    };
+    let frames = recording
+        .frames
+        .iter()
+        .map(|frame| ReplayFrame {
+            response: frame.response.as_ref().map(|response| {
+                let mut response: ReplayChatResponse = response.clone();
+                response.message = redact_text(&response.message);
+                for call in &mut response.tool_calls {
+                    call.arguments = match serde_json::from_str::<Value>(&call.arguments) {
+                        Ok(arguments) => redact_value(&arguments).to_string(),
+                        Err(_) => redact_text(&call.arguments),
+                    };
+                }
+                response
+            }),
+            fault: frame.fault.clone(),
+        })
+        .collect();
+    ReplayRecording {
+        schema: recording.schema.clone(),
+        session_id: recording.session_id.clone(),
+        expected_calls: recording.expected_calls,
+        frames,
+    }
+}
+
+async fn record_replay_export_receipt(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: &str,
+    run_id: Uuid,
+    action: &str,
+    payload: Value,
+) -> std::result::Result<(), (StatusCode, Json<Value>)> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| super::tenant_context_db_err("run replay export receipt", error))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        actor,
+        action,
+        "agent_run",
+        &run_id.to_string(),
+        payload,
+        &json!({"mode": "owner_read_principal"}),
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| super::db_err("run replay export receipt commit", error))
+}
+
+/// `GET /api/company/companies/:company_id/agent-runs/:run_id/replay-recording`
+///
+/// Exports one production run as a keyless replay recording plus the
+/// `AgentEvent` JSONL that `hsm_agent --replay-jsonl` accepts.
+///
+/// This DELIBERATELY adds an owner-only read surface over the private,
+/// encrypted tool-cycle journal; the journal was previously never readable
+/// over HTTP (see the header of the checkpoint migration). The surface is kept
+/// narrow on purpose:
+/// - the caller must present a company-agent principal token that resolves to
+///   an active human owner (no model adapter); anyone else is refused with
+///   `owner_required` and the refusal is receipted;
+/// - only provider-accepted model responses are exported (never tool results
+///   or provider requests), and tool-call arguments and message text are
+///   redacted;
+/// - a successful export is receipted BEFORE any content is returned, so an
+///   export without evidence is impossible. The route is a GET that writes a
+///   governance receipt (audit-on-read); it carries no other state change.
+pub(crate) async fn get_run_replay_recording(
+    State(state): State<ConsoleState>,
+    Path((company_id, run_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> std::result::Result<Json<Value>, (StatusCode, Json<Value>)> {
+    const EXPORTED: &str = "agent_run_replay_recording_exported";
+    const REFUSED: &str = "agent_run_replay_recording_export_refused";
+    const SCHEMA: &str = "hsm.company_os.run_replay_recording.v1";
+
+    let Some(pool) = state.company_db.as_ref() else {
+        return Err(super::no_db());
+    };
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| super::tenant_context_db_err("run replay export transaction", error))?;
+    let actor =
+        super::http_ops::require_company_read_principal_tx(&mut tx, company_id, &headers).await?;
+    let is_owner = super::agent_oversight::is_active_human_owner_tx(&mut tx, company_id, &actor)
+        .await
+        .map_err(|error| super::db_err("run replay export owner check", error))?;
+    if !is_owner {
+        drop(tx.rollback().await);
+        if let Err(refusal) = record_replay_export_receipt(
+            pool,
+            company_id,
+            &actor,
+            run_id,
+            REFUSED,
+            json!({"schema": SCHEMA, "run_id": run_id, "reason_code": "owner_required"}),
+        )
+        .await
+        {
+            tracing::warn!(
+                target: "hsm.company_os.replay_export",
+                %company_id,
+                %run_id,
+                status = %refusal.0,
+                "refusal receipt for a replay export could not be written"
+            );
+        }
+        return Err(super::agent_oversight::owner_required(
+            "agent run replay export",
+        ));
+    }
+    let run_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_runs WHERE company_id=$1 AND id=$2)")
+            .bind(company_id)
+            .bind(run_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| super::db_err("run replay export run lookup", error))?;
+    if !run_exists {
+        return Err(super::not_found("run not found"));
+    }
+    tx.commit()
+        .await
+        .map_err(|error| super::db_err("run replay export admission commit", error))?;
+
+    let recording = match recording_from_run(pool, company_id, run_id).await {
+        Ok(recording) => recording,
+        Err(RunRecordingError::NoModelCalls) => {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({
+                    "error": "run has no journaled model responses to replay",
+                    "code": "replay_recording_unavailable",
+                })),
+            ));
+        }
+        Err(RunRecordingError::TooLarge(detail)) => {
+            return Err((
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({
+                    "error": detail,
+                    "code": "replay_recording_too_large",
+                })),
+            ));
+        }
+        Err(error) => {
+            tracing::error!(
+                target: "hsm.company_os.replay_export",
+                %company_id,
+                %run_id,
+                error = %error,
+                "run replay recording failed closed"
+            );
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "the run's private journal could not be verified as a replayable recording",
+                    "code": "replay_recording_unverifiable",
+                })),
+            ));
+        }
+    };
+    let recording = redact_recording(&recording);
+    let jsonl = recording.to_jsonl().map_err(|error| {
+        tracing::error!(
+            target: "hsm.company_os.replay_export",
+            %company_id,
+            %run_id,
+            error = %error,
+            "redacted recording is not expressible as AgentEvent JSONL"
+        );
+        (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "the run's recording could not be written as AgentEvent JSONL",
+                "code": "replay_recording_unverifiable",
+            })),
+        )
+    })?;
+    if jsonl.len() > MAX_REPLAY_EXPORT_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({
+                "error": format!("recording exceeds {MAX_REPLAY_EXPORT_BYTES} bytes"),
+                "code": "replay_recording_too_large",
+            })),
+        ));
+    }
+    record_replay_export_receipt(
+        pool,
+        company_id,
+        &actor,
+        run_id,
+        EXPORTED,
+        json!({
+            "schema": SCHEMA,
+            "run_id": run_id,
+            "session_id": recording.session_id,
+            "frames": recording.frames.len(),
+            "bytes": jsonl.len(),
+            "jsonl_sha256": format!("{:x}", Sha256::digest(jsonl.as_bytes())),
+            "redacted": true,
+        }),
+    )
+    .await?;
+    let recording_value = serde_json::to_value(&recording)
+        .map_err(|error| super::db_err("run replay export encode", error))?;
+    Ok(Json(json!({
+        "schema": SCHEMA,
+        "company_id": company_id,
+        "run_id": run_id,
+        "redacted": true,
+        "recording": recording_value,
+        "jsonl": jsonl,
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -753,6 +1118,152 @@ mod tests {
                 .map(|row| row.record)
                 .collect::<Vec<_>>(),
             vec![intent, accepted]
+        );
+        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY_ID");
+        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
+    }
+
+    fn completion_body(content: &str, tool_arguments: Option<&str>) -> String {
+        let mut message = json!({"content": content});
+        if let Some(arguments) = tool_arguments {
+            message["tool_calls"] = json!([{
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "https_request", "arguments": arguments}
+            }]);
+        }
+        json!({
+            "model": "m",
+            "choices": [{"finish_reason": "stop", "message": message}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn exported_recordings_redact_tool_arguments_and_secret_text() {
+        let secret = "hsmp_abcdef0123456789abcdef0123456789";
+        let body = completion_body(
+            &format!("token is {secret}"),
+            Some(
+                &json!({"authorization": format!("Bearer {secret}"), "url": "https://x"})
+                    .to_string(),
+            ),
+        );
+        let recording = ReplayRecording {
+            schema: "hsm.agent.replay.v1".into(),
+            session_id: "s".into(),
+            expected_calls: 1,
+            frames: vec![ReplayFrame {
+                response: Some(
+                    super::super::agent_transport_adapter::replay_chat_response_from_body(&body)
+                        .unwrap(),
+                ),
+                fault: None,
+            }],
+        };
+        let redacted = redact_recording(&recording);
+        let rendered = serde_json::to_string(&redacted).unwrap();
+        assert!(!rendered.contains(secret), "secret leaked: {rendered}");
+        let call = &redacted.frames[0].response.as_ref().unwrap().tool_calls[0];
+        assert_eq!(call.name, "https_request");
+        assert!(
+            call.arguments.contains("https://x"),
+            "non-secret argument survives"
+        );
+        redacted
+            .validate()
+            .expect("redaction keeps the recording valid");
+        redacted
+            .to_jsonl()
+            .expect("redacted recording is still replayable JSONL");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn recording_from_run_takes_the_last_accepted_response_per_cycle_in_turn_order(
+        pool: PgPool,
+    ) {
+        let _env = credential_env_lock().await;
+        std::env::set_var(
+            "HSM_COMPANY_CREDENTIALS_KEY",
+            "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+        std::env::set_var("HSM_COMPANY_CREDENTIALS_KEY_ID", "tool-cycle-recording");
+        let (company_id, task_id, run_id) = seed_run(&pool).await;
+        let key = |turn| CycleKey {
+            session_id: "recording-session".into(),
+            turn,
+        };
+        let accepted =
+            |turn, operation: &str, body: String| CheckpointRecord::ProviderAcceptedResponse {
+                key: key(turn),
+                operation_id: operation.into(),
+                response: body,
+            };
+        // Written out of turn order, with a superseded first attempt on turn 1.
+        for record in [
+            accepted(
+                2,
+                "chat:recording-session:2:a1",
+                completion_body("second", None),
+            ),
+            accepted(
+                1,
+                "chat:recording-session:1:a1",
+                completion_body("stale", None),
+            ),
+            accepted(
+                1,
+                "chat:recording-session:1:a2",
+                completion_body("first", None),
+            ),
+            CheckpointRecord::ProviderFinish { key: key(3) },
+        ] {
+            append(&pool, company_id, run_id, Some(task_id), &record)
+                .await
+                .expect("append journal fixture");
+        }
+        let recording = recording_from_run(&pool, company_id, run_id)
+            .await
+            .expect("journal is replayable");
+        assert_eq!(recording.session_id, "recording-session");
+        assert_eq!(
+            recording.expected_calls, 2,
+            "a cycle with no accepted response is no frame"
+        );
+        let messages: Vec<_> = recording
+            .frames
+            .iter()
+            .map(|frame| frame.response.as_ref().unwrap().message.clone())
+            .collect();
+        assert_eq!(messages, vec!["first", "second"]);
+        let reread = ReplayRecording::from_jsonl(&recording.to_jsonl().unwrap())
+            .expect("exported JSONL is accepted by the replay loader");
+        assert_eq!(reread.expected_calls, 2);
+
+        let other_company: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('tool-cycle-empty','Tool Cycle Empty') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let other_run: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,status) VALUES($1,'running') RETURNING id",
+        )
+        .bind(other_company)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(matches!(
+            recording_from_run(&pool, other_company, other_run).await,
+            Err(RunRecordingError::NoModelCalls)
+        ));
+        assert!(
+            matches!(
+                recording_from_run(&pool, other_company, run_id).await,
+                Err(RunRecordingError::NoModelCalls)
+            ),
+            "another tenant's run id must not expose this run's journal"
         );
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY_ID");
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");

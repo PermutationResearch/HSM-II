@@ -1956,7 +1956,9 @@ export function WorkspaceRightRail() {
       runtimeEventSourceRef.current.close();
       runtimeEventSourceRef.current = null;
     }
-    const es = new EventSource(`${apiBase}/api/company/runtime/events/stream`);
+    const es = new EventSource(
+      `${apiBase}/api/company/companies/${encodeURIComponent(companyId)}/runtime/events/stream`,
+    );
     runtimeEventSourceRef.current = es;
 
     es.onmessage = (ev) => {

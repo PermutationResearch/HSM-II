@@ -21,13 +21,29 @@ pub enum QueueError {
     Database(sqlx::Error),
     Conflict(&'static str),
     Invalid(&'static str),
+    /// The company stopped agent work (kill switch); nothing was claimed.
+    Stopped(&'static str),
+}
+
+impl QueueError {
+    /// HTTP status for a refused enqueue or claim.
+    pub fn status(&self) -> axum::http::StatusCode {
+        match self {
+            Self::Database(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Conflict(_) => axum::http::StatusCode::CONFLICT,
+            Self::Invalid(_) => axum::http::StatusCode::BAD_REQUEST,
+            Self::Stopped(_) => axum::http::StatusCode::LOCKED,
+        }
+    }
 }
 
 impl std::fmt::Display for QueueError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Database(error) => write!(f, "database error: {error}"),
-            Self::Conflict(message) | Self::Invalid(message) => f.write_str(message),
+            Self::Conflict(message) | Self::Invalid(message) | Self::Stopped(message) => {
+                f.write_str(message)
+            }
         }
     }
 }
@@ -309,6 +325,21 @@ async fn claim_tx(
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(QueueError::Invalid("chat thread not found for company"))?;
+
+    // The company kill switch stops every agent turn, including chat. Chat is
+    // interactive, so it is not bound by autonomy or capacity limits, but a
+    // model turn here can still call effectful tools.
+    let kill_switch: bool = sqlx::query_scalar(
+        "SELECT COALESCE((SELECT kill_switch FROM company_autonomy_policies WHERE company_id=$1), FALSE)",
+    )
+    .bind(company_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if kill_switch {
+        return Err(QueueError::Stopped(
+            "the company kill switch is on, so AgentChat turns are stopped",
+        ));
+    }
 
     let live_turn: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM agent_runs WHERE company_id=$1
@@ -659,6 +690,59 @@ mod tests {
         .await
         .unwrap();
         (company, thread)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_company_kill_switch_stops_chat_turns(pool: PgPool) {
+        let (company, thread) = seed(&pool).await;
+        sqlx::query(
+            "INSERT INTO company_autonomy_policies(company_id,autonomy_enabled,kill_switch) VALUES($1,true,true)",
+        )
+        .bind(company)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let refused = enqueue_and_claim(
+            &pool,
+            company,
+            thread,
+            Uuid::new_v4(),
+            "owner",
+            "send the invoice",
+            "stopped-1",
+        )
+        .await
+        .expect_err("a chat turn must not start while the kill switch is on");
+        assert!(matches!(refused, QueueError::Stopped(_)), "{refused}");
+        assert_eq!(refused.status(), axum::http::StatusCode::LOCKED);
+        let queued: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM agent_chat_inputs WHERE company_id=$1")
+                .bind(company)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            queued, 0,
+            "a stopped direct turn leaves nothing claimed or queued"
+        );
+
+        sqlx::query("UPDATE company_autonomy_policies SET kill_switch=false WHERE company_id=$1")
+            .bind(company)
+            .execute(&pool)
+            .await
+            .unwrap();
+        enqueue_and_claim(
+            &pool,
+            company,
+            thread,
+            Uuid::new_v4(),
+            "owner",
+            "send the invoice",
+            "stopped-2",
+        )
+        .await
+        .expect("chat resumes when the kill switch is off");
     }
 
     #[sqlx::test(migrations = "./migrations")]

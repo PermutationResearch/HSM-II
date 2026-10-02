@@ -4574,7 +4574,11 @@ async fn execute_worker_inner_for_surface_timed(
     let lane_policy = super::worker_lane::worker_lane_policy_markdown(worker_lane);
 
     // ── Ralph Loop config (resolved before prompt build so high_risk is available) ──
-    let ralph_max = effective_body.ralph_iterations.unwrap_or(0).min(5);
+    // `explicit_ralph` is what the caller (or the sealed envelope, on resume) asked
+    // for. The backend is resolved from that value alone: a defaulted reviewer must
+    // never be the reason a run lands on the native worker, so the default is
+    // applied only once the backend is known to be native.
+    let explicit_ralph = effective_body.ralph_iterations.map(|value| value.min(5));
     let trace_route = super::trace_router::route_worker_path(
         Some(pool),
         Some(task.company_id),
@@ -4603,9 +4607,20 @@ async fn execute_worker_inner_for_surface_timed(
             &base_task,
             operator_meta,
             operator_planning,
-            ralph_max,
+            explicit_ralph.unwrap_or(0),
         )
     };
+    // Verification is on by default for consequential work (medium/high/critical)
+    // on the native worker. Resolved after the intent fingerprint (which hashes
+    // the raw body) so retry identity is unchanged, and recorded in the envelope
+    // below so a resumed run replays the same effective value.
+    let ralph_max = default_review_iterations(
+        explicit_ralph,
+        effective_body.risk_level.as_deref(),
+        requested_worker_backend == HSM_NATIVE_WORKER_ID,
+        effective_body.prepared_knowledge.is_some(),
+        effective_body.trace_skill_candidate.is_some(),
+    );
     let task_spec_for_ralph = resumed_envelope
         .as_ref()
         .map(|envelope| envelope.task_spec_for_ralph.clone())
@@ -4614,8 +4629,14 @@ async fn execute_worker_inner_for_surface_timed(
                 .clone()
                 .unwrap_or_else(|| task.title.clone())
         });
-    // High-risk when explicitly flagged OR when Ralph is enabled (multi-iteration = consequential)
-    let high_risk = effective_body.risk_level.as_deref() == Some("high") || ralph_max > 0;
+    // High-risk when explicitly flagged (high or critical, canonical normalization)
+    // OR when Ralph is enabled (multi-iteration = consequential)
+    let high_risk = effective_body
+        .risk_level
+        .as_deref()
+        .and_then(super::http_governance::normalize_risk)
+        .is_some_and(|risk| matches!(risk, "high" | "critical"))
+        || ralph_max > 0;
 
     let candidate_identity = branch
         .as_ref()
@@ -5420,10 +5441,10 @@ async fn execute_worker_inner_for_surface_timed(
             dispatch_generation = %dispatch_identity.dispatch_generation,
         );
         let work = async move {
-            let _llm_permit_worker = match st_bg.llm_gateway_run_sem.clone().acquire_owned().await {
-                Ok(p) => p,
-                Err(_) => {
-                    tracing::warn!(target: "hsm_llm_gateway", "execute-worker: LLM concurrency semaphore unavailable");
+            let _llm_permit_worker = match st_bg.acquire_llm_permit(task_company_id).await {
+                Some(p) => p,
+                None => {
+                    tracing::warn!(target: "hsm_llm_gateway", "execute-worker: no LLM permit within the bounded wait");
                     if let Err(error) = settle_native_worker_run(
                         &pool_bg,
                         task_id,
@@ -6077,7 +6098,10 @@ async fn execute_worker_inner_for_surface_timed(
                 }
 
                 // ── Ralph Loop or single-shot execution ───────────────────────────────
-                // ralph_max == 0  → single-shot (one worker turn, no reviewer)
+                // ralph_max == 0  → single-shot (one worker turn, no reviewer); only reached
+                //                   by an explicit 0, low/unset risk, a non-native backend,
+                //                   or a knowledge/skill-candidate run (see
+                //                   `default_review_iterations`)
                 // ralph_max >= 1  → worker → reviewer → SHIP/REVISE/BLOCKED, up to ralph_max cycles
                 let iterations = if ralph_max == 0 {
                     1usize
@@ -8011,6 +8035,35 @@ fn execute_worker_intent_payload(body: &ExecuteTaskWorkerBody) -> Value {
         payload["trace_skill_candidate"] = json!(candidate);
     }
     payload
+}
+
+/// Effective Ralph (reviewer) iteration count for a native-worker run.
+///
+/// An explicit value always wins (including `Some(0)`, capped at 5). When the
+/// caller says nothing, consequential work (risk medium/high/critical after the
+/// canonical `normalize_risk` trim + lowercase) gets one reviewer cycle. The
+/// default is withheld when it cannot be honoured: a non-native backend (Ralph
+/// forces the native worker), or prepared-knowledge / trace-skill-candidate
+/// runs, which are validated to run with zero Ralph iterations. Unset or
+/// unrecognised risk stays 0.
+fn default_review_iterations(
+    explicit: Option<u8>,
+    risk: Option<&str>,
+    native_backend: bool,
+    has_prepared_knowledge: bool,
+    has_trace_skill_candidate: bool,
+) -> u8 {
+    if let Some(value) = explicit {
+        return value.min(5);
+    }
+    let consequential = risk
+        .and_then(super::http_governance::normalize_risk)
+        .is_some_and(|risk| matches!(risk, "medium" | "high" | "critical"));
+    if consequential && native_backend && !has_prepared_knowledge && !has_trace_skill_candidate {
+        1
+    } else {
+        0
+    }
 }
 
 fn knowledge_dispatch_error(message: &str) -> (StatusCode, Json<Value>) {

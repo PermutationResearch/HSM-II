@@ -24,7 +24,23 @@ pub fn not_found(msg: &str) -> (StatusCode, Json<Value>) {
     (StatusCode::NOT_FOUND, Json(json!({ "error": msg })))
 }
 
+/// The message every decision table raises when a model-driven principal tries
+/// to record a decision (migration 20261001100000).
+const MODEL_DRIVEN_DECIDER_REFUSAL: &str = "approvals are decided by people";
+
 pub fn db_err(context: &str, e: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
+    let rendered = e.to_string();
+    if rendered.contains(MODEL_DRIVEN_DECIDER_REFUSAL) {
+        tracing::warn!(target: "hsm.company_os", context, error = %rendered, "model-driven decider refused");
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "approvals are decided by people; an agent cannot approve or reject them",
+                "code": "approval_decider_not_human",
+                "reason_code": "approval_decider_not_human",
+            })),
+        );
+    }
     tracing::error!(target: "hsm.company_os", context, error = %e, "database error");
     (
         StatusCode::INTERNAL_SERVER_ERROR,
