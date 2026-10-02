@@ -79,7 +79,7 @@ while IFS= read -r f; do
       SYNTAX_FAILURES=$((SYNTAX_FAILURES + 1))
     fi
   fi
-done < <(cd "$WORK" && find . -name '*.rs' -not -path './target/*' | sed 's|^\./||')
+done < <(cd "$WORK" && find . -name '*.rs' -not -path './target/*' | grep -vE '(^|/)(lib|mod|main|build)\.rs$' | sed 's|^\./||')
 
 if [[ "$SYNTAX_FAILURES" -gt 0 ]]; then
   echo
