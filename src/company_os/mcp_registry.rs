@@ -3264,8 +3264,8 @@ mod tests {
 
         // A vault credential resolves to its decrypted value.
         let context =
-            super::workspace_catalog::company_credential_context(company_id, "acme_crm_token");
-        let encrypted = super::workspace_catalog::encrypt_credential_secret_for(
+            crate::company_os::workspace_catalog::company_credential_context(company_id, "acme_crm_token");
+        let encrypted = crate::company_os::workspace_catalog::encrypt_credential_secret_for(
             &context,
             "acme-vault-secret",
         )
