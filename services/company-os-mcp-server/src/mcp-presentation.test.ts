@@ -167,3 +167,37 @@ test("result projection sanitizes values that would violate the advertised envel
   assert.equal(result.structuredContent.authority.evidence_refs[0]?.event_seq, undefined);
   assert.doesNotThrow(() => z.object(COMPANY_OS_RESULT_OUTPUT_SHAPE).parse(result.structuredContent));
 });
+
+test("verbose:false returns a compact result without the operator brief boilerplate", () => {
+  const data = { schema: "hsm.company_os.task_list.v1", tasks: [] };
+  const result = createCompanyOsMcpSuccessResult(
+    "company_os_list_tasks",
+    { company_id: "company-1" },
+    data,
+    context,
+    { verbose: false },
+  );
+  const text = result.content[0].text;
+
+  assert.equal(text.includes("# "), false);
+  assert.equal(text.includes("Subject:"), false);
+  assert.equal(text.includes("Authority:"), false);
+  assert.equal(text.includes("Verification:"), false);
+  assert.equal(text.includes("Evidence:"), false);
+  assert.equal(text.includes("Next:"), false);
+  assert.match(text, /^Succeeded/);
+  assert.match(text, /```json/);
+  assert.equal(result.structuredContent.schema, COMPANY_OS_RESULT_SCHEMA);
+  assert.deepEqual(result.structuredContent.data, data);
+});
+
+test("verbose defaults to the full operator brief", () => {
+  const result = createCompanyOsMcpSuccessResult(
+    "company_os_list_tasks",
+    { company_id: "company-1" },
+    { schema: "hsm.company_os.task_list.v1", tasks: [] },
+    context,
+  );
+  assert.match(result.content[0].text, /^# List Tasks/);
+  assert.match(result.content[0].text, /Subject:/);
+});

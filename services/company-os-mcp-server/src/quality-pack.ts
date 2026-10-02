@@ -7,6 +7,7 @@ export interface CompanyOsQualityPackQuery {
   section?: CompanyOsQualityPackSection | "all";
   query?: string;
   limit?: number;
+  consolidated?: boolean;
 }
 export interface CompanyOsQualityContextQuery {
   task: string;
@@ -105,7 +106,8 @@ export function readCompanyOsQualityPack(input: CompanyOsQualityPackQuery = {}) 
   const matched = query
     ? available.filter(({ record }) => JSON.stringify(record).toLocaleLowerCase().includes(query))
     : available;
-  const limit = Math.min(Math.max(input.limit ?? matched.length, 1), 100);
+  const consolidated = input.consolidated === true ? consolidateByGroup(matched) : matched;
+  const limit = Math.min(Math.max(input.limit ?? consolidated.length, 1), 100);
 
   return {
     schema: COMPANY_OS_QUALITY_PACK.schema,
@@ -117,13 +119,44 @@ export function readCompanyOsQualityPack(input: CompanyOsQualityPackQuery = {}) 
     counts: {
       available: available.length,
       matched: matched.length,
-      returned: Math.min(matched.length, limit),
+      returned: Math.min(consolidated.length, limit),
       bySection: Object.fromEntries(
         SECTION_NAMES.map((section) => [section, COMPANY_OS_QUALITY_PACK.sections[section].length]),
       ),
     },
-    records: matched.slice(0, limit),
+    records: consolidated.slice(0, limit),
   };
+}
+
+/**
+ * Collapse near-duplicate candidates that share a `consolidationGroup` into a
+ * single record per (section, group). The first record stays representative;
+ * its sources, evidence digests, and recurrence count absorb the variants.
+ */
+function consolidateByGroup(
+  records: Array<{ section: CompanyOsQualityPackSection; record: CompanyOsQualityRecord }>,
+): Array<{ section: CompanyOsQualityPackSection; record: CompanyOsQualityRecord }> {
+  const merged: Array<{ section: CompanyOsQualityPackSection; record: CompanyOsQualityRecord }> = [];
+  const index = new Map<string, number>();
+  for (const { section, record } of records) {
+    const key = `${section}:${record.consolidationGroup}`;
+    const existing = index.get(key);
+    if (existing === undefined) {
+      index.set(key, merged.length);
+      merged.push({ section, record: { ...record } });
+    } else {
+      const target = merged[existing].record;
+      target.provenance = {
+        sources: [...new Set([...target.provenance.sources, ...record.provenance.sources])],
+        evidenceDigests: [...new Set([...target.provenance.evidenceDigests, ...record.provenance.evidenceDigests])],
+      };
+      target.support = {
+        ...target.support,
+        distinct_conversations: target.support.distinct_conversations + record.support.distinct_conversations,
+      };
+    }
+  }
+  return merged;
 }
 
 type QualityRecord = CompanyOsQualityRecord;

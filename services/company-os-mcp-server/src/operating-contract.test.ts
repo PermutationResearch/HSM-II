@@ -172,9 +172,21 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
       "company_os_preview",
       "company_os_rewind",
       "company_os_replay",
+    ]) {
+      assert.ok(
+        !tools.tools.some((tool) => tool.name === alias),
+        `${alias} must not be advertised; use its canonical name`,
+      );
+    }
+    for (const canonical of [
+      "company_os_list_agent_runs",
+      "company_os_run_story",
+      "company_os_workflow_frame_timeline",
+      "company_os_workflow_frame_diff",
+      "company_os_workflow_frame_operation_preview",
       "company_os_steer",
     ]) {
-      assert.ok(tools.tools.some((tool) => tool.name === alias), `${alias} must be advertised`);
+      assert.ok(tools.tools.some((tool) => tool.name === canonical), `${canonical} must be advertised`);
     }
     const framePreviewTool = tools.tools.find(
       (tool) => tool.name === "company_os_workflow_frame_operation_preview",
@@ -221,9 +233,6 @@ test("broker-scoped MCP initialization advertises the governed lifecycle surface
     "company_os_create_task",
     "company_os_record_task_decision",
     "company_os_set_task_requires_human",
-    "company_os_ps",
-    "company_os_inspect",
-    "company_os_timeline",
     "company_os_workflow_frame_operation_preview",
     "company_os_discover_tools",
     "company_os_describe_tool",

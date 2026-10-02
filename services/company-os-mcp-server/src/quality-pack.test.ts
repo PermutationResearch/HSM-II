@@ -118,3 +118,21 @@ test("promotion preview consolidates candidates and performs no writes", () => {
   assert.match(browserSkill?.destination ?? "", /SKILL\.md$/);
   assert.ok(preview.gates.includes("focused_eval_or_smoke"));
 });
+
+test("consolidated read collapses near-duplicate candidates per group", () => {
+  const all = readCompanyOsQualityPack({ section: "memory" });
+  const consolidated = readCompanyOsQualityPack({ section: "memory", consolidated: true });
+
+  assert.ok(consolidated.records.length < all.records.length);
+  const groups = consolidated.records.map((entry) => entry.record.consolidationGroup);
+  assert.equal(new Set(groups).size, groups.length);
+
+  const governed = consolidated.records.find(
+    (entry) => entry.record.consolidationGroup === "governed-effects-and-settlement",
+  );
+  assert.ok(governed);
+  assert.ok(governed.record.provenance.evidenceDigests.length > 1);
+
+  // The default read stays unconsolidated and keeps the full mined set.
+  assert.equal(all.records.length, 25);
+});

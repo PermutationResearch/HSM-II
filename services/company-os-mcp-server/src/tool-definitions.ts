@@ -104,19 +104,10 @@ export const COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES = new Set<string>([
   "company_os_list_receipts",
   "company_os_show_receipt",
   "company_os_verify_receipt",
-  "company_os_ps",
   "company_os_get_agent_run",
-  "company_os_inspect",
-  "company_os_what",
-  "company_os_why",
   "company_os_workflow_frame_timeline",
-  "company_os_timeline",
   "company_os_workflow_frame_diff",
-  "company_os_diff",
   "company_os_workflow_frame_operation_preview",
-  "company_os_preview",
-  "company_os_rewind",
-  "company_os_replay",
   "company_os_projection_health",
   "company_os_list_beads_projection_proofs",
   "company_os_list_beads_outbox",
@@ -133,6 +124,21 @@ export const COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES = new Set<string>([
 export function companyOsToolAuthority(name: string): CompanyOsToolAuthority {
   if (name === "company_os_call_tool") return "contextual";
   return COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES.has(name) ? "read_only" : "governed";
+}
+
+/**
+ * Peel the framework `verbose` flag off the raw MCP input so it never reaches
+ * the business handler (and never leaks into a forwarded API request body).
+ */
+function splitVerbose(input: unknown): { verbose: boolean; input: unknown } {
+  if (input !== null && typeof input === "object" && !Array.isArray(input)) {
+    const record = input as Record<string, unknown>;
+    if (typeof record.verbose === "boolean") {
+      const { verbose, ...rest } = record;
+      return { verbose, input: rest };
+    }
+  }
+  return { verbose: true, input };
 }
 
 export function createCompanyOsMcpServer(
@@ -179,22 +185,22 @@ export function createCompanyOsMcpServer(
     return run;
   }
 
-  function result(toolName: string, input: unknown, value: unknown) {
+  function result(toolName: string, input: unknown, value: unknown, options: { verbose?: boolean } = {}) {
     const toolAuthority = toolDefinitions.get(toolName)?.authority;
     return createCompanyOsMcpSuccessResult(toolName, input, value, {
       companyId: client.defaultCompanyId,
       consoleOrigin: process.env.HSM_COMPANY_OS_CONSOLE_ORIGIN,
       toolAuthority,
-    });
+    }, options);
   }
 
-  function errorResult(toolName: string, input: unknown, error: unknown) {
+  function errorResult(toolName: string, input: unknown, error: unknown, options: { verbose?: boolean } = {}) {
     const toolAuthority = toolDefinitions.get(toolName)?.authority;
     return createCompanyOsMcpErrorResult(toolName, input, error, {
       companyId: client.defaultCompanyId,
       consoleOrigin: process.env.HSM_COMPANY_OS_CONSOLE_ORIGIN,
       toolAuthority,
-    });
+    }, options);
   }
 
   function tool<I extends z.ZodRawShape>(
@@ -204,17 +210,27 @@ export function createCompanyOsMcpServer(
     handler: (input: any) => Promise<unknown> | unknown,
   ) {
     if (toolDefinitions.has(name)) throw new Error(`duplicate Company OS MCP tool definition: ${name}`);
+    const inputSchema = {
+      ...schema,
+      verbose: z
+        .boolean()
+        .optional()
+        .describe(
+          "When false, return a compact result (status line + canonical data only) instead of the full operator brief.",
+        ),
+    } as I & { verbose: z.ZodOptional<z.ZodBoolean> };
     const definition: CompanyOsToolDefinition = {
       name,
       description,
-      inputSchema: schema,
+      inputSchema,
       outputSchema: COMPANY_OS_RESULT_OUTPUT_SHAPE,
       authority: companyOsToolAuthority(name),
       handler,
     };
     toolDefinitions.set(name, definition);
     if (toolScope !== null && !toolScope.has(name)) return;
-    const callback = (async (input: unknown) => {
+    const callback = (async (rawInput: unknown) => {
+      const { verbose, input } = splitVerbose(rawInput);
       try {
         return await withFreshClientAuth(async () => {
           recordMcpCallAudit(name);
@@ -241,10 +257,10 @@ export function createCompanyOsMcpServer(
               });
             }
           }
-          return result(name, input, value);
+          return result(name, input, value, { verbose });
         });
       } catch (error) {
-        return errorResult(name, input, error);
+        return errorResult(name, input, error, { verbose });
       }
     }) as never;
     server.registerTool(
@@ -781,19 +797,6 @@ tool(
 );
 
 tool(
-  "company_os_ps",
-  "Smithers-inspired short alias for the server-authoritative Company OS run list.",
-  {
-    company_id: companyId,
-    task_id: z.string().uuid().optional(),
-    status: z.string().optional(),
-    limit: z.number().int().min(1).max(200).optional(),
-    offset: z.number().int().min(0).max(100_000).optional(),
-  },
-  (input) => tools.company_os_ps(input),
-);
-
-tool(
   "company_os_get_agent_run",
   "Get one Company OS agent run with lease/recovery projection and feedback timeline.",
   { company_id: companyId, run_id: z.string().uuid() },
@@ -809,7 +812,7 @@ tool(
 
 tool(
   "company_os_trace_query",
-  "Query the tenant-scoped OpenSearch agent-trace projection with a bounded read-only PPL pipeline. Start with source=otel-v1-apm-span-*. Company OS injects the authenticated company filter, rejects cross-index operators, and caps returned rows. Use this for fleet questions, then pivot to company_os_why or company_os_timeline with a returned run id.",
+  "Query the tenant-scoped OpenSearch agent-trace projection with a bounded read-only PPL pipeline. Start with source=otel-v1-apm-span-*. Company OS injects the authenticated company filter, rejects cross-index operators, and caps returned rows. Use this for fleet questions, then pivot to company_os_run_story or company_os_workflow_frame_timeline with a returned run id.",
   {
     company_id: companyId,
     statement: z.string().trim().min(1).max(4_000),
@@ -818,26 +821,11 @@ tool(
   (input) => tools.company_os_trace_query(input),
 );
 
-for (const [name, description, handler] of [
-  ["company_os_inspect", "Smithers-inspired inspect alias for the server-authoritative run story.", tools.company_os_inspect],
-  ["company_os_what", "Smithers-inspired what alias for the server-authoritative run story.", tools.company_os_what],
-  ["company_os_why", "Smithers-inspired why alias for the server-authoritative run story and its blocker evidence.", tools.company_os_why],
-] as const) {
-  tool(name, description, { company_id: companyId, run_id: z.string().uuid() }, (input) => handler(input));
-}
-
 tool(
   "company_os_workflow_frame_timeline",
   "Read the ordered workflow-frame timeline for one run, including checkpoint and fork-lineage evidence.",
   { company_id: companyId, run_id: z.string().uuid() },
   (input) => tools.company_os_workflow_frame_timeline(input),
-);
-
-tool(
-  "company_os_timeline",
-  "Smithers-inspired timeline alias for the ordered workflow-frame evidence of one run.",
-  { company_id: companyId, run_id: z.string().uuid() },
-  (input) => tools.company_os_timeline(input),
 );
 
 tool(
@@ -853,18 +841,6 @@ tool(
 );
 
 tool(
-  "company_os_diff",
-  "Smithers-inspired diff alias for the server-authoritative frame comparison.",
-  {
-    company_id: companyId,
-    run_id: z.string().uuid(),
-    from_frame_id: z.string().uuid(),
-    to_frame_id: z.string().uuid(),
-  },
-  (input) => tools.company_os_diff(input),
-);
-
-tool(
   "company_os_workflow_frame_operation_preview",
   "Preview a governed rewind, fork, or replay from one frame. This is read-only: the server returns allowed/refusals and state effects without mutating history or executing work.",
   {
@@ -875,33 +851,6 @@ tool(
   },
   (input) => tools.company_os_workflow_frame_operation_preview(input),
 );
-
-tool(
-  "company_os_preview",
-  "Smithers-inspired preview alias for a governed rewind, fork, or replay operation; this remains read-only.",
-  {
-    company_id: companyId,
-    run_id: z.string().uuid(),
-    frame_id: z.string().uuid(),
-    operation: z.enum(["rewind", "fork", "replay"]),
-  },
-  (input) => tools.company_os_preview(input),
-);
-
-for (const [name, operation] of [
-  ["company_os_rewind", "rewind"],
-  ["company_os_replay", "replay"],
-] as const) {
-  tool(
-    name,
-    `Smithers-inspired ${operation} alias; returns the server-authoritative read-only frame-operation preview and never mutates history.`,
-    { company_id: companyId, run_id: z.string().uuid(), frame_id: z.string().uuid() },
-    (input) =>
-      operation === "rewind"
-        ? tools.company_os_rewind(input)
-        : tools.company_os_replay(input),
-  );
-}
 
 tool(
   "company_os_steer",

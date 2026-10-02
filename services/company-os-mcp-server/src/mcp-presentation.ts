@@ -248,7 +248,7 @@ function companySlugFrom(data: JsonValue): string | null {
 function kindFor(tool: string, data: JsonValue): string {
   if (tool === "company_os_list_tasks") return "task_list";
   if (tool === "company_os_get_task") return "task";
-  if (tool.includes("run_story") || tool === "company_os_ps" || tool.includes("timeline")) return "run_story";
+  if (tool.includes("run_story") || tool.includes("timeline")) return "run_story";
   if (tool.includes("verify")) return tool.includes("receipt") ? "receipt_verification" : "verification";
   if (tool.includes("approval")) return "approval";
   if (tool.includes("receipt")) return "receipt";
@@ -426,7 +426,7 @@ function linksFor(tool: string, input: unknown, data: JsonValue, context: Compan
             ? "/workspace/issues"
             : tool.includes("approval")
               ? "/workspace/approvals"
-              : tool.includes("run") || tool === "company_os_ps"
+              : tool.includes("run")
                 ? "/workspace/runs"
                 : "/workspace/dashboard";
   add("console", null, "Open in Company OS Console", primaryPath);
@@ -607,10 +607,11 @@ export function createCompanyOsMcpSuccessResult(
   input: unknown,
   value: unknown,
   context: CompanyOsResultContext = {},
+  options: { verbose?: boolean } = {},
 ): CompanyOsMcpToolResult {
   const envelope = buildEnvelope(tool, input, value, context);
   return {
-    content: [{ type: "text", text: formatCompanyOsResultText(envelope) }],
+    content: [{ type: "text", text: formatCompanyOsResultText(envelope, options) }],
     structuredContent: envelope,
   };
 }
@@ -620,6 +621,7 @@ export function createCompanyOsMcpErrorResult(
   input: unknown,
   error: unknown,
   context: CompanyOsResultContext = {},
+  options: { verbose?: boolean } = {},
 ): CompanyOsMcpToolResult {
   const details = errorDetails(error);
   const envelope = buildEnvelope(tool, input, details.data, context, {
@@ -629,13 +631,26 @@ export function createCompanyOsMcpErrorResult(
     approval: details.approval,
   });
   return {
-    content: [{ type: "text", text: formatCompanyOsResultText(envelope) }],
+    content: [{ type: "text", text: formatCompanyOsResultText(envelope, options) }],
     structuredContent: envelope,
     isError: true,
   };
 }
 
-export function formatCompanyOsResultText(envelope: CompanyOsResultEnvelope): string {
+export function formatCompanyOsResultText(
+  envelope: CompanyOsResultEnvelope,
+  options: { verbose?: boolean } = {},
+): string {
+  if (options.verbose === false) {
+    const head = `${envelope.presentation.status_label}${envelope.outcome.code ? ` · ${envelope.outcome.code}` : ""}`;
+    let canonical = JSON.stringify(envelope.data, null, 2) ?? "null";
+    if (envelope.bounds.truncated) {
+      canonical = "Canonical payload omitted because it exceeded the structured result budget.";
+    } else if (canonical.length > MAX_TEXT_CHARS) {
+      canonical = `${canonical.slice(0, MAX_TEXT_CHARS)}\n… canonical data truncated; use structuredContent.data.`;
+    }
+    return [head, envelope.presentation.summary, "", "```json", canonical, "```"].join("\n");
+  }
   const lines = [
     `# ${envelope.presentation.title}`,
     `**${envelope.presentation.status_label}** · ${humanize(envelope.outcome.state)}${envelope.outcome.code ? ` · ${envelope.outcome.code}` : ""}`,
