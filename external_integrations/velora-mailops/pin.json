@@ -1,0 +1,25 @@
+{
+  "schema": "hsm.company_os.external_integration_pin.v1",
+  "id": "velora-mailops",
+  "name": "Gestion Velora MailOps",
+  "kind": "standalone",
+  "vendor": "gestion-velora",
+  "mcp_server": "company-mailops-sales",
+  "repo": {
+    "path": "~/Library/Application Support/GestionVeloraMailOps",
+    "remote": null,
+    "commit": "be814987cf26727d2a42dce452bbf2884b544968",
+    "deployed": "2b3be00 2026-09-11T17:34:19Z",
+    "pinned_at": "2026-10-02T05:06:40Z"
+  },
+  "scope": "business-operations bundle: inbox cases, CRM, invoices, funding radar, obligations ledger, verification packs, field sales",
+  "excluded_from_repo": [
+    "var/ (live customer DB, WAL, backups, verification packs)",
+    "config/crm-integrations.json",
+    "config/inbox-rules.json",
+    "config/inbox-rules.yaml",
+    "config/obligations/",
+    "config/launchd/",
+    "secrets.json"
+  ]
+}
