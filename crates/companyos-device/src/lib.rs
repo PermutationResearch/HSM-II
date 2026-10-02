@@ -22,6 +22,7 @@ mod migration;
 #[cfg(unix)]
 mod pty;
 mod service;
+mod terminal;
 
 pub use daemon_runtime::{call_daemon, probe_daemon, run_daemon, DaemonHealth, DaemonState};
 pub use doctor::{run_doctor, DoctorCheck, DoctorReport, DoctorSeverity};
@@ -31,6 +32,7 @@ pub use migration::{
     validate_migration_policy, PINNED_SESSION_MIGRATE_VERSION,
 };
 pub use service::{control_daemon, DaemonAction};
+pub use terminal::{attach_harness_terminal, run_harness_terminal};
 
 pub const POLICY_SCHEMA: &str = "companyos.device-policy.v1";
 pub const TELEMETRY_SCHEMA: &str = "companyos.telemetry.v1";

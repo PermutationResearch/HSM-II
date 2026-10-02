@@ -20,6 +20,7 @@ import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { Textarea } from "@/app/components/ui/textarea";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
+import { AGENT_SESSION_HANDOFF_EVENT, AGENT_SESSION_STORAGE_KEY } from "@/app/lib/agent-session-handoff";
 import { surfaceForToolEvent } from "@/app/lib/tool-surface-links";
 import type { ContextWindowUsage, HsmTaskRow } from "@/app/lib/hsm-api-types";
 import {
@@ -516,7 +517,7 @@ function OperatorHarnessTurnCard({
   );
 }
 
-const CHANNEL_STORAGE_KEY = "pc-ws-agent-channels-v2";
+const CHANNEL_STORAGE_KEY = AGENT_SESSION_STORAGE_KEY;
 
 /** Workforce roster agent id — used to resolve `propertiesSelection.id` → canonical persona name for channel keys. */
 const AGENT_REGISTRY_UUID_RE =
@@ -1585,6 +1586,17 @@ export function WorkspaceRightRail() {
       return;
     }
     setChannels(loadChannels(companyId));
+  }, [companyId]);
+
+  useEffect(() => {
+    if (!companyId) return;
+    const onHandoff = (event: Event) => {
+      if ((event as CustomEvent<{ companyId?: string }>).detail?.companyId === companyId) {
+        setChannels(loadChannels(companyId));
+      }
+    };
+    window.addEventListener(AGENT_SESSION_HANDOFF_EVENT, onHandoff);
+    return () => window.removeEventListener(AGENT_SESSION_HANDOFF_EVENT, onHandoff);
   }, [companyId]);
 
   useEffect(() => {

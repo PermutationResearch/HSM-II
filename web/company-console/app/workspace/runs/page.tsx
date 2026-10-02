@@ -1,18 +1,14 @@
 "use client";
 
-import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { Badge } from "@/app/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app/components/ui/card";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { WorkspacePagePattern } from "@/app/components/workspace/WorkspacePagePattern";
+import { VerifiedRunExplorer } from "@/app/components/workspace/VerifiedRunExplorer";
 import { companyOsUrl } from "@/app/lib/company-api-url";
 import { asArray, asObject, type AgentRunRecord } from "@/app/lib/runtime-contract";
-import { buildVerifiedTaskRun } from "@/app/lib/verified-task-run";
 import { createWorkspaceRouteState } from "@/app/lib/workspace-page-contract";
-import { RunGridChart } from "@/app/components/console/RunTimelineChart";
-import type { RunGridRunInput } from "@/app/lib/run-timeline-model";
 import { companyScopedRunHref } from "@/app/lib/company-scoped-routes";
 
 export default function WorkspaceVerifiedRunsPage() {
@@ -32,8 +28,6 @@ export default function WorkspaceVerifiedRunsPage() {
   });
 
   const runs = runsQuery.data ?? [];
-  // SAFETY: the chart consumes the same agent-run rows returned by this page's query.
-  const chartRuns = runs as RunGridRunInput[];
   const latestRun = runs[0];
   const routeState = createWorkspaceRouteState({
     kind: !companyId ? "needs_input" : runsQuery.error ? "degraded" : "ready",
@@ -69,79 +63,38 @@ export default function WorkspaceVerifiedRunsPage() {
       description="Recent agent runs projected into the verified task envelope: status, missing evidence, final summary, and approval state."
       routeState={routeState}
     >
-      <Card className="pc-panel border-admin-border">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base">Recent runs over time</CardTitle>
-          <CardDescription>
-            Each bar is one run scaled against a shared axis, so a slow run is visibly slow. Open runs are dashed
-            because no duration has been measured yet.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {!companyId ? (
-            <p className="text-sm text-muted-foreground">Select a company to see the run grid.</p>
-          ) : runsQuery.isLoading ? (
-            <Skeleton className="h-40 w-full" />
-          ) : runsQuery.error ? (
-            <p className="text-sm text-muted-foreground">
-              Run grid unavailable while the index is degraded.
-            </p>
-          ) : !companySlug ? (
-            <p className="text-sm text-muted-foreground">Company scope is unavailable; run links are paused.</p>
-          ) : (
-            <>
-              <RunGridChart runs={chartRuns} companySlug={companySlug} />
-            </>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card className="pc-panel border-admin-border">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base">Run envelopes</CardTitle>
-          <CardDescription>Open a run to inspect the full evidence timeline and mutation firewall.</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-2">
-          {!companyId ? (
-            <p className="text-sm text-muted-foreground">Select a company to inspect verified runs.</p>
-          ) : runsQuery.isLoading ? (
-            Array.from({ length: 5 }).map((_, index) => <Skeleton key={index} className="h-16 w-full" />)
-          ) : runsQuery.error ? (
-            <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm">
-              {runsQuery.error instanceof Error ? runsQuery.error.message : "Failed to load runs"}
-            </div>
-          ) : !companySlug ? (
-            <p className="text-sm text-muted-foreground">Company scope is unavailable; run links are paused.</p>
-          ) : runs.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No agent runs yet. Start a task from chat or an automation to create the first envelope.</p>
-          ) : (
-            runs.map((run) => {
-              if (!run.id) return null;
-              const verified = buildVerifiedTaskRun(run, []);
-              return (
-                <Link
-                  key={run.id}
-                  href={companyScopedRunHref(companySlug, run.id)}
-                  className="grid gap-2 rounded border border-admin-border bg-black/10 p-3 transition-colors hover:bg-white/5 md:grid-cols-[140px_1fr_180px]"
-                >
-                  <div className="flex flex-wrap gap-2">
-                    <Badge variant="outline" className="font-mono text-[10px]">
-                      {verified.status}
-                    </Badge>
-                  </div>
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-foreground">{verified.finalSummary ?? verified.prompt ?? run.id}</p>
-                    <p className="mt-1 font-mono text-[10px] text-muted-foreground">run {String(run.id).slice(0, 8)}</p>
-                  </div>
-                  <p className="text-[11px] text-muted-foreground">
-                    {verified.missingEvidence.length === 0 ? "evidence complete" : `missing ${verified.missingEvidence.length}`}
-                  </p>
-                </Link>
-              );
-            })
-          )}
-        </CardContent>
-      </Card>
+      {!companyId ? (
+        <Card className="pc-panel border-admin-border">
+          <CardContent className="py-5 text-sm text-muted-foreground">Select a company to inspect verified runs.</CardContent>
+        </Card>
+      ) : runsQuery.isLoading ? (
+        <Card className="pc-panel border-admin-border">
+          <CardHeader>
+            <CardTitle className="text-base">Loading run receipts</CardTitle>
+            <CardDescription>Reading the recent run index from Company OS.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <Skeleton className="h-32 w-full" />
+            {Array.from({ length: 4 }).map((_, index) => <Skeleton key={index} className="h-12 w-full" />)}
+          </CardContent>
+        </Card>
+      ) : runsQuery.error ? (
+        <Card className="pc-panel border-destructive/40">
+          <CardHeader>
+            <CardTitle className="text-base">Run index unavailable</CardTitle>
+            <CardDescription>
+              {runsQuery.error instanceof Error ? runsQuery.error.message : "Company OS could not load recent runs."}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="text-sm text-muted-foreground">Check Company OS health. Existing direct run links may still work.</CardContent>
+        </Card>
+      ) : !companySlug ? (
+        <Card className="pc-panel border-admin-border">
+          <CardContent className="py-5 text-sm text-muted-foreground">Company scope is unavailable; run links are paused.</CardContent>
+        </Card>
+      ) : (
+        <VerifiedRunExplorer runs={runs} companySlug={companySlug} />
+      )}
     </WorkspacePagePattern>
   );
 }

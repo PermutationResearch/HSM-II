@@ -1,0 +1,7 @@
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy radar:8787 {
+		# Server-sent events (/v1/stream) must not be buffered.
+		flush_interval -1
+	}
+}

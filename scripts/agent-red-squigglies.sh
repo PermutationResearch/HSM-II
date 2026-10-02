@@ -125,7 +125,6 @@ browser_harness_evidence_is_fresh() {
     "choose-model"
     "model-choice-openrouter"
     "model-choice-ollama"
-    "model-choice-ui-only"
     "run-proof-demo"
     "success-checklist"
     "trust-summary"

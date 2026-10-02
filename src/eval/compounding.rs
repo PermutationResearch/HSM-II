@@ -32,7 +32,7 @@ pub struct CompoundingEpoch {
     pub avg_recall_score: f64,
     pub avg_cold_score: f64,
     pub total_tokens: usize,
-    pub total_prompt_tokens: usize,
+    pub total_prompt_tokens: Option<usize>,
     pub total_llm_calls: u32,
     pub avg_latency_ms: f64,
     pub error_rate: f64,
@@ -147,6 +147,9 @@ impl CompoundingReport {
             "epoch,keyword,recall,cold,tokens,prompt_tokens,llm_calls,latency_ms,error_rate,duration_ms,beliefs,skills\n",
         );
         for e in &self.series {
+            let prompt_tokens = e
+                .total_prompt_tokens
+                .map_or_else(String::new, |tokens| tokens.to_string());
             out.push_str(&format!(
                 "{},{:.6},{:.6},{:.6},{},{},{},{:.3},{:.6},{},{},{}\n",
                 e.epoch,
@@ -154,7 +157,7 @@ impl CompoundingReport {
                 e.avg_recall_score,
                 e.avg_cold_score,
                 e.total_tokens,
-                e.total_prompt_tokens,
+                prompt_tokens,
                 e.total_llm_calls,
                 e.avg_latency_ms,
                 e.error_rate,
@@ -261,7 +264,7 @@ pub async fn run_compounding(
             avg_recall_score: m.avg_recall_score(),
             avg_cold_score: m.avg_cold_score(),
             total_tokens: m.total_tokens(),
-            total_prompt_tokens: m.total_prompt_tokens(),
+            total_prompt_tokens: Some(m.total_prompt_tokens()),
             total_llm_calls: m.total_llm_calls(),
             avg_latency_ms: m.avg_latency_ms(),
             error_rate: m.error_rate(),
@@ -373,7 +376,7 @@ pub async fn run_compounding_agent(
             avg_recall_score: mean(&recall_scores),
             avg_cold_score: mean(&cold_scores),
             total_tokens: epoch_tokens as usize,
-            total_prompt_tokens: 0,
+            total_prompt_tokens: None,
             total_llm_calls: epoch_calls as u32,
             avg_latency_ms,
             error_rate: if total_turns > 0 {

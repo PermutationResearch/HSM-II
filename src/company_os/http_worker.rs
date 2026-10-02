@@ -6855,6 +6855,8 @@ async fn execute_worker_inner_for_surface_timed(
                             task_id,
                             company_id: task_company_id,
                             run_id,
+                            review_attempt: ralph_iter,
+                            pool: &pool_bg,
                             task_spec: &task_spec_for_ralph,
                             worker_reply: reply_text,
                             home: &st_bg.home,

@@ -12,7 +12,7 @@ export interface CliAuthService {
   loginDevice(input?: CliLoginInput): Promise<Record<string, unknown>>;
   status(): Promise<Record<string, unknown>>;
   logout(): Promise<Record<string, unknown>>;
-  access(): Promise<{ accessToken: string; apiBase: string; companyId: string; principal: string }>;
+  access(options?: { requireRemote?: boolean }): Promise<{ accessToken: string; apiBase: string; companyId: string; principal: string; scopes?: string[] }>;
 }
 
 export function defaultCliAuth(openBrowser = true): CliAuthService {

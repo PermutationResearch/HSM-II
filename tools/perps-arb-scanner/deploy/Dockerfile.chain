@@ -1,0 +1,10 @@
+# Robinhood Chain data service (rhtrenches). Private: reached only through the gateway.
+# Build context: website-clones/robinhoodtrenches-clone. node:sqlite needs Node 22.5+.
+FROM node:24-bookworm-slim
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+COPY . .
+RUN rm -rf runtime && mkdir -p runtime
+ENV HOST=127.0.0.1 PORT=8123
+CMD ["node", "server.mjs"]

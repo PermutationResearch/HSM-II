@@ -314,6 +314,9 @@ impl McpClientSession {
             let input_schema = tool.get("inputSchema").and_then(Value::as_object).ok_or(
                 McpProtocolError::MalformedResult("discovered tool has no inputSchema object"),
             )?;
+            if !model_visible(tool)? {
+                continue;
+            }
             discovered.push(McpDiscoveredTool {
                 name: name.to_owned(),
                 title: tool.get("title").and_then(Value::as_str).map(str::to_owned),
@@ -642,6 +645,28 @@ impl McpClientSession {
     }
 }
 
+/// Whether a discovered tool may be offered to the model. MCP Apps tools
+/// declare `_meta.ui.visibility`; absent means `["model", "app"]`. Tools
+/// visible only to an app iframe (for example the openai/mcp-extensions
+/// `mentions/search` tool) are skipped, because this host renders no MCP Apps.
+fn model_visible(tool: &Value) -> Result<bool, McpProtocolError> {
+    let Some(visibility) = tool
+        .get("_meta")
+        .and_then(|meta| meta.get("ui"))
+        .and_then(|ui| ui.get("visibility"))
+    else {
+        return Ok(true);
+    };
+    let audiences = visibility
+        .as_array()
+        .ok_or(McpProtocolError::MalformedResult(
+            "discovered tool _meta.ui.visibility is not an array",
+        ))?;
+    Ok(audiences
+        .iter()
+        .any(|audience| audience.as_str() == Some("model")))
+}
+
 /// Builds deferred catalog entries for one discovery page, applying the
 /// server's enabled/disabled tool filters.
 #[must_use]
@@ -955,6 +980,64 @@ mod tests {
             .unwrap();
         assert!(result.is_error);
         assert_eq!(result.text, "fixture:synthetic failure");
+    }
+
+    #[test]
+    fn app_only_tools_are_not_discovered_for_the_model() {
+        let mut session = ready_session();
+        let request = session.tools_list_request(None).unwrap();
+        let id = request["id"].as_u64().unwrap();
+        // Shape published by openai/mcp-extensions for composer at-mentions.
+        let page = json!({
+            "tools": [
+                {
+                    "name": "search_mentions",
+                    "inputSchema": { "type": "object" },
+                    "_meta": {
+                        "openai/extensions": { "mentions/search": {} },
+                        "ui": { "visibility": ["app"] },
+                    },
+                },
+                {
+                    "name": "cad.library",
+                    "inputSchema": { "type": "object" },
+                    "_meta": {
+                        "ui": {
+                            "resourceUri": "ui://bits-and-bolts/library",
+                            "visibility": ["model", "app"],
+                        },
+                        "openai/ui": { "entrypoints": [{ "type": "global" }] },
+                    },
+                },
+                {
+                    "name": "settings.read",
+                    "inputSchema": { "type": "object" },
+                    "_meta": { "ui": {} },
+                },
+            ],
+        });
+        let page = session.accept_tools_list(&reply(id, page)).unwrap();
+        let names: Vec<&str> = page.tools.iter().map(|tool| tool.name.as_str()).collect();
+        assert_eq!(names, ["cad.library", "settings.read"]);
+    }
+
+    #[test]
+    fn malformed_tool_visibility_fails_closed() {
+        let mut session = ready_session();
+        let request = session.tools_list_request(None).unwrap();
+        let id = request["id"].as_u64().unwrap();
+        let page = json!({
+            "tools": [{
+                "name": "search_mentions",
+                "inputSchema": { "type": "object" },
+                "_meta": { "ui": { "visibility": "app" } },
+            }],
+        });
+        let error = session.accept_tools_list(&reply(id, page)).unwrap_err();
+        assert!(
+            matches!(error, McpProtocolError::MalformedResult(_)),
+            "unexpected error: {error:?}"
+        );
     }
 
     #[test]

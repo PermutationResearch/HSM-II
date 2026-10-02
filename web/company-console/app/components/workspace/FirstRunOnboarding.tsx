@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
@@ -44,6 +44,7 @@ import {
   type CompanyWedge,
 } from "@/app/lib/company-wedge-recommendation";
 import { resolveFirstRunExecution } from "@/app/lib/first-run-execution";
+import { handoffAgentSession } from "@/app/lib/agent-session-handoff";
 
 type RuntimeSnapshot = JsonObject & {
   label?: string;
@@ -53,7 +54,7 @@ type RuntimeSnapshot = JsonObject & {
 };
 
 type DemoEvent = JsonObject;
-type ModelChoice = "openrouter" | "ollama" | "ui-only";
+type ModelChoice = "openrouter" | "ollama";
 type TaskPayload = {
   title: string;
   specification: string;
@@ -71,11 +72,6 @@ type DispatchPayload = {
 
 const SAMPLE_PROMPT =
   "Research three competitors and create a concise launch memo for Company OS. Include the market edge, supporting evidence, key risks, and a concrete next-step plan.";
-
-const PROOF_RUNTIME_INSTRUCTION =
-  "Use this efficient proof sequence: call company_persona_" +
-  "side" +
-  "car_status once to verify br/bd/beads, bv, cm/cass, and asupersync; call company_web_search exactly three times, once per competitor, and do not call company_web_extract or any other tool; no task mutation is requested; then call finalize_response immediately with a concise Markdown launch memo in message, including source URLs, market edge, risks, confidence, terminal outcome, and a trust summary.";
 
 const PROMPT_STARTERS = [
   "Plan this week’s highest-impact work",
@@ -123,7 +119,7 @@ function slugify(value: string) {
 }
 
 function parseModelChoice(value: string): ModelChoice {
-  return value === "openrouter" || value === "ollama" ? value : "ui-only";
+  return value === "ollama" ? "ollama" : "openrouter";
 }
 
 function eventText(event: DemoEvent) {
@@ -475,18 +471,22 @@ export function FirstRunOnboarding() {
   const {
     apiBase,
     companyId,
+    companySession,
     setCompanyId,
+    setPropertiesSelection,
     companies,
     refreshWorkspace,
   } = useWorkspace();
   const [companyName, setCompanyName] = useState(companies[0]?.display_name ?? "Acme Launch Works");
-  const [modelChoice, setModelChoice] = useState<ModelChoice>("ui-only");
+  const [modelChoice, setModelChoice] = useState<ModelChoice>("openrouter");
   const [samplePrompt, setSamplePrompt] = useState(SAMPLE_PROMPT);
   const [submittedPrompt, setSubmittedPrompt] = useState("");
   const [runtime, setRuntime] = useState<RuntimeSnapshot | null>(null);
   const [taskId, setTaskId] = useState("");
+  const [runPersona, setRunPersona] = useState("");
+  const [runCompanyId, setRunCompanyId] = useState("");
   const [events, setEvents] = useState<DemoEvent[]>([]);
-  const [selectedPersona, setSelectedPersona] = useState("operator");
+  const [selectedPersona, setSelectedPersona] = useState("");
   const [artifactTab, setArtifactTab] = useState<"result" | "evidence" | "task">("result");
   const [artifactExpanded, setArtifactExpanded] = useState(false);
   const [busy, setBusy] = useState<"company" | "runtime" | "demo" | null>(null);
@@ -497,6 +497,31 @@ export function FirstRunOnboarding() {
   const [wedgeWorkflow, setWedgeWorkflow] = useState("");
   const [wedgeOutcome, setWedgeOutcome] = useState("");
   const [wedgePromptPrepared, setWedgePromptPrepared] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch("/api/agent-chat-runtime", { cache: "no-store" });
+        const json: unknown = await res.json();
+        if (!res.ok) throw new Error(`Runtime check failed (${res.status})`);
+        const snapshot = isRecordValue(json) ? json : null;
+        if (!snapshot) throw new Error("Runtime check returned a non-object response.");
+        const worker = isRecordValue(snapshot.worker) ? snapshot.worker : null;
+        const provider = worker?.primary_provider;
+        if (cancelled) return;
+        setRuntime(snapshot);
+        if (provider === "openrouter" || provider === "ollama") {
+          setModelChoice(provider);
+        } else {
+          setError("No supported worker provider is active. Check the runtime in Operate.");
+        }
+      } catch (error) {
+        if (!cancelled) setError(error instanceof Error ? error.message : String(error));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   const activeCompany = useMemo(
     () => companies.find((company) => company.id === companyId) ?? null,
@@ -524,7 +549,12 @@ export function FirstRunOnboarding() {
       .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.name.localeCompare(b.name)),
     [companyAgents],
   );
+  useEffect(() => {
+    if (!employeeAgents.length || employeeAgents.some((agent) => agent.name === selectedPersona)) return;
+    setSelectedPersona(employeeAgents.find((agent) => agent.role === "worker")?.name ?? employeeAgents[0].name);
+  }, [employeeAgents, selectedPersona]);
   const selectedAgent = employeeAgents.find((agent) => agent.name === selectedPersona) ?? null;
+  const runAgent = employeeAgents.find((agent) => agent.name === runPersona) ?? null;
   const done = doneEvent(events);
   const reply = isStringValue(done?.reply) ? userFacingReply(done.reply, submittedPrompt) : "";
   const demoHasActivity = busy === "demo" || events.length > 0;
@@ -595,6 +625,24 @@ export function FirstRunOnboarding() {
     window.setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
+  function continueAgentSession() {
+    if (!taskId || !runCompanyId || !runAgent || !submittedPrompt) return;
+    try {
+      handoffAgentSession({
+        companyId: runCompanyId,
+        persona: runPersona,
+        taskId,
+        notes: [
+          { at: new Date().toISOString(), actor: "operator", text: submittedPrompt },
+          ...(reply ? [{ at: new Date().toISOString(), actor: runPersona, text: reply }] : []),
+        ],
+      });
+      setPropertiesSelection({ kind: "agent", id: runAgent.id, name: runPersona });
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
   async function createAuthorizedWorkspace(displayName: string, preserveDemoBusy = false) {
     if (!preserveDemoBusy) setBusy("company");
     setError("");
@@ -662,12 +710,6 @@ export function FirstRunOnboarding() {
   async function checkRuntime(choice = modelChoice) {
     setBusy("runtime");
     setError("");
-    if (choice === "ui-only") {
-      setModelChoice("ui-only");
-      setRuntime({ label: "UI-only workspace mode" });
-      setBusy(null);
-      return;
-    }
     try {
       const res = await fetch("/api/agent-chat-runtime", { cache: "no-store" });
       const json = await res.json();
@@ -677,14 +719,12 @@ export function FirstRunOnboarding() {
       setRuntime(parsed);
       const decision = resolveFirstRunExecution(choice, parsed);
       if (!decision.canRun) {
-        setModelChoice("ui-only");
         setError(decision.nextAction ?? "The selected provider is not active.");
         return;
       }
-      setModelChoice(decision.mode);
+      setModelChoice(choice);
     } catch (err) {
       setRuntime(null);
-      setModelChoice("ui-only");
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(null);
@@ -700,11 +740,11 @@ export function FirstRunOnboarding() {
     setRunStartedAt(Date.now());
     setError("");
     setEvents([]);
+    setTaskId("");
+    setRunPersona("");
+    setRunCompanyId("");
     let readinessCompanyId = companyOverride ?? companyId;
     try {
-      if (modelChoice === "ui-only") {
-        throw new Error("This workspace is UI-only. Run the prepared request in Codex or Claude, or verify Cloud or Local first.");
-      }
       const runtimeRes = await fetch("/api/agent-chat-runtime", { cache: "no-store" });
       const runtimeJson = await runtimeRes.json();
       if (!runtimeRes.ok) throw new Error(runtimeJson.error ?? `Runtime check failed (${runtimeRes.status})`);
@@ -713,12 +753,14 @@ export function FirstRunOnboarding() {
       setRuntime(runtimeSnapshot);
       const decision = resolveFirstRunExecution(modelChoice, runtimeSnapshot);
       if (!decision.canRun) {
-        setModelChoice("ui-only");
         throw new Error(decision.nextAction ?? "The selected provider is not active.");
       }
       const id = companyOverride ?? await ensureCompany(true);
       readinessCompanyId = id;
-      const principalSessionRes = await fetch("/api/governance-session", { cache: "no-store" });
+      const principalSessionPath = companySession?.companyId === id
+        ? "/api/company-session"
+        : "/api/governance-session";
+      const principalSessionRes = await fetch(principalSessionPath, { cache: "no-store" });
       const principalSession = await principalSessionRes.json().catch(() => ({}));
       if (!principalSessionRes.ok || principalSession.active !== true || principalSession.company_id !== id) {
         throw new Error(
@@ -731,14 +773,17 @@ export function FirstRunOnboarding() {
       if (!principalActor) {
         throw new Error("The active company authorization did not identify its governed principal.");
       }
-      // The principal authenticates the mutation; the selected roster employee
-      // remains the requested owner/worker when it is active. A newly created
-      // proof workspace can finish its roster refresh after this request, so
-      // fall back to the authenticated bootstrap owner until that roster is
-      // available instead of dispatching an unbound persona.
+      // The principal authenticates the mutation; a roster employee does the
+      // work. A newly created proof workspace may still be loading its roster,
+      // so its bootstrap owner is the only safe fallback for that legacy path.
       const selectedPersonaIsActive = employeeAgents.some((agent) => agent.name === selectedPersona);
-      const executionPersona = selectedPersonaIsActive ? selectedPersona : principalActor;
-      if (!selectedPersonaIsActive) setSelectedPersona(principalActor);
+      const executionPersona = selectedPersonaIsActive
+        ? selectedPersona
+        : employeeAgents[0]?.name ?? (companySession?.companyId === id ? null : principalActor);
+      if (!executionPersona) {
+        throw new Error("Add an active company employee in Operate before sending work.");
+      }
+      if (!selectedPersonaIsActive) setSelectedPersona(executionPersona);
       const title = prompt.length > 76 ? `${prompt.slice(0, 73)}…` : prompt;
       const taskPayload: TaskPayload = {
         title,
@@ -759,13 +804,15 @@ export function FirstRunOnboarding() {
       const createdTaskId = String(createdTask.id ?? "");
       if (!createdTaskId) throw new Error("Create task response did not include an id.");
       setTaskId(createdTaskId);
+      setRunPersona(executionPersona);
+      setRunCompanyId(id);
 
       const dispatchPayload: DispatchPayload = {
         taskId: createdTaskId,
         companyId: id,
         persona: selectedPersona,
         forceWorkerDispatch: true,
-        notes: [{ at: new Date().toISOString(), actor: "operator", text: `${prompt}\n\n${PROOF_RUNTIME_INSTRUCTION}` }],
+        notes: [{ at: new Date().toISOString(), actor: "operator", text: prompt }],
       };
       if (!selectedPersonaIsActive) dispatchPayload.persona = executionPersona;
       const runRes = await fetch("/api/agent-chat-reply/stream", {
@@ -875,12 +922,12 @@ export function FirstRunOnboarding() {
                     <KeyRound className="size-3.5 text-[color:var(--apple-tertiary-label)]" strokeWidth={1.5} />
                     Model and execution
                   </div>
-                  <div className="mt-2 grid grid-cols-3 gap-1.5">
-                    {[["openrouter", "Cloud"], ["ollama", "Local"], ["ui-only", "UI only"]].map(([id, label]) => (
+                  <div className="mt-2 grid grid-cols-2 gap-1.5">
+                    {[["openrouter", "Cloud"], ["ollama", "Local"]].map(([id, label]) => (
                       <button key={id} type="button" onClick={() => void checkRuntime(parseModelChoice(id))} data-testid={`model-choice-${id}`} className={cn("rounded-md border px-2 py-1.5 text-[10.5px] font-medium", modelChoice === id ? "border-primary/35 bg-primary/[0.06] text-primary" : "border-[color:var(--apple-separator)] text-[color:var(--apple-secondary-label)]")}>{label}</button>
                     ))}
                   </div>
-                  <p className="mt-2 text-[10px] text-[color:var(--apple-tertiary-label)]">{runtime?.label ?? "UI only until Cloud or Local is verified against the active worker."}</p>
+                  <p className="mt-2 text-[10px] text-[color:var(--apple-tertiary-label)]">{runtime?.label ?? "Checking the active worker…"}</p>
                   {runtimeDependencySummary(runtime) ? <p className="mt-1 text-[10px] text-[color:var(--apple-tertiary-label)]">{runtimeDependencySummary(runtime)}</p> : null}
                 </div>
                 <div className="p-3" data-testid="start-subagents" aria-label="Subagents">
@@ -896,7 +943,7 @@ export function FirstRunOnboarding() {
                     className="mt-2 h-9 w-full rounded-md border border-[color:var(--apple-separator)] bg-white px-2.5 text-[11.5px] text-[color:var(--apple-label)] outline-none focus-visible:ring-2 focus-visible:ring-primary/15"
                     data-testid="employee-agent-choice"
                   >
-                    <option value="operator">Company operator · default coordinator</option>
+                    <option value="" disabled>Choose an employee agent</option>
                     {employeeAgents.filter((agent) => agent.name !== "operator").map((agent) => (
                       <option key={agent.id} value={agent.name}>
                         {agent.title || agent.name} · {agent.role}
@@ -1016,6 +1063,12 @@ export function FirstRunOnboarding() {
                   </div>
                 </div>
               ) : null}
+              {taskId && runAgent && busy !== "demo" ? (
+                <Button type="button" variant="outline" size="sm" onClick={continueAgentSession} data-testid="continue-agent-session">
+                  Continue with {runAgent.title || runAgent.name}
+                  <ArrowRight className="ml-1 size-3.5" aria-hidden />
+                </Button>
+              ) : null}
             </div>
           </div>
 
@@ -1030,15 +1083,12 @@ export function FirstRunOnboarding() {
                   void runProofDemo();
                 }}
                 className="min-h-[90px] resize-none border-0 bg-transparent px-4 py-3 text-[13px] leading-5 text-[color:var(--apple-label)] shadow-none placeholder:text-[color:var(--apple-tertiary-label)] focus-visible:ring-0"
-                placeholder={submittedPrompt ? "Ask a follow-up…" : "What would you like your company to do?"}
+                placeholder={submittedPrompt ? "Start another task…" : "What would you like your company to do?"}
                 data-testid="proof-demo-prompt"
               />
               <div className="flex items-center justify-between px-2.5 pb-2.5">
                 <div className="flex items-center gap-1.5 text-[10.5px] text-[color:var(--apple-secondary-label)]">
-                  <button type="button" className="flex size-7 items-center justify-center rounded-md hover:bg-[color:var(--apple-surface-2)]" title="Add resource"><span className="text-lg font-light">+</span></button>
-                  <span className="hidden sm:inline">Add resource</span>
-                  <span className="mx-1 text-[color:var(--apple-separator-strong)]">·</span>
-                  <span>{modelChoice === "ollama" ? "Ollama" : modelChoice === "ui-only" ? "UI only" : "Auto model"}</span>
+                  <span>{modelChoice === "ollama" ? "Local model" : "Cloud model"}</span>
                 </div>
                 <button
                   type="button"

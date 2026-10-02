@@ -289,3 +289,5 @@ backups/
 /website-clones/
 /.codex-worktrees/
 /life/
+:memory:.ses
+*.ses

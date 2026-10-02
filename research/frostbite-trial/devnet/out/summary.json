@@ -1,0 +1,27 @@
+{
+  "q16_test_acc": 0.9667,
+  "float_test_acc_reference": 0.9667,
+  "w1_scale_q16": 1194,
+  "w2_scale_q16": 1449,
+  "weights_bytes": 2536,
+  "weights_sha256": "ca3f52beadebd4bbdacc7ebc854b509c4b5cda7cbe96078a5ae8d007a8da1d17",
+  "peak_abs": {
+    "acc1": 31211520,
+    "hidden": 564118,
+    "acc2": 84806316,
+    "logits": 1877043
+  },
+  "i32_max": 2147483647,
+  "payloads": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9
+  ]
+}

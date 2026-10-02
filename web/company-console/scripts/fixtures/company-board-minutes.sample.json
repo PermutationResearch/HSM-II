@@ -1,0 +1,120 @@
+{
+  "schema": "company_os.board_minutes_document.v1",
+  "status": "draft",
+  "confidential": true,
+  "meeting": {
+    "title": "Réunion ordinaire du conseil d'administration",
+    "body": "Syndicat de copropriété Exemple",
+    "date": "2026-09-24",
+    "start_time": "19 h 00",
+    "end_time": "20 h 35",
+    "location": "Salle commune, 100 rue Exemple",
+    "chair": "Martine Exemple",
+    "secretary": "Louis Fictif"
+  },
+  "property": { "name": "Les Jardins Exemple", "address": "100 rue Exemple, Longueuil" },
+  "attendees": [
+    { "name": "Martine Exemple", "role": "présidente" },
+    { "name": "Louis Fictif", "role": "secrétaire" },
+    { "name": "Sofia Modèle", "role": "trésorière" },
+    { "name": "Karim Témoin", "role": "administrateur", "presence": "proxy" },
+    { "name": "Hélène Placeholder", "role": "administratrice", "presence": "absent" },
+    { "name": "Gestion Velora", "role": "gestionnaire", "presence": "guest" }
+  ],
+  "quorum": { "required": 3 },
+  "agenda": [
+    "Ouverture et constatation du quorum",
+    "Adoption du procès-verbal du 2026-08-20",
+    "Suivi du dégât d'eau de l'unité 3",
+    "Budget 2027 — première lecture",
+    "Étude du fonds de prévoyance",
+    "Varia et levée de la séance"
+  ],
+  "discussions": [
+    {
+      "topic": "Dégât d'eau — unité 3",
+      "notes": [
+        "Intervention d'urgence le 2026-09-12; plombier dépêché le soir même.",
+        "Deux soumissions reçues pour la réparation du mur mitoyen (S-12 et S-13).",
+        "La responsabilité de l'assureur reste à confirmer."
+      ],
+      "source_ref": "S-12"
+    },
+    {
+      "topic": "Budget 2027 — première lecture",
+      "notes": [
+        "La trésorière présente un projet de budget; hausse proposée des charges communes de 3,5 %.",
+        "Le conseil demande une ventilation du poste entretien avant l'adoption."
+      ],
+      "source_ref": "B-2027"
+    }
+  ],
+  "decisions": [
+    {
+      "number": "2026-09-01",
+      "text": "Adopter le procès-verbal de la réunion du 2026-08-20 tel que présenté.",
+      "status": "adopted",
+      "moved_by": "Sofia Modèle",
+      "seconded_by": "Louis Fictif",
+      "vote": { "for": 4, "against": 0, "abstain": 0 },
+      "source_ref": "PV-0820"
+    },
+    {
+      "number": "2026-09-02",
+      "text": "Retenir la soumission S-12 (2 480,00 $ avant taxes) pour la réparation du mur mitoyen de l'unité 3.",
+      "status": "adopted",
+      "moved_by": "Martine Exemple",
+      "seconded_by": "Karim Témoin",
+      "vote": { "for": 3, "against": 0, "abstain": 1 },
+      "source_ref": "S-12"
+    },
+    {
+      "number": "2026-09-03",
+      "text": "Hausse des charges communes de 3,5 % pour 2027.",
+      "status": "proposed",
+      "source_ref": "B-2027"
+    },
+    {
+      "number": "2026-09-04",
+      "text": "Mandater une firme pour l'étude du fonds de prévoyance.",
+      "status": "deferred"
+    }
+  ],
+  "commitments": [
+    {
+      "action": "Confirmer à l'entrepreneur retenu la date des travaux (S-12)",
+      "owner": "Gestion Velora",
+      "due_date": "2026-10-03",
+      "status": "open",
+      "source_ref": "S-12"
+    },
+    {
+      "action": "Ventiler le poste entretien du budget 2027",
+      "owner": "Sofia Modèle",
+      "status": "in_progress",
+      "source_ref": "B-2027"
+    },
+    {
+      "action": "Obtenir trois offres de service pour l'étude du fonds de prévoyance",
+      "status": "open"
+    }
+  ],
+  "unresolved": [
+    {
+      "item": "Partage des coûts du dégât d'eau entre le syndicat et le copropriétaire de l'unité 3 : à valider selon la déclaration de copropriété et l'assureur.",
+      "kind": "legal_interpretation",
+      "source_ref": "S-12"
+    }
+  ],
+  "next_meeting": {
+    "date": "2026-10-22",
+    "time": "19 h 00",
+    "agenda": ["Adoption du budget 2027", "Suivi des travaux de l'unité 3"]
+  },
+  "sources": [
+    { "id": "PV-0820", "label": "Procès-verbal du 2026-08-20 (projet)" },
+    { "id": "S-12", "label": "Soumission plomberie-maçonnerie, 2026-09-18" },
+    { "id": "B-2027", "label": "Projet de budget 2027, version 1" }
+  ],
+  "prepared_by": "Company OS — agent de gestion, pour revue du conseil"
+}

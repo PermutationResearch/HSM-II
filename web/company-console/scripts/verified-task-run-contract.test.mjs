@@ -77,7 +77,8 @@ test("browser harness marker script writes only the first-run proof marker contr
 
   assert.match(script, /company-os-first-run-smoke\.json/);
   assert.match(script, /first-run-title/);
-  assert.match(script, /model-choice-ui-only/);
+  assert.match(script, /model-choice-openrouter/);
+  assert.match(script, /model-choice-ollama/);
   assert.match(script, /latest-proof-output/);
   assert.match(script, /domSnapshot|snapshot/i);
   assert.match(script, /passed/);

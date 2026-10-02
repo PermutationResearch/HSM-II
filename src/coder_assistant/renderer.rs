@@ -446,8 +446,8 @@ impl Default for EditorComponent {
 /// Get word completions
 fn get_completions(prefix: &str) -> Vec<String> {
     let completions = vec![
-        "pi_read", "pi_write", "pi_edit", "pi_bash", "pi_grep", "pi_find", "pi_ls", "function",
-        "struct", "impl", "mod", "async", "await", "tokio", "serde",
+        "pi_read", "pi_grep", "pi_find", "pi_ls", "function", "struct", "impl", "mod", "async",
+        "await", "tokio", "serde",
     ];
 
     completions

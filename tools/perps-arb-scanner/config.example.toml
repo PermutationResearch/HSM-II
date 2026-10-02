@@ -1,0 +1,120 @@
+# Copy this file to config.toml and replace every angle-bracket value with
+# verified production values. The scanner refuses empty or invalid pool/mint lists.
+
+[backpack]
+rest_url = "https://api.backpack.exchange"
+ws_url = "wss://ws.backpack.exchange"
+# Optional. This is account-specific and cannot be discovered from public depth.
+# If omitted, records show gross edge and break-even fee, never net profit.
+# taker_fee_bps = "<your verified taker fee in bps>"
+depth_limit = 1000
+
+[solana]
+# Defaults to the free, rate-limited https://solana-rpc.publicnode.com endpoint.
+# Override with SOLANA_RPC_URL or set rpc_url explicitly.
+# rpc_url = "https://solana-rpc.publicnode.com"
+state_poll_ms = 2000
+state_max_age_ms = 5000
+bin_arrays_per_direction = 8
+max_auto_discovered_pools = 2
+
+[costs]
+# Optional. Enter measured/configured costs in the market quote token to enable a
+# modeled net-profit field. Missing costs are shown as unknown, not assumed zero.
+# network_fee_quote = "0.01"
+# priority_fee_quote = "0.01"
+# tip_quote = "0"
+# safety_buffer_quote = "0.10"
+# minimum_profit_quote = "0.05"
+
+[scanner]
+scan_interval_ms = 50
+book_max_age_ms = 10000
+event_max_age_ms = 2000
+
+[[markets]]
+symbol = "SOL_USDC"
+base_symbol = "SOL"
+quote_symbol = "USDC"
+base_decimals = 9
+quote_decimals = 6
+base_mint = "So11111111111111111111111111111111111111112"
+quote_mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+trade_sizes_base = ["0.05", "0.1", "0.25"]
+# Optional: also evaluate the edge-maximizing size in this range for each pool and
+# direction (log-spaced grid scan, then golden-section refinement). Signals carry
+# `size_source = "searched"`.
+# size_search = { min_base = "0.01", max_base = "200", grid_points = 24 }
+# Omit pool entries to discover matching Meteora DLMM pools from Solana RPC.
+
+# ---------------------------------------------------------------------------
+# Robinhood Chain stock-token lane (`--lanes stocks`). Every key is optional.
+[stocks]
+# Defaults to the public, rate-limited official RPC; ROBINHOOD_RPC_URL overrides.
+# rpc_url = "https://rpc.mainnet.chain.robinhood.com"
+rpc_min_spacing_ms = 250
+# Symbols as listed by https://api.robinhood.com/rhj/assets
+symbols = ["AAPL", "NVDA", "TSLA", "SPY"]
+# Sizes in stock tokens; perp legs hedge size × currentMultiplier shares.
+sizes = ["1", "10"]
+scan_interval_ms = 15000
+max_pools_per_symbol = 3
+rediscover_minutes = 360
+include_v3 = true
+# HIP-3 dex for equity perps; "" disables Hyperliquid.
+hyperliquid_dex = "xyz"
+backpack_perps = true
+# Only emit routes at or above this gross edge.
+min_gross_edge_bps = "0"
+
+[stocks.ingest]
+# Event-driven re-quotes. Pools touched by Swap/ModifyLiquidity (v4) or
+# Swap/Mint/Burn (v3) logs are re-quoted; a full refresh runs as a safety net.
+# Nitro sequencer feed ("" disables). Your own node's feed relay works too.
+feed_url = "wss://feed.mainnet.chain.robinhood.com"
+# JSON-RPC WebSocket for eth_subscribe (ROBINHOOD_WS_URL overrides the default).
+# "" disables it: the lane then polls every scan_interval_ms.
+# node_ws_url = "ws://<your-nitro-node>:8548"
+debounce_ms = 150
+full_refresh_ms = 60000
+# Without a live node WS: full re-quote every N feed blocks (~100 ms each); 0 disables.
+feed_trigger_every_blocks = 50
+
+[stocks.costs]
+# Optional. Unset values keep net_edge_quote null instead of assuming zero.
+# rh_gas_usd = "0.02"
+# hyperliquid_taker_fee_bps = "<your verified tier>"
+# backpack_taker_fee_bps = "<your verified tier>"
+
+[stocks.exec_dry_run]
+# Simulates every atomic pool↔pool route through contracts/PoolArbExecutor with
+# eth_call at the quoted block. Nothing is deployed, signed or sent.
+enabled = false
+# On-chain minimum profit in USDG; falls back to costs.rh_gas_usd. Never zero:
+# with neither set, the lane refuses to start the executor.
+# min_profit_usdg = "0.02"
+deadline_secs = 30
+max_per_minute = 20
+
+# Stake-for-access (README "Stake-for-access"): API/MCP keys for wallets that stake
+# the access token in contracts/src/AccessStaking.sol. Tier thresholds are a
+# founder decision; the values below are placeholders, not recommendations.
+# [access]
+# rpc_url = "https://rpc.example"
+# chain_id = 4663
+# staking_contract = "0x..."
+# token_decimals = 18
+# recheck_secs = 300
+# keys_path = "data/wallet-keys.json"
+#
+# [[access.tiers]]
+# name = "basic"
+# min_stake = "<tokens>"
+# scopes = ["read"]
+# requests_per_minute = 60
+#
+# [[access.tiers]]
+# name = "pro"
+# min_stake = "<tokens>"
+# scopes = ["read", "stream", "mcp"]
+# requests_per_minute = 600

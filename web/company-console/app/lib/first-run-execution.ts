@@ -1,6 +1,6 @@
 import { isJsonObject, type JsonObject } from "@/app/lib/json-value";
 
-export type FirstRunExecutionMode = "openrouter" | "ollama" | "ui-only";
+export type FirstRunExecutionMode = "openrouter" | "ollama";
 
 /** The `worker` object of a decoded runtime snapshot; only `primary_provider` is read here. */
 type RuntimeWorker = JsonObject;
@@ -28,16 +28,12 @@ export function resolveFirstRunExecution(
   choice: FirstRunExecutionMode,
   runtime: JsonObject | null,
 ): FirstRunExecutionDecision {
-  if (choice === "ui-only") {
-    return { mode: "ui-only", canRun: false, nextAction: null };
-  }
-
   const worker = runtimeWorker(runtime);
   if (!worker) {
     return {
-      mode: "ui-only",
+      mode: choice,
       canRun: false,
-      nextAction: "This install is running as a UI companion. Run the prepared request in Codex or Claude.",
+      nextAction: "No Company OS worker is available. Start or repair the worker in Operate.",
     };
   }
 
@@ -48,7 +44,7 @@ export function resolveFirstRunExecution(
 
   if (provider === "ollama") {
     return {
-      mode: "ui-only",
+      mode: choice,
       canRun: false,
       nextAction: "The active worker is Local. Choose Local and verify it before running.",
     };
@@ -56,15 +52,15 @@ export function resolveFirstRunExecution(
 
   if (provider === "openrouter") {
     return {
-      mode: "ui-only",
+      mode: choice,
       canRun: false,
       nextAction: "The active worker is Cloud. Choose Cloud and verify it before running.",
     };
   }
 
   return {
-    mode: "ui-only",
+    mode: choice,
     canRun: false,
-    nextAction: "No supported worker provider is active. Run the prepared request in Codex or Claude.",
+    nextAction: "No supported worker provider is active. Check the runtime in Operate.",
   };
 }

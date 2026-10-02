@@ -1,0 +1,1263 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arb Radar</title>
+<link rel="preload" href="../assets/fonts/geist-sans-variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="../assets/fonts/geist-mono-variable.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face {
+  font-family: "Geist";
+  src: url("../assets/fonts/geist-sans-variable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("../assets/fonts/geist-mono-variable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Pixel Circle";
+  src: url("../assets/fonts/geist-pixel-circle.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+:root {
+  color-scheme: light;
+  --background: #f3f5f2;
+  --foreground: #1d2823;
+  --card: #fffefa;
+  --card-foreground: #242620;
+  --popover: #fffefa;
+  --popover-foreground: #242620;
+  --primary: #a55143;
+  --primary-foreground: #fffdfa;
+  --secondary: #e9eeea;
+  --secondary-foreground: #35433c;
+  --muted: #edf1ed;
+  --muted-foreground: #68766e;
+  --accent: #edf1ed;
+  --accent-foreground: #24352d;
+  --destructive: #b64b42;
+  --border: #dce3dd;
+  --input: #cfd8d1;
+  --ring: #a55143;
+  --success: #287052;
+  --success-soft: #e7f1ea;
+  --warning: #9a672e;
+  --warning-soft: #f4ede1;
+  --signal: #c65e4f;
+  --signal-soft: #f7e9e5;
+  --sidebar: #1c2a23;
+  --sidebar-raised: #26372d;
+  --sidebar-border: #35483b;
+  --sidebar-foreground: #f0f2eb;
+  --sidebar-muted: #a8b5aa;
+  --chart-main: #287052;
+  --chart-soft: #bf9866;
+  --chart-deep: #788c93;
+  --chart-grid: #e2e8e3;
+  --sans: "Geist", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --pixel: "Geist Pixel Circle", "Geist Mono", ui-monospace, monospace;
+  --radius: 10px;
+}
+* { box-sizing: border-box; }
+html { min-width: 320px; scroll-behavior: smooth; }
+body { margin: 0; min-width: 320px; background: var(--background); color: var(--foreground); font: 14px/1.5 var(--sans); }
+button, input, select { font: inherit; }
+button { color: inherit; }
+button:focus-visible, input:focus-visible, select:focus-visible, th[data-sort]:focus-visible, tr[tabindex]:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--ring) 35%, transparent); outline-offset: 2px;
+}
+[hidden] { display: none !important; }
+.app-shell { --sidebar-width: 260px; min-height: 100vh; display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); transition: grid-template-columns .24s cubic-bezier(.2,.7,.25,1); }
+.app-shell.is-sidebar-collapsed { --sidebar-width: 80px; }
+.sidebar { 
+  position: sticky; top: 0; display: flex; flex-direction: column; gap: 24px; height: 100dvh; min-height: 540px;
+  padding: 22px 14px 15px; border-right: 1px solid var(--sidebar-border); background: var(--sidebar); color: var(--sidebar-foreground); transition: padding .24s cubic-bezier(.2,.7,.25,1), background-color .2s ease;
+}
+.brandline { position: relative; display: flex; align-items: center; gap: 11px; padding: 0 8px; }
+.brand-mark { position: relative; display: grid; width: 38px; height: 38px; flex: none; place-items: center; border: 1px solid #46584c; border-radius: 11px; background: var(--sidebar-raised); color: var(--sidebar-foreground); font: 700 12px/1 var(--mono); letter-spacing: -.1em; box-shadow: 0 1px 2px #07130d40; }
+.brand-mark::after { position: absolute; top: 7px; right: 7px; width: 5px; height: 5px; border: 1px solid var(--primary); border-radius: 50%; content: ""; }
+.brand-title { margin: 0; color: var(--sidebar-foreground); font-size: 15px; font-weight: 650; letter-spacing: -.035em; }
+.brand-caption { margin-top: 3px; color: var(--sidebar-muted); font: 400 10px/1.4 var(--pixel); letter-spacing: .04em; text-transform: uppercase; }
+.sidebar-toggle { display: inline-grid; width: 30px; height: 30px; flex: none; place-items: center; margin-left: auto; border: 1px solid #415448; border-radius: 7px; background: var(--sidebar-raised); color: #c3cec4; cursor: pointer; transition: color .18s ease, background .18s ease, border-color .18s ease; }
+.sidebar-toggle:hover { border-color: #617566; background: #304337; color: var(--sidebar-foreground); }
+.sidebar-toggle svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; transition: transform .2s ease; }
+.sidebar-toggle[aria-expanded="false"] svg { transform: rotate(180deg); }
+.main-nav { display: grid; gap: 18px; }
+.nav-group { display: grid; gap: 5px; }
+.nav-label { padding: 0 11px 4px; color: #89978c; font: 400 10px/1.5 var(--pixel); letter-spacing: .07em; text-transform: uppercase; }
+.nav-tabs { display: grid; gap: 2px; }
+nav button, .tabs button {
+  display: inline-flex; min-width: 0; align-items: center; gap: 10px; border: 1px solid transparent; border-radius: 7px;
+  background: transparent; color: var(--muted-foreground); cursor: pointer; font-size: 13px; font-weight: 500; text-align: left;
+  transition: background-color .18s cubic-bezier(.2,.7,.25,1), color .18s cubic-bezier(.2,.7,.25,1), border-color .18s cubic-bezier(.2,.7,.25,1);
+}
+nav button { width: 100%; min-height: 38px; padding: 8px 10px; }
+.sidebar nav button { color: var(--sidebar-muted); }
+.nav-icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.55; opacity: .78; }
+.nav-copy { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar nav button[aria-selected="true"] { border-color: #445a49; background: #2a3d31; color: var(--sidebar-foreground); }
+.sidebar nav button[aria-selected="true"] .nav-icon { color: #a8c9ad; opacity: 1; }
+.sidebar nav button:hover { background: #25362c; color: var(--sidebar-foreground); }
+.tabs button:hover { background: #efeee8; color: var(--foreground); }
+.sidebar-footer { display: grid; gap: 13px; margin-top: auto; padding: 14px 8px 2px; border-top: 1px solid var(--sidebar-border); }
+.readonly-state { display: flex; align-items: flex-start; gap: 9px; }
+.readonly-led, .live-led { width: 8px; height: 8px; flex: none; margin-top: 5px; border-radius: 50%; background: var(--success); box-shadow: 0 0 0 3px var(--success-soft); }
+.readonly-state strong { display: block; color: var(--sidebar-foreground); font-size: 12px; font-weight: 600; }
+.readonly-state small { display: block; margin-top: 2px; color: var(--sidebar-muted); font-size: 11px; }
+.pixel-signature { color: #8f9e92; font: 400 10px/1.5 var(--pixel); letter-spacing: .035em; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; clip-path: inset(50%); }
+.nav-live-indicator { width: 6px; height: 6px; margin-left: auto; border-radius: 50%; background: var(--success); box-shadow: 0 0 0 3px var(--success-soft); }
+.sidebar-toggle:focus-visible { outline: 3px solid color-mix(in srgb, var(--ring) 35%, transparent); outline-offset: 2px; }
+.sidebar .readonly-led, .sidebar .nav-live-indicator { background: #8fc39a; box-shadow: 0 0 0 3px #304735; }
+.sidebar-toggle:focus-visible { outline-color: #a8c9ad; }
+.app-shell.is-sidebar-collapsed .sidebar { padding-right: 9px; padding-left: 9px; }
+.app-shell.is-sidebar-collapsed .brandline { gap: 4px; padding: 0; }
+.app-shell.is-sidebar-collapsed .brand-mark { width: 30px; height: 30px; border-radius: 9px; }
+.app-shell.is-sidebar-collapsed .sidebar-toggle { width: 28px; height: 28px; }
+.app-shell.is-sidebar-collapsed .brand-copy, .app-shell.is-sidebar-collapsed .nav-label, .app-shell.is-sidebar-collapsed .nav-copy, .app-shell.is-sidebar-collapsed .readonly-copy, .app-shell.is-sidebar-collapsed .pixel-signature { display: none; }
+.app-shell.is-sidebar-collapsed .main-nav { gap: 12px; }
+.app-shell.is-sidebar-collapsed .nav-tabs { gap: 5px; }
+.app-shell.is-sidebar-collapsed nav button { width: 44px; min-height: 44px; justify-content: center; margin: 0 auto; padding: 0; }
+.app-shell.is-sidebar-collapsed nav button { position: relative; }
+.app-shell.is-sidebar-collapsed nav button::after { position: absolute; z-index: 20; top: 50%; left: calc(100% + 10px); transform: translate(4px, -50%); border: 1px solid #dce3dd; border-radius: 6px; background: #fffefa; padding: 7px 9px; color: #26342d; content: attr(title); font: 500 11px/1.2 var(--sans); white-space: nowrap; opacity: 0; pointer-events: none; box-shadow: 0 6px 18px #20332712; transition: opacity .14s ease, transform .14s ease; }
+.app-shell.is-sidebar-collapsed nav button:hover::after, .app-shell.is-sidebar-collapsed nav button:focus-visible::after { transform: translate(0, -50%); opacity: 1; }
+.app-shell.is-sidebar-collapsed .nav-icon { width: 18px; height: 18px; }
+.app-shell.is-sidebar-collapsed .nav-live-indicator { position: absolute; top: 4px; right: 4px; width: 5px; height: 5px; margin: 0; }
+.app-shell.is-sidebar-collapsed .readonly-state { justify-content: center; }
+.workspace { width: 100%; min-width: 0; max-width: 1800px; margin: 0 auto; padding: 0 clamp(22px, 3.1vw, 48px) 60px; }
+.topbar { position: sticky; top: 0; z-index: 5; display: flex; min-height: 74px; align-items: center; justify-content: space-between; gap: 20px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--background) 92%, transparent); backdrop-filter: blur(14px); }
+.breadcrumb { display: flex; align-items: center; gap: 9px; color: #92938b; font-size: 12px; }
+.breadcrumb strong { color: var(--foreground); font-size: 12px; font-weight: 550; }
+.header-meta { display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-width: 0; }
+#summary { max-width: 260px; overflow: hidden; color: var(--muted-foreground); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.health-summary { display: inline-flex; align-items: center; gap: 7px; color: var(--success); font-size: 11px; font-weight: 550; white-space: nowrap; }
+.health-summary.is-degraded { color: var(--warning); }
+.health-summary.is-degraded .live-led { background: var(--warning); animation: none; }
+.health-summary.is-unavailable { color: var(--destructive); }
+.health-summary.is-unavailable .live-led { background: var(--destructive); animation: none; }
+.live-led { width: 7px; height: 7px; margin: 0; box-shadow: none; animation: live-pulse 2.8s cubic-bezier(.2,.7,.25,1) infinite; }
+.button, button.primary, button.command-trigger {
+  display: inline-flex; min-height: 38px; align-items: center; justify-content: center; gap: 8px; border: 1px solid transparent;
+  border-radius: 7px; padding: 7px 12px; cursor: pointer; font-size: 12px; font-weight: 550; line-height: 1.2;
+  transition: background-color .18s cubic-bezier(.2,.7,.25,1), color .18s cubic-bezier(.2,.7,.25,1), border-color .18s cubic-bezier(.2,.7,.25,1), transform .18s cubic-bezier(.2,.7,.25,1);
+}
+.button { border-color: var(--border); background: var(--card); color: var(--foreground); box-shadow: 0 1px 2px #2033270a; }
+.button:hover { border-color: #cecdc4; background: #faf9f5; }
+.button.primary, button.primary { border-color: var(--primary); background: var(--primary); color: var(--primary-foreground); }
+.button.primary:hover, button.primary:hover { background: #99483c; }
+.button-link { border: 0; background: transparent; color: var(--primary); cursor: pointer; font: 550 11px/1.2 var(--sans); }
+.button-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.command-trigger { min-width: 150px; justify-content: space-between !important; border-color: var(--border) !important; background: var(--card); color: var(--muted-foreground); box-shadow: 0 1px 1px #24262008; }
+kbd { border: 1px solid #e0dfd8; border-radius: 4px; background: #f3f2ed; padding: 2px 5px; color: #777970; font: 10px/1.2 var(--mono); }
+.intro { display: none; }
+#auth { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin: 15px 0 0; padding: 12px 14px; border: 1px solid #e4d6be; border-radius: var(--radius); background: #f7f1e7; color: var(--foreground); }
+#auth .auth-copy { display: grid; flex: 1 1 260px; gap: 2px; }
+#auth .auth-copy strong { font-size: 12px; }
+#auth label { color: #6e6252; font-size: 11px; font-weight: 400; }
+#auth input { width: min(270px, 100%); }
+.health-row { display: flex; align-items: center; gap: 13px; flex-wrap: wrap; padding: 14px 0 16px; border-bottom: 1px solid var(--border); }
+.health-label { color: #85867e; font: 400 10px/1.5 var(--pixel); letter-spacing: .045em; white-space: nowrap; }
+.chips { display: flex; min-width: 0; flex: 1; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-flex; min-height: 27px; align-items: center; gap: 7px; border: 1px solid var(--border); border-radius: 6px; background: #fbfaf7; padding: 5px 8px; color: #4e514a; font-size: 10px; }
+.chip-led { width: 6px; height: 6px; flex: none; border-radius: 50%; background: #a3a39b; }
+.chip.ok .chip-led { background: var(--success); }
+.chip.bad .chip-led { background: var(--destructive); }
+.chip small { color: var(--muted-foreground); font-size: 10px; }
+.section-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin: 34px 0 18px; }
+.section-head h2 { margin: 0; color: var(--foreground); font-size: clamp(26px, 2.2vw, 33px); font-weight: 560; letter-spacing: -.055em; line-height: 1.1; }
+.section-head h3 { margin: 0; color: var(--foreground); font-size: 15px; font-weight: 600; letter-spacing: -.02em; }
+.eyebrow { margin: 0 0 6px; color: var(--primary); font: 400 11px/1.5 var(--pixel); letter-spacing: .035em; text-transform: uppercase; }
+.section-head p:not(.eyebrow) { margin: 8px 0 0; color: var(--muted-foreground); font-size: 12px; }
+.section-actions { display: flex; align-items: center; gap: 10px; }
+.live-tag, .mode-tag { display: inline-flex; min-height: 26px; align-items: center; gap: 7px; border: 1px solid #d9e6dc; border-radius: 999px; background: #f3f8f3; padding: 5px 9px; color: var(--success); font-size: 10px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; }
+.mode-tag { border-color: var(--border); background: #f8f7f2; color: var(--muted-foreground); }
+.live-tag::before { width: 6px; height: 6px; border-radius: 50%; background: var(--success); content: ""; }
+.section-head .section-actions { flex-wrap: wrap; }
+.section-head .panel-count, .panel-count { color: var(--muted-foreground); font-size: 11px; }
+.tabs { display: flex; width: fit-content; max-width: 100%; flex-wrap: nowrap; gap: 2px; overflow-x: auto; margin: 14px 0; border: 1px solid var(--border); border-radius: 8px; background: #eeede7; padding: 3px; }
+.tabs button { min-height: 31px; padding: 6px 10px; font-size: 11px; white-space: nowrap; }
+.tabs button[aria-pressed="true"] { border-color: #dddcd3; background: var(--card); color: var(--foreground); box-shadow: 0 1px 2px #22240f10; }
+.cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0 0 20px; }
+#best { overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); box-shadow: 0 1px 2px #24262008; }
+#best { gap: 0; }
+.metric-card { min-width: 0; min-height: 132px; padding: 18px 19px 16px; border-right: 1px solid var(--border); background: transparent; }
+.metric-card:last-child { border-right: 0; }
+.metric-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: #808179; font: 400 10px/1.5 var(--pixel); letter-spacing: .035em; text-transform: uppercase; }
+.metric-value { display: block; margin: 13px 0 5px; color: var(--foreground); font: 590 clamp(24px, 2vw, 31px)/1.1 var(--sans); font-variant-numeric: tabular-nums; letter-spacing: -.055em; }
+.metric-name { overflow: hidden; color: #55574f; font-size: 11px; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
+.metric-detail { margin-top: 3px; overflow: hidden; color: var(--muted-foreground); font-size: 10px; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
+.metric-value .pos, .metric-value .neg { font: inherit; }
+.metric-card:nth-child(2) .metric-value { color: var(--primary); }
+.overview-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(258px, .78fr); gap: 16px; align-items: start; }
+.panel, .detail-panel, .query-panel, .scroll { min-width: 0; border: 1px solid var(--border); border-radius: 11px; background: var(--card); box-shadow: 0 1px 3px #20332708; }
+.panel { padding: 19px; }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.panel-head .eyebrow { margin-bottom: 4px; }
+.panel-head .section-actions { flex-wrap: wrap; justify-content: flex-end; }
+.panel-count { white-space: nowrap; }
+.opportunity-list { overflow: auto; }
+.opportunity-table { min-width: 630px; }
+.opportunity-table th { position: static; }
+.opportunity-table td { padding: 10px 11px; }
+.route-market { color: var(--foreground); font-size: 12px; font-weight: 620; }
+.route-venues { display: block; margin-top: 3px; color: var(--muted-foreground); font-size: 10px; }
+.edge-value { color: var(--foreground); font: 550 11px/1.3 var(--mono); font-variant-numeric: tabular-nums; }
+.edge-sub { display: block; margin-top: 3px; color: var(--muted-foreground); font: 10px/1.3 var(--mono); }
+.activity-block { margin-top: 17px; padding-top: 14px; border-top: 1px solid var(--border); }
+.activity-chart { width: 100%; min-height: 144px; }
+.activity-chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.activity-grid { stroke: var(--chart-grid); stroke-width: 1; }
+.activity-axis-label { fill: #777970; font: 10px var(--mono); }
+.activity-bar { fill: var(--chart-main); animation: bar-in .48s cubic-bezier(.2,.7,.25,1) both; transform-box: fill-box; transform-origin: bottom; }
+.activity-bar:nth-of-type(3n) { fill: var(--chart-soft); }
+.activity-empty { display: grid; min-height: 120px; place-items: center; border: 1px dashed var(--border); border-radius: 7px; background: #faf9f5; padding: 15px; color: var(--muted-foreground); font-size: 11px; text-align: center; }
+.chart-caption { margin: 8px 0 0 !important; color: var(--muted-foreground); font-size: 10px !important; }
+.overview-aside { display: grid; gap: 14px; align-content: start; }
+.mix-layout { display: grid; grid-template-columns: 104px 1fr; gap: 14px; align-items: center; }
+.mix-donut { position: relative; display: grid; width: 100px; aspect-ratio: 1; place-items: center; border-radius: 50%; background: var(--border); }
+.mix-donut::after { position: absolute; inset: 20px; border-radius: 50%; background: var(--card); content: ""; }
+.mix-center { position: relative; z-index: 1; display: grid; gap: 3px; place-items: center; text-align: center; }
+.mix-total { color: var(--foreground); font: 600 19px/1 var(--sans); font-variant-numeric: tabular-nums; }
+.mix-unit { color: var(--muted-foreground); font: 550 9px/1 var(--sans); letter-spacing: .06em; text-transform: uppercase; }
+.mix-legend { display: grid; gap: 9px; }
+.mix-item { display: grid; grid-template-columns: 7px 1fr auto; gap: 7px; align-items: center; color: var(--muted-foreground); font-size: 10px; }
+.mix-swatch { width: 7px; height: 7px; border-radius: 2px; background: var(--swatch); }
+.mix-item strong { color: var(--foreground); font: 550 10px var(--mono); font-variant-numeric: tabular-nums; }
+.mix-atomic { --swatch: var(--success); }
+.mix-twoleg { --swatch: var(--chart-soft); }
+.mix-basis { --swatch: var(--chart-main); }
+.trust-panel { background: #faf9f5; }
+.trust-panel p { margin: 0; color: #5e6058; font-size: 11px; line-height: 1.6; }
+.legend { display: grid; gap: 10px; margin-top: 14px; color: var(--muted-foreground); font-size: 10px; }
+.legend-item { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: start; line-height: 1.5; }
+.note { margin: 12px 0; border: 1px solid #e4e2d9; border-radius: 7px; background: #f2f1eb; padding: 10px 12px; color: #61635c; font-size: 11px; line-height: 1.55; }
+.row { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin-top: 12px; }
+input, select { max-width: 100%; min-height: 36px; border: 1px solid var(--input); border-radius: 6px; background: var(--card); padding: 7px 10px; color: var(--foreground); font: 12px var(--sans); box-shadow: 0 1px 1px #24262005; }
+input::placeholder { color: #85867e; }
+label { color: #55574f; font-size: 11px; font-weight: 550; }
+.query-panel { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px; padding: 15px; }
+.field { display: grid; gap: 6px; }
+.field select { min-width: 190px; }
+.field input { width: 130px; }
+.result-note { margin: 13px 0; border: 1px solid #e5d9cd; border-left: 3px solid var(--primary); border-radius: 6px; background: #f7f1ea; padding: 11px 13px; color: #4d4942; font-size: 11px; line-height: 1.55; }
+.cards .card { min-width: 0; border: 1px solid var(--border); border-radius: 7px; background: var(--card); padding: 13px; }
+.cards .card + .card { margin-left: 0; }
+.route-books { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+.route-books .card + .card { margin-left: 0; }
+.card .k { color: var(--muted-foreground); font: 550 10px/1.4 var(--mono); text-transform: uppercase; letter-spacing: .04em; }
+.card .v { margin: 8px 0 4px; color: var(--foreground); font: 590 20px/1.2 var(--sans); font-variant-numeric: tabular-nums; }
+.card .d { color: var(--muted-foreground); font-size: 10px; line-height: 1.5; white-space: normal; }
+.detail-panel { margin-top: 14px; padding: 16px; }
+.detail-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.detail-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.detail-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 1px; overflow: hidden; border: 1px solid var(--border); border-radius: 6px; background: var(--border); }
+.detail-fact { min-width: 0; background: var(--card); padding: 10px 11px; }
+.detail-fact span { display: block; color: var(--muted-foreground); font: 550 10px/1.3 var(--sans); letter-spacing: .04em; text-transform: uppercase; }
+.detail-fact strong { display: block; margin-top: 5px; overflow-wrap: anywhere; color: var(--foreground); font: 500 11px/1.45 var(--mono); }
+.risk-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+.risk-item { border-radius: 5px; background: var(--warning-soft); padding: 5px 7px; color: var(--warning); font-size: 10px; }
+.detail-raw { margin-top: 12px; }
+pre { overflow: auto; margin: 8px 0 0; border: 1px solid var(--border); border-radius: 6px; background: #f1f0eb; padding: 11px; color: var(--foreground); font: 10px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+details summary { color: var(--primary); cursor: pointer; font-size: 11px; font-weight: 550; }
+.scroll { overflow: auto; }
+table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12px; }
+th, td { border-bottom: 1px solid #e5eae5; padding: 11px 13px; text-align: left; white-space: nowrap; }
+th { position: sticky; top: 74px; z-index: 1; background: #f0f3ef; color: #65746b; font: 500 10px/1.25 var(--mono); letter-spacing: .035em; text-transform: uppercase; }
+th[data-sort] { cursor: pointer; }
+th[data-sort]:hover { color: var(--foreground); }
+td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+td.wrap { min-width: 200px; white-space: normal; }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:hover { background: #faf9f4; }
+.badge, .status-pill { display: inline-flex; align-items: center; border: 1px solid #deded6; border-radius: 5px; background: #f5f4ef; padding: 3px 6px; color: #565850; font: 500 9px/1.25 var(--mono); letter-spacing: .02em; text-transform: uppercase; }
+.s-atomic { border-color: #d7e5d9; background: #edf4ed; color: var(--success); }
+.s-prefunded_two_leg { border-color: #eadfca; background: #f8f1e4; color: var(--warning); }
+.s-basis_hedge { border-color: #ecd7d1; background: #f9efec; color: #a34c40; }
+.pos { color: var(--success); }
+.neg { color: var(--destructive); }
+.empty { padding: 22px !important; color: var(--muted-foreground); line-height: 1.5; text-align: left; white-space: normal; }
+section[data-panel] { animation: section-in .3s cubic-bezier(.2,.7,.25,1) both; }
+.flash { animation: fresh-read 1.1s cubic-bezier(.2,.7,.25,1); }
+@keyframes section-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes fresh-read { from { background: #e5f0e7; } to { background: transparent; } }
+@keyframes bar-in { from { opacity: .35; transform: scaleY(.5); } to { opacity: 1; transform: scaleY(1); } }
+@keyframes live-pulse { 0%, 100% { box-shadow: 0 0 0 0 #39735200; } 50% { box-shadow: 0 0 0 4px #39735220; } }
+@keyframes dialog-in { from { opacity: 0; transform: translateY(-5px) scale(.99); } to { opacity: 1; transform: translateY(0) scale(1); } }
+.command-dialog { width: min(540px, calc(100vw - 28px)); max-height: min(620px, calc(100dvh - 40px)); margin: auto; overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--card); padding: 0; color: var(--foreground); box-shadow: 0 24px 80px #20221c30; }
+.command-dialog::backdrop { background: #24262045; backdrop-filter: blur(3px); }
+.command-dialog[open] { animation: dialog-in .16s cubic-bezier(.2,.7,.25,1) both; }
+.command-search { display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--border); padding: 14px; }
+.command-search svg { width: 16px; height: 16px; flex: none; fill: none; stroke: #777970; stroke-width: 1.6; }
+.command-search input { width: 100%; min-height: 34px; border: 0; outline: 0; background: transparent; box-shadow: none; font-size: 13px; }
+.command-search input:focus-visible { outline: 0; }
+.command-list { display: grid; max-height: 360px; gap: 3px; overflow: auto; padding: 7px; }
+.command-option { display: flex; min-height: 39px; align-items: center; gap: 10px; border: 0; border-radius: 6px; background: transparent; padding: 8px 9px; color: #44463f; cursor: pointer; font-size: 12px; text-align: left; }
+.command-option:hover, .command-option:focus-visible { outline: 0; background: var(--accent); color: var(--foreground); }
+.command-option svg { width: 15px; height: 15px; fill: none; stroke: #81837b; stroke-width: 1.6; }
+.command-option span { flex: 1; }
+.command-option small { color: #85867e; font-size: 10px; }
+.command-footer { display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--border); padding: 10px 14px; color: #7f8078; font-size: 10px; }
+@media (max-width: 1040px) {
+  .app-shell { --sidebar-width: 232px; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); }
+  .sidebar { padding-right: 11px; padding-left: 11px; }
+  .workspace { padding-right: 24px; padding-left: 24px; }
+  .overview-grid { grid-template-columns: 1fr; }
+  .overview-aside { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .app-shell { display: block; }
+  .sidebar { position: sticky; z-index: 10; top: 0; height: auto; min-height: 0; gap: 12px; padding: 10px 14px 8px; border-right: 0; border-bottom: 1px solid var(--sidebar-border); background: var(--sidebar); }
+  .sidebar-toggle { display: none; }
+  .brandline { padding: 0 3px; }
+  .brand-mark { width: 31px; height: 31px; border-radius: 9px; }
+  .brand-title { font-size: 13px; }
+  .brand-caption { margin-top: 1px; font-size: 9px; }
+  .main-nav { display: flex; gap: 10px; overflow-x: auto; margin: 0 -5px; padding: 0 4px 2px; scrollbar-width: thin; }
+  .nav-group { display: contents; }
+  .nav-label { display: none; }
+  .nav-tabs { display: flex; width: max-content; gap: 2px; }
+  nav button { width: auto; min-height: 34px; gap: 7px; padding: 7px 9px; font-size: 11px; white-space: nowrap; }
+  .nav-icon { width: 14px; height: 14px; }
+  .sidebar-footer { display: none; }
+  .workspace { padding: 0 17px 40px; }
+  .topbar { min-height: 58px; gap: 9px; }
+  .header-meta { gap: 7px; }
+  #summary { display: none; }
+  .command-trigger { min-width: 36px; padding: 7px 9px; }
+  .command-trigger .command-label { display: none; }
+  .command-trigger kbd { padding: 2px 4px; }
+  .health-row { gap: 8px; padding: 11px 0 13px; }
+  .health-label { font-size: 9px; }
+  .chips { flex-basis: 100%; }
+  .section-head { align-items: flex-start; flex-direction: column; margin-top: 23px; }
+  .section-actions { width: 100%; justify-content: space-between; }
+  .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #best { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .metric-card { min-height: 116px; padding: 13px 14px; border-bottom: 1px solid var(--border); }
+  .metric-card:nth-child(2) { border-right: 0; }
+  .metric-card:nth-last-child(-n+2) { border-bottom: 0; }
+  .metric-value { font-size: 25px; }
+  .overview-aside { grid-template-columns: 1fr; }
+  .panel { padding: 13px; }
+  .panel-head { align-items: flex-start; flex-direction: column; }
+  .panel-head .section-actions { justify-content: space-between; width: 100%; }
+}
+@media (max-width: 500px) {
+  .workspace { padding-right: 12px; padding-left: 12px; }
+  .sidebar { padding-right: 9px; padding-left: 9px; }
+  .nav-icon { display: none; }
+  nav button { min-height: 32px; padding: 6px 8px; font-size: 10px; }
+  .health-row { align-items: flex-start; flex-direction: column; }
+  .chips { width: 100%; }
+  .chip { min-height: 25px; padding: 4px 6px; font-size: 9px; }
+  .chip small { font-size: 9px; }
+  .cards { gap: 8px; }
+  .cards .card + .card, .route-books .card + .card { margin-left: 0; }
+  .route-books { grid-template-columns: 1fr; gap: 8px; }
+  .query-panel { align-items: stretch; }
+  .field { flex: 1 1 125px; }
+  .field select, .field input { width: 100%; min-width: 0; }
+  .query-panel .primary { width: 100%; }
+  .mix-layout { grid-template-columns: 92px 1fr; gap: 10px; }
+  .mix-donut { width: 88px; }
+  .mix-donut::after { inset: 18px; }
+  table { font-size: 10px; }
+  th, td { padding: 8px 9px; }
+}
+@media (max-width: 390px) {
+  .topbar { align-items: flex-start; flex-direction: column; padding: 12px 0; }
+  .header-meta { width: 100%; justify-content: space-between; }
+  .health-summary { font-size: 10px; }
+  .command-trigger { min-width: 54px; }
+  .section-head h2 { font-size: 25px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+
+</style>
+</head>
+<body>
+<main class="app-shell" id="app-shell">
+  <aside class="sidebar" id="sidebar" aria-label="Arb Radar navigation">
+    <div class="brandline">
+      <div class="brand-mark" aria-hidden="true">AR</div>
+      <div class="brand-copy"><h1 class="brand-title">Arb Radar</h1><div class="brand-caption">LST intelligence</div></div>
+      <button type="button" class="sidebar-toggle" id="sidebar-toggle" aria-label="Collapse sidebar" aria-controls="sidebar" aria-expanded="true" title="Collapse sidebar">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M14.5 5 7.5 12l7 7M4 4.5v15"/></svg>
+        <span class="sr-only">Collapse sidebar</span>
+      </button>
+    </div>
+    <nav class="main-nav" id="main-nav" role="tablist" aria-label="Dashboard sections" aria-orientation="vertical">
+      <div class="nav-group" role="presentation">
+        <span class="nav-label" role="presentation">Workspace</span>
+        <div class="nav-tabs" role="presentation">
+          <button type="button" role="tab" id="tab-overview" aria-label="Overview" title="Overview" aria-controls="panel-overview" data-view="overview" aria-selected="true"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="4" rx="1.5"/><rect x="13.5" y="10.5" width="7" height="10" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/></svg><span class="nav-copy">Overview</span></button>
+          <button type="button" role="tab" id="tab-strategies" aria-label="Strategies" title="Strategies" aria-controls="panel-strategies" data-view="strategies" aria-selected="false" tabindex="-1"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 18.5 9 13l3.5 3.5L20 8"/><path d="M14.5 8H20v5.5"/></svg><span class="nav-copy">Strategies</span></button>
+          <button type="button" role="tab" id="tab-lst" aria-label="LST venues" title="LST venues" aria-controls="panel-lst" data-view="lst" aria-selected="false" tabindex="-1"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3.5c-2.7 4-6.5 7.7-6.5 11.1a6.5 6.5 0 0 0 13 0C18.5 11.2 14.7 7.5 12 3.5Z"/><path d="M9 15.5a3 3 0 0 0 3 3"/></svg><span class="nav-copy">LST venues</span></button>
+          <button type="button" role="tab" id="tab-chain" aria-label="Robinhood Chain" title="Robinhood Chain" aria-controls="panel-chain" data-view="chain" aria-selected="false" tabindex="-1"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.8 9h16.4M3.8 15h16.4M12 3.5c2.1 2.3 3.2 5.1 3.2 8.5s-1.1 6.2-3.2 8.5c-2.1-2.3-3.2-5.1-3.2-8.5S9.9 5.8 12 3.5Z"/></svg><span class="nav-copy">Robinhood Chain</span></button>
+        </div>
+      </div>
+      <div class="nav-group" role="presentation">
+        <span class="nav-label" role="presentation">Monitoring</span>
+        <div class="nav-tabs" role="presentation">
+          <button type="button" role="tab" id="tab-signals" aria-label="Live signals" title="Live signals" aria-controls="panel-signals" data-view="signals" aria-selected="false" tabindex="-1"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3.5 12h3l2.4-6 4.2 12 2.4-6h5"/><circle cx="12" cy="12" r="9"/></svg><span class="nav-copy">Live signals</span><span class="nav-live-indicator" aria-hidden="true"></span></button>
+          <button type="button" role="tab" id="tab-dryruns" aria-label="Dry runs" title="Dry runs" aria-controls="panel-dryruns" data-view="dryruns" aria-selected="false" tabindex="-1"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M7 3.5h7l4 4v13H7z"/><path d="M14 3.5v4h4M10 12h5M10 16h5"/></svg><span class="nav-copy">Dry runs</span></button>
+        </div>
+      </div>
+      <div class="nav-group" role="presentation">
+        <span class="nav-label" role="presentation">Access</span>
+        <div class="nav-tabs" role="presentation">
+          <button type="button" role="tab" id="tab-connect" aria-label="Connect wallet and API" title="Connect wallet and API" aria-controls="panel-connect" data-view="connect" aria-selected="false" tabindex="-1"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3.5" y="6" width="17" height="13.5" rx="2"/><path d="M8 6V4.5h8V6M3.5 11h17M8 15h3"/></svg><span class="nav-copy">Connect wallet &amp; API</span></button>
+        </div>
+      </div>
+    </nav>
+    <div class="sidebar-footer">
+      <div class="readonly-state"><span class="readonly-led" aria-hidden="true"></span><div class="readonly-copy"><strong>Read-only radar</strong><small>Keys stay in this browser session</small></div></div>
+      <div class="pixel-signature">SOLANA · ROUTE INTELLIGENCE</div>
+    </div>
+  </aside>
+  <div class="workspace">
+    <header class="topbar">
+      <div class="breadcrumb"><span>Arb Radar</span><span aria-hidden="true">/</span><strong id="active-page">Overview</strong></div>
+      <div class="header-meta">
+        <span class="health-summary" id="health-summary" aria-live="polite"><span class="live-led" aria-hidden="true"></span><span id="health-count">Connecting to feeds…</span></span>
+        <span class="sr-only" id="summary" aria-live="polite">Connecting to feeds…</span>
+        <button type="button" class="command-trigger" id="command-trigger" aria-haspopup="dialog"><span class="command-label">Jump to section</span><kbd>⌘ K</kbd></button>
+        <button type="button" class="button" data-view="connect">Connect <span aria-hidden="true">↗</span></button>
+      </div>
+    </header>
+  <form id="auth" class="note" hidden>
+    <div class="auth-copy"><strong>API key required</strong><label for="token">This key stays in this browser session. Stakers can get one from Connect.</label></div>
+    <input id="token" type="password" autocomplete="off" spellcheck="false" aria-label="API key" placeholder="Paste your API key">
+    <button type="submit" class="primary">Continue</button>
+  </form>
+  <div class="health-row">
+    <span class="health-label">VENUE STATUS</span>
+    <div class="chips" id="venues" aria-label="Venue health"></div>
+  </div>
+
+  <!-- Overview -->
+  <section id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0" data-panel="overview">
+    <div class="section-head">
+      <div><p class="eyebrow">Live radar</p><h2>Signals with context</h2><p>Observed routes, gross spread, cost confidence, and feed freshness. These are market reads, not completed trades.</p></div>
+      <div class="section-actions"><span class="live-tag">Streaming</span><button type="button" class="button-link" data-view="strategies">Browse all strategies ↗</button></div>
+    </div>
+    <div class="cards" id="best"></div>
+    <div class="overview-grid">
+      <section class="panel" aria-labelledby="overview-tape-title">
+        <div class="panel-head"><div><p class="eyebrow">Most recent first</p><h3 id="overview-tape-title">Live route reads</h3></div><div class="section-actions"><span class="panel-count" id="overview-signal-count">Waiting for first signal</span><button type="button" class="button-link" data-view="signals">Full tape ↗</button></div></div>
+        <div class="opportunity-list"><table class="opportunity-table">
+          <thead><tr><th>Market & route</th><th>Structure</th><th class="num">Gross edge</th><th class="num">Net estimate</th><th class="num">Feed age</th></tr></thead>
+          <tbody id="overview-tape"><tr><td colspan="5" class="empty">Waiting for route observations. Check feed health above if this persists.</td></tr></tbody>
+        </table></div>
+        <div class="activity-block">
+          <div class="panel-head"><div><p class="eyebrow">Loaded signal history · trailing hour</p><h3>Observation activity</h3></div></div>
+          <div class="activity-chart" id="signal-activity"><div class="activity-empty">Waiting for route observations.</div></div>
+          <p class="chart-caption">Observed route reads per five-minute interval. Counts are observations, not trades or P&amp;L.</p>
+        </div>
+      </section>
+      <aside class="overview-aside">
+        <section class="panel" aria-labelledby="settlement-mix-title">
+          <div class="panel-head"><div><p class="eyebrow">Loaded signal history · trailing hour</p><h3 id="settlement-mix-title">Settlement mix</h3></div></div>
+          <div class="mix-layout">
+            <div class="mix-donut" id="signal-mix-donut" role="img" aria-label="No settlement observations in the loaded history">
+              <span class="mix-center"><strong class="mix-total" id="signal-mix-total">0</strong><span class="mix-unit">reads</span></span>
+            </div>
+            <div class="mix-legend" id="signal-mix-legend" role="list" aria-label="Settlement observation counts"></div>
+          </div>
+          <p class="chart-caption">Recent reads by settlement type. These counts do not represent completed executions.</p>
+        </section>
+        <section class="panel trust-panel" aria-labelledby="execution-context-title">
+          <div class="panel-head"><div><p class="eyebrow">Execution context</p><h3 id="execution-context-title">Know what can fail</h3></div></div>
+          <p id="disclaimer"></p>
+          <div class="legend">
+            <div class="legend-item"><span class="badge s-atomic">Atomic</span><span>Both legs settle together. A same-transaction guard can enforce minimum profit.</span></div>
+            <div class="legend-item"><span class="badge s-prefunded_two_leg">Two-leg</span><span>Needs inventory on both venues; either leg can fail independently.</span></div>
+            <div class="legend-item"><span class="badge s-basis_hedge">Basis</span><span>Different instruments or issuers. This is a hedge, not risk-free arbitrage.</span></div>
+          </div>
+        </section>
+      </aside>
+    </div>
+  </section>
+
+  <!-- Strategies -->
+  <section id="panel-strategies" role="tabpanel" aria-labelledby="tab-strategies" tabindex="0" data-panel="strategies" hidden>
+    <div class="section-head"><div><p class="eyebrow">Compare the slate</p><h2>Strategies</h2><p>Sort by return or capacity, then open a row for its inputs and risk notes.</p></div><span class="panel-count" id="strategy-count">0 snapshots</span></div>
+    <div class="tabs" role="group" aria-label="Strategy kind" id="kinds">
+      <button data-kind="" aria-pressed="true">All</button>
+      <button data-kind="carry" aria-pressed="false">Carry</button>
+      <button data-kind="leverage" aria-pressed="false">Loops</button>
+      <button data-kind="arbitrage" aria-pressed="false">Arbitrage</button>
+      <button data-kind="market_making" aria-pressed="false">Market making</button>
+    </div>
+    <div class="row"><input id="strategy-filter" placeholder="Filter by asset, venue, or strategy" aria-label="Filter strategies"></div>
+    <div class="scroll" style="margin-top:10px">
+      <table id="strategy-table">
+        <thead><tr>
+          <th data-sort="name" aria-label="Sort by strategy">Strategy</th><th data-sort="kind" aria-label="Sort by type">Kind</th><th class="num" data-sort="apy_pct" aria-label="Sort by annual percentage yield">APY</th>
+          <th class="num" data-sort="edge_bps" aria-label="Sort by edge">Edge bps</th><th class="num" data-sort="capacity_usd" aria-label="Sort by capacity">Capacity</th><th>Status</th>
+        </tr></thead>
+        <tbody id="strategies"><tr><td colspan="6" class="empty">No strategy has reported yet.</td></tr></tbody>
+      </table>
+    </div>
+    <p class="note">Returns and capacity are estimates at observation time. Unknown costs stay unknown; no row represents a fill.</p>
+    <div id="strategy-detail" class="detail-panel" hidden aria-live="polite"></div>
+  </section>
+
+  <!-- LST venues -->
+  <section id="panel-lst" role="tabpanel" aria-labelledby="tab-lst" tabindex="0" data-panel="lst" hidden>
+    <div class="section-head"><div><p class="eyebrow">Pool exchange rate vs venue quote</p><h2>LST route finder</h2><p>Compare entry and exit paths at your clip size, including all-in cost and carry capacity.</p></div></div>
+    <div class="query-panel">
+      <div class="field"><label for="lst-asset">Liquid staking token</label><select id="lst-asset"></select></div>
+      <div class="field"><label for="lst-size">Trade size</label><input id="lst-size" type="number" min="0.000001" step="any" value="10" inputmode="decimal"></div>
+      <div class="field"><label for="lst-unit">Denomination</label><select id="lst-unit" aria-label="Size denomination"><option value="sol">SOL</option><option value="usd">USD</option></select></div>
+      <button class="primary" id="lst-go">Find routes</button>
+    </div>
+    <p class="result-note" id="lst-summary">Select a token and size to compare available entry and exit routes. Negative cost means better than the stake-pool reference rate.</p>
+    <div class="cards route-books" id="lst-books"></div>
+  </section>
+
+  <!-- Robinhood Chain -->
+  <section id="panel-chain" role="tabpanel" aria-labelledby="tab-chain" tabindex="0" data-panel="chain" hidden>
+    <div class="section-head"><div><p class="eyebrow">Chain flow monitor</p><h2>Robinhood Chain</h2><p>Official stock tokens, observed swaps, and reference prices in one feed.</p></div><span class="panel-count">USD flow is estimated from observed swaps</span></div>
+    <div class="cards" id="chain-flow"></div>
+    <div class="section-head"><div><h3>Stock token tape</h3><p>Search by ticker or name; prices and flow update with the chain feed.</p></div></div>
+    <div class="row"><input id="chain-filter" placeholder="Search ticker or name" aria-label="Filter stock tokens"></div>
+    <div class="scroll" style="margin-top:10px; max-height: 560px">
+      <table>
+        <thead><tr>
+          <th>Ticker</th><th>Name</th><th class="num">Price</th><th class="num">Oracle</th><th class="num">Last trade</th>
+          <th class="num">Move 60m</th><th class="num">Volume (observed)</th><th class="num">Net flow</th>
+        </tr></thead>
+        <tbody id="chain-stocks"><tr><td colspan="8" class="empty">Loading…</td></tr></tbody>
+      </table>
+    </div>
+    <p class="note" id="chain-note">Official Robinhood stock tokens on Robinhood Chain. USD flow from observed swaps is an estimate.</p>
+  </section>
+
+  <!-- Dry runs -->
+  <section id="panel-dryruns" role="tabpanel" aria-labelledby="tab-dryruns" tabindex="0" data-panel="dryruns" hidden>
+    <div class="section-head"><div><p class="eyebrow">Execution rehearsal</p><h2>Dry runs</h2><p>Compare the quote with mainnet simulation before any wallet signs.</p></div><span class="mode-tag">Never submitted</span></div>
+    <p class="note">These are exact transaction simulations for routes that cleared their configured minimum profit. Nothing is signed or sent.</p>
+    <div class="scroll" style="margin-top:10px">
+      <table>
+        <thead><tr><th>Observed</th><th>Chain</th><th>Route</th><th>Outcome</th><th class="num">Quoted output</th><th class="num">Simulated output</th><th class="num">Minimum profit</th><th>Error</th></tr></thead>
+        <tbody id="dryruns"><tr><td colspan="8" class="empty">No dry run yet. They appear when a route clears its minimum profit.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Live signals -->
+  <section id="panel-signals" role="tabpanel" aria-labelledby="tab-signals" tabindex="0" data-panel="signals" hidden>
+    <div class="section-head"><div><p class="eyebrow">Live observations / newest first</p><h2>Signal tape</h2><p>Every row shows its route structure, quoted edge, net-cost confidence, and feed age.</p></div><span class="live-tag">Streaming</span></div>
+    <div class="tabs" role="group" aria-label="Lane filter" id="lanes">
+      <button data-lane="" aria-pressed="true">All lanes</button>
+      <button data-lane="solana_cex_dex" aria-pressed="false">Solana CEX↔DEX</button>
+      <button data-lane="rh_stocks" aria-pressed="false">Robinhood Chain stocks</button>
+      <button data-lane="solana_atomic" aria-pressed="false">Solana atomic</button>
+    </div>
+    <div class="scroll" style="max-height: 460px; margin-top:10px">
+      <table>
+        <thead><tr>
+          <th>Observed</th><th>Lane</th><th>Market</th><th>Buy on</th><th>Sell on</th><th>Structure</th>
+          <th class="num">Size</th><th class="num">Gross edge</th><th class="num">Gross bps</th><th class="num">Net estimate</th><th class="num">Feed age</th>
+        </tr></thead>
+        <tbody id="signals"><tr><td colspan="11" class="empty">No signals yet. Quiet usually means no edge above costs, not a fault; check venue health above.</td></tr></tbody>
+      </table>
+    </div>
+    <h2>Routes this session</h2>
+    <div class="scroll">
+      <table>
+        <thead><tr>
+          <th>Lane</th><th>Market</th><th>Buy on</th><th>Sell on</th><th>Type</th>
+          <th class="num">Signals</th><th class="num">Episodes</th><th class="num">Longest</th><th class="num">Max bps</th><th class="num">Median bps</th>
+        </tr></thead>
+        <tbody id="routes"><tr><td colspan="10" class="empty">Nothing recorded yet.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Connect -->
+  <section id="panel-connect" role="tabpanel" aria-labelledby="tab-connect" tabindex="0" data-panel="connect" hidden>
+    <div class="section-head"><div><p class="eyebrow">Bring your own wallet or agent</p><h2>Connect</h2><p>Read the same strategy and route data through the dashboard, REST, or MCP.</p></div></div>
+    <h2>Agents (MCP)</h2>
+    <p class="note">One MCP endpoint serves every tool: strategies, LST venues and stake routes, dry runs, and Robinhood Chain data (marked <b>[Robinhood Chain]</b>).</p>
+    <pre id="mcp-snippet"></pre>
+    <h2>REST</h2>
+    <pre id="rest-snippet"></pre>
+    <p class="note">The LST route builder returns an unsigned, simulated Solana transaction. Your Solana wallet signs and submits it; the server never handles private keys or broadcasts transactions. Wallet sign-in below uses an EVM wallet for stake-for-access and only issues an API key.</p>
+    <p class="note">OpenAPI: <a id="openapi-link" href="/v1/openapi.json">/v1/openapi.json</a></p>
+    <p class="note" id="access-unavailable" hidden></p>
+    <div id="access-box" hidden>
+      <h2>Access with staked tokens</h2>
+      <p class="note">Sign a free message with the wallet that holds your stake; nothing is sent on-chain. The key's tier follows your active stake.</p>
+      <div class="cards" id="tiers"></div>
+      <div class="row"><button class="primary" id="wallet-signin">Sign in with wallet</button><span class="meta" id="wallet-status"></span></div>
+    </div>
+  </section>
+  </div>
+</main>
+<dialog id="command-dialog" class="command-dialog" aria-labelledby="command-title">
+  <h2 class="sr-only" id="command-title">Navigate Arb Radar</h2>
+  <div class="command-search"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg><input id="command-search" type="search" placeholder="Jump to a dashboard section…" aria-label="Search dashboard sections"></div>
+  <div class="command-list" role="listbox" aria-label="Dashboard sections">
+    <button type="button" class="command-option" data-view="overview"><span>Overview</span><small>↵</small></button>
+    <button type="button" class="command-option" data-view="strategies"><span>Strategies</span><small>↵</small></button>
+    <button type="button" class="command-option" data-view="lst"><span>LST venues</span><small>↵</small></button>
+    <button type="button" class="command-option" data-view="chain"><span>Robinhood Chain</span><small>↵</small></button>
+    <button type="button" class="command-option" data-view="signals"><span>Live signals</span><small>↵</small></button>
+    <button type="button" class="command-option" data-view="dryruns"><span>Dry runs</span><small>↵</small></button>
+    <button type="button" class="command-option" data-view="connect"><span>Connect wallet & API</span><small>↵</small></button>
+  </div>
+  <div class="command-footer"><span>↑↓ navigate</span><span>↵ open section</span><span>esc close</span></div>
+</dialog>
+<script>
+const MAX_ROWS = 300;
+let lane = "";
+let kind = "";
+let sortKey = "apy_pct";
+let sortDesc = true;
+let rows = [];
+let strategies = [];
+let chainRows = [];
+
+const $ = (id) => document.getElementById(id);
+const TOKEN_KEY = "arbRadarToken";
+const storedToken = () => { try { return sessionStorage.getItem(TOKEN_KEY) || ""; } catch { return ""; } };
+const saveToken = (token) => { try { sessionStorage.setItem(TOKEN_KEY, token); } catch { /* private mode */ } };
+const headers = () => (storedToken() ? { Authorization: `Bearer ${storedToken()}` } : {});
+
+// Every API call goes through here so a keyed deployment works from the browser.
+async function api(path, options = {}) {
+  const response = await fetch(path, { ...options, headers: { ...headers(), ...(options.headers || {}) } });
+  if (response.status === 401) {
+    $("auth").hidden = false;
+    throw new Error("unauthorized");
+  }
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw Object.assign(new Error(body.error || `HTTP ${response.status}`), { status: response.status });
+  return body;
+}
+
+$("auth").addEventListener("submit", (event) => {
+  event.preventDefault();
+  saveToken($("token").value.trim());
+  location.reload();
+});
+
+// EventSource cannot send an Authorization header, so read SSE through fetch.
+async function subscribe(path, handlers) {
+  for (;;) {
+    try {
+      const response = await fetch(path, { headers: { ...headers(), Accept: "text/event-stream" } });
+      if (response.status === 401 || response.status === 403) return;
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let boundary;
+        while ((boundary = buffer.indexOf("\n\n")) >= 0) {
+          const block = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          let event = "message", data = "";
+          for (const line of block.split("\n")) {
+            if (line.startsWith("event:")) event = line.slice(6).trim();
+            else if (line.startsWith("data:")) data += line.slice(5).trim();
+          }
+          if (data && handlers[event]) handlers[event](JSON.parse(data));
+        }
+      }
+    } catch { /* network drop: retry below */ }
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+  }
+}
+
+const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const time = (ms) => {
+  if (ms == null || (typeof ms === "string" && ms.trim() === "")) return "—";
+  const timestamp = Number(ms);
+  return Number.isFinite(timestamp) ? new Date(timestamp).toLocaleTimeString() : "—";
+};
+const timeAgo = (ms) => {
+  if (ms == null || (typeof ms === "string" && ms.trim() === "")) return "—";
+  const timestamp = Number(ms);
+  if (!Number.isFinite(timestamp)) return "—";
+  const seconds = Math.max(0, (Date.now() - timestamp) / 1000);
+  if (seconds < 10) return "just now";
+  if (seconds < 60) return `${Math.floor(seconds)}s ago`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+  return `${Math.floor(seconds / 86400)}d ago`;
+};
+const duration = (ms) => {
+  if (ms == null || (typeof ms === "string" && ms.trim() === "")) return "—";
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n < 0) return "—";
+  if (n < 1000) return `${Math.round(n)} ms`;
+  if (n < 60_000) return `${(n / 1000).toFixed(1)} s`;
+  return `${(n / 60_000).toFixed(1)} min`;
+};
+const fmt = (value, digits = 4) => {
+  if (value == null || (typeof value === "string" && value.trim() === "")) return "—";
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toLocaleString(undefined, { maximumFractionDigits: digits }) : "—";
+};
+const signed = (value, digits, suffix = "") => {
+  const n = Number(value);
+  if (value == null || !Number.isFinite(n)) return "—";
+  return `<span class="${n > 0 ? "pos" : n < 0 ? "neg" : ""}">${fmt(n, digits)}${suffix}</span>`;
+};
+const money = (value) => (value == null || !Number.isFinite(Number(value)) ? "—" : "$" + fmt(value, 0));
+const badge = (s) => `<span class="badge s-${esc(s)}">${esc({ atomic: "atomic", prefunded_two_leg: "two-leg", basis_hedge: "basis" }[s] || s)}</span>`;
+const KIND = { carry: "carry", arbitrage: "arbitrage", market_making: "market making", leverage: "loop" };
+const LANE = { solana_cex_dex: "Solana CEX ↔ DEX", rh_stocks: "Robinhood Chain", solana_atomic: "Solana atomic" };
+const VENUE = { backpack_perps: "Backpack perps", hyperliquid: "Hyperliquid", "rh feed": "RH feed", "rh node": "RH node", "rh requotes": "RH requotes", "robinhood pools": "RH pools", "robinhood rpc": "RH RPC" };
+const humanize = (value) => String(value ?? "").replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase());
+const laneName = (value) => LANE[value] || humanize(value);
+const venueName = (value) => VENUE[value] || humanize(value);
+
+// ---- navigation ----
+const loaded = new Set();
+const PAGE_LABELS = { overview: "Overview", strategies: "Strategies", lst: "LST venues", chain: "Robinhood Chain", dryruns: "Dry runs", signals: "Live signals", connect: "Connect" };
+function show(view) {
+  document.querySelectorAll(".main-nav [role='tab']").forEach((b) => {
+    const selected = b.dataset.view === view;
+    b.setAttribute("aria-selected", String(selected));
+    b.tabIndex = selected ? 0 : -1;
+  });
+  document.querySelectorAll("[data-panel]").forEach((p) => { p.hidden = p.dataset.panel !== view; });
+  $("active-page").textContent = PAGE_LABELS[view] || "Overview";
+  document.title = `${PAGE_LABELS[view] || "Overview"} · Arb Radar`;
+  if ($("command-dialog").open) $("command-dialog").close();
+  try { history.replaceState(null, "", `#${view}`); } catch { /* sandboxed */ }
+  if (!loaded.has(view)) { loaded.add(view); ({ lst: loadVenues, chain: refreshChain, dryruns: refreshDryRuns, connect: loadConnect }[view] || (() => {}))(); }
+}
+document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => show(b.dataset.view)));
+const commandDialog = $("command-dialog");
+const commandSearch = $("command-search");
+const commandOptions = [...document.querySelectorAll(".command-option")];
+function filterCommands() {
+  const query = commandSearch.value.trim().toLowerCase();
+  commandOptions.forEach((option) => { option.hidden = !option.textContent.toLowerCase().includes(query); });
+}
+$("command-trigger").addEventListener("click", () => {
+  commandSearch.value = "";
+  filterCommands();
+  commandDialog.showModal();
+  commandSearch.focus();
+});
+commandSearch.addEventListener("input", filterCommands);
+commandSearch.addEventListener("keydown", (event) => {
+  const visible = commandOptions.filter((option) => !option.hidden);
+  if (event.key === "Enter") {
+    event.preventDefault();
+    (document.activeElement.classList.contains("command-option") ? document.activeElement : visible[0])?.click();
+  } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && visible.length) {
+    event.preventDefault();
+    const next = event.key === "ArrowDown" ? 0 : visible.length - 1;
+    visible[next].focus();
+  }
+});
+commandOptions.forEach((option) => option.addEventListener("keydown", (event) => {
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+  event.preventDefault();
+  const visible = commandOptions.filter((candidate) => !candidate.hidden);
+  const current = visible.indexOf(option);
+  visible[(current + (event.key === "ArrowDown" ? 1 : visible.length - 1)) % visible.length]?.focus();
+}));
+commandDialog.addEventListener("click", (event) => { if (event.target === commandDialog) commandDialog.close(); });
+document.addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    if (!commandDialog.open) $("command-trigger").click();
+  } else if (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey
+    && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName) && !commandDialog.open) {
+    event.preventDefault();
+    $("command-trigger").click();
+  }
+});
+const mainNav = document.querySelector(".main-nav");
+const compactNav = window.matchMedia("(max-width: 760px)");
+function syncNavOrientation() { mainNav.setAttribute("aria-orientation", compactNav.matches ? "horizontal" : "vertical"); }
+syncNavOrientation();
+compactNav.addEventListener("change", syncNavOrientation);
+const appShell = $("app-shell");
+const sidebarToggle = $("sidebar-toggle");
+const desktopSidebar = window.matchMedia("(min-width: 761px)");
+const sidebarPreferenceKey = "arb-radar:sidebar-collapsed";
+function readSidebarPreference() {
+  try { return localStorage.getItem(sidebarPreferenceKey) === "true"; }
+  catch { return false; }
+}
+function setSidebarCollapsed(collapsed, persist = true) {
+  const isCollapsed = Boolean(collapsed) && desktopSidebar.matches;
+  appShell.classList.toggle("is-sidebar-collapsed", isCollapsed);
+  sidebarToggle.setAttribute("aria-expanded", String(!isCollapsed));
+  const label = isCollapsed ? "Expand sidebar" : "Collapse sidebar";
+  sidebarToggle.setAttribute("aria-label", label);
+  sidebarToggle.title = label;
+  sidebarToggle.querySelector(".sr-only").textContent = label;
+  if (persist && desktopSidebar.matches) {
+    try { localStorage.setItem(sidebarPreferenceKey, String(isCollapsed)); }
+    catch { /* private browsing can disable local storage */ }
+  }
+}
+setSidebarCollapsed(readSidebarPreference(), false);
+sidebarToggle.addEventListener("click", () => {
+  setSidebarCollapsed(!appShell.classList.contains("is-sidebar-collapsed"));
+});
+desktopSidebar.addEventListener("change", () => setSidebarCollapsed(readSidebarPreference(), false));
+mainNav.addEventListener("keydown", (event) => {
+  const tabs = [...document.querySelectorAll(".main-nav [role='tab']")];
+  const current = tabs.indexOf(document.activeElement);
+  const nextKey = compactNav.matches ? "ArrowRight" : "ArrowDown";
+  const previousKey = compactNav.matches ? "ArrowLeft" : "ArrowUp";
+  if (current < 0 || ![nextKey, previousKey, "Home", "End"].includes(event.key)) return;
+  event.preventDefault();
+  const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+    : (current + (event.key === nextKey ? 1 : tabs.length - 1)) % tabs.length;
+  tabs[next].focus();
+  show(tabs[next].dataset.view);
+});
+
+// ---- status ----
+async function refreshStatus() {
+  try {
+    const status = await api("/v1/status");
+    const startedAt = status.started_at_unix_ms == null ? NaN : Number(status.started_at_unix_ms);
+    const started = Number.isFinite(startedAt) ? new Date(startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "—";
+    const venues = status.venues || [];
+    const healthy = venues.filter((venue) => venue.ok).length;
+    $("summary").textContent = `${fmt(status.signals_published, 0)} signal observations · started ${started}`;
+    $("health-count").textContent = venues.length ? `${healthy}/${venues.length} feeds healthy` : "No feeds reported";
+    $("health-summary").classList.toggle("is-degraded", healthy < venues.length);
+    $("health-summary").classList.remove("is-unavailable");
+    $("disclaimer").textContent = status.disclaimer;
+    $("venues").innerHTML = venues.map((v) =>
+      `<span class="chip ${v.ok ? "ok" : "bad"}" title="${esc(v.message)}"><span class="chip-led" aria-hidden="true"></span><span>${esc(venueName(v.venue))}</span><small>${v.ok ? "Live" : "Degraded"}</small></span>`).join("");
+  } catch (error) {
+    const message = error.message === "unauthorized" ? "API key required" : "API unreachable";
+    $("summary").textContent = message;
+    $("health-count").textContent = message;
+    $("health-summary").classList.remove("is-degraded");
+    $("health-summary").classList.add("is-unavailable");
+  }
+}
+
+// ---- strategies + overview ----
+function strategyRow(s, index) {
+  return `<tr data-index="${index}" tabindex="0" role="button" aria-label="Open ${esc(s.name)} strategy details">
+    <td>${esc(s.name)}</td><td>${esc(KIND[s.kind] || s.kind)}</td>
+    <td class="num">${s.apy_pct == null ? "—" : signed(s.apy_pct, 2, "%")}</td>
+    <td class="num">${s.edge_bps == null ? "—" : signed(s.edge_bps, 2)}</td>
+    <td class="num">${money(s.capacity_usd)}</td>
+    <td><span class="status-pill">${esc(s.status)}</span></td></tr>`;
+}
+
+function renderStrategies() {
+  const needle = $("strategy-filter").value.trim().toLowerCase();
+  const value = (s) => (sortKey === "name" || sortKey === "kind" ? String(s[sortKey] ?? "") : s[sortKey] == null ? null : Number(s[sortKey]));
+  const visible = strategies
+    .filter((s) => (!kind || s.kind === kind) && (!needle || s.name.toLowerCase().includes(needle) || s.id.toLowerCase().includes(needle)))
+    .sort((a, b) => {
+      const x = value(a), y = value(b);
+      const missing = (v) => v == null || (typeof v === "number" && !Number.isFinite(v));
+      if (missing(x) || missing(y)) return missing(x) - missing(y);
+      const order = typeof x === "string" ? x.localeCompare(y) : x - y;
+      return sortDesc ? -order : order;
+    });
+  $("strategies").innerHTML = visible.length ? visible.map((s) => strategyRow(s, strategies.indexOf(s))).join("")
+    : '<tr><td colspan="6" class="empty">No strategy matches.</td></tr>';
+  $("strategy-count").textContent = `${visible.length} of ${strategies.length} snapshots`;
+  document.querySelectorAll("#strategy-table th[data-sort]").forEach((th) => {
+    if (th.dataset.sort === sortKey) th.setAttribute("aria-sort", sortDesc ? "descending" : "ascending");
+    else th.removeAttribute("aria-sort");
+  });
+}
+
+function bestOf(list, key) {
+  return list.filter((s) => s[key] != null && Number.isFinite(Number(s[key]))).sort((a, b) => Number(b[key]) - Number(a[key]))[0];
+}
+
+function renderOverview() {
+  const card = (label, value, name, detail) => `<article class="metric-card"><div class="metric-top"><span>${esc(label)}</span><span>OBSERVED</span></div>
+    <strong class="metric-value">${value}</strong><div class="metric-name">${esc(name)}</div><div class="metric-detail">${esc(detail || "")}</div></article>`;
+  const bestEdge = bestOf(rows, "gross_edge_bps");
+  const costed = rows.filter((signal) => signal.net_edge_quote != null).length;
+  const newest = rows[0];
+  $("best").innerHTML = [
+    card("Loaded signal reads", fmt(rows.length, 0), "Most recent observations", newest ? `Newest read ${timeAgo(newest.observed_at_unix_ms)} · newest first` : "Waiting for the first route observation"),
+    card("Largest gross edge", bestEdge ? signed(bestEdge.gross_edge_bps, 1, " bps") : "—", bestEdge ? bestEdge.market : "No route read yet", bestEdge ? `${laneName(bestEdge.lane)} · before costs` : "Gross edge appears when a route is observed"),
+    card("Costed reads", `${fmt(costed, 0)} / ${fmt(rows.length, 0)}`, "Net edge estimate available", rows.length ? `${fmt(rows.length - costed, 0)} observations still have unknown costs` : "No cost estimates loaded yet"),
+    card("Strategy snapshots", fmt(strategies.length, 0), "Reported by strategy lanes", strategies.length ? "Open Strategies for inputs and risk notes" : "No strategy lane has reported a snapshot"),
+  ].join("");
+}
+
+function renderOverviewTape() {
+  $("overview-signal-count").textContent = rows.length ? `${fmt(rows.length, 0)} recent observations` : "Waiting for first signal";
+  const recent = rows.slice(0, 5);
+  $("overview-tape").innerHTML = recent.length ? recent.map((s) => {
+    const symbol = esc(s.quote_symbol || "quote");
+    const net = s.net_edge_quote == null
+      ? `<span class="edge-value" title="${esc(s.status)}">Unknown</span><span class="edge-sub">cost inputs incomplete</span>`
+      : `<span class="edge-value">${signed(s.net_edge_quote, 4)} ${symbol}</span><span class="edge-sub">estimated after costs</span>`;
+    return `<tr>
+      <td><span class="route-market">${esc(s.market)}</span><span class="route-venues">${esc(venueName(s.buy_venue))} → ${esc(venueName(s.sell_venue))}</span></td>
+      <td>${badge(s.settlement)}<span class="route-venues">${esc(laneName(s.lane))}</span></td>
+      <td class="num"><span class="edge-value">${fmt(s.gross_edge_quote)} ${symbol}</span><span class="edge-sub">${fmt(s.gross_edge_bps, 1)} bps gross</span></td>
+      <td class="num">${net}</td>
+      <td class="num" title="Observed ${esc(new Date(s.observed_at_unix_ms).toLocaleString())}">${duration(s.max_data_age_ms)}</td>
+    </tr>`;
+  }).join("") : '<tr><td colspan="5" class="empty">No route observations yet. Check feed health above; a quiet tape can mean no edge cleared costs.</td></tr>';
+  renderOverviewCharts();
+}
+
+const OBSERVATION_WINDOW_MS = 60 * 60 * 1000;
+const OBSERVATION_BUCKET_MS = 5 * 60 * 1000;
+const SETTLEMENT_TYPES = [
+  { key: "atomic", label: "Atomic", className: "mix-atomic", color: "var(--chart-main)" },
+  { key: "prefunded_two_leg", label: "Two-leg", className: "mix-twoleg", color: "var(--chart-soft)" },
+  { key: "basis_hedge", label: "Basis", className: "mix-basis", color: "var(--chart-deep)" },
+];
+
+function recentObservations(now) {
+  const cutoff = now - OBSERVATION_WINDOW_MS;
+  return rows.filter((signal) => {
+    const observedAt = Number(signal.observed_at_unix_ms);
+    return Number.isFinite(observedAt) && observedAt >= cutoff && observedAt <= now;
+  });
+}
+
+function renderActivityChart(recent, now) {
+  const bucketCount = OBSERVATION_WINDOW_MS / OBSERVATION_BUCKET_MS;
+  const windowStart = now - OBSERVATION_WINDOW_MS;
+  const counts = Array(bucketCount).fill(0);
+  recent.forEach((signal) => {
+    const index = Math.min(bucketCount - 1, Math.floor((Number(signal.observed_at_unix_ms) - windowStart) / OBSERVATION_BUCKET_MS));
+    if (index >= 0) counts[index] += 1;
+  });
+  const total = counts.reduce((sum, count) => sum + count, 0);
+  if (total === 0) {
+    $("signal-activity").innerHTML = '<div class="activity-empty">No route observations in the loaded history for the trailing hour.</div>';
+    return;
+  }
+
+  const width = 720, height = 184;
+  const margin = { top: 10, right: 10, bottom: 29, left: 37 };
+  const plotWidth = width - margin.left - margin.right;
+  const plotHeight = height - margin.top - margin.bottom;
+  const peak = Math.max(...counts);
+  const maxY = peak <= 3 ? peak : Math.ceil(peak / 4) * 4;
+  const y = (count) => margin.top + plotHeight - (count / maxY) * plotHeight;
+  const tickValues = [...new Set([0, Math.ceil(maxY / 2), maxY])];
+  const grid = tickValues.map((tick) => {
+    const yPos = y(tick);
+    return `<line class="activity-grid" x1="${margin.left}" y1="${yPos}" x2="${width - margin.right}" y2="${yPos}"></line><text class="activity-axis-label" x="${margin.left - 7}" y="${yPos + 3}" text-anchor="end">${tick}</text>`;
+  }).join("");
+  const step = plotWidth / bucketCount;
+  const bars = counts.map((count, index) => {
+    const barHeight = count === 0 ? 0 : Math.max(1, (count / maxY) * plotHeight);
+    const x = margin.left + index * step + 7;
+    const timeLabel = new Date(windowStart + index * OBSERVATION_BUCKET_MS).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const label = `${timeLabel}: ${count} ${count === 1 ? "observation" : "observations"}`;
+    const bar = `<rect class="activity-bar" x="${x}" y="${y(count)}" width="${Math.max(1, step - 14)}" height="${barHeight}" rx="3"><title>${label}</title></rect>`;
+    const axis = [0, 3, 6, 9, 11].includes(index)
+      ? `<text class="activity-axis-label" x="${margin.left + index * step + step / 2}" y="${height - 8}" text-anchor="middle">${timeLabel}</text>` : "";
+    return bar + axis;
+  }).join("");
+  $("signal-activity").innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${total} route observations in the loaded trailing hour, grouped into twelve five-minute buckets"><title>Signal observations per five-minute interval</title>${grid}${bars}</svg>`;
+}
+
+function renderSettlementMix(recent) {
+  const counts = SETTLEMENT_TYPES.map((type) => ({ ...type, count: recent.filter((signal) => signal.settlement === type.key).length }));
+  const total = counts.reduce((sum, type) => sum + type.count, 0);
+  $("signal-mix-total").textContent = fmt(total, 0);
+  let angle = 0;
+  const slices = counts.filter((type) => type.count > 0).map((type) => {
+    const end = angle + (type.count / total) * 360;
+    const slice = `${type.color} ${angle.toFixed(2)}deg ${end.toFixed(2)}deg`;
+    angle = end;
+    return slice;
+  });
+  const donut = $("signal-mix-donut");
+  donut.style.background = total ? `conic-gradient(${slices.join(", ")})` : "var(--line)";
+  donut.setAttribute("aria-label", total
+    ? `Settlement mix for ${total} route observations in the loaded trailing hour`
+    : "No settlement observations in the loaded trailing hour");
+  $("signal-mix-legend").innerHTML = counts.map((type) => {
+    const share = total ? Math.round(type.count / total * 100) : 0;
+    return `<div class="mix-item ${type.className}" role="listitem"><span class="mix-swatch" aria-hidden="true"></span><span>${type.label}</span><strong>${fmt(type.count, 0)} · ${share}%</strong></div>`;
+  }).join("");
+}
+
+function renderOverviewCharts() {
+  const now = Date.now();
+  const recent = recentObservations(now);
+  renderActivityChart(recent, now);
+  renderSettlementMix(recent);
+}
+
+async function refreshStrategies() {
+  try {
+    strategies = await api("/v1/strategies");
+    renderStrategies();
+    renderOverview();
+  } catch { /* the status line reports reachability */ }
+}
+
+function openStrategyDetail(s) {
+  const facts = Object.entries(s.inputs || {}).slice(0, 10).map(([key, value]) => {
+    const display = value == null ? "—" : typeof value === "number" ? fmt(value, 6) : typeof value === "object" ? JSON.stringify(value) : String(value);
+    return `<div class="detail-fact"><span>${esc(humanize(key))}</span><strong>${esc(display)}</strong></div>`;
+  }).join("");
+  const risks = (s.risks || []).length ? s.risks.map((risk) => `<span class="risk-item">${esc(risk)}</span>`).join("")
+    : '<span class="risk-item">No risk notes supplied by this lane.</span>';
+  $("strategy-detail").innerHTML = `<div class="detail-head"><div><p class="eyebrow">${esc(KIND[s.kind] || s.kind)} snapshot · updated ${esc(timeAgo(s.updated_at_unix_ms))}</p><div class="detail-title"><h3>${esc(s.name)}</h3><span class="status-pill">${esc(s.status)}</span></div></div><button type="button" class="button" id="close-strategy-detail">Close details</button></div>
+    <div class="detail-facts">${facts || '<div class="detail-fact"><span>Inputs</span><strong>Not provided</strong></div>'}</div>
+    <div class="risk-list">${risks}</div>
+    <details class="detail-raw"><summary>Show full calculation inputs</summary><pre>${esc(JSON.stringify(s.inputs || {}, null, 2))}</pre></details>`;
+  $("strategy-detail").hidden = false;
+  $("close-strategy-detail").addEventListener("click", () => { $("strategy-detail").hidden = true; });
+}
+
+$("strategies").addEventListener("click", (event) => {
+  const row = event.target.closest("tr[data-index]");
+  if (!row) return;
+  openStrategyDetail(strategies[Number(row.dataset.index)]);
+});
+$("strategies").addEventListener("keydown", (event) => {
+  if ((event.key === "Enter" || event.key === " ") && event.target.matches("tr[data-index]")) {
+    event.preventDefault();
+    openStrategyDetail(strategies[Number(event.target.dataset.index)]);
+  }
+});
+$("strategy-filter").addEventListener("input", renderStrategies);
+document.querySelectorAll("#kinds button").forEach((button) => button.addEventListener("click", () => {
+  kind = button.dataset.kind;
+  document.querySelectorAll("#kinds button").forEach((b) => b.setAttribute("aria-pressed", String(b === button)));
+  renderStrategies();
+}));
+document.querySelectorAll("#strategy-table th[data-sort]").forEach((th) => {
+  const sort = () => { sortDesc = sortKey === th.dataset.sort ? !sortDesc : true; sortKey = th.dataset.sort; renderStrategies(); };
+  th.tabIndex = 0;
+  th.addEventListener("click", sort);
+  th.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); sort(); } });
+});
+
+// ---- LST venue finder ----
+async function loadVenues() {
+  try {
+    const { assets } = await api("/v1/venues");
+    $("lst-asset").innerHTML = assets.map((a) => `<option value="${esc(a.asset)}">${esc(a.asset)}</option>`).join("");
+    if (!assets.length) $("lst-summary").textContent = "No LST venue books yet; the LST lane may still be starting.";
+    else findRoutes();
+  } catch (error) { $("lst-summary").textContent = `Venue finder unavailable: ${error.message}`; }
+}
+
+function routeTable(title, routes) {
+  if (!routes || !routes.length) return `<div class="card"><div class="k">${esc(title)}</div><div class="d">No route at this size.</div></div>`;
+  return `<div class="card"><div class="k">${esc(title)}</div><table><thead><tr><th>Venue</th><th>Kind</th><th class="num">Cost bps</th><th class="num">Wait</th></tr></thead><tbody>${
+    routes.map((r) => `<tr><td>${esc(String(r.venue).split(":")[0])}</td><td>${esc(r.kind)}</td><td class="num">${signed(r.cost_bps, 1)}</td>
+      <td class="num">${r.wait_secs ? fmt(r.wait_secs / 3600, 1) + " h" : "now"}</td></tr>`).join("")}</tbody></table></div>`;
+}
+
+async function findRoutes() {
+  const asset = $("lst-asset").value;
+  if (!asset) return;
+  const size = Number($("lst-size").value);
+  if (!Number.isFinite(size) || size <= 0) {
+    $("lst-summary").textContent = "Enter a trade size greater than zero to compare routes.";
+    $("lst-books").innerHTML = "";
+    $("lst-size").focus();
+    return;
+  }
+  const unit = $("lst-unit").value === "usd" ? "size_usd" : "size_sol";
+  try {
+    const answer = await api(`/v1/venues?asset=${encodeURIComponent(asset)}&${unit}=${size}`);
+    const book = answer.book;
+    $("lst-summary").innerHTML = `<strong>${esc(asset)}</strong> · ${fmt(answer.requested_size_sol, 2)} SOL requested · ` +
+      `nearest book size ${fmt(book.size_sol, 0)} SOL · best instant round trip ` +
+      `${book.best_instant_round_trip_bps == null ? "not available" : fmt(book.best_instant_round_trip_bps, 1) + " bps"} · ` +
+      `carry capacity ${answer.capacity_sol == null ? "not available" : fmt(answer.capacity_sol, 0) + " SOL"} (${money(answer.capacity_usd)})`;
+    $("lst-books").innerHTML = routeTable("Enter (SOL → LST)", book.enter) + routeTable("Exit (LST → SOL)", book.exit);
+  } catch (error) { $("lst-summary").textContent = `No answer: ${error.message}`; $("lst-books").innerHTML = ""; }
+}
+$("lst-go").addEventListener("click", findRoutes);
+$("lst-size").addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); findRoutes(); } });
+$("lst-unit").addEventListener("change", () => {
+  const label = $("lst-unit").value === "usd" ? "USD" : "SOL";
+  $("lst-size").setAttribute("aria-label", `Trade size in ${label}`);
+});
+
+// ---- Robinhood Chain ----
+function renderChain() {
+  const needle = $("chain-filter").value.trim().toLowerCase();
+  const visible = chainRows.filter((r) => !needle || String(r.symbol).toLowerCase().includes(needle) || String(r.name || "").toLowerCase().includes(needle));
+  $("chain-stocks").innerHTML = visible.length ? visible.slice(0, 250).map((r) => `<tr>
+    <td><b>${esc(r.symbol)}</b></td><td>${esc(r.name)}</td>
+    <td class="num">${r.display_price_usd == null ? "—" : "$" + fmt(r.display_price_usd, 2)}</td>
+    <td class="num">${r.oracle_usd == null ? "—" : "$" + fmt(r.oracle_usd, 2)}</td>
+    <td class="num">${r.trade_price_usd == null ? "—" : "$" + fmt(r.trade_price_usd, 2)}</td>
+    <td class="num">${signed(r.quote_move_60m_pct, 2, "%")}</td>
+    <td class="num">${money(r.observed_volume_usd)}</td>
+    <td class="num">${r.net_usd == null ? "—" : signed(r.net_usd, 0)}</td></tr>`).join("")
+    : '<tr><td colspan="8" class="empty">No stock token matches.</td></tr>';
+}
+
+async function refreshChain() {
+  try {
+    const stocks = await api("/v1/chain/stocks");
+    chainRows = (stocks.rows || []).sort((a, b) => (Number(b.observed_volume_usd) || 0) - (Number(a.observed_volume_usd) || 0));
+    renderChain();
+    const flow = await api("/v1/chain/stocks/flow?hours=1");
+    const live = flow.live || {};
+    const window = (label, w) => `<div class="card"><div class="k">Net stock flow ${label}</div>
+      <div class="v">${w ? signed(w.net_usd, 0) : "—"}</div><div class="d">${w ? `in ${money(w.in_usd)} · out ${money(w.out_usd)} · ${fmt(w.legs, 0)} legs` : "no data yet"}</div></div>`;
+    $("chain-flow").innerHTML = window("5m", live.m5) + window("15m", live.m15) + window("1h", live.h1) +
+      `<div class="card"><div class="k">Stock tokens</div><div class="v">${chainRows.length}</div><div class="d">official, from Robinhood's directory</div></div>`;
+  } catch (error) {
+    $("chain-stocks").innerHTML = `<tr><td colspan="8" class="empty">${esc(error.status === 503 ? "Robinhood Chain data is not connected on this server." : `Robinhood Chain data unavailable: ${error.message}`)}</td></tr>`;
+  }
+}
+$("chain-filter").addEventListener("input", renderChain);
+
+// ---- dry runs ----
+async function refreshDryRuns() {
+  try {
+    const { dry_runs } = await api("/v1/dry-runs?limit=100");
+    $("dryruns").innerHTML = dry_runs.length ? dry_runs.map((run) => {
+      const r = run.record || {};
+      const quoted = r.expected_quote_out ?? r.quoted_gross;
+      const simulated = r.simulated_quote_out ?? r.simulated_profit;
+      const outcome = r.outcome ?? (r.simulation ? (r.simulation.ok ? "ok" : "reverted") : "—");
+      const error = r.error ?? (r.simulation && r.simulation.error ? JSON.stringify(r.simulation.error) : "");
+      return `<tr><td>${time(run.recorded_at_unix_ms)}</td><td>${esc(run.chain)}</td><td>${esc(r.route_key)}</td><td>${esc(outcome)}</td>
+        <td class="num">${fmt(quoted, 0)}</td><td class="num">${fmt(simulated, 0)}</td><td class="num">${fmt(r.min_profit, 0)}</td><td class="wrap">${esc(error)}</td></tr>`;
+    }).join("") : '<tr><td colspan="8" class="empty">No dry run yet. They appear when a route clears its minimum profit.</td></tr>';
+  } catch { /* status line reports reachability */ }
+}
+
+// ---- live signals ----
+function signalRow(s, fresh) {
+  return `<tr${fresh ? ' class="flash"' : ""}>
+    <td title="${esc(new Date(s.observed_at_unix_ms).toLocaleString())}">${timeAgo(s.observed_at_unix_ms)}</td><td>${esc(laneName(s.lane))}</td><td>${esc(s.market)}</td>
+    <td>${esc(venueName(s.buy_venue))}</td><td>${esc(venueName(s.sell_venue))}</td><td>${badge(s.settlement)}</td>
+    <td class="num">${fmt(s.base_size)}</td>
+    <td class="num">${fmt(s.gross_edge_quote)} ${esc(s.quote_symbol)}</td>
+    <td class="num">${fmt(s.gross_edge_bps, 1)}</td>
+    <td class="num" title="${esc(s.status)}">${s.net_edge_quote == null ? "Unknown" : `${signed(s.net_edge_quote, 4)} ${esc(s.quote_symbol)}`}</td>
+    <td class="num" title="Maximum source age when observed">${duration(s.max_data_age_ms)}</td></tr>`;
+}
+function renderSignals(freshKey) {
+  const visible = rows.filter((s) => !lane || s.lane === lane);
+  $("signals").innerHTML = visible.length
+    ? visible.map((s, i) => signalRow(s, i === 0 && s.route_key === freshKey)).join("")
+    : '<tr><td colspan="11" class="empty">No signals for this lane yet.</td></tr>';
+  renderOverviewTape();
+  renderOverview();
+}
+async function refreshRoutes() {
+  try {
+    const report = await api("/v1/report");
+    const routes = report.routes.filter((r) => !lane || r.lane === lane);
+    $("routes").innerHTML = routes.length ? routes.map((r) => `<tr>
+      <td>${esc(laneName(r.lane))}</td><td>${esc(r.market)}</td><td>${esc(venueName(r.buy_venue))}</td><td>${esc(venueName(r.sell_venue))}</td><td>${badge(r.settlement)}</td>
+      <td class="num">${r.signals}</td><td class="num">${r.episodes}</td><td class="num">${fmt(r.longest_episode_ms / 1000, 1)} s</td>
+      <td class="num">${fmt(r.max_gross_edge_bps, 1)}</td><td class="num">${fmt(r.median_gross_edge_bps, 1)}</td></tr>`).join("")
+      : '<tr><td colspan="10" class="empty">Nothing recorded yet.</td></tr>';
+  } catch { /* status line reports reachability */ }
+}
+document.querySelectorAll("#lanes button").forEach((button) => button.addEventListener("click", () => {
+  lane = button.dataset.lane;
+  document.querySelectorAll("#lanes button").forEach((b) => b.setAttribute("aria-pressed", String(b === button)));
+  renderSignals();
+  refreshRoutes();
+}));
+
+// ---- connect ----
+async function loadConnect() {
+  const origin = location.origin;
+  $("mcp-snippet").textContent =
+    `claude mcp add --transport http arb-radar ${origin}/mcp --header "Authorization: Bearer <your key>"\n\n` +
+    `# any MCP client: Streamable HTTP, POST ${origin}/mcp`;
+  $("rest-snippet").textContent =
+    `curl -H "Authorization: Bearer <your key>" ${origin}/v1/strategies?kind=leverage\n` +
+    `curl -H "Authorization: Bearer <your key>" "${origin}/v1/venues?asset=JitoSOL&size_sol=100"\n` +
+    `curl -H "Authorization: Bearer <your key>" ${origin}/v1/lsts\n` +
+    `curl -H "Authorization: Bearer <your key>" "${origin}/v1/stake-routes?vote=<vote-account>&account_sol=10"\n` +
+    `curl -X POST -H "Authorization: Bearer <your key>" -H "Content-Type: application/json" ${origin}/v1/lst-routes/build -d '{"lst":"JitoSOL","direction":"premium","dex_pool":"<pool-address>","sol_in_lamports":1000000000,"min_profit_lamports":20000,"owner":"<solana-wallet>"}'\n` +
+    `curl -H "Authorization: Bearer <your key>" ${origin}/v1/chain/stocks/flow?hours=1`;
+  try {
+    const probe = await fetch("/v1/access/challenge", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ address: "0x0000000000000000000000000000000000000001" }) });
+    if (probe.status === 503) {
+      $("access-unavailable").textContent = "Wallet sign-in is not configured on this server. Ask the operator for an API key to use REST and MCP.";
+      $("access-unavailable").hidden = false;
+      return;
+    }
+    const body = await probe.json();
+    if (!probe.ok) throw new Error(body.error || `HTTP ${probe.status}`);
+    $("tiers").innerHTML = (body.tiers || []).map((t) => `<div class="card"><div class="k">${esc(t.name)}</div>
+      <div class="v">${esc(t.min_stake)}</div><div class="d">tokens staked · ${esc(t.scopes.join(", "))} · ${t.requests_per_minute}/min</div></div>`).join("");
+    $("access-box").hidden = false;
+  } catch (error) {
+    $("access-unavailable").textContent = `Wallet sign-in could not be checked: ${error.message}`;
+    $("access-unavailable").hidden = false;
+  }
+}
+
+$("wallet-signin").addEventListener("click", async () => {
+  const wallet = window.ethereum;
+  if (!wallet) { $("wallet-status").textContent = "No browser wallet found (an EVM wallet such as MetaMask or Rabby)."; return; }
+  try {
+    const [address] = await wallet.request({ method: "eth_requestAccounts" });
+    const challenge = await (await fetch("/v1/access/challenge", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ address }) })).json();
+    const signature = await wallet.request({ method: "personal_sign", params: [challenge.message, address] });
+    const response = await fetch("/v1/access/key", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ address, signature }) });
+    const issued = await response.json();
+    if (!response.ok) { $("wallet-status").textContent = issued.error || `HTTP ${response.status}`; return; }
+    saveToken(issued.token);
+    $("wallet-status").textContent = `Signed in: ${issued.tier.name} tier (stake ${issued.stake}). The key is stored in this browser session; copy it for agents: ${issued.token}`;
+    refreshAll();
+  } catch (error) { $("wallet-status").textContent = `Sign-in cancelled or failed: ${error.message}`; }
+});
+
+// ---- start ----
+function refreshAll() { refreshStatus(); refreshStrategies(); refreshRoutes(); }
+(async () => {
+  try { rows = await api(`/v1/signals?limit=${MAX_ROWS}`); } catch { rows = []; }
+  renderSignals();
+  refreshAll();
+  setInterval(refreshStrategies, 5000);
+  setInterval(refreshStatus, 5000);
+  setInterval(refreshRoutes, 10000);
+  setInterval(renderOverviewCharts, 30000);
+  setInterval(() => { if (loaded.has("dryruns")) refreshDryRuns(); }, 15000);
+  setInterval(() => { if (loaded.has("chain")) refreshChain(); }, 30000);
+  subscribe("/v1/stream", {
+    signal: (signal) => {
+      rows.unshift(signal);
+      rows.length = Math.min(rows.length, MAX_ROWS);
+      renderSignals(signal.route_key);
+    },
+  });
+  const wanted = (location.hash || "").slice(1);
+  show(document.querySelector(`nav button[data-view="${wanted.replace(/[^a-z]/g, "")}"]`) ? wanted : "overview");
+})();
+</script>
+</body>
+</html>

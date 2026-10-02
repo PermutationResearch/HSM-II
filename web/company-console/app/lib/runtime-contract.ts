@@ -122,6 +122,9 @@ export type AgentRunRecord = {
   status?: string;
   summary?: string | null;
   task_id?: string | null;
+  /** Agent-run index timestamps used by the cross-run duration map. */
+  started_at?: string | number | null;
+  finished_at?: string | number | null;
   meta?: AgentRunMeta;
 };
 

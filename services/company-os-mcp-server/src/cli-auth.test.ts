@@ -204,10 +204,46 @@ test("authenticated requests rotate the refresh credential and keep the access t
     apiBase: "https://console.example/api/cli-proxy",
     companyId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
     principal: "companyos-cli-session-1",
+    scopes: ["company_os:tasks"],
   });
   const stored = JSON.parse(store.value ?? "") as Record<string, unknown>;
   assert.equal(stored.refresh_token, "refresh-after");
   assert.equal(stored.access_token, undefined);
+});
+
+test("terminal chat rejects loopback Company OS endpoints before refreshing credentials", async () => {
+  const store = new MemoryCredentialStore();
+  let requests = 0;
+  const auth = new CompanyOsCliAuth({
+    credentialStore: store,
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl: async () => {
+      requests += 1;
+      return Response.json({});
+    },
+  });
+
+  for (const consoleUrl of [
+    "http://127.0.0.1:3050",
+    "https://127.0.0.7:3050",
+    "http://localhost:3050",
+    "https://tern.localhost:3050",
+    "http://[::1]:3050",
+  ]) {
+    store.value = JSON.stringify({
+      schema: "hsm.company_os.cli_refresh.v1",
+      console_url: consoleUrl,
+      session_id: "session-1",
+      company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      company_slug: "acme",
+      principal: "companyos-cli-session-1",
+      scopes: ["company_os:tasks", "company_os:tools"],
+      refresh_token: "refresh-token",
+      refresh_expires_at: "2026-09-26T00:00:00Z",
+    });
+    await assert.rejects(auth.access({ requireRemote: true }), /non-loopback Company OS endpoint/);
+  }
+  assert.equal(requests, 0, "loopback endpoint must not receive a refresh request");
 });
 
 test("macOS keychain writes secrets through stdin rather than process arguments", async () => {

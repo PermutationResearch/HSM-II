@@ -74,6 +74,38 @@ credential for that isolated CLI worker before deleting its keychain item.
 This CLI session flow does not create `~/.hsm-ii`; the Passport/MCP host
 commissioning flow described above is a separate installation path.
 
+## Terminal chat
+
+Use the Company OS AgentChat harness directly from a terminal, including a
+Tern shell tab:
+
+```bash
+company-os chat
+```
+
+This is a terminal client for the authenticated Company OS host. It sends each
+turn to the canonical `/agent-chat` API, where Company OS owns the chat thread,
+selects the adopted model, runs its agent harness, and records the run and
+receipts in the company ledger. It does not start a local web server or a local
+provider process. The terminal can close without discarding the host
+thread; the printed thread ID can be resumed later:
+
+```bash
+company-os chat --thread-id <thread-uuid>
+```
+
+The CLI refreshes its OS-keychain session against a configured, non-loopback
+Company OS endpoint and requires `company_os:tools` scope. Log in to the remote
+host once from Tern, then start chat:
+
+```bash
+./company-os login --console-url https://<company-os-host> --device
+./company-os chat
+```
+
+Company OS performs model selection and provider execution on the host; no
+provider key is needed in the terminal process.
+
 For a headless terminal, use `companyos login --device`, open the displayed
 Console URL on a signed-in device, and enter the one-time code.
 

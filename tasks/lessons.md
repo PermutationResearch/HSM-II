@@ -1145,3 +1145,14 @@ the installed empty, typing and multiline states alongside the Home reference.
 - **Verification:** run `node scripts/agent-research-eval.mjs --root . --backend rg
   --gate` and review the saved ablation answers beside
   `reviewed-summary.json`; do not use raw regex passes as the final verdict.
+
+## 2026-09-28 — Put opened evidence beside its control
+
+- **Evidence:** in Robinhood Trenches, Open token trail fetched and rendered a
+  valid result, but placed it after a long Wallet Trails ranking table. The
+  operator could not tell whether the click worked.
+- **Guardrail:** put on-demand detail before a long source list, and bring it
+  into view when opened from a row. Keep loading, errors and evidence in the
+  same place.
+- **Verification:** `CHROME_EXECUTABLE='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' node website-clones/robinhoodtrenches-clone/tests/token-trail-browser.test.mjs`
+  checks result order and visibility after opening the last ranking row.

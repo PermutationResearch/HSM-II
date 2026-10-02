@@ -34,7 +34,7 @@ test("first-run onboarding exposes stable golden-path browser anchors", () => {
   });
 
   assert.match(component, /data-testid=\{`model-choice-\$\{id\}`\}/, "model choice test ids must be stable");
-  ["openrouter", "ollama", "ui-only"].forEach((id) => {
+  ["openrouter", "ollama"].forEach((id) => {
     assert.match(component, new RegExp(`["']${id}["']`), `model choice missing ${id}`);
     assert.match(browserHarness, new RegExp(`\\bmodel-choice-${id}\\b`), `browser harness missing model-choice-${id}`);
   });

@@ -2308,6 +2308,25 @@ async fn issue_principal_token(
             .await
             .map_err(|e| db_err("work_package_api.principal_token.owner_recovery", e))?;
         if recovery["seeded"] == true {
+            // Genuine owner-less recovery is the only tokenless tenant-authority
+            // mint in this route, so it requires an explicit operator opt-in.
+            // The seed (and its governance receipt) rolls back with the
+            // transaction when the flag is absent. A company that already has
+            // an owner/admin falls through to the normal first-token bootstrap
+            // below and is not gated here.
+            if std::env::var("HSM_COMPANY_OS_ALLOW_OWNER_RECOVERY")
+                .ok()
+                .as_deref()
+                != Some("1")
+            {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": "owner recovery for a company with no owner/admin requires \
+                                  HSM_COMPANY_OS_ALLOW_OWNER_RECOVERY=1"
+                    })),
+                ));
+            }
             let recovered_token = recovery["principal_token"].as_str().ok_or_else(|| {
                 db_err(
                     "work_package_api.principal_token.owner_recovery.token",
@@ -4861,6 +4880,53 @@ deny:
         .await
         .expect_err("invalid token rejected");
         assert_eq!(err.0, StatusCode::UNAUTHORIZED);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn owner_recovery_requires_explicit_opt_in(pool: sqlx::PgPool) {
+        // A legacy/imported company with no owner/admin row and no usable
+        // credential: tokenless owner self-issuance must refuse without the
+        // opt-in flag, and succeed with it.
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('ownerless-recovery', 'Ownerless') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-owner-recovery"),
+            Some(pool.clone()),
+        );
+        let body = || PrincipalTokenBody {
+            principal: "owner".into(),
+            expires_in_hours: Some(1),
+            actor: Some("owner".into()),
+        };
+
+        let refused = issue_principal_token(
+            State(state.clone()),
+            Path(company_id),
+            HeaderMap::new(),
+            Json(body()),
+        )
+        .await
+        .expect_err("owner recovery is refused without the opt-in flag");
+        assert_eq!(refused.0, StatusCode::FORBIDDEN);
+
+        std::env::set_var("HSM_COMPANY_OS_ALLOW_OWNER_RECOVERY", "1");
+        let recovered = issue_principal_token(
+            State(state.clone()),
+            Path(company_id),
+            HeaderMap::new(),
+            Json(body()),
+        )
+        .await
+        .expect("owner recovery succeeds with the opt-in flag")
+        .0;
+        std::env::remove_var("HSM_COMPANY_OS_ALLOW_OWNER_RECOVERY");
+
+        assert_eq!(recovered["principal"], json!("owner"));
+        assert!(recovered["token"].as_str().unwrap().starts_with("hsmp_"));
     }
 
     #[sqlx::test(migrations = "./migrations")]

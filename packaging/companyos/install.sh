@@ -120,5 +120,5 @@ if [[ -n "$ORG" ]]; then
   fi
 fi
 
-printf '\nCompany OS installed\nVersion: %s\nDaemon: %s\nEnrollment: %s\nOpen: companyos open\nLogs: %s/companyos.log\nAttach: companyos adapters list\nTelemetry: visible in %s/policy.yaml\n' \
-  "$VERSION" "$daemon_status" "$enroll_status" "$install_root/logs" "$config_root"
+printf '\nCompany OS installed\nVersion: %s\nDaemon: %s\nEnrollment: %s\nCLI: "%s/bin/companyos"\nInteractive example: "%s/bin/companyos" harness run claude-code --workspace /path/to/repository\nReattach: "%s/bin/companyos" harness terminal SESSION_ID\nLogs: %s/companyos.log\nTelemetry: visible in %s/policy.yaml\n' \
+  "$VERSION" "$daemon_status" "$enroll_status" "$install_root" "$install_root" "$install_root" "$install_root/logs" "$config_root"

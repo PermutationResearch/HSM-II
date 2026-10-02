@@ -39,6 +39,21 @@
       "autoPort": false
     },
     {
+      "name": "remotion-studio",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "remotion",
+        "studio",
+        "src/index.ts",
+        "--port",
+        "3101",
+        "--no-open"
+      ],
+      "cwd": "web/remotion-company-console-ad",
+      "port": 3101,
+      "autoPort": false
+    },
+    {
       "name": "robinhoodtrenches-clone",
       "runtimeExecutable": "node",
       "runtimeArgs": [
@@ -52,6 +67,17 @@
         "CAPTURE_DB_PATH": "runtime/capture.sqlite",
         "CAPTURE_RETENTION_BLOCKS": "6000"
       }
+    },
+    {
+      "name": "takeframe",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/cno/Documents/Codex/2026-07-18/i-made-a-video-recorder-somewhere/takeframe && exec npx next dev -p 3210"
+      ],
+      "cwd": ".",
+      "port": 3210,
+      "autoPort": false
     }
   ]
 }

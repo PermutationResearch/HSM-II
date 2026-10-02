@@ -15,6 +15,9 @@ Company OS
 
 Usage:
   company-os [up]                 Start or reuse the local workspace and open it.
+  company-os chat [--thread-id ID] Chat with the authenticated Company OS host in this terminal.
+  company-os login [options]      Authenticate this CLI with a remote Company OS host.
+  company-os logout               Revoke this CLI's Company OS session.
   company-os desktop              Start or reuse Company OS through the Zeron desktop app.
   company-os status               Print the workspace URL when it is ready.
   company-os down                 Stop local services started from this checkout.
@@ -35,12 +38,32 @@ run_web() {
   exec bash "$WEB_LAUNCHER" "$@"
 }
 
+run_operator_cli() {
+  cli="$ROOT/services/company-os-mcp-server/dist/company-os-cli.js"
+  if [[ ! -f "$cli" ]]; then
+    printf 'Building the Company OS operator CLI...\n' >&2
+    npm --prefix "$ROOT/services/company-os-mcp-server" run build >&2
+  fi
+  if [[ ! -f "$cli" ]]; then
+    printf 'Company OS operator CLI build did not produce %s\n' "$cli" >&2
+    exit 1
+  fi
+  exec node "$cli" "$@"
+}
+
 # The checkout and published curl installer share these lifecycle verbs. The
 # public launch verbs stay separate from the lower-level stack script.
 case "${1:-up}" in
   up|web)
     if [[ $# -gt 0 ]]; then shift; fi
     run_web "$@"
+    ;;
+  chat)
+    shift
+    run_operator_cli chat "$@"
+    ;;
+  login|logout)
+    run_operator_cli "$@"
     ;;
   desktop)
     shift

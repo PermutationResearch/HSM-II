@@ -5,15 +5,15 @@ import { resolve } from "node:path";
 
 import { resolveFirstRunExecution } from "../app/lib/first-run-execution.ts";
 
-test("companion installs stay UI-only and point to the host-managed execution path", () => {
+test("the composer refuses work when no Company OS worker is available", () => {
   const result = resolveFirstRunExecution("openrouter", {
     label: "Company OS runtime",
     worker: null,
   });
 
   assert.equal(result.canRun, false);
-  assert.equal(result.mode, "ui-only");
-  assert.match(result.nextAction, /Codex or Claude/i);
+  assert.equal(result.mode, "openrouter");
+  assert.match(result.nextAction, /Start or repair the worker/i);
 });
 
 test("the selected provider enables first-run execution only when the runtime proves it active", () => {
@@ -42,23 +42,8 @@ test("a provider mismatch fails closed before governed work is created", () => {
   });
 
   assert.equal(result.canRun, false);
-  assert.equal(result.mode, "ui-only");
+  assert.equal(result.mode, "openrouter");
   assert.match(result.nextAction, /Local/i);
-});
-
-test("UI-only mode never dispatches even when a worker is available", () => {
-  const result = resolveFirstRunExecution("ui-only", {
-    label: "Worker · OpenRouter · openai/gpt-oss-120b:free",
-    worker: {
-      primary_provider: "openrouter",
-      ollama_model: "openai/gpt-oss-120b:free",
-      llm_providers: ["openrouter"],
-    },
-  });
-
-  assert.equal(result.canRun, false);
-  assert.equal(result.mode, "ui-only");
-  assert.equal(result.nextAction, null);
 });
 
 test("configured providers without an active primary provider remain fail-closed", () => {
@@ -67,7 +52,7 @@ test("configured providers without an active primary provider remain fail-closed
   });
 
   assert.equal(result.canRun, false);
-  assert.equal(result.mode, "ui-only");
+  assert.equal(result.mode, "openrouter");
 });
 
 test("both first-run actions are gated and runtime validation precedes task creation", () => {

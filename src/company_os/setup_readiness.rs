@@ -304,7 +304,11 @@ async fn get_setup_readiness(
         .execute(&mut *tx)
         .await
         .map_err(|error| super::db_err("setup readiness tenant context", error))?;
-    super::http_ops::require_company_read_principal_tx(&mut tx, company_id, &headers).await?;
+    // Desktop first run is the only sensitive-read projection that accepts a
+    // device-authorized human membership. All other sensitive reads retain
+    // the stricter company-agent-only helper.
+    super::http_ops::require_company_desktop_read_principal_tx(&mut tx, company_id, &headers)
+        .await?;
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut *tx)
         .await
@@ -696,6 +700,82 @@ mod tests {
         (company_id, token)
     }
 
+    async fn device_authorized_human_token(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        slug: &str,
+    ) -> (String, String) {
+        let owner_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_agents WHERE company_id=$1 AND role='owner' LIMIT 1",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let human_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO human_identities(display_name) VALUES($1) RETURNING id",
+        )
+        .bind(format!("{slug} desktop human"))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let device_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO human_devices(human_identity_id,display_name,public_key_base64,key_thumbprint)
+               VALUES($1,$2,'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',$3) RETURNING id"#,
+        )
+        .bind(human_id)
+        .bind(format!("{slug} desktop"))
+        .bind(super::super::work_package_governance::hash_principal_token(
+            &format!("{slug}-device"),
+        ))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let membership_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_human_memberships(
+                    company_id,human_identity_id,role,approved_by_principal_kind,approved_by_principal_id
+                ) VALUES($1,$2,'member','company_agent',$3) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(human_id)
+        .bind(owner_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let authorization_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_device_authorizations(
+                    company_id,membership_id,device_id,approved_by_principal_kind,approved_by_principal_id,approval_source
+                ) VALUES($1,$2,$3,'company_agent',$4,'owner_approval') RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(membership_id)
+        .bind(device_id)
+        .bind(owner_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let token = format!("hsmp_{slug}_human");
+        let principal = format!("human-membership:{membership_id}");
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens(
+                    company_id,principal,token_hash,status,expires_at,created_by,
+                    principal_kind,principal_id,device_authorization_id,authorization_version
+                ) VALUES($1,$2,$3,'active',clock_timestamp()+interval '15 minutes',
+                    'test','human_membership',$4,$5,1)"#,
+        )
+        .bind(company_id)
+        .bind(&principal)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            &token,
+        ))
+        .bind(membership_id)
+        .bind(authorization_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        (token, principal)
+    }
+
     #[test]
     fn newer_provider_failure_overrides_gateway_success() {
         let now = Utc::now();
@@ -812,6 +892,73 @@ mod tests {
         assert_eq!(status("mcp"), "not_observed");
         assert_eq!(status("desktop"), "not_configured");
         assert_eq!(body["overall"]["ready"], false);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn desktop_setup_readiness_accepts_only_device_authorized_human_reads(
+        pool: sqlx::PgPool,
+    ) {
+        let (company_id, _) = company_with_owner(&pool, "setup-readiness-human-desktop").await;
+        let (token, principal) =
+            device_authorized_human_token(&pool, company_id, "setup-readiness-human-desktop").await;
+
+        let response = router()
+            .with_state(ConsoleState::new(
+                std::path::PathBuf::from("/tmp/hsm-setup-readiness-human-desktop"),
+                Some(pool.clone()),
+            ))
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/company/companies/{company_id}/setup-readiness"
+                    ))
+                    .header(
+                        super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                        &token,
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT company_set_tenant_context($1)")
+            .bind(company_id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let error = super::super::http_ops::require_company_read_principal_tx(
+            &mut tx, company_id, &headers,
+        )
+        .await
+        .expect_err("generic sensitive reads must remain company-agent only");
+        assert_eq!(error.0, StatusCode::FORBIDDEN);
+        tx.rollback().await.unwrap();
+
+        let mut desktop_tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT company_set_tenant_context($1)")
+            .bind(company_id)
+            .execute(&mut *desktop_tx)
+            .await
+            .unwrap();
+        assert_eq!(
+            super::super::http_ops::require_company_desktop_read_principal_tx(
+                &mut desktop_tx,
+                company_id,
+                &headers,
+            )
+            .await
+            .unwrap(),
+            principal
+        );
+        desktop_tx.commit().await.unwrap();
     }
 
     #[sqlx::test(migrations = "./migrations")]

@@ -44,6 +44,10 @@ enum DbCommand {
     Backup(BackupArgs),
     /// Restore a role graph and data dump into an empty database.
     Restore(RestoreArgs),
+    /// Print the canonical role artifact. A caller that streams `pg_dump`
+    /// elsewhere pairs it with this output under the `<name>.roles.sql` name
+    /// that `restore` expects.
+    Roles,
 }
 
 #[derive(Debug, Args)]
@@ -85,6 +89,10 @@ fn run() -> Result<()> {
     match Cli::parse().command {
         DbCommand::Backup(args) => runtime.block_on(backup(args)),
         DbCommand::Restore(args) => runtime.block_on(restore(args)),
+        DbCommand::Roles => {
+            print!("{}", role_ddl());
+            Ok(())
+        }
     }
 }
 

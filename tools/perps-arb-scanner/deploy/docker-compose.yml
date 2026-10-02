@@ -1,0 +1,51 @@
+# One public endpoint: Caddy (TLS) -> Arb Radar gateway. The Robinhood Chain
+# service shares the gateway's network namespace and listens on loopback only.
+#
+#   cp env.example .env       # fill in the domain and the paid RPC keys
+#   docker compose up -d --build
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on: [radar]
+
+  radar:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.radar
+    restart: unless-stopped
+    env_file: .env
+    command:
+      - --config=/app/config.toml
+      - --lanes=${LANES:-lst-carry,stocks,solana-atomic}
+      - --listen=0.0.0.0:8787
+      - --api-keys=/app/secrets/api-keys.toml
+      - --wal-dir=/app/data/wal
+      - --quiet
+    volumes:
+      - ./config.toml:/app/config.toml:ro
+      - ./secrets:/app/secrets:ro
+      - radar-data:/app/data
+
+  chain:
+    build:
+      context: ../../../website-clones/robinhoodtrenches-clone
+      dockerfile: ../../tools/perps-arb-scanner/deploy/Dockerfile.chain
+    restart: unless-stopped
+    network_mode: "service:radar"
+    environment:
+      RPC_HTTP_URL: ${ROBINHOOD_RPC_URL:?set ROBINHOOD_RPC_URL in .env}
+      RPC_WS_URL: ${ROBINHOOD_WS_URL:-}
+    volumes:
+      - chain-runtime:/app/runtime
+
+volumes:
+  caddy-data:
+  radar-data:
+  chain-runtime:

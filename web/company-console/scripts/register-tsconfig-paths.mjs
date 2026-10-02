@@ -36,7 +36,8 @@ registerHooks({
     const target = isAlias
       ? new URL(specifier.slice(2), consoleRoot)
       : new URL(specifier, context.parentURL);
-    const candidates = extname(target.pathname)
+    // Dotted module names such as `table.styles` still need a source extension.
+    const candidates = sourceExtensions.includes(extname(target.pathname))
       ? [target]
       : sourceExtensions.map((extension) => new URL(`${target.href}${extension}`));
     const resolved = candidates.find((candidate) => existsSync(fileURLToPath(candidate)));

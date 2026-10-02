@@ -164,11 +164,12 @@ pub struct Response {
     pub finish_reason: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Usage {
-    pub prompt_tokens: u32,
-    pub completion_tokens: u32,
-    pub total_tokens: u32,
+    pub prompt_tokens: Option<u32>,
+    pub completion_tokens: Option<u32>,
+    pub total_tokens: Option<u32>,
 }
 
 /// Completion options
@@ -316,9 +317,9 @@ pub async fn complete(
                     content,
                     thinking,
                     usage: Usage {
-                        prompt_tokens: 0, // Ollama doesn't return these
-                        completion_tokens: 0,
-                        total_tokens: 0,
+                        prompt_tokens: None,
+                        completion_tokens: None,
+                        total_tokens: None,
                     },
                     finish_reason: Some("stop".to_string()),
                 })
@@ -470,9 +471,9 @@ where
                     content,
                     thinking,
                     usage: Usage {
-                        prompt_tokens: 0,
-                        completion_tokens: 0,
-                        total_tokens: 0,
+                        prompt_tokens: None,
+                        completion_tokens: None,
+                        total_tokens: None,
                     },
                     finish_reason: Some("stop".to_string()),
                 })
@@ -538,5 +539,23 @@ mod tests {
         let restored = Context::from_json(&json).unwrap();
 
         assert_eq!(restored.messages.len(), 1);
+    }
+
+    #[test]
+    fn unavailable_usage_is_serialized_as_null() {
+        let usage = Usage {
+            prompt_tokens: None,
+            completion_tokens: None,
+            total_tokens: None,
+        };
+        let value = serde_json::to_value(usage).unwrap();
+        assert_eq!(value["prompt_tokens"], serde_json::Value::Null);
+        assert_eq!(value["completion_tokens"], serde_json::Value::Null);
+        assert_eq!(value["total_tokens"], serde_json::Value::Null);
+
+        let restored: Usage = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(restored.prompt_tokens.is_none());
+        assert!(restored.completion_tokens.is_none());
+        assert!(restored.total_tokens.is_none());
     }
 }

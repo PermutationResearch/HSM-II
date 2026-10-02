@@ -19,6 +19,7 @@
     "hooks": "@/app/hooks"
   },
   "registries": {
-    "@extend": "https://ui.extend.ai/r/{name}.json"
+    "@extend": "https://ui.extend.ai/r/{name}.json",
+    "@pdfcn": "https://pdfcn.dev/r/{name}.json"
   }
 }

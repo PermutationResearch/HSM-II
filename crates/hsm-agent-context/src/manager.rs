@@ -104,6 +104,7 @@ pub fn default_pinned_sink_kinds() -> Vec<GateMarkerKind> {
         GateMarkerKind::Constraint,
         GateMarkerKind::GovernanceReceipt,
         GateMarkerKind::TruncationReceipt,
+        GateMarkerKind::HashlineAnchor,
     ]
 }
 
@@ -265,6 +266,7 @@ pub fn eviction_receipt(plan: &CompactionPlan, rollback_pointer: &str) -> String
 pub enum GateMarkerKind {
     TaskObjective,
     FileReference,
+    HashlineAnchor,
     Decision,
     Constraint,
     ToolResult,

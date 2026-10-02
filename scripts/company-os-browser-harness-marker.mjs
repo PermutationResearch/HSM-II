@@ -8,7 +8,6 @@ const requiredTestIds = [
   "choose-model",
   "model-choice-openrouter",
   "model-choice-ollama",
-  "model-choice-ui-only",
   "run-proof-demo",
   "success-checklist",
   "trust-summary",

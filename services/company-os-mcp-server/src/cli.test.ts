@@ -7,6 +7,7 @@ import test from "node:test";
 
 import { ApprovalRequiredError, CompanyOsMcpClient } from "./client.js";
 import { executeCli, followRunEvents, helpText, parseCliArgs, runTaskAndWatch } from "./cli.js";
+import { connectCompanyOsHost } from "./integration.js";
 
 const packageMetadata = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8"),
@@ -67,6 +68,15 @@ test("CLI parser exposes browser login, authentication status, and logout", () =
     runId: undefined,
     limit: undefined,
   });
+});
+
+test("terminal chat selects the hosted Company OS thread and optional resume id", () => {
+  assert.deepEqual(parseCliArgs(["chat"]), { kind: "chat", threadId: undefined });
+  assert.deepEqual(parseCliArgs(["chat", "--thread-id", "thread-123"]), {
+    kind: "chat",
+    threadId: "thread-123",
+  });
+  assert.throws(() => parseCliArgs(["chat", "--no-start"]), /chat does not accept --no-start/);
 });
 
 test("CLI company list reads authority and company use reauthorizes the selected context", async () => {

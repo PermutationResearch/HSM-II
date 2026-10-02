@@ -4,7 +4,9 @@ import test from "node:test";
 
 import {
   COMPANY_OS_EDGE,
+  GAP_SEVERITY,
   GROUPS,
+  KNOWN_GAPS,
   OPERATING_LAYER_CAPABILITIES,
   ROWS,
   SNAPSHOT,
@@ -45,17 +47,22 @@ test("HSM-II summary remains honest and group totals match", () => {
     return result;
   }, {});
 
-  assert.deepEqual(counts, { builtin: 32 });
+  assert.deepEqual(counts, { builtin: 28, partial: 4 });
   assert.equal(GROUPS.reduce((total, group) => total + group.rows.length, 0), ROWS.length);
   assert.equal(ROWS.find((row) => row.id === "stream-rules")?.hsm, "builtin");
   assert.equal(ROWS.find((row) => row.id === "python")?.hsm, "builtin");
   assert.equal(ROWS.find((row) => row.id === "repo-map")?.hsm, "builtin");
   assert.equal(ROWS.find((row) => row.id === "non-terminal-oss")?.hsm, "builtin");
   assert.equal(ROWS.find((row) => row.id === "model-edit-format")?.hsm, "builtin");
-  assert.match(
-    readFileSync("web_interface/company-os-harness-atlas.html", "utf8"),
-    /HSM-II gaps <span>00<\/span>/,
-  );
+  // The 2026-09-30 re-verification found these native claims rest on code the
+  // production AgentChat path does not reach.
+  for (const id of ["resume", "branching", "live-steering", "permissions"]) {
+    assert.equal(ROWS.find((row) => row.id === id)?.hsm, "partial", `${id} must stay partial until its gap closes`);
+  }
+  const html = readFileSync("web_interface/company-os-harness-atlas.html", "utf8");
+  assert.match(html, /HSM-II gaps <span>04<\/span>/);
+  assert.match(html, /data-native-stat>28</);
+  assert.match(html, /data-partial-stat>4</);
 });
 
 test("Company OS edge list is derived from the strongest native coverage gaps", () => {
@@ -105,4 +112,25 @@ test("operating-layer list adds evidence-backed capabilities outside the harness
     readFileSync("web_interface/company-os-harness-atlas.html", "utf8"),
     /data-operating-layer-list/,
   );
+});
+
+test("known gaps are evidence-backed and match the static fallback counts", () => {
+  assert.ok(KNOWN_GAPS.length > 0, "the atlas must publish its known gaps");
+  const ids = new Set();
+  for (const gap of KNOWN_GAPS) {
+    assert.equal(ids.has(gap.id), false, `duplicate gap id: ${gap.id}`);
+    ids.add(gap.id);
+    assert.ok(GAP_SEVERITY[gap.severity], `${gap.id} has an invalid severity`);
+    assert.ok(gap.note.length >= 60, `${gap.id} needs a substantive note`);
+    assert.ok(gap.fix.length >= 20, `${gap.id} needs a concrete fix`);
+    assert.ok(gap.evidence.length >= 2, `${gap.id} needs multiple evidence receipts`);
+    for (const path of gap.evidence) {
+      assert.equal(existsSync(path), true, `${gap.id} evidence path does not exist: ${path}`);
+    }
+  }
+  const html = readFileSync("web_interface/company-os-harness-atlas.html", "utf8");
+  const p0 = KNOWN_GAPS.filter((gap) => gap.severity === "P0").length;
+  assert.match(html, new RegExp(`data-known-gaps-count>${String(KNOWN_GAPS.length).padStart(2, "0")}<`));
+  assert.match(html, new RegExp(`data-known-gaps-p0>${String(p0).padStart(2, "0")}<`));
+  assert.match(html, /data-known-gaps-list/);
 });

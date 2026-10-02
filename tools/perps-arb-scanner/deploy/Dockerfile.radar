@@ -1,0 +1,12 @@
+# Arb Radar: the public gateway (API, MCP, dashboard). Build context: tools/perps-arb-scanner.
+FROM rust:1.90-bookworm AS build
+WORKDIR /src
+COPY . .
+RUN cargo build --release --locked --bin perps-arb-scanner
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=build /src/target/release/perps-arb-scanner /usr/local/bin/perps-arb-scanner
+WORKDIR /app
+EXPOSE 8787
+ENTRYPOINT ["perps-arb-scanner"]

@@ -106,9 +106,8 @@ fn console_base_url() -> String {
 fn resolve_company_bearer(
     canonical: Option<&str>,
     api_token: Option<&str>,
-    legacy: Option<&str>,
 ) -> Option<String> {
-    [canonical, api_token, legacy]
+    [canonical, api_token]
         .into_iter()
         .flatten()
         .map(str::trim)
@@ -119,12 +118,7 @@ fn resolve_company_bearer(
 fn company_bearer() -> Option<String> {
     let canonical = std::env::var("HSM_COMPANY_API_BEARER_TOKEN").ok();
     let api_token = std::env::var("HSM_COMPANY_API_TOKEN").ok();
-    let legacy = std::env::var("HSM_COMPANY_API_BEARER").ok();
-    resolve_company_bearer(
-        canonical.as_deref(),
-        api_token.as_deref(),
-        legacy.as_deref(),
-    )
+    resolve_company_bearer(canonical.as_deref(), api_token.as_deref())
 }
 
 fn executor_source_admin_token() -> Option<String> {
@@ -2364,17 +2358,14 @@ mod answer_extraction_tests {
     #[test]
     fn rlm_company_bearer_matches_canonical_api_precedence() {
         assert_eq!(
-            resolve_company_bearer(Some("canonical"), Some("api"), Some("legacy")),
+            resolve_company_bearer(Some("canonical"), Some("api")),
             Some("canonical".to_string())
         );
         assert_eq!(
-            resolve_company_bearer(None, Some("api"), Some("legacy")),
+            resolve_company_bearer(None, Some("api")),
             Some("api".to_string())
         );
-        assert_eq!(
-            resolve_company_bearer(None, None, Some("legacy")),
-            Some("legacy".to_string())
-        );
+        assert_eq!(resolve_company_bearer(None, None), None);
     }
 
     #[test]

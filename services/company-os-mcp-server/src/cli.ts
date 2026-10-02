@@ -11,6 +11,7 @@ import {
 } from "./client.js";
 import { bootstrapCompanion } from "./bootstrap.js";
 import { COMPANY_OS_HOSTS, connectCompanyOsHost, isCompanyOsHost, type CompanyOsHost } from "./integration.js";
+import { runTerminalChat } from "./terminal-chat.js";
 import { defaultCliAuth, resolveCliClient, type CliAuthService } from "./cli-client.js";
 import { runCliDoctor } from "./cli-doctor.js";
 import { zshCompletionScript } from "./cli-completions.js";
@@ -23,6 +24,7 @@ type OperatorUtility = "doctor" | "status" | "usage" | "cost" | "mcp" | "context
 
 export type CompanyOsCliCommand =
   | { kind: "help" }
+  | { kind: "chat"; threadId?: string }
   | {
       kind: "login";
       consoleUrl?: string;
@@ -367,6 +369,14 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
     const parsed = parseFlags(rest, new Set());
     positionalCount(parsed.positionals, 0, command);
     return { kind: "logout" };
+  }
+  if (command === "chat") {
+    const parsed = parseFlags(rest, new Set(["thread-id"]));
+    if (parsed.booleans.size > 0) {
+      throw usageError(`chat does not accept --${parsed.booleans.values().next().value}`);
+    }
+    positionalCount(parsed.positionals, 0, command);
+    return { kind: "chat", threadId: optional(parsed.values, "thread-id") };
   }
   if (command === "company") {
     const [rawSubcommand, ...tokens] = rest;
@@ -930,6 +940,7 @@ export async function executeCli(
   }
   if (command.kind === "auth_status") return authService.status();
   if (command.kind === "logout") return authService.logout();
+  if (command.kind === "chat") throw new Error("Terminal chat must be started by the Company OS CLI host");
   if (command.kind === "company_use") return authService.login({ company: command.company });
   if (command.kind === "connect") {
     if (command.start) {
@@ -1299,6 +1310,7 @@ export function helpText(): string {
   return `Company OS operator CLI (server-authoritative JSON façade)
 
 Usage:
+  company-os chat [--thread-id ID]          Chat with the authenticated Company OS host in this terminal.
   company-os login [--console-url URL] [--company ID] [--scopes CSV] [--device] [--no-open]
   company-os status
   company-os logout
@@ -1379,6 +1391,32 @@ export async function main(
   const stdout = io.stdout ?? ((text: string) => process.stdout.write(text));
   const stderr = io.stderr ?? ((text: string) => process.stderr.write(text));
   try {
+    if (argv[0]?.replaceAll("_", "-").toLowerCase() === "chat") {
+      const command = parseCliArgs(argv);
+      if (command.kind !== "chat") throw new Error("chat command parser returned an invalid command");
+      let access: Awaited<ReturnType<CliAuthService["access"]>>;
+      try {
+        access = await defaultCliAuth().access({ requireRemote: true });
+      } catch (error) {
+        if (error instanceof Error && error.message === "Not logged in. Run `companyos login` first.") {
+          throw new Error("Terminal chat needs a remote Company OS login. Run `./company-os login --console-url https://<company-os-host> --device` first.");
+        }
+        throw error;
+      }
+      if (!access.scopes?.includes("company_os:tools")) {
+        throw new Error("Your Company OS login needs the company_os:tools scope for AgentChat. Run `company-os login` and request that scope.");
+      }
+      const chatClient = new CompanyOsMcpClient({
+        apiBase: access.apiBase,
+        bearerToken: access.accessToken,
+        principalToken: access.accessToken,
+        principalCompanyId: access.companyId,
+        defaultCompanyId: access.companyId,
+        actor: access.principal,
+      });
+      stderr("Company OS AgentChat · type /exit to leave.\n");
+      return await runTerminalChat(chatClient, access.companyId, { threadId: command.threadId });
+    }
     const output = extractOutputMode(argv);
     const mode = output.mode;
     const command = parseCliArgs(output.argv);

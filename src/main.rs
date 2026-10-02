@@ -2650,14 +2650,13 @@ impl App {
             }
             "/coder" => {
                 if arg.is_empty() {
-                    "Coder Agent — Available tools:\n\
+                    "Coder Agent — Available read-only tools:\n\
                      • pi_read <filepath> — Read file contents\n\
-                     • pi_bash <command> — Execute bash commands\n\
                      • pi_grep <pattern> — Search in files\n\
                      • pi_find <pattern> — Find files by name\n\
                      • pi_ls [path] — List directory\n\
-                     • pi_edit <path>\nOLD:\n<text>\nNEW:\n<text> — Edit files\n\
-                     • pi_write <path>\n<content> — Create new files\n\
+                     \n\
+                     Writes must use governed hashline tools; shell commands require a governed executor.\n\
                      \n\
                      The Coder agent activates automatically for coding tasks (code, debug, refactor, etc.)".into()
                 } else {
@@ -2920,7 +2919,7 @@ impl App {
                  /decay          Decay beliefs\n\
                  ── Intelligence ─────────────────────────\n\
                  /council <q>    Socratic multi-LLM reasoning chain\n\
-                 /coder          Coder agent tools (read, bash, edit, write, grep, find, ls)\n\
+                 /coder          Coder agent tools (read, grep, find, ls)\n\
                  /dks            DKS (Dynamic Kinetic Stability) status\n\
                  /kuramoto       Kuramoto synchronization diagnostics\n\
                  /cass           CASS (Semantic Skills) status

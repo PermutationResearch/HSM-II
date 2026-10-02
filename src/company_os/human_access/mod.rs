@@ -562,6 +562,11 @@ async fn exchange_principal(
             "Request access to use this company on this device",
         )
     })?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|db| db_err("human access exchange tenant context", db))?;
     let credential = mint_principal_token();
     let issued = sqlx::query(
         "SELECT id,expires_at,principal,role FROM company_human_principal_token_issue($1,$2,$3,$4)",

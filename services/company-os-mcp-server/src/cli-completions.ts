@@ -9,11 +9,12 @@ export type CommandSurfaceEntry = {
 const OUTPUT_FLAGS = ["--table", "--quiet"];
 
 export const COMMAND_SURFACE: CommandSurfaceEntry[] = [
+  { command: "chat", flags: [], sample: ["chat"] },
   { command: "login", flags: ["--console-url", "--company", "--scopes", "--device", "--no-open"], sample: ["login", "--device"] },
   { command: "status", flags: [], sample: ["status"] },
   { command: "logout", flags: [], sample: ["logout"] },
   { command: "company", subcommands: ["list", "use", "profile", "invoice-format", "show", "set"], flags: ["--company-id", "--file", "--confirm", "--dry-run"], sample: ["company", "profile", "show"] },
-  { command: "connect", subcommands: ["claude", "codex"], flags: ["--project-dir", "--api-base", "--install-dir", "--installer", "--no-start", "--open"], sample: ["connect", "claude", "--no-start"] },
+  { command: "connect", subcommands: ["claude", "codex", "omp"], flags: ["--project-dir", "--api-base", "--install-dir", "--agent-dir", "--installer", "--no-start", "--open"], sample: ["connect", "omp", "--no-start"] },
   { command: "vocabulary", flags: [], sample: ["vocabulary"] },
   { command: "utilities", flags: [], sample: ["utilities"] },
   { command: "doctor", flags: ["--company-id", "--limit"], sample: ["doctor"] },

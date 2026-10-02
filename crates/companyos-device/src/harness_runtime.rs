@@ -49,6 +49,14 @@ pub struct HarnessEvent {
     pub kind: String,
     pub stream: Option<String>,
     pub message: String,
+    /// Output events preserve whether the child emitted a line ending so a
+    /// terminal client can render the PTY stream without guessing.
+    #[serde(default)]
+    pub newline: bool,
+    /// PTY output is kept as bytes so split UTF-8 sequences, carriage returns,
+    /// and terminal control sequences survive the JSONL event log exactly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_base64: Option<String>,
 }
 
 struct ManagedSession {
@@ -84,10 +92,20 @@ impl SessionManager {
         match method {
             "harness.launch" => self.launch(params),
             "harness.attach" => self.attach(required_session_id(params)?),
-            "harness.events" => self.events(required_session_id(params)?),
-            "harness.input" => {
-                self.input(required_session_id(params)?, required_str(params, "text")?)
+            "harness.events" => {
+                let after_seq = optional_u64(params, "after_seq")?.unwrap_or(0);
+                self.events(required_session_id(params)?, after_seq)
             }
+            "harness.input" => {
+                let bytes = input_bytes(params)?;
+                self.input(required_session_id(params)?, &bytes)
+            }
+            "harness.interrupt" => self.interrupt(required_session_id(params)?),
+            "harness.resize" => self.resize(
+                required_session_id(params)?,
+                u16_param(params, "rows").ok_or("rows must be a positive integer")?,
+                u16_param(params, "cols").ok_or("cols must be a positive integer")?,
+            ),
             "harness.pause" => self.control(required_session_id(params)?, "paused"),
             "harness.resume" => self.control(required_session_id(params)?, "running"),
             "harness.stop" => self.control(required_session_id(params)?, "stopped"),
@@ -267,13 +285,19 @@ impl SessionManager {
         Ok(json!({"session": record, "events": read_events(&self.session_dir(session_id))?}))
     }
 
-    fn events(&self, session_id: &str) -> Result<Value, String> {
-        Ok(json!({"session_id": session_id, "events": read_events(&self.session_dir(session_id))?}))
+    fn events(&self, session_id: &str, after_seq: u64) -> Result<Value, String> {
+        let directory = self.session_dir(session_id);
+        let record = read_session(&directory)?;
+        let events = read_events(&directory)?
+            .into_iter()
+            .filter(|event| event.seq > after_seq)
+            .collect::<Vec<_>>();
+        Ok(json!({"session_id": session_id, "status": record.status, "events": events}))
     }
 
     /// Delivers operator input to a terminal-backed session. Only the byte
     /// count enters the local event stream: keystrokes may carry secrets.
-    fn input(&mut self, session_id: &str, text: &str) -> Result<Value, String> {
+    fn input(&mut self, session_id: &str, bytes: &[u8]) -> Result<Value, String> {
         let session = self
             .sessions
             .get(session_id)
@@ -287,23 +311,85 @@ impl SessionManager {
                 .pty
                 .as_ref()
                 .ok_or("session has no terminal; it was launched with pipes")?;
-            pty.write_all(text.as_bytes())?;
+            pty.write_all(bytes)?;
             append_event(
                 &session.events,
                 &session.sequence,
                 "input",
                 Some("pty"),
-                &format!("{} bytes", text.len()),
+                &format!("{} bytes", bytes.len()),
             );
-            Ok(json!({"session_id": session_id, "bytes": text.len()}))
+            Ok(json!({"session_id": session_id, "bytes": bytes.len()}))
         }
         #[cfg(not(unix))]
         {
-            let _ = text;
+            let _ = bytes;
             Err(
                 "operator input requires a terminal, which this platform build does not allocate"
                     .into(),
             )
+        }
+    }
+
+    fn interrupt(&mut self, session_id: &str) -> Result<Value, String> {
+        let session = self
+            .sessions
+            .get(session_id)
+            .ok_or("session is not running in this daemon")?;
+        if session.record.status != "running" {
+            return Err(format!("session is {}", session.record.status));
+        }
+        #[cfg(unix)]
+        {
+            if session.pty.is_none() {
+                return Err("session has no terminal; it was launched with pipes".into());
+            }
+            let pid = session.record.pid as i32;
+            // Each managed harness owns a process group. The PTY has no
+            // controlling-terminal setup, so a literal Ctrl+C byte cannot
+            // reliably produce the terminal's usual foreground-group signal.
+            if unsafe { libc::kill(-pid, libc::SIGINT) } == -1 {
+                return Err(format!("interrupt harness: {}", std::io::Error::last_os_error()));
+            }
+            append_event(
+                &session.events,
+                &session.sequence,
+                "control",
+                Some("pty"),
+                "interrupt",
+            );
+            Ok(json!({"session_id": session_id, "signal": "SIGINT"}))
+        }
+        #[cfg(not(unix))]
+        {
+            Err("terminal interrupt is unavailable on this platform".into())
+        }
+    }
+
+    fn resize(&mut self, session_id: &str, rows: u16, cols: u16) -> Result<Value, String> {
+        let session = self
+            .sessions
+            .get_mut(session_id)
+            .ok_or("session is not running in this daemon")?;
+        if session.record.status != "running" {
+            return Err(format!("session is {}", session.record.status));
+        }
+        #[cfg(unix)]
+        {
+            let pty = session
+                .pty
+                .as_ref()
+                .ok_or("session has no terminal; it was launched with pipes")?;
+            pty.resize(rows, cols)?;
+            // This PTY has no controlling-terminal setup, so the kernel will
+            // not deliver SIGWINCH to the child process group automatically.
+            let _ = unsafe { libc::kill(-(session.record.pid as i32), libc::SIGWINCH) };
+            Ok(json!({"session_id": session_id, "rows": rows, "cols": cols}))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (rows, cols);
+            Err("terminal resize is unavailable on this platform".into())
         }
     }
 
@@ -425,13 +511,44 @@ fn required_session_id(params: &Value) -> Result<&str, String> {
     Ok(session_id)
 }
 
-#[cfg(unix)]
 fn u16_param(params: &Value, key: &str) -> Option<u16> {
     params
         .get(key)
         .and_then(Value::as_u64)
         .and_then(|value| u16::try_from(value).ok())
         .filter(|value| *value > 0)
+}
+
+fn optional_u64(params: &Value, key: &str) -> Result<Option<u64>, String> {
+    match params.get(key) {
+        None => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| format!("{key} must be a non-negative integer")),
+    }
+}
+
+fn input_bytes(params: &Value) -> Result<Vec<u8>, String> {
+    if let Some(bytes) = params.get("bytes") {
+        let values = bytes
+            .as_array()
+            .ok_or("bytes must be an array of byte values")?;
+        return values
+            .iter()
+            .map(|value| {
+                value
+                    .as_u64()
+                    .and_then(|byte| u8::try_from(byte).ok())
+                    .ok_or_else(|| "bytes must contain only integers from 0 to 255".into())
+            })
+            .collect();
+    }
+    params
+        .get("text")
+        .and_then(Value::as_str)
+        .map(|text| text.as_bytes().to_vec())
+        .ok_or_else(|| "text or bytes is required".into())
 }
 
 fn spawn_reader(
@@ -443,7 +560,13 @@ fn spawn_reader(
     thread::spawn(move || {
         for line in BufReader::new(reader).lines() {
             match line {
-                Ok(line) => append_event(&events, &sequence, "output", Some(stream), &line),
+                Ok(line) => append_output_event(
+                    &events,
+                    &sequence,
+                    stream,
+                    &line,
+                    true,
+                ),
                 Err(error) => {
                     append_event(
                         &events,
@@ -498,15 +621,15 @@ fn spawn_pty_reader(
             }
             while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
                 let line: Vec<u8> = pending.drain(..=end).collect();
-                emit_terminal_line(&events, &sequence, &line[..line.len() - 1]);
+                emit_terminal_line(&events, &sequence, &line, true);
             }
             if !pending.is_empty() && last_data.elapsed() >= PARTIAL_LINE_FLUSH {
-                emit_terminal_line(&events, &sequence, &pending);
+                emit_terminal_line(&events, &sequence, &pending, false);
                 pending.clear();
             }
             if closed || (exited.load(Ordering::SeqCst) && !ready) {
                 if !pending.is_empty() {
-                    emit_terminal_line(&events, &sequence, &pending);
+                    emit_terminal_line(&events, &sequence, &pending, false);
                 }
                 break;
             }
@@ -515,14 +638,41 @@ fn spawn_pty_reader(
 }
 
 #[cfg(unix)]
-fn emit_terminal_line(events: &Arc<Mutex<File>>, sequence: &Arc<AtomicU64>, bytes: &[u8]) {
-    let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
-    append_event(
+fn emit_terminal_line(
+    events: &Arc<Mutex<File>>,
+    sequence: &Arc<AtomicU64>,
+    bytes: &[u8],
+    newline: bool,
+) {
+    let display_bytes = if newline {
+        let without_line_feed = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+        without_line_feed
+            .strip_suffix(b"\r")
+            .unwrap_or(without_line_feed)
+    } else {
+        bytes
+    };
+    let message = String::from_utf8_lossy(display_bytes);
+    append_event_with_newline(
         events,
         sequence,
         "output",
         Some("pty"),
-        &String::from_utf8_lossy(bytes),
+        &message,
+        newline,
+        Some(encode_base64(bytes)),
+    );
+}
+
+fn append_output_event(
+    events: &Arc<Mutex<File>>,
+    sequence: &Arc<AtomicU64>,
+    stream: &str,
+    message: &str,
+    newline: bool,
+) {
+    append_event_with_newline(
+        events, sequence, "output", Some(stream), message, newline, None,
     );
 }
 
@@ -533,18 +683,54 @@ fn append_event(
     stream: Option<&str>,
     message: &str,
 ) {
+    append_event_with_newline(events, sequence, kind, stream, message, false, None);
+}
+
+fn append_event_with_newline(
+    events: &Arc<Mutex<File>>,
+    sequence: &Arc<AtomicU64>,
+    kind: &str,
+    stream: Option<&str>,
+    message: &str,
+    newline: bool,
+    output_base64: Option<String>,
+) {
     let event = HarnessEvent {
         seq: sequence.fetch_add(1, Ordering::SeqCst),
         occurred_at_ms: unix_millis(),
         kind: kind.into(),
         stream: stream.map(str::to_owned),
         message: message.into(),
+        newline,
+        output_base64,
     };
     if let Ok(mut file) = events.lock() {
         let _ = serde_json::to_writer(&mut *file, &event);
         let _ = file.write_all(b"\n");
         let _ = file.flush();
     }
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut encoded = Vec::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let first = chunk[0];
+        let second = chunk.get(1).copied();
+        let third = chunk.get(2).copied();
+        encoded.push(TABLE[(first >> 2) as usize]);
+        encoded.push(TABLE[(((first & 0x03) << 4) | second.unwrap_or(0) >> 4) as usize]);
+        encoded.push(match second {
+            Some(second) => TABLE[(((second & 0x0f) << 2) | third.unwrap_or(0) >> 6) as usize],
+            None => b'=',
+        });
+        encoded.push(match third {
+            Some(third) => TABLE[(third & 0x3f) as usize],
+            None => b'=',
+        });
+    }
+    String::from_utf8(encoded).expect("base64 output is ASCII")
 }
 
 fn write_session(directory: &Path, record: &HarnessSession) -> Result<(), String> {

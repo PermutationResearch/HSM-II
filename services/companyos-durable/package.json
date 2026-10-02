@@ -1,0 +1,15 @@
+{
+  "name": "companyos-durable",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "companyos terminal chat on Pi Durable — one durable, host-owned session that survives restarts",
+  "scripts": {
+    "chat": "node main.mjs"
+  },
+  "dependencies": {
+    "@earendil-works/chord": "1.0.0",
+    "@earendil-works/pi-ai": "1.0.0",
+    "@earendil-works/pi-durable": "1.0.0"
+  }
+}

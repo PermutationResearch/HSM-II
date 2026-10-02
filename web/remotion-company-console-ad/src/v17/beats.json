@@ -1,0 +1,17 @@
+{
+  "fps": 60,
+  "beat": 200,
+  "strike": 72,
+  "ringCount": 28,
+  "ringGap": 1.6,
+  "beats": [
+    { "id": "request", "fn": "create_customer_request", "arg": "\"email\"", "hits": [0] },
+    { "id": "task", "fn": "create_task", "arg": "\"Pay Northwind\"", "hits": [0] },
+    { "id": "limit", "fn": "set_task_requires_human", "arg": "true", "hits": [0] },
+    { "id": "approve", "fn": "record_task_decision", "arg": "\"approve\"", "hits": [0] },
+    { "id": "receipt", "fn": "show_receipt", "arg": "\"R-4821\"", "hits": [0, 11, 22] },
+    { "id": "replay", "fn": "replay", "arg": "\"#482\"", "hits": [0] },
+    { "id": "memory", "fn": "search_memory", "arg": "\"northwind\"", "hits": [0] }
+  ],
+  "end": { "start": 1400, "firstHit": 56, "hitGap": 13, "letters": 9, "settle": 184, "subline": 204, "total": 1800 }
+}

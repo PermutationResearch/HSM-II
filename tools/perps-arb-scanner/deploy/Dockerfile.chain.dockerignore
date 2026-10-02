@@ -1,0 +1,7 @@
+runtime
+node_modules
+RECON
+tests
+claudedocs
+.env
+*.sqlite*

@@ -117,7 +117,7 @@ fn require_company_api_transport(headers: &HeaderMap, path: &str) -> Result<(), 
             .unwrap_or(false)
     });
     let Some(expected) = configured_company_api_transport_token() else {
-        if explicit_test_no_auth {
+        if explicit_test_no_auth && !super::runtime_policy::is_production_app_env() {
             return Ok(());
         }
         return Err(StatusCode::UNAUTHORIZED);
@@ -208,6 +208,31 @@ pub(crate) async fn require_company_read_principal_tx(
     company_id: Uuid,
     headers: &HeaderMap,
 ) -> Result<String, (StatusCode, Json<Value>)> {
+    require_company_read_principal_kind_tx(tx, company_id, headers, false).await
+}
+
+/// Authenticate the narrow first-run Desktop projection.
+///
+/// A device-bound human membership is the product identity for a person using
+/// the native Company OS Desktop.  It has already been checked by
+/// `company_authenticate_principal_token` against the active membership,
+/// device authorization, and authorization version.  This helper admits that
+/// identity only for the Desktop readiness projection; it must not be used to
+/// broaden the generic sensitive-read boundary above.
+pub(crate) async fn require_company_desktop_read_principal_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    require_company_read_principal_kind_tx(tx, company_id, headers, true).await
+}
+
+async fn require_company_read_principal_kind_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    allow_human_membership: bool,
+) -> Result<String, (StatusCode, Json<Value>)> {
     let token = headers
         .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
         .and_then(|value| value.to_str().ok())
@@ -229,26 +254,35 @@ pub(crate) async fn require_company_read_principal_tx(
             Json(json!({"error":"invalid, expired, revoked, or inactive principal token"})),
         ));
     };
-    let is_company_agent: bool = sqlx::query_scalar(
+    // Authentication above already checked the bearer hash, active authority,
+    // device authorization, and company scope. Read only the authenticated
+    // token's kind here: the older discovery function omits human memberships.
+    let principal_allowed: bool = sqlx::query_scalar(
         r#"SELECT EXISTS(
                SELECT 1
-                 FROM company_find_active_principal_token($1) candidate
-                WHERE candidate.company_id=$2
-                  AND candidate.token_id=$3
-                  AND candidate.principal_kind='company_agent'
+                 FROM company_principal_tokens candidate
+                WHERE candidate.company_id=$1
+                  AND candidate.id=$2
+                  AND candidate.status='active'
+                  AND (
+                      candidate.principal_kind='company_agent'
+                      OR ($3::boolean AND candidate.principal_kind='human_membership')
+                  )
            )"#,
     )
-    .bind(super::work_package_governance::hash_principal_token(token))
     .bind(company_id)
     .bind(token_id)
+    .bind(allow_human_membership)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| db_err("company read principal kind", error))?;
-    if !is_company_agent {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({"error":"an active company-agent principal is required for this read"})),
-        ));
+    if !principal_allowed {
+        let error = if allow_human_membership {
+            "an active company-agent or device-authorized human principal is required for this desktop read"
+        } else {
+            "an active company-agent principal is required for this read"
+        };
+        return Err((StatusCode::FORBIDDEN, Json(json!({"error":error}))));
     }
     Ok(actor)
 }
@@ -4157,6 +4191,22 @@ async fn auto_dispatch_eligible_tasks_legacy(pool: &PgPool, home: &std::path::Pa
                 Ok(mut agent) => {
                     // Attach capture handle before execution
                     agent.sft_capture = sft_capture.clone();
+
+                    // Auto-dispatch is a Company task turn too. Give its
+                    // EnhancedPersonalAgent the same private provider/tool
+                    // journal used by leased workers so a reclaimed run can
+                    // replay completed operations and reconcile ambiguous
+                    // provider effects instead of starting a fresh loop.
+                    agent.tool_registry.set_private_tool_cycle_journal_scope(
+                        super::tool_cycle_journal::ToolCycleJournalRunScope::new(
+                            pool_bg.clone(),
+                            company_id_bg,
+                            Some(task_id),
+                            run_id,
+                            run_id.to_string(),
+                        )
+                        .expect("auto-dispatch run identity is a valid private journal scope"),
+                    );
 
                     let spill_governance = json!({
                         "schema": "company_os.auto_dispatch_spill_governance.v1",

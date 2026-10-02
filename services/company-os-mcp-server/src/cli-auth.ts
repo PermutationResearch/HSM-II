@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
+import { isIP } from "node:net";
 import { userInfo } from "node:os";
 
 export const DEFAULT_CLI_SCOPES = [
@@ -12,6 +13,16 @@ export const DEFAULT_CLI_SCOPES = [
   "company_os:workspace_files",
   "company_os:validation",
 ] as const;
+
+function isLoopbackHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "::" || host === "0.0.0.0") {
+    return true;
+  }
+  if (isIP(host) === 4) return host.startsWith("127.") || host.startsWith("0.");
+  if (isIP(host) === 6) return host.startsWith("::ffff:127.") || host.startsWith("::ffff:0.");
+  return false;
+}
 
 export interface CredentialStore {
   get(): Promise<string | undefined>;
@@ -496,10 +507,16 @@ export class CompanyOsCliAuth {
     return { authenticated: false, revoked: true, credential_store: "os_keychain" };
   }
 
-  async access(): Promise<{ accessToken: string; apiBase: string; companyId: string; principal: string }> {
+  async access(options: { requireRemote?: boolean } = {}): Promise<{ accessToken: string; apiBase: string; companyId: string; principal: string; scopes: string[] }> {
     const raw = await this.credentialStore.get();
     if (!raw) throw new Error("Not logged in. Run `companyos login` first.");
     const credential = parseRefreshEnvelope(raw);
+    if (options.requireRemote) {
+      const hostname = new URL(credential.console_url).hostname.toLowerCase();
+      if (isLoopbackHostname(hostname)) {
+        throw new Error("Terminal chat requires a non-loopback Company OS endpoint. Set COMPANY_OS_CONSOLE_URL and run `company-os login` again.");
+      }
+    }
     const token = parseTokenResponse(await jsonRequest(
       this.fetchImpl,
       `${credential.console_url}/api/cli-auth/token`,
@@ -530,6 +547,7 @@ export class CompanyOsCliAuth {
       apiBase: `${credential.console_url}/api/cli-proxy`,
       companyId: token.company_id,
       principal: token.principal,
+      scopes: token.scopes,
     };
   }
 }

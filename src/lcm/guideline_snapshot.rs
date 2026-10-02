@@ -216,6 +216,7 @@ fn rule_key(rule: &GuidelineRule) -> (String, &str) {
     let kind = match rule.kind {
         MarkerKind::TaskObjective => "task_objective",
         MarkerKind::FileReference => "file_reference",
+        MarkerKind::HashlineAnchor => "hashline_anchor",
         MarkerKind::Decision => "decision",
         MarkerKind::Constraint => "constraint",
         MarkerKind::ToolResult => "tool_result",

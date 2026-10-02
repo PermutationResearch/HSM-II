@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 pub enum MarkerKind {
     TaskObjective,
     FileReference,
+    HashlineAnchor,
     Decision,
     Constraint,
     ToolResult,
@@ -26,12 +27,13 @@ pub enum MarkerKind {
     TruncationReceipt,
 }
 
-pub const CRITICAL_MARKERS: [MarkerKind; 5] = [
+pub const CRITICAL_MARKERS: [MarkerKind; 6] = [
     MarkerKind::TaskObjective,
     MarkerKind::Decision,
     MarkerKind::Constraint,
     MarkerKind::GovernanceReceipt,
     MarkerKind::TruncationReceipt,
+    MarkerKind::HashlineAnchor,
 ];
 
 /// One inventoried marker: kind plus the exact evidence text that must survive.
@@ -264,6 +266,13 @@ fn file_reference_pattern() -> &'static regex::Regex {
     })
 }
 
+fn hashline_anchor_pattern() -> &'static regex::Regex {
+    static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    PATTERN.get_or_init(|| {
+        regex::Regex::new(r"^\d+:[0-9a-f]{4,64}(?:\s|$)").expect("static hashline-anchor pattern")
+    })
+}
+
 /// Render harness-injected session metadata (a session date, a session id
 /// and agent name) as a line the marker inventory can see.
 ///
@@ -349,6 +358,14 @@ pub fn inventory_markers_with_rules<'a>(
         for line in content.lines() {
             let trimmed = line.trim();
             let lower = trimmed.to_lowercase();
+            if hashline_anchor_pattern().is_match(trimmed) {
+                push_marker(
+                    &mut seen,
+                    &mut markers,
+                    MarkerKind::HashlineAnchor,
+                    bounded_evidence(trimmed),
+                );
+            }
             let tagged = [
                 ("objective:", MarkerKind::TaskObjective),
                 ("decision:", MarkerKind::Decision),
@@ -461,6 +478,23 @@ mod inventory_tests {
         assert!(has(MarkerKind::Decision, "claim generations"));
         assert!(has(MarkerKind::Constraint, "one transaction"));
         assert!(has(MarkerKind::ToolResult, "32 passed"));
+    }
+
+    #[test]
+    fn hashline_anchors_are_critical_compaction_markers() {
+        let markers = inv(&[("user", "Use this anchor:\n3:65d583 fn main() {}")]);
+        let marker = markers
+            .iter()
+            .find(|marker| marker.kind == MarkerKind::HashlineAnchor)
+            .expect("hashline anchor must be inventoried");
+        assert_eq!(marker.evidence, "3:65d583 fn main() {}");
+
+        let report = score_compaction(&markers, "Keep the edit target.");
+        assert_eq!(report.verdict, Verdict::Fail);
+        assert!(report
+            .losses
+            .iter()
+            .any(|loss| loss.kind == MarkerKind::HashlineAnchor && loss.critical));
     }
 
     #[test]

@@ -79,6 +79,36 @@ The endpoint-by-endpoint integration decision is recorded in
 the existing tenant-scoped runtime-daemon ledger; the anonymous fleet telemetry
 collector remains a separate, non-authoritative product-health surface.
 
+## Local interactive harness workflow
+
+On an installed macOS or Linux endpoint, `companyos harness run` starts an
+approved Claude Code or Codex adapter in the selected workspace and attaches
+the current terminal:
+
+```sh
+companyos adapters list
+companyos harness run claude-code --workspace "$PWD"
+```
+
+The command prints a session ID. Press **Ctrl+]** to detach while leaving the
+local harness session running. Reattach later with
+`companyos harness terminal <session-id>`; stop it with
+`companyos harness stop <session-id>`. The daemon stores terminal output in its
+local session log and records only byte counts for operator input. The
+workspace root, adapter, and model-provider rules in the current device policy
+are checked at launch.
+
+While attached, **Ctrl+C** sends SIGINT to the managed harness process group.
+The client polls terminal input directly, so detach does not leave a background
+reader consuming later shell input. Its raw-mode guard restores terminal
+settings on normal return and error paths.
+
+This interactive terminal transport currently requires a Unix PTY. The
+headless `harness launch`, `input`, and `events` commands remain available as
+separate control surfaces. The source tree includes a local-first installer,
+but a working packaged release still depends on configured release signing
+keys and published artifacts.
+
 ## Native coding-session migration
 
 `companyos migrate` is an endpoint-local CLI workflow. Native session stores

@@ -663,15 +663,15 @@ fn company_http_tools_prefer_the_canonical_server_bearer() {
     let token = resolve_company_bearer(|key| match key {
         "HSM_COMPANY_API_BEARER_TOKEN" => Some("canonical-bearer".to_string()),
         "HSM_COMPANY_API_TOKEN" => Some("fallback-bearer".to_string()),
-        "HSM_COMPANY_API_BEARER" => Some("legacy-bearer".to_string()),
         _ => None,
     });
     assert_eq!(token.as_deref(), Some("canonical-bearer"));
 
+    // The retired bare `HSM_COMPANY_API_BEARER` alias must no longer resolve.
     let legacy_only = resolve_company_bearer(|key| {
         (key == "HSM_COMPANY_API_BEARER").then(|| "legacy-bearer".to_string())
     });
-    assert_eq!(legacy_only.as_deref(), Some("legacy-bearer"));
+    assert_eq!(legacy_only, None);
 
     let principal = resolve_company_principal(|key| match key {
         "HSM_COMPANY_PRINCIPAL_TOKEN" => Some("principal-token".to_string()),

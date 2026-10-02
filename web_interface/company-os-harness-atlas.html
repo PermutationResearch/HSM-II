@@ -23,7 +23,7 @@
         </a>
         <span class="edition">HSM-II / Field note 026</span>
       </div>
-      <div class="snapshot">Repository evidence · 2026-09-20</div>
+      <div class="snapshot">Repository evidence · 2026-09-30</div>
     </div>
   </header>
 
@@ -35,10 +35,10 @@
         <p class="intro">A capability-by-capability comparison of Company OS / HSM-II against the supplied coding-harness snapshot. HSM-II is assessed as an operating and governance layer—not merely another agent shell.</p>
       </div>
       <div class="hero-score" aria-label="Company OS capability summary">
-        <div class="score-main"><strong data-native-stat>32</strong><span>/ 32</span></div>
+        <div class="score-main"><strong data-native-stat>28</strong><span>/ 32</span></div>
         <p>native capabilities</p>
         <div class="score-secondary">
-          <span><b data-partial-stat>0</b> partial</span>
+          <span><b data-partial-stat>4</b> partial</span>
           <span><b data-unproven-stat>0</b> not proven</span>
         </div>
       </div>
@@ -55,7 +55,7 @@
       </div>
       <div>
         <span class="method-number">03</span>
-        <p><strong>Two snapshots.</strong> External harness marks reproduce the supplied 2026-09-19 image; HSM-II evidence is audited one day later.</p>
+        <p><strong>Two snapshots.</strong> External harness marks reproduce the supplied 2026-09-19 image; HSM-II evidence was re-audited against the production path on 2026-09-30.</p>
       </div>
     </section>
 
@@ -107,7 +107,7 @@
         <div class="filter-set" aria-label="Filter rows">
           <button type="button" class="is-active" data-filter="all" aria-pressed="true">All <span>32</span></button>
           <button type="button" data-filter="edge" aria-pressed="false">HSM-II edge</button>
-          <button type="button" data-filter="gaps" aria-pressed="false">HSM-II gaps <span>00</span></button>
+          <button type="button" data-filter="gaps" aria-pressed="false">HSM-II gaps <span>04</span></button>
         </div>
         <label class="search-field">
           <span class="sr-only">Search capabilities</span>
@@ -155,6 +155,24 @@
       </div>
     </section>
 
+    <section class="operating-section gaps-section" id="known-gaps" aria-labelledby="gaps-title">
+      <div class="operating-heading">
+        <div>
+          <p class="eyebrow">Known gaps</p>
+          <h2 id="gaps-title">Where the native path<br><em>is still thin.</em></h2>
+        </div>
+        <div class="operating-scope">
+          <strong data-known-gaps-count>11</strong>
+          <p>open gaps on the production harness path, <b data-known-gaps-p0>02</b> of them P0</p>
+          <span>From the 2026-09-30 harness re-verification. Each gap names the missing property and the fix that closes it by construction.</span>
+        </div>
+      </div>
+      <ol class="operating-list" data-known-gaps-list aria-label="Known Company OS harness gaps">
+        <li class="edge-loading">Loading known gaps…</li>
+      </ol>
+      <p class="operating-rule"><strong>Severity rule:</strong> P0 breaks the canonical AgentChat path for an ordinary user. P1 weakens a native claim above or leaves an effect unreconciled. An entry leaves this list only when its fix has landed and been verified.</p>
+    </section>
+
     <section class="reading-note" aria-labelledby="read-title">
       <p class="eyebrow">How to read this</p>
       <div>
@@ -166,7 +184,7 @@
   </main>
 
   <footer>
-    <div><span>Company OS / HSM-II</span><span>Capability atlas · 2026-09-20</span></div>
+    <div><span>Company OS / HSM-II</span><span>Capability atlas · 2026-09-30</span></div>
     <p>External baseline transcribed from the supplied image by <span>Wolfgang Schoenberger · @wolfie_</span>. Those external marks were not independently revalidated in this audit.</p>
   </footer>
 

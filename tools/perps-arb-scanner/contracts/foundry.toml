@@ -1,0 +1,13 @@
+[profile.default]
+src = "src"
+out = "out"
+libs = ["lib"]
+solc_version = "0.8.30"
+# Uniswap v4 already requires transient storage on Robinhood Chain.
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 1000000
+via_ir = false
+
+[rpc_endpoints]
+robinhood = "${RH_RPC_URL}"

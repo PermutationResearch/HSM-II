@@ -140,24 +140,29 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
     ? await resolveProxyPrincipalCompany(pathSegments, humanCompanyId, resolveTaskCompanyId)
     : null;
   const requestCompanyId = humanPathCompanyId ?? controlV2RequestCompany(pathSegments, forwardedBody);
+  const globalHealthRead = pathSegments.length === 1
+    && pathSegments[0] === "health"
+    && (req.method === "GET" || req.method === "HEAD");
   if (humanCompanyId) {
-    if (requestCompanyId !== humanCompanyId) {
-      ledgerProxyRefusal(humanCompanyId, "cross_company_scope_refused", requestCompanyId);
-      return Response.json(
-        { error: "The requested Company OS scope does not match the selected company" },
-        { status: 403 },
-      );
-    }
-    try {
-      const identity = await requireHumanDeviceSession(req);
-      const authorization = await companyCredential(identity, humanCompanyId);
-      safeHeaders.set("x-hsm-principal-token", authorization.credential);
-    } catch (error) {
-      ledgerProxyRefusal(humanCompanyId, "company_credential_refused", requestCompanyId);
-      return Response.json(
-        { error: error instanceof Error ? error.message : "This device is not authorized for the selected company" },
-        { status: 403 },
-      );
+    if (!globalHealthRead) {
+      if (requestCompanyId !== humanCompanyId) {
+        ledgerProxyRefusal(humanCompanyId, "cross_company_scope_refused", requestCompanyId);
+        return Response.json(
+          { error: "The requested Company OS scope does not match the selected company" },
+          { status: 403 },
+        );
+      }
+      try {
+        const identity = await requireHumanDeviceSession(req);
+        const authorization = await companyCredential(identity, humanCompanyId);
+        safeHeaders.set("x-hsm-principal-token", authorization.credential);
+      } catch (error) {
+        ledgerProxyRefusal(humanCompanyId, "company_credential_refused", requestCompanyId);
+        return Response.json(
+          { error: error instanceof Error ? error.message : "This device is not authorized for the selected company" },
+          { status: 403 },
+        );
+      }
     }
   } else {
     // Explicit advanced-recovery sessions remain available for operators while

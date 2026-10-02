@@ -1,5 +1,5 @@
 export const SNAPSHOT = {
-  companyOs: "2026-09-20",
+  companyOs: "2026-09-30",
   external: "2026-09-19",
   externalCredit: "Wolfgang Schoenberger · @wolfie_",
 };
@@ -52,8 +52,8 @@ export const GROUPS = [
         label: "Integrated file-edit workflow",
         hsm: B,
         evidence: {
-          note: "Workspace tools, governed file leases, and Hashline edits share the native tool and receipt path.",
-          paths: ["src/company_os/workspace_hashline.rs", "crates/hsm-hashline/src/lib.rs"],
+          note: "Workspace edits publish through digest-checked, exactly-one-match writes with receipts; governed file leases and Hashline anchors add stronger edit fencing on the worker lane. The secondary edit_resolve_apply primitive still lacks the uniqueness check and atomic publish.",
+          paths: ["src/tools/file_tools.rs", "src/company_os/workspace_hashline.rs", "crates/hsm-hashline/src/lib.rs"],
         },
         other: [B, B, B, B, B, B, B, B, B, B, B],
       },
@@ -62,7 +62,7 @@ export const GROUPS = [
         label: "Native snapshot / anchor edit contract",
         hsm: B,
         evidence: {
-          note: "Hashline provides snapshot-bound edit anchors; Company OS also retains versioned workflow snapshots and replay envelopes.",
+          note: "Hashline provides snapshot-bound edit anchors on the governed worker lane (not yet the AgentChat edit tool); Company OS also retains versioned workflow snapshots and replay envelopes.",
           paths: ["crates/hsm-hashline/src/snapshot.rs", "src/company_os/snapshot_service.rs"],
         },
         other: [B, U, U, Q, Q, Q, Q, Q, Q, Q, Q],
@@ -176,7 +176,7 @@ export const GROUPS = [
         label: "First-party child-agent integration",
         hsm: B,
         evidence: {
-          note: "Subagents are admitted through native Company OS delegation with parent/root lineage and non-delegable child grants.",
+          note: "Subagents are admitted through native Company OS delegation with parent/root lineage and non-delegable child grants. Cancellation does not yet cascade from a parent run to its children.",
           paths: ["src/company_os/subagent_delegation.rs", "crates/company-os-run-capability/src/lib.rs"],
         },
         other: [B, B, B, U, B, Q, G(P), B, B, B, B],
@@ -260,30 +260,30 @@ export const GROUPS = [
       {
         id: "resume",
         label: "Resume / persisted session API",
-        hsm: B,
+        hsm: P,
         evidence: {
-          note: "The replayable session kernel and Company OS ledger rebuild sessions from ordered events without rerunning providers or tools.",
-          paths: ["docs/company-os/SESSION_KERNEL.md", "src/company_os/session_kernel.rs"],
+          note: "Chat threads persist and continue, but each AgentChat turn is a fresh run rebuilt from the last 20 user/assistant messages; tool calls, tool results, and compaction state are not restored. The replayable session kernel exists but has no production caller, and durable-cursor resume is CLI-only.",
+          paths: ["src/company_os/http_companies.rs", "crates/hsm-agent-runtime/src/session_kernel/aggregate.rs", "crates/hsm-agent-cli/src/lib.rs"],
         },
         other: [B, B, B, B, B, B, P, B, B, B, B],
       },
       {
         id: "branching",
         label: "Session branching",
-        hsm: B,
+        hsm: P,
         evidence: {
-          note: "The session kernel supports rewind and fork-at provenance; the dialogue store preserves alternate committed branches.",
-          paths: ["docs/company-os/SESSION_KERNEL.md", "src/company_os/dialogue_store.rs"],
+          note: "Durable dialogue sessions rewind and fork through receipted HTTP routes, but AgentChat turns are not stored as dialogue sessions, operator rewind and fork remain preview-only lineage records, and the session kernel's fork_at has no production caller.",
+          paths: ["src/company_os/dialogue_api.rs", "crates/company-os-api/src/operator.rs", "crates/hsm-agent-runtime/src/session_kernel/aggregate.rs"],
         },
         other: [B, B, B, B, B, B, Q, Q, Q, B, B],
       },
       {
         id: "live-steering",
         label: "Live steering / follow-up semantics",
-        hsm: B,
+        hsm: P,
         evidence: {
-          note: "Authenticated runtime controls, run steering, cancellation, detach/reattach, and attended follow-ups share one idempotent control path.",
-          paths: ["src/company_os/runtime_control_protocol.rs", "src/company_os/run_steer.rs"],
+          note: "Authenticated runtime controls, steering, cancellation, and detach/reattach share one idempotent control path for coding-worker and attended runs. AgentChat turns are not registered with run steering, so an operator interrupt reaches only already-detached tools, and live steer state is process-local.",
+          paths: ["src/company_os/run_steer.rs", "src/company_os/coding_worker_runtime.rs", "src/company_os/http_companies.rs"],
         },
         other: [B, B, B, B, P, B, Q, P, Q, B, Q],
       },
@@ -368,10 +368,10 @@ export const GROUPS = [
       {
         id: "permissions",
         label: "Tool-level permission / approval system",
-        hsm: B,
+        hsm: P,
         evidence: {
-          note: "Tool scopes, risk ceilings, approval previews, signed action intents, and durable receipts form a deny-first permission boundary.",
-          paths: ["crates/company-os-run-capability/src/lib.rs", "src/company_os/runtime_control_protocol.rs"],
+          note: "Tool scopes, risk ceilings, signed action intents, and durable receipts hold a deny-first boundary at admission. On the AgentChat path the route still advertises tools the sealed contract denies, a contract 'prompt' decision references an approval that no ledger issues, and repeated refused calls trip the loop guard and end the turn.",
+          paths: ["src/company_os/effective_guardrails.rs", "crates/hsm-agent-transport/src/executor.rs", "crates/company-os-run-capability/src/lib.rs"],
         },
         other: [B, B, B, G(P), B, B, Q, B, B, B, B],
       },
@@ -380,8 +380,8 @@ export const GROUPS = [
         label: "First-party OS / container boundary",
         hsm: B,
         evidence: {
-          note: "Model-authored Code Mode is kernel-sandboxed; workspace execution also has first-party Seatbelt, Linux isolation, and container lanes.",
-          paths: ["docs/company-os/EXECUTOR_KERNEL_SANDBOX.md", "src/harness/posix_sandbox.rs"],
+          note: "Model-authored Code Mode is kernel-sandboxed; workspace execution also has first-party Seatbelt, Linux isolation, and container lanes. Docker lanes now carry memory, PID, CPU, and no-new-privileges limits but still run as root on a writable workspace bind with a tag-pinned image.",
+          paths: ["docs/company-os/EXECUTOR_KERNEL_SANDBOX.md", "src/harness/posix_sandbox.rs", "src/harness/docker_bash.rs"],
         },
         other: [Q, Q, B, U, G(B), Q, Q, G(P), G(B), G(B), G(B)],
       },
@@ -452,7 +452,7 @@ export const OPERATING_LAYER_CAPABILITIES = [
   {
     id: "tenant-truth",
     label: "Tenant-bound operational truth",
-    note: "Tasks, goals, runs, memory, governance, and spend resolve through one company-scoped authority boundary instead of fragmenting across agent-local histories.",
+    note: "Tasks, goals, runs, memory, governance, and spend resolve through one company-scoped authority boundary instead of fragmenting across agent-local histories. The global runtime event feed is the exception: it is authorised by the deployment transport bearer, not a company principal.",
     evidence: ["src/company_os/tenant.rs", "docs/company-os/world-model-and-intelligence.md"],
   },
   {
@@ -496,6 +496,105 @@ export const OPERATING_LAYER_CAPABILITIES = [
     label: "Workflow economics + human effort",
     note: "Accepted outcomes can be evaluated against spend, human supervision, rework, latency, and evidence instead of optimizing agent activity as a proxy for value.",
     evidence: ["src/company_os/workflow_economics/human_effort.rs", "docs/company-os/workflow-economics-contract.md"],
+  },
+];
+
+export const GAP_SEVERITY = {
+  P0: { label: "P0", description: "breaks the canonical path" },
+  P1: { label: "P1", description: "weakens a native claim" },
+};
+
+// Open gaps from the 2026-09-30 harness re-verification at main 9bbde2c6.
+// Each entry names the missing property, not a workaround; remove an entry
+// only when its fix has landed and been verified.
+export const KNOWN_GAPS = [
+  {
+    id: "settle-on-drop",
+    severity: "P0",
+    label: "A dropped request can strand its chat thread",
+    note: "AgentChat settlement and queue release run inline after the turn. If the request is dropped mid-turn, the run stays running and the thread refuses new turns until the stale-run reaper clears it about an hour later.",
+    fix: "Run the turn, its settlement, and the queue release as one owned task.",
+    evidence: ["src/company_os/http_companies.rs", "src/company_os/agent_chat_queue.rs"],
+  },
+  {
+    id: "session-journal",
+    severity: "P0",
+    label: "Session state is not yet one replayable journal",
+    note: "The replayable session kernel has no production caller. Each chat turn is a fresh run rebuilt from 20 text messages, and the typed agent event stream is discarded by the canonical route.",
+    fix: "Make SessionEvent the production journal, keyed by thread, and restore turns by folding it.",
+    evidence: ["crates/hsm-agent-runtime/src/session_kernel/aggregate.rs", "src/company_os/http_companies.rs"],
+  },
+  {
+    id: "advertised-vs-executable",
+    severity: "P1",
+    label: "Advertised tools exceed what policy will run",
+    note: "The chat route pins 22 tools while the default contract allows 8. A contract prompt decision references an approval no ledger issues, and the loop guard counts refusals as failures, so a third identical refused call ends the turn.",
+    fix: "Advertise only contract-executable tools and exclude policy refusals from loop-failure counting.",
+    evidence: ["src/company_os/effective_guardrails.rs", "crates/hsm-agent-transport/src/executor.rs"],
+  },
+  {
+    id: "runtime-feed-scope",
+    severity: "P1",
+    label: "The global runtime event feed is not company-scoped",
+    note: "The live runtime event stream is authorised by the deployment transport bearer rather than a company principal. Console human sessions are refused at the proxy, but multi-tenant hosting needs per-run, principal-scoped streams.",
+    fix: "Replace the global feed with per-run event streams under company read authority.",
+    evidence: ["src/company_os/http_ops.rs", "src/runtime_control.rs"],
+  },
+  {
+    id: "container-hardening",
+    severity: "P1",
+    label: "Container lanes still run as root",
+    note: "Docker workspace lanes gained memory, PID, CPU, and no-new-privileges limits, but still run as root on a writable workspace bind with a tag-pinned image; one container tool still defaults to a floating tag.",
+    fix: "Run as a non-root, read-only user with all capabilities dropped and a digest-pinned image.",
+    evidence: ["src/harness/docker_bash.rs", "src/tools/apple_container_tool.rs"],
+  },
+  {
+    id: "cancellation-tree",
+    severity: "P1",
+    label: "No single cancellation tree",
+    note: "Spawned tools now abort when a turn is dropped, but chat runs are not registered with run steering, subagent runs are not cancelled with their parent, tools receive no cancellation token, and an aborted mutating tool leaves an unreconciled claim.",
+    fix: "One cancellation tree across chat runs, tools, and subagents, with cancellations journaled.",
+    evidence: ["src/company_os/run_steer.rs", "crates/hsm-agent-tools/src/lib.rs", "src/tools/company_os_tools.rs"],
+  },
+  {
+    id: "policy-arbiter",
+    severity: "P1",
+    label: "Policy is decided in more than ten places",
+    note: "The sealed contract is evaluated in the transport and rechecked in the registry alongside firewall, scope, credential, reputation, and suspension checks; the worker lane adds hard-coded blocklists. The Director arbiter is built but unwired.",
+    fix: "One arbiter between proposed tool calls and admitted effects.",
+    evidence: ["crates/hsm-agent-runtime/src/session_kernel/director.rs", "src/tools/registry.rs", "src/personal/enhanced_agent.rs"],
+  },
+  {
+    id: "provider-codec",
+    severity: "P1",
+    label: "Two provider codec stacks",
+    note: "Production chat uses its own OpenAI-chat client, separate from the provider codec crate. It detects only length truncation, has no context-overflow recovery, and the provider capability registry is never populated.",
+    fix: "One codec path that resolves provider capabilities before encoding and types every stop reason.",
+    evidence: ["src/company_os/agent_transport_adapter.rs", "crates/hsm-agent-provider-http/src/lib.rs", "crates/hsm-agent-runtime/src/session_kernel/capability.rs"],
+  },
+  {
+    id: "worker-loop",
+    severity: "P1",
+    label: "The worker lane is a second agent loop",
+    note: "The busiest worker lane runs its own loop: it extracts tool calls from free text, including JSON quoted inside prose, and returns tool output to the model as user text.",
+    fix: "Move the worker onto the main tool-execution loop.",
+    evidence: ["src/personal/enhanced_agent.rs", "src/company_os/http_worker.rs"],
+  },
+  {
+    id: "edit-and-schemas",
+    severity: "P1",
+    label: "Tool schemas and edit primitives disagree",
+    note: "Built-in tool schemas declare every argument as a string and arguments are not validated before dispatch. A second edit primitive bypasses the exactly-one-match check and atomic publish.",
+    fix: "One edit primitive and generated, validated argument schemas.",
+    evidence: ["src/tools/mod.rs", "src/tools/coding_primitives_tools.rs"],
+  },
+  {
+    id: "trust-as-data",
+    severity: "P1",
+    label: "Untrusted output is fenced text, not data",
+    note: "Detached and retrieved tool output is wrapped in text fences, but no message carries a provenance or trust field and tool policy has no taint input.",
+    fix: "Track provenance and trust on every observation and let policy consult it.",
+    evidence: ["crates/hsm-agent-transport/src/detach.rs", "crates/hsm-agent-tools/src/tool_policy.rs"],
   },
 ];
 
@@ -640,12 +739,36 @@ function renderOperatingLayer() {
   document.querySelector("[data-operating-layer-count]").textContent = String(OPERATING_LAYER_CAPABILITIES.length).padStart(2, "0");
 }
 
+function renderKnownGaps() {
+  const list = document.querySelector("[data-known-gaps-list]");
+  if (!list) return;
+  list.innerHTML = KNOWN_GAPS.map((item, index) => `
+    <li class="operating-item gap-item" data-severity="${item.severity}">
+      <span class="operating-index">${String(index + 1).padStart(2, "0")}</span>
+      <div class="operating-copy">
+        <span class="gap-severity" title="${GAP_SEVERITY[item.severity].description}">${GAP_SEVERITY[item.severity].label}</span>
+        <strong>${item.label}</strong>
+        <p>${item.note}</p>
+        <p class="gap-fix"><b>Fix</b> ${item.fix}</p>
+      </div>
+      <div class="operating-evidence" aria-label="Repository evidence">
+        ${item.evidence.map((path) => `<code>${path}</code>`).join("")}
+      </div>
+    </li>`).join("");
+  document.querySelector("[data-known-gaps-count]").textContent = String(KNOWN_GAPS.length).padStart(2, "0");
+  const p0 = KNOWN_GAPS.filter((item) => item.severity === "P0").length;
+  document.querySelector("[data-known-gaps-p0]").textContent = String(p0).padStart(2, "0");
+}
+
 function renderStats() {
   const counts = { builtin: 0, partial: 0, extension: 0, unsupported: 0, unknown: 0 };
   for (const row of ROWS) counts[parseState(row.hsm).state] += 1;
   document.querySelector("[data-native-stat]").textContent = counts.builtin;
   document.querySelector("[data-partial-stat]").textContent = counts.partial;
   document.querySelector("[data-unproven-stat]").textContent = counts.unknown + counts.unsupported;
+  const gapCount = ROWS.length - counts.builtin;
+  const gapBadge = document.querySelector('[data-filter="gaps"] span');
+  if (gapBadge) gapBadge.textContent = String(gapCount).padStart(2, "0");
   document.querySelector("[data-system-count]").textContent = SYSTEMS.length;
   document.querySelector("[data-capability-count]").textContent = ROWS.length;
 }
@@ -654,6 +777,7 @@ function init() {
   renderStats();
   renderCompanyEdge();
   renderOperatingLayer();
+  renderKnownGaps();
   renderTable();
   showEvidence(ROWS[0]);
 

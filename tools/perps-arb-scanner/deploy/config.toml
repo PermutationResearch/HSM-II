@@ -1,0 +1,17 @@
+# Production config for the gateway. RPC URLs come from the environment (.env).
+
+[gateway]
+# The Robinhood Chain service shares the gateway's network namespace.
+trenches_url = "http://127.0.0.1:8123"
+
+# Stake-for-access (enable after the access token and AccessStaking are deployed):
+# [access]
+# rpc_url = "https://rpc.mainnet.chain.robinhood.com"
+# chain_id = 4663
+# staking_contract = "0x..."
+# keys_path = "/app/data/wallet-keys.json"
+# [[access.tiers]]
+# name = "basic"
+# min_stake = "<tokens>"
+# scopes = ["read"]
+# requests_per_minute = 60

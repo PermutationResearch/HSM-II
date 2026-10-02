@@ -336,6 +336,7 @@ fn gate_marker_kind_serde_names_match_the_lcm_contract() {
     for (kind, expected) in [
         (GateMarkerKind::TaskObjective, "\"task_objective\""),
         (GateMarkerKind::FileReference, "\"file_reference\""),
+        (GateMarkerKind::HashlineAnchor, "\"hashline_anchor\""),
         (GateMarkerKind::Decision, "\"decision\""),
         (GateMarkerKind::Constraint, "\"constraint\""),
         (GateMarkerKind::ToolResult, "\"tool_result\""),
@@ -346,6 +347,9 @@ fn gate_marker_kind_serde_names_match_the_lcm_contract() {
     ] {
         assert_eq!(serde_json::to_string(&kind).unwrap(), expected);
     }
+    assert!(
+        hsm_agent_context::default_pinned_sink_kinds().contains(&GateMarkerKind::HashlineAnchor)
+    );
 }
 
 #[test]

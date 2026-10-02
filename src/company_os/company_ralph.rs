@@ -71,6 +71,10 @@ pub struct ReviewContext<'a> {
     pub task_id: Uuid,
     pub company_id: Uuid,
     pub run_id: Uuid,
+    /// Distinguishes each verifier pass within the task run while remaining
+    /// stable when that same pass is recovered after a worker restart.
+    pub review_attempt: usize,
+    pub pool: &'a sqlx::PgPool,
     pub task_spec: &'a str,
     pub worker_reply: &'a str,
     /// Home directory for `EnhancedPersonalAgent::initialize`.
@@ -94,7 +98,7 @@ pub async fn review_worker_output(ctx: ReviewContext<'_>) -> CompanyRalphVerdict
     let init_result = EnhancedPersonalAgent::initialize(ctx.home).await;
     drop(_init_permit);
 
-    let agent = match init_result {
+    let mut agent = match init_result {
         Ok(a) => a,
         Err(e) => {
             tracing::warn!(
@@ -109,8 +113,35 @@ pub async fn review_worker_output(ctx: ReviewContext<'_>) -> CompanyRalphVerdict
         }
     };
 
+    let review_session = format!(
+        "ralph-review-{}-{}-{}",
+        ctx.task_id, ctx.run_id, ctx.review_attempt
+    );
+    let journal = match super::tool_cycle_journal::ToolCycleJournalRunScope::new(
+        ctx.pool.clone(),
+        ctx.company_id,
+        Some(ctx.task_id),
+        ctx.run_id,
+        review_session.clone(),
+    ) {
+        Ok(journal) => journal,
+        Err(error) => {
+            tracing::warn!(
+                target: "hsm_ralph",
+                task_id = %ctx.task_id,
+                "Ralph reviewer private recovery scope could not be created ({error}) — blocking unverified delivery"
+            );
+            return CompanyRalphVerdict::Blocked {
+                reason: "reviewer recovery state could not be safely initialized".to_string(),
+            };
+        }
+    };
+    agent
+        .tool_registry
+        .set_private_tool_cycle_journal_scope(journal);
+
     let msg = Message {
-        id: format!("ralph-review-{}-{}", ctx.task_id, ctx.run_id),
+        id: review_session.clone(),
         platform: Platform::Web,
         channel_id: "ralph-reviewer".to_string(),
         channel_name: Some("ralph-reviewer".to_string()),
@@ -132,8 +163,8 @@ pub async fn review_worker_output(ctx: ReviewContext<'_>) -> CompanyRalphVerdict
         agent,
         super::native_runtime_adapter::NativeRuntimeTurnContext::new(
             hsm_agent_runtime::RuntimeSurface::NativeWorker,
-            format!("ralph-review-{}-{}", ctx.task_id, ctx.run_id),
-            format!("ralph-review-{}-{}", ctx.task_id, ctx.run_id),
+            &review_session,
+            &review_session,
             ctx.company_id.to_string(),
             ctx.task_id.to_string(),
             std::time::Duration::from_secs(120),

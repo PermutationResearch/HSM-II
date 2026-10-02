@@ -407,10 +407,7 @@ pub use hnsw_index::HnswLikeIndex;
 // path until they migrate; deletion follows in Gate 7.
 
 // Pi Agent coding tools integration
-pub use pi_tools::{
-    create_pi_tools, PiBashTool, PiEditTool, PiFindTool, PiGrepTool, PiLsTool, PiReadTool,
-    PiWriteTool,
-};
+pub use pi_tools::{create_pi_tools, PiFindTool, PiGrepTool, PiLsTool, PiReadTool};
 
 // Coder Assistant integration (streaming, tool calling, differential rendering)
 pub use coder_assistant::{

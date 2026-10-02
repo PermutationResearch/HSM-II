@@ -47,6 +47,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::runtime_policy::is_production_app_env;
+
 /// The migration directory `sqlx::migrate!` embedded, resolved at compile time.
 const SOURCE_MIGRATIONS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../migrations");
 
@@ -147,10 +149,22 @@ pub fn refusal_message(blocked: &[UnpublishedMigration]) -> String {
          applying pending migrations; it does not bypass this provenance check. If this database \
          is genuinely private to you, authorize these exact versions:\n  {ALLOWLIST_ENV}={versions}\n"
     ));
+    if is_production_app_env() {
+        out.push_str(&format!(
+            "note: {ALLOWLIST_ENV} is ignored in production posture \
+             (APP_ENV/RUST_ENV/HSM_ENV is production/prod); publish the migrations instead.\n"
+        ));
+    }
     out
 }
 
 fn allowlist_from_env(raw: Option<&str>) -> BTreeSet<i64> {
+    // Production posture never honors the escape hatch: an unpublished-migration
+    // allowlist is a private-database affordance, and APP_ENV/RUST_ENV/HSM_ENV
+    // naming production means the database is shared. Fail closed.
+    if is_production_app_env() {
+        return BTreeSet::new();
+    }
     raw.unwrap_or_default()
         .split(',')
         .filter_map(|piece| piece.trim().parse::<i64>().ok())

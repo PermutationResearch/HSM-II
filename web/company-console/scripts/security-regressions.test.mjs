@@ -178,6 +178,45 @@ test("a selected human company cannot fall back to another company's legacy prin
   }
 });
 
+test("a selected human company can read global health without forwarding its company credential", async () => {
+  const humanCompanyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const operatorSecret = "global-health-regression-secret";
+  const previousOperatorSecret = process.env.OPERATOR_SECRET;
+  const previousFetch = globalThis.fetch;
+  const forwarded = [];
+  process.env.OPERATOR_SECRET = operatorSecret;
+  globalThis.fetch = async (input, init) => {
+    forwarded.push({ url: String(input instanceof Request ? input.url : input), headers: new Headers(init?.headers) });
+    return Response.json({ postgres_ok: true });
+  };
+
+  try {
+    const { GET } = await import("../app/api/company/[[...path]]/route.ts");
+    const url = "http://console.test/api/company/health";
+    const request = new Request(url, {
+      headers: { cookie: `op_token=${operatorSecret}; hsm_human_company_id=${humanCompanyId}` },
+    });
+    const cookieValues = new Map(request.headers.get("cookie")?.split(";").map((pair) => {
+      const [name, ...value] = pair.trim().split("=");
+      return [name, value.join("=")];
+    }));
+    Object.defineProperties(request, {
+      nextUrl: { value: new URL(url) },
+      cookies: { value: { get: (name) => cookieValues.has(name) ? { value: cookieValues.get(name) } : undefined } },
+    });
+
+    const response = await GET(request, { params: Promise.resolve({ path: ["health"] }) });
+    assert.equal(response.status, 200);
+    assert.equal(forwarded.length, 1);
+    assert.equal(forwarded[0].url, "http://127.0.0.1:3847/api/company/health");
+    assert.equal(forwarded[0].headers.get("x-hsm-principal-token"), null);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousOperatorSecret === undefined) delete process.env.OPERATOR_SECRET;
+    else process.env.OPERATOR_SECRET = previousOperatorSecret;
+  }
+});
+
 test("governance mount does not erase a valid shared principal session", () => {
   const panel = read("app/components/workspace/GovernanceAdminPanel.tsx");
   const companyResetEffect = panel.match(/useEffect\(\(\) => \{[\s\S]*?\}, \[companyId\]\)/)?.[0] ?? "";

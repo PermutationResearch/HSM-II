@@ -1,8 +1,8 @@
 //! Tenant-scoped read projection for the canonical extension trust registry.
 //!
-//! Installation, signing, review, grants, and lifecycle transitions remain in
-//! [`super::extension_trust`]. This module only exposes a stable versioned
-//! read surface for operators and extension-aware clients.
+//! Signing and immutable package admission use [`super::extension_trust`]. This
+//! module exposes versioned read projections plus governed capability and
+//! lifecycle transitions for operators and extension-aware clients.
 
 use axum::{
     extract::{Path, Query, State},
@@ -68,6 +68,10 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/companies/:company_id/extensions/:extension_id/lifecycle",
             post(transition_extension_lifecycle),
         )
+        .route(
+            "/api/company/companies/:company_id/extensions/:extension_id/capabilities",
+            post(replace_extension_capabilities),
+        )
 }
 
 #[derive(Debug, Deserialize)]
@@ -76,6 +80,173 @@ struct ExtensionLifecycleBody {
     version: String,
     action: String,
     expected_generation_epoch: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtensionCapabilitiesBody {
+    version: String,
+    grants: Vec<String>,
+    expected_generation_epoch: i64,
+}
+
+/// Replace the explicit capability grant set for a reviewed extension.
+/// Every grant must be requested by the immutable signed manifest. The row
+/// lock, generation fence, and governance receipt make this an attributable
+/// authority change rather than a convenience update.
+async fn replace_extension_capabilities(
+    State(st): State<ConsoleState>,
+    Path((company_id, extension_id)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+    Json(body): Json<ExtensionCapabilitiesBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+
+    let version = body.version.trim();
+    if version.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "version required" })),
+        ));
+    }
+    if body.grants.len() > 128 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "at most 128 capability grants may be set" })),
+        ));
+    }
+    let mut grants = Vec::with_capacity(body.grants.len());
+    for grant in &body.grants {
+        if grant.trim() != grant.as_str()
+            || grant.is_empty()
+            || grant.len() > 256
+            || grant.bytes().any(|byte| byte.is_ascii_control())
+        {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "grants must be bounded non-control capability ids" })),
+            ));
+        }
+        if grants.contains(grant) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "grants must not contain duplicates" })),
+            ));
+        }
+        grants.push(grant.clone());
+    }
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| db_err("extension_registry.capabilities.begin", error))?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, "company_os:extensions")
+        .await?;
+    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        "company_os:extensions",
+    )
+    .await?;
+
+    let row: Option<(Uuid, String, i64, SqlxJson<Value>)> = sqlx::query_as(
+        "SELECT id,status,generation_epoch,requested_capabilities
+         FROM company_extensions
+         WHERE company_id=$1 AND extension_id=$2 AND version=$3
+         FOR UPDATE",
+    )
+    .bind(company_id)
+    .bind(&extension_id)
+    .bind(version)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| db_err("extension_registry.capabilities.lookup", error))?;
+    let Some((row_id, status, current_epoch, requested)) = row else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "extension version not found" })),
+        ));
+    };
+    if current_epoch != body.expected_generation_epoch {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "stale extension generation",
+                "expected": body.expected_generation_epoch,
+                "actual": current_epoch,
+            })),
+        ));
+    }
+    if status != "reviewed" {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "capabilities may be granted only after review and before enable" })),
+        ));
+    }
+    let requested = requested
+        .0
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if let Some(unrequested) = grants
+        .iter()
+        .find(|grant| !requested.iter().any(|requested| requested == *grant))
+    {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": format!("capability `{unrequested}` is not requested by the signed manifest") })),
+        ));
+    }
+
+    let (granted, generation_epoch): (SqlxJson<Value>, i64) = sqlx::query_as(
+        "UPDATE company_extensions
+         SET granted_capabilities=$3,generation_epoch=generation_epoch+1,updated_at=now()
+         WHERE id=$1 AND company_id=$2
+         RETURNING granted_capabilities,generation_epoch",
+    )
+    .bind(row_id)
+    .bind(company_id)
+    .bind(SqlxJson(json!(grants)))
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| db_err("extension_registry.capabilities.update", error))?;
+    let receipt = super::tool_catalog::record_governed_receipt_returning_id_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "extension_capabilities_replaced",
+        "company_extension",
+        &row_id.to_string(),
+        json!({
+            "extensionId": extension_id,
+            "version": version,
+            "requestedCapabilities": requested,
+            "grantedCapabilities": granted.0,
+            "previousGenerationEpoch": current_epoch,
+            "generationEpoch": generation_epoch,
+        }),
+        &governance,
+    )
+    .await?;
+    let extension = super::extension_trust::get_registry_entry_tx(&mut tx, company_id, row_id)
+        .await
+        .map_err(|error| db_err("extension_registry.capabilities.projection", error))?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("extension_registry.capabilities.commit", error))?;
+    Ok(Json(json!({
+        "schema": EXTENSION_LIFECYCLE_SCHEMA,
+        "companyId": company_id,
+        "extension": extension,
+        "receiptId": receipt,
+    })))
 }
 
 async fn transition_extension_lifecycle(

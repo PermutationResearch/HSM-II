@@ -594,3 +594,22 @@ footer p span { color: var(--paper-dim); }
   .capability-row > th, .system-cell { height: 26px; font-size: 7px; }
   .group-row th { height: 20px; font-size: 6px; }
 }
+
+/* Known gaps reuse the operating-layer layout with the signal accent. */
+.gaps-section .operating-scope { border-left-color: var(--signal); }
+.gaps-section .operating-scope strong,
+.gaps-section .operating-index { color: var(--signal); }
+.gaps-section .operating-scope p b { color: var(--paper); font-weight: 600; }
+.gap-severity {
+  display: inline-block;
+  margin-bottom: 10px;
+  padding: 3px 7px;
+  border: 1px solid var(--line);
+  color: var(--paper-dim);
+  font: 600 0.56rem/1 var(--mono);
+  letter-spacing: 0.1em;
+}
+.gap-item[data-severity="P0"] .gap-severity { border-color: var(--signal); background: var(--signal-soft); color: var(--paper); }
+.gap-item .operating-copy strong { display: block; }
+.gap-item .gap-fix { color: var(--paper-dim); }
+.gap-item .gap-fix b { margin-right: 6px; color: var(--moss); font: 600 0.56rem/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; }

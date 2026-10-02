@@ -1,7 +1,8 @@
 use companyos_device::{
-    approved_telemetry_events, built_in_adapters, call_daemon, control_daemon, probe_daemon,
-    read_or_create_device_identity, read_policy, rejected_telemetry_terms, run_doctor,
-    DaemonAction, DevicePaths, DoctorSeverity,
+    approved_telemetry_events, attach_harness_terminal, built_in_adapters, call_daemon,
+    control_daemon, probe_daemon, read_or_create_device_identity, read_policy,
+    rejected_telemetry_terms, run_doctor, run_harness_terminal, DaemonAction, DevicePaths,
+    DoctorSeverity,
 };
 use std::{
     env, fs,
@@ -13,7 +14,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn usage() {
     println!(
-        "Company OS {VERSION}\n\nUSAGE:\n  companyos open\n  companyos status [--json]\n  companyos doctor [--fix]\n  companyos daemon start|stop|restart|status\n  companyos harness launch <id> --workspace <path> [--json]\n  companyos harness attach|events|pause|resume|stop <session-id> [--json]\n  companyos harness input <session-id> <text> [--raw] [--json]\n  companyos migrate install|upgrade|<session-migrate command...>\n  companyos policy validate <file.yaml>\n  companyos adapters list\n  companyos telemetry explain\n  companyos enroll --org <org> --token <token>\n  companyos update\n\nLocal/personal mode is accountless and sends no telemetry by default."
+        "Company OS {VERSION}\n\nUSAGE:\n  companyos open\n  companyos status [--json]\n  companyos doctor [--fix]\n  companyos daemon start|stop|restart|status\n  companyos harness run <id> --workspace <path> [-- <adapter args...>]\n  companyos harness terminal <session-id>\n  companyos harness launch <id> --workspace <path> [args...] [--json]\n  companyos harness attach|events|pause|resume|stop <session-id> [--json]\n  companyos harness input <session-id> <text> [--raw] [--json]\n  companyos migrate install|upgrade|<session-migrate command...>\n  companyos policy validate <file.yaml>\n  companyos adapters list\n  companyos telemetry explain\n  companyos enroll --org <org> --token <token>\n  companyos update\n\nLocal/personal mode is accountless and sends no telemetry by default."
     );
 }
 
@@ -264,6 +265,12 @@ fn daemon(paths: &DevicePaths, args: &[String]) -> ExitCode {
 }
 
 fn harness(paths: &DevicePaths, args: &[String]) -> ExitCode {
+    if args.first().is_some_and(|action| action == "run") {
+        return harness_terminal_run(paths, args);
+    }
+    if args.first().is_some_and(|action| action == "terminal") {
+        return harness_terminal_attach(paths, args);
+    }
     let result = match args {
         [action, adapter_id, workspace_flag, workspace, rest @ ..]
             if action == "launch" && workspace_flag == "--workspace" =>
@@ -340,9 +347,48 @@ fn harness(paths: &DevicePaths, args: &[String]) -> ExitCode {
 
 fn harness_usage() -> ExitCode {
     eprintln!(
-        "Usage: companyos harness launch <id> --workspace <path> [args...] [--json] | companyos harness attach|events|pause|resume|stop <session-id> [--json] | companyos harness input <session-id> <text> [--raw] [--json]"
+        "Usage: companyos harness run <id> --workspace <path> [-- <adapter args...>] | companyos harness terminal <session-id> | companyos harness launch <id> --workspace <path> [args...] [--json] | companyos harness attach|events|pause|resume|stop <session-id> [--json] | companyos harness input <session-id> <text> [--raw] [--json]"
     );
     ExitCode::from(2)
+}
+
+fn harness_terminal_run(paths: &DevicePaths, args: &[String]) -> ExitCode {
+    if args.len() < 4 || args[0] != "run" {
+        return harness_usage();
+    }
+    let adapter_id = &args[1];
+    let workspace_flag = &args[2];
+    let workspace = &args[3];
+    if workspace_flag != "--workspace" {
+        return harness_usage();
+    }
+    let extra = &args[4..];
+    let adapter_args = if extra.first().is_some_and(|arg| arg == "--") {
+        &extra[1..]
+    } else {
+        extra
+    };
+    match run_harness_terminal(paths, adapter_id, workspace, adapter_args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Interactive harness failed: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn harness_terminal_attach(paths: &DevicePaths, args: &[String]) -> ExitCode {
+    if args.len() != 2 || args[0] != "terminal" {
+        return harness_usage();
+    }
+    let session_id = &args[1];
+    match attach_harness_terminal(paths, session_id) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Could not attach to harness: {error}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn policy(args: &[String]) -> ExitCode {

@@ -447,6 +447,10 @@ fn source_descriptor_digest(
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
+/// Revisions offered, newest first, to a connector with no pinned version.
+/// Each attempt still requires the server to echo that exact revision.
+/// `2025-11-25` is the baseline of openai/mcp-extensions servers, which answer
+/// an older offer with their own revision and would otherwise never match.
 fn protocol_candidates(explicit: Option<&str>) -> Vec<String> {
     if let Some(version) = explicit
         .map(str::trim)
@@ -455,6 +459,7 @@ fn protocol_candidates(explicit: Option<&str>) -> Vec<String> {
         return vec![version.to_owned()];
     }
     vec![
+        "2025-11-25".to_owned(),
         REGISTRY_MCP_PROTOCOL_VERSION.to_owned(),
         "2024-11-05".to_owned(),
     ]
@@ -468,7 +473,11 @@ fn connector_source_digest(connector: &McpConnectorRow) -> Result<&str, String> 
         .ok_or_else(|| "connector has no pinned source digest".to_string())
 }
 
-fn connector_config(connector: &McpConnectorRow) -> Result<McpServer, (StatusCode, Json<Value>)> {
+async fn connector_config(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    connector: &McpConnectorRow,
+) -> Result<McpServer, (StatusCode, Json<Value>)> {
     if connector.trust_state != "trusted" {
         return Err((
             StatusCode::FORBIDDEN,
@@ -506,12 +515,15 @@ fn connector_config(connector: &McpConnectorRow) -> Result<McpServer, (StatusCod
             .tool_timeout(Duration::from_secs(DISCOVERY_TIMEOUT_SECS));
         for reference in &connector.env_refs {
             validate_env_ref_name(reference).map_err(|error| bad_request(&error))?;
-            config = config.env(reference.clone(), resolve_credential_reference(reference)?);
+            config = config.env(
+                reference.clone(),
+                resolve_credential_reference(pool, company_id, reference).await?,
+            );
         }
         if let Some(reference) = connector.credential_ref.as_deref() {
             config = config.env(
                 reference.to_owned(),
-                resolve_credential_reference(reference)?,
+                resolve_credential_reference(pool, company_id, reference).await?,
             );
         }
         return Ok(config);
@@ -533,13 +545,18 @@ fn connector_config(connector: &McpConnectorRow) -> Result<McpServer, (StatusCod
                 .as_deref()
                 .ok_or_else(|| bad_request("api_key connector has no credential reference"))?;
             let header = connector.auth_header.as_deref().unwrap_or("X-API-Key");
-            config = config.header(header.to_owned(), resolve_credential_reference(reference)?);
+            config = config.header(
+                header.to_owned(),
+                resolve_credential_reference(pool, company_id, reference).await?,
+            );
         }
         "bearer" | "oauth2" => {
             let reference = connector.credential_ref.as_deref().ok_or_else(|| {
                 bad_request("authenticated connector has no credential reference")
             })?;
-            config = config.bearer_token(resolve_credential_reference(reference)?);
+            config = config.bearer_token(
+                resolve_credential_reference(pool, company_id, reference).await?,
+            );
         }
         _ => return Err(bad_request("unsupported connector authentication mode")),
     }
@@ -547,6 +564,7 @@ fn connector_config(connector: &McpConnectorRow) -> Result<McpServer, (StatusCod
 }
 
 async fn open_registry_session(
+    pool: &sqlx::PgPool,
     company_id: Uuid,
     connector: &McpConnectorRow,
 ) -> Result<RegistrySession, (StatusCode, Json<Value>)> {
@@ -565,7 +583,7 @@ async fn open_registry_session(
         ),
         None => None,
     };
-    let config = connector_config(connector)?;
+    let config = connector_config(pool, company_id, connector).await?;
     let mut failures = Vec::new();
     for version in protocol_candidates(connector.protocol_version.as_deref()) {
         let connected = if connector.transport == "stdio" {
@@ -609,14 +627,20 @@ async fn open_registry_session(
     ))
 }
 
-/// Resolves a credential *reference* to its value from this runtime's
-/// environment, once, at connect time.
+/// Resolves a credential *reference* to its value from the company's encrypted
+/// credential vault (`company_credentials`), once, at connect time. It never
+/// reads the host process environment: a registered MCP server must not be
+/// handed a runtime secret by name.
 ///
 /// # Errors
 ///
-/// A missing or empty variable is a dependency failure, not a bad request: the
-/// row is well-formed, the runtime just is not carrying the secret it names.
-fn resolve_credential_reference(reference: &str) -> Result<String, (StatusCode, Json<Value>)> {
+/// A reserved runtime name is a refusal; a name with no matching connected
+/// company credential is a dependency failure (fail closed, no env fallback).
+async fn resolve_credential_reference(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    reference: &str,
+) -> Result<String, (StatusCode, Json<Value>)> {
     // Rows registered before the reserved-name rule existed are refused here,
     // at the only point a reference turns into a value.
     if is_reserved_runtime_env(reference) {
@@ -630,16 +654,43 @@ fn resolve_credential_reference(reference: &str) -> Result<String, (StatusCode, 
             })),
         ));
     }
-    let value = std::env::var(reference).map_err(|_| {
+    let row: Option<(String, String)> = sqlx::query_as(
+        r#"SELECT provider_key, secret_value FROM company_credentials
+           WHERE company_id = $1
+             AND status = 'connected'
+             AND (provider_key = $2 OR env_var = $2)
+           ORDER BY (env_var = $2) DESC, lower(provider_key)
+           LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(reference)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
         (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("credential lookup failed: {e}") })),
+        )
+    })?;
+    let Some((provider_key, stored)) = row else {
+        return Err((
             StatusCode::FAILED_DEPENDENCY,
             Json(json!({
                 "error": format!(
-                    "credential reference `{reference}` is not set in this runtime's environment"
+                    "credential reference `{reference}` has no connected company credential; \
+                     store it in company_credentials, never the host environment"
                 )
             })),
-        )
-    })?;
+        ));
+    };
+    let context = super::workspace_catalog::company_credential_context(company_id, &provider_key);
+    let value = super::workspace_catalog::decrypt_company_secret_stored_for(&context, &stored)
+        .map_err(|e| {
+            (
+                StatusCode::FAILED_DEPENDENCY,
+                Json(json!({ "error": format!("credential `{reference}` decrypt failed: {e}") })),
+            )
+        })?;
     let value = value.trim().to_string();
     if value.is_empty() {
         return Err((
@@ -1569,7 +1620,7 @@ async fn authenticate_registry_connector(
                     "connector has no credential reference; connector was de-trusted",
                 ));
             };
-            if resolve_credential_reference(reference).is_err() {
+            if resolve_credential_reference(pool, company_id, reference).await.is_err() {
                 de_trust_registry_connector_tx(
                     &mut tx,
                     company_id,
@@ -1674,7 +1725,7 @@ async fn connect_registry_connector(
     .ok_or_else(|| not_found("company MCP connector not found"))?;
     tx.commit().await.map_err(|e| db_err("mcp connect", e))?;
 
-    let session = match open_registry_session(company_id, &connector).await {
+    let session = match open_registry_session(pool, company_id, &connector).await {
         Ok(session) => session,
         Err(error) => {
             let mut failure_tx = pool
@@ -1815,7 +1866,7 @@ async fn discover_registry_tools(
             })),
         ));
     }
-    let session = match open_registry_session(company_id, &connector).await {
+    let session = match open_registry_session(pool, company_id, &connector).await {
         Ok(session) => session,
         Err(error) => {
             let mut failure_tx = pool
@@ -2322,7 +2373,7 @@ pub(crate) async fn execute_prepared_registry_tool(
             ));
         }
     }
-    let session = match open_registry_session(prepared.company_id, &connector).await {
+    let session = match open_registry_session(pool, prepared.company_id, &connector).await {
         Ok(session) => session,
         Err(response) => {
             super::integration_executor::reject_prepared_effect(
@@ -3036,7 +3087,11 @@ mod tests {
     fn protocol_negotiation_falls_back_only_when_unpinned() {
         assert_eq!(
             protocol_candidates(None),
-            vec!["2025-06-18".to_string(), "2024-11-05".to_string()]
+            vec![
+                "2025-11-25".to_string(),
+                "2025-06-18".to_string(),
+                "2024-11-05".to_string()
+            ]
         );
         assert_eq!(
             protocol_candidates(Some("2024-11-05")),
@@ -3044,8 +3099,14 @@ mod tests {
         );
     }
 
-    #[test]
-    fn untrusted_server_is_refused_before_transport_configuration() {
+    #[sqlx::test(migrations = "./migrations")]
+    async fn untrusted_server_is_refused_before_transport_configuration(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('mcp-untrusted', 'Untrusted') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         let connector = McpConnectorRow {
             id: Uuid::new_v4(),
             company_id: Some(Uuid::new_v4()),
@@ -3082,7 +3143,7 @@ mod tests {
             last_connection_error: None,
         };
 
-        let error = match connector_config(&connector) {
+        let error = match connector_config(&pool, company_id, &connector).await {
             Ok(_) => panic!("untrusted connector reached transport configuration"),
             Err(error) => error,
         };
@@ -3167,16 +3228,65 @@ mod tests {
             "JWT_SECRET",
         ] {
             assert!(validate_env_ref_name(reserved).is_err(), "{reserved}");
-            assert_eq!(
-                resolve_credential_reference(reserved)
-                    .expect_err("a reserved name is never resolved")
-                    .0,
-                StatusCode::FORBIDDEN,
-                "{reserved}"
-            );
         }
         assert!(validate_env_ref_name("ACME_CRM_TOKEN").is_ok());
         assert!(validate_env_ref_name("COMPANY_OPENAI_KEY").is_ok());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn credential_reference_resolves_from_vault_and_never_host_env(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('mcp-vault', 'Vault Co') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        // A host env var is no longer a credential source.
+        std::env::set_var("ACME_HOST_ONLY_SECRET", "host-value");
+        let host_only =
+            resolve_credential_reference(&pool, company_id, "ACME_HOST_ONLY_SECRET").await;
+        assert_eq!(
+            host_only.unwrap_err().0,
+            StatusCode::FAILED_DEPENDENCY,
+            "a host env var without a matching company credential must fail closed"
+        );
+
+        // A reserved runtime name is refused even when it is present in the env.
+        std::env::set_var(
+            "HSM_COMPANY_CREDENTIALS_KEY",
+            "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+        std::env::set_var("HSM_COMPANY_CREDENTIALS_KEY_ID", "test-key");
+        let reserved =
+            resolve_credential_reference(&pool, company_id, "HSM_COMPANY_CREDENTIALS_KEY").await;
+        assert_eq!(reserved.unwrap_err().0, StatusCode::FORBIDDEN);
+
+        // A vault credential resolves to its decrypted value.
+        let context =
+            super::workspace_catalog::company_credential_context(company_id, "acme_crm_token");
+        let encrypted = super::workspace_catalog::encrypt_credential_secret_for(
+            &context,
+            "acme-vault-secret",
+        )
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_credentials \
+             (company_id, provider_key, env_var, secret_value, masked_preview, status) \
+             VALUES($1, 'acme_crm_token', 'ACME_CRM_TOKEN', $2, 'configured', 'connected')",
+        )
+        .bind(company_id)
+        .bind(encrypted)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let resolved =
+            resolve_credential_reference(&pool, company_id, "ACME_CRM_TOKEN").await.unwrap();
+        assert_eq!(resolved, "acme-vault-secret");
+
+        std::env::remove_var("ACME_HOST_ONLY_SECRET");
+        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY_ID");
+        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
     }
 
     #[sqlx::test(migrations = "./migrations")]

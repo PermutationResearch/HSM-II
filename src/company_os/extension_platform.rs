@@ -767,6 +767,18 @@ async fn list_store(
     };
     verify_company(pool, company_id).await?;
     authorize_read(pool, company_id, &headers).await?;
+    let public_versions = sqlx::query_as::<_, (String, String)>(
+        r#"SELECT DISTINCT extension_id, extension_version
+             FROM company_extension_artifacts
+            WHERE company_id=$1 AND namespace='package' AND deleted_at IS NULL
+              AND metadata->>'publicListing'='true'"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| db_err("extension_center.store.public_listings", error))?
+    .into_iter()
+    .collect::<std::collections::BTreeSet<_>>();
     let entries = super::extension_trust::list_registry(
         pool,
         company_id,
@@ -780,6 +792,7 @@ async fn list_store(
     let capability = query.capability.as_deref();
     let extensions = entries
         .into_iter()
+        .filter(|entry| public_versions.contains(&(entry.extension_id.clone(), entry.version.clone())))
         .filter(|entry| matches!(entry.status.as_str(), "reviewed" | "trusted"))
         .filter(|entry| {
             q.as_deref().is_none_or(|q| {
@@ -797,6 +810,7 @@ async fn list_store(
         })
         .map(|entry| {
             json!({
+                "id": entry.id,
                 "extensionId": entry.extension_id,
                 "version": entry.version,
                 "publisher": entry.publisher,

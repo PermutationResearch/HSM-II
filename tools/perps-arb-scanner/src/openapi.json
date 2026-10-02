@@ -1,0 +1,244 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Arb Radar API",
+    "version": "1.0.0",
+    "description": "Read-only market intelligence: live strategy snapshots (carry APY, arbitrage edge in bps, paper market-making markouts), route signals, Sanctum SPL stake-pool profiles, venue health and a live signal stream. Nothing in this API places orders. All numbers are estimates from live data at observation time."
+  },
+  "servers": [{ "url": "/" }],
+  "security": [{ "bearer": [] }],
+  "components": {
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "API key issued by the operator (`perps-arb-scanner api-key`). Scopes: read (REST), stream (SSE), mcp (agent endpoint). Per-key rate limits return 429 with Retry-After."
+      }
+    },
+    "schemas": {
+      "Strategy": {
+        "type": "object",
+        "required": ["id", "name", "kind", "status", "risks", "updated_at_unix_ms"],
+        "properties": {
+          "id": { "type": "string", "examples": ["carry:JitoSOL", "atomic:SOL_USDC", "hl_mm:BTC"] },
+          "name": { "type": "string" },
+          "kind": { "type": "string", "enum": ["carry", "arbitrage", "market_making", "leverage"] },
+          "apy_pct": { "type": ["number", "null"], "description": "Annualised yield on capital tied up (carry strategies)." },
+          "edge_bps": { "type": ["number", "null"], "description": "Immediate edge in bps (arbitrage) or mean 30 s fill markout (market making)." },
+          "capacity_usd": { "type": ["number", "null"], "description": "Size the stated yield or edge holds for, when known." },
+          "status": { "type": "string" },
+          "inputs": { "description": "Every input the numbers were computed from." },
+          "risks": { "type": "array", "items": { "type": "string" } },
+          "updated_at_unix_ms": { "type": "integer" }
+        }
+      },
+      "Signal": {
+        "type": "object",
+        "required": ["observed_at_unix_ms", "lane", "market", "route_key", "buy_venue", "sell_venue", "settlement", "gross_edge_bps", "status"],
+        "properties": {
+          "observed_at_unix_ms": { "type": "integer" },
+          "lane": { "type": "string" },
+          "market": { "type": "string" },
+          "route_key": { "type": "string" },
+          "buy_venue": { "type": "string" },
+          "sell_venue": { "type": "string" },
+          "settlement": { "type": "string", "enum": ["atomic", "prefunded_two_leg", "basis_hedge"] },
+          "base_size": { "type": "string" },
+          "quote_symbol": { "type": "string" },
+          "buy_cost_quote": { "type": "string" },
+          "sell_proceeds_quote": { "type": "string" },
+          "gross_edge_quote": { "type": "string" },
+          "gross_edge_bps": { "type": "string" },
+          "net_edge_quote": { "type": ["string", "null"], "description": "Null whenever a fee or cost input is unknown; never assumed zero." },
+          "status": { "type": "string" },
+          "max_data_age_ms": { "type": "integer" },
+          "detail": {}
+        }
+      },
+      "Error": { "type": "object", "properties": { "error": { "type": "string" } } }
+    },
+    "responses": {
+      "Unauthorized": { "description": "Missing or invalid API key", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "Forbidden": { "description": "Key lacks the required scope", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "RateLimited": { "description": "Per-key rate limit exceeded; see Retry-After", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+    }
+  },
+  "paths": {
+    "/v1/status": {
+      "get": {
+        "summary": "Venue and feed health, signal count, recording state",
+        "responses": { "200": { "description": "Status" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "429": { "$ref": "#/components/responses/RateLimited" } }
+      }
+    },
+    "/v1/strategies": {
+      "get": {
+        "summary": "Live snapshot of every strategy",
+        "parameters": [{ "name": "kind", "in": "query", "schema": { "type": "string", "enum": ["carry", "arbitrage", "market_making", "leverage"] } }],
+        "responses": {
+          "200": { "description": "Snapshots", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Strategy" } } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "429": { "$ref": "#/components/responses/RateLimited" }
+        }
+      }
+    },
+    "/v1/strategies/{id}": {
+      "get": {
+        "summary": "One strategy snapshot",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Snapshot", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Strategy" } } } },
+          "404": { "description": "Unknown strategy" },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/v1/lsts": {
+      "get": {
+        "summary": "Refreshed Sanctum SPL stake-pool profiles",
+        "description": "Returns exchange rates, fees, TVL, pool update epoch, validator concentration and active-validator counts for pools whose on-chain owner, mint and validator-list links match Sanctum's public list. Detailed validator addresses are used for route filtering but are not included in this response.",
+        "responses": {
+          "200": { "description": "LST pool profiles", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "503": { "description": "Profiles have not loaded yet", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/v1/stake-routes": {
+      "get": {
+        "summary": "Quote public stake-account-to-LST routes",
+        "description": "Lists current SPL stake pools that accept stake delegated to the requested active validator. The pool must be updated for the current epoch and have a public stake-deposit authority. Estimates minted LST and SOL value at the pool rate after deposit fees; this is not a market-sale quote or a transaction.",
+        "parameters": [
+          { "name": "vote", "in": "query", "required": true, "schema": { "type": "string" }, "description": "Validator vote account public key" },
+          { "name": "account_sol", "in": "query", "required": true, "schema": { "type": "number", "exclusiveMinimum": 0 }, "description": "Stake account balance including rent, expressed in SOL" }
+        ],
+        "responses": {
+          "200": { "description": "Candidate pool routes", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "400": { "description": "Invalid vote account or stake size", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "503": { "description": "Profiles have not loaded yet", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/v1/lst-routes/build": {
+      "post": {
+        "summary": "Build an unsigned, simulated LST arbitrage transaction for a Solana wallet",
+        "description": "Builds a fresh v0 Solana transaction for an atomic SOL↔LST premium or discount route. The service re-reads the pool and DEX state, simulates the transaction with a profit guard, and returns base64 transaction bytes plus a recent blockhash and expiry height. The named wallet must sign and submit it. The service never accepts a private key, signs, or broadcasts. Wallet pays transaction fees and any associated-account rent.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["lst", "direction", "dex_pool", "sol_in_lamports", "min_profit_lamports", "owner"],
+                "properties": {
+                  "lst": { "type": "string", "description": "LST symbol, e.g. JitoSOL" },
+                  "direction": { "type": "string", "enum": ["premium", "discount"] },
+                  "dex_pool": { "type": "string", "description": "DEX pool address from current route data" },
+                  "sol_in_lamports": { "type": "integer", "minimum": 1, "description": "Exact input amount in lamports, maximum 10,000 SOL" },
+                  "min_profit_lamports": { "type": "integer", "minimum": 1, "description": "Minimum wSOL increase enforced by the transaction's on-chain guard" },
+                  "owner": { "type": "string", "description": "The user's Solana wallet public key and required signer" }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Unsigned transaction and successful simulation", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "422": { "description": "Invalid, stale, unprofitable, oversized or non-simulatable route, or an RPC read failed during construction", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "503": { "description": "No transaction builder is configured", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/v1/access/challenge": {
+      "post": {
+        "summary": "Stake-for-access, step 1: get the message your wallet signs",
+        "description": "Public. Body `{\"address\": \"0x...\"}`. Returns the message to sign (EIP-191 personal_sign), its lifetime, and the access tiers with their minimum stake, scopes and rate limits. 503 when the server has no `[access]` configuration.",
+        "security": [],
+        "responses": {"200": {"description": "Challenge and tiers"}, "400": {"description": "Bad address"}, "503": {"description": "Stake-for-access not configured"}}
+      }
+    },
+    "/v1/access/key": {
+      "post": {
+        "summary": "Stake-for-access, step 2: exchange the signature for an API key",
+        "description": "Public. Body `{\"address\": \"0x...\", \"signature\": \"0x...\"}`. Verifies the signature against the open challenge, reads the wallet's active stake in the AccessStaking contract, and returns an API key (shown once) for the highest tier that stake meets. The tier follows the stake: every request re-checks it within `recheck_secs`, so unstaking narrows or ends access. A new key for a wallet revokes its previous one. Nothing is signed or sent by the server.",
+        "security": [],
+        "responses": {"200": {"description": "Key, tier and stake"}, "401": {"description": "No open challenge or the signature does not match"}, "403": {"description": "Active stake below the lowest tier"}, "503": {"description": "Stake unreadable or stake-for-access not configured"}}
+      }
+    },
+    "/v1/chain/{path}": {
+      "get": {
+        "summary": "Robinhood Chain data (gateway to the chain data service)",
+        "description": "Proxies GET /api/{path} of the Robinhood Chain data service: official stock tokens (`stocks`, `stocks/flow`, `stocks/pulse`, `stocks/tape`), swaps (`tape`, `large`, `tape-observation`), boards (`tokens`, `flow`, `radar`), wallets (`traders`, `trader/{address}`), `token-trail/{token}`, `pools`, `verify/{address}`, `hyperliquid/*` and `status`. Query strings pass through. Account routes are not proxied. 503 when the gateway is not configured, 502 when the service is unreachable.",
+        "parameters": [{"name": "path", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {"200": {"description": "The service's JSON"}, "400": {"description": "Path not allowed"}, "502": {"description": "Service unreachable"}, "503": {"description": "Gateway not configured"}}
+      }
+    },
+    "/v1/dry-runs": {
+      "get": {
+        "summary": "Recent dry-run executions (simulated, never signed or sent)",
+        "description": "Newest first. Each record is the exact transaction an approved route would send, simulated on mainnet. Solana: v0 transaction with the Lighthouse profit guard, compute units, bytes, quoted vs simulated quote out. Robinhood Chain: PoolArbExecutor.execute at the quoted block, outcome (profitable, below_min_profit, unprofitable, failed), quoted gross vs simulated profit in raw USDG, gas estimate. The last 200 are kept in memory.",
+        "parameters": [
+          {"name": "chain", "in": "query", "schema": {"type": "string", "enum": ["solana", "robinhood_chain"]}},
+          {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}}
+        ],
+        "responses": {"200": {"description": "Dry-run records", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      }
+    },
+    "/v1/venues": {
+      "get": {
+        "summary": "LST venue finder: every way into and out of an LST at a size, all-in cost vs the stake pool rate",
+        "description": "Without `asset`, lists LSTs with venue books and carry capacity. With `asset`, returns the venue book for the smallest tested size at or above the request (or the largest tested). Routes: stake-pool deposit, DEX buy/sell per pool, unstake (waits up to one epoch). `cost_bps` is the shortfall vs fair value at the pool's exchange rate (negative = better than fair). `capacity_sol` is the largest tested size whose measured best instant round trip is within the carry's assumed `round_trip_cost_bps`. Estimates at observation time, not fills.",
+        "parameters": [
+          { "name": "asset", "in": "query", "required": false, "schema": { "type": "string" }, "description": "LST name, e.g. JitoSOL" },
+          { "name": "size_sol", "in": "query", "required": false, "schema": { "type": "number", "minimum": 0 } },
+          { "name": "size_usd", "in": "query", "required": false, "schema": { "type": "number", "minimum": 0 }, "description": "Converted with the snapshot's SOL/USD price; ignored when size_sol is given" }
+        ],
+        "responses": {
+          "200": { "description": "Venue book (with asset) or the list of LSTs (without)", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "400": { "description": "Invalid size", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "Unknown LST, or no venue books yet", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "503": { "description": "size_usd given but no SOL/USD price", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/v1/signals": {
+      "get": {
+        "summary": "Recent route signals, newest first",
+        "parameters": [
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 5000, "default": 200 } },
+          { "name": "lane", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Signals", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Signal" } } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/v1/report": {
+      "get": {
+        "summary": "Per-route summary of this session's signals",
+        "responses": { "200": { "description": "Report" }, "401": { "$ref": "#/components/responses/Unauthorized" } }
+      }
+    },
+    "/v1/stream": {
+      "get": {
+        "summary": "Server-sent events: `signal` per new signal, `strategies` snapshot every 5 s, `lagged` if the client fell behind",
+        "description": "Requires the stream scope. Send the key in the Authorization header (use a fetch-based SSE reader; browser EventSource cannot set headers).",
+        "responses": { "200": { "description": "text/event-stream" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" } }
+      }
+    },
+    "/mcp": {
+      "post": {
+        "summary": "Model Context Protocol endpoint (Streamable HTTP, stateless)",
+        "description": "JSON-RPC 2.0. Supports protocol 2026-07-28 (server/discover, MCP-Protocol-Version header) and 2025-11-25 / 2025-06-18 / 2025-03-26 (initialize). Tools include list_strategies, get_strategy, recent_signals, radar_status, route_report, list_lsts and find_stake_routes. Requires the mcp scope.",
+        "responses": { "200": { "description": "JSON-RPC response" }, "202": { "description": "Notification accepted" }, "400": { "description": "Malformed or mismatched protocol version" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" } }
+      }
+    },
+    "/v1/openapi.json": {
+      "get": { "summary": "This document", "security": [], "responses": { "200": { "description": "OpenAPI 3.1" } } }
+    }
+  }
+}

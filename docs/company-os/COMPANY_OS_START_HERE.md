@@ -1,5 +1,20 @@
 # Company OS: start here
 
+> **Current capability:** Company OS gives people and agents governed company
+> context, permissions, work coordination, approvals and evidence, with selected
+> decision workflows that can be reviewed and learned from. Its enterprise-
+> context foundation includes source snapshots, lineage, canonical entity
+> mappings, versioned metric definitions and access policies, and reconciliation
+> records. Its shipped decision engines cover inventory/service-level policy
+> and rolling-horizon re-optimization.
+>
+> **Ambition:** Connect governed enterprise meaning to predictions, uncertainty,
+> alternatives, constraints, decisions and measured outcomes, then reuse reviewed
+> learning in later decisions. Company OS is not yet a complete enterprise
+> semantic layer or a generally proven closed-loop decision system. Broad
+> operational and financial scorecards, and demonstrated improvement to later
+> decisions or business outcomes, are not general current capabilities.
+
 Company OS helps a company turn what it knows and what it wants into work that people and AI can carry out safely.
 
 It brings the company’s goals, definitions, responsibilities, tasks, approvals, evidence, and learning into one operating system. AI agents are important participants, but they are not the whole product.

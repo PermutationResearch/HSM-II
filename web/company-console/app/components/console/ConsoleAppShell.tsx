@@ -46,6 +46,7 @@ import { cn } from "@/app/lib/utils";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { CompanySearchCommand } from "@/app/components/console/CompanySearchCommand";
 import { WorkspaceRightRail } from "@/app/components/console/WorkspaceRightRail";
+import { AGENT_SESSION_HANDOFF_EVENT } from "@/app/lib/agent-session-handoff";
 import { WorkspaceProjectsNav } from "@/app/components/console/WorkspaceProjectsNav";
 import { RuntimeControl } from "@/app/components/console/RuntimeControl";
 import { usePowerMode } from "@/app/context/PowerModeContext";
@@ -87,6 +88,7 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
     blurb: "Lenses over the same task ledger.",
     entries: [
       { href: "/workspace/dashboard", label: "Overview", title: "Agents, tasks, and spend at a glance" },
+      { href: "/workspace/recovery", label: "Recovery", title: "Review recovery proposals and monitor approved recovery actions" },
       { href: "/workspace/radar", label: "Outcome Radar", title: "Ranked, evidence-backed next moves" },
       { href: "/workspace/scenarios", label: "Scenario rehearsal", title: "Forecasts and decision rehearsal" },
       { href: "/workspace/voice", label: "Voice intake", title: "Reviewed dictation to verified task evidence" },
@@ -125,6 +127,8 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
       { href: "/workspace/prompts", label: "System prompts", title: "Versioned prompt layers, review, and activation gates" },
       { href: "/workspace/permissions", label: "Grants", title: "Protected assignment permissions" },
       { href: "/workspace/credentials", label: "Connectors", title: "API keys and integrations" },
+      { href: "/financial-agents", label: "Financial agents", title: "Financial APIs, MCP gateways, SDKs, and market data" },
+      { href: "/workspace/extensions", label: "Extensions", title: "Stage signed packages and manage capability grants" },
       { href: "/workspace/models", label: "Models", title: "Provider keys and connection tests" },
     ],
   },
@@ -276,6 +280,7 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/start")) return [root, { label: "Start", href: null }];
   if (pathname.startsWith("/workspace/together")) return [root, { label: "Together", href: null }];
   if (pathname.startsWith("/workspace/radar")) return [root, { label: "Outcome Radar", href: null }];
+  if (pathname.startsWith("/workspace/recovery")) return [root, { label: "Recovery", href: null }];
   if (pathname.startsWith("/workspace/dashboard")) return [root, { label: "Dashboard", href: null }];
   if (/^\/workspace\/companies\/[^/]+\/runs\/[^/]+(?:\/|$)/.test(pathname)) {
     return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Run receipt", href: null }];
@@ -295,6 +300,7 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   }
   if (pathname.startsWith("/workspace/agents")) return [root, { label: "Agents", href: null }];
   if (pathname.startsWith("/workspace/credentials")) return [root, { label: "Connectors", href: null }];
+  if (pathname.startsWith("/workspace/extensions")) return [root, { label: "Extensions", href: null }];
   if (pathname.startsWith("/workspace/mission-control")) return [root, { label: "Admission", href: null }];
   if (pathname.startsWith("/workspace/operate")) return [root, { label: "Operate", href: null }];
   if (pathname.startsWith("/workspace/issues")) return [root, { label: "Work", href: null }];
@@ -478,6 +484,12 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
   const hasRailContext = Boolean(propertiesSelection);
   const canToggleRightRail = mounted && hasRailContext;
   const showRightRail = propsOpen && hasRailContext;
+
+  useEffect(() => {
+    const openHandoff = () => setPropsOpen(true);
+    window.addEventListener(AGENT_SESSION_HANDOFF_EVENT, openHandoff);
+    return () => window.removeEventListener(AGENT_SESSION_HANDOFF_EVENT, openHandoff);
+  }, []);
 
   useEffect(() => {
     if (
@@ -910,7 +922,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                className="hidden border border-transparent text-[color:var(--apple-tertiary-label)] hover:bg-[color:var(--apple-fill-secondary)] hover:text-[color:var(--apple-label)] lg:inline-flex"
+                className="inline-flex border border-transparent text-[color:var(--apple-tertiary-label)] hover:bg-[color:var(--apple-fill-secondary)] hover:text-[color:var(--apple-label)]"
                 title={propsOpen ? "Hide agents rail" : "Show agents rail"}
                 onClick={() => setPropsOpen((o) => !o)}
               >
@@ -1128,6 +1140,12 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
 
           {showRightRail ? (
             <>
+              <button
+                type="button"
+                className="fixed inset-0 z-30 bg-black/30 lg:hidden"
+                aria-label="Close agent chat rail"
+                onClick={() => setPropsOpen(false)}
+              />
               <div
                 role="separator"
                 aria-orientation="vertical"
@@ -1147,10 +1165,10 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                 data-cf-os-right-rail=""
                 className={
                   mounted
-                    ? "hidden h-full min-h-0 shrink-0 flex-col overflow-hidden border-l border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)] lg:flex"
-                    : "hidden h-full min-h-0 w-[22rem] shrink-0 flex-col overflow-hidden border-l border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)] lg:flex"
+                    ? "fixed inset-y-0 right-0 z-40 flex min-h-0 shrink-0 flex-col overflow-hidden border-l border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)] lg:relative lg:inset-auto lg:z-auto lg:h-full"
+                    : "fixed inset-y-0 right-0 z-40 flex min-h-0 w-[22rem] shrink-0 flex-col overflow-hidden border-l border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)] lg:relative lg:inset-auto lg:z-auto lg:h-full"
                 }
-                style={mounted ? { width: `${rightRailWidth}px` } : undefined}
+                style={mounted ? { width: `min(100vw, ${rightRailWidth}px)` } : undefined}
               >
                 <WorkspaceRightRail />
               </aside>

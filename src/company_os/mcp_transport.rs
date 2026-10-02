@@ -375,6 +375,9 @@ pub struct HttpMcpConnection {
     url: String,
     headers: reqwest::header::HeaderMap,
     session_id: std::sync::Mutex<Option<String>>,
+    /// The pinned revision; the session refuses any other, so it is also the
+    /// negotiated one sent as `MCP-Protocol-Version` after `initialize`.
+    protocol_version: reqwest::header::HeaderValue,
     session: tokio::sync::Mutex<McpClientSession>,
     tool_timeout: Duration,
 }
@@ -451,6 +454,9 @@ async fn connect_http_inner(
     }
     let session = McpClientSession::new(protocol_version, CLIENT_NAME, CLIENT_VERSION)
         .map_err(|error| error.to_string())?;
+    let protocol_version: reqwest::header::HeaderValue = protocol_version
+        .parse()
+        .map_err(|error| format!("invalid MCP protocol version `{protocol_version}`: {error}"))?;
     let mut client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
     if let Some((hostname, addresses)) = resolved_endpoint {
         client = client.resolve_to_addrs(hostname, addresses);
@@ -465,6 +471,7 @@ async fn connect_http_inner(
         url: url.clone(),
         headers: resolved,
         session_id: std::sync::Mutex::new(None),
+        protocol_version,
         session: tokio::sync::Mutex::new(session),
         tool_timeout: config.tool_timeout_duration(),
     };
@@ -530,6 +537,11 @@ impl HttpMcpConnection {
             .clone();
         if let Some(session_id) = session_id {
             request = request.header("mcp-session-id", session_id);
+        }
+        // Required on every request after `initialize` since MCP 2025-06-18;
+        // without it a server assumes 2025-03-26 and may refuse the request.
+        if message.get("method").and_then(Value::as_str) != Some("initialize") {
+            request = request.header("mcp-protocol-version", self.protocol_version.clone());
         }
         let response = request
             .send()
@@ -1144,6 +1156,7 @@ mod tests {
         authorizations: Vec<String>,
         tenants: Vec<String>,
         session_ids: Vec<Option<String>>,
+        protocol_versions: Vec<Option<String>>,
     }
 
     async fn http_fixture(
@@ -1182,6 +1195,12 @@ mod tests {
                 state.session_ids.push(
                     headers
                         .get("mcp-session-id")
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned),
+                );
+                state.protocol_versions.push(
+                    headers
+                        .get("mcp-protocol-version")
                         .and_then(|value| value.to_str().ok())
                         .map(str::to_owned),
                 );
@@ -1344,6 +1363,16 @@ mod tests {
         assert!(state.session_ids[1..]
             .iter()
             .all(|value| value.as_deref() == Some("session-abc")));
+        // Likewise, only requests after `initialize` carry the negotiated
+        // protocol revision header.
+        assert_eq!(state.protocol_versions[0], None);
+        assert!(
+            state.protocol_versions[1..]
+                .iter()
+                .all(|value| value.as_deref() == Some(VERSION)),
+            "{:?}",
+            state.protocol_versions
+        );
     }
 
     #[tokio::test]
