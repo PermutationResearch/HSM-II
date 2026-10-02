@@ -1041,6 +1041,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/extensions/*/mcp-declarations"),
     MutationRoutePattern::template("/api/company/companies/*/extensions/*/contributions"),
     MutationRoutePattern::template("/api/company/companies/*/extensions/*/dev-links"),
+    MutationRoutePattern::template("/api/company/companies/*/extensions/*/capabilities"),
     MutationRoutePattern::template("/api/company/companies/*/extensions/*/health/crash"),
     // Controlled execution delegates to a backend-specific transaction that
     // re-takes the canonical task authority lock and revalidates the exact
