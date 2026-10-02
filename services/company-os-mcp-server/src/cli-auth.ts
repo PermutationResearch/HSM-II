@@ -198,8 +198,37 @@ export class LoopbackBrowserAuthorization implements BrowserAuthorization {
 export type CliLoginInput = {
   consoleUrl?: string;
   company?: string;
-  scopes?: string[];
+  /** Replace a live stored session instead of reporting it. */
+  force?: boolean;
 };
+
+/** What the stored credential says about this console and company before a login. */
+type LoginPreflight =
+  | { kind: "none" }
+  | { kind: "live"; status: Record<string, unknown> }
+  | { kind: "lapsed"; companySlug: string };
+
+/** What happened to a previously stored CLI session when a new one replaced it. */
+type PreviousSessionOutcome = "revoked" | "already_ended" | "revoke_failed";
+
+function parseSessionStatus(value: unknown): Record<string, unknown> {
+  if (!isRecord(value) || value.authenticated !== true) {
+    throw new Error("Company OS returned an invalid CLI session status");
+  }
+  const scopes = value.scopes;
+  if (!Array.isArray(scopes) || scopes.some((scope) => typeof scope !== "string")) {
+    throw new Error("Company OS returned invalid CLI session scopes");
+  }
+  return {
+    authenticated: true,
+    company_id: stringField(value, "company_id"),
+    company_slug: stringField(value, "company_slug"),
+    principal: stringField(value, "principal"),
+    scopes,
+    refresh_expires_at: stringField(value, "refresh_expires_at"),
+    credential_store: "os_keychain",
+  };
+}
 
 type TokenResponse = {
   token_type: "Bearer";
@@ -349,12 +378,93 @@ export class CompanyOsCliAuth {
     this.onDeviceCode = options.onDeviceCode ?? (() => {});
   }
 
+  /**
+   * Flow D: before opening a browser, ask the console whether the stored CLI
+   * session for this console and company is still live. Only the CLI holds
+   * the refresh credential, so only the CLI can answer this truthfully.
+   */
+  private async preflight(origin: string, company: string | undefined): Promise<LoginPreflight> {
+    const raw = await this.credentialStore.get();
+    if (!raw) return { kind: "none" };
+    let credential: RefreshEnvelope;
+    try {
+      credential = parseRefreshEnvelope(raw);
+    } catch {
+      return { kind: "none" };
+    }
+    if (credential.console_url !== origin) return { kind: "none" };
+    if (company && company !== credential.company_slug && company.toLowerCase() !== credential.company_id.toLowerCase()) {
+      return { kind: "none" };
+    }
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${origin}/api/cli-auth/session`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ company_id: credential.company_id, refresh_token: credential.refresh_token }),
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(`Company OS Console at ${origin} is unreachable; check that it is running and try again (${reason})`);
+    }
+    if (response.status === 401 || response.status === 403) return { kind: "lapsed", companySlug: credential.company_slug };
+    if (!response.ok) return { kind: "none" };
+    const text = await response.text();
+    if (text.length > 256 * 1024) throw new Error("Company OS authentication response exceeded 256 KiB");
+    return { kind: "live", status: parseSessionStatus(text ? JSON.parse(text) : {}) };
+  }
+
+  /**
+   * Store a newly granted session. A different session already in the
+   * keychain would otherwise be dropped while it stays live on its console
+   * until expiry, so it is revoked first (best effort) and the outcome is
+   * reported. The new session is stored even if that revoke fails.
+   */
+  private async storeReplacingPrevious(envelope: RefreshEnvelope): Promise<PreviousSessionOutcome | undefined> {
+    const raw = await this.credentialStore.get();
+    let previous: RefreshEnvelope | undefined;
+    try {
+      previous = raw ? parseRefreshEnvelope(raw) : undefined;
+    } catch {
+      previous = undefined;
+    }
+    let outcome: PreviousSessionOutcome | undefined;
+    if (previous && previous.session_id !== envelope.session_id) {
+      try {
+        const response = await this.fetchImpl(`${previous.console_url}/api/cli-auth/revoke`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ company_id: previous.company_id, refresh_token: previous.refresh_token }),
+          redirect: "error",
+          signal: AbortSignal.timeout(30_000),
+        });
+        outcome = response.ok ? "revoked" : response.status === 401 || response.status === 403 ? "already_ended" : "revoke_failed";
+      } catch {
+        outcome = "revoke_failed";
+      }
+    }
+    await this.credentialStore.set(JSON.stringify(envelope));
+    return outcome;
+  }
+
+  private alreadySignedIn(status: Record<string, unknown>): Record<string, unknown> {
+    return {
+      ...status,
+      already_signed_in: true,
+      message: `Already signed in to ${String(status.company_slug)} until ${String(status.refresh_expires_at)}. Use 'companyos logout' to end this session, or 'companyos login --force' to replace it.`,
+    };
+  }
+
   async login(input: CliLoginInput = {}): Promise<Record<string, unknown>> {
     const origin = consoleOrigin(input.consoleUrl);
+    const preflight = input.force ? { kind: "none" as const } : await this.preflight(origin, input.company);
+    if (preflight.kind === "live") return this.alreadySignedIn(preflight.status);
     const verifier = randomBase64Url();
     const challenge = createHash("sha256").update(verifier).digest("base64url");
     const state = randomBase64Url();
-    const scopes = input.scopes ?? [...DEFAULT_CLI_SCOPES];
+    const scopes = [...DEFAULT_CLI_SCOPES];
     const authorization = new URL("/cli/authorize", origin);
     authorization.searchParams.set("client_id", "companyos-cli");
     authorization.searchParams.set("response_type", "code");
@@ -363,6 +473,8 @@ export class CompanyOsCliAuth {
     authorization.searchParams.set("state", state);
     authorization.searchParams.set("scopes", scopes.join(" "));
     if (input.company) authorization.searchParams.set("company", input.company);
+    // A display hint only; the console never treats it as authority.
+    if (preflight.kind === "lapsed") authorization.searchParams.set("reason", "lapsed");
 
     const code = await this.browserAuthorization.authorize(authorization.toString(), state);
     const token = parseTokenResponse(await jsonRequest(this.fetchImpl, `${origin}/api/cli-auth/token`, {
@@ -382,7 +494,7 @@ export class CompanyOsCliAuth {
       refresh_token: token.refresh_token,
       refresh_expires_at: token.refresh_expires_at,
     };
-    await this.credentialStore.set(JSON.stringify(envelope));
+    const previousSession = await this.storeReplacingPrevious(envelope);
     return {
       authenticated: true,
       company_id: token.company_id,
@@ -392,12 +504,15 @@ export class CompanyOsCliAuth {
       access_expires_in: token.expires_in,
       refresh_expires_at: token.refresh_expires_at,
       credential_store: "os_keychain",
+      ...(previousSession ? { previous_session: previousSession } : {}),
     };
   }
 
   async loginDevice(input: CliLoginInput = {}): Promise<Record<string, unknown>> {
     const origin = consoleOrigin(input.consoleUrl);
-    const requestedScopes = input.scopes ?? [...DEFAULT_CLI_SCOPES];
+    const preflight = input.force ? { kind: "none" as const } : await this.preflight(origin, input.company);
+    if (preflight.kind === "live") return this.alreadySignedIn(preflight.status);
+    const requestedScopes = [...DEFAULT_CLI_SCOPES];
     const started = await jsonRequest(this.fetchImpl, `${origin}/api/cli-auth/device`, {
       client_id: "companyos-cli",
       company: input.company,
@@ -453,7 +568,7 @@ export class CompanyOsCliAuth {
       refresh_token: token.refresh_token,
       refresh_expires_at: token.refresh_expires_at,
     };
-    await this.credentialStore.set(JSON.stringify(envelope));
+    const previousSession = await this.storeReplacingPrevious(envelope);
     return {
       authenticated: true,
       company_id: token.company_id,
@@ -463,6 +578,7 @@ export class CompanyOsCliAuth {
       access_expires_in: token.expires_in,
       refresh_expires_at: token.refresh_expires_at,
       credential_store: "os_keychain",
+      ...(previousSession ? { previous_session: previousSession } : {}),
     };
   }
 
@@ -470,26 +586,10 @@ export class CompanyOsCliAuth {
     const raw = await this.credentialStore.get();
     if (!raw) return { authenticated: false, credential_store: "os_keychain" };
     const credential = parseRefreshEnvelope(raw);
-    const value = await jsonRequest(this.fetchImpl, `${credential.console_url}/api/cli-auth/session`, {
+    return parseSessionStatus(await jsonRequest(this.fetchImpl, `${credential.console_url}/api/cli-auth/session`, {
       company_id: credential.company_id,
       refresh_token: credential.refresh_token,
-    });
-    if (!isRecord(value) || value.authenticated !== true) {
-      throw new Error("Company OS returned an invalid CLI session status");
-    }
-    const scopes = value.scopes;
-    if (!Array.isArray(scopes) || scopes.some((scope) => typeof scope !== "string")) {
-      throw new Error("Company OS returned invalid CLI session scopes");
-    }
-    return {
-      authenticated: true,
-      company_id: stringField(value, "company_id"),
-      company_slug: stringField(value, "company_slug"),
-      principal: stringField(value, "principal"),
-      scopes,
-      refresh_expires_at: stringField(value, "refresh_expires_at"),
-      credential_store: "os_keychain",
-    };
+    }));
   }
 
   async logout(): Promise<Record<string, unknown>> {

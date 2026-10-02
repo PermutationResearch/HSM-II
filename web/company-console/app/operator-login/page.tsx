@@ -15,7 +15,9 @@ export default function OperatorLoginPage() {
 
   function destinationAfterSignIn(): string {
     const candidate = new URLSearchParams(window.location.search).get("next") ?? "";
-    return candidate.startsWith("/workspace/") && !candidate.startsWith("//")
+    const allowed = candidate.startsWith("/workspace/")
+      || /^\/cli\/(authorize|device)(\?|$)/.test(candidate);
+    return allowed && !candidate.startsWith("//")
       ? candidate
       : "/workspace/start";
   }

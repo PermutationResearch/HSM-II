@@ -39,6 +39,7 @@ function isBrokerOnlyPath(pathSegments: string[]): boolean {
   return BROKER_ONLY_PATHS.has(joined)
     || joined.endsWith("/human-access/principal-exchange")
     || joined.endsWith("/human-access/adopt-owner-device")
+    || joined.endsWith("/human-access/cli-grants")
     || joined.endsWith("/human-access/proxy-refusals");
 }
 

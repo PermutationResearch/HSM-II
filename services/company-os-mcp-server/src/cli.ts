@@ -29,7 +29,7 @@ export type CompanyOsCliCommand =
       kind: "login";
       consoleUrl?: string;
       company?: string;
-      scopes?: string[];
+      force: boolean;
       device: boolean;
       openBrowser: boolean;
     }
@@ -221,7 +221,7 @@ export type CompanyOsCliCommand =
       dryRun?: true;
     };
 
-const BOOLEAN_OPTIONS = new Set(["confirm", "device", "dry-run", "follow", "help", "latest-only", "no-start", "no-open", "open", "quiet", "resume-if-stale", "table", "watch"]);
+const BOOLEAN_OPTIONS = new Set(["confirm", "device", "dry-run", "follow", "force", "help", "latest-only", "no-start", "no-open", "open", "quiet", "resume-if-stale", "table", "watch"]);
 
 function usageError(message: string): Error {
   return new Error(`${message}\n\n${helpText()}`);
@@ -292,16 +292,6 @@ function positionalCount(positionals: string[], count: number, command: string):
   }
 }
 
-function scopes(values: StringFlags): string[] | undefined {
-  const raw = optional(values, "scopes");
-  if (!raw) return undefined;
-  const parsed = raw.split(",").map((scope) => scope.trim()).filter(Boolean);
-  if (parsed.length === 0 || parsed.length > 18 || parsed.some((scope) => !/^[a-z][a-z0-9_]*:[a-z][a-z0-9_]*$/.test(scope))) {
-    throw usageError("--scopes must be a comma-separated list of bounded Company OS scopes");
-  }
-  return [...new Set(parsed)];
-}
-
 function parseBranches(raw: string): Array<{ label: string; workspace_slug: string; budget_scope: string }> {
   if (raw.length > 16_000) throw usageError("--branches JSON is too large");
   let parsed: unknown;
@@ -349,13 +339,13 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
   const [rawCommand, ...rest] = argv;
   const command = rawCommand.replaceAll("_", "-").toLowerCase();
   if (command === "login") {
-    const parsed = parseFlags(rest, new Set(["console-url", "company", "scopes"]));
+    const parsed = parseFlags(rest, new Set(["console-url", "company"]));
     positionalCount(parsed.positionals, 0, command);
     return {
       kind: "login",
       consoleUrl: optional(parsed.values, "console-url"),
       company: optional(parsed.values, "company"),
-      scopes: scopes(parsed.values),
+      force: parsed.booleans.has("force"),
       device: parsed.booleans.has("device"),
       openBrowser: !parsed.booleans.has("no-open"),
     };
@@ -935,7 +925,7 @@ export async function executeCli(
   if (command.kind === "completions") return zshCompletionScript();
   const authService = auth ?? defaultCliAuth(command.kind === "login" ? command.openBrowser : true);
   if (command.kind === "login") {
-    const input = { consoleUrl: command.consoleUrl, company: command.company, scopes: command.scopes };
+    const input = { consoleUrl: command.consoleUrl, company: command.company, force: command.force };
     return command.device ? authService.loginDevice(input) : authService.login(input);
   }
   if (command.kind === "auth_status") return authService.status();
@@ -1311,7 +1301,7 @@ export function helpText(): string {
 
 Usage:
   company-os chat [--thread-id ID]          Chat with the authenticated Company OS host in this terminal.
-  company-os login [--console-url URL] [--company ID] [--scopes CSV] [--device] [--no-open]
+  company-os login [--console-url URL] [--company ID] [--force] [--device] [--no-open]
   company-os status
   company-os logout
   company-os company list
