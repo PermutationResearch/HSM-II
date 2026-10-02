@@ -31,8 +31,10 @@ const OUTBOUND_APPROVAL_TOOL: &str = "gateway_outbound_send";
 /// always does: the email control plane declares `send_requires_approval` and a
 /// sent email cannot be recalled. Other platforms follow their connector policy.
 fn outbound_requires_approval(platform: GatewayPlatform, policy: &Value) -> bool {
-    platform == GatewayPlatform::Email
-        || policy
+    matches!(
+        platform,
+        GatewayPlatform::Email | GatewayPlatform::Sms | GatewayPlatform::Phone | GatewayPlatform::Crm
+    ) || policy
             .get("send_requires_approval")
             .and_then(Value::as_bool)
             .unwrap_or(false)
@@ -76,6 +78,9 @@ pub enum GatewayPlatform {
     Discord,
     Slack,
     Email,
+    Sms,
+    Phone,
+    Crm,
     Browser,
     Web,
 }
@@ -87,6 +92,9 @@ impl GatewayPlatform {
             "discord" => Ok(Self::Discord),
             "slack" => Ok(Self::Slack),
             "email" | "mail" => Ok(Self::Email),
+            "sms" => Ok(Self::Sms),
+            "phone" | "call" => Ok(Self::Phone),
+            "crm" | "pipedrive" | "salesforce" => Ok(Self::Crm),
             "browser" => Ok(Self::Browser),
             "web" | "web_chat" => Ok(Self::Web),
             other => Err(format!("unsupported gateway platform {other:?}")),
@@ -99,6 +107,9 @@ impl GatewayPlatform {
             Self::Discord => "discord",
             Self::Slack => "slack",
             Self::Email => "email",
+            Self::Sms => "sms",
+            Self::Phone => "phone",
+            Self::Crm => "crm",
             Self::Browser => "browser",
             Self::Web => "web",
         }
@@ -110,6 +121,9 @@ impl GatewayPlatform {
             Self::Discord => "Discord",
             Self::Slack => "Slack",
             Self::Email => "Email",
+            Self::Sms => "SMS",
+            Self::Phone => "Phone",
+            Self::Crm => "CRM",
             Self::Browser => "Browser",
             Self::Web => "Web",
         }
