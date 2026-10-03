@@ -23,7 +23,8 @@ session expires, is revoked, or changes company, it refuses further calls.
 
 This profile exposes only selected read tools. It cannot create or mutate
 Company OS state. `--agent-dir PATH` targets another OMP agent directory. A
-failed host or CLI check leaves the profile untouched.
+failed host, CLI, or MCP probe leaves the profile untouched. A doctor failure
+reports an error after writing the profile.
 
 ## Governed work
 
