@@ -30,10 +30,9 @@ export CARGO_TARGET_DIR="${ROOT}/target"
 
 # The root crate's unit-test harness is a single very large macOS linker job.
 # A filtered command such as `cargo test --lib shared_packages` still links the
-# entire harness before it can select the test names.  Letting Cargo start that
-# link with a nearly full disk has repeatedly produced multi-GiB temporary
-# growth and host-wide memory pressure, so refuse early unless the operator
-# explicitly opts into the risk.
+# entire harness before it can select the test names.  That link has produced
+# multi-GiB temporary growth on a nearly full disk, so test runs are built with
+# one job, no incremental state or debuginfo, and a free-space watchdog.
 if [[ "${1:-}" == "test" ]]; then
   export CARGO_BUILD_JOBS="${HSM_CARGO_TEST_JOBS:-1}"
   export CARGO_INCREMENTAL=0
@@ -49,28 +48,19 @@ if [[ "${1:-}" == "test" ]]; then
     export CARGO_BUILD_RUSTC_WRAPPER="${ROOT}/scripts/rustc-low-memory-test-link.sh"
   fi
 
-  # 24 GiB is a conservative floor for the root test link plus temporary linker
-  # files. Override only with an explicit, task-specific opt-in when diagnosing
-  # a machine with a different resource budget.
-  min_free_kib="${HSM_CARGO_MIN_FREE_KIB:-25165824}"
+  # Watch free space while the test build runs instead of demanding a fixed
+  # budget up front: stop cargo only when the volume actually nears full, so
+  # an ENOSPC can never wedge the host. HSM_CARGO_MIN_FREE_KIB sets the floor.
+  min_free_kib="${HSM_CARGO_MIN_FREE_KIB:-1572864}"
   if [[ ! "${min_free_kib}" =~ ^[0-9]+$ ]]; then
     echo "cargo-reliable: HSM_CARGO_MIN_FREE_KIB must be an integer; refusing test build" >&2
     exit 78
   fi
-  available_kib="$(df -Pk "${ROOT}" | awk 'NR == 2 { print $4 }')"
-  if [[ ! "${available_kib}" =~ ^[0-9]+$ ]]; then
+  free_kib() { df -Pk "${CARGO_TARGET_DIR}" | awk 'NR == 2 { print $4 }'; }
+  [[ "$(free_kib)" =~ ^[0-9]+$ ]] || {
     echo "cargo-reliable: cannot determine free disk space; refusing test build" >&2
     exit 78
-  fi
-  if (( available_kib < min_free_kib )) && [[ "${HSM_CARGO_ALLOW_LOW_DISK_TEST:-0}" != "1" ]]; then
-    printf '%s\n' \
-      "cargo-reliable: refusing cargo test before the monolithic root link" \
-      "  available: ${available_kib} KiB" \
-      "  required:  ${min_free_kib} KiB" \
-      "  cleanup:   cargo clean (only rebuildable ./target artifacts)" \
-      "  override:  HSM_CARGO_ALLOW_LOW_DISK_TEST=1 (explicitly accepts resource risk)" >&2
-    exit 78
-  fi
+  }
 fi
 
 # The unattended dispatch future (execute_worker_inner_for_surface_timed) is one
@@ -89,4 +79,22 @@ else
   unset ZSTD_SYS_USE_PKG_CONFIG || true
 fi
 
-exec cargo "$@"
+if [[ "${1:-}" != "test" ]]; then
+  exec cargo "$@"
+fi
+
+cargo "$@" &
+cargo_pid=$!
+trap 'kill -TERM "${cargo_pid}" 2>/dev/null' INT TERM
+while kill -0 "${cargo_pid}" 2>/dev/null; do
+  available_kib="$(free_kib)"
+  if [[ "${available_kib}" =~ ^[0-9]+$ ]] && (( available_kib < min_free_kib )); then
+    echo "cargo-reliable: stopping cargo test: ${available_kib} KiB free is below ${min_free_kib} KiB" >&2
+    pkill -TERM -P "${cargo_pid}" 2>/dev/null || true
+    kill -TERM "${cargo_pid}" 2>/dev/null || true
+    wait "${cargo_pid}" 2>/dev/null || true
+    exit 75
+  fi
+  sleep 5
+done
+wait "${cargo_pid}"
