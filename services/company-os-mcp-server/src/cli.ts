@@ -25,7 +25,7 @@ type StringFlags = Record<string, string | undefined>;
 type OperatorUtility = "doctor" | "status" | "usage" | "cost" | "mcp" | "context" | "stats";
 
 export type CompanyOsCliCommand =
-  | { kind: "help" }
+  | { kind: "help"; topic?: "mcp" }
   | { kind: "chat"; threadId?: string }
   | {
       kind: "login";
@@ -338,9 +338,13 @@ function holdDuration(values: StringFlags): number | undefined {
 }
 
 export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
-  if (argv.length === 0 || argv[0] === "help" || argv[0] === "--help") return { kind: "help" };
+  if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h") return { kind: "help" };
+  if (argv[0] === "help") return { kind: "help", ...(argv[1] === "mcp" ? { topic: "mcp" as const } : {}) };
   const [rawCommand, ...rest] = argv;
   const command = rawCommand.replaceAll("_", "-").toLowerCase();
+  if (command === "mcp" && (rest.includes("--help") || rest.includes("-h") || rest[0] === "help")) {
+    return { kind: "help", topic: "mcp" };
+  }
   if (command === "login") {
     const parsed = parseFlags(rest, new Set(["console-url", "company"]));
     positionalCount(parsed.positionals, 0, command);
@@ -454,7 +458,21 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
     positionalCount(parsed.positionals, 0, command);
     return { kind: "utilities" };
   }
-  if (["doctor", "operator-status", "usage", "cost", "mcp", "context", "stats"].includes(command)) {
+  if (command === "mcp") {
+    const parsed = parseFlags(rest, new Set(["company-id"]));
+    positionalCount(parsed.positionals, 0, command);
+    if (parsed.booleans.size > 0) {
+      throw usageError(`mcp does not accept --${parsed.booleans.values().next().value}`);
+    }
+    return {
+      kind: "utility",
+      utility: "mcp",
+      companyId: optional(parsed.values, "company-id"),
+      runId: undefined,
+      limit: undefined,
+    };
+  }
+  if (["doctor", "operator-status", "usage", "cost", "context", "stats"].includes(command)) {
     const parsed = parseFlags(rest, new Set(["company-id", "run-id", "limit"]));
     positionalCount(parsed.positionals, 0, command);
     const utility = (command === "operator-status" ? "status" : command) as OperatorUtility;
@@ -930,7 +948,7 @@ export async function executeCli(
   client?: CompanyOsMcpClient,
   auth?: CliAuthService,
 ): Promise<unknown> {
-  if (command.kind === "help") return helpText();
+  if (command.kind === "help") return command.topic === "mcp" ? mcpHelpText() : helpText();
   if (command.kind === "completions") return zshCompletionScript();
   const authService = auth ?? defaultCliAuth(command.kind === "login" ? command.openBrowser : true);
   if (command.kind === "login") {
@@ -1306,6 +1324,33 @@ export async function runTaskAndWatch(
   );
 }
 
+function mcpHelpText(): string {
+  return `Company OS MCP connector inventory
+
+USAGE
+  companyos mcp [FLAGS]
+
+ARGUMENTS
+  None
+
+FLAGS
+  Option                         Description
+  --company-id=<UUID>            Company to inspect (defaults to the active CLI session)
+  --table                        Render connector rows as a table
+  --quiet                        Print connector IDs only
+  -h, --help                     Show this help and exit
+
+DESCRIPTION
+  Lists configured connectors, their status, declared capabilities/resources/prompts,
+  policy, and OAuth status. This read-only report does not invoke connector actions
+  or expose credentials. JSON is the default output; --table and --quiet only change
+  local presentation.
+
+EXAMPLES
+  companyos mcp
+  companyos mcp --company-id 00000000-0000-4000-8000-000000000001 --table`;
+}
+
 export function helpText(): string {
   return `Company OS operator CLI (server-authoritative JSON façade)
 
@@ -1328,7 +1373,8 @@ Usage:
   company-os vocabulary
   company-os utilities
   company-os doctor [--company-id ID] [--limit N]  # client preflight + authoritative server checks; exits nonzero on failure
-  company-os operator-status|usage|cost|mcp|stats [--company-id ID] [--limit N]
+  companyos mcp [--company-id UUID] [--table|--quiet] [--help]  # read-only MCP connector inventory
+  company-os operator-status|usage|cost|stats [--company-id ID] [--limit N]
   company-os context --run-id RUN_ID [--company-id ID]
   company-os memory search [QUERY] [--scope SCOPE] [--latest-only] [--artifact-type TYPE] [--company-id ID]
   company-os task list [--company-id ID] [--state STATE] [--agent REF] [--limit N] [--offset N]
