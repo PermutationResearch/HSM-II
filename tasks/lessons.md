@@ -1156,3 +1156,17 @@ the installed empty, typing and multiline states alongside the Home reference.
   same place.
 - **Verification:** `CHROME_EXECUTABLE='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' node website-clones/robinhoodtrenches-clone/tests/token-trail-browser.test.mjs`
   checks result order and visibility after opening the last ranking row.
+
+## 2026-10-02 — Company identity opens Home; models belong in chat
+
+- **Evidence:** the desktop's Model chat link inherited the Company OS work
+  draft and hid the OMP/Codex/Claude picker. A background Console session
+  refresh also replaced a working desktop company with a binding that returned
+  401 on the desktop principal-session route.
+- **Guardrail:** admit a verified company to Home without waiting for model or
+  proof setup. Open Model chat with provider choices visible immediately. A
+  browser refresh may renew only the same verified desktop company; a switch
+  must verify the exact desktop principal binding before replacing it.
+- **Verification:** build the desktop, inspect Home → Model chat → model picker
+  in the installed app, then reload the Console and confirm the active desktop
+  company remains the same.
