@@ -53,6 +53,14 @@ function taskNeedsApproval(task: HsmTaskRow): boolean {
   return task.requires_human === true || task.decision_mode === "admin_required" || task.state === "waiting_admin";
 }
 
+function attentionActionLabel(task: HsmTaskRow): string {
+  if (!task.run?.run_id) return taskNeedsApproval(task) || isBlockedTask(task) ? "Review task" : "Open task";
+  if (taskNeedsApproval(task)) return "Review request";
+  if (isBlockedTask(task)) return "Inspect run";
+  if (isRunningTask(task)) return "Open activity";
+  return "Open run";
+}
+
 function taskAttentionHref(task: HsmTaskRow): string {
   const id = encodeURIComponent(task.id);
   if (taskNeedsApproval(task)) return `/workspace/approvals?focus=${id}`;
@@ -327,12 +335,16 @@ export default function WorkspaceDashboardPage() {
                       href={companyScopedRunHref(companySlug, task.run.run_id)}
                       className={cn("whitespace-nowrap rounded border px-2 py-1 font-mono text-[10px] uppercase transition-colors hover:border-primary/40 hover:text-primary", taskTone(task))}
                     >
-                      Open run
+                      {attentionActionLabel(task)}
                     </Link>
                   ) : (
-                    <span className={cn("rounded border px-2 py-1 font-mono text-[10px] uppercase", taskTone(task))}>
-                      {task.requires_human ? "approval" : task.state}
-                    </span>
+                    <Link
+                      href={taskAttentionHref(task)}
+                      onClick={() => setPropertiesSelection({ kind: "task", id: task.id, title: task.title })}
+                      className={cn("whitespace-nowrap rounded border px-2 py-1 font-mono text-[10px] uppercase transition-colors hover:border-primary/40 hover:text-primary", taskTone(task))}
+                    >
+                      {attentionActionLabel(task)}
+                    </Link>
                   )}
                 </div>
               ))}
