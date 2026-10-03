@@ -7,7 +7,7 @@
 //! metadata patch.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub const HOST_MODEL_BINDING_SCHEMA_V1: &str = "hsm.company_os.host_model_binding.v1";
 pub const HOST_MODEL_BINDING_META_KEY: &str = "host_model_binding";

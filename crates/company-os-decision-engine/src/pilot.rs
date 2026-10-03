@@ -799,9 +799,11 @@ pub fn handle(params: &Value) -> Result<Value, String> {
             state
         }
         "scorecard" => field::<PilotState>(params, "state")?,
-        other => return Err(format!(
+        other => {
+            return Err(format!(
             "unsupported pilot_action `{other}`; use start, record_action, observe, or scorecard"
-        )),
+        ))
+        }
     };
     let scorecard = scorecard(&state)?;
     let mut response = json!({

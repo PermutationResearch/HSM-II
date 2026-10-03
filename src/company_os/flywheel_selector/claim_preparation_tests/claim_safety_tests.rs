@@ -168,7 +168,7 @@ async fn concurrent_two_task_claim_offers_reserve_one_company_slot(pool: PgPool)
 async fn eligibility_evaluation_has_no_outbox_or_refusal_effects(pool: PgPool) {
     use crate::company_os::bead_correlation::link_bead_to_task;
     use crate::company_os::claim_preparation::{
-        evaluate_claim_eligibility_tx, ClaimEligibilityRequest, ClaimPreparationError,
+        ClaimEligibilityRequest, ClaimPreparationError, evaluate_claim_eligibility_tx,
     };
     use crate::company_os::work_package_governance::hash_principal_token;
 
@@ -612,7 +612,7 @@ async fn token_expiring_after_eligibility_cannot_create_outbox_effect(pool: PgPo
 #[sqlx::test(migrations = "./migrations")]
 async fn expired_offer_deadline_cannot_create_outbox_effect(pool: PgPool) {
     use crate::company_os::claim_preparation::{
-        prepare_claim_tx, ClaimPreparationError, ClaimPreparationRequest,
+        ClaimPreparationError, ClaimPreparationRequest, prepare_claim_tx,
     };
 
     let token = "hsmp_expired_offer_fence";
@@ -660,7 +660,7 @@ async fn expired_offer_deadline_cannot_create_outbox_effect(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn deadline_crossing_at_database_insert_is_refused_without_orphan_receipt(pool: PgPool) {
     use crate::company_os::claim_preparation::{
-        prepare_claim_tx, ClaimPreparationError, ClaimPreparationRequest,
+        ClaimPreparationError, ClaimPreparationRequest, prepare_claim_tx,
     };
 
     let token = "hsmp_database_deadline_fence";
@@ -758,7 +758,7 @@ async fn deadline_crossing_at_database_insert_is_refused_without_orphan_receipt(
 
 #[sqlx::test(migrations = "./migrations")]
 async fn successful_offer_effect_uses_wall_clock_creation_time(pool: PgPool) {
-    use crate::company_os::claim_preparation::{prepare_claim_tx, ClaimPreparationRequest};
+    use crate::company_os::claim_preparation::{ClaimPreparationRequest, prepare_claim_tx};
 
     let token = "hsmp_wall_clock_offer_fence";
     let bead_id = "hsm-wall-clock-offer-fence";

@@ -363,7 +363,10 @@ fn every_critical_marker_maps_to_a_default_pinned_gate_kind() {
         let name = serde_json::to_value(kind).unwrap();
         let gate: GateMarkerKind = serde_json::from_value(name.clone())
             .unwrap_or_else(|_| panic!("{name} has no GateMarkerKind"));
-        assert!(pinned.contains(&gate), "{name} is critical but not pinned by default");
+        assert!(
+            pinned.contains(&gate),
+            "{name} is critical but not pinned by default"
+        );
     }
 }
 

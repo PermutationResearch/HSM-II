@@ -94,9 +94,11 @@ async fn direct_outbox_insert_cannot_fabricate_applied_evidence(pool: PgPool) {
     .execute(&pool)
     .await
     .expect_err("database boundary must refuse a pre-settled operation insert");
-    assert!(fabricated
-        .to_string()
-        .contains("must start prepared without resolution evidence"));
+    assert!(
+        fabricated
+            .to_string()
+            .contains("must start prepared without resolution evidence")
+    );
     sqlx::query("UPDATE company_bead_outbox_operations SET status='executing' WHERE id=$1")
         .bind(prepared.id)
         .execute(&pool)
@@ -116,9 +118,11 @@ async fn direct_outbox_insert_cannot_fabricate_applied_evidence(pool: PgPool) {
     .execute(&pool)
     .await
     .expect_err("database boundary must refuse settlement without an execution result");
-    assert!(fabricated_transition
-        .to_string()
-        .contains("requires an exact immutable execution result"));
+    assert!(
+        fabricated_transition
+            .to_string()
+            .contains("requires an exact immutable execution result")
+    );
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM company_bead_outbox_operations WHERE company_id=$1",
     )

@@ -5,16 +5,16 @@
 use std::{collections::BTreeSet, sync::OnceLock};
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::HeaderMap,
     http::StatusCode,
     routing::{get, post},
-    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{types::Json as SqlxJson, Postgres, Transaction};
+use sqlx::{Postgres, Transaction, types::Json as SqlxJson};
 use uuid::Uuid;
 use webauthn_rs::prelude::PublicKeyCredential;
 
@@ -1475,9 +1475,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["dsh-tool-calculator"]
         );
-        assert!(matches
-            .iter()
-            .all(|entry| entry.status == "native_equivalent"));
+        assert!(
+            matches
+                .iter()
+                .all(|entry| entry.status == "native_equivalent")
+        );
         assert!(
             catalog
                 .entries

@@ -51,7 +51,7 @@ fn apple_clonefile_probe_degrades_only_for_unsupported_filesystems() {
 
 #[test]
 fn workspace_clone_capacity_policy_enforces_its_low_water_floor() {
-    use super::capacity::{ensure_workspace_clone_capacity, WorkspaceCloneCapacityPhase};
+    use super::capacity::{WorkspaceCloneCapacityPhase, ensure_workspace_clone_capacity};
 
     ensure_workspace_clone_capacity(
         256 * 1024 * 1024,
@@ -1507,10 +1507,12 @@ async fn apply_without_a_recorded_divergence_never_touches_the_filesystem(pool: 
         std::fs::read_to_string(parent_root.join("file.txt")).unwrap(),
         "parent-content\n"
     );
-    assert!(!vault
-        .published_root()
-        .join(format!(".reconcile-{}", scope.parent_slug))
-        .exists());
+    assert!(
+        !vault
+            .published_root()
+            .join(format!(".reconcile-{}", scope.parent_slug))
+            .exists()
+    );
     let state: String = sqlx::query_scalar(
         "SELECT state FROM company_vcs_broker_workspace_clones
           WHERE company_id=$1 AND clone_workspace_slug=$2",

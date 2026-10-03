@@ -3,12 +3,12 @@
 //! `GET /api/company/companies/:company_id/runtime/console`
 
 use axum::{
+    Json, Router,
     extract::{Path, State},
     http::StatusCode,
     routing::get,
-    Json, Router,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;

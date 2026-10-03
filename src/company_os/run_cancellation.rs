@@ -213,7 +213,7 @@ pub(crate) fn deliver_live_cancel(company_id: Uuid, run_ids: &[Uuid]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{request_cancel_tx, LiveRunSelector};
+    use super::{LiveRunSelector, request_cancel_tx};
     use sqlx::PgPool;
     use uuid::Uuid;
 
@@ -312,7 +312,10 @@ mod tests {
         let mut expected = vec![parent_run, child_run];
         expected.sort_unstable();
         assert_eq!(stamped, expected, "parent and its bound child are stamped");
-        assert!(cancel_requested(&pool, child_run).await, "child run carries the parent's cancel");
+        assert!(
+            cancel_requested(&pool, child_run).await,
+            "child run carries the parent's cancel"
+        );
         assert!(
             !cancel_requested(&pool, unrelated_run).await,
             "a run outside the tree is untouched"

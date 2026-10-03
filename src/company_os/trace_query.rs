@@ -5,14 +5,14 @@
 //! boundary before any caller-supplied pipeline stages.
 
 use axum::{
+    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
-    Json, Router,
 };
 use reqwest::redirect::Policy as RedirectPolicy;
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -389,12 +389,14 @@ mod tests {
 
     #[test]
     fn compiler_refuses_multiple_or_multiline_statements() {
-        assert!(compile_trace_query(
-            company_id(),
-            "source=otel-v1-apm-span-*; source=other-*",
-            None
-        )
-        .is_err());
+        assert!(
+            compile_trace_query(
+                company_id(),
+                "source=otel-v1-apm-span-*; source=other-*",
+                None
+            )
+            .is_err()
+        );
         assert!(
             compile_trace_query(company_id(), "source=otel-v1-apm-span-*\n| head 1", None).is_err()
         );

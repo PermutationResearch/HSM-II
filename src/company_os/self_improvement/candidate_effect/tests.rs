@@ -1,7 +1,7 @@
 use super::*;
 use std::sync::{Arc, Mutex};
 
-use axum::{routing::post, Json, Router};
+use axum::{Json, Router, routing::post};
 use serde_json::json;
 use tokio::net::TcpListener;
 use uuid::Uuid;

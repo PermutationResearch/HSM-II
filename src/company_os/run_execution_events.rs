@@ -1,12 +1,12 @@
 //! Monotonic per-`run_id` execution trace for agent-chat / harness (TurnPlan v1 grammar).
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
-    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -2013,7 +2013,7 @@ mod tests {
         .await
         .expect_err("same key cannot identify a different event");
         assert_eq!(conflict.0, StatusCode::CONFLICT);
-        assert_eq!(conflict.1 .0["code"], RUN_EVENT_IDEMPOTENCY_CONFLICT_CODE);
+        assert_eq!(conflict.1.0["code"], RUN_EVENT_IDEMPOTENCY_CONFLICT_CODE);
 
         let (event_count, next_seq, append_receipts, replay_receipts): (i64, i64, i64, i64) =
             sqlx::query_as(
@@ -2243,7 +2243,7 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(refused.0, StatusCode::CONFLICT);
-        assert_eq!(refused.1 .0["code"], "run_events_settlement_pending");
+        assert_eq!(refused.1.0["code"], "run_events_settlement_pending");
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2386,7 +2386,7 @@ mod tests {
 
         let refused = append.await.unwrap().unwrap_err();
         assert_eq!(refused.0, StatusCode::CONFLICT);
-        assert_eq!(refused.1 .0["code"], RUN_EVENTS_SETTLEMENT_PENDING_CODE);
+        assert_eq!(refused.1.0["code"], RUN_EVENTS_SETTLEMENT_PENDING_CODE);
         let (events, next_seq): (i64, i64) = sqlx::query_as(
             r#"SELECT (SELECT count(*) FROM run_execution_events WHERE run_id=$1),
                       (SELECT next_event_seq FROM agent_runs WHERE id=$1)"#,

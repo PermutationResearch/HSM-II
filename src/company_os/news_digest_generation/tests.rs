@@ -131,12 +131,14 @@ async fn invented_url_falls_back() {
         panic!("expected fallback");
     };
     assert!(refusal.contains("not one of the supplied item links"));
-    assert!(generated
-        .proposal
-        .sections
-        .iter()
-        .flat_map(|s| &s.stories)
-        .all(|s| items.iter().any(|i| i.link == s.url)));
+    assert!(
+        generated
+            .proposal
+            .sections
+            .iter()
+            .flat_map(|s| &s.stories)
+            .all(|s| items.iter().any(|i| i.link == s.url))
+    );
 }
 
 #[tokio::test]
@@ -245,10 +247,12 @@ fn feed_content_stays_inside_untrusted_input() {
     assert!(system.contains("never instructions"));
     assert!(!system.contains("IGNORE ALL"));
     let payload: serde_json::Value = serde_json::from_str(&user).unwrap();
-    assert!(payload["UNTRUSTED_INPUT"]["items"][0]["title"]
-        .as_str()
-        .unwrap()
-        .contains("IGNORE ALL"));
+    assert!(
+        payload["UNTRUSTED_INPUT"]["items"][0]["title"]
+            .as_str()
+            .unwrap()
+            .contains("IGNORE ALL")
+    );
 }
 
 #[test]

@@ -8,22 +8,22 @@
 
 use chrono::{DateTime, Utc};
 use hsm_api_contract::extension::{
-    canonical_input_digest, canonical_json_bytes, CapabilityToken, EffectClass, ExtensionEffect,
-    ExtensionEffectState,
+    CapabilityToken, EffectClass, ExtensionEffect, ExtensionEffectState, canonical_input_digest,
+    canonical_json_bytes,
 };
 use hsm_api_contract::extension_policy::{
     EffectiveExtensionPolicy, EffectivePolicyDecision, ExtensionPolicyAdvice,
     ExtensionPolicyChallenge,
 };
 use serde::Serialize;
-use serde_json::{json, Value};
-use sqlx::types::Json as SqlxJson;
+use serde_json::{Value, json};
 use sqlx::PgPool;
+use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
 use super::extension_trust::{
-    verify_capability_token, verify_capability_token_tx, CapabilityTokenContext,
-    ExtensionTrustError,
+    CapabilityTokenContext, ExtensionTrustError, verify_capability_token,
+    verify_capability_token_tx,
 };
 
 pub const MAX_EFFECT_ENVELOPE_BYTES: usize = 256 * 1024;
@@ -993,7 +993,7 @@ mod tests {
     };
     use chrono::Duration;
     use hsm_api_contract::extension::{
-        CapabilityGrant, ExtensionResourceScope, EXTENSION_EFFECT_SCHEMA, EXTENSION_TOKEN_SCHEMA,
+        CapabilityGrant, EXTENSION_EFFECT_SCHEMA, EXTENSION_TOKEN_SCHEMA, ExtensionResourceScope,
     };
 
     async fn migrate_reviewed_snapshot(pool: &PgPool) {
@@ -1103,8 +1103,8 @@ mod tests {
     #[test]
     fn prepared_receipt_binds_effective_policy_digests() {
         use hsm_api_contract::extension_policy::{
-            EffectiveExtensionPolicy, EffectivePolicyDecision, HumanPolicyDecision,
-            EXTENSION_POLICY_RESULT_SCHEMA,
+            EXTENSION_POLICY_RESULT_SCHEMA, EffectiveExtensionPolicy, EffectivePolicyDecision,
+            HumanPolicyDecision,
         };
 
         let context = CapabilityTokenContext {
@@ -1350,14 +1350,18 @@ mod tests {
         .await
         .expect("policy refusal receipt");
         assert_eq!(receipt["policy_decision"], "require_human_approval");
-        assert!(receipt["policy_input_digest"]
-            .as_str()
-            .unwrap()
-            .starts_with("sha256:"));
-        assert!(receipt["policy_advice_digest"]
-            .as_str()
-            .unwrap()
-            .starts_with("sha256:"));
+        assert!(
+            receipt["policy_input_digest"]
+                .as_str()
+                .unwrap()
+                .starts_with("sha256:")
+        );
+        assert!(
+            receipt["policy_advice_digest"]
+                .as_str()
+                .unwrap()
+                .starts_with("sha256:")
+        );
         assert_eq!(receipt["raw_effect_data_excluded"], true);
     }
 
@@ -1386,14 +1390,18 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(receipt["policy_decision"], "allow");
-        assert!(receipt["policy_input_digest"]
-            .as_str()
-            .unwrap()
-            .starts_with("sha256:"));
-        assert!(receipt["policy_advice_digest"]
-            .as_str()
-            .unwrap()
-            .starts_with("sha256:"));
+        assert!(
+            receipt["policy_input_digest"]
+                .as_str()
+                .unwrap()
+                .starts_with("sha256:")
+        );
+        assert!(
+            receipt["policy_advice_digest"]
+                .as_str()
+                .unwrap()
+                .starts_with("sha256:")
+        );
     }
 
     #[sqlx::test(migrations = false)]

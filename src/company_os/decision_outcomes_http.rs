@@ -13,13 +13,13 @@ use company_os_core::decision_episode_store::{
     DecisionEpisodeStoreError, PostgresDecisionEpisodeRepository,
 };
 use company_os_core::decision_learning_consumer::PostgresDecisionLearningConsumer;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
 use super::decision_episodes_http::{
-    idempotency_key, learning_error, no_db, receipt, register_request, store_error, ApiError,
+    ApiError, idempotency_key, learning_error, no_db, receipt, register_request, store_error,
 };
 
 pub(crate) fn router() -> Router<ConsoleState> {

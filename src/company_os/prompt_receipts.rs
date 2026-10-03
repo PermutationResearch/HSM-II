@@ -552,9 +552,11 @@ mod tests {
             file("./agents//cto/AGENTS.md", b"second"),
         ])
         .unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("duplicate normalized instruction path"));
+        assert!(
+            error
+                .to_string()
+                .contains("duplicate normalized instruction path")
+        );
     }
 
     #[test]
@@ -586,19 +588,25 @@ mod tests {
     fn receipt_validation_fails_closed_on_prompt_or_component_mismatch() {
         let files = [file("AGENTS.md", b"rules")];
         let receipt = EffectivePromptReceipt::new("agent_chat", b"exact prompt", &files).unwrap();
-        assert!(receipt
-            .validate("agent_chat", b"changed prompt", &files)
-            .is_err());
-        assert!(receipt
-            .validate(
-                "agent_chat",
-                b"exact prompt",
-                &[file("AGENTS.md", b"changed rules")],
-            )
-            .is_err());
-        assert!(receipt
-            .validate("native_worker", b"exact prompt", &files)
-            .is_err());
+        assert!(
+            receipt
+                .validate("agent_chat", b"changed prompt", &files)
+                .is_err()
+        );
+        assert!(
+            receipt
+                .validate(
+                    "agent_chat",
+                    b"exact prompt",
+                    &[file("AGENTS.md", b"changed rules")],
+                )
+                .is_err()
+        );
+        assert!(
+            receipt
+                .validate("native_worker", b"exact prompt", &files)
+                .is_err()
+        );
     }
 
     #[test]
@@ -616,12 +624,16 @@ mod tests {
         receipt
             .validate_bound_prompt("native_worker", b"CORE\n\nCOMPANY")
             .expect("persisted component binding remains self-authenticating");
-        assert!(receipt
-            .validate_bound_prompt("native_worker", b"CORE\n\nCHANGED")
-            .is_err());
-        assert!(receipt
-            .validate_bound_prompt("agent_chat", b"CORE\n\nCOMPANY")
-            .is_err());
+        assert!(
+            receipt
+                .validate_bound_prompt("native_worker", b"CORE\n\nCHANGED")
+                .is_err()
+        );
+        assert!(
+            receipt
+                .validate_bound_prompt("agent_chat", b"CORE\n\nCOMPANY")
+                .is_err()
+        );
     }
 
     #[test]

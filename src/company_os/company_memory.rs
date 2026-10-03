@@ -1,17 +1,17 @@
 //! Company-scoped shared memory pool (`company_memory_entries`) and HTTP API.
 
 use axum::{
+    Json, Router,
     body::Body,
     extract::{Path, Query, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::Response,
     routing::{delete, get, post},
-    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use sqlx::{types::Json as SqlxJson, PgPool};
+use serde_json::{Value, json};
+use sqlx::{PgPool, types::Json as SqlxJson};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -19,14 +19,14 @@ use crate::console::ConsoleState;
 use super::adaptive_retrieval::RetrievalIntent;
 use super::company_memory_hybrid as hybrid;
 use super::memory_retrieval::{
-    artifact_type_from_tags, context_key_from_tags, normalize_artifact_type, RetrievalPath,
-    RetrievalSurface,
+    RetrievalPath, RetrievalSurface, artifact_type_from_tags, context_key_from_tags,
+    normalize_artifact_type,
 };
 use super::memory_summaries::derive_summary_l0_l1;
-use super::task_note_fence::{
-    render_untrusted_memory, MemoryProvenance, UNTRUSTED_MEMORY_PREAMBLE,
-};
 use super::no_db;
+use super::task_note_fence::{
+    MemoryProvenance, UNTRUSTED_MEMORY_PREAMBLE, render_untrusted_memory,
+};
 use super::work_package_governance::{
     delegation_enforced_tx, governance_context_tx, redact_secret_text, redact_value,
     resolve_principal_tx, with_governance,
@@ -209,7 +209,9 @@ async fn get_memory(
             Json(json!({ "error": "memory entry not found" })),
         ));
     };
-    let provenance = memory_review::metadata(pool, company_id, memory_id).await.map_err(db_err_json)?;
+    let provenance = memory_review::metadata(pool, company_id, memory_id)
+        .await
+        .map_err(db_err_json)?;
     Ok(Json(json!({ "entry": entry, "provenance": provenance })))
 }
 
@@ -384,7 +386,9 @@ async fn list_memory(
                     )
                 })?;
                 let evidence = memory_search_evidence(&matches);
-                let rows = memory_review::annotate_rows(pool,company_id,rows).await.map_err(db_err_json)?;
+                let rows = memory_review::annotate_rows(pool, company_id, rows)
+                    .await
+                    .map_err(db_err_json)?;
                 return Ok(Json(json!({
                     "entries": rows,
                     "evidence": evidence,
@@ -552,7 +556,9 @@ async fn list_memory(
             )
         })?;
 
-    let rows = memory_review::annotate_rows(pool,company_id,rows).await.map_err(db_err_json)?;
+    let rows = memory_review::annotate_rows(pool, company_id, rows)
+        .await
+        .map_err(db_err_json)?;
     Ok(Json(json!({ "entries": rows, "scope_filter": mode })))
 }
 
@@ -896,7 +902,7 @@ async fn create_memory(
         Some(actor.clone()),
     );
     req.project_id = body.project_id;
-    if memory_review::attested_human_assertion(&mut tx,company_id,&actor,&governance).await? {
+    if memory_review::attested_human_assertion(&mut tx, company_id, &actor, &governance).await? {
         req.admission = super::memory_arbitrator::MemoryWriteAdmission::AttestedHumanAssertion;
     }
     if let Some((entity_type, entity_id)) = entity {
@@ -911,14 +917,28 @@ async fn create_memory(
         super::memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
         super::memory_arbitrator::MemoryWriteTxOutcome::Denied { denial } => {
             if denial.receipt().action == super::memory_admission::AdmissionAction::Quarantine {
-                let candidate_id = super::memory_arbitrator::retain_memory_candidate_tx(&mut tx,&denial)
-                    .await.map_err(db_err_json)?;
-                write_memory_governance_receipt(&mut tx,company_id,&actor,"memory_candidate_retained",
-                    "memory_candidate",candidate_id,json!({"candidate_id":candidate_id}),&governance)
-                    .await.map_err(db_err_json)?;
+                let candidate_id =
+                    super::memory_arbitrator::retain_memory_candidate_tx(&mut tx, &denial)
+                        .await
+                        .map_err(db_err_json)?;
+                write_memory_governance_receipt(
+                    &mut tx,
+                    company_id,
+                    &actor,
+                    "memory_candidate_retained",
+                    "memory_candidate",
+                    candidate_id,
+                    json!({"candidate_id":candidate_id}),
+                    &governance,
+                )
+                .await
+                .map_err(db_err_json)?;
                 tx.commit().await.map_err(db_err_json)?;
-                return Ok((StatusCode::ACCEPTED,Json(json!({"candidate_id":candidate_id,
-                    "memory_id":null,"evidence_state":"candidate","governance":governance}))));
+                return Ok((
+                    StatusCode::ACCEPTED,
+                    Json(json!({"candidate_id":candidate_id,
+                    "memory_id":null,"evidence_state":"candidate","governance":governance})),
+                ));
             }
             let denial_error = denial.error();
             super::memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, denial)
@@ -980,7 +1000,9 @@ async fn create_memory(
 
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "entry": row, "governance": governance, "provenance":{"evidence_state":"asserted","revision":null} })),
+        Json(
+            json!({ "entry": row, "governance": governance, "provenance":{"evidence_state":"asserted","revision":null} }),
+        ),
     ))
 }
 
@@ -1033,7 +1055,8 @@ async fn patch_memory(
         body.actor.as_deref().unwrap_or("operator"),
     )
     .await?;
-    if let Err(error) = memory_review::refuse_committed_patch(&mut tx,company_id,memory_id).await {
+    if let Err(error) = memory_review::refuse_committed_patch(&mut tx, company_id, memory_id).await
+    {
         let _ = tx.rollback().await;
         // The refusal receipt must survive the refused mutation transaction.
         let _ = sqlx::query(
@@ -1044,11 +1067,15 @@ async fn patch_memory(
             .execute(pool).await;
         return Err(error);
     }
-    if !memory_review::attested_human_assertion(&mut tx,company_id,&actor,&governance).await? {
-        let candidate_id=match memory_review::retain_patch_candidate(&mut tx,company_id,memory_id,&actor,&body).await {
-            Ok(candidate_id)=>candidate_id,
-            Err(error)=>{
-                let _=tx.rollback().await;
+    if !memory_review::attested_human_assertion(&mut tx, company_id, &actor, &governance).await? {
+        let candidate_id = match memory_review::retain_patch_candidate(
+            &mut tx, company_id, memory_id, &actor, &body,
+        )
+        .await
+        {
+            Ok(candidate_id) => candidate_id,
+            Err(error) => {
+                let _ = tx.rollback().await;
                 let _=sqlx::query("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin)
                     VALUES($1,$2,'memory_patch_candidate_refused','memory',$3,$4,'warning','system')")
                     .bind(company_id).bind(&actor).bind(memory_id.to_string())
@@ -1057,11 +1084,22 @@ async fn patch_memory(
                 return Err(error);
             }
         };
-        write_memory_governance_receipt(&mut tx,company_id,&actor,"memory_patch_candidate_retained",
-            "memory_candidate",candidate_id,json!({"candidate_id":candidate_id,"target_memory_id":memory_id}),&governance)
-            .await.map_err(db_err_json)?;
+        write_memory_governance_receipt(
+            &mut tx,
+            company_id,
+            &actor,
+            "memory_patch_candidate_retained",
+            "memory_candidate",
+            candidate_id,
+            json!({"candidate_id":candidate_id,"target_memory_id":memory_id}),
+            &governance,
+        )
+        .await
+        .map_err(db_err_json)?;
         tx.commit().await.map_err(db_err_json)?;
-        return Ok(Json(json!({"candidate_id":candidate_id,"memory_id":null,"evidence_state":"candidate"})));
+        return Ok(Json(
+            json!({"candidate_id":candidate_id,"memory_id":null,"evidence_state":"candidate"}),
+        ));
     }
     let body_upd = body
         .body
@@ -1143,7 +1181,9 @@ async fn patch_memory(
             hybrid::embed_row_after_write(pool_e, mid, t, b).await;
         });
     }
-    Ok(Json(json!({ "entry": row, "provenance":{"evidence_state":"asserted","revision":null} })))
+    Ok(Json(
+        json!({ "entry": row, "provenance":{"evidence_state":"asserted","revision":null} }),
+    ))
 }
 
 /// Same as [`delete_memory`] for clients that cannot send `DELETE` through a proxy.
@@ -1166,7 +1206,7 @@ async fn delete_memory(
     let mut tx = pool.begin().await.map_err(db_err_json)?;
     let (actor, governance) =
         memory_mutation_guard_tx(&mut tx, company_id, &headers, "operator").await?;
-    memory_review::archive_committed(&mut tx,company_id,memory_id,&actor).await?;
+    memory_review::archive_committed(&mut tx, company_id, memory_id, &actor).await?;
     let deleted: Option<CompanyMemoryRow> = sqlx::query_as(
         r#"DELETE FROM company_memory_entries WHERE id=$1 AND company_id=$2
            RETURNING id, company_id, scope, company_agent_id, title, body, tags, source,
@@ -1980,9 +2020,11 @@ mod delegation_posture_tests {
 
         let mut tx = pool.begin().await.unwrap();
         let scoped = json!({ "delegation": { "mode": "scoped" } });
-        assert!(enforce_memory_delegation_tx(&mut tx, company_id, &scoped)
-            .await
-            .is_ok());
+        assert!(
+            enforce_memory_delegation_tx(&mut tx, company_id, &scoped)
+                .await
+                .is_ok()
+        );
         tx.rollback().await.unwrap();
     }
 }
@@ -2158,7 +2200,7 @@ mod governance_adoption_tests {
         );
         let secret = "aB3dE9fG2hJ8kL4mN7pQ1rS5tU0vW6xY";
         let headers = delegated_headers(&pool, company_id, "memory-governance-create").await;
-        memory_review::tests::attest_human(&pool,company_id).await;
+        memory_review::tests::attest_human(&pool, company_id).await;
 
         let created = create_memory(
             State(state),
@@ -2237,7 +2279,7 @@ mod governance_adoption_tests {
         );
         let secret = "sk_live_aB3dE9fG2hJ8kL4mN7pQ1rS5tU0vW6xY";
         let headers = delegated_headers(&pool, company_id, "memory-patch-governance").await;
-        memory_review::tests::attest_human(&pool,company_id).await;
+        memory_review::tests::attest_human(&pool, company_id).await;
         let response = patch_memory(
             State(state),
             Path((company_id, memory_id)),
@@ -2447,7 +2489,10 @@ mod governance_adoption_tests {
             .expect("matching memory delegation permits mutation")
             .1;
         assert_eq!(created["governance"]["delegation"]["mode"], "delegated");
-        assert_eq!(created["evidence_state"],"candidate","delegation cannot self-commit an agent claim");
+        assert_eq!(
+            created["evidence_state"], "candidate",
+            "delegation cannot self-commit an agent claim"
+        );
         let origin: String = sqlx::query_scalar(
             "SELECT origin FROM governance_events WHERE company_id=$1 AND action='memory_candidate_retained' ORDER BY created_at DESC LIMIT 1",
         )
@@ -2551,10 +2596,12 @@ mod shared_memory_fallback_tests {
         .await
         .expect("seed future row");
 
-        assert!(fetch_shared_memory_addon(&pool, company_id)
-            .await
-            .expect("fetch empty fallback")
-            .is_empty());
+        assert!(
+            fetch_shared_memory_addon(&pool, company_id)
+                .await
+                .expect("fetch empty fallback")
+                .is_empty()
+        );
     }
 }
 
@@ -2582,7 +2629,10 @@ mod memory_addon_render_tests {
         assert!(out.contains(UNTRUSTED_MEMORY_PREAMBLE), "{out}");
         assert!(out.contains("written_by=\"worker-1\""), "{out}");
         assert!(out.contains("writer_model=\"unrecorded\""), "{out}");
-        assert!(!out.contains("### "), "title must not render as a heading: {out}");
+        assert!(
+            !out.contains("### "),
+            "title must not render as a heading: {out}"
+        );
     }
 
     #[test]

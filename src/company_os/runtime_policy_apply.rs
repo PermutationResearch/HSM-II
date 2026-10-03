@@ -368,13 +368,10 @@ mod tests {
             "prompt_program": {"schema": "wrong", "layers": []}
         });
 
-        assert!(apply_runtime_policy_prompt_to_constitution(
-            Some(&policy),
-            "agent_chat",
-            "CORE",
-            4096,
-        )
-        .is_err());
+        assert!(
+            apply_runtime_policy_prompt_to_constitution(Some(&policy), "agent_chat", "CORE", 4096,)
+                .is_err()
+        );
     }
 
     #[test]

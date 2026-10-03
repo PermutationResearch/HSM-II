@@ -19,13 +19,13 @@
 //! `migrations/20260806150000__company_quality_ratchet.sql`.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;

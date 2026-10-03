@@ -2,8 +2,8 @@
 //! server-owned runtime composition plus narrower company/task/run evidence.
 
 use company_os_core::guardrail_contract::{
-    resolve_effective_guardrails, ContextThresholds, EffectiveGuardrailContract, GuardrailLayer,
-    GuardrailSourceRef, RunBudgetLimits, ToolDisposition,
+    ContextThresholds, EffectiveGuardrailContract, GuardrailLayer, GuardrailSourceRef,
+    RunBudgetLimits, ToolDisposition, resolve_effective_guardrails,
 };
 use hsm_api_contract::canonical_input_digest;
 use serde_json::Value;

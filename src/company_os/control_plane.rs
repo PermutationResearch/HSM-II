@@ -13,45 +13,45 @@ mod settlement_offers;
 mod status;
 
 use axum::{
+    Json, Router,
     extract::State,
     http::{HeaderMap, StatusCode},
     routing::post,
-    Json, Router,
 };
 use chrono::{Duration, Utc};
 use company_os_api::{
     control_plane::{
-        ActionInputContract, ActionOffer, AuthorityVersionVector, CommandEnvelope, CommandResult,
-        CommandStatus, ContentTrust, ContextProvenance, ContextSummary, ControlCommand,
-        ControlOperation, ControlQuery, ControlQueryResult, DenialReasonClass, EffectState,
-        FieldAuthority, FieldAuthorityRole, InstructionAuthority, OfferBinding, OmissionReason,
-        OperatingContext, OperationStatus, OutcomeReason, ProvenanceSource, QueryEnvelope,
-        QueryResultEnvelope, ResultOmission, RetryGuidance, SettlementRequest,
-        CONTROL_PROTOCOL_SCHEMA,
+        ActionInputContract, ActionOffer, AuthorityVersionVector, CONTROL_PROTOCOL_SCHEMA,
+        CommandEnvelope, CommandResult, CommandStatus, ContentTrust, ContextProvenance,
+        ContextSummary, ControlCommand, ControlOperation, ControlQuery, ControlQueryResult,
+        DenialReasonClass, EffectState, FieldAuthority, FieldAuthorityRole, InstructionAuthority,
+        OfferBinding, OmissionReason, OperatingContext, OperationStatus, OutcomeReason,
+        ProvenanceSource, QueryEnvelope, QueryResultEnvelope, ResultOmission, RetryGuidance,
+        SettlementRequest,
     },
     http::{COMPANY_CONTROL_V2_COMMAND_PATH, COMPANY_CONTROL_V2_QUERY_PATH},
 };
 use rand::RngCore;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{FromRow, Postgres, Transaction};
 use status::post_operation_status_query;
 use uuid::Uuid;
 
-use self::command_storage::{load_offer_tx, replay_tx, store_command_tx, StoredOffer};
+use self::command_storage::{StoredOffer, load_offer_tx, replay_tx, store_command_tx};
 use self::projection::{
-    lock_work_tx, project_locked_work_tx, version_roles_equal, LockedWork, Projection,
+    LockedWork, Projection, lock_work_tx, project_locked_work_tx, version_roles_equal,
 };
 use super::{
     claim_preparation::{
-        evaluate_claim_eligibility_tx, ClaimEligibilityRequest, ClaimPreparationError,
-        ClaimPreparationOutcome, ClaimPreparationRequest,
+        ClaimEligibilityRequest, ClaimPreparationError, ClaimPreparationOutcome,
+        ClaimPreparationRequest, evaluate_claim_eligibility_tx,
     },
     no_db,
     work_package_governance::{
-        precheck_company_agent_principal_tx, require_company_agent_principal_tx,
-        AuthenticatedCompanyAgent,
+        AuthenticatedCompanyAgent, precheck_company_agent_principal_tx,
+        require_company_agent_principal_tx,
     },
 };
 use crate::console::ConsoleState;

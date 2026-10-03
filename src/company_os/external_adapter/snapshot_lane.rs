@@ -1,7 +1,7 @@
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{dispatch_database_error, ExternalDispatchError};
+use super::{ExternalDispatchError, dispatch_database_error};
 
 /// Crossing into the external lane deliberately invalidates native or manual
 /// telemetry. The external runner does not own that dispatch identity, and

@@ -1,6 +1,6 @@
 use super::*;
 use crate::company_os::{
-    reading_diff::{compile_reading_diff, ReadingCompilerPolicy, ReadingPlanProposal},
+    reading_diff::{ReadingCompilerPolicy, ReadingPlanProposal, compile_reading_diff},
     review_intelligence::{load_projection_bound, tests::seed_artifact},
     review_manifest::parse_diff_manifest,
 };
@@ -116,17 +116,19 @@ async fn cache_is_exact_immutable_scoped_and_records_gateway_economics(pool: PgP
     );
 
     let changed = generation(&artifact, &manifest, "A different immutable plan");
-    assert!(persist_reading_generation(
-        &pool,
-        &artifact,
-        &first_projection,
-        &manifest,
-        &changed,
-        &receipt,
-    )
-    .await
-    .unwrap_err()
-    .contains("different immutable"));
+    assert!(
+        persist_reading_generation(
+            &pool,
+            &artifact,
+            &first_projection,
+            &manifest,
+            &changed,
+            &receipt,
+        )
+        .await
+        .unwrap_err()
+        .contains("different immutable")
+    );
 
     let second_projection = projection(&pool, &artifact, &"b".repeat(64)).await;
     let second = persist_reading_generation(
@@ -159,16 +161,18 @@ async fn cache_is_exact_immutable_scoped_and_records_gateway_economics(pool: PgP
     assert_eq!(stored.output_tokens, 87);
     assert_eq!(stored.gateway_receipt.0["ledger"], "llm_gateway_events");
     assert_eq!(stored.gateway_receipt.0["provider_finished"], true);
-    assert!(latest(
-        &pool,
-        Uuid::new_v4(),
-        artifact.task_id,
-        artifact.run_id,
-        artifact.id,
-    )
-    .await
-    .unwrap()
-    .is_none());
+    assert!(
+        latest(
+            &pool,
+            Uuid::new_v4(),
+            artifact.task_id,
+            artifact.run_id,
+            artifact.id,
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
 
     let immutable = sqlx::query(
         "UPDATE company_review_reading_diffs SET output_tokens=88 WHERE company_id=$1 AND id=$2",

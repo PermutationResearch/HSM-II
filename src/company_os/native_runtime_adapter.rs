@@ -16,8 +16,8 @@ use hsm_agent_runtime::{RuntimeSession, RuntimeSurface, RuntimeTerminal};
 use serde_json::json;
 
 use crate::company_os::research_workflow::CancellationToken as ResearchCancellationToken;
-use crate::personal::gateway::Message;
 use crate::personal::EnhancedPersonalAgent;
+use crate::personal::gateway::Message;
 use crate::runtime_control::{self, CompletionEvent};
 use crate::tools::company_os_tools::{with_company_research_cancellation, with_company_tool_scope};
 
@@ -444,8 +444,8 @@ mod tests {
     use super::*;
     use crate::personal::gateway::Platform;
     use chrono::Utc;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     struct ScriptedHandler {
         pending: bool,

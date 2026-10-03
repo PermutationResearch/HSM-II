@@ -3,9 +3,9 @@
 //! NIF contract: `dynamic_workflow_plan/2`, `dynamic_workflow_record/2`
 //! → `#[rustler::nif(schedule = "DirtyCpu")]` when BEAM path is enabled.
 
-use company_os_core::workflow_definition::{WorkflowDefinition, WORKFLOW_DEFINITION_SCHEMA_V2};
-use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
-use serde_json::{json, Value};
+use company_os_core::workflow_definition::{WORKFLOW_DEFINITION_SCHEMA_V2, WorkflowDefinition};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+use serde_json::{Value, json};
 
 const DYNAMIC_WORKFLOW_SCHEMA_V1: &str = "hsm.company_os.dynamic_workflow.v1";
 const WORKFLOW_PLAN_ARTIFACT_KIND: &str = "workflow_plan";
@@ -614,10 +614,12 @@ mod tests {
                     .expect("convert plan");
             let preview = WorkflowTreePreview::from_definition(&definition);
             assert_eq!(preview.kind(), WorkflowNodeKind::Sequence);
-            assert!(preview
-                .children()
-                .iter()
-                .all(|child| child.kind() == WorkflowNodeKind::Task));
+            assert!(
+                preview
+                    .children()
+                    .iter()
+                    .all(|child| child.kind() == WorkflowNodeKind::Task)
+            );
         }
     }
 

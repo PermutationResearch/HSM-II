@@ -12,18 +12,39 @@ use sqlx::PgPool;
 /// journal digests a row by `id`, so it needs a UUID `id` and a row that never
 /// changes after insert.
 const NOT_JOURNALED: &[(&str, &str)] = &[
-    ("company_agent_substrate_operation_events", "no uuid id column"),
-    ("company_business_reconciliation_events", "no uuid id column"),
+    (
+        "company_agent_substrate_operation_events",
+        "no uuid id column",
+    ),
+    (
+        "company_business_reconciliation_events",
+        "no uuid id column",
+    ),
     ("company_decision_episode_events", "no uuid id column"),
     ("company_extension_effect_events", "no uuid id column"),
-    ("company_extension_effect_policy_events", "no uuid id column"),
-    ("company_extension_provider_authority_events", "no uuid id column"),
-    ("company_extension_provider_policy_events", "no uuid id column"),
-    ("company_extension_tenant_rollout_events", "no uuid id column"),
+    (
+        "company_extension_effect_policy_events",
+        "no uuid id column",
+    ),
+    (
+        "company_extension_provider_authority_events",
+        "no uuid id column",
+    ),
+    (
+        "company_extension_provider_policy_events",
+        "no uuid id column",
+    ),
+    (
+        "company_extension_tenant_rollout_events",
+        "no uuid id column",
+    ),
     ("company_os_agent_file_lease_events", "no uuid id column"),
     ("company_os_region_events", "no uuid id column"),
     ("company_vcs_broker_publication_events", "no uuid id column"),
-    ("company_vcs_broker_workspace_clone_events", "no uuid id column"),
+    (
+        "company_vcs_broker_workspace_clone_events",
+        "no uuid id column",
+    ),
     ("company_vcs_rewind_events", "no uuid id column"),
     ("company_vcs_workspace_intent_events", "no uuid id column"),
     (

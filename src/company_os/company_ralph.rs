@@ -20,8 +20,8 @@
 use chrono::Utc;
 use uuid::Uuid;
 
-use crate::personal::gateway::{Message, Platform};
 use crate::personal::EnhancedPersonalAgent;
+use crate::personal::gateway::{Message, Platform};
 
 // ── Public types ───────────────────────────────────────────────────────────────
 

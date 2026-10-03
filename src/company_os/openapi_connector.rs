@@ -25,14 +25,14 @@
 //! | POST | `…/openapi/execute` | Execute any ingested operation (sandboxed HTTP) |
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -713,7 +713,9 @@ pub(super) async fn execute_prepared_governed_http_tool(
     let cassette_url = url.clone();
     let cassette_body = body_obj.clone();
 
-    let executing_agent_id = match verified_company_agent_id(pool, company_id, &prepared.actor).await {
+    let executing_agent_id = match verified_company_agent_id(pool, company_id, &prepared.actor)
+        .await
+    {
         Ok(id) => id,
         Err(error) => {
             super::integration_executor::reject_prepared_openapi_effect(
@@ -785,30 +787,19 @@ pub(super) async fn execute_prepared_governed_http_tool(
     let mut native_account_version = None;
     let mut native_stripe_account = None;
     let credential = match native_account.as_ref() {
-        Some(account) => resolve_native_oauth_credential(
-            pool,
-            company_id,
-            account,
-            &url,
-            executing_agent_id,
-        )
-            .await
-            .map(|credential| {
-                credential.map(|credential| {
-                    native_account_version = Some(credential.observed_updated_at);
-                    native_stripe_account = credential.stripe_account;
-                    credential.access_token
+        Some(account) => {
+            resolve_native_oauth_credential(pool, company_id, account, &url, executing_agent_id)
+                .await
+                .map(|credential| {
+                    credential.map(|credential| {
+                        native_account_version = Some(credential.observed_updated_at);
+                        native_stripe_account = credential.stripe_account;
+                        credential.access_token
+                    })
                 })
-            }),
+        }
         None => {
-            resolve_credential(
-                pool,
-                company_id,
-                &credential_key,
-                &url,
-                executing_agent_id,
-            )
-            .await
+            resolve_credential(pool, company_id, &credential_key, &url, executing_agent_id).await
         }
     };
     let secret = match credential {
@@ -1303,10 +1294,9 @@ async fn verified_company_agent_id(
         .bind(company_id)
         .execute(&mut *tx)
         .await?;
-    let identity = super::work_package_governance::principal_identity_ref_tx(
-        &mut tx, company_id, actor,
-    )
-    .await?;
+    let identity =
+        super::work_package_governance::principal_identity_ref_tx(&mut tx, company_id, actor)
+            .await?;
     tx.commit().await?;
     Ok(identity
         .filter(|(kind, _)| *kind == "company_agent")
@@ -2116,10 +2106,15 @@ mod security_tests {
         .execute(&pool)
         .await
         .unwrap();
-        let resolved =
-            resolve_credential(&pool, company_id, "billing", "https://api.example.com/v1", None)
-                .await
-                .unwrap();
+        let resolved = resolve_credential(
+            &pool,
+            company_id,
+            "billing",
+            "https://api.example.com/v1",
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(resolved, None);
     }
 
@@ -2140,9 +2135,15 @@ mod security_tests {
         .await
         .expect("break only the credential account lookup");
 
-        let error = resolve_credential(&pool, company_id, "billing", "https://api.example.com/v1", None)
-            .await
-            .expect_err("credential database failure must not become missing authentication");
+        let error = resolve_credential(
+            &pool,
+            company_id,
+            "billing",
+            "https://api.example.com/v1",
+            None,
+        )
+        .await
+        .expect_err("credential database failure must not become missing authentication");
 
         assert!(error.to_string().contains("credential_provider_key"));
     }
@@ -2473,11 +2474,11 @@ mod security_tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert!(record_native_oauth_access_result(
-            &pool, company_id, account_id, version, "GET", 403
-        )
-        .await
-        .unwrap());
+        assert!(
+            record_native_oauth_access_result(&pool, company_id, account_id, version, "GET", 403)
+                .await
+                .unwrap()
+        );
         let denied: Value = sqlx::query_scalar("SELECT jsonb_build_object('success',last_success_at,'failure',last_failure_at,'error',last_error,'refresh',token_refresh_status,'version',updated_at) FROM connector_accounts WHERE id=$1")
             .bind(account_id).fetch_one(&pool).await.unwrap();
         assert!(denied["success"].is_null());
@@ -2495,11 +2496,11 @@ mod security_tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert!(!record_native_oauth_access_result(
-            &pool, company_id, account_id, version, "GET", 404
-        )
-        .await
-        .unwrap());
+        assert!(
+            !record_native_oauth_access_result(&pool, company_id, account_id, version, "GET", 404)
+                .await
+                .unwrap()
+        );
         let after_404: Value = sqlx::query_scalar("SELECT jsonb_build_object('success',last_success_at,'failure',last_failure_at,'error',last_error,'refresh',token_refresh_status,'version',updated_at) FROM connector_accounts WHERE id=$1")
             .bind(account_id).fetch_one(&pool).await.unwrap();
         assert_eq!(
@@ -2530,11 +2531,11 @@ mod security_tests {
                 .unwrap(),
             "a write is not read-access evidence"
         );
-        assert!(record_native_oauth_access_result(
-            &pool, company_id, account_id, version, "GET", 200
-        )
-        .await
-        .unwrap());
+        assert!(
+            record_native_oauth_access_result(&pool, company_id, account_id, version, "GET", 200)
+                .await
+                .unwrap()
+        );
         let success: Value = sqlx::query_scalar("SELECT jsonb_build_object('success',last_success_at,'error',last_error,'refresh',token_refresh_status) FROM connector_accounts WHERE id=$1")
             .bind(account_id).fetch_one(&pool).await.unwrap();
         assert!(!success["success"].is_null());

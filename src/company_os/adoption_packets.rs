@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::{types::Json as SqlxJson, Postgres, Transaction};
+use sqlx::{Postgres, Transaction, types::Json as SqlxJson};
 use uuid::Uuid;
 
 const MAX_TEXT_BYTES: usize = 16 * 1024;
@@ -453,10 +453,12 @@ mod tests {
             .expect("payload builds");
 
         assert_eq!(payload["schema"], "hsm.company_os.context_packet.v1");
-        assert!(payload["packet_digest"]
-            .as_str()
-            .unwrap()
-            .starts_with("sha256:"));
+        assert!(
+            payload["packet_digest"]
+                .as_str()
+                .unwrap()
+                .starts_with("sha256:")
+        );
         assert!(payload.get("allow").is_none());
     }
 }

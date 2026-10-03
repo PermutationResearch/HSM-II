@@ -35,8 +35,8 @@ fn resolve_auth_tokens(
     env: impl Fn(&str) -> Option<String>,
 ) -> (Option<String>, Option<String>) {
     let bearer = ["HSM_COMPANY_API_BEARER_TOKEN", "HSM_COMPANY_API_TOKEN"]
-    .into_iter()
-    .find_map(|key| nonempty(env(key)));
+        .into_iter()
+        .find_map(|key| nonempty(env(key)));
     let principal = params
         .get("principal_token")
         .and_then(Value::as_str)

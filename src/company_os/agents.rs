@@ -1,14 +1,14 @@
 //! Workforce agents (Paperclip-style): org chart, adapter, budget, briefing.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, patch, post},
-    Json, Router,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use std::collections::{HashMap, HashSet};
@@ -20,7 +20,7 @@ use super::company_memory::{fetch_agent_memory_addon, fetch_shared_memory_addon}
 use super::company_memory_hybrid::HybridSearchOptions;
 use super::markdown_toc::heading_outline;
 use super::memory_engine::build_memory_context_addon;
-use super::reputation_v1::{query, record_event, ReputationSubject};
+use super::reputation_v1::{ReputationSubject, query, record_event};
 use super::workspace_files::list_agent_markdown_instructions;
 use super::{db_err, no_db};
 
@@ -829,7 +829,7 @@ async fn create_agent(
             "company_agent",
             name.clone(),
             refusal.0,
-            &refusal.1 .0,
+            &refusal.1.0,
         )
         .await;
         return Err(refusal);
@@ -1556,7 +1556,9 @@ async fn patch_agent(
         .await
         .map_err(|error| db_err("patch company agent", error))?;
     super::run_cancellation::deliver_live_cancel(company_id, &cancelled_run_ids);
-    Ok(Json(json!({ "agent": row, "cancelled_run_ids": cancelled_run_ids })))
+    Ok(Json(
+        json!({ "agent": row, "cancelled_run_ids": cancelled_run_ids }),
+    ))
 }
 
 /// `POST …/agents/:agent_id/suspension` — flag a model-backed agent as
@@ -1746,7 +1748,7 @@ async fn delete_agent(
             "company_agent",
             agent_id.to_string(),
             refusal.0,
-            &refusal.1 .0,
+            &refusal.1.0,
         )
         .await;
         return Err(refusal);
@@ -1781,7 +1783,7 @@ async fn delete_agent(
                 "company_agent",
                 agent_id.to_string(),
                 refusal.0,
-                &refusal.1 .0,
+                &refusal.1.0,
             )
             .await;
             return Err(refusal);
@@ -1872,9 +1874,11 @@ mod tests {
 
     #[test]
     fn unknown_pack_resolves_to_none_not_an_error() {
-        assert!(load_industry_pack("no_such_pack")
-            .expect("manifest parses")
-            .is_none());
+        assert!(
+            load_industry_pack("no_such_pack")
+                .expect("manifest parses")
+                .is_none()
+        );
     }
 
     #[test]
@@ -3072,7 +3076,7 @@ mod authority_lifecycle_tests {
         .expect_err("clearing a model-backed admin's adapter must not grant authority");
         assert_eq!(refused.0, StatusCode::CONFLICT);
         assert_eq!(
-            refused.1 .0["reason_code"],
+            refused.1.0["reason_code"],
             "privileged_adapter_clear_requires_promotion"
         );
         assert_eq!(
@@ -3168,7 +3172,7 @@ mod authority_lifecycle_tests {
             "a newly built agent must not run before review"
         );
         assert_eq!(
-            stored.1 .0,
+            stored.1.0,
             json!({"model":"unchanged","paperclip":{"mode":"draft","skills":["weekly-update"]}})
         );
         let receipt: String = sqlx::query_scalar("SELECT payload->>'status' FROM governance_events WHERE company_id=$1 AND action='company_agent_created' AND subject_id=$2")
@@ -3222,7 +3226,7 @@ mod authority_lifecycle_tests {
         .await
         .expect_err("a stale reviewed snapshot must not overwrite a newer edit");
         assert_eq!(refused.0, StatusCode::CONFLICT);
-        assert_eq!(refused.1 .0["reason_code"], "stale_agent_revision");
+        assert_eq!(refused.1.0["reason_code"], "stale_agent_revision");
         let stored: String = sqlx::query_scalar("SELECT title FROM company_agents WHERE id=$1")
             .bind(agent_id)
             .fetch_one(&pool)
@@ -4036,7 +4040,11 @@ mod authority_lifecycle_tests {
         (token, admission)
     }
 
-    async fn update_refusal_reasons(pool: &PgPool, company_id: Uuid, agent_id: Uuid) -> Vec<String> {
+    async fn update_refusal_reasons(
+        pool: &PgPool,
+        company_id: Uuid,
+        agent_id: Uuid,
+    ) -> Vec<String> {
         sqlx::query_scalar(
             "SELECT payload->>'reason_code' FROM governance_events WHERE company_id=$1 AND action='company_agent_update_refused' AND subject_id=$2 ORDER BY created_at",
         )
@@ -4061,7 +4069,10 @@ mod authority_lifecycle_tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let patch = |token: String, admission: super::super::http_api::VerifiedMutationAdmission, agent_id: Uuid, body: PatchAgentBody| {
+        let patch = |token: String,
+                     admission: super::super::http_api::VerifiedMutationAdmission,
+                     agent_id: Uuid,
+                     body: PatchAgentBody| {
             patch_agent(
                 State(state.clone()),
                 principal_headers(&token, company_id),
@@ -4099,7 +4110,7 @@ mod authority_lifecycle_tests {
                 .expect_err("member-reserved edit by an admin");
             assert_eq!(refused.0, StatusCode::FORBIDDEN);
             assert_eq!(
-                refused.1 .0["reason_code"],
+                refused.1.0["reason_code"],
                 super::super::agent_oversight::REASON_OWNER_REQUIRED
             );
         }
@@ -4111,13 +4122,12 @@ mod authority_lifecycle_tests {
             update_refusal_reasons(&pool, company_id, owner_id).await,
             vec![super::super::agent_oversight::REASON_OWNER_REQUIRED]
         );
-        let (adapter_type, adapter_config): (Option<String>, SqlxJson<Value>) = sqlx::query_as(
-            "SELECT adapter_type,adapter_config FROM company_agents WHERE id=$1",
-        )
-        .bind(worker_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let (adapter_type, adapter_config): (Option<String>, SqlxJson<Value>) =
+            sqlx::query_as("SELECT adapter_type,adapter_config FROM company_agents WHERE id=$1")
+                .bind(worker_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(adapter_type.as_deref(), Some("claude_code"));
         assert_eq!(adapter_config.0, json!({"model": "a"}));
 
@@ -4157,7 +4167,10 @@ mod authority_lifecycle_tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(delete_receipt, super::super::agent_oversight::REASON_OWNER_REQUIRED);
+        assert_eq!(
+            delete_receipt,
+            super::super::agent_oversight::REASON_OWNER_REQUIRED
+        );
 
         // Positive controls: skill curation stays an admin action, and the
         // owner takes the reserved one.
@@ -4189,12 +4202,13 @@ mod authority_lifecycle_tests {
     /// agent as owner and nothing else.
     #[sqlx::test(migrations = "./migrations")]
     async fn an_admin_installs_an_owner_only_during_a_vacancy(pool: PgPool) {
-        let company_id: Uuid =
-            sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id")
-                .bind(format!("succession-{}", Uuid::new_v4()))
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(format!("succession-{}", Uuid::new_v4()))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         let (admin_token, admin_admission) = seed_admin(&pool, company_id).await;
         let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
         let human_id: Uuid = sqlx::query_scalar(

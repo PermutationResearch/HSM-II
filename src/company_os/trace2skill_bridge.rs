@@ -3,7 +3,7 @@
 //! Success path: optional via `HSM_TRACE2SKILL_AUTO_PROPOSE=1`.
 //! Failure path: default-on via `HSM_TRACE2SKILL_REFLEX=1` (set `0` to disable).
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;

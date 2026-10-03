@@ -4,23 +4,23 @@
 //! requests become Company OS tasks, preserving the agent execution spine.
 
 use axum::{
+    Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
 use super::flat_intake::{
-    append_flat_bead_capability_refs, flat_intake_artifacts, TaskEnvelopeInput,
+    TaskEnvelopeInput, append_flat_bead_capability_refs, flat_intake_artifacts,
 };
 use super::tool_catalog::{record_governed_receipt_tx, require_governed_principal_tx};
-use super::work_package_governance::{redact_value, SCOPE_CUSTOMERS, SCOPE_TASKS};
+use super::work_package_governance::{SCOPE_CUSTOMERS, SCOPE_TASKS, redact_value};
 use super::{bad_request, db_err, next_task_display_number_tx, no_db, not_found, verify_company};
 
 pub fn router() -> Router<ConsoleState> {

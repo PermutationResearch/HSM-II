@@ -24,12 +24,12 @@ use company_os_core::run_advisor::{
     self as advisor_core, AdvisorBudget, AdvisorContext, AdvisorDecision, AdvisorScope,
     AdvisoryKind, AdvisoryProposal,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::Digest;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::agent_channel::{send_message, EnvelopeScope};
+use super::agent_channel::{EnvelopeScope, send_message};
 
 /// Marker prefix every advisor principal must carry. The prefix is identity
 /// discipline, not authority: an advisor principal holds no capability beyond
@@ -770,7 +770,7 @@ pub fn start_advisor_watch(
 
 #[cfg(test)]
 mod tests {
-    use super::super::agent_channel::{add_named_channel_member, ensure_channel, ChannelSpec};
+    use super::super::agent_channel::{ChannelSpec, add_named_channel_member, ensure_channel};
     use super::*;
 
     /// A company with the advisor SWITCHED ON.
@@ -929,17 +929,19 @@ mod tests {
             .expect_err("principal discipline");
             assert!(error.contains("advisor:"), "{error}");
         }
-        assert!(post_advisor_note(
-            &pool,
-            company_id,
-            channel_id,
-            run_id,
-            "advisor:watcher-1",
-            "   ",
-            policy
-        )
-        .await
-        .is_err());
+        assert!(
+            post_advisor_note(
+                &pool,
+                company_id,
+                channel_id,
+                run_id,
+                "advisor:watcher-1",
+                "   ",
+                policy
+            )
+            .await
+            .is_err()
+        );
         let oversized = "x".repeat(policy.max_note_bytes + 1);
         let error = post_advisor_note(
             &pool,

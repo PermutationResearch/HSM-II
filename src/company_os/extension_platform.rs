@@ -7,15 +7,15 @@
 //! a credential, object-store key, or native library path.
 
 use axum::{
+    Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use hsm_api_contract::extension::ExtensionManifest;
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::{
@@ -792,7 +792,9 @@ async fn list_store(
     let capability = query.capability.as_deref();
     let extensions = entries
         .into_iter()
-        .filter(|entry| public_versions.contains(&(entry.extension_id.clone(), entry.version.clone())))
+        .filter(|entry| {
+            public_versions.contains(&(entry.extension_id.clone(), entry.version.clone()))
+        })
         .filter(|entry| matches!(entry.status.as_str(), "reviewed" | "trusted"))
         .filter(|entry| {
             q.as_deref().is_none_or(|q| {

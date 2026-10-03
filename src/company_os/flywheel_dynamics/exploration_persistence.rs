@@ -6,7 +6,7 @@ use std::str::FromStr;
 use uuid::Uuid;
 
 use super::super::flywheel_selector::{
-    exploration::EffectiveExplorationAssignment, FlywheelRecommendation,
+    FlywheelRecommendation, exploration::EffectiveExplorationAssignment,
 };
 
 /// Persist a complete bounded slate in the same transaction as its selection

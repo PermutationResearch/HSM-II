@@ -6,10 +6,10 @@
 //! source path or an in-memory frontend map.  Registration writes one
 //! governance event in the same transaction as the immutable registry row.
 
-use hsm_api_contract::{canonical_input_digest, ExecutablePlanV1};
+use hsm_api_contract::{ExecutablePlanV1, canonical_input_digest};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use sqlx::{types::Json as SqlxJson, FromRow, PgPool};
+use serde_json::{Value, json};
+use sqlx::{FromRow, PgPool, types::Json as SqlxJson};
 use uuid::Uuid;
 
 pub const EXECUTABLE_PLAN_REGISTRY_SCHEMA_V1: &str = "hsm.company_os.executable_plan_registry.v1";

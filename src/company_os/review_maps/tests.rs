@@ -2,8 +2,8 @@ use super::*;
 use crate::company_os::{
     review_intelligence::{load_projection_bound, tests::seed_artifact},
     review_manifest::{
-        parse_diff_manifest, validate_review_map, ReviewFocusProposal, ReviewMapContext,
-        ReviewMapProposal, ReviewRisk,
+        ReviewFocusProposal, ReviewMapContext, ReviewMapProposal, ReviewRisk, parse_diff_manifest,
+        validate_review_map,
     },
 };
 use sha2::{Digest, Sha256};
@@ -32,18 +32,22 @@ fn focus_progress_requires_bounded_status_and_explicit_ignore_reason() {
         .unwrap(),
         ("reviewed".to_string(), None)
     );
-    assert!(normalized_progress(UpdateFocusProgressRequest {
-        status: "ignored".into(),
-        status_reason: Some("  ".into()),
-    })
-    .unwrap_err()
-    .contains("explicit reason"));
-    assert!(normalized_progress(UpdateFocusProgressRequest {
-        status: "approved".into(),
-        status_reason: None,
-    })
-    .unwrap_err()
-    .contains("todo"));
+    assert!(
+        normalized_progress(UpdateFocusProgressRequest {
+            status: "ignored".into(),
+            status_reason: Some("  ".into()),
+        })
+        .unwrap_err()
+        .contains("explicit reason")
+    );
+    assert!(
+        normalized_progress(UpdateFocusProgressRequest {
+            status: "approved".into(),
+            status_reason: None,
+        })
+        .unwrap_err()
+        .contains("todo")
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -139,16 +143,18 @@ async fn persisted_map_is_exact_idempotent_scoped_and_non_authoritative(pool: Pg
     .await
     .unwrap();
     assert_eq!(stored.map_digest, database_digest);
-    assert!(latest_map_pool(
-        &pool,
-        Uuid::new_v4(),
-        artifact.task_id,
-        artifact.run_id,
-        artifact.id,
-    )
-    .await
-    .unwrap()
-    .is_none());
+    assert!(
+        latest_map_pool(
+            &pool,
+            Uuid::new_v4(),
+            artifact.task_id,
+            artifact.run_id,
+            artifact.id,
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
     let task_state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
         .bind(artifact.task_id)
         .fetch_one(&pool)

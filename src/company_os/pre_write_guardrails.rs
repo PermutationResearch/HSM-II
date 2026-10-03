@@ -185,8 +185,8 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use company_os_core::guardrail_contract::{
-        resolve_effective_guardrails, ContextThresholds, GuardrailLayer, GuardrailSourceRef,
-        RunBudgetLimits,
+        ContextThresholds, GuardrailLayer, GuardrailSourceRef, RunBudgetLimits,
+        resolve_effective_guardrails,
     };
 
     use super::*;
@@ -228,28 +228,34 @@ mod tests {
         let contract = contract();
         let current = b"fn main() {}\n";
         let digest = hsm_hashline::file_digest(current);
-        assert!(validate_pre_write(
-            &contract,
-            Path::new("src/main.rs"),
-            Some(current),
-            Some(&digest)
-        )
-        .is_ok());
-        assert!(validate_pre_write(
-            &contract,
-            Path::new("src/main.rs"),
-            Some(current),
-            Some("sha256:stale")
-        )
-        .unwrap_err()
-        .contains("stale read receipt"));
-        assert!(validate_pre_write(
-            &contract,
-            Path::new("src/generated/client.rs"),
-            Some(current),
-            Some(&digest)
-        )
-        .unwrap_err()
-        .contains("generated files"));
+        assert!(
+            validate_pre_write(
+                &contract,
+                Path::new("src/main.rs"),
+                Some(current),
+                Some(&digest)
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_pre_write(
+                &contract,
+                Path::new("src/main.rs"),
+                Some(current),
+                Some("sha256:stale")
+            )
+            .unwrap_err()
+            .contains("stale read receipt")
+        );
+        assert!(
+            validate_pre_write(
+                &contract,
+                Path::new("src/generated/client.rs"),
+                Some(current),
+                Some(&digest)
+            )
+            .unwrap_err()
+            .contains("generated files")
+        );
     }
 }

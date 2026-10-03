@@ -6,13 +6,13 @@
 //! Only published memories receive a `store_promotions` row or an embedding.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
-    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;

@@ -13,10 +13,10 @@
 //! - **Transparency of auth mode**: receipts record whether the API ran with a
 //!   bearer token or under the insecure no-auth bypass.
 
-use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
+use axum::http::{HeaderMap, StatusCode};
 use regex::Regex;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 use std::sync::OnceLock;
 use uuid::Uuid;

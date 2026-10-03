@@ -4,13 +4,13 @@
 //! Filesystem paths are resolved exclusively by the dedicated VCS broker.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -19,8 +19,8 @@ use crate::console::ConsoleState;
 use super::vcs_backend::{RepositoryIdentity, VcsBackendKind, WorkspaceIdentity};
 use super::vcs_broker::{VcsBrokerClient, VcsBrokerOperation, VcsBrokerRequest, VcsBrokerResponse};
 use super::vcs_workspace_ledger::{
-    authorize_vcs_rewind_restore, list_vcs_rewind_points, VcsRewindPhaseBoundary,
-    VcsRewindRestoreError, VcsWorkspaceMutationCapability,
+    VcsRewindPhaseBoundary, VcsRewindRestoreError, VcsWorkspaceMutationCapability,
+    authorize_vcs_rewind_restore, list_vcs_rewind_points,
 };
 use super::{db_err, no_db};
 

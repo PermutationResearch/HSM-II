@@ -9,14 +9,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
+    Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
     routing::get,
-    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
@@ -675,7 +675,7 @@ pub fn router() -> Router<ConsoleState> {
 mod tests {
     use super::*;
     use axum::{
-        body::{to_bytes, Body},
+        body::{Body, to_bytes},
         http::{Method, Request},
     };
     use sqlx::types::Json as SqlxJson;

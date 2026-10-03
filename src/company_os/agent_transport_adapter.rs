@@ -35,11 +35,11 @@ use std::{
 use async_trait::async_trait;
 use hsm_agent_core::AgentEventKind;
 use hsm_agent_transport::{
-    tower::Service, CacheRequestIdentity, ChatResponse, ChatRole, ProviderAttempt,
-    ProviderToolCall, ProviderUsage, RecoveryCapability, SpillStore, TokenUsage, ToolAdmission,
-    ToolChoice, ToolExecutionJournal, TransportError,
+    CacheRequestIdentity, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall, ProviderUsage,
+    RecoveryCapability, SpillStore, TokenUsage, ToolAdmission, ToolChoice, ToolExecutionJournal,
+    TransportError, tower::Service,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -1551,9 +1551,9 @@ impl Service<ProviderAttempt> for HttpChatService {
 mod tests {
     use std::sync::Mutex;
 
-    use axum::{http::StatusCode, response::IntoResponse, routing::post, Router};
+    use axum::{Router, http::StatusCode, response::IntoResponse, routing::post};
     use hsm_agent_core::{Agent, AgentError, EventSink};
-    use hsm_agent_runtime::{spawn_agent, TokioRuntime};
+    use hsm_agent_runtime::{TokioRuntime, spawn_agent};
     use hsm_agent_transport::{BoundaryOutcome, ChatMessage, ChatRole, ProviderTurnExecutor};
     use tokio::net::TcpListener;
 
@@ -2131,9 +2131,11 @@ mod tests {
         assert_eq!(intents.len(), 2);
         assert!(intents[0].contains("op=chat:stack-session:1:a1"));
         assert!(intents[1].contains("op=chat:stack-session:1:a2"));
-        assert!(intents
-            .iter()
-            .all(|entry| entry.contains("key=stack-session:1")));
+        assert!(
+            intents
+                .iter()
+                .all(|entry| entry.contains("key=stack-session:1"))
+        );
     }
 
     /// Full stack fail-closed proof over real HTTP: a timeout under

@@ -9,13 +9,13 @@
 //! allowed to infer identity from a branch label or workspace name.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -1710,8 +1710,8 @@ pub(crate) async fn bind_branch_execution_intent_tx(
 mod tests {
     use super::*;
     use crate::company_os::run_fork::{
-        bind_branch_run, fork_run, fork_run_with_successor_preparation_key,
-        valid_successor_preparation_key, ForkBranchSpec,
+        ForkBranchSpec, bind_branch_run, fork_run, fork_run_with_successor_preparation_key,
+        valid_successor_preparation_key,
     };
 
     async fn company(pool: &PgPool, slug: &str) -> Uuid {
@@ -2427,26 +2427,30 @@ mod tests {
         .await
         .expect("dispatching state");
         assert_eq!(state, "dispatching");
-        assert!(fail_branch_execution_dispatch(
-            &pool,
-            company_id,
-            branch.branch_id,
-            generation,
-            "worker_generation_mismatch",
-            "runtime",
-        )
-        .await
-        .expect("record failure"));
-        assert!(!fail_branch_execution_dispatch(
-            &pool,
-            company_id,
-            branch.branch_id,
-            generation,
-            "worker_generation_mismatch",
-            "runtime",
-        )
-        .await
-        .expect("failure retry"));
+        assert!(
+            fail_branch_execution_dispatch(
+                &pool,
+                company_id,
+                branch.branch_id,
+                generation,
+                "worker_generation_mismatch",
+                "runtime",
+            )
+            .await
+            .expect("record failure")
+        );
+        assert!(
+            !fail_branch_execution_dispatch(
+                &pool,
+                company_id,
+                branch.branch_id,
+                generation,
+                "worker_generation_mismatch",
+                "runtime",
+            )
+            .await
+            .expect("failure retry")
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

@@ -21,12 +21,12 @@
 //! (`http_ops`), and signed run-capability actions each call in.
 
 use axum::{
+    Json,
     extract::{Path, State},
     http::StatusCode,
-    Json,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -272,7 +272,7 @@ pub(crate) fn owner_required(reserved_action: &str) -> (StatusCode, Json<Value>)
 /// which the decide handlers receipt after rolling back.
 pub(crate) fn is_reserved_authority_refusal(refusal: &(StatusCode, Json<Value>)) -> bool {
     matches!(
-        refusal.1 .0.get("code").and_then(Value::as_str),
+        refusal.1.0.get("code").and_then(Value::as_str),
         Some(REASON_OWNER_REQUIRED | REASON_DECIDER_NOT_HUMAN | "approval_authority_unknown")
     )
 }

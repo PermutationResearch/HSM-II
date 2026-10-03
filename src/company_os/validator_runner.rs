@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{types::Json as SqlxJson, Postgres, Transaction};
+use sqlx::{Postgres, Transaction, types::Json as SqlxJson};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
@@ -208,8 +208,8 @@ pub async fn record_validator_receipt_tx(
 #[cfg(test)]
 mod tests {
     use super::{
-        canonical_environment_keys, ValidatorExecutionReceipt, ValidatorInvocation,
-        ValidatorOutcome,
+        ValidatorExecutionReceipt, ValidatorInvocation, ValidatorOutcome,
+        canonical_environment_keys,
     };
     use std::collections::BTreeMap;
 

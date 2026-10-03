@@ -5,15 +5,15 @@
 //! `filter_spec.webhook_secret` — required for unauthenticated webhook ingress (header `X-Company-OS-Trigger-Secret`).
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
-    Json, Router,
 };
 use chrono::Utc;
 use serde::Deserialize;
-use serde_json::{json, Value};
-use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Transaction};
+use serde_json::{Value, json};
+use sqlx::{PgPool, Postgres, Transaction, types::Json as SqlxJson};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;

@@ -5,7 +5,7 @@
 //! candidate: durable replay, held-out promotion evidence, and independent
 //! review are still required before any default-runtime change.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub fn structured_runtime_status_json() -> Value {
     let region = super::asupersync_region::AsupersyncRegion::open("runtime-status");

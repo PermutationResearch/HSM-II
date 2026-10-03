@@ -39,18 +39,18 @@
 use std::collections::HashMap;
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use sqlx::{postgres::PgRow, types::Json as SqlxJson, PgPool, Postgres, Row, Transaction};
+use serde_json::{Value, json};
+use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow, types::Json as SqlxJson};
 use uuid::Uuid;
 
-use super::work_package_governance::{redact_secret_text, SCOPE_TASKS};
+use super::work_package_governance::{SCOPE_TASKS, redact_secret_text};
 use crate::console::ConsoleState;
 
 type ApiError = (StatusCode, Json<Value>);
@@ -2009,9 +2009,11 @@ mod tests {
         tx.rollback().await.expect("rollback");
         assert_eq!(detail["steps"][0]["status"], "completed");
         assert_eq!(detail["steps"][1]["tasks"][0]["state"], "done");
-        assert!(detail["history"]
-            .as_array()
-            .is_some_and(|history| history.len() >= 5));
+        assert!(
+            detail["history"]
+                .as_array()
+                .is_some_and(|history| history.len() >= 5)
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

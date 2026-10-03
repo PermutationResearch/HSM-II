@@ -5,14 +5,14 @@
 //! recommendations, and the task beads created or updated by the run.
 
 use axum::{
+    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use chrono::Utc;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{Acquire, Postgres, Transaction};
 use uuid::Uuid;
@@ -1708,7 +1708,7 @@ mod governance_adoption_tests {
                 .await
                 .expect("scenario run created")
                 .1
-                 .0;
+                .0;
 
         assert!(!response.to_string().contains(secret));
         let persisted: Value = sqlx::query_scalar::<_, SqlxJson<Value>>(

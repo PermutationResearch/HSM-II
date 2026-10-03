@@ -58,7 +58,7 @@ use hsm_agent_core::{
 use hsm_agent_runtime::{RuntimeSession, RuntimeSurface, RuntimeTerminal};
 use hsm_agent_tools::{CleanupStatus, ExecutionPhase, ExecutorExecutionEvidence, ToolOutcome};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use uuid::Uuid;
@@ -69,7 +69,7 @@ use company_os_api::worker_events::{
 };
 
 use super::coding_worker_adapter::{
-    admit_run, AdapterSession, StreamBounds, ToolReentry, ToolReentryOutcome,
+    AdapterSession, StreamBounds, ToolReentry, ToolReentryOutcome, admit_run,
 };
 use super::execution_log;
 use super::rlm_repl::RlmWorkerRun;
@@ -2374,7 +2374,7 @@ where
     #[cfg(feature = "asupersync-runtime")]
     let (terminal, asupersync_report) = if use_asupersync_runtime {
         use super::region_runtime::{
-            persist_region_replay, AsupersyncRegionRuntime, RegionOutcome, RegionRuntime,
+            AsupersyncRegionRuntime, RegionOutcome, RegionRuntime, persist_region_replay,
         };
 
         let execution_deadline = std::time::Duration::from_millis(resolve_ttl_ms(
@@ -3990,14 +3990,16 @@ int main(void) {
     #[test]
     fn only_the_attended_tier_disclaims_tool_call_governance() {
         assert!(Containment::CodingWorker.governs_tool_calls());
-        assert!(!Containment::AttendedPty {
-            clone_root: std::path::Path::new("/tmp"),
-            scratch_root: std::path::Path::new("/tmp"),
-            exec_paths: &[],
-            read_paths: &[],
-            tty_slave: std::path::Path::new("/dev/null"),
-        }
-        .governs_tool_calls());
+        assert!(
+            !Containment::AttendedPty {
+                clone_root: std::path::Path::new("/tmp"),
+                scratch_root: std::path::Path::new("/tmp"),
+                exec_paths: &[],
+                read_paths: &[],
+                tty_slave: std::path::Path::new("/dev/null"),
+            }
+            .governs_tool_calls()
+        );
     }
 
     /// The immutable host-model binding every hardened lane must carry.
@@ -4050,13 +4052,15 @@ int main(void) {
             "sha256:worker-observation",
         )
         .expect("valid host binding");
-        assert!(validate_provider_model_observation(
-            &binding,
-            &WorkerFrame::ModelObserved {
-                model: "claude-opus-5".into(),
-            }
-        )
-        .is_ok());
+        assert!(
+            validate_provider_model_observation(
+                &binding,
+                &WorkerFrame::ModelObserved {
+                    model: "claude-opus-5".into(),
+                }
+            )
+            .is_ok()
+        );
         let error = validate_provider_model_observation(
             &binding,
             &WorkerFrame::ModelObserved {
@@ -4559,10 +4563,12 @@ int main(void) {
                 .await
                 .is_err()
         );
-        assert!(event_failed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_none());
+        assert!(
+            event_failed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -4645,10 +4651,12 @@ int main(void) {
 
         let invalid = [0xff, b'\n'];
         let mut reader = BufReader::new(&invalid[..]);
-        assert!(read_bounded_line(&mut reader, 4)
-            .await
-            .unwrap_err()
-            .contains("UTF-8"));
+        assert!(
+            read_bounded_line(&mut reader, 4)
+                .await
+                .unwrap_err()
+                .contains("UTF-8")
+        );
     }
 
     #[cfg(target_os = "macos")]

@@ -5,13 +5,13 @@
 //! surfaces that make the existing runtime objects operator-facing.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -2474,7 +2474,7 @@ mod immutable_spend_identity_tests {
                 .await
                 .unwrap_err();
         assert_eq!(ambiguous.0, StatusCode::CONFLICT);
-        assert_eq!(ambiguous.1 .0["code"], "active_agent_identity_required");
+        assert_eq!(ambiguous.1.0["code"], "active_agent_identity_required");
 
         sqlx::query("UPDATE company_agents SET name='retired-worker' WHERE id=$1")
             .bind(original_id)

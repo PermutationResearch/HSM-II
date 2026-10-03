@@ -36,13 +36,20 @@ async fn seed_approval(pool: &PgPool, company_id: Uuid, subject_id: &str) -> Uui
     )
     .bind(company_id)
     .bind(subject_id)
-    .bind(SqlxJson(json!({"tool_name": "probe", "summary": "bounded"})))
+    .bind(SqlxJson(
+        json!({"tool_name": "probe", "summary": "bounded"}),
+    ))
     .fetch_one(pool)
     .await
     .expect("approval request")
 }
 
-async fn event_trail(pool: &PgPool, table: &str, id_column: &str, aggregate_id: Uuid) -> Vec<String> {
+async fn event_trail(
+    pool: &PgPool,
+    table: &str,
+    id_column: &str,
+    aggregate_id: Uuid,
+) -> Vec<String> {
     sqlx::query_scalar(&format!(
         "SELECT aggregate_version||':'||event_type||':'||actor
            FROM {table} WHERE {id_column}=$1 ORDER BY aggregate_version"
@@ -98,7 +105,13 @@ async fn approval_request_replays_checkpoints_and_anchors(pool: PgPool) {
     .expect("approval decision");
 
     assert_eq!(
-        event_trail(&pool, "company_approval_request_events", "approval_request_id", approval_id).await,
+        event_trail(
+            &pool,
+            "company_approval_request_events",
+            "approval_request_id",
+            approval_id
+        )
+        .await,
         vec![
             "1:approval_request_baseline.v1:agent:requester".to_owned(),
             "2:approval_request_changed.v1:owner:alice".to_owned(),
@@ -118,9 +131,14 @@ async fn approval_request_replays_checkpoints_and_anchors(pool: PgPool) {
     assert!(!replay.2);
     assert_eq!(replay.0 .0["status"], "approved");
     assert_eq!(replay.0 .0["decided_by"], "owner:alice");
-    assert!(replay.0 .0.get("updated_at").is_none(), "updated_at is not an authority fact");
     assert!(
-        replay.0 .0["expires_at"].as_str().is_some_and(|value| value.ends_with('Z')),
+        replay.0 .0.get("updated_at").is_none(),
+        "updated_at is not an authority fact"
+    );
+    assert!(
+        replay.0 .0["expires_at"]
+            .as_str()
+            .is_some_and(|value| value.ends_with('Z')),
         "timestamps are normalized to UTC"
     );
 
@@ -241,11 +259,13 @@ async fn approval_request_history_rejects_mutation_and_repairs_drift(pool: PgPoo
     .execute(&pool)
     .await
     .expect("disable approval trigger");
-    sqlx::query("UPDATE company_approval_requests SET status='approved',decided_by='forged' WHERE id=$1")
-        .bind(approval_id)
-        .execute(&pool)
-        .await
-        .expect("corrupt approval projection");
+    sqlx::query(
+        "UPDATE company_approval_requests SET status='approved',decided_by='forged' WHERE id=$1",
+    )
+    .bind(approval_id)
+    .execute(&pool)
+    .await
+    .expect("corrupt approval projection");
     sqlx::query(
         "ALTER TABLE company_approval_requests ENABLE TRIGGER company_approval_requests_event_before_update",
     )
@@ -339,7 +359,13 @@ async fn policies_record_versioned_history_and_dispatch(pool: PgPool) {
     tx.commit().await.expect("commit policy change");
 
     assert_eq!(
-        event_trail(&pool, "company_autonomy_policy_events", "aggregate_id", company_id).await,
+        event_trail(
+            &pool,
+            "company_autonomy_policy_events",
+            "aggregate_id",
+            company_id
+        )
+        .await,
         vec![
             "1:autonomy_policy_baseline.v1:owner:one".to_owned(),
             "2:autonomy_policy_changed.v1:owner:two".to_owned(),
@@ -409,7 +435,10 @@ async fn policies_record_versioned_history_and_dispatch(pool: PgPool) {
                 .fetch_one(&pool)
                 .await
                 .expect("policy checkpoint");
-        assert_eq!(checkpoint.0["aggregate_version"], head.0["aggregate_version"], "{kind}");
+        assert_eq!(
+            checkpoint.0["aggregate_version"], head.0["aggregate_version"],
+            "{kind}"
+        );
 
         let repaired: SqlxJson<Value> =
             sqlx::query_scalar("SELECT company_rebuild_projection($1,$2,$1,$3)")
@@ -450,17 +479,21 @@ async fn policies_record_versioned_history_and_dispatch(pool: PgPool) {
 async fn company_erasure_cascades_through_approval_and_policy_streams(pool: PgPool) {
     let company_id = seed_company(&pool, "erasure").await;
     let approval_id = seed_approval(&pool, company_id, "key-erasure").await;
-    sqlx::query("UPDATE company_approval_requests SET status='rejected',decided_by='owner' WHERE id=$1")
-        .bind(approval_id)
-        .execute(&pool)
-        .await
-        .expect("approval decision");
+    sqlx::query(
+        "UPDATE company_approval_requests SET status='rejected',decided_by='owner' WHERE id=$1",
+    )
+    .bind(approval_id)
+    .execute(&pool)
+    .await
+    .expect("approval decision");
     upsert_autonomy(&pool, company_id, true, "owner").await;
-    sqlx::query("INSERT INTO company_llm_gateway_policy(company_id,llm_kill_switch) VALUES($1,true)")
-        .bind(company_id)
-        .execute(&pool)
-        .await
-        .expect("gateway policy");
+    sqlx::query(
+        "INSERT INTO company_llm_gateway_policy(company_id,llm_kill_switch) VALUES($1,true)",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .expect("gateway policy");
 
     sqlx::query("DELETE FROM companies WHERE id=$1")
         .bind(company_id)

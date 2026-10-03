@@ -1,9 +1,9 @@
-use super::{exploration, SELECTOR_VERSION};
+use super::{SELECTOR_VERSION, exploration};
 use chrono::Utc;
 use serde_json::json;
 use sha2::Digest;
-use sqlx::types::Json as SqlxJson;
 use sqlx::PgPool;
+use sqlx::types::Json as SqlxJson;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 

@@ -1,13 +1,13 @@
 //! Governance-gated promotion of trace-distilled context maps into shared memory.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -409,6 +409,6 @@ mod structured_edit_tests {
             }]
         });
         let err = proposal_entries("", &edits, source).unwrap_err();
-        assert_eq!(err.1 .0["code"], "context_map_invalid_proposal_edits");
+        assert_eq!(err.1.0["code"], "context_map_invalid_proposal_edits");
     }
 }

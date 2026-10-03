@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::types::Json as SqlxJson;
 use sqlx::PgPool;
+use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
 pub(super) mod replay;
@@ -411,7 +411,10 @@ pub(super) async fn prepare_from_db(
         .await?;
     let model = shadow_model();
     let minimum_delta = configured_minimum_delta();
-    if !matches!(row.status.as_str(), "proposed" | "replay_failed" | "replay_passed") {
+    if !matches!(
+        row.status.as_str(),
+        "proposed" | "replay_failed" | "replay_passed"
+    ) {
         return Ok(Some(PreparedCandidateEffect::Unavailable(
             unavailable_report(
                 &binding,

@@ -8,14 +8,14 @@
 
 use std::collections::BTreeMap;
 
-use hsm_api_contract::{canonical_input_digest, validate_workspace_path, WorkspaceEffectKind};
+use hsm_api_contract::{WorkspaceEffectKind, canonical_input_digest, validate_workspace_path};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{
-    execution_log::{self, ExecutionEventRow, EXECUTABLE_PLAN_WORKSPACE_JOURNAL_EVENT},
+    execution_log::{self, EXECUTABLE_PLAN_WORKSPACE_JOURNAL_EVENT, ExecutionEventRow},
     workspace_effect::{WorkspaceEffectReceipt, WorkspaceEffectStatus},
 };
 
@@ -927,14 +927,16 @@ mod tests {
             "write-config",
         );
 
-        assert!(replay_workspace_publish_journal(
-            &identity,
-            [
-                (Uuid::new_v4(), begun),
-                (Uuid::new_v4(), first),
-                (Uuid::new_v4(), second),
-            ],
-        )
-        .is_err());
+        assert!(
+            replay_workspace_publish_journal(
+                &identity,
+                [
+                    (Uuid::new_v4(), begun),
+                    (Uuid::new_v4(), first),
+                    (Uuid::new_v4(), second),
+                ],
+            )
+            .is_err()
+        );
     }
 }

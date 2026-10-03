@@ -6,15 +6,15 @@
 use std::collections::BTreeSet;
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
@@ -1304,7 +1304,7 @@ async fn refuse_skill_restore(
         "company_skill",
         slug.to_string(),
         refusal.0,
-        &refusal.1 .0,
+        &refusal.1.0,
     )
     .await;
     refusal
@@ -1687,17 +1687,21 @@ mod tests {
 
         let mut missing_eval = valid_promoted_skill();
         missing_eval.eval_fixtures.clear();
-        assert!(missing_eval
-            .validate()
-            .unwrap_err()
-            .contains("eval fixture"));
+        assert!(
+            missing_eval
+                .validate()
+                .unwrap_err()
+                .contains("eval fixture")
+        );
 
         let mut missing_evidence = valid_promoted_skill();
         missing_evidence.promotion_evidence = None;
-        assert!(missing_evidence
-            .validate()
-            .unwrap_err()
-            .contains("promotion evidence"));
+        assert!(
+            missing_evidence
+                .validate()
+                .unwrap_err()
+                .contains("promotion evidence")
+        );
     }
 
     #[test]
@@ -1725,17 +1729,21 @@ mod tests {
         duplicate_tool
             .required_tools
             .push("company_update_task".into());
-        assert!(duplicate_tool
-            .validate()
-            .unwrap_err()
-            .contains("required tool"));
+        assert!(
+            duplicate_tool
+                .validate()
+                .unwrap_err()
+                .contains("required tool")
+        );
 
         let mut unknown_import = valid_promoted_skill();
         unknown_import.import_format = "arbitrary_vendor_blob".into();
-        assert!(unknown_import
-            .validate()
-            .unwrap_err()
-            .contains("unsupported company skill import format"));
+        assert!(
+            unknown_import
+                .validate()
+                .unwrap_err()
+                .contains("unsupported company skill import format")
+        );
     }
 
     #[test]
@@ -1790,18 +1798,26 @@ mod tests {
 
     #[test]
     fn selector_eligibility_excludes_unpromoted_untrusted_and_disabled_skills() {
-        assert!(recommendable_row("promoted", "trusted", true)
-            .into_candidate()
-            .is_some());
-        assert!(recommendable_row("candidate", "trusted", true)
-            .into_candidate()
-            .is_none());
-        assert!(recommendable_row("promoted", "reviewed", true)
-            .into_candidate()
-            .is_none());
-        assert!(recommendable_row("promoted", "trusted", false)
-            .into_candidate()
-            .is_none());
+        assert!(
+            recommendable_row("promoted", "trusted", true)
+                .into_candidate()
+                .is_some()
+        );
+        assert!(
+            recommendable_row("candidate", "trusted", true)
+                .into_candidate()
+                .is_none()
+        );
+        assert!(
+            recommendable_row("promoted", "reviewed", true)
+                .into_candidate()
+                .is_none()
+        );
+        assert!(
+            recommendable_row("promoted", "trusted", false)
+                .into_candidate()
+                .is_none()
+        );
     }
     #[test]
     fn promotion_evidence_omits_unknown_model_so_existing_hashes_stay_stable() {
@@ -2056,7 +2072,7 @@ mod tests {
             .expect_err("a model-backed admin carries no owner authority");
             assert_eq!(refused.0, StatusCode::FORBIDDEN);
             assert_eq!(
-                refused.1 .0["reason_code"],
+                refused.1.0["reason_code"],
                 json!("member_reserved_owner_required")
             );
 
@@ -2112,7 +2128,7 @@ mod tests {
             .expect_err("an unretained body cannot be restored");
             assert_eq!(refused.0, StatusCode::CONFLICT);
             assert_eq!(
-                refused.1 .0["code"],
+                refused.1.0["code"],
                 json!("skill_version_body_not_retained")
             );
             let lifecycle: String =

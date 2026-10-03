@@ -305,16 +305,20 @@ mod tests {
     #[test]
     fn provider_errors_and_user_tokens_cannot_become_slack_bot_connections() {
         assert!(validate_tokens("slack", &json!({"ok":false,"error":"invalid_code"})).is_err());
-        assert!(validate_tokens(
-            "slack",
-            &json!({"ok":true,"authed_user":{"access_token":"secret","token_type":"user"}})
-        )
-        .is_err());
-        assert!(validate_tokens(
-            "slack",
-            &json!({"ok":true,"access_token":"token","token_type":"bot"})
-        )
-        .is_ok());
+        assert!(
+            validate_tokens(
+                "slack",
+                &json!({"ok":true,"authed_user":{"access_token":"secret","token_type":"user"}})
+            )
+            .is_err()
+        );
+        assert!(
+            validate_tokens(
+                "slack",
+                &json!({"ok":true,"access_token":"token","token_type":"bot"})
+            )
+            .is_ok()
+        );
         assert!(validate_tokens(
             "github",
             &json!({"access_token":"token","token_type":"bearer","error":"bad_verification_code"})
@@ -326,11 +330,13 @@ mod tests {
     fn long_lived_tokens_are_accepted_without_fabricating_lifetime_or_refresh() {
         let tokens = json!({"access_token":"token","token_type":"bearer"});
         assert!(validate_tokens("github", &tokens).is_ok());
-        assert!(validate_tokens(
-            "notion",
-            &json!({"access_token":"token","token_type":"bearer","refresh_token":null})
-        )
-        .is_ok());
+        assert!(
+            validate_tokens(
+                "notion",
+                &json!({"access_token":"token","token_type":"bearer","refresh_token":null})
+            )
+            .is_ok()
+        );
         assert_eq!(expiry_seconds("github", &tokens), Ok(None));
         assert!(expiry_seconds("google", &tokens).is_err());
         assert!(expiry_seconds("slack", &json!({"expires_in":0})).is_err());
@@ -350,18 +356,22 @@ mod tests {
 
     #[test]
     fn comma_scopes_are_checked_without_accepting_wider_or_reduced_access() {
-        assert!(granted_scopes(
-            "slack",
-            &["channels:read", "channels:history"],
-            &json!({"scope":"channels:read,channels:history"})
-        )
-        .is_ok());
-        assert!(granted_scopes(
-            "slack",
-            &["channels:read", "channels:history"],
-            &json!({"scope":"channels:read"})
-        )
-        .is_err());
+        assert!(
+            granted_scopes(
+                "slack",
+                &["channels:read", "channels:history"],
+                &json!({"scope":"channels:read,channels:history"})
+            )
+            .is_ok()
+        );
+        assert!(
+            granted_scopes(
+                "slack",
+                &["channels:read", "channels:history"],
+                &json!({"scope":"channels:read"})
+            )
+            .is_err()
+        );
         assert!(
             granted_scopes("github", &["read:user"], &json!({"scope":"read:user,repo"})).is_err()
         );
@@ -375,18 +385,22 @@ mod tests {
             identity("github", &json!({"id":42,"login":"operator"}), &json!({})),
             Ok(("42".into(), "operator".into()))
         );
-        assert!(identity(
-            "stripe",
-            &json!({"id":"acct_b"}),
-            &json!({"stripe_user_id":"acct_a"})
-        )
-        .is_err());
-        assert!(identity(
-            "notion",
-            &json!({"type":"bot","id":"bot_b"}),
-            &json!({"bot_id":"bot_a","workspace_id":"ws"})
-        )
-        .is_err());
+        assert!(
+            identity(
+                "stripe",
+                &json!({"id":"acct_b"}),
+                &json!({"stripe_user_id":"acct_a"})
+            )
+            .is_err()
+        );
+        assert!(
+            identity(
+                "notion",
+                &json!({"type":"bot","id":"bot_b"}),
+                &json!({"bot_id":"bot_a","workspace_id":"ws"})
+            )
+            .is_err()
+        );
         assert_eq!(
             identity(
                 "slack",
@@ -395,12 +409,14 @@ mod tests {
             ),
             Ok(("T1:U1".into(), "Operations".into()))
         );
-        assert!(identity(
-            "slack",
-            &json!({"ok":false,"team_id":"T1","user_id":"U1"}),
-            &json!({})
-        )
-        .is_err());
+        assert!(
+            identity(
+                "slack",
+                &json!({"ok":false,"team_id":"T1","user_id":"U1"}),
+                &json!({})
+            )
+            .is_err()
+        );
     }
 
     #[test]

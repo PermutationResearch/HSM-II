@@ -11,26 +11,26 @@
 //! and only then completes the successor publication.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, patch, post},
-    Json, Router,
 };
 use hsm_hashline::AnchorRef;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{types::Json as SqlxJson, FromRow, PgPool, Postgres, Transaction};
+use sqlx::{FromRow, PgPool, Postgres, Transaction, types::Json as SqlxJson};
 use uuid::Uuid;
 
 use crate::{
     company_os::{
         governed_diff_review::{GovernedAnnotation, ReviewProvenance, ReviewScope},
         review_annotation_store::{
+            AnnotationDelivery, AnnotationLifecycle, StoredAnnotation,
             acknowledge_annotation_delivery_tx, deliver_annotation, get_annotation,
             get_annotation_tx, list_annotations_for_artifact, persist_artifact_annotation,
-            revise_annotation, submit_annotation, AnnotationDelivery, AnnotationLifecycle,
-            StoredAnnotation,
+            revise_annotation, submit_annotation,
         },
         review_manifest::parse_diff_manifest,
         vcs_backend::ChangedFileProof,
@@ -1446,7 +1446,7 @@ mod tests {
         RepositoryIdentity, VcsBackendKind, VcsSnapshot, WorkspaceIdentity,
     };
     use axum::{
-        body::{to_bytes, Body},
+        body::{Body, to_bytes},
         http::{Method, Request},
     };
     use tower::ServiceExt;
@@ -1494,9 +1494,11 @@ mod tests {
 
         let mut draft = fixture();
         draft.company_id = Uuid::new_v4();
-        assert!(validate_draft(&draft)
-            .unwrap_err()
-            .contains("another company"));
+        assert!(
+            validate_draft(&draft)
+                .unwrap_err()
+                .contains("another company")
+        );
 
         let mut draft = fixture();
         draft.changed_file_proof = ChangedFileProof::new(
@@ -1506,9 +1508,11 @@ mod tests {
         .unwrap();
         let duplicate = draft.files[0].clone();
         draft.files.insert(0, duplicate);
-        assert!(validate_draft(&draft)
-            .unwrap_err()
-            .contains("uniquely sorted"));
+        assert!(
+            validate_draft(&draft)
+                .unwrap_err()
+                .contains("uniquely sorted")
+        );
 
         let mut draft = fixture();
         draft.changed_file_proof = ChangedFileProof::new(
@@ -1516,9 +1520,11 @@ mod tests {
             ["src/lib.rs", "src/missing.rs"],
         )
         .unwrap();
-        assert!(validate_draft(&draft)
-            .unwrap_err()
-            .contains("exactly cover"));
+        assert!(
+            validate_draft(&draft)
+                .unwrap_err()
+                .contains("exactly cover")
+        );
     }
 
     #[test]
@@ -1530,9 +1536,11 @@ mod tests {
 
         let mut nonempty_text_without_anchors = fixture();
         nonempty_text_without_anchors.files[0].line_anchors.clear();
-        assert!(validate_draft(&nonempty_text_without_anchors)
-            .unwrap_err()
-            .contains("text-file proof"));
+        assert!(
+            validate_draft(&nonempty_text_without_anchors)
+                .unwrap_err()
+                .contains("text-file proof")
+        );
 
         for disposition in [
             ReviewFileDisposition::Binary,
@@ -1546,9 +1554,11 @@ mod tests {
 
             non_renderable.files[0].anchor_len = 64;
             non_renderable.files[0].line_anchors = vec!["a".repeat(64)];
-            assert!(validate_draft(&non_renderable)
-                .unwrap_err()
-                .contains("cannot carry line anchors"));
+            assert!(
+                validate_draft(&non_renderable)
+                    .unwrap_err()
+                    .contains("cannot carry line anchors")
+            );
         }
     }
 
@@ -2662,9 +2672,11 @@ mod tests {
         );
 
         draft.files[0].path = "../../escape".to_string();
-        assert!(record_review_artifact(&pool, &capability, &draft)
-            .await
-            .is_err());
+        assert!(
+            record_review_artifact(&pool, &capability, &draft)
+                .await
+                .is_err()
+        );
     }
 
     /// Review finding AG-3: `role` on a model-backed agent is a job title,

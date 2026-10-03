@@ -1,11 +1,11 @@
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{delete, get, post, put},
-    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -441,10 +441,8 @@ pub(super) async fn connector_caller_identity_tx(
     company_id: Uuid,
     actor: &str,
 ) -> Result<Option<ConnectorCallerIdentity>, sqlx::Error> {
-    let Some((kind, id)) = super::work_package_governance::principal_identity_ref_tx(
-        tx, company_id, actor,
-    )
-    .await?
+    let Some((kind, id)) =
+        super::work_package_governance::principal_identity_ref_tx(tx, company_id, actor).await?
     else {
         return Ok(None);
     };
@@ -530,11 +528,10 @@ async fn connector_reader_tx(
                 Json(json!({"error":"an authenticated company principal is required"})),
             )
         })?;
-    let Some((_, actor)) = super::work_package_governance::verify_principal_token_read_only_tx(
-        tx, company_id, token,
-    )
-    .await
-    .map_err(|error| db_err("connector account reader", error))?
+    let Some((_, actor)) =
+        super::work_package_governance::verify_principal_token_read_only_tx(tx, company_id, token)
+            .await
+            .map_err(|error| db_err("connector account reader", error))?
     else {
         return Err((
             StatusCode::UNAUTHORIZED,
@@ -977,7 +974,9 @@ async fn list_connector_accounts(
     .fetch_all(&mut *tx)
     .await
     .map_err(|error| db_err("connector account ownership", error))?;
-    let owners = owners.into_iter().collect::<std::collections::HashMap<_, _>>();
+    let owners = owners
+        .into_iter()
+        .collect::<std::collections::HashMap<_, _>>();
     let accounts = rows
         .into_iter()
         .map(|row| {
@@ -1188,8 +1187,10 @@ async fn grant_connector_account_agent(
         .map_err(|error| db_err("connector grant commit", error))?;
     Ok((
         StatusCode::CREATED,
-        Json(json!({"grant_id":grant_id,"account_id":account_id,"agent_id":body.agent_id,
-            "agent_name":agent_name,"revision":revision,"status":"active"})),
+        Json(
+            json!({"grant_id":grant_id,"account_id":account_id,"agent_id":body.agent_id,
+            "agent_name":agent_name,"revision":revision,"status":"active"}),
+        ),
     ))
 }
 
@@ -1276,8 +1277,10 @@ async fn revoke_connector_account_agent_grant(
     tx.commit()
         .await
         .map_err(|error| db_err("connector grant revoke commit", error))?;
-    Ok(Json(json!({"revoked":true,"grant_id":grant_id,"agent_id":agent_id,
-        "agent_name":agent_name,"revision":revision})))
+    Ok(Json(
+        json!({"revoked":true,"grant_id":grant_id,"agent_id":agent_id,
+        "agent_name":agent_name,"revision":revision}),
+    ))
 }
 
 pub(super) async fn put_connector_account(
@@ -1375,13 +1378,17 @@ async fn put_connector_account_inner(
     if requested_visibility == Some("member") && caller.membership_id.is_none() {
         return Err((
             StatusCode::FORBIDDEN,
-            Json(json!({"error":"member-owned connector accounts require an authenticated human membership"})),
+            Json(
+                json!({"error":"member-owned connector accounts require an authenticated human membership"}),
+            ),
         ));
     }
     if requested_visibility == Some("company_shared") && !can_share_with_company {
         return Err((
             StatusCode::FORBIDDEN,
-            Json(json!({"error":"sharing a connector account with the company requires owner or admin authority"})),
+            Json(
+                json!({"error":"sharing a connector account with the company requires owner or admin authority"}),
+            ),
         ));
     }
     if let Some((spec, _)) = oauth {
@@ -1452,7 +1459,9 @@ async fn put_connector_account_inner(
     {
         return Err((
             StatusCode::FORBIDDEN,
-            Json(json!({"error":"only the owning company member can update this connector account"})),
+            Json(
+                json!({"error":"only the owning company member can update this connector account"}),
+            ),
         ));
     }
     let existing_visibility = if existing_owner_membership_id.is_some() {
@@ -1465,7 +1474,9 @@ async fn put_connector_account_inner(
     {
         return Err((
             StatusCode::CONFLICT,
-            Json(json!({"error":"connector account ownership cannot be changed during an update; create a new account with the intended visibility"})),
+            Json(
+                json!({"error":"connector account ownership cannot be changed during an update; create a new account with the intended visibility"}),
+            ),
         ));
     }
     let owner_membership_id_for_new = if existing.is_none() {
@@ -1492,7 +1503,7 @@ async fn put_connector_account_inner(
     let raw_auth_state = match body.auth_state.clone() {
         Some(value) => value,
         None if legacy_auth_needs_rewrap => {
-            let stored = &existing.as_ref().unwrap().0 .0;
+            let stored = &existing.as_ref().unwrap().0.0;
             if stored.get("__encrypted").is_some() {
                 decrypt_auth_state_stored(company_id, &provider, &account_ref, stored)
                     .map_err(|e| (StatusCode::FAILED_DEPENDENCY, Json(json!({"error":e}))))?
@@ -1816,15 +1827,15 @@ async fn put_connector_session(
             .map(str::trim)
             .map(super::work_package_governance::redact_secret_text),
     )
-    .bind(SqlxJson(redact_public_value(&json!(body
-        .linked_accounts
-        .unwrap_or_default()))))
-    .bind(SqlxJson(redact_public_value(&json!(body
-        .preferred_connectors
-        .unwrap_or_default()))))
-    .bind(SqlxJson(redact_public_value(&json!(body
-        .allowed_toolkits
-        .unwrap_or_default()))))
+    .bind(SqlxJson(redact_public_value(&json!(
+        body.linked_accounts.unwrap_or_default()
+    ))))
+    .bind(SqlxJson(redact_public_value(&json!(
+        body.preferred_connectors.unwrap_or_default()
+    ))))
+    .bind(SqlxJson(redact_public_value(&json!(
+        body.allowed_toolkits.unwrap_or_default()
+    ))))
     .bind(SqlxJson(super::work_package_governance::redact_value(
         &body.context_meta.unwrap_or_else(|| json!({})),
     )))
@@ -1995,10 +2006,12 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(missing_status, StatusCode::BAD_REQUEST);
-        assert!(missing_body.0["error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("configured connector"));
+        assert!(
+            missing_body.0["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("configured connector")
+        );
 
         sqlx::query(
             "INSERT INTO connector_accounts(company_id,provider,account_ref,status) VALUES($1,'slack','primary','active')",
@@ -2136,10 +2149,12 @@ mod tests {
         assert_eq!(public["config_meta"]["authorization"], "[redacted]");
         assert_eq!(public["config_meta"]["region"], "ca");
         assert_eq!(public["config_meta"]["endpoint"], "[redacted]");
-        assert!(!public["last_error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("ghp_"));
+        assert!(
+            !public["last_error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("ghp_")
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2200,13 +2215,15 @@ mod tests {
     async fn connector_vault_write_fails_closed_without_encryption_key() {
         let _env = credential_env_lock().await;
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
-        assert!(encrypt_auth_state(
-            Uuid::new_v4(),
-            "github",
-            "primary",
-            &json!({"access_token":"secret"})
-        )
-        .is_err());
+        assert!(
+            encrypt_auth_state(
+                Uuid::new_v4(),
+                "github",
+                "primary",
+                &json!({"access_token":"secret"})
+            )
+            .is_err()
+        );
     }
 }
 

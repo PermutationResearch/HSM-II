@@ -7,14 +7,14 @@
 //! it grants no execution, budget, capability, tool, skill, or task authority.
 
 use axum::{
+    Extension, Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::get,
-    Extension, Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER;
@@ -416,8 +416,8 @@ pub(crate) fn router() -> Router<ConsoleState> {
 mod tests {
     use super::*;
     use crate::company_os::run_fork::{
-        bind_branch_run, fork_run, select_winner, select_winner_authenticated, ForkBranchSpec,
-        ForkOutcome,
+        ForkBranchSpec, ForkOutcome, bind_branch_run, fork_run, select_winner,
+        select_winner_authenticated,
     };
     use crate::company_os::work_package_governance::hash_principal_token;
     use axum::extract::{Path, State};
@@ -821,10 +821,12 @@ mod tests {
             assert_eq!(contract.pooling_scope, "company_choice_class_only");
         }
         assert!(contract(ChoiceClass::Decomposition).requires_run_fork);
-        assert!(contracts
-            .iter()
-            .filter(|contract| contract.choice_class != "decomposition")
-            .all(|contract| !contract.requires_run_fork));
+        assert!(
+            contracts
+                .iter()
+                .filter(|contract| contract.choice_class != "decomposition")
+                .all(|contract| !contract.requires_run_fork)
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -875,7 +877,7 @@ mod tests {
         .await
         .expect("memory policy")
         .1
-         .0;
+        .0;
         let memory_id = policy_id(&memory);
         let self_approval = mutate_control(
             State(app.clone()),
@@ -927,7 +929,7 @@ mod tests {
         .await
         .expect("model policy")
         .1
-         .0;
+        .0;
         let model_id = policy_id(&model);
         let memory_approver_headers = admin(&pool, company_id, "model-approver").await.2;
         let _ = mutate_control(
@@ -1209,11 +1211,13 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(spend_evidence.as_array().map(Vec::len), Some(2));
-        assert!(spend_evidence
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|branch| branch["known"] == json!(true)));
+        assert!(
+            spend_evidence
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|branch| branch["known"] == json!(true))
+        );
 
         let duplicate = select_winner_authenticated(
             &pool,
@@ -1258,7 +1262,7 @@ mod tests {
         .await
         .expect("settled isolated fork is accepted")
         .1
-         .0;
+        .0;
         let decomposition_id = policy_id(&decomposition);
         let _ = mutate_control(
             State(app),
@@ -1314,7 +1318,7 @@ mod tests {
         .await
         .unwrap()
         .1
-         .0;
+        .0;
         let policy_id = policy_id(&proposed);
         let foreign = mutate_control(
             State(app.clone()),
@@ -1415,7 +1419,7 @@ mod tests {
             .await
             .unwrap()
             .1
-             .0;
+            .0;
             let _ = mutate_control(
                 State(app.clone()),
                 Path(company_id),
@@ -1449,7 +1453,7 @@ mod tests {
         .await
         .unwrap()
         .1
-         .0;
+        .0;
         assert!(!policy_id(&other).is_nil());
 
         let current = status(State(app), Path(company_id)).await.unwrap().0;

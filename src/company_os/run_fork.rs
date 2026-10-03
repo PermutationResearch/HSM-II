@@ -24,14 +24,14 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::vcs_broker::{
-    apply_governed_workspace_clone_reconciliation, provision_governed_workspace_clone,
-    reconcile_governed_workspace_clone_at_parent_digest, VcsBrokerCloneReceipt,
-    VcsBrokerCloneRequest, VcsBrokerVault, WorkspaceCloneApplyOutcome, WorkspaceCloneDiff,
+    VcsBrokerCloneReceipt, VcsBrokerCloneRequest, VcsBrokerVault, WorkspaceCloneApplyOutcome,
+    WorkspaceCloneDiff, apply_governed_workspace_clone_reconciliation,
+    provision_governed_workspace_clone, reconcile_governed_workspace_clone_at_parent_digest,
 };
 
 mod flywheel_gate;
 pub(crate) use flywheel_gate::select_winner_authenticated_tx;
-pub use flywheel_gate::{select_winner_authenticated, SelectionOutcome};
+pub use flywheel_gate::{SelectionOutcome, select_winner_authenticated};
 
 /// One branch to create at fork time.
 #[derive(Clone, Debug)]
@@ -1354,16 +1354,18 @@ mod tests {
         .expect_err("a foreign branch cannot win");
         assert!(error.contains("this fork's executing branches"), "{error}");
 
-        assert!(select_winner(
-            &pool,
-            company_id,
-            fork_a.fork_id,
-            fork_a.branch_ids[0],
-            "gate",
-            "   ",
-        )
-        .await
-        .is_err());
+        assert!(
+            select_winner(
+                &pool,
+                company_id,
+                fork_a.fork_id,
+                fork_a.branch_ids[0],
+                "gate",
+                "   ",
+            )
+            .await
+            .is_err()
+        );
     }
 
     async fn branch_run_bound_receipts(pool: &PgPool, company_id: Uuid) -> i64 {

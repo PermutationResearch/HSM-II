@@ -256,9 +256,11 @@ async fn a_failing_predicate_reschedules_under_backoff_without_resuming(pool: sq
 
     // Now it is sleeping: the same poll at the same instant finds nothing due,
     // which is what stops a broken predicate hot-looping.
-    assert!(poll_once(&pool, &PredicateVerdict::Pending, now)
-        .await
-        .is_empty());
+    assert!(
+        poll_once(&pool, &PredicateVerdict::Pending, now)
+            .await
+            .is_empty()
+    );
 
     // And no event was written for the reschedule, or the generation would
     // advance and the condition would abandon itself next tick.
@@ -1006,10 +1008,10 @@ async fn park_operator_hold(
 
 #[sqlx::test(migrations = "./migrations")]
 async fn unavailable_operator_pause_is_refused_receipted_and_non_mutating(pool: sqlx::PgPool) {
-    use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
+    use super::super::work_package_governance::{PRINCIPAL_TOKEN_HEADER, hash_principal_token};
+    use axum::Json;
     use axum::extract::{Extension, Path, State};
     use axum::http::{HeaderMap, StatusCode};
-    use axum::Json;
 
     let (company_id, task_id) = seed(&pool, "poller-pause-refusal").await;
     let run_id = start_run(&pool, company_id, task_id).await;

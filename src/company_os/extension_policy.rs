@@ -2,16 +2,16 @@
 
 use chrono::{Duration, Utc};
 use hsm_api_contract::extension::{
-    canonical_input_digest, ApprovalMode, CapabilityToken, EffectClass, ExtensionEffect,
-    ExtensionManifest,
+    ApprovalMode, CapabilityToken, EffectClass, ExtensionEffect, ExtensionManifest,
+    canonical_input_digest,
 };
 use hsm_api_contract::extension_policy::{
-    authoritative_approval_required, canonical_policy_advice, compose_extension_policy,
-    AuthoritativePolicyDecision, EffectiveExtensionPolicy, EffectivePolicyDecision,
-    ExtensionPolicyAdvice, ExtensionPolicyApprovalRequired, ExtensionPolicyAuthorization,
-    ExtensionPolicyChallenge, ExtensionPolicyError, ExtensionPolicyInput, HumanPolicyDecision,
-    EXTENSION_POLICY_AUTHORIZATION_SCHEMA, EXTENSION_POLICY_CHALLENGE_SCHEMA,
-    EXTENSION_POLICY_INPUT_SCHEMA,
+    AuthoritativePolicyDecision, EXTENSION_POLICY_AUTHORIZATION_SCHEMA,
+    EXTENSION_POLICY_CHALLENGE_SCHEMA, EXTENSION_POLICY_INPUT_SCHEMA, EffectiveExtensionPolicy,
+    EffectivePolicyDecision, ExtensionPolicyAdvice, ExtensionPolicyApprovalRequired,
+    ExtensionPolicyAuthorization, ExtensionPolicyChallenge, ExtensionPolicyError,
+    ExtensionPolicyInput, HumanPolicyDecision, authoritative_approval_required,
+    canonical_policy_advice, compose_extension_policy,
 };
 use sqlx::types::Json as SqlxJson;
 use sqlx::{Postgres, Transaction};
@@ -656,7 +656,7 @@ pub async fn authorize_effect_policy_tx(
             "policy advice must be bound to the challenge before final authorization".into(),
         )
     })?;
-    if bound.0 .0 != canonical_advice || bound.1 != advice_digest {
+    if bound.0.0 != canonical_advice || bound.1 != advice_digest {
         return Err(ExtensionPolicyProjectionError::Refused(
             "final authorization advice does not match the challenge-bound advice".into(),
         ));
@@ -941,7 +941,7 @@ pub async fn bind_effect_policy_advice(
     .bind(SqlxJson(&canonical))
     .fetch_one(&mut *tx)
     .await?;
-    if bound.0 .0 != canonical || bound.1 != digest {
+    if bound.0.0 != canonical || bound.1 != digest {
         return Err(ExtensionPolicyProjectionError::Refused(
             "database policy advice canonicalization disagrees with the contract".into(),
         ));

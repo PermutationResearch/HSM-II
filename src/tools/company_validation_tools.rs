@@ -36,8 +36,8 @@ fn nonempty(value: Option<String>) -> Option<String> {
 
 fn apply_auth(mut req: reqwest::RequestBuilder, params: &Value) -> reqwest::RequestBuilder {
     let bearer = ["HSM_COMPANY_API_BEARER_TOKEN", "HSM_COMPANY_API_TOKEN"]
-    .into_iter()
-    .find_map(|key| nonempty(std::env::var(key).ok()));
+        .into_iter()
+        .find_map(|key| nonempty(std::env::var(key).ok()));
     let principal = params
         .get("principal_token")
         .and_then(Value::as_str)

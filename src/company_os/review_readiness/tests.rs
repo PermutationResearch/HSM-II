@@ -260,20 +260,22 @@ fn exact_scope_and_focus_ids_fail_closed() {
         ReviewEvidenceKind::Test,
         ReviewEvidenceState::Passed,
     );
-    assert!(derive_decision_readiness(
-        scope,
-        &manifest,
-        &map,
-        &[ReviewFocusProgressInput {
-            focus_id: "invented".into(),
-            status: "reviewed".into()
-        }],
-        &[evidence],
-        &[],
-        &[],
-    )
-    .unwrap_err()
-    .contains("invented focus"));
+    assert!(
+        derive_decision_readiness(
+            scope,
+            &manifest,
+            &map,
+            &[ReviewFocusProgressInput {
+                focus_id: "invented".into(),
+                status: "reviewed".into()
+            }],
+            &[evidence],
+            &[],
+            &[],
+        )
+        .unwrap_err()
+        .contains("invented focus")
+    );
 }
 
 #[test]
@@ -314,9 +316,11 @@ fn sensitive_change_requires_rollback_and_fully_typed_green_vector_can_clear() {
         &[],
     )
     .unwrap();
-    assert!(missing
-        .blocking_reasons
-        .contains(&"sensitive_change_without_rollback_evidence".into()));
+    assert!(
+        missing
+            .blocking_reasons
+            .contains(&"sensitive_change_without_rollback_evidence".into())
+    );
     evidence.push(item(
         &scope,
         "rollback:one",

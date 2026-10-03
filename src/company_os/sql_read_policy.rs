@@ -229,9 +229,10 @@ mod tests {
         .expect("safe query plan");
 
         assert!(plan.execution_sql.contains("LIMIT 1"));
-        assert!(plan
-            .execution_sql
-            .ends_with(") AS __hsm_bounded_query LIMIT 11"));
+        assert!(
+            plan.execution_sql
+                .ends_with(") AS __hsm_bounded_query LIMIT 11")
+        );
         assert!(!plan.execution_sql.contains(';'));
     }
 }

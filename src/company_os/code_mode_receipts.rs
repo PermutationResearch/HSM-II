@@ -281,11 +281,13 @@ mod tests {
         let replacement =
             TaskCodeModeCheckpoints::new(pool.clone(), company_id, task_id, run_id).unwrap();
         assert_eq!(replacement.load().await.unwrap(), settled);
-        assert!(replacement
-            .save(0, &started)
-            .await
-            .unwrap_err()
-            .contains("another session"));
+        assert!(
+            replacement
+                .save(0, &started)
+                .await
+                .unwrap_err()
+                .contains("another session")
+        );
         let refusals: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM task_events WHERE task_id=$1
             AND event_type='dispatch_refused' AND payload->>'code'='code_mode_checkpoint_refused'",

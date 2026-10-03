@@ -5,14 +5,14 @@
 //! assertion and the approval event commit together.
 
 use axum::{
+    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
-    Json, Router,
 };
 use chrono::{Duration, Utc};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -230,7 +230,7 @@ async fn record_registration_authority_refusal(
         "company",
         company_id.to_string(),
         refusal.0,
-        &refusal.1 .0,
+        &refusal.1.0,
     )
     .await;
     refusal
@@ -1343,7 +1343,7 @@ mod tests {
         .expect_err("enabled policy must reject an unsigned approval");
         assert_eq!(rejection.0, StatusCode::FORBIDDEN);
         assert_eq!(
-            rejection.1 .0["policy"],
+            rejection.1.0["policy"],
             json!("require_signed_hitl_overrides")
         );
         enabled_tx
@@ -1401,7 +1401,7 @@ mod tests {
                 .await;
         assert_eq!(error.0, StatusCode::FORBIDDEN);
         assert_eq!(
-            error.1 .0["error"],
+            error.1.0["error"],
             "active owner/admin principal required for WebAuthn enrollment"
         );
         let reason: String = sqlx::query_scalar(

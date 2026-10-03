@@ -7,7 +7,7 @@
 //! starts an effect.
 
 use serde::Serialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use uuid::Uuid;

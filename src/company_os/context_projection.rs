@@ -6,9 +6,9 @@
 //! Markdown in a repository and review its diff, but the file never becomes a
 //! source of runtime authority.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{types::Json as SqlxJson, Postgres, Transaction};
+use sqlx::{Postgres, Transaction, types::Json as SqlxJson};
 use uuid::Uuid;
 
 use super::work_package_governance::{redact_secret_text, redact_value};
@@ -479,20 +479,28 @@ mod tests {
         tx.commit().await.expect("commit read-only projection");
 
         assert!(projection.markdown.contains("source_of_truth: postgres"));
-        assert!(projection
-            .markdown
-            .contains("git_role: operator_review_only"));
+        assert!(
+            projection
+                .markdown
+                .contains("git_role: operator_review_only")
+        );
         assert!(projection.markdown.contains("Authority rule"));
         assert!(projection.markdown.contains("[redacted]"));
-        assert!(!projection
-            .markdown
-            .contains("sk_live_aB3dE9fG2hJ8kL4mN7pQ1rS5tU0vW6xY"));
-        assert!(projection
-            .markdown
-            .contains("- Source snapshot digest: `sha256:"));
-        assert!(!projection
-            .markdown
-            .contains("full body must stay out of the projection"));
+        assert!(
+            !projection
+                .markdown
+                .contains("sk_live_aB3dE9fG2hJ8kL4mN7pQ1rS5tU0vW6xY")
+        );
+        assert!(
+            projection
+                .markdown
+                .contains("- Source snapshot digest: `sha256:")
+        );
+        assert!(
+            !projection
+                .markdown
+                .contains("full body must stay out of the projection")
+        );
 
         let after: (String, i64, i64) = sqlx::query_as(
             r#"SELECT

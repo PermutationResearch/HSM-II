@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use super::*;
 use axum::{
-    body::{to_bytes, Body},
+    body::{Body, to_bytes},
     http::{Method, Request, StatusCode},
 };
 use tower::ServiceExt;

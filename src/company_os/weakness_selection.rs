@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const PAPER_ID: &str = "arXiv:2301.12987v4";
 pub(crate) const TEMPLATE_LANGUAGE_VERSION: &str = "hsm.si.guardrail-language.v1";
@@ -502,10 +502,12 @@ mod tests {
             template.patch["rule"],
             receipt["candidate_rules"]["necessary_invariant"]
         );
-        assert!(template.patch["rule"]
-            .as_str()
-            .unwrap()
-            .contains("required by the current task"));
+        assert!(
+            template.patch["rule"]
+                .as_str()
+                .unwrap()
+                .contains("required by the current task")
+        );
     }
 
     #[test]

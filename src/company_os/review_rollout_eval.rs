@@ -7,8 +7,8 @@ use sha2::{Digest, Sha256};
 
 use crate::company_os::{
     reading_diff::{
-        compile_reading_diff_or_fallback, CoordinateKind, PhysicalLineRange, ReadingCompilerPolicy,
-        ReadingDiffOutcome, ReadingPlanProposal,
+        CoordinateKind, PhysicalLineRange, ReadingCompilerPolicy, ReadingDiffOutcome,
+        ReadingPlanProposal, compile_reading_diff_or_fallback,
     },
     review_manifest::parse_diff_manifest,
 };
@@ -376,9 +376,11 @@ mod tests {
     fn threshold_regressions_remain_visible_and_fail_closed() {
         let mut raw: serde_json::Value = serde_json::from_str(PACK).unwrap();
         raw["cases"][0]["semantic_anchors"] = serde_json::json!(["invented-anchor"]);
-        assert!(evaluate_review_pack(&raw.to_string())
-            .unwrap_err()
-            .contains("pinned canonical"));
+        assert!(
+            evaluate_review_pack(&raw.to_string())
+                .unwrap_err()
+                .contains("pinned canonical")
+        );
     }
 
     #[test]

@@ -4,12 +4,12 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::host_model_binding::HostModelBinding;
-use super::http_ops::{verified_turn_context_from_governance, VerifiedTurnContext};
+use super::http_ops::{VerifiedTurnContext, verified_turn_context_from_governance};
 use super::work_package_governance::SCOPE_TOOLS;
 
 const ACTION: &str = "authored_agent_chat_continuation_authority_sealed";
@@ -347,33 +347,39 @@ mod tests {
         let authority = sealed();
         let digest = digest(&authority);
         let now = Utc::now();
-        assert!(validate_sealed_authority_snapshot(
-            &authority,
-            &digest,
-            authority.company_id,
-            authority.run_id,
-            authority.thread_id,
-            now,
-        )
-        .is_ok());
-        assert!(validate_sealed_authority_snapshot(
-            &authority,
-            "sha256:tampered",
-            authority.company_id,
-            authority.run_id,
-            authority.thread_id,
-            now,
-        )
-        .is_err());
-        assert!(validate_sealed_authority_snapshot(
-            &authority,
-            &digest,
-            Uuid::from_u128(99),
-            authority.run_id,
-            authority.thread_id,
-            now,
-        )
-        .is_err());
+        assert!(
+            validate_sealed_authority_snapshot(
+                &authority,
+                &digest,
+                authority.company_id,
+                authority.run_id,
+                authority.thread_id,
+                now,
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_sealed_authority_snapshot(
+                &authority,
+                "sha256:tampered",
+                authority.company_id,
+                authority.run_id,
+                authority.thread_id,
+                now,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_sealed_authority_snapshot(
+                &authority,
+                &digest,
+                Uuid::from_u128(99),
+                authority.run_id,
+                authority.thread_id,
+                now,
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -381,15 +387,17 @@ mod tests {
         let mut authority = sealed();
         authority.token_expires_at = Some(Utc::now() - Duration::seconds(1));
         let digest = digest(&authority);
-        assert!(validate_sealed_authority_snapshot(
-            &authority,
-            &digest,
-            authority.company_id,
-            authority.run_id,
-            authority.thread_id,
-            Utc::now(),
-        )
-        .is_err());
+        assert!(
+            validate_sealed_authority_snapshot(
+                &authority,
+                &digest,
+                authority.company_id,
+                authority.run_id,
+                authority.thread_id,
+                Utc::now(),
+            )
+            .is_err()
+        );
     }
 
     #[test]

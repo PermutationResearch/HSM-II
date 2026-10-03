@@ -327,7 +327,9 @@ fn frame_cost(frame: &WorkerFrame) -> u64 {
         WorkerFrame::ToolRequest { arguments, .. } => arguments.to_string().len(),
         WorkerFrame::ToolResult { output, .. } => output.to_string().len(),
         WorkerFrame::Compaction { summary_ref } => summary_ref.len(),
-        WorkerFrame::Usage { usage_id, source, .. } => usage_id.len() + source.len(),
+        WorkerFrame::Usage {
+            usage_id, source, ..
+        } => usage_id.len() + source.len(),
         WorkerFrame::Terminal { detail, .. } => detail.as_ref().map_or(0, String::len),
         _ => 0,
     };
@@ -540,8 +542,8 @@ impl<R: ToolReentry> AdapterSession<R> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use serde_json::json;
     use uuid::Uuid;
@@ -619,18 +621,20 @@ mod tests {
         let adapter_switch = super::super::worker_kill_switch::WorkerKillSwitches::builder()
             .adapter("some_other_lane")
             .build();
-        assert!(admit_run(
-            &adapter_switch,
-            identity(),
-            "coding_worker",
-            None,
-            "coder-1",
-            ["edit".to_owned()],
-            "tok",
-            1_000,
-            5_000,
-        )
-        .is_ok());
+        assert!(
+            admit_run(
+                &adapter_switch,
+                identity(),
+                "coding_worker",
+                None,
+                "coder-1",
+                ["edit".to_owned()],
+                "tok",
+                1_000,
+                5_000,
+            )
+            .is_ok()
+        );
     }
 
     /// Counts executions and echoes a deterministic result.

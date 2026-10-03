@@ -5,19 +5,19 @@
 //! `POST …/execution-events`.
 
 use axum::{
+    Extension, Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    Extension, Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
-use hsm_api_contract::{canonical_input_digest, PlanStepEvidenceV1};
+use hsm_api_contract::{PlanStepEvidenceV1, canonical_input_digest};
 
 use super::no_db;
 
@@ -130,7 +130,11 @@ impl ExecutablePlanCheckpointV1 {
                 "checkpoint completed node outputs must exactly match completed node ids".into(),
             );
         }
-        if self.next_invocation_key.as_deref().is_some_and(|key| key.trim().is_empty()) {
+        if self
+            .next_invocation_key
+            .as_deref()
+            .is_some_and(|key| key.trim().is_empty())
+        {
             return Err("checkpoint suspension occurrence must be non-empty when present".into());
         }
         let has_suspension_data = self.next_node_id.is_some()
@@ -1193,16 +1197,18 @@ mod tests {
         .fetch_all(&pool)
         .await
         .unwrap();
-        assert!(!events
-            .iter()
-            .any(|(kind, _)| kind == "coding_worker_prompt_supplied"));
+        assert!(
+            !events
+                .iter()
+                .any(|(kind, _)| kind == "coding_worker_prompt_supplied")
+        );
         let inherited = events
             .iter()
             .find(|(kind, _)| kind == "inherited_execution_event")
             .unwrap();
-        assert_eq!(inherited.1 .0["source_task_id"], task_id.to_string());
-        assert_eq!(inherited.1 .0["source_event_id"], source.id.to_string());
-        assert_eq!(inherited.1 .0["source_payload"], source.payload.0);
+        assert_eq!(inherited.1.0["source_task_id"], task_id.to_string());
+        assert_eq!(inherited.1.0["source_event_id"], source.id.to_string());
+        assert_eq!(inherited.1.0["source_payload"], source.payload.0);
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1232,13 +1238,17 @@ mod tests {
         let events: Vec<(String, SqlxJson<Value>)> = sqlx::query_as(
             "SELECT event_type,payload FROM task_events WHERE company_id=$1 AND task_id=$2 ORDER BY seq",
         ).bind(company_id).bind(task_id).fetch_all(&pool).await.unwrap();
-        assert!(!events
-            .iter()
-            .any(|(kind, _)| kind == "coding_worker_prompt_supplied"));
-        assert!(events
-            .iter()
-            .any(|(kind, payload)| kind == "dispatch_refused"
-                && payload.0["reason"] == "host_only_execution_event"));
+        assert!(
+            !events
+                .iter()
+                .any(|(kind, _)| kind == "coding_worker_prompt_supplied")
+        );
+        assert!(
+            events
+                .iter()
+                .any(|(kind, payload)| kind == "dispatch_refused"
+                    && payload.0["reason"] == "host_only_execution_event")
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1273,9 +1283,11 @@ mod tests {
         .fetch_all(&pool)
         .await
         .unwrap();
-        assert!(!events
-            .iter()
-            .any(|(kind, _)| kind == EXECUTABLE_PLAN_CHECKPOINT_EVENT));
+        assert!(
+            !events
+                .iter()
+                .any(|(kind, _)| kind == EXECUTABLE_PLAN_CHECKPOINT_EVENT)
+        );
         assert!(events.iter().any(|(kind, payload)| {
             kind == "dispatch_refused"
                 && payload.0["reason"] == "scheduler_execution_event_reserved"

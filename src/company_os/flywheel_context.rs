@@ -6,14 +6,14 @@
 //! context without becoming authority.
 
 use axum::{
+    Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
     routing::get,
-    Json, Router,
 };
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, Postgres, Transaction};
 // Production paths take the caller's transaction (D1b); only the test helper still
@@ -620,7 +620,7 @@ pub fn router() -> Router<ConsoleState> {
 mod tests {
     use super::*;
     use crate::company_os::agent_channel::{
-        acknowledge, ensure_channel, send_message, ChannelSpec, EnvelopeScope,
+        ChannelSpec, EnvelopeScope, acknowledge, ensure_channel, send_message,
     };
     use crate::company_os::bead_correlation::{link_bead_to_task, stamp_completion};
 
@@ -854,8 +854,10 @@ mod tests {
         assert_eq!(memory.items[0]["freshness"], "stale");
         assert!(projection.advisory_only);
         assert!(!projection.authoritative_for_admission);
-        assert!(!serde_json::to_string(&projection)
-            .unwrap()
-            .contains("OLD_SECRET"));
+        assert!(
+            !serde_json::to_string(&projection)
+                .unwrap()
+                .contains("OLD_SECRET")
+        );
     }
 }

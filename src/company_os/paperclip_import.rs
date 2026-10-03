@@ -20,7 +20,7 @@
 //! we normalize lookups. If `agents/` is missing at the stored root but exists under one child
 //! directory (some installers nest one level), we use that child as the pack root.
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::types::Json as SqlxJson;
@@ -710,9 +710,11 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .expect("context");
-        assert!(context
-            .unwrap_or_default()
-            .contains("Workspace skills (imported)"));
+        assert!(
+            context
+                .unwrap_or_default()
+                .contains("Workspace skills (imported)")
+        );
         fs::remove_dir_all(&home).ok();
     }
 

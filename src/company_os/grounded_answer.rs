@@ -71,33 +71,36 @@ mod tests {
                 .reason,
             "missing_evidence_reference"
         );
-        assert!(verify_high_risk_answer(
-            &format!("Verified. [evidence:tool_trace:{run_id}]"),
-            run_id,
-            1,
-            "sha256:abc"
-        )
-        .is_ok());
-        assert!(verify_high_risk_answer(
-            &format!("Unverified. [evidence:tool_trace:{run_id}]"),
-            run_id,
-            0,
-            "sha256:abc"
-        )
-        .is_err());
-        assert!(verify_high_risk_answer(
-            "Policy says so. [evidence:context:sha256:abc]",
-            run_id,
-            0,
-            "sha256:abc"
-        )
-        .is_ok());
-        assert!(verify_high_risk_answer(
-            "Claim. [evidence:file:/tmp/guess]",
-            run_id,
-            1,
-            "sha256:abc"
-        )
-        .is_err());
+        assert!(
+            verify_high_risk_answer(
+                &format!("Verified. [evidence:tool_trace:{run_id}]"),
+                run_id,
+                1,
+                "sha256:abc"
+            )
+            .is_ok()
+        );
+        assert!(
+            verify_high_risk_answer(
+                &format!("Unverified. [evidence:tool_trace:{run_id}]"),
+                run_id,
+                0,
+                "sha256:abc"
+            )
+            .is_err()
+        );
+        assert!(
+            verify_high_risk_answer(
+                "Policy says so. [evidence:context:sha256:abc]",
+                run_id,
+                0,
+                "sha256:abc"
+            )
+            .is_ok()
+        );
+        assert!(
+            verify_high_risk_answer("Claim. [evidence:file:/tmp/guess]", run_id, 1, "sha256:abc")
+                .is_err()
+        );
     }
 }

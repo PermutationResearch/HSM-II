@@ -5,9 +5,9 @@
 
 use std::collections::BTreeSet;
 
-use axum::{extract::Path, http::StatusCode, routing::get, Json, Router};
+use axum::{Json, Router, extract::Path, http::StatusCode, routing::get};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::console::ConsoleState;
 
@@ -486,10 +486,12 @@ mod tests {
             native.persisted_compatibility_token.as_deref(),
             Some("native_hermes")
         );
-        assert!(native
-            .aliases
-            .iter()
-            .any(|alias| alias == "company_react_worker"));
+        assert!(
+            native
+                .aliases
+                .iter()
+                .any(|alias| alias == "company_react_worker")
+        );
         assert_eq!(native.execution_mode, AdapterExecutionMode::InProcess);
         assert_eq!(
             adapter_manifest("openclaw").unwrap().adapter_id,

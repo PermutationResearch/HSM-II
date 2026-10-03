@@ -448,10 +448,12 @@ async fn cancellation_aborts_running_workers() {
     .await
     .unwrap();
     assert_eq!(report.outcome, TerminalOutcome::Cancelled);
-    assert!(report
-        .steps
-        .iter()
-        .any(|step| { matches!(step.status, StepExecutionStatus::Cancelled) }));
+    assert!(
+        report
+            .steps
+            .iter()
+            .any(|step| { matches!(step.status, StepExecutionStatus::Cancelled) })
+    );
 }
 
 #[tokio::test]

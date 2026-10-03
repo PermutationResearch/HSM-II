@@ -409,9 +409,11 @@ mod tests {
             candidates: vec![candidate("a", 0.9, 1.0), unsupported],
         });
         assert_eq!(projection.status, "not_evaluable");
-        assert!(projection
-            .reason_codes
-            .contains(&"acceptable_outcome_probability_missing"));
+        assert!(
+            projection
+                .reason_codes
+                .contains(&"acceptable_outcome_probability_missing")
+        );
         assert!(projection.ranking.is_none());
     }
 
@@ -441,9 +443,11 @@ mod tests {
             loss_policy: policy(),
             candidates: vec![candidate("a", 0.9, 1.0), wrong],
         });
-        assert!(projection
-            .reason_codes
-            .contains(&"probability_target_mismatch"));
+        assert!(
+            projection
+                .reason_codes
+                .contains(&"probability_target_mismatch")
+        );
         assert!(projection.ranking.is_none());
     }
 }

@@ -3,15 +3,15 @@
 #[cfg(feature = "paperclip-experiments")]
 use axum::routing::post;
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, patch},
-    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use sqlx::types::Json as SqlxJson;
+use serde_json::{Value, json};
 use sqlx::PgPool;
+use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
 use crate::console::ConsoleState;

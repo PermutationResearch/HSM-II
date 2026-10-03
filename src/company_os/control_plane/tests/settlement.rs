@@ -1,7 +1,7 @@
 use super::*;
 use crate::company_os::{
     bead_correlation::stamp_completion,
-    bead_outbox::{begin_execution, settle_execution, ExecutionObservation},
+    bead_outbox::{ExecutionObservation, begin_execution, settle_execution},
 };
 
 pub(super) async fn stage_close_pending(

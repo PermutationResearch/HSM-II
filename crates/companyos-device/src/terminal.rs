@@ -49,8 +49,11 @@ pub fn run_harness_terminal(
         return Err("the daemon could not allocate a PTY; the harness session was stopped".into());
     }
     let mut stderr = io::stderr().lock();
-    write!(stderr, "Company OS session {session_id}  ·  Ctrl+] detaches\r\n")
-        .map_err(|error| format!("write terminal status: {error}"))?;
+    write!(
+        stderr,
+        "Company OS session {session_id}  ·  Ctrl+] detaches\r\n"
+    )
+    .map_err(|error| format!("write terminal status: {error}"))?;
     drop(stderr);
     run_attached_session(paths, session_id, 0)
 }
@@ -253,13 +256,8 @@ fn read_terminal_input(timeout: Duration) -> Result<Option<Vec<u8>>, String> {
 
     let mut buffer = [0u8; 256];
     // SAFETY: `buffer` is writable for `buffer.len()` bytes.
-    let length = unsafe {
-        libc::read(
-            libc::STDIN_FILENO,
-            buffer.as_mut_ptr().cast(),
-            buffer.len(),
-        )
-    };
+    let length =
+        unsafe { libc::read(libc::STDIN_FILENO, buffer.as_mut_ptr().cast(), buffer.len()) };
     if length > 0 {
         return Ok(Some(buffer[..length as usize].to_vec()));
     }
@@ -298,11 +296,7 @@ fn forward_input(paths: &DevicePaths, session_id: &str, bytes: &[u8]) -> Result<
 }
 
 #[cfg(unix)]
-fn send_terminal_bytes(
-    paths: &DevicePaths,
-    session_id: &str,
-    bytes: &[u8],
-) -> Result<(), String> {
+fn send_terminal_bytes(paths: &DevicePaths, session_id: &str, bytes: &[u8]) -> Result<(), String> {
     if bytes.is_empty() {
         return Ok(());
     }
@@ -385,7 +379,10 @@ impl RawTerminal {
         }
         let mut original = std::mem::MaybeUninit::<libc::termios>::uninit();
         if unsafe { libc::tcgetattr(libc::STDIN_FILENO, original.as_mut_ptr()) } == -1 {
-            return Err(format!("read terminal mode: {}", io::Error::last_os_error()));
+            return Err(format!(
+                "read terminal mode: {}",
+                io::Error::last_os_error()
+            ));
         }
         let original = unsafe { original.assume_init() };
         let mut raw = original;

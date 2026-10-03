@@ -5,13 +5,13 @@
 //! context or active runtime policy is changed by this module.
 
 use axum::{
+    Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -620,7 +620,7 @@ fn clean_required<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
+    use super::super::work_package_governance::{PRINCIPAL_TOKEN_HEADER, hash_principal_token};
     use super::*;
     use sqlx::PgPool;
 
@@ -646,12 +646,14 @@ mod tests {
             )
             .is_err()
         );
-        assert!(separate_verifier::require_distinct_authenticated_verifier(
-            &codex,
-            "codex",
-            "runtime_policy_delta_verify"
-        )
-        .is_err());
+        assert!(
+            separate_verifier::require_distinct_authenticated_verifier(
+                &codex,
+                "codex",
+                "runtime_policy_delta_verify"
+            )
+            .is_err()
+        );
         assert_eq!(
             separate_verifier::require_claim_matches_authenticated_verifier(
                 &codex,

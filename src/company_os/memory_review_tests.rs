@@ -424,10 +424,12 @@ async fn agent_owner_without_human_attestation_cannot_commit_memory(pool: PgPool
     )
     .await
     .expect_err("an agent's owner role must not substitute for a human reviewer");
-    assert!(error["error"]
-        .as_str()
-        .unwrap()
-        .contains("authenticated human owner/admin"));
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("authenticated human owner/admin")
+    );
     let receipts:i64=sqlx::query_scalar("SELECT count(*) FROM governance_events_stored WHERE company_id=$1 AND action='memory_review_refused' AND subject_id=$2")
         .bind(company_id).bind(held.to_string()).fetch_one(&pool).await.unwrap();
     assert_eq!(receipts, 1, "nonhuman review refusal must be ledgered");

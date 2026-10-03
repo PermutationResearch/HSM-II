@@ -388,7 +388,11 @@ async fn sse_emits_first_delta_before_completion_and_orders_journal_evidence() {
     assert_eq!(response.message, "hello");
     assert_eq!(response.total_tokens, Some(3));
     assert_eq!(
-        response.provider_usage.as_ref().unwrap().cached_input_tokens,
+        response
+            .provider_usage
+            .as_ref()
+            .unwrap()
+            .cached_input_tokens,
         Some(2)
     );
     assert_eq!(

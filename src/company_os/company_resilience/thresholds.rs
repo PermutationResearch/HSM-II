@@ -5,8 +5,8 @@
 //! analytical side-change evidence.
 
 use chrono::{DateTime, Utc};
-use serde_json::{json, Value};
-use sqlx::{types::Json as SqlxJson, FromRow, Postgres, Transaction};
+use serde_json::{Value, json};
+use sqlx::{FromRow, Postgres, Transaction, types::Json as SqlxJson};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
@@ -693,16 +693,20 @@ mod tests {
         assert_eq!(registry["ownsThresholds"], false);
         assert_eq!(registry["entries"][0]["boundary"]["value"], 1.0);
         assert_eq!(registry["entries"][0]["lastCrossing"]["crossing"], "exited");
-        assert!(registry["coverage"]["configuredWithoutCurrentMeasurement"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|family| family == "quality"));
-        assert!(registry["coverage"]["unconfiguredFamilies"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|family| family == "risk"));
+        assert!(
+            registry["coverage"]["configuredWithoutCurrentMeasurement"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|family| family == "quality")
+        );
+        assert!(
+            registry["coverage"]["unconfiguredFamilies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|family| family == "risk")
+        );
     }
 
     #[test]

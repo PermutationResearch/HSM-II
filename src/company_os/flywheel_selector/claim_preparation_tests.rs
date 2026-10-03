@@ -379,9 +379,10 @@ async fn direct_claim_offer_is_selector_free_and_only_prepares_outbox(pool: PgPo
         .await
         .unwrap();
     assert_eq!(top.len(), 50);
-    assert!(top
-        .iter()
-        .all(|recommendation| recommendation.task_id != task_id));
+    assert!(
+        top.iter()
+            .all(|recommendation| recommendation.task_id != task_id)
+    );
 
     let request = json!({"task_id":task_id,"bead_id":" hsm-direct-claim ","idempotency_key":"direct-claim-1"});
     let (first, second) = tokio::join!(
@@ -398,10 +399,12 @@ async fn direct_claim_offer_is_selector_free_and_only_prepares_outbox(pool: PgPo
     assert_eq!(response["operation"]["id"], replay["operation"]["id"]);
     assert_eq!(replay["created"], false);
     assert_eq!(response["task_mutated"], false);
-    assert!(response["next"]
-        .as_str()
-        .unwrap()
-        .contains("trusted executor"));
+    assert!(
+        response["next"]
+            .as_str()
+            .unwrap()
+            .contains("trusted executor")
+    );
     let task_state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
         .bind(task_id)
         .fetch_one(&pool)

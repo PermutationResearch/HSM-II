@@ -1,13 +1,13 @@
 //! `/workspace/models` API — credentials + connection test without editing `.env`.
 
 use axum::{
+    Json, Router,
     extract::{Path, State},
     http::StatusCode,
     routing::post,
-    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;

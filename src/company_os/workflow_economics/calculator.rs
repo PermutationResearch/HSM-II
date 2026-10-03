@@ -7,8 +7,8 @@
 use super::evidence::WorkflowEvidenceSnapshot;
 use super::{
     CalculationAuthority, CalculationReceipt, Confidence, ContractRefusal, EconomicInput,
-    EconomicOutput, EvidenceValue, Metric, OutputDerivation, OutputMetric, Unit, UnknownReason,
-    WorkflowEconomicsContract, FORMULA_VERSION,
+    EconomicOutput, EvidenceValue, FORMULA_VERSION, Metric, OutputDerivation, OutputMetric, Unit,
+    UnknownReason, WorkflowEconomicsContract,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

@@ -5,14 +5,14 @@
 //! only execution authority.
 
 use axum::{
+    Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
@@ -22,7 +22,7 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::work_package_governance::{
-    governance_context_tx, with_governance, SCOPE_TASKS, SCOPE_VALIDATION,
+    SCOPE_TASKS, SCOPE_VALIDATION, governance_context_tx, with_governance,
 };
 use super::{db_err, no_db, verify_company};
 

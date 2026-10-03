@@ -9,19 +9,19 @@
 //! transport admission inside the transaction that writes the verdict.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::http_api::VerifiedMutationAdmission;
 use super::model_escalation::{
-    fork_pending_escalation, request_escalation_tx, EscalationCandidate, EscalationError,
-    ForkBlocker, ForkOutcome,
+    EscalationCandidate, EscalationError, ForkBlocker, ForkOutcome, fork_pending_escalation,
+    request_escalation_tx,
 };
 use crate::console::ConsoleState;
 

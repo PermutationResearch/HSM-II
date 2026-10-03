@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::company_os::{
@@ -945,7 +945,7 @@ pub fn validate_review_map(
 
 mod runtime;
 pub use runtime::{
-    generate_review_map_with_executor, generate_review_map_with_runtime, ReviewMapRuntimeExecutor,
+    ReviewMapRuntimeExecutor, generate_review_map_with_executor, generate_review_map_with_runtime,
 };
 
 #[cfg(test)]

@@ -6,19 +6,19 @@
 //! does not create a second email ledger.
 
 use axum::{
+    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, put},
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
-use super::adapter_protocol::{adapter_manifest, HSM_NATIVE_WORKER_ID};
+use super::adapter_protocol::{HSM_NATIVE_WORKER_ID, adapter_manifest};
 use super::work_package_governance::SCOPE_CONNECTORS;
 use super::{db_err, no_db, verify_company};
 

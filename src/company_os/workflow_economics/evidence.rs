@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{postgres::PgRow, types::BigDecimal, types::Json as SqlxJson, FromRow, PgPool, Row};
+use sqlx::{FromRow, PgPool, Row, postgres::PgRow, types::BigDecimal, types::Json as SqlxJson};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -1140,11 +1140,13 @@ mod tests {
         assert_eq!(first.reporting_currency, "USD");
         assert_eq!(first.evidence.successful_runs, 1);
         assert_eq!(first.evidence.spend.len(), 1);
-        assert!(first
-            .evidence
-            .outcomes
-            .iter()
-            .all(|outcome| outcome.task_id == task_a && outcome.run_id == run_a));
+        assert!(
+            first
+                .evidence
+                .outcomes
+                .iter()
+                .all(|outcome| outcome.task_id == task_a && outcome.run_id == run_a)
+        );
 
         let late_run: Uuid = sqlx::query_scalar(
             r#"INSERT INTO agent_runs(company_id,task_id,company_agent_id,status,started_at,finished_at)
@@ -1195,11 +1197,13 @@ mod tests {
             .unwrap();
         assert_eq!(tenant_b.evidence.successful_runs, 1);
         assert!(tenant_b.evidence.spend.is_empty());
-        assert!(tenant_b
-            .evidence
-            .outcomes
-            .iter()
-            .all(|outcome| outcome.task_id != task_a && outcome.run_id != run_a));
+        assert!(
+            tenant_b
+                .evidence
+                .outcomes
+                .iter()
+                .all(|outcome| outcome.task_id != task_a && outcome.run_id != run_a)
+        );
 
         let cross_tenant_link = sqlx::query(
             r#"INSERT INTO company_workflow_economics_spend_links(

@@ -1,5 +1,5 @@
 use super::*;
-use crate::company_os::review_manifest::{parse_diff_manifest, ReviewCoverage, ValidatedReviewMap};
+use crate::company_os::review_manifest::{ReviewCoverage, ValidatedReviewMap, parse_diff_manifest};
 
 fn fixture() -> (DiffManifest, ValidatedReviewMap, Uuid, Uuid, String, String) {
     let patch = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-old()\n+new()\n";
@@ -108,68 +108,76 @@ fn preview_is_exact_correlated_deduplicated_and_deterministic() {
 
     let mut invented = preview.findings[0].clone();
     invented.hunk_id = "hunk:invented".into();
-    assert!(build_delivery_preview(
-        artifact_id,
-        map_id,
-        &patch_digest,
-        &map_digest,
-        &manifest,
-        &map,
-        "Invented",
-        vec![invented],
-        destination(),
-        connector(),
-    )
-    .unwrap_err()
-    .contains("invented hunk"));
+    assert!(
+        build_delivery_preview(
+            artifact_id,
+            map_id,
+            &patch_digest,
+            &map_digest,
+            &manifest,
+            &map,
+            "Invented",
+            vec![invented],
+            destination(),
+            connector(),
+        )
+        .unwrap_err()
+        .contains("invented hunk")
+    );
 
     let mut wrong_path = preview.findings[0].clone();
     wrong_path.path = "src/other.rs".into();
-    assert!(build_delivery_preview(
-        artifact_id,
-        map_id,
-        &patch_digest,
-        &map_digest,
-        &manifest,
-        &map,
-        "Wrong path",
-        vec![wrong_path],
-        destination(),
-        connector(),
-    )
-    .unwrap_err()
-    .contains("path does not match"));
+    assert!(
+        build_delivery_preview(
+            artifact_id,
+            map_id,
+            &patch_digest,
+            &map_digest,
+            &manifest,
+            &map,
+            "Wrong path",
+            vec![wrong_path],
+            destination(),
+            connector(),
+        )
+        .unwrap_err()
+        .contains("path does not match")
+    );
 
     let duplicate = preview.findings[0].clone();
-    assert!(build_delivery_preview(
-        artifact_id,
-        map_id,
-        &patch_digest,
-        &map_digest,
-        &manifest,
-        &map,
-        "Duplicate",
-        vec![duplicate.clone(), duplicate],
-        destination(),
-        connector(),
-    )
-    .unwrap_err()
-    .contains("deduplicated"));
+    assert!(
+        build_delivery_preview(
+            artifact_id,
+            map_id,
+            &patch_digest,
+            &map_digest,
+            &manifest,
+            &map,
+            "Duplicate",
+            vec![duplicate.clone(), duplicate],
+            destination(),
+            connector(),
+        )
+        .unwrap_err()
+        .contains("deduplicated")
+    );
 
     let mut forged_side = preview.findings[0].clone();
     forged_side.side = "both".into();
-    assert!(build_delivery_preview(
-        artifact_id,
-        map_id,
-        &patch_digest,
-        &map_digest,
-        &manifest,
-        &map,
-        "Forged side",
-        vec![forged_side],
-        destination(),
-        connector(),
-    )
-    .unwrap_err()
-    .contains("side must be"));
+    assert!(
+        build_delivery_preview(
+            artifact_id,
+            map_id,
+            &patch_digest,
+            &map_digest,
+            &manifest,
+            &map,
+            "Forged side",
+            vec![forged_side],
+            destination(),
+            connector(),
+        )
+        .unwrap_err()
+        .contains("side must be")
+    );
 }

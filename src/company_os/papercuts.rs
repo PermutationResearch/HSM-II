@@ -1,22 +1,22 @@
 //! Company-scoped operational friction: durable papercut aggregates and occurrences.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::types::Json as SqlxJson;
 use sqlx::FromRow;
+use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
 use super::http_api::VerifiedMutationAdmission;
-use super::work_package_governance::{redact_text, redact_value, SCOPE_TASKS};
+use super::work_package_governance::{SCOPE_TASKS, redact_text, redact_value};
 use super::{db_err, no_db};
 
 const PAPERCUT_CATEGORIES: &[&str] = &[

@@ -221,11 +221,15 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn a_window_shorter_than_a_worker_turn_is_refused(pool: sqlx::PgPool) {
-        assert!(reconcile_interrupted_prepared_effects(&pool, 600, 20)
-            .await
-            .is_err());
-        assert!(reconcile_interrupted_prepared_effects(&pool, 7_200, 0)
-            .await
-            .is_err());
+        assert!(
+            reconcile_interrupted_prepared_effects(&pool, 600, 20)
+                .await
+                .is_err()
+        );
+        assert!(
+            reconcile_interrupted_prepared_effects(&pool, 7_200, 0)
+                .await
+                .is_err()
+        );
     }
 }

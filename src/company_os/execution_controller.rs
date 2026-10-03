@@ -14,28 +14,28 @@
 #![allow(dead_code)]
 
 use axum::{
+    Json, Router,
     body::Bytes,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
-    Json, Router,
 };
 use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, oneshot, Notify};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinError, JoinHandle, JoinSet};
 use url::Url;
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
-use super::adapter_protocol::{canonical_execution_backend, HSM_NATIVE_WORKER_ID};
+use super::adapter_protocol::{HSM_NATIVE_WORKER_ID, canonical_execution_backend};
 use super::execution_log;
 use super::no_db;
 
@@ -2539,18 +2539,26 @@ mod tests {
     #[test]
     fn supported_registry_excludes_ungoverned_execution_lifecycles() {
         let backends = list_backends();
-        assert!(backends
-            .iter()
-            .any(|backend| backend.id == HSM_NATIVE_WORKER_ID && backend.available));
-        assert!(backends
-            .iter()
-            .any(|backend| backend.id == "rlm_repl" && backend.available));
-        assert!(backends
-            .iter()
-            .any(|backend| backend.id == "remote_daemon" && !backend.available));
-        assert!(!backends
-            .iter()
-            .any(|backend| backend.id == "claude_harness"));
+        assert!(
+            backends
+                .iter()
+                .any(|backend| backend.id == HSM_NATIVE_WORKER_ID && backend.available)
+        );
+        assert!(
+            backends
+                .iter()
+                .any(|backend| backend.id == "rlm_repl" && backend.available)
+        );
+        assert!(
+            backends
+                .iter()
+                .any(|backend| backend.id == "remote_daemon" && !backend.available)
+        );
+        assert!(
+            !backends
+                .iter()
+                .any(|backend| backend.id == "claude_harness")
+        );
         assert!(!backends.iter().any(|backend| backend.id == "ax_harness"));
     }
 
@@ -2843,9 +2851,11 @@ mod tests {
         )
         .await
         .expect_err("error receipt failure must reach the owner");
-        assert!(error
-            .to_string()
-            .contains("forced execution_error receipt failure"));
+        assert!(
+            error
+                .to_string()
+                .contains("forced execution_error receipt failure")
+        );
 
         let (status, finished_at): (String, Option<chrono::DateTime<chrono::Utc>>) =
             sqlx::query_as(
@@ -4992,9 +5002,11 @@ not-json
         assert!(idle.to_string().contains("idle timeout"));
 
         deadlines.note_progress(start + Duration::from_millis(40));
-        assert!(deadlines
-            .remaining(start + Duration::from_millis(89))
-            .is_ok());
+        assert!(
+            deadlines
+                .remaining(start + Duration::from_millis(89))
+                .is_ok()
+        );
         deadlines.note_progress(start + Duration::from_millis(190));
         let absolute = deadlines
             .remaining(start + Duration::from_millis(200))
@@ -5139,9 +5151,11 @@ not-json
             .await
             .expect_err("a chunk transport error must abort the response");
 
-        assert!(error
-            .to_string()
-            .contains("harness response stream failed: transport lost"));
+        assert!(
+            error
+                .to_string()
+                .contains("harness response stream failed: transport lost")
+        );
     }
 
     #[tokio::test]

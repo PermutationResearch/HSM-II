@@ -15,22 +15,22 @@
 //! proposals whose acceptance creates the deduplicated missing-capability task.
 
 use axum::{
+    Extension, Json,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
-    Extension, Json,
 };
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use serde_json::{json, Value};
-use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Row, Transaction};
+use serde_json::{Value, json};
+use sqlx::{PgPool, Postgres, Row, Transaction, types::Json as SqlxJson};
 use uuid::Uuid;
 
 use crate::company_os::http_api::VerifiedMutationAdmission;
-use crate::company_os::work_package_governance::{redact_text, redact_value, SCOPE_TASKS};
+use crate::company_os::work_package_governance::{SCOPE_TASKS, redact_text, redact_value};
 use crate::console::ConsoleState;
 
-use super::context::{self, Binding};
 use super::ApiError;
+use super::context::{self, Binding};
 
 pub(crate) const ACTION_SCHEMA: &str = "hsm.company_os.navigator_action.v1";
 pub(crate) const GAP_SCHEMA: &str = "hsm.company_os.capability_gap.v1";
@@ -1325,7 +1325,7 @@ pub(crate) async fn approve_action(
             SUBJECT_ACTION,
             action_id.clone(),
             refusal.0,
-            &refusal.1 .0,
+            &refusal.1.0,
         )
         .await;
         return Err(refusal);
@@ -1859,27 +1859,33 @@ mod tests {
         );
         assert_eq!(plan["approval_required"], true);
         let refs = plan["task_preview"]["capability_refs"].as_array().unwrap();
-        assert!(refs
-            .iter()
-            .any(|r| r["kind"] == "ticket" && r["ref"] == format!("navigator:{action_id}")));
-        assert!(refs
-            .iter()
-            .any(|r| r["kind"] == "label" && r["ref"] == "entity:property:velora-12"));
-        assert!(refs
-            .iter()
-            .any(|r| r["kind"] == "label" && r["ref"] == "entity:unit:4B"));
-        assert!(refs
-            .iter()
-            .all(|r| matches!(r["kind"].as_str(), Some("ticket") | Some("label"))));
+        assert!(
+            refs.iter()
+                .any(|r| r["kind"] == "ticket" && r["ref"] == format!("navigator:{action_id}"))
+        );
+        assert!(
+            refs.iter()
+                .any(|r| r["kind"] == "label" && r["ref"] == "entity:property:velora-12")
+        );
+        assert!(
+            refs.iter()
+                .any(|r| r["kind"] == "label" && r["ref"] == "entity:unit:4B")
+        );
+        assert!(
+            refs.iter()
+                .all(|r| matches!(r["kind"].as_str(), Some("ticket") | Some("label")))
+        );
         assert_eq!(
             plan["task_preview"]["dedupe_keys"][0],
             format!("navigator:{action_id}")
         );
-        assert!(plan["task_preview"]["tags"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t == "property-operations"));
+        assert!(
+            plan["task_preview"]["tags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t == "property-operations")
+        );
         assert_eq!(plan["task_preview"]["requires_human"], true);
     }
 

@@ -313,7 +313,9 @@ impl BackgroundJobTool {
                 );
                 let run_inner = async move {
                     match workspace_root {
-                        Some(root) => crate::harness::with_tool_workspace_root(root, run_inner).await,
+                        Some(root) => {
+                            crate::harness::with_tool_workspace_root(root, run_inner).await
+                        }
                         None => run_inner.await,
                     }
                 };

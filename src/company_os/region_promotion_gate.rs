@@ -454,10 +454,12 @@ mod tests {
             verdict.correctness_regressions,
             vec!["cancellation_tree_propagation"]
         );
-        assert!(verdict
-            .blocking_reasons
-            .iter()
-            .any(|reason| reason.contains("correctness regression")));
+        assert!(
+            verdict
+                .blocking_reasons
+                .iter()
+                .any(|reason| reason.contains("correctness regression"))
+        );
     }
 
     #[test]
@@ -490,10 +492,12 @@ mod tests {
             "{:?}",
             verdict.blocking_reasons
         );
-        assert!(verdict
-            .material_improvements
-            .iter()
-            .any(|improvement| improvement.contains("p99 latency")));
+        assert!(
+            verdict
+                .material_improvements
+                .iter()
+                .any(|improvement| improvement.contains("p99 latency"))
+        );
         // Even a recommend still demands the out-of-band review.
         assert!(verdict.requires_independent_review);
     }
@@ -521,10 +525,12 @@ mod tests {
 
         let verdict = evaluate_promotion(&baseline, &candidate);
         assert!(!verdict.recommend_promotion);
-        assert!(verdict
-            .blocking_reasons
-            .iter()
-            .any(|reason| reason.contains("latency regression on cancellation")));
+        assert!(
+            verdict
+                .blocking_reasons
+                .iter()
+                .any(|reason| reason.contains("latency regression on cancellation"))
+        );
     }
 
     #[test]
@@ -542,10 +548,12 @@ mod tests {
         );
         let verdict = evaluate_promotion(&baseline, &candidate);
         assert!(verdict.recommend_promotion);
-        assert!(verdict
-            .material_improvements
-            .iter()
-            .any(|improvement| improvement.contains("resident memory")));
+        assert!(
+            verdict
+                .material_improvements
+                .iter()
+                .any(|improvement| improvement.contains("resident memory"))
+        );
     }
 
     #[test]
@@ -577,10 +585,12 @@ mod tests {
             "fixed candidate image size must not hide a runtime-growth win: {:?}",
             verdict.blocking_reasons
         );
-        assert!(verdict
-            .material_improvements
-            .iter()
-            .any(|improvement| improvement.contains("resident memory growth")));
+        assert!(
+            verdict
+                .material_improvements
+                .iter()
+                .any(|improvement| improvement.contains("resident memory growth"))
+        );
     }
 
     #[test]
@@ -595,9 +605,11 @@ mod tests {
             10_000_000,
         );
         let verdict = evaluate_promotion(&baseline, &candidate);
-        assert!(verdict
-            .correctness_gains
-            .contains(&"cancellation_drain".to_owned()));
+        assert!(
+            verdict
+                .correctness_gains
+                .contains(&"cancellation_drain".to_owned())
+        );
         assert!(verdict.recommend_promotion);
     }
 
@@ -635,14 +647,18 @@ mod tests {
 
         let verdict = evaluate_promotion(&baseline, &candidate);
         assert!(!verdict.recommend_promotion);
-        assert!(verdict
-            .evidence_errors
-            .iter()
-            .any(|error| error.contains("comparison_session_id")));
-        assert!(verdict
-            .evidence_errors
-            .iter()
-            .any(|error| error.contains("host_fingerprint")));
+        assert!(
+            verdict
+                .evidence_errors
+                .iter()
+                .any(|error| error.contains("comparison_session_id"))
+        );
+        assert!(
+            verdict
+                .evidence_errors
+                .iter()
+                .any(|error| error.contains("host_fingerprint"))
+        );
     }
 
     #[test]
@@ -664,9 +680,11 @@ mod tests {
 
         let verdict = evaluate_promotion(&baseline, &candidate);
         assert!(!verdict.recommend_promotion);
-        assert!(verdict
-            .evidence_errors
-            .iter()
-            .any(|error| error.contains("workload identity")));
+        assert!(
+            verdict
+                .evidence_errors
+                .iter()
+                .any(|error| error.contains("workload identity"))
+        );
     }
 }

@@ -13,7 +13,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::PermissionsExt;
 
 #[cfg(any(target_os = "linux", test))]
-use super::super::{copy_broker_content_tree_with, BrokerContentBudget};
+use super::super::{BrokerContentBudget, copy_broker_content_tree_with};
 #[cfg(any(target_os = "linux", test))]
 use super::WorkspaceCloneBackend;
 

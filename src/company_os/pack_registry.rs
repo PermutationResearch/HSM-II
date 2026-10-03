@@ -6,23 +6,23 @@
 //! supplied by this host and passed through `company_os_core::pack`.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::get,
-    Json, Router,
 };
 use chrono::Utc;
 use company_os_core::pack::{
-    compile_context_bundle, AuthenticatedCompanyContext, ContextSource, InstalledPack,
-    PackResolutionError, COMPANY_OS_VERSION, DEFAULT_CONTEXT_MAX_BYTES, DEFAULT_CONTEXT_MAX_TOKENS,
-    DEFAULT_CONTEXT_TTL_SECONDS,
+    AuthenticatedCompanyContext, COMPANY_OS_VERSION, ContextSource, DEFAULT_CONTEXT_MAX_BYTES,
+    DEFAULT_CONTEXT_MAX_TOKENS, DEFAULT_CONTEXT_TTL_SECONDS, InstalledPack, PackResolutionError,
+    compile_context_bundle,
 };
 use hsm_api_contract::{PackContextBundle, PackManifest, PackManifestError, PackSensitivity};
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::types::Json as SqlxJson;
 use sqlx::PgPool;
+use sqlx::types::Json as SqlxJson;
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::{Display, Formatter};
 use uuid::Uuid;
@@ -1002,7 +1002,7 @@ pub(crate) fn text_source(
 mod tests {
     use super::*;
     use company_os_core::pack::InstalledPack;
-    use hsm_api_contract::{PackContentRefs, PACK_KIND, PACK_MANIFEST_SCHEMA};
+    use hsm_api_contract::{PACK_KIND, PACK_MANIFEST_SCHEMA, PackContentRefs};
     use std::collections::BTreeMap;
 
     fn manifest(id: &str, task: &str) -> PackManifest {
@@ -1074,14 +1074,16 @@ mod tests {
             accepted["document-profiles/profile.json"],
             "{\"safe\":true}"
         );
-        assert!(upload_content(
-            &value,
-            &[PackFileUpload {
-                path: "document-profiles/profile.json".into(),
-                text: "api_key=secret".into(),
-            }],
-        )
-        .is_err());
+        assert!(
+            upload_content(
+                &value,
+                &[PackFileUpload {
+                    path: "document-profiles/profile.json".into(),
+                    text: "api_key=secret".into(),
+                }],
+            )
+            .is_err()
+        );
     }
 
     #[test]

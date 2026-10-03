@@ -111,13 +111,13 @@ async fn historical_worker_dispatch_rows_are_receipted_and_never_gain_authority(
             .unwrap();
     assert_eq!(stale.0, "cancelled");
     assert!(stale.1.is_some());
-    assert_eq!(stale.2 .0["task_lifecycle_authority"], "none");
+    assert_eq!(stale.2.0["task_lifecycle_authority"], "none");
     assert_eq!(
-        stale.2 .0["result_classification"],
+        stale.2.0["result_classification"],
         "observational_nonterminal"
     );
-    assert_eq!(stale.2 .0["historical_original_status"], "running");
-    assert_eq!(stale.2 .0["outcome_inferred"], false);
+    assert_eq!(stale.2.0["historical_original_status"], "running");
+    assert_eq!(stale.2.0["outcome_inferred"], false);
 
     let terminal: (String, SqlxJson<Value>) =
         sqlx::query_as("SELECT status,meta FROM agent_runs WHERE id=$1")
@@ -126,7 +126,7 @@ async fn historical_worker_dispatch_rows_are_receipted_and_never_gain_authority(
             .await
             .unwrap();
     assert_eq!(terminal.0, "success");
-    assert_eq!(terminal.1 .0["task_lifecycle_authority"], "none");
+    assert_eq!(terminal.1.0["task_lifecycle_authority"], "none");
 
     let receipt: (String, bool, bool, SqlxJson<Value>) = sqlx::query_as(
         r#"SELECT reconciliation_action,canonical_lane_overlap,outcome_inferred,evidence
@@ -144,7 +144,7 @@ async fn historical_worker_dispatch_rows_are_receipted_and_never_gain_authority(
     assert!(receipt.1);
     assert!(!receipt.2);
     assert_eq!(
-        receipt.3 .0["writer_contract"],
+        receipt.3.0["writer_contract"],
         "console_generic_agent_runs_api"
     );
 

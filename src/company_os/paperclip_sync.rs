@@ -2,7 +2,7 @@
 
 use crate::paperclip::dri::{DriEntry, DriTenure};
 use crate::paperclip::goal::{Goal, GoalStatus};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashMap;
 use uuid::Uuid;

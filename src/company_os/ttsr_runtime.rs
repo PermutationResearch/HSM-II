@@ -593,8 +593,8 @@ mod tests {
     use async_trait::async_trait;
     use std::fs;
     use std::sync::{
-        atomic::{AtomicUsize, Ordering},
         Arc,
+        atomic::{AtomicUsize, Ordering},
     };
 
     use super::super::ttsr::{

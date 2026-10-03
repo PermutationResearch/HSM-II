@@ -172,36 +172,38 @@ async fn runtime_cannot_rewrite_review_authority_or_forge_policy_candidates(pool
         .execute(&mut *candidate_tx)
         .await
         .unwrap();
-    assert!(sqlx::query(
-        r#"INSERT INTO company_review_policy_candidates
+    assert!(
+        sqlx::query(
+            r#"INSERT INTO company_review_policy_candidates
                (company_id,candidate_digest,pattern_fingerprint,delta,support_outcome_ids,
                 counterexample_outcome_ids,held_out_eval,eval_pack_digest,eligible,
                 refusal_reasons,created_by)
                VALUES($1,$2,$3,$4,'{}','{}',$5,$6,true,'{}','runtime-forgery')"#,
-    )
-    .bind(artifact.company_id)
-    .bind("d".repeat(64))
-    .bind("b".repeat(64))
-    .bind(SqlxJson(json!({
-        "pattern_fingerprint": "b".repeat(64),
-        "action": "suppress_exact_pattern",
-        "rationale": "forged"
-    })))
-    .bind(SqlxJson(json!({
-        "pack_digest": "e".repeat(64),
-        "artifact_count": 8,
-        "semantic_anchors": 50,
-        "retained_semantic_anchors": 50,
-        "forbidden_omissions": 0,
-        "baseline_false_positives": 7,
-        "candidate_false_positives": 3,
-        "baseline_accepted_yield": 12,
-        "candidate_accepted_yield": 12
-    })))
-    .bind("e".repeat(64))
-    .execute(&mut *candidate_tx)
-    .await
-    .is_err());
+        )
+        .bind(artifact.company_id)
+        .bind("d".repeat(64))
+        .bind("b".repeat(64))
+        .bind(SqlxJson(json!({
+            "pattern_fingerprint": "b".repeat(64),
+            "action": "suppress_exact_pattern",
+            "rationale": "forged"
+        })))
+        .bind(SqlxJson(json!({
+            "pack_digest": "e".repeat(64),
+            "artifact_count": 8,
+            "semantic_anchors": 50,
+            "retained_semantic_anchors": 50,
+            "forbidden_omissions": 0,
+            "baseline_false_positives": 7,
+            "candidate_false_positives": 3,
+            "baseline_accepted_yield": 12,
+            "candidate_accepted_yield": 12
+        })))
+        .bind("e".repeat(64))
+        .execute(&mut *candidate_tx)
+        .await
+        .is_err()
+    );
     drop(candidate_tx);
 
     let attacker_bearer = "attacker-controlled-review-bearer";
@@ -423,9 +425,11 @@ async fn candidate_input_domains_and_derived_class_bounds_fail_deliberately(pool
     .fetch_one(&mut *negative_tx)
     .await
     .unwrap_err();
-    assert!(negative_error
-        .to_string()
-        .contains("nonnegative integer metrics"));
+    assert!(
+        negative_error
+            .to_string()
+            .contains("nonnegative integer metrics")
+    );
     drop(negative_tx);
 
     let mut class_tx = pool.begin().await.unwrap();
@@ -453,9 +457,11 @@ async fn candidate_input_domains_and_derived_class_bounds_fail_deliberately(pool
     .fetch_one(&mut *class_tx)
     .await
     .unwrap_err();
-    assert!(class_error
-        .to_string()
-        .contains("outcome class exceeds 100"));
+    assert!(
+        class_error
+            .to_string()
+            .contains("outcome class exceeds 100")
+    );
     drop(class_tx);
 }
 
@@ -548,19 +554,21 @@ async fn explicit_outcomes_drive_human_versioned_promotion_and_rollback(pool: Pg
     .await
     .unwrap();
     assert!(!runtime_can_insert_policy_events);
-    assert!(promote_candidate(
-        &pool,
-        &artifact,
-        candidate,
-        Uuid::new_v4(),
-        owner_token_id,
-        &owner_token,
-        "worker",
-        "self promote",
-    )
-    .await
-    .unwrap_err()
-    .contains("human owner/admin"));
+    assert!(
+        promote_candidate(
+            &pool,
+            &artifact,
+            candidate,
+            Uuid::new_v4(),
+            owner_token_id,
+            &owner_token,
+            "worker",
+            "self promote",
+        )
+        .await
+        .unwrap_err()
+        .contains("human owner/admin")
+    );
     let direct_event_bypass = sqlx::query(
         r#"INSERT INTO company_review_policy_version_events
            (company_id,version,decision_key,decision,candidate_id,previous_active_candidate_id,
@@ -603,19 +611,21 @@ async fn explicit_outcomes_drive_human_versioned_promotion_and_rollback(pool: Pg
         .unwrap(),
         promotion
     );
-    assert!(promote_candidate(
-        &pool,
-        &artifact,
-        candidate,
-        promotion_key,
-        owner_token_id,
-        &owner_token,
-        "review-owner",
-        "duplicate",
-    )
-    .await
-    .unwrap_err()
-    .contains("decision key owns a different"));
+    assert!(
+        promote_candidate(
+            &pool,
+            &artifact,
+            candidate,
+            promotion_key,
+            owner_token_id,
+            &owner_token,
+            "review-owner",
+            "duplicate",
+        )
+        .await
+        .unwrap_err()
+        .contains("decision key owns a different")
+    );
     let mut successor_eval = held_out();
     successor_eval.baseline_false_positives = 8;
     let (successor_candidate, successor_decision) = persist_calibration_candidate(
@@ -644,20 +654,22 @@ async fn explicit_outcomes_drive_human_versioned_promotion_and_rollback(pool: Pg
     )
     .await
     .unwrap();
-    assert!(rollback_promotion(
-        &pool,
-        &artifact,
-        successor_promotion,
-        candidate,
-        Uuid::new_v4(),
-        owner_token_id,
-        &owner_token,
-        "review-owner",
-        "candidate path mismatch",
-    )
-    .await
-    .unwrap_err()
-    .contains("currently active"));
+    assert!(
+        rollback_promotion(
+            &pool,
+            &artifact,
+            successor_promotion,
+            candidate,
+            Uuid::new_v4(),
+            owner_token_id,
+            &owner_token,
+            "review-owner",
+            "candidate path mismatch",
+        )
+        .await
+        .unwrap_err()
+        .contains("currently active")
+    );
     let rollback_key = Uuid::new_v4();
     let rollback = rollback_promotion(
         &pool,
@@ -688,20 +700,22 @@ async fn explicit_outcomes_drive_human_versioned_promotion_and_rollback(pool: Pg
         .unwrap(),
         rollback
     );
-    assert!(rollback_promotion(
-        &pool,
-        &artifact,
-        promotion,
-        candidate,
-        Uuid::new_v4(),
-        owner_token_id,
-        &owner_token,
-        "review-owner",
-        "stale rollback must not reverse a non-current promotion",
-    )
-    .await
-    .unwrap_err()
-    .contains("currently active"));
+    assert!(
+        rollback_promotion(
+            &pool,
+            &artifact,
+            promotion,
+            candidate,
+            Uuid::new_v4(),
+            owner_token_id,
+            &owner_token,
+            "review-owner",
+            "stale rollback must not reverse a non-current promotion",
+        )
+        .await
+        .unwrap_err()
+        .contains("currently active")
+    );
     let versions: Vec<(i64, String, Option<Uuid>)> = sqlx::query_as(
         "SELECT version,decision,active_candidate_id FROM company_review_policy_version_events WHERE company_id=$1 ORDER BY version",
     )
@@ -772,12 +786,16 @@ async fn unsupported_candidate_persists_refusal_but_cannot_promote(pool: PgPool)
     .await
     .unwrap();
     assert!(!decision.eligible_for_human_promotion);
-    assert!(decision
-        .refusal_reasons
-        .contains(&"minimum_explicit_support_not_met".into()));
-    assert!(decision
-        .refusal_reasons
-        .contains(&"counterexample_set_missing".into()));
+    assert!(
+        decision
+            .refusal_reasons
+            .contains(&"minimum_explicit_support_not_met".into())
+    );
+    assert!(
+        decision
+            .refusal_reasons
+            .contains(&"counterexample_set_missing".into())
+    );
     let direct_ineligible_promotion = sqlx::query(
         r#"INSERT INTO company_review_policy_version_events
            (company_id,version,decision_key,decision,candidate_id,previous_active_candidate_id,
@@ -791,20 +809,24 @@ async fn unsupported_candidate_persists_refusal_but_cannot_promote(pool: PgPool)
     .execute(&pool)
     .await
     .unwrap_err();
-    assert!(direct_ineligible_promotion
-        .to_string()
-        .contains("direct review"));
-    assert!(promote_candidate(
-        &pool,
-        &artifact,
-        candidate,
-        Uuid::new_v4(),
-        owner_token_id,
-        &owner_token,
-        "review-owner",
-        "must refuse",
-    )
-    .await
-    .unwrap_err()
-    .contains("failed held-out gates"));
+    assert!(
+        direct_ineligible_promotion
+            .to_string()
+            .contains("direct review")
+    );
+    assert!(
+        promote_candidate(
+            &pool,
+            &artifact,
+            candidate,
+            Uuid::new_v4(),
+            owner_token_id,
+            &owner_token,
+            "review-owner",
+            "must refuse",
+        )
+        .await
+        .unwrap_err()
+        .contains("failed held-out gates")
+    );
 }

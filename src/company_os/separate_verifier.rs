@@ -3,9 +3,9 @@
 //! Product docs describe this as the **separate-verifier** rule. These helpers are used at
 //! HTTP handlers where an `actor` / `reviewer` / `decided_by` can approve or promote work.
 
-use axum::http::StatusCode;
 use axum::Json;
-use serde_json::{json, Value};
+use axum::http::StatusCode;
+use serde_json::{Value, json};
 
 use super::work_package_governance::AuthenticatedCompanyAgent;
 
@@ -178,12 +178,14 @@ mod tests {
     fn authenticated_operator_names_do_not_get_a_self_review_exception() {
         let operator = authenticated("operator");
         assert!(require_distinct_authenticated_verifier(&operator, "operator", "test").is_err());
-        assert!(require_claim_matches_authenticated_verifier(
-            &operator,
-            Some("forged-reviewer"),
-            "test"
-        )
-        .is_err());
+        assert!(
+            require_claim_matches_authenticated_verifier(
+                &operator,
+                Some("forged-reviewer"),
+                "test"
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -191,12 +193,14 @@ mod tests {
         let mut renamed = authenticated("alice");
         renamed.principal_id = uuid::Uuid::from_u128(7);
         renamed.actor = "bob".to_string();
-        assert!(require_distinct_authenticated_principal(
-            &renamed,
-            uuid::Uuid::from_u128(7),
-            "alice",
-            "test"
-        )
-        .is_err());
+        assert!(
+            require_distinct_authenticated_principal(
+                &renamed,
+                uuid::Uuid::from_u128(7),
+                "alice",
+                "test"
+            )
+            .is_err()
+        );
     }
 }

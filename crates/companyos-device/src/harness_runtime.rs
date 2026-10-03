@@ -349,7 +349,10 @@ impl SessionManager {
             // controlling-terminal setup, so a literal Ctrl+C byte cannot
             // reliably produce the terminal's usual foreground-group signal.
             if unsafe { libc::kill(-pid, libc::SIGINT) } == -1 {
-                return Err(format!("interrupt harness: {}", std::io::Error::last_os_error()));
+                return Err(format!(
+                    "interrupt harness: {}",
+                    std::io::Error::last_os_error()
+                ));
             }
             append_event(
                 &session.events,
@@ -560,13 +563,7 @@ fn spawn_reader(
     thread::spawn(move || {
         for line in BufReader::new(reader).lines() {
             match line {
-                Ok(line) => append_output_event(
-                    &events,
-                    &sequence,
-                    stream,
-                    &line,
-                    true,
-                ),
+                Ok(line) => append_output_event(&events, &sequence, stream, &line, true),
                 Err(error) => {
                     append_event(
                         &events,
@@ -672,7 +669,13 @@ fn append_output_event(
     newline: bool,
 ) {
     append_event_with_newline(
-        events, sequence, "output", Some(stream), message, newline, None,
+        events,
+        sequence,
+        "output",
+        Some(stream),
+        message,
+        newline,
+        None,
     );
 }
 
@@ -712,8 +715,7 @@ fn append_event_with_newline(
 }
 
 fn encode_base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut encoded = Vec::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let first = chunk[0];

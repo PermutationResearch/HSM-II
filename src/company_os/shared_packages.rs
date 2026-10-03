@@ -6,15 +6,15 @@
 //! execution re-resolves those identities and fails closed on drift.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{types::Json as SqlxJson, Postgres, Transaction};
+use sqlx::{Postgres, Transaction, types::Json as SqlxJson};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -1186,10 +1186,12 @@ mod db_tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert!(resolve_active_as_runtime(&pool, company_id)
-            .await
-            .unwrap()
-            .is_some());
+        assert!(
+            resolve_active_as_runtime(&pool, company_id)
+                .await
+                .unwrap()
+                .is_some()
+        );
 
         // Archiving the workflow definition is refused the same way.
         sqlx::query(
@@ -1246,9 +1248,11 @@ mod db_tests {
         let second_enabled = install(&pool, company_id, second)
             .await
             .expect_err("only one enabled package per company");
-        assert!(second_enabled
-            .as_database_error()
-            .is_some_and(|error| error.is_unique_violation()));
+        assert!(
+            second_enabled
+                .as_database_error()
+                .is_some_and(|error| error.is_unique_violation())
+        );
 
         let active = resolve_active_as_runtime(&pool, company_id)
             .await

@@ -11,15 +11,15 @@
 //! completion evidence cannot be forged through the public governance lane.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
@@ -1813,14 +1813,18 @@ mod tests {
             .await
             .expect("stamp");
         let after = orphans(&pool, company_id).await.expect("orphans");
-        assert!(after
-            .finished_runs_without_stamp
-            .iter()
-            .all(|v| v["bead_id"].as_str() != Some("hsm-orphan-run")));
-        assert!(after
-            .linked_without_completion
-            .iter()
-            .all(|v| v["bead_id"].as_str() != Some("hsm-orphan-run")));
+        assert!(
+            after
+                .finished_runs_without_stamp
+                .iter()
+                .all(|v| v["bead_id"].as_str() != Some("hsm-orphan-run"))
+        );
+        assert!(
+            after
+                .linked_without_completion
+                .iter()
+                .all(|v| v["bead_id"].as_str() != Some("hsm-orphan-run"))
+        );
     }
 
     #[test]
@@ -2013,11 +2017,13 @@ mod tests {
         );
         assert_eq!(converged["integrity"]["distinct_source_epochs"], 1);
         assert_eq!(converged["zero_drift"], true);
-        assert!(converged["proofs"]
-            .as_array()
-            .expect("proofs")
-            .iter()
-            .all(|proof| proof["bead_id"] != "hsm-proof-foreign"));
+        assert!(
+            converged["proofs"]
+                .as_array()
+                .expect("proofs")
+                .iter()
+                .all(|proof| proof["bead_id"] != "hsm-proof-foreign")
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

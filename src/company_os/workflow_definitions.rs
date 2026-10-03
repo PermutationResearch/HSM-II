@@ -4,17 +4,17 @@
 //! no scheduler, worker, provider, task-settlement, or approval authority.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
 };
-use company_os_core::workflow_definition::{compile_workflow_markdown, WorkflowTreePreview};
+use company_os_core::workflow_definition::{WorkflowTreePreview, compile_workflow_markdown};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{types::Json as SqlxJson, Postgres, Transaction};
+use sqlx::{Postgres, Transaction, types::Json as SqlxJson};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -1310,9 +1310,11 @@ mod tests {
         .execute(&pool)
         .await
         .expect_err("same definition hash must be idempotent");
-        assert!(duplicate_hash
-            .as_database_error()
-            .is_some_and(|error| error.is_unique_violation()));
+        assert!(
+            duplicate_hash
+                .as_database_error()
+                .is_some_and(|error| error.is_unique_violation())
+        );
 
         let cross_predecessor = sqlx::query(
             r#"INSERT INTO company_workflow_definition_versions
@@ -1334,9 +1336,11 @@ mod tests {
         .execute(&pool)
         .await
         .expect_err("predecessor must belong to same definition");
-        assert!(cross_predecessor
-            .as_database_error()
-            .is_some_and(|error| error.is_foreign_key_violation()));
+        assert!(
+            cross_predecessor
+                .as_database_error()
+                .is_some_and(|error| error.is_foreign_key_violation())
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1362,8 +1366,10 @@ mod tests {
 
         let mut drifted = refs;
         drifted[0]["content_hash"] = json!(format!("sha256:{}", "c".repeat(64)));
-        assert!(resolve_execution_refs(&pool, company_id, &drifted)
-            .await
-            .is_err());
+        assert!(
+            resolve_execution_refs(&pool, company_id, &drifted)
+                .await
+                .is_err()
+        );
     }
 }

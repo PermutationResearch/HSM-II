@@ -21,13 +21,13 @@
 //! Enable with `HSM_LIVE_SCORING=1` on `hsm_console`.
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use serde_json::{json, Value};
-use sqlx::types::Json as SqlxJson;
+use serde_json::{Value, json};
 use sqlx::PgPool;
+use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
 use super::otel_projection::{
-    list_all_run_events, list_finished_runs_since, parse_turn_summary, ProjectedRun,
+    ProjectedRun, list_all_run_events, list_finished_runs_since, parse_turn_summary,
 };
 use super::run_execution_events::RunExecutionEventRow;
 

@@ -22,7 +22,7 @@
 //! binding and lane authority. Both create ordinary tasks and compose.
 
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -2256,7 +2256,7 @@ mod tests {
             1,
             "settlement replay must not append"
         );
-        let payload = &terminal_events[0].1 .0;
+        let payload = &terminal_events[0].1.0;
         assert_eq!(payload["parent_run_id"], json!(prepared.parent_run_id));
         assert_eq!(payload["root_run_id"], json!(prepared.root_run_id));
         assert_eq!(payload["spawn_id"], json!(prepared.spawn_id));
@@ -2459,10 +2459,12 @@ mod tests {
             "unchanged failure has one durable receipt"
         );
         assert_eq!(receipts[0].0["child_run_id"], json!(children[0].1));
-        assert!(receipts[0].0["message"]
-            .as_str()
-            .expect("refusal message")
-            .contains("requires a child run_capability_grant_issued"));
+        assert!(
+            receipts[0].0["message"]
+                .as_str()
+                .expect("refusal message")
+                .contains("requires a child run_capability_grant_issued")
+        );
 
         child_grant_receipt(&pool, company_id, refused, children[0].1).await;
         assert_eq!(

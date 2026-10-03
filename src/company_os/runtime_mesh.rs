@@ -1,21 +1,21 @@
 //! Mesh-style executor pairing — laptop orchestrates, GPU box executes.
 
 use axum::{
+    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
-use sqlx::{types::Json as SqlxJson, PgPool};
+use serde_json::{Value, json};
+use sqlx::{PgPool, types::Json as SqlxJson};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
 use super::work_package_governance::{
-    delegation_enforced_tx, governance_context_tx, resolve_principal_tx, with_governance,
-    SCOPE_TASKS,
+    SCOPE_TASKS, delegation_enforced_tx, governance_context_tx, resolve_principal_tx,
+    with_governance,
 };
 use super::{db_err, no_db, verify_company};
 
@@ -91,7 +91,7 @@ async fn runtime_mesh_dispatch_guard_tx(
 
 fn sanitize_principal_error(context: &str, error: ApiError) -> ApiError {
     if error.0.is_server_error() {
-        db_err(context, error.1 .0)
+        db_err(context, error.1.0)
     } else {
         error
     }
@@ -744,7 +744,7 @@ mod tests {
         .expect_err("unsettled linked task must be refused");
         assert_eq!(refusal.0, StatusCode::CONFLICT);
         assert_eq!(
-            refusal.1 .0.get("reason").and_then(Value::as_str),
+            refusal.1.0.get("reason").and_then(Value::as_str),
             Some("external_claim_unsettled")
         );
         let refused_state: (String, Option<String>, Option<String>, Option<String>) =

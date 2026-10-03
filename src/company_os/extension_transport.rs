@@ -7,24 +7,24 @@
 
 use async_trait::async_trait;
 use axum::{
+    Json, Router,
     extract::{
-        ws::{Message, WebSocket},
         DefaultBodyLimit, Extension, Path, State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
     },
     http::HeaderMap,
     response::IntoResponse,
     routing::{get, post},
-    Json, Router,
 };
 use futures_util::StreamExt;
 use hsm_api_contract::extension::{
-    CapabilityToken, ExtensionEffect, ExtensionFeatureSet, ExtensionInvocation,
-    ExtensionLifecycleMethod, ExtensionLifecycleRequest, ExtensionLifecycleResponse,
-    ExtensionNegotiationRequest, ExtensionNegotiationResponse, EXTENSION_LIFECYCLE_SCHEMA,
+    CapabilityToken, EXTENSION_LIFECYCLE_SCHEMA, ExtensionEffect, ExtensionFeatureSet,
+    ExtensionInvocation, ExtensionLifecycleMethod, ExtensionLifecycleRequest,
+    ExtensionLifecycleResponse, ExtensionNegotiationRequest, ExtensionNegotiationResponse,
 };
 use hsm_api_contract::extension_policy::ExtensionPolicyAdvice;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1576,7 +1576,7 @@ mod cancellation_scope_tests {
     use super::*;
     use chrono::Utc;
     use hsm_api_contract::extension::{
-        CapabilityGrant, EffectClass, ExtensionResourceScope, EXTENSION_TOKEN_SCHEMA,
+        CapabilityGrant, EXTENSION_TOKEN_SCHEMA, EffectClass, ExtensionResourceScope,
     };
 
     fn token(company_id: Uuid, extension_id: &str, token_id: &str) -> CapabilityToken {

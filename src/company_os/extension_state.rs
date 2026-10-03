@@ -7,18 +7,18 @@
 
 use chrono::{DateTime, Utc};
 use hsm_api_contract::extension::{
-    canonical_input_digest, canonical_json_bytes, CapabilityToken, EffectClass,
-    ExtensionResourceScope,
+    CapabilityToken, EffectClass, ExtensionResourceScope, canonical_input_digest,
+    canonical_json_bytes,
 };
 use serde::Serialize;
-use serde_json::{json, Value};
-use sqlx::types::Json as SqlxJson;
+use serde_json::{Value, json};
 use sqlx::PgPool;
+use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
 use super::extension_trust::{
-    verify_capability_token, verify_capability_token_tx, CapabilityTokenContext,
-    ExtensionTrustError,
+    CapabilityTokenContext, ExtensionTrustError, verify_capability_token,
+    verify_capability_token_tx,
 };
 
 pub const STATE_READ_CAPABILITY: &str = "state:read";
@@ -666,13 +666,15 @@ mod tests {
             delegable: false,
         };
         let resource = state_resource("prefs", "theme");
-        assert!(require_token_resource(
-            &token,
-            STATE_READ_CAPABILITY,
-            EffectClass::ReadOnly,
-            &resource
-        )
-        .is_ok());
+        assert!(
+            require_token_resource(
+                &token,
+                STATE_READ_CAPABILITY,
+                EffectClass::ReadOnly,
+                &resource
+            )
+            .is_ok()
+        );
         assert!(matches!(
             require_token_resource(
                 &token,

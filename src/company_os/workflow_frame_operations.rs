@@ -9,13 +9,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -24,7 +24,7 @@ use crate::console::ConsoleState;
 use super::{
     no_db,
     tool_cycle_resume::{
-        plan_resume, CallDecision, CheckpointRecord, CycleKey, ProviderResumeDecision,
+        CallDecision, CheckpointRecord, CycleKey, ProviderResumeDecision, plan_resume,
     },
     verify_company,
 };

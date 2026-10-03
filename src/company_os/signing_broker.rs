@@ -26,7 +26,7 @@
 //! precisely the side door `acp_session` was written to prevent — so that is
 //! deliberately left to the caller that owns run identity.
 
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use chrono::{DateTime, Duration, Utc};
 use ed25519_dalek::{Signer, SigningKey};
 use rand::RngCore;
@@ -37,8 +37,8 @@ use std::sync::Mutex;
 use uuid::Uuid;
 
 use super::event_signatures::{
-    key_id_for, payload_digest, register_signing_key, revoke_signing_key, signing_payload,
-    SignatureError,
+    SignatureError, key_id_for, payload_digest, register_signing_key, revoke_signing_key,
+    signing_payload,
 };
 
 #[derive(Debug)]
@@ -257,7 +257,7 @@ impl SigningBroker {
 mod tests {
     use super::*;
     use crate::company_os::event_signatures::{
-        verify_signed_event, SignedEnvelope, DOMAIN_CHANNEL_MESSAGE, DOMAIN_TASK_DECISION,
+        DOMAIN_CHANNEL_MESSAGE, DOMAIN_TASK_DECISION, SignedEnvelope, verify_signed_event,
     };
     use serde_json::json;
 
@@ -363,10 +363,12 @@ mod tests {
         issue(&broker, &pool, company, run).await;
         assert_eq!(broker.retained_keys(), 1);
 
-        assert!(broker
-            .retire_run_key(&pool, company, run, "test", "run finished", false)
-            .await
-            .expect("retire"));
+        assert!(
+            broker
+                .retire_run_key(&pool, company, run, "test", "run finished", false)
+                .await
+                .expect("retire")
+        );
         assert_eq!(broker.retained_keys(), 0, "the secret must not be retained");
 
         let err = broker

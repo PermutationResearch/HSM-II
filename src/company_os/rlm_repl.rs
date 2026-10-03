@@ -3,7 +3,7 @@
 //! session variables instead of a ReAct tool-use chat loop.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,14 +17,14 @@ use hsm_agent_core::{
 use hsm_agent_runtime::{RuntimeSession, RuntimeSurface, RuntimeTerminal};
 use hsm_agent_tools::{CleanupStatus, ExecutionPhase, ExecutorExecutionEvidence, ToolOutcome};
 
-use super::adapter_protocol::{canonical_execution_backend, HSM_NATIVE_WORKER_ID};
+use super::adapter_protocol::{HSM_NATIVE_WORKER_ID, canonical_execution_backend};
 use super::execution_log;
 use super::host_model_binding::HostModelBinding;
 use super::run_status::RunStatus;
-use super::runtime_event::{RuntimeEventV2, RuntimeUsage, RUNTIME_EVENT_SCHEMA_V2};
-use super::{post_task_run_telemetry, PostRunTelemetryBody};
-use axum::extract::{Path, State};
+use super::runtime_event::{RUNTIME_EVENT_SCHEMA_V2, RuntimeEventV2, RuntimeUsage};
+use super::{PostRunTelemetryBody, post_task_run_telemetry};
 use axum::Json;
+use axum::extract::{Path, State};
 
 // `finished_at` is decided by `RunStatus::is_finished` and bound as $7. The SQL
 // deliberately does not know which statuses are terminal.
@@ -103,10 +103,7 @@ fn console_base_url() -> String {
         .to_string()
 }
 
-fn resolve_company_bearer(
-    canonical: Option<&str>,
-    api_token: Option<&str>,
-) -> Option<String> {
+fn resolve_company_bearer(canonical: Option<&str>, api_token: Option<&str>) -> Option<String> {
     [canonical, api_token]
         .into_iter()
         .flatten()
@@ -1354,11 +1351,7 @@ fn extract_typescript_block(text: &str) -> Option<String> {
             code.push(line);
         }
     }
-    if in_block {
-        None
-    } else {
-        completed
-    }
+    if in_block { None } else { completed }
 }
 
 #[derive(Debug, Deserialize)]

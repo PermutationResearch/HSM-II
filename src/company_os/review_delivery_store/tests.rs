@@ -1,24 +1,24 @@
 use super::*;
 use crate::company_os::{
-    reading_diff::{compile_reading_diff, ReadingCompilerPolicy, ReadingPlanProposal},
+    reading_diff::{ReadingCompilerPolicy, ReadingPlanProposal, compile_reading_diff},
     review_calibration::FindingOutcomeKind,
-    review_calibration_store::{persist_explicit_finding_outcome, RecordFindingOutcome},
+    review_calibration_store::{RecordFindingOutcome, persist_explicit_finding_outcome},
     review_intelligence::{
         load_projection_bound,
         tests::{seed_artifact, seed_owner},
     },
     review_manifest::{
-        parse_diff_manifest, validate_review_map, DiffManifest, ReviewFocusProposal,
-        ReviewMapContext, ReviewMapProposal, ReviewRisk, ValidatedReviewMap,
+        DiffManifest, ReviewFocusProposal, ReviewMapContext, ReviewMapProposal, ReviewRisk,
+        ValidatedReviewMap, parse_diff_manifest, validate_review_map,
     },
     review_maps::persist_validated_review_map,
     review_readiness::{
-        derive_decision_readiness, ReviewEvidenceKind, ReviewEvidenceState,
-        ReviewFocusProgressInput, ReviewScopeBinding, ReviewVerifierKind, TypedReviewEvidence,
+        ReviewEvidenceKind, ReviewEvidenceState, ReviewFocusProgressInput, ReviewScopeBinding,
+        ReviewVerifierKind, TypedReviewEvidence, derive_decision_readiness,
     },
 };
 use axum::{
-    body::{to_bytes, Body},
+    body::{Body, to_bytes},
     http::{Method, Request},
 };
 use tower::ServiceExt;
@@ -494,9 +494,11 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     );
     assert!(!String::from_utf8_lossy(&response_bytes).contains(&owner_token));
     let response: Value = serde_json::from_slice(&response_bytes).unwrap();
-    assert!(response["preview"]["destination"]
-        .get("access_token")
-        .is_none());
+    assert!(
+        response["preview"]["destination"]
+            .get("access_token")
+            .is_none()
+    );
     assert_eq!(response["preview"]["task_mutation_authority"], false);
     let batch = Uuid::parse_str(response["delivery_batch_id"].as_str().unwrap()).unwrap();
     assert_eq!(
@@ -599,30 +601,34 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
         identity: preview.connector.clone(),
         finding_ids: vec![finding_outcome_id],
     };
-    assert!(deliver_approved_batch(
-        &pool,
-        artifact.company_id,
-        batch,
-        Uuid::new_v4(),
-        &mut connector,
-    )
-    .await
-    .unwrap_err()
-    .contains("explicit approval"));
-    assert!(approve_delivery(
-        &pool,
-        artifact.company_id,
-        batch,
-        Uuid::new_v4(),
-        &preview.payload_digest,
-        owner_token_id,
-        &owner_token,
-        "worker",
-        "worker self approval",
-    )
-    .await
-    .unwrap_err()
-    .contains("human owner/admin"));
+    assert!(
+        deliver_approved_batch(
+            &pool,
+            artifact.company_id,
+            batch,
+            Uuid::new_v4(),
+            &mut connector,
+        )
+        .await
+        .unwrap_err()
+        .contains("explicit approval")
+    );
+    assert!(
+        approve_delivery(
+            &pool,
+            artifact.company_id,
+            batch,
+            Uuid::new_v4(),
+            &preview.payload_digest,
+            owner_token_id,
+            &owner_token,
+            "worker",
+            "worker self approval",
+        )
+        .await
+        .unwrap_err()
+        .contains("human owner/admin")
+    );
     let readable_token_hash: String = sqlx::query_scalar(
         "SELECT token_hash FROM company_principal_tokens WHERE company_id=$1 AND id=$2",
     )
@@ -631,20 +637,22 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert!(approve_delivery(
-        &pool,
-        artifact.company_id,
-        batch,
-        Uuid::new_v4(),
-        &preview.payload_digest,
-        owner_token_id,
-        &readable_token_hash,
-        "review-owner",
-        "stored hashes are not bearer capabilities",
-    )
-    .await
-    .unwrap_err()
-    .contains("possession"));
+    assert!(
+        approve_delivery(
+            &pool,
+            artifact.company_id,
+            batch,
+            Uuid::new_v4(),
+            &preview.payload_digest,
+            owner_token_id,
+            &readable_token_hash,
+            "review-owner",
+            "stored hashes are not bearer capabilities",
+        )
+        .await
+        .unwrap_err()
+        .contains("possession")
+    );
     let direct_approval_bypass = sqlx::query(
         r#"INSERT INTO company_review_delivery_approvals
            (company_id,delivery_batch_id,approval_key,payload_digest,
@@ -869,9 +877,11 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     .execute(&pool)
     .await
     .unwrap_err();
-    assert!(direct_attempt_regression
-        .to_string()
-        .contains("cannot regress"));
+    assert!(
+        direct_attempt_regression
+            .to_string()
+            .contains("cannot regress")
+    );
     let task_count_before: i64 =
         sqlx::query_scalar("SELECT count(*) FROM tasks WHERE company_id=$1")
             .bind(artifact.company_id)
@@ -948,9 +958,11 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     .execute(&pool)
     .await
     .unwrap_err();
-    assert!(direct_sync_regression
-        .to_string()
-        .contains("cannot regress"));
+    assert!(
+        direct_sync_regression
+            .to_string()
+            .contains("cannot regress")
+    );
     let mut newer_sync = pool.begin().await.unwrap();
     let (newer_sync_claim, _, _) =
         claim_sync_tx(&mut newer_sync, artifact.company_id, batch, "reviewer")
@@ -997,23 +1009,27 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     .execute(&pool)
     .await
     .unwrap_err();
-    assert!(direct_promotion_bypass
-        .to_string()
-        .contains("direct review"));
-    assert!(promote_unresolved_finding(
-        &pool,
-        artifact.company_id,
-        batch,
-        finding_outcome_id,
-        Uuid::new_v4(),
-        owner_token_id,
-        &owner_token,
-        "worker",
-        "self promote",
-    )
-    .await
-    .unwrap_err()
-    .contains("human owner/admin"));
+    assert!(
+        direct_promotion_bypass
+            .to_string()
+            .contains("direct review")
+    );
+    assert!(
+        promote_unresolved_finding(
+            &pool,
+            artifact.company_id,
+            batch,
+            finding_outcome_id,
+            Uuid::new_v4(),
+            owner_token_id,
+            &owner_token,
+            "worker",
+            "self promote",
+        )
+        .await
+        .unwrap_err()
+        .contains("human owner/admin")
+    );
     let promotion_key = Uuid::new_v4();
     let task_id = promote_unresolved_finding(
         &pool,
@@ -1075,9 +1091,11 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     .execute(&pool)
     .await
     .unwrap_err();
-    assert!(provider_rebind
-        .to_string()
-        .contains("review_delivery_connector_fk"));
+    assert!(
+        provider_rebind
+            .to_string()
+            .contains("review_delivery_connector_fk")
+    );
     sqlx::query(
         r#"UPDATE company_connectors SET base_url='https://changed.invalid/review',
              policy='{"review_delivery_enabled":true}'::jsonb
@@ -1087,24 +1105,28 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     .execute(&pool)
     .await
     .unwrap();
-    assert!(configured_connector(
-        &pool,
-        artifact.company_id,
-        &preview.destination,
-        &preview.connector,
-    )
-    .await
-    .unwrap_err()
-    .contains("configuration changed"));
-    assert!(persist_delivery_preview(
-        &pool,
-        &ReviewArtifact {
-            company_id: Uuid::new_v4(),
-            ..artifact.clone()
-        },
-        &preview,
-        "reviewer",
-    )
-    .await
-    .is_err());
+    assert!(
+        configured_connector(
+            &pool,
+            artifact.company_id,
+            &preview.destination,
+            &preview.connector,
+        )
+        .await
+        .unwrap_err()
+        .contains("configuration changed")
+    );
+    assert!(
+        persist_delivery_preview(
+            &pool,
+            &ReviewArtifact {
+                company_id: Uuid::new_v4(),
+                ..artifact.clone()
+            },
+            &preview,
+            "reviewer",
+        )
+        .await
+        .is_err()
+    );
 }

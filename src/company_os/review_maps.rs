@@ -4,25 +4,25 @@
 //! progress records attention only; neither table has task or approval authority.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, patch},
-    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use sqlx::{types::Json as SqlxJson, FromRow, PgPool, Postgres, Transaction};
+use serde_json::{Value, json};
+use sqlx::{FromRow, PgPool, Postgres, Transaction, types::Json as SqlxJson};
 use uuid::Uuid;
 
 use crate::{
     company_os::{
         http_api::{
-            lock_mutation_authority_tx, revalidate_mutation_admission_tx, VerifiedMutationAdmission,
+            VerifiedMutationAdmission, lock_mutation_authority_tx, revalidate_mutation_admission_tx,
         },
-        review_artifacts::{get_review_artifact_tx, ReviewArtifact},
+        review_artifacts::{ReviewArtifact, get_review_artifact_tx},
         review_intelligence::{
-            authorize_artifact_read, load_projection_bound, ReviewIntelligenceProjection,
+            ReviewIntelligenceProjection, authorize_artifact_read, load_projection_bound,
         },
         review_manifest::{DiffManifest, ValidatedReviewMap},
         work_package_governance::SCOPE_TASKS,

@@ -3,13 +3,13 @@
 //! performed right now, and exactly why. A projection over existing tables;
 //! it records nothing.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use super::context::{StoreStatus, DOMAINS};
-use super::lifecycle;
 use super::ApiError;
+use super::context::{DOMAINS, StoreStatus};
+use super::lifecycle;
 
 pub(crate) const COVERAGE_SCHEMA: &str = "hsm.company_os.navigator_coverage.v1";
 

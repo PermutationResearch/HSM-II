@@ -105,8 +105,7 @@ pub const DECLARED: &[DeclaredVar] = &[
         // the whole canonical document. Say "authorization" instead: same
         // meaning, and the scan stays strict rather than being taught to skip
         // description fields.
-        purpose:
-            "authorization token for the web.run endpoint (your own service, not a vendor key)",
+        purpose: "authorization token for the web.run endpoint (your own service, not a vendor key)",
     },
     DeclaredVar {
         name: "HSM_CODE_MODE_COMPANIES",
@@ -306,9 +305,11 @@ mod tests {
         );
         // And the file that defines it must be in the shared list, otherwise a
         // launcher reading that list would still miss it.
-        assert!(env_files(&repo_root())
-            .iter()
-            .any(|f| f == ".env.br-bv.local"));
+        assert!(
+            env_files(&repo_root())
+                .iter()
+                .any(|f| f == ".env.br-bv.local")
+        );
     }
 
     #[test]

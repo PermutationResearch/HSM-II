@@ -26,9 +26,9 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use cron::Schedule;
 use futures_util::TryStreamExt;
-use serde_json::{json, Value};
-use sqlx::types::Json as SqlxJson;
+use serde_json::{Value, json};
 use sqlx::PgPool;
+use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
 use super::work_package_api::perform_daemon_wake_tx;
@@ -628,10 +628,12 @@ mod tests {
         .await
         .expect("load subscription");
         assert!(watermark.unwrap() > Utc::now() - chrono::Duration::seconds(30));
-        assert!(last_error
-            .as_deref()
-            .unwrap_or("")
-            .contains("daemon_content"));
+        assert!(
+            last_error
+                .as_deref()
+                .unwrap_or("")
+                .contains("daemon_content")
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

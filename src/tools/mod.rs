@@ -82,9 +82,9 @@ pub mod web_search;
 
 // New comprehensive tool modules
 pub mod agent_channel_tool;
-pub mod agent_tools_facade;
 #[cfg(feature = "agent-substrate")]
 pub mod agent_substrate;
+pub mod agent_tools_facade;
 pub mod api_tools;
 pub mod apple_container_tool;
 pub mod background_job_tool;
@@ -144,12 +144,12 @@ pub use git_tools::{
 };
 
 // API tools
+#[cfg(feature = "agent-substrate")]
+pub use agent_substrate::CompanyAgentSubstrateTool;
 pub use api_tools::{
     Base64Tool, CsvGenerateTool, CsvParseTool, HttpRequestTool, JsonParseTool, JsonValidateTool,
     MarkdownTool, UrlTool, WebhookSendTool,
 };
-#[cfg(feature = "agent-substrate")]
-pub use agent_substrate::CompanyAgentSubstrateTool;
 pub use apple_container_tool::{AppleContainerProvider, AppleContainerSandboxExecTool};
 
 // Calculation tools

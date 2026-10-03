@@ -91,11 +91,13 @@ fn underpowered_arms_withhold_the_effect_estimate() {
     assert!(!report.effect_estimated);
     let stratum = &report.strata[0];
     assert!(stratum.effect.is_none());
-    assert!(stratum
-        .withheld_reason
-        .as_ref()
-        .expect("underpowered comparison must state why it was withheld")
-        .contains("insufficient sample"));
+    assert!(
+        stratum
+            .withheld_reason
+            .as_ref()
+            .expect("underpowered comparison must state why it was withheld")
+            .contains("insufficient sample")
+    );
     assert_eq!(report.completeness, CompletenessGrade::Insufficient);
 }
 
@@ -108,11 +110,13 @@ fn a_single_arm_never_produces_an_effect() {
 
     assert!(!report.effect_estimated);
     assert_eq!(report.completeness, CompletenessGrade::Insufficient);
-    assert!(report.strata[0]
-        .withheld_reason
-        .as_ref()
-        .expect("single-arm stratum must state why")
-        .contains("no control arm"));
+    assert!(
+        report.strata[0]
+            .withheld_reason
+            .as_ref()
+            .expect("single-arm stratum must state why")
+            .contains("no control arm")
+    );
 }
 
 #[test]
@@ -533,10 +537,12 @@ async fn absent_gateway_rows_leave_cost_unknown_not_zero(pool: PgPool) {
             .any(|e| e.metric == PilotMetric::EstimatedCostPerRun),
         "cost must not appear as an effect when it was never observed"
     );
-    assert!(report
-        .gaps
-        .iter()
-        .any(|g| g.metric == PilotMetric::EstimatedCostPerRun));
+    assert!(
+        report
+            .gaps
+            .iter()
+            .any(|g| g.metric == PilotMetric::EstimatedCostPerRun)
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

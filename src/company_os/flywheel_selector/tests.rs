@@ -1,6 +1,6 @@
 use super::*;
 use axum::{
-    body::{to_bytes, Body},
+    body::{Body, to_bytes},
     http::{Method, Request},
 };
 use tower::ServiceExt;
@@ -593,17 +593,21 @@ async fn selector_enforces_configured_capacity_and_budget_without_soft_scoring(p
         .execute(&pool)
         .await
         .unwrap();
-    assert!(rank_ready_tasks(&pool, company_id, Some("worker-a"), 20)
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        rank_ready_tasks(&pool, company_id, Some("worker-a"), 20)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     sqlx::query("UPDATE company_autonomy_policies SET max_concurrent_runs=2,daily_budget_usd=0.25 WHERE company_id=$1")
             .bind(company_id).execute(&pool).await.unwrap();
-    assert!(rank_ready_tasks(&pool, company_id, Some("worker-a"), 20)
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        rank_ready_tasks(&pool, company_id, Some("worker-a"), 20)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     sqlx::query("UPDATE company_autonomy_policies SET daily_budget_usd=10 WHERE company_id=$1")
         .bind(company_id)
@@ -617,10 +621,12 @@ async fn selector_enforces_configured_capacity_and_budget_without_soft_scoring(p
     .execute(&pool)
     .await
     .unwrap();
-    assert!(rank_ready_tasks(&pool, company_id, Some("worker-a"), 20)
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        rank_ready_tasks(&pool, company_id, Some("worker-a"), 20)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     sqlx::query("UPDATE company_agents SET budget_monthly_cents=1000 WHERE company_id=$1 AND name='worker-a'")
             .bind(company_id).execute(&pool).await.unwrap();
@@ -648,10 +654,12 @@ async fn selector_enforces_configured_capacity_and_budget_without_soft_scoring(p
         .execute(&pool)
         .await
         .unwrap();
-    assert!(rank_ready_tasks(&pool, company_id, Some("worker-a"), 20)
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        rank_ready_tasks(&pool, company_id, Some("worker-a"), 20)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -727,13 +735,15 @@ async fn bead_evidence_is_executor_attested_bounded_current_and_append_only(pool
         "pass"
     );
 
-    assert!(sqlx::query(
-        "UPDATE company_flywheel_bead_evidence SET source_revision='forged' WHERE id=$1"
-    )
-    .bind(evidence_id)
-    .execute(&pool)
-    .await
-    .is_err());
+    assert!(
+        sqlx::query(
+            "UPDATE company_flywheel_bead_evidence SET source_revision='forged' WHERE id=$1"
+        )
+        .bind(evidence_id)
+        .execute(&pool)
+        .await
+        .is_err()
+    );
     assert!(
         sqlx::query("DELETE FROM company_flywheel_bead_evidence WHERE id=$1")
             .bind(evidence_id)
@@ -813,9 +823,11 @@ async fn projection_reconciliation_health_preserves_failure_and_recovery(pool: P
     assert_eq!(emitted["streak"], 5);
     assert_eq!(emitted["threshold"], 5);
     assert_eq!(emitted["requested_authority"], "advise");
-    assert!(emitted["evidence"]
-        .as_str()
-        .is_some_and(|pointer| pointer.starts_with("projection_reconciliation_event:")));
+    assert!(
+        emitted["evidence"]
+            .as_str()
+            .is_some_and(|pointer| pointer.starts_with("projection_reconciliation_event:"))
+    );
     let persisted: SqlxJson<Value> = sqlx::query_scalar(
         r#"SELECT payload FROM governance_events
            WHERE company_id=$1 AND action='beads_projection_escalation'
@@ -1129,9 +1141,11 @@ async fn selection_decision_is_atomic_idempotent_and_append_only(pool: PgPool) {
         propensity["feature_payload"]["schema"],
         exploration::FEATURE_SCHEMA_VERSION
     );
-    assert!(propensity["feature_payload"]["omissions"]
-        .as_array()
-        .is_some_and(|values| values.len() == 4));
+    assert!(
+        propensity["feature_payload"]["omissions"]
+            .as_array()
+            .is_some_and(|values| values.len() == 4)
+    );
     assert!(sqlx::query(
             "UPDATE company_flywheel_exploration_decisions SET operator_response='approved' WHERE id=$1"
         )
@@ -1139,13 +1153,15 @@ async fn selection_decision_is_atomic_idempotent_and_append_only(pool: PgPool) {
         .execute(&pool)
         .await
         .is_err());
-    assert!(sqlx::query(
-        "DELETE FROM company_flywheel_exploration_propensities WHERE exploration_decision_id=$1"
-    )
-    .bind(exploration_id)
-    .execute(&pool)
-    .await
-    .is_err());
+    assert!(
+        sqlx::query(
+            "DELETE FROM company_flywheel_exploration_propensities WHERE exploration_decision_id=$1"
+        )
+        .bind(exploration_id)
+        .execute(&pool)
+        .await
+        .is_err()
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

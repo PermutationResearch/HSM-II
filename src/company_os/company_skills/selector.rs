@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -600,8 +600,8 @@ fn sha256_bytes(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use std::sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     };
 
     use super::*;
@@ -705,10 +705,12 @@ mod tests {
         .unwrap();
 
         assert_eq!(decision.candidates.len(), 7);
-        assert!(decision
-            .candidates
-            .iter()
-            .any(|item| item.slug == "skill-12"));
+        assert!(
+            decision
+                .candidates
+                .iter()
+                .any(|item| item.slug == "skill-12")
+        );
         assert_eq!(decision.candidate_distribution.unwrap().len(), 8);
     }
 

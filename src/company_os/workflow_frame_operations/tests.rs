@@ -100,9 +100,11 @@ fn replay_stops_on_ambiguous_destructive_effect_and_approval() {
         )
         .collect::<Vec<_>>();
     let actions = classify_cycle(&frame, &key, &stored).expect("valid replay plan");
-    assert!(actions
-        .iter()
-        .any(|action| { action.classification == ReplayClassification::ReconciliationRequired }));
+    assert!(
+        actions.iter().any(|action| {
+            action.classification == ReplayClassification::ReconciliationRequired
+        })
+    );
     assert_eq!(
         classify_frame(&source("approval", "succeeded")).classification,
         ReplayClassification::HumanGated
@@ -142,9 +144,9 @@ fn successor_preparation_reuses_the_exact_fork_preview_gate() {
     let mismatch = validate_successor_preview(&row, Uuid::from_u128(5))
         .expect_err("a different checkpoint cannot cross the mutation gate");
     assert_eq!(mismatch.0, axum::http::StatusCode::CONFLICT);
-    assert_eq!(mismatch.1 .0["code"], "frame_operation_preview_refused");
+    assert_eq!(mismatch.1.0["code"], "frame_operation_preview_refused");
     assert_eq!(
-        mismatch.1 .0["refusals"],
+        mismatch.1.0["refusals"],
         json!(["source_checkpoint_mismatch"])
     );
 
@@ -152,10 +154,7 @@ fn successor_preparation_reuses_the_exact_fork_preview_gate() {
     drifted.current_workspace_generation = Some(8);
     let drift = validate_successor_preview(&drifted, Uuid::from_u128(3))
         .expect_err("workspace generation drift must refuse preparation");
-    assert_eq!(
-        drift.1 .0["refusals"],
-        json!(["workspace_generation_drift"])
-    );
+    assert_eq!(drift.1.0["refusals"], json!(["workspace_generation_drift"]));
 }
 
 #[sqlx::test(migrations = "./migrations")]

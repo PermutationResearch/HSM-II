@@ -5,15 +5,15 @@ use std::path::{Path as StdPath, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{FromRow, PgPool, Postgres, Transaction};
@@ -44,14 +44,14 @@ use super::company_memory_hybrid::{
     self as hybrid, HybridMatch, HybridSearchOptions, SupportingChunk,
 };
 use super::memory_retrieval::{
-    artifact_type_from_tags, context_key_from_tags, normalize_artifact_type,
-    text_for_embedding_l0_l1, RetrievalPath, RetrievalSurface,
+    RetrievalPath, RetrievalSurface, artifact_type_from_tags, context_key_from_tags,
+    normalize_artifact_type, text_for_embedding_l0_l1,
 };
 use super::memory_summaries::derive_summary_l0_l1;
-use super::task_note_fence::{
-    render_untrusted_memory, MemoryProvenance, UNTRUSTED_MEMORY_PREAMBLE,
-};
 use super::no_db;
+use super::task_note_fence::{
+    MemoryProvenance, UNTRUSTED_MEMORY_PREAMBLE, render_untrusted_memory,
+};
 
 const DEFAULT_CHUNK_CHARS: usize = 1_600;
 /// Cap on one fenced memory entry in a prompt. The pieces inside (summary, two

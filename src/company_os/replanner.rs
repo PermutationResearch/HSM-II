@@ -1527,9 +1527,11 @@ mod tests {
         .expect("rewired edges");
         assert!(edges.contains(&(replacement_id, prerequisite_id)));
         assert!(edges.contains(&(dependent_id, replacement_id)));
-        assert!(!edges
-            .iter()
-            .any(|edge| edge.0 == failed.task_id || edge.1 == failed.task_id));
+        assert!(
+            !edges
+                .iter()
+                .any(|edge| edge.0 == failed.task_id || edge.1 == failed.task_id)
+        );
         let receipts: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='authored_replan_redecompose_applied' AND origin='system'",
         )

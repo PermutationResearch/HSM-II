@@ -1,7 +1,7 @@
 //! Server-attested external adapter dispatch for execute-worker.
 
-use axum::{http::StatusCode, Json};
-use serde_json::{json, Value};
+use axum::{Json, http::StatusCode};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 

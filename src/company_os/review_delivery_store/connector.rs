@@ -1,8 +1,8 @@
 use reqwest::Client;
 use serde::de::DeserializeOwned;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Transaction};
+use sqlx::{PgPool, Postgres, Transaction, types::Json as SqlxJson};
 use uuid::Uuid;
 
 use crate::company_os::{

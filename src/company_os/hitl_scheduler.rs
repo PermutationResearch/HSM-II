@@ -17,14 +17,14 @@
 //!   data_delete    | budget_commit | role_change | workflow_transition
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 use webauthn_rs::prelude::PublicKeyCredential;
@@ -1581,13 +1581,13 @@ mod override_signature_tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{HeaderValue, Method, Request, StatusCode as Code};
-    use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+    use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
     use ed25519_dalek::{Signer, SigningKey};
     use tower::ServiceExt;
 
     use super::super::event_signatures::{
-        payload_digest, register_signing_key, signing_payload, verify_signed_event, SignedEnvelope,
-        DOMAIN_HITL_OVERRIDE,
+        DOMAIN_HITL_OVERRIDE, SignedEnvelope, payload_digest, register_signing_key,
+        signing_payload, verify_signed_event,
     };
 
     struct Fixture {
@@ -1980,7 +1980,7 @@ mod posture_floor_tests {
     //! Risk-posture floors over HITL (bead hsm-doctrine-risk-posture-dial-qava).
 
     use super::*;
-    use axum::body::{to_bytes, Body};
+    use axum::body::{Body, to_bytes};
     use axum::http::{Method, Request};
     use tower::ServiceExt;
 

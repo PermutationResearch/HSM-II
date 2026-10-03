@@ -868,17 +868,19 @@ async fn weekly_platform_replay_preserves_committed_child_across_finalize_failur
         .await
         .expect("claim one")
         .expect("generation one");
-    assert!(commit_weekly_nudge_effect(
-        &pool,
-        operation.id,
-        generation_one,
-        cutoff,
-        company_id,
-        3,
-        1,
-    )
-    .await
-    .expect("commit child"));
+    assert!(
+        commit_weekly_nudge_effect(
+            &pool,
+            operation.id,
+            generation_one,
+            cutoff,
+            company_id,
+            3,
+            1,
+        )
+        .await
+        .expect("commit child")
+    );
     sqlx::raw_sql(
         r#"CREATE FUNCTION fail_weekly_platform_finalize() RETURNS trigger AS $$
            BEGIN IF NEW.action='global_weekly_nudge_completed' THEN
@@ -910,17 +912,19 @@ async fn weekly_platform_replay_preserves_committed_child_across_finalize_failur
         .expect("reclaim")
         .expect("generation two");
     assert_eq!(generation_two, generation_one + 1);
-    assert!(!commit_weekly_nudge_effect(
-        &pool,
-        operation.id,
-        generation_two,
-        cutoff,
-        company_id,
-        3,
-        1,
-    )
-    .await
-    .expect("deterministic replay skip"));
+    assert!(
+        !commit_weekly_nudge_effect(
+            &pool,
+            operation.id,
+            generation_two,
+            cutoff,
+            company_id,
+            3,
+            1,
+        )
+        .await
+        .expect("deterministic replay skip")
+    );
     finalize_weekly_platform_operation(&pool, operation.id, generation_two)
         .await
         .expect("replayed finalization");
@@ -932,7 +936,7 @@ async fn weekly_platform_replay_preserves_committed_child_across_finalize_failur
     ).bind(operation.id).fetch_one(&pool).await.expect("terminal operation");
     assert_eq!(terminal.0, "completed");
     assert_eq!(terminal.1, 1);
-    assert_eq!(terminal.2 .0["effects"], 1);
+    assert_eq!(terminal.2.0["effects"], 1);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -1689,7 +1693,7 @@ async fn http_force_apply_refuses_a_model_backed_admin(pool: PgPool) {
     .expect_err("a model-backed agent carries no owner/admin authority for force apply");
     assert_eq!(refused.0, StatusCode::FORBIDDEN);
     assert_eq!(
-        refused.1 .0["error"],
+        refused.1.0["error"],
         "force apply requires an authenticated owner/admin"
     );
     let receipt: Value = sqlx::query_scalar(
@@ -1730,7 +1734,7 @@ async fn http_force_apply_refuses_a_model_backed_admin(pool: PgPool) {
     .await
     .expect_err("the fabricated proposal id still does not exist");
     assert_eq!(past_the_gate.0, StatusCode::NOT_FOUND);
-    assert_eq!(past_the_gate.1 .0["error"], "proposal not found");
+    assert_eq!(past_the_gate.1.0["error"], "proposal not found");
 }
 
 /// Approvals are decided by people: a model-backed owner (no `force`) must not
@@ -1772,7 +1776,7 @@ async fn http_apply_refuses_a_model_driven_decider_and_receipts_it(pool: PgPool)
     .await
     .expect_err("a model-driven principal cannot decide an apply");
     assert_eq!(refused.0, StatusCode::FORBIDDEN);
-    assert_eq!(refused.1 .0["code"], "approval_decider_not_human");
+    assert_eq!(refused.1.0["code"], "approval_decider_not_human");
     let applies: i64 =
         sqlx::query_scalar("SELECT count(*) FROM self_improvement_applies WHERE proposal_id=$1")
             .bind(proposal_id)

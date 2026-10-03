@@ -122,9 +122,11 @@ async fn list_omits_proposal_after_source_trace_becomes_pending(pool: sqlx::PgPo
         .unwrap()
         .0;
     let proposals = body["context_map_proposals"].as_array().unwrap();
-    assert!(!proposals
-        .iter()
-        .any(|proposal| proposal["id"] == proposal_id.to_string()));
+    assert!(
+        !proposals
+            .iter()
+            .any(|proposal| proposal["id"] == proposal_id.to_string())
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -150,7 +152,7 @@ async fn approve_rejects_pending_source_without_promotion_mutation(pool: sqlx::P
     .unwrap_err();
     assert_eq!(error.0, StatusCode::CONFLICT);
     assert_eq!(
-        error.1 .0["code"],
+        error.1.0["code"],
         "context_map_source_trace_settlement_pending"
     );
 
@@ -269,7 +271,7 @@ async fn approve_rejects_foreign_superseded_memory_without_read_or_mutation(pool
     .unwrap_err();
     assert_eq!(error.0, StatusCode::CONFLICT);
     assert_eq!(
-        error.1 .0["code"],
+        error.1.0["code"],
         "context_map_superseded_memory_unavailable"
     );
 

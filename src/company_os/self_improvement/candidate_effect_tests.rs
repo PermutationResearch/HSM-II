@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
-use axum::{routing::post, Json, Router};
-use serde_json::{json, Value};
+use axum::{Json, Router, routing::post};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::net::TcpListener;
 use uuid::Uuid;
@@ -146,11 +146,18 @@ async fn replay_persists_exact_candidate_effect_and_requires_it_to_pass(pool: Pg
     assert!(persisted.0);
     assert_eq!(persisted.1["candidate_digest"].as_str().unwrap().len(), 64);
     let evidence = super::candidate_effect::replay::verify_report(
-        &persisted.1, persisted.1["candidate_digest"].as_str().unwrap(),
-    ).expect("persisted output bytes replay without another model");
+        &persisted.1,
+        persisted.1["candidate_digest"].as_str().unwrap(),
+    )
+    .expect("persisted output bytes replay without another model");
     assert_eq!(evidence.fixture.candidate[0].output, "PASS");
-    let error = sqlx::query("UPDATE si_eval_runs SET passed=false WHERE proposal_id=$1 AND stage='candidate_effect'")
-        .bind(proposal_id).execute(&pool).await.expect_err("settled evaluation is immutable");
+    let error = sqlx::query(
+        "UPDATE si_eval_runs SET passed=false WHERE proposal_id=$1 AND stage='candidate_effect'",
+    )
+    .bind(proposal_id)
+    .execute(&pool)
+    .await
+    .expect_err("settled evaluation is immutable");
     assert!(error.to_string().contains("append-only"), "{error}");
 }
 

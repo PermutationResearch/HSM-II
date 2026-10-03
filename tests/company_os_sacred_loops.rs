@@ -118,12 +118,19 @@ async fn sacred_loop_memory_roundtrip() {
     assert!(row.0.contains("integration test"));
     assert_eq!(row.1.as_deref(), Some("sacred_loops_test"));
     assert_eq!(row.2.as_deref(), Some("integration_test"));
-    let published:i64=sqlx::query_scalar("SELECT count(*) FROM company_memory_entries WHERE company_id=$1")
-        .bind(company_id).fetch_one(&pool).await.unwrap();
-    assert_eq!(published,0);
+    let published: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM company_memory_entries WHERE company_id=$1")
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(published, 0);
     let receipts:i64=sqlx::query_scalar("SELECT count(*) FROM company_memory_admission_receipts WHERE company_id=$1 AND decision='quarantine'")
         .bind(company_id).fetch_one(&pool).await.unwrap();
-    assert_eq!(receipts,1,"candidate retention has a durable admission receipt");
+    assert_eq!(
+        receipts, 1,
+        "candidate retention has a durable admission receipt"
+    );
 }
 
 #[tokio::test]

@@ -510,12 +510,14 @@ mod security_tests {
             validate_oauth_token_url(default, "https://user:pass@github.com/token", "").is_err()
         );
         assert!(validate_oauth_token_url(default, "https://evil.example/token", "").is_err());
-        assert!(validate_oauth_token_url(
-            default,
-            "https://oauth.example.com/token",
-            "https://oauth.example.com:443"
-        )
-        .is_ok());
+        assert!(
+            validate_oauth_token_url(
+                default,
+                "https://oauth.example.com/token",
+                "https://oauth.example.com:443"
+            )
+            .is_ok()
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

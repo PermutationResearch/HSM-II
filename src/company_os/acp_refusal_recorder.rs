@@ -1,7 +1,7 @@
 use async_trait::async_trait;
-use hsm_agent_cli::{acp::AcpRefusalFact, AcpRefusalRecorder};
+use hsm_agent_cli::{AcpRefusalRecorder, acp::AcpRefusalFact};
 use serde_json::json;
-use sqlx::{types::Json as SqlxJson, PgPool};
+use sqlx::{PgPool, types::Json as SqlxJson};
 use uuid::Uuid;
 
 /// Company OS-owned durable adapter for refusal facts emitted by the pure ACP
@@ -90,8 +90,8 @@ impl AcpRefusalRecorder for PostgresAcpRefusalRecorder {
 mod tests {
     use super::PostgresAcpRefusalRecorder;
     use hsm_agent_cli::{
-        acp::{AcpAuthorization, AcpMethod, AcpRefusalFact, AcpScope},
         AcpRefusalRecorder,
+        acp::{AcpAuthorization, AcpMethod, AcpRefusalFact, AcpScope},
     };
     use serde_json::Value;
     use sqlx::PgPool;

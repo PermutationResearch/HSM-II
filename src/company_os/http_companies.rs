@@ -2629,11 +2629,7 @@ pub(crate) fn derive_issue_key_prefix(slug: &str) -> String {
         .take(4)
         .collect::<String>()
         .to_ascii_uppercase();
-    if s.len() >= 2 {
-        s
-    } else {
-        "TSK".to_string()
-    }
+    if s.len() >= 2 { s } else { "TSK".to_string() }
 }
 
 fn repo_root_guess() -> PathBuf {

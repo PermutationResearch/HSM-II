@@ -1,6 +1,6 @@
 use super::*;
 
-use company_os_core::step_policy::{derive_outcome, PredecessorOutcome};
+use company_os_core::step_policy::{PredecessorOutcome, derive_outcome};
 
 #[derive(sqlx::FromRow)]
 struct CompositionChildFrame {

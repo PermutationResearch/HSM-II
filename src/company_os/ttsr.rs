@@ -11,9 +11,9 @@ use uuid::Uuid;
 const MAX_TTSR_STATE_REF_BYTES: usize = 4096;
 
 mod process_adapter;
-pub use process_adapter::OwnedTrainerProcessAdapter;
 #[cfg(test)]
 use process_adapter::MAX_TTSR_REQUEST_BYTES;
+pub use process_adapter::OwnedTrainerProcessAdapter;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TtsrAdaptationCapability {

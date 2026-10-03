@@ -1,20 +1,19 @@
 use async_trait::async_trait;
-use serde_json::{json, Value};
-use sqlx::types::Json as SqlxJson;
+use serde_json::{Value, json};
 use sqlx::PgPool;
+use sqlx::types::Json as SqlxJson;
 use std::time::Duration;
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
 use super::{
-    run_allowlisted_ttsr, GovernedTtsrInvocation, IsolatedWorkspaceBinding,
-    OwnedTrainerProcessAdapter, TtsrAdapter, TtsrDatasetSplitReceipt, TtsrDurableLedger, TtsrError,
-    TtsrRuntimeError, TtsrSessionOutcome, TtsrSessionRequest, TtsrTrainerAllowlist,
-    TtsrWorkspaceRevalidator,
+    GovernedTtsrInvocation, IsolatedWorkspaceBinding, OwnedTrainerProcessAdapter, TtsrAdapter,
+    TtsrDatasetSplitReceipt, TtsrDurableLedger, TtsrError, TtsrRuntimeError, TtsrSessionOutcome,
+    TtsrSessionRequest, TtsrTrainerAllowlist, TtsrWorkspaceRevalidator, run_allowlisted_ttsr,
 };
 use crate::company_os::ttsr::{
-    destruction_receipt_valid, EphemeralDestructionReceipt, EphemeralDestructionRequest,
+    EphemeralDestructionReceipt, EphemeralDestructionRequest, destruction_receipt_valid,
 };
 
 const CLAIM_LEASE_SECONDS: i32 = 60;

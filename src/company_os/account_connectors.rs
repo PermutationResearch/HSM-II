@@ -3,11 +3,11 @@
 
 mod catalog;
 pub(crate) use catalog::{
-    account_label, catalog_templates, connector, merge_catalog, tools, AccountConnector,
+    AccountConnector, account_label, catalog_templates, connector, merge_catalog, tools,
 };
 
-use axum::{http::StatusCode, Json};
-use serde_json::{json, Value};
+use axum::{Json, http::StatusCode};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 

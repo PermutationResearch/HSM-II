@@ -5,7 +5,7 @@
 //! final metadata, so an interrupted run leaves a recoverable pending trace
 //! rather than losing the in-memory suffix.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -245,7 +245,8 @@ impl TraceWriter {
             return Ok(trace_id);
         }
         let mut tx =
-            company_os_core::database::begin_tenant_transaction(&self.pool, self.company_id).await?;
+            company_os_core::database::begin_tenant_transaction(&self.pool, self.company_id)
+                .await?;
         let existing = if let Some(run_id) = self.run_id {
             sqlx::query_scalar::<_, Uuid>(
                 "SELECT id FROM agent_run_traces WHERE company_id=$1 AND run_id=$2 AND outcome='settlement_pending' AND NOT trace_complete ORDER BY created_at DESC, id DESC LIMIT 1",
@@ -334,18 +335,16 @@ impl TraceWriter {
             }
         };
         self.steps.push(step);
-        let mut tx = match company_os_core::database::begin_tenant_transaction(
-            &self.pool,
-            self.company_id,
-        )
-        .await
-        {
-            Ok(tx) => tx,
-            Err(error) => {
-                self.trace_incomplete = true;
-                return Err(error);
-            }
-        };
+        let mut tx =
+            match company_os_core::database::begin_tenant_transaction(&self.pool, self.company_id)
+                .await
+            {
+                Ok(tx) => tx,
+                Err(error) => {
+                    self.trace_incomplete = true;
+                    return Err(error);
+                }
+            };
         for pending in self.steps.iter().skip(self.durable_step_count) {
             if let Err(error) = sqlx::query(
                 r#"INSERT INTO agent_run_trace_steps
@@ -1082,19 +1081,21 @@ mod tests {
             .record_step_durable(TraceStep::tool_end(1, "guarded_tool", None, None))
             .await
             .expect("durable step");
-        assert!(writer
-            .finish(
-                "success",
-                None,
-                RunStats {
-                    total_turns: 1,
-                    total_tool_calls: 1,
-                    total_tokens: None,
-                    latency_ms: None,
-                },
-            )
-            .await
-            .is_none());
+        assert!(
+            writer
+                .finish(
+                    "success",
+                    None,
+                    RunStats {
+                        total_turns: 1,
+                        total_tool_calls: 1,
+                        total_tokens: None,
+                        latency_ms: None,
+                    },
+                )
+                .await
+                .is_none()
+        );
         let outcome: String = sqlx::query_scalar(
             "SELECT outcome FROM agent_run_traces WHERE company_id=$1 AND run_id=$2",
         )
@@ -1158,28 +1159,32 @@ mod tests {
             json!({}),
             None,
         );
-        assert!(writer
-            .record_step_durable(TraceStep::tool_start(1, "failing_tool", None))
-            .await
-            .is_err());
+        assert!(
+            writer
+                .record_step_durable(TraceStep::tool_start(1, "failing_tool", None))
+                .await
+                .is_err()
+        );
         sqlx::query("UPDATE agent_runs SET status='success', finished_at=now() WHERE id=$1")
             .bind(run_id)
             .execute(&pool)
             .await
             .unwrap();
-        assert!(writer
-            .finish(
-                "success",
-                None,
-                RunStats {
-                    total_turns: 1,
-                    total_tool_calls: 1,
-                    total_tokens: None,
-                    latency_ms: None,
-                },
-            )
-            .await
-            .is_none());
+        assert!(
+            writer
+                .finish(
+                    "success",
+                    None,
+                    RunStats {
+                        total_turns: 1,
+                        total_tool_calls: 1,
+                        total_tokens: None,
+                        latency_ms: None,
+                    },
+                )
+                .await
+                .is_none()
+        );
         let state: (String, bool) =
             sqlx::query_as("SELECT outcome, trace_complete FROM agent_run_traces WHERE run_id=$1")
                 .bind(run_id)
@@ -1255,10 +1260,10 @@ mod tests {
         sqlx::query(
             "UPDATE agent_run_traces SET outcome='success', trace_complete=true WHERE id=$1",
         )
-            .bind(trace_id)
-            .execute(&pool)
-            .await
-            .unwrap();
+        .bind(trace_id)
+        .execute(&pool)
+        .await
+        .unwrap();
         assert!(load_trace_header(&pool, trace_id).await.unwrap().is_some());
         assert_eq!(load_trace_steps(&pool, trace_id).await.unwrap().len(), 1);
     }

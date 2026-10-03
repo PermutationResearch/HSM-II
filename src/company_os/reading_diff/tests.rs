@@ -81,9 +81,11 @@ fn folds_same_polarity_and_maps_marker_back_to_exact_source_range() {
         &ReadingCompilerPolicy::default(),
     )
     .unwrap();
-    assert!(compiled
-        .output
-        .contains("+… 2 same-polarity lines folded …"));
+    assert!(
+        compiled
+            .output
+            .contains("+… 2 same-polarity lines folded …")
+    );
     let marker = compiled
         .coordinate_map
         .iter()
@@ -130,14 +132,16 @@ fn elision_is_an_exact_utf8_source_projection_and_invalid_substrings_refuse_atom
         .unwrap();
     assert_eq!(coordinate.original_start_line, Some(physical_line));
     proposal.elide[0].old_substring = "model-authored replacement".into();
-    assert!(compile_reading_diff(
-        PATCH,
-        &manifest,
-        proposal,
-        &ReadingCompilerPolicy::default()
-    )
-    .unwrap_err()
-    .contains("exactly once"));
+    assert!(
+        compile_reading_diff(
+            PATCH,
+            &manifest,
+            proposal,
+            &ReadingCompilerPolicy::default()
+        )
+        .unwrap_err()
+        .contains("exactly once")
+    );
 }
 
 #[test]
@@ -151,14 +155,16 @@ fn sensitive_paths_default_to_full_retention_until_exact_policy_allows_them() {
         start_line: physical,
         end_line: physical,
     });
-    assert!(compile_reading_diff(
-        patch,
-        &manifest,
-        proposal.clone(),
-        &ReadingCompilerPolicy::default()
-    )
-    .unwrap_err()
-    .contains("sensitive file"));
+    assert!(
+        compile_reading_diff(
+            patch,
+            &manifest,
+            proposal.clone(),
+            &ReadingCompilerPolicy::default()
+        )
+        .unwrap_err()
+        .contains("sensitive file")
+    );
     let policy = ReadingCompilerPolicy {
         allow_sensitive_file_ids: BTreeSet::from([manifest.files[0].id.clone()]),
     };
@@ -182,14 +188,16 @@ fn exact_moves_require_symmetric_addition_and_deletion_treatment() {
         start_line: moved[0],
         end_line: moved[0],
     });
-    assert!(compile_reading_diff(
-        patch,
-        &manifest,
-        asymmetric,
-        &ReadingCompilerPolicy::default()
-    )
-    .unwrap_err()
-    .contains("symmetric treatment"));
+    assert!(
+        compile_reading_diff(
+            patch,
+            &manifest,
+            asymmetric,
+            &ReadingCompilerPolicy::default()
+        )
+        .unwrap_err()
+        .contains("symmetric treatment")
+    );
     let mut symmetric = plan(&manifest);
     for physical in moved {
         symmetric.remove.push(PhysicalLineRange {
@@ -197,13 +205,15 @@ fn exact_moves_require_symmetric_addition_and_deletion_treatment() {
             end_line: physical,
         });
     }
-    assert!(compile_reading_diff(
-        patch,
-        &manifest,
-        symmetric,
-        &ReadingCompilerPolicy::default()
-    )
-    .is_ok());
+    assert!(
+        compile_reading_diff(
+            patch,
+            &manifest,
+            symmetric,
+            &ReadingCompilerPolicy::default()
+        )
+        .is_ok()
+    );
 }
 
 #[test]
@@ -276,9 +286,11 @@ fn structural_chunks_keep_whole_hunks_and_disclose_locality_loss() {
     let chunks = structural_reading_chunks(&manifest, 2).unwrap();
     assert_eq!(chunks.len(), 2);
     assert!(chunks.iter().all(|chunk| chunk.hunk_ids.len() == 1));
-    assert!(chunks
-        .iter()
-        .all(|chunk| chunk.global_move_prepass && chunk.locality_loss_disclosed));
+    assert!(
+        chunks
+            .iter()
+            .all(|chunk| chunk.global_move_prepass && chunk.locality_loss_disclosed)
+    );
     assert_eq!(
         chunks.iter().map(|chunk| chunk.changed_rows).sum::<u32>(),
         manifest.changed_rows

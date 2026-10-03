@@ -4,7 +4,7 @@
 //! ingest/extract lanes so Company OS can pair free/self-hosted search with a
 //! separate content provider when needed.
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

@@ -7,13 +7,13 @@
 //! first handoff wins; a different handoff for the same run is a conflict.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
@@ -21,7 +21,7 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::host_model_binding::{
-    binding_matches_run, HostModelBinding, HOST_MODEL_BINDING_META_KEY,
+    HOST_MODEL_BINDING_META_KEY, HostModelBinding, binding_matches_run,
 };
 use super::runtime_control_protocol::ControlAuthentication;
 use super::{db_err, no_db};

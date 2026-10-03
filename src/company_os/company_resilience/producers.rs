@@ -4,20 +4,20 @@
 //! values and cannot alter admission, policy, tasks, runs, or provider routing.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
-    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use sqlx::{types::Json as SqlxJson, FromRow, PgPool, Postgres, Transaction};
+use serde_json::{Value, json};
+use sqlx::{FromRow, PgPool, Postgres, Transaction, types::Json as SqlxJson};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
-use super::{thresholds, ApiError};
+use super::{ApiError, thresholds};
 
 mod output_lineage;
 pub(crate) use output_lineage::reconcile_output_lineage;

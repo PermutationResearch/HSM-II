@@ -9,17 +9,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, RawQuery, State},
     http::{HeaderMap, StatusCode},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
 };
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
-use rand::{rngs::OsRng, RngCore};
+use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -485,7 +485,7 @@ mod session_core {
     }
 }
 
-use super::account_connectors::{connector as service, AccountConnector as Service};
+use super::account_connectors::{AccountConnector as Service, connector as service};
 
 // No Debug: this value is stored only in a pending grant or encrypted auth_state.
 #[derive(Clone, Deserialize, Serialize)]
@@ -1228,10 +1228,12 @@ async fn token_request(oauth: &OAuthClient, form: &[(String, String)]) -> Result
                 .as_str()
                 .filter(|s| valid_stripe_account(s))
                 .ok_or("Stripe did not confirm a connected account")?;
-            tokens["access_token"] = json!(oauth
-                .client_secret
-                .as_deref()
-                .ok_or("Stripe platform credential is missing")?);
+            tokens["access_token"] = json!(
+                oauth
+                    .client_secret
+                    .as_deref()
+                    .ok_or("Stripe platform credential is missing")?
+            );
             tokens["token_type"] = json!("bearer");
             tokens
                 .as_object_mut()
@@ -1441,11 +1443,13 @@ mod tests {
     #[test]
     fn unrelated_or_reduced_permissions_are_not_saved_as_requested_access() {
         let spec = service("gmail_business").unwrap();
-        assert!(granted_scopes(
-            spec,
-            &json!({"scope": "openid email https://www.googleapis.com/auth/gmail.readonly"})
-        )
-        .is_ok());
+        assert!(
+            granted_scopes(
+                spec,
+                &json!({"scope": "openid email https://www.googleapis.com/auth/gmail.readonly"})
+            )
+            .is_ok()
+        );
         assert!(granted_scopes(spec, &json!({"scope": "openid email"})).is_err());
         assert!(granted_scopes(spec, &json!({"scope": "openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/drive"})).is_err());
     }

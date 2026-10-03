@@ -40,8 +40,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use hsm_agent_tools::code_mode::{
-    encode_protocol_line, parse_exec_source, refusal_result_message, CellAction, CellSession,
-    ExecuteMessage, NestedCallPolicy, RuntimeEvent, ToolResultMessage, WaitArguments,
+    CellAction, CellSession, ExecuteMessage, NestedCallPolicy, RuntimeEvent, ToolResultMessage,
+    WaitArguments, encode_protocol_line, parse_exec_source, refusal_result_message,
 };
 use hsm_agent_tools::tool_search::{SearchInput, TOOL_SEARCH_NAME};
 
@@ -1163,7 +1163,7 @@ mod tests {
 
     use hsm_agent_tools::tool_search::DeferredToolEntry;
     use hsm_agent_tools::{Tool, ToolExecution};
-    use serde_json::{json, Map};
+    use serde_json::{Map, json};
 
     use super::*;
 
@@ -1691,10 +1691,12 @@ mod tests {
         drop(driver);
         assert_eq!(host.outbound[1]["type"], "tool_result");
         assert_eq!(host.outbound[1]["success"], json!(false));
-        assert!(host.outbound[1]["value"]
-            .as_str()
-            .unwrap()
-            .contains("refused by policy"));
+        assert!(
+            host.outbound[1]["value"]
+                .as_str()
+                .unwrap()
+                .contains("refused by policy")
+        );
     }
 
     #[tokio::test]
@@ -1731,10 +1733,12 @@ mod tests {
 
         let refusal = &host.outbound[1];
         assert_eq!(refusal["success"], json!(false));
-        assert!(refusal["value"]
-            .as_str()
-            .unwrap()
-            .contains("was not activated by tool_search"));
+        assert!(
+            refusal["value"]
+                .as_str()
+                .unwrap()
+                .contains("was not activated by tool_search")
+        );
 
         let search = &host.outbound[2];
         assert_eq!(search["success"], json!(true));
@@ -1745,10 +1749,12 @@ mod tests {
 
         let gated = &host.outbound[3];
         assert_eq!(gated["success"], json!(false));
-        assert!(gated["value"]
-            .as_str()
-            .unwrap()
-            .contains("has no governed transport"));
+        assert!(
+            gated["value"]
+                .as_str()
+                .unwrap()
+                .contains("has no governed transport")
+        );
     }
 
     #[tokio::test]
@@ -1774,9 +1780,11 @@ mod tests {
 
         let definitions = driver.initial_definitions(&[("drive".to_owned(), None)]);
         assert_eq!(definitions.len(), 3);
-        assert!(definitions[2]
-            .description
-            .contains("start only on the first valid, explicitly admitted search"));
+        assert!(
+            definitions[2]
+                .description
+                .contains("start only on the first valid, explicitly admitted search")
+        );
         assert!(driver.activated_definitions().is_empty());
         assert_eq!(starts.load(Ordering::SeqCst), 0);
 
@@ -1913,10 +1921,12 @@ mod tests {
         assert_eq!(call["success"], json!(false));
         assert_eq!(call["outcome"]["status"], "unknown");
         assert_eq!(call["cleanup"], "unspecified");
-        assert!(call["value"]
-            .as_str()
-            .unwrap()
-            .contains("transport failure"));
+        assert!(
+            call["value"]
+                .as_str()
+                .unwrap()
+                .contains("transport failure")
+        );
         let seen = receipts.seen.lock().unwrap();
         let decisions: Vec<String> = seen
             .iter()
@@ -1971,9 +1981,12 @@ mod tests {
         assert!(driver.activated_definitions().is_empty());
         let seen = receipts.seen.lock().expect("receipts mutex");
         assert_eq!(seen.len(), 2);
-        assert!(seen
-            .iter()
-            .all(|receipt| matches!(receipt.decision, DispatchDecision::RefusedByPolicy { .. })));
+        assert!(
+            seen.iter().all(|receipt| matches!(
+                receipt.decision,
+                DispatchDecision::RefusedByPolicy { .. }
+            ))
+        );
     }
 
     #[tokio::test]
@@ -2063,9 +2076,11 @@ mod tests {
 
         let outcome = driver.wait(r#"{"cell_id":"1","terminate":true}"#).await;
         assert!(!outcome.success);
-        assert!(outcome
-            .output
-            .contains("termination could not be confirmed"));
+        assert!(
+            outcome
+                .output
+                .contains("termination could not be confirmed")
+        );
         assert_eq!(
             driver.live.as_ref().map(|live| live.session.cell_id()),
             Some(1)
@@ -2086,9 +2101,11 @@ mod tests {
         );
         let outcome = driver.exec("x()").await;
         assert!(!outcome.success);
-        assert!(outcome
-            .output
-            .contains("returned cell 99 while executing cell 1"));
+        assert!(
+            outcome
+                .output
+                .contains("returned cell 99 while executing cell 1")
+        );
         assert!(host.terminated, "a poisoned host must be torn down");
     }
 
@@ -2219,9 +2236,10 @@ mod tests {
         // Only the one permitted tool actually ran.
         assert_eq!(counter.load(Ordering::SeqCst), 1);
         // Receipts carry the identity an operator needs to correlate them.
-        assert!(seen
-            .iter()
-            .all(|receipt| receipt.session_id == "session-1" && receipt.cell_id == 1));
+        assert!(
+            seen.iter()
+                .all(|receipt| receipt.session_id == "session-1" && receipt.cell_id == 1)
+        );
         assert_eq!(seen[6].call_id, 5, "the denied call keeps its call id");
     }
 
@@ -2313,10 +2331,12 @@ mod tests {
         assert_eq!(counter.load(Ordering::SeqCst), 1);
         assert_eq!(host.outbound[1]["outcome"]["status"], "unknown");
         assert_eq!(host.outbound[1]["cleanup"], "unspecified");
-        assert!(host.outbound[1]["value"]
-            .as_str()
-            .unwrap()
-            .contains("durable completion evidence failed"));
+        assert!(
+            host.outbound[1]["value"]
+                .as_str()
+                .unwrap()
+                .contains("durable completion evidence failed")
+        );
     }
 
     /// A runaway cell must not blow the model's context: its output is budgeted
@@ -2389,7 +2409,7 @@ mod tests {
 #[cfg(test)]
 mod prompt_size_measurement {
     use super::*;
-    use crate::tools::{register_all_tools, ToolRegistry};
+    use crate::tools::{ToolRegistry, register_all_tools};
 
     fn json_bytes(values: &[serde_json::Value]) -> usize {
         values

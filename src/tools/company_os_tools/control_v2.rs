@@ -1,6 +1,6 @@
 use super::*;
 use company_os_api::control_plane::{
-    ControlQuery, ControlQueryResult, QueryEnvelope, QueryResultEnvelope, CONTROL_PROTOCOL_SCHEMA,
+    CONTROL_PROTOCOL_SCHEMA, ControlQuery, ControlQueryResult, QueryEnvelope, QueryResultEnvelope,
 };
 use uuid::Uuid;
 

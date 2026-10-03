@@ -56,11 +56,13 @@ async fn prepared_close_cannot_settle_or_start_after_a_new_terminal_run(pool: Pg
     .await
     .unwrap();
 
-    assert!(sqlx::query("UPDATE tasks SET state='open' WHERE id=$1")
-        .bind(task_id)
-        .execute(&pool)
-        .await
-        .is_err());
+    assert!(
+        sqlx::query("UPDATE tasks SET state='open' WHERE id=$1")
+            .bind(task_id)
+            .execute(&pool)
+            .await
+            .is_err()
+    );
     let owner_id: Uuid = sqlx::query_scalar(
         "INSERT INTO company_agents(company_id,name,role,title,status) VALUES($1,'owner','owner','Owner','active') RETURNING id",
     )

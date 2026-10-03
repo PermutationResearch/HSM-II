@@ -1,10 +1,10 @@
 //! Import / export full company snapshots for backup and templates.
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use sqlx::types::Json as SqlxJson;
+use serde_json::{Value, json};
 use sqlx::PgPool;
+use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
 type GoalRow = (Uuid, Option<Uuid>, String, Option<String>, String, i32);
@@ -599,7 +599,8 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<(Uuid, V
                 // a genuine rejection still rolls back this whole transaction.
                 memory_candidate_ids.push(
                     super::memory_arbitrator::retain_memory_candidate_tx(&mut tx, &denial)
-                        .await.context("retain imported memory candidate")?,
+                        .await
+                        .context("retain imported memory candidate")?,
                 );
             }
         }

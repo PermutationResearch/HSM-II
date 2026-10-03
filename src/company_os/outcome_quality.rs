@@ -5,14 +5,14 @@
 //! turn a correctly settled run into a quality pass.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
-    Json, Router,
 };
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -467,9 +467,10 @@ mod tests {
         assert!(refs.iter().any(|reference| {
             reference.kind == "company_eval_run" && reference.id == eval.to_string()
         }));
-        assert!(refs
-            .iter()
-            .any(|reference| reference.kind == "artifact" && reference.id == "report-1"));
+        assert!(
+            refs.iter()
+                .any(|reference| reference.kind == "artifact" && reference.id == "report-1")
+        );
     }
 
     #[test]

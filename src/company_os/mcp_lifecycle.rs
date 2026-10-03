@@ -8,13 +8,13 @@
 
 use async_trait::async_trait;
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use std::collections::HashMap;
@@ -96,8 +96,8 @@ fn live_mcp_registry() -> &'static LiveMcpRegistry {
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn live_mcp_registry_lock(
-) -> std::sync::MutexGuard<'static, HashMap<(Uuid, String), LiveMcpSession>> {
+fn live_mcp_registry_lock()
+-> std::sync::MutexGuard<'static, HashMap<(Uuid, String), LiveMcpSession>> {
     live_mcp_registry()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -915,12 +915,12 @@ async fn post_elicitation(
 
 #[cfg(test)]
 mod tests {
+    use axum::Json;
     use axum::extract::{Extension, Path, State};
     use axum::http::HeaderMap;
-    use axum::Json;
     use sqlx::types::Json as SqlxJson;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
 
@@ -1123,7 +1123,7 @@ mod tests {
         )
         .expect_err("missing response must not be replayed");
         assert_eq!(error.0, StatusCode::CONFLICT);
-        assert_eq!(error.1 .0["error"], "invalid_receipt");
+        assert_eq!(error.1.0["error"], "invalid_receipt");
 
         let invalid_shape = replay_response(
             json!({"response":{"schema":"wrong","accepted":true,"status":"completed"}}),
@@ -1132,7 +1132,7 @@ mod tests {
         )
         .expect_err("unsupported response schemas must not be replayed");
         assert_eq!(invalid_shape.0, StatusCode::CONFLICT);
-        assert_eq!(invalid_shape.1 .0["error"], "invalid_receipt");
+        assert_eq!(invalid_shape.1.0["error"], "invalid_receipt");
     }
 
     #[test]
@@ -1223,7 +1223,7 @@ mod tests {
         .await
         .expect_err("same key with a different operation must conflict");
         assert_eq!(conflict.0, StatusCode::CONFLICT);
-        assert_eq!(conflict.1 .0["error"], "mcp_lifecycle_idempotency_conflict");
+        assert_eq!(conflict.1.0["error"], "mcp_lifecycle_idempotency_conflict");
 
         let receipts: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action=$2 AND subject_id=$3",
@@ -1296,7 +1296,7 @@ mod tests {
         .expect_err("same key with a different response must conflict");
         assert_eq!(conflict.0, StatusCode::CONFLICT);
         assert_eq!(
-            conflict.1 .0["error"],
+            conflict.1.0["error"],
             "mcp_elicitation_idempotency_conflict"
         );
     }

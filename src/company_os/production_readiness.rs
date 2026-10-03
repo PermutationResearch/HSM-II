@@ -4,7 +4,7 @@
 //! satisfied before agents are allowed to perform production writes, OAuth-backed
 //! connector actions, or customer-specific evidence claims.
 
-use axum::{routing::get, Json, Router};
+use axum::{Json, Router, routing::get};
 use serde::Serialize;
 
 use crate::console::ConsoleState;
@@ -512,56 +512,76 @@ mod tests {
     fn production_writes_are_dry_run_and_approval_gated() {
         let contract = production_readiness_contract();
         assert_eq!(contract.production_writes.default_mode, "dry_run_shadow");
-        assert!(contract
-            .production_writes
-            .required_gates
-            .contains(&"idempotency_key_required"));
-        assert!(contract
-            .production_writes
-            .required_gates
-            .contains(&"pre_write_snapshot_or_compensating_rollback_plan"));
-        assert!(contract
-            .production_writes
-            .blocked_until_explicit_policy
-            .contains(&"delete"));
-        assert!(!contract
-            .production_writes
-            .allowed_without_human_approval
-            .contains(&"update"));
+        assert!(
+            contract
+                .production_writes
+                .required_gates
+                .contains(&"idempotency_key_required")
+        );
+        assert!(
+            contract
+                .production_writes
+                .required_gates
+                .contains(&"pre_write_snapshot_or_compensating_rollback_plan")
+        );
+        assert!(
+            contract
+                .production_writes
+                .blocked_until_explicit_policy
+                .contains(&"delete")
+        );
+        assert!(
+            !contract
+                .production_writes
+                .allowed_without_human_approval
+                .contains(&"update")
+        );
     }
 
     #[test]
     fn oauth_contract_never_exposes_raw_tokens() {
         let contract = production_readiness_contract();
-        assert!(contract
-            .oauth_polish
-            .token_handling
-            .contains(&"never_return_raw_access_token_to_browser"));
-        assert!(contract
-            .oauth_polish
-            .required_gates
-            .contains(&"state_nonce_bound_to_company_and_user"));
-        assert!(contract
-            .oauth_polish
-            .required_gates
-            .contains(&"revocation_and_disconnect_path"));
+        assert!(
+            contract
+                .oauth_polish
+                .token_handling
+                .contains(&"never_return_raw_access_token_to_browser")
+        );
+        assert!(
+            contract
+                .oauth_polish
+                .required_gates
+                .contains(&"state_nonce_bound_to_company_and_user")
+        );
+        assert!(
+            contract
+                .oauth_polish
+                .required_gates
+                .contains(&"revocation_and_disconnect_path")
+        );
     }
 
     #[test]
     fn customer_evidence_blocks_unproven_savings_claims() {
         let contract = production_readiness_contract();
-        assert!(contract
-            .customer_evidence
-            .minimum_demo_surfaces
-            .contains(&"human_approval_gate"));
-        assert!(contract
-            .customer_evidence
-            .metrics_to_capture
-            .contains(&"manual_baseline_minutes"));
-        assert!(contract
-            .customer_evidence
-            .forbidden_claims_without_pilot_data
-            .contains(&"proven_40_60_percent_savings"));
+        assert!(
+            contract
+                .customer_evidence
+                .minimum_demo_surfaces
+                .contains(&"human_approval_gate")
+        );
+        assert!(
+            contract
+                .customer_evidence
+                .metrics_to_capture
+                .contains(&"manual_baseline_minutes")
+        );
+        assert!(
+            contract
+                .customer_evidence
+                .forbidden_claims_without_pilot_data
+                .contains(&"proven_40_60_percent_savings")
+        );
     }
 
     #[test]
@@ -584,85 +604,113 @@ mod tests {
                 "missing upstream pattern {source}"
             );
         }
-        assert!(contract
-            .persona_assistant_ops
-            .required_capabilities
-            .contains(&"context_cache_declares_l1_l2_l3_boundaries"));
+        assert!(
+            contract
+                .persona_assistant_ops
+                .required_capabilities
+                .contains(&"context_cache_declares_l1_l2_l3_boundaries")
+        );
         assert_eq!(
             contract.persona_assistant_ops.flat_intake.envelope_schema,
             "company_os.task_envelope.v1"
         );
-        assert!(contract
-            .persona_assistant_ops
-            .flat_intake
-            .normalized_fields
-            .contains(&"dedupe_keys"));
-        assert!(contract
-            .persona_assistant_ops
-            .flat_intake
-            .equivalence_rules
-            .contains(&"same_customer_and_external_ref_is_equivalent"));
-        assert!(contract
-            .persona_assistant_ops
-            .flat_intake
-            .graph_model
-            .contains(&"beads_are_flat_nodes"));
-        assert!(contract
-            .persona_assistant_ops
-            .flat_intake
-            .blocked_patterns
-            .contains(&"swarm_per_intake_channel"));
-        assert!(contract
-            .persona_assistant_ops
-            .execution_surface
-            .invariants
-            .contains(&"one_powerful_tool_over_many_ambient_tools"));
-        assert!(contract
-            .persona_assistant_ops
-            .context_cache_layers
-            .iter()
-            .any(|layer| layer.layer == "L2_on_demand_curated_specs"));
-        assert!(contract
-            .persona_assistant_ops
-            .orchestration_layers
-            .iter()
-            .any(|layer| layer.layer == "L1_mechanism_manager"
-                && layer.role == "Mechanism Manager"
-                && layer
-                    .output_artifacts
-                    .contains(&"bead_registry_snapshot.json")));
-        assert!(contract
-            .persona_assistant_ops
-            .orchestration_layers
-            .iter()
-            .any(|layer| layer.layer == "L2_planners"
-                && layer.input_artifacts.contains(&"PRD.md")
-                && layer.output_artifacts.contains(&"dag_plan.json")));
-        assert!(contract
-            .persona_assistant_ops
-            .orchestration_layers
-            .iter()
-            .any(|layer| layer.layer == "L3_workers"
-                && layer.role == "Tool Builder / Tool User / Verifier"
-                && layer
-                    .output_artifacts
-                    .contains(&"worker_outcome_report.json")));
-        assert!(contract
-            .persona_assistant_ops
-            .execution_surface
-            .invariants
-            .contains(&"l1_define_direct_l2_plan_adapt_l3_execute_report"));
-        assert!(contract
-            .persona_assistant_ops
-            .required_capabilities
-            .contains(&"persona_context_uses_scoped_memory_not_global_prompt_stuffing"));
-        assert!(contract
-            .persona_assistant_ops
-            .required_capabilities
-            .contains(&"cancellation_records_drain_finalize_and_cleanup_budget"));
-        assert!(contract
-            .persona_assistant_ops
-            .blocked_claims_without_evidence
-            .contains(&"agent_cancellation_is_lossless"));
+        assert!(
+            contract
+                .persona_assistant_ops
+                .flat_intake
+                .normalized_fields
+                .contains(&"dedupe_keys")
+        );
+        assert!(
+            contract
+                .persona_assistant_ops
+                .flat_intake
+                .equivalence_rules
+                .contains(&"same_customer_and_external_ref_is_equivalent")
+        );
+        assert!(
+            contract
+                .persona_assistant_ops
+                .flat_intake
+                .graph_model
+                .contains(&"beads_are_flat_nodes")
+        );
+        assert!(
+            contract
+                .persona_assistant_ops
+                .flat_intake
+                .blocked_patterns
+                .contains(&"swarm_per_intake_channel")
+        );
+        assert!(
+            contract
+                .persona_assistant_ops
+                .execution_surface
+                .invariants
+                .contains(&"one_powerful_tool_over_many_ambient_tools")
+        );
+        assert!(
+            contract
+                .persona_assistant_ops
+                .context_cache_layers
+                .iter()
+                .any(|layer| layer.layer == "L2_on_demand_curated_specs")
+        );
+        assert!(
+            contract
+                .persona_assistant_ops
+                .orchestration_layers
+                .iter()
+                .any(|layer| layer.layer == "L1_mechanism_manager"
+                    && layer.role == "Mechanism Manager"
+                    && layer
+                        .output_artifacts
+                        .contains(&"bead_registry_snapshot.json"))
+        );
+        assert!(
+            contract
+                .persona_assistant_ops
+                .orchestration_layers
+                .iter()
+                .any(|layer| layer.layer == "L2_planners"
+                    && layer.input_artifacts.contains(&"PRD.md")
+                    && layer.output_artifacts.contains(&"dag_plan.json"))
+        );
+        assert!(
+            contract
+                .persona_assistant_ops
+                .orchestration_layers
+                .iter()
+                .any(|layer| layer.layer == "L3_workers"
+                    && layer.role == "Tool Builder / Tool User / Verifier"
+                    && layer
+                        .output_artifacts
+                        .contains(&"worker_outcome_report.json"))
+        );
+        assert!(
+            contract
+                .persona_assistant_ops
+                .execution_surface
+                .invariants
+                .contains(&"l1_define_direct_l2_plan_adapt_l3_execute_report")
+        );
+        assert!(
+            contract
+                .persona_assistant_ops
+                .required_capabilities
+                .contains(&"persona_context_uses_scoped_memory_not_global_prompt_stuffing")
+        );
+        assert!(
+            contract
+                .persona_assistant_ops
+                .required_capabilities
+                .contains(&"cancellation_records_drain_finalize_and_cleanup_budget")
+        );
+        assert!(
+            contract
+                .persona_assistant_ops
+                .blocked_claims_without_evidence
+                .contains(&"agent_cancellation_is_lossless")
+        );
     }
 }

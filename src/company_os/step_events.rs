@@ -9,7 +9,7 @@ use serde_json::json;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::run_execution_events::{append_guarded_tx, AppendRunEventBody};
+use super::run_execution_events::{AppendRunEventBody, append_guarded_tx};
 
 /// `event_type` for every step-policy row.
 pub const STEP_EVENT_TYPE: &str = "step_policy";

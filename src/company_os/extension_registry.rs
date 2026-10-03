@@ -5,17 +5,17 @@
 //! lifecycle transitions for operators and extension-aware clients.
 
 use axum::{
+    Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use hsm_api_contract::extension::{
-    ExtensionFeatureSet, ExtensionManifest, ExtensionNegotiationRequest,
-    ExtensionNegotiationResponse, EXTENSION_CONTRACT_VERSION, EXTENSION_NEGOTIATION_SCHEMA,
+    EXTENSION_CONTRACT_VERSION, EXTENSION_NEGOTIATION_SCHEMA, ExtensionFeatureSet,
+    ExtensionManifest, ExtensionNegotiationRequest, ExtensionNegotiationResponse,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -184,7 +184,9 @@ async fn replace_extension_capabilities(
     if status != "reviewed" {
         return Err((
             StatusCode::CONFLICT,
-            Json(json!({ "error": "capabilities may be granted only after review and before enable" })),
+            Json(
+                json!({ "error": "capabilities may be granted only after review and before enable" }),
+            ),
         ));
     }
     let requested = requested
@@ -201,7 +203,9 @@ async fn replace_extension_capabilities(
     {
         return Err((
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({ "error": format!("capability `{unrequested}` is not requested by the signed manifest") })),
+            Json(
+                json!({ "error": format!("capability `{unrequested}` is not requested by the signed manifest") }),
+            ),
         ));
     }
 

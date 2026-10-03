@@ -138,9 +138,11 @@ mod tests {
             principal: "other".into(),
             ..binding.clone()
         };
-        assert!(sessions
-            .pending_mut("session", &foreign, &state, Instant::now())
-            .is_err());
+        assert!(
+            sessions
+                .pending_mut("session", &foreign, &state, Instant::now())
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -169,13 +171,15 @@ mod tests {
                 StatusCode::BAD_REQUEST
             );
         }
-        assert!(sessions
-            .lock()
-            .unwrap()
-            .pending_mut("session", &binding, &state, Instant::now())
-            .unwrap()
-            .callback
-            .is_none());
+        assert!(
+            sessions
+                .lock()
+                .unwrap()
+                .pending_mut("session", &binding, &state, Instant::now())
+                .unwrap()
+                .callback
+                .is_none()
+        );
     }
 
     #[test]

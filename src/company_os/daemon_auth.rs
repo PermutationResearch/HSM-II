@@ -27,8 +27,8 @@
 //! environment escape hatch and no no-auth bypass.
 
 use axum::{
-    http::{header::HeaderMap, StatusCode},
     Json,
+    http::{StatusCode, header::HeaderMap},
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -577,9 +577,11 @@ mod tests {
             mint_daemon_credential(&pool, company_id, "device-d", "agent-d", None, false)
                 .await
                 .expect("re-mint over a revoked credential");
-        assert!(resolve(&pool, company_id, &replacement.token)
-            .await
-            .is_some());
+        assert!(
+            resolve(&pool, company_id, &replacement.token)
+                .await
+                .is_some()
+        );
         assert!(resolve(&pool, company_id, &leaked.token).await.is_none());
     }
 
@@ -720,9 +722,11 @@ mod tests {
         )
         .await;
 
-        assert!(authenticate(&pool, &bearer("secret-1"), owner)
-            .await
-            .is_ok());
+        assert!(
+            authenticate(&pool, &bearer("secret-1"), owner)
+                .await
+                .is_ok()
+        );
         assert_eq!(
             authenticate(&pool, &bearer("secret-1"), other)
                 .await

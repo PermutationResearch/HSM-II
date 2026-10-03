@@ -78,8 +78,8 @@ pub(crate) fn resolve_company_principal(env: impl Fn(&str) -> Option<String>) ->
 
 pub(crate) fn resolve_company_bearer(env: impl Fn(&str) -> Option<String>) -> Option<String> {
     ["HSM_COMPANY_API_BEARER_TOKEN", "HSM_COMPANY_API_TOKEN"]
-    .into_iter()
-    .find_map(|key| nonempty_env_value(env(key)))
+        .into_iter()
+        .find_map(|key| nonempty_env_value(env(key)))
 }
 
 pub(crate) fn apply_company_api_auth_values(

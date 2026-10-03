@@ -14,8 +14,8 @@ use crate::{
     company_os::{
         model_gateway,
         reading_diff::{
-            compile_reading_diff_or_fallback, structural_reading_chunks, ReadingCompilerPolicy,
-            ReadingDiffOutcome, ReadingPlanProposal,
+            ReadingCompilerPolicy, ReadingDiffOutcome, ReadingPlanProposal,
+            compile_reading_diff_or_fallback, structural_reading_chunks,
         },
         review_artifacts::ReviewArtifact,
         review_intelligence::ReviewIntelligenceProjection,

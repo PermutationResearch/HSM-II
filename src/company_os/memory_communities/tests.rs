@@ -206,10 +206,11 @@ fn outputs_are_bounded_and_omissions_are_digest_anchored() {
     };
     let plan = synthesize_memory_communities(company(), &nodes, &[], &budgets).unwrap();
     assert_eq!(plan.communities.len(), 3);
-    assert!(plan
-        .communities
-        .iter()
-        .all(|community| community.member_sources.len() <= 2));
+    assert!(
+        plan.communities
+            .iter()
+            .all(|community| community.member_sources.len() <= 2)
+    );
     assert_eq!(plan.omitted_node_count, 9);
     assert!(plan.omitted_members_digest.is_some());
 

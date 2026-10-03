@@ -305,9 +305,9 @@ pub async fn run_eval(
 // ---------------------------------------------------------------------------
 
 use super::validation_broker::{
-    acquire_validation_claim_tx, complete_validation_claim_tx, fail_validation_claim_tx,
-    validation_request_fingerprint, ClaimOutcome, ValidationClaimError, ValidationClaimRequest,
-    ValidationProof, ValidationProofInput, ValidationRequestIdentity,
+    ClaimOutcome, ValidationClaimError, ValidationClaimRequest, ValidationProof,
+    ValidationProofInput, ValidationRequestIdentity, acquire_validation_claim_tx,
+    complete_validation_claim_tx, fail_validation_claim_tx, validation_request_fingerprint,
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -682,10 +682,12 @@ mod tests {
         .expect("proof row")
         .0;
         assert!(artifacts.as_array().is_some_and(|a| !a.is_empty()));
-        assert!(artifacts[0]
-            .as_str()
-            .unwrap_or("")
-            .starts_with("eval_result.json:sha256:"));
+        assert!(
+            artifacts[0]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("eval_result.json:sha256:")
+        );
 
         // Exact repeat reuses the proof instead of re-running.
         let second = run_eval_with_claim(&pool, company_id, pack_id, "schema_mismatch", &context)
@@ -694,10 +696,12 @@ mod tests {
         match second {
             EvalClaimRun::Reused(proof) => {
                 assert!(proof.reusable);
-                assert!(proof
-                    .output_digest
-                    .bytes()
-                    .all(|byte| byte.is_ascii_hexdigit()));
+                assert!(
+                    proof
+                        .output_digest
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit())
+                );
             }
             other => panic!("exact repeat must reuse proof, got {other:?}"),
         }

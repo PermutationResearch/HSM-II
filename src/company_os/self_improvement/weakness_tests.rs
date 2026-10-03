@@ -1,6 +1,6 @@
 use serde_json::Value;
-use sqlx::types::Json as SqlxJson;
 use sqlx::PgPool;
+use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
 use super::generate_proposals;

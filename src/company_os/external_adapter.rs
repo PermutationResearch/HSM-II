@@ -5,14 +5,14 @@
 //! adapter rows, run events, skills, connector sessions, and the spend gateway.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -3349,25 +3349,31 @@ mod tests {
     fn diagnostics_reject_invalid_urls_and_warn_without_auth() {
         let missing = diagnose_config(&json!({"mode": "webhook"}));
         assert_eq!(missing.status, "fail");
-        assert!(missing
-            .checks
-            .iter()
-            .any(|check| check.code == "external_url_missing"));
+        assert!(
+            missing
+                .checks
+                .iter()
+                .any(|check| check.code == "external_url_missing")
+        );
 
         let invalid = diagnose_config(&json!({"mode": "webhook", "url": "file:///tmp/wake"}));
         assert_eq!(invalid.status, "fail");
-        assert!(invalid
-            .checks
-            .iter()
-            .any(|check| check.code == "external_url_protocol_invalid"));
+        assert!(
+            invalid
+                .checks
+                .iter()
+                .any(|check| check.code == "external_url_protocol_invalid")
+        );
 
         let unauth =
             diagnose_config(&json!({"mode": "webhook", "url": "https://runner.example/wake"}));
         assert_eq!(unauth.status, "warn");
-        assert!(unauth
-            .checks
-            .iter()
-            .any(|check| check.code == "external_webhook_unauthenticated"));
+        assert!(
+            unauth
+                .checks
+                .iter()
+                .any(|check| check.code == "external_webhook_unauthenticated")
+        );
 
         let malformed_header = diagnose_config(&json!({
             "mode": "webhook",
@@ -3375,10 +3381,12 @@ mod tests {
             "headers": {"x-runner": "unsafe\r\nvalue"}
         }));
         assert_eq!(malformed_header.status, "fail");
-        assert!(malformed_header
-            .checks
-            .iter()
-            .any(|check| check.code == "external_request_shape_invalid"));
+        assert!(
+            malformed_header
+                .checks
+                .iter()
+                .any(|check| check.code == "external_request_shape_invalid")
+        );
 
         let malformed_type = diagnose_config(&json!({
             "mode": "webhook",
@@ -3386,10 +3394,12 @@ mod tests {
             "timeoutMs": "not-a-number"
         }));
         assert_eq!(malformed_type.status, "fail");
-        assert!(malformed_type
-            .checks
-            .iter()
-            .any(|check| check.code == "external_config_shape_invalid"));
+        assert!(
+            malformed_type
+                .checks
+                .iter()
+                .any(|check| check.code == "external_config_shape_invalid")
+        );
     }
 
     #[test]
@@ -3678,9 +3688,11 @@ mod tests {
             first["run"]["meta"]["external_adapter"]["request_identity"]["company_agent_id"],
             json!(task_id)
         );
-        assert!(first["run"]["meta"]["external_adapter"]["request_identity"]
-            .get("actor")
-            .is_none());
+        assert!(
+            first["run"]["meta"]["external_adapter"]["request_identity"]
+                .get("actor")
+                .is_none()
+        );
 
         sqlx::query("UPDATE company_agents SET name='renamed-external-worker' WHERE id=$1")
             .bind(task_id)
@@ -5094,11 +5106,11 @@ mod tests {
                 "settlement_pending"
             )
         );
-        assert_eq!(pending_event.2 .0["status"], "settlement_pending");
-        assert_eq!(pending_event.2 .0["result_withheld_until_settlement"], true);
-        assert!(pending_event.2 .0.get("summary").is_none());
-        assert!(pending_event.2 .0.get("message").is_none());
-        assert!(pending_event.2 .0.get("payload").is_none());
+        assert_eq!(pending_event.2.0["status"], "settlement_pending");
+        assert_eq!(pending_event.2.0["result_withheld_until_settlement"], true);
+        assert!(pending_event.2.0.get("summary").is_none());
+        assert!(pending_event.2.0.get("message").is_none());
+        assert!(pending_event.2.0.get("payload").is_none());
         let completion_count: i64 = sqlx::query_scalar(
             r#"SELECT count(*) FROM bead_task_correlations
                WHERE company_id=$1 AND task_id=$2 AND bead_id=$3

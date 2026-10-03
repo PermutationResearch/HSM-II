@@ -1,26 +1,26 @@
 //! Durable approval, connector delivery, synchronization, and explicit task promotion.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
-use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Transaction};
+use serde_json::{Value, json};
+use sqlx::{PgPool, Postgres, Transaction, types::Json as SqlxJson};
 use uuid::Uuid;
 
 use crate::{
     company_os::{
         http_api::{
-            lock_mutation_authority_tx, revalidate_mutation_admission_tx, VerifiedMutationAdmission,
+            VerifiedMutationAdmission, lock_mutation_authority_tx, revalidate_mutation_admission_tx,
         },
         review_artifacts::ReviewArtifact,
         review_delivery::{
-            build_delivery_preview, ConnectorDeliveryReceipt, ConnectorIdentity,
-            ConnectorResolution, DeliveryDestination, OutboundFinding, ReviewDeliveryConnector,
-            ReviewDeliveryPreview,
+            ConnectorDeliveryReceipt, ConnectorIdentity, ConnectorResolution, DeliveryDestination,
+            OutboundFinding, ReviewDeliveryConnector, ReviewDeliveryPreview,
+            build_delivery_preview,
         },
         review_intelligence::authorize_artifact_read,
         tool_catalog::record_governed_receipt_tx,

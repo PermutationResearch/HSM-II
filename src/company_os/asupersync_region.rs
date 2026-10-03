@@ -6,7 +6,7 @@
 //! regions, child-process ownership, or production cancellation drain/replay.
 //! The optional feature reports only that the upstream crate is linked.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 #[cfg(feature = "asupersync-runtime")]

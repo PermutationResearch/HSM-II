@@ -11,15 +11,15 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::{
+    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::sse::{Event as SseEvent, KeepAlive, Sse},
     routing::get,
-    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use futures_util::Stream;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;

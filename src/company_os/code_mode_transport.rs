@@ -349,7 +349,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use hsm_agent_tools::{Tool, ToolContext, ToolDefinition, ToolExecution, ToolInput, Tools};
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     use super::*;
     use crate::company_os::code_mode_driver::{CodeModeDriver, DispatchReceipt, DispatchReceipts};

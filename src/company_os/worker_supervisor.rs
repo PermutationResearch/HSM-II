@@ -7,7 +7,7 @@
 use chrono::{DateTime, Utc};
 use futures::FutureExt;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
@@ -767,17 +767,21 @@ mod tests {
             "hsm.worker_supervision.policy.v1"
         );
         assert_eq!(health["policy"]["default_heartbeat_timeout_seconds"], 600);
-        assert!(health["failing_workers"]
-            .as_array()
-            .is_some_and(|workers| workers.iter().any(|worker| worker == name)));
-        assert!(health["reasons"]
-            .as_array()
-            .is_some_and(|reasons| reasons.iter().any(|reason| reason
-                == &json!({
-                    "code": "worker_degraded",
-                    "worker_id": name,
-                    "message": "worker reported a failed tick"
-                }))));
+        assert!(
+            health["failing_workers"]
+                .as_array()
+                .is_some_and(|workers| workers.iter().any(|worker| worker == name))
+        );
+        assert!(
+            health["reasons"]
+                .as_array()
+                .is_some_and(|reasons| reasons.iter().any(|reason| reason
+                    == &json!({
+                        "code": "worker_degraded",
+                        "worker_id": name,
+                        "message": "worker reported a failed tick"
+                    })))
+        );
         assert!(health["workers"][name]["health"].is_object());
     }
 

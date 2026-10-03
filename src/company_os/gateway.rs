@@ -4,14 +4,14 @@
 //! identity, policy admission, idempotency, outbox state, and receipts.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
@@ -33,11 +33,14 @@ const OUTBOUND_APPROVAL_TOOL: &str = "gateway_outbound_send";
 fn outbound_requires_approval(platform: GatewayPlatform, policy: &Value) -> bool {
     matches!(
         platform,
-        GatewayPlatform::Email | GatewayPlatform::Sms | GatewayPlatform::Phone | GatewayPlatform::Crm
+        GatewayPlatform::Email
+            | GatewayPlatform::Sms
+            | GatewayPlatform::Phone
+            | GatewayPlatform::Crm
     ) || policy
-            .get("send_requires_approval")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
+        .get("send_requires_approval")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 /// Approval identity for one exact outbound message. It binds the destination,
@@ -334,8 +337,8 @@ async fn post_inbound(
     // task this message creates is attributable end to end.
     let execution_intent = {
         use super::execution_intent::{
-            BudgetRequest, EntryOrigin, ExecutionIntents, IntentProposal, IntentTarget,
-            GATEWAY_INBOUND_OPERATION,
+            BudgetRequest, EntryOrigin, ExecutionIntents, GATEWAY_INBOUND_OPERATION,
+            IntentProposal, IntentTarget,
         };
         let intent_payload = json!({
             "platform": platform.as_str(),
@@ -1458,12 +1461,16 @@ mod tests {
                 .unwrap(),
             GatewayOutboundStatus::Delivered
         );
-        assert!(GatewayOutboundStatus::Queued
-            .transition(GatewayOutboundAction::Deliver)
-            .is_err());
-        assert!(GatewayOutboundStatus::Delivered
-            .transition(GatewayOutboundAction::Claim)
-            .is_err());
+        assert!(
+            GatewayOutboundStatus::Queued
+                .transition(GatewayOutboundAction::Deliver)
+                .is_err()
+        );
+        assert!(
+            GatewayOutboundStatus::Delivered
+                .transition(GatewayOutboundAction::Claim)
+                .is_err()
+        );
         assert_eq!(
             GatewayOutboundStatus::Claimed
                 .transition(GatewayOutboundAction::Retry)

@@ -461,7 +461,7 @@ fn resolve_endpoint(snapshot: &Snapshot, anchor: &AnchorRef) -> Result<(), Annot
 
 #[cfg(test)]
 mod tests {
-    use hsm_hashline::{take_snapshot, SnapshotPolicy};
+    use hsm_hashline::{SnapshotPolicy, take_snapshot};
 
     use super::*;
 
@@ -692,18 +692,20 @@ mod tests {
         .unwrap_err();
         assert_eq!(err, AnnotationRefusal::AmbiguousAnchor { line: 1 });
         // A uniquely-anchored line in the same file binds fine.
-        assert!(bind_annotation(
-            &prov,
-            &snap,
-            AnnotationTarget {
-                path: "src/f.rs",
-                start_line: 2,
-                end_line: 2,
-            },
-            "ok",
-            AnnotationBounds::default(),
-        )
-        .is_ok());
+        assert!(
+            bind_annotation(
+                &prov,
+                &snap,
+                AnnotationTarget {
+                    path: "src/f.rs",
+                    start_line: 2,
+                    end_line: 2,
+                },
+                "ok",
+                AnnotationBounds::default(),
+            )
+            .is_ok()
+        );
     }
 
     #[test]

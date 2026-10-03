@@ -14,11 +14,11 @@
 //! natural key (external id / external ref / email for clients, source_ref
 //! for requests, external_id for business objects, thread/message id for mail).
 
-use serde_json::{json, Value};
-use sqlx::{postgres::PgRow, types::Json as SqlxJson, PgPool, Row};
+use serde_json::{Value, json};
+use sqlx::{PgPool, Row, postgres::PgRow, types::Json as SqlxJson};
 use uuid::Uuid;
 
-use super::{lifecycle, ApiError};
+use super::{ApiError, lifecycle};
 
 pub(crate) const CONTEXT_SCHEMA: &str = "hsm.company_os.navigator_context.v1";
 
