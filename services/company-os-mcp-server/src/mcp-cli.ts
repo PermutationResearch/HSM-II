@@ -1,13 +1,16 @@
-import { fileURLToPath } from "node:url";
+import { execFile } from "node:child_process";
 import { lstat, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 import { CompanyOsMcpClient, createCompanyOsToolHandlers } from "./client.js";
 import { defaultCliAuth, type CliAuthService } from "./cli-client.js";
+import { CLI_READ_TOOLS } from "./cli-mcp-scope.js";
+import { COMPANYOS_MCP_STDIO } from "./omp-integration.js";
 import { resolveTerminalChatClient, verifyTerminalChatCompany } from "./terminal-chat-client.js";
 
 type Format = "human" | "json" | "quiet";
@@ -26,10 +29,16 @@ export type McpCliCommand =
 
 type ToolSummary = { name: string; description?: string };
 type McpProbe = (companyId: string) => Promise<ToolSummary[]>;
-type ExecutionOptions = { auth?: CliAuthService; client?: CompanyOsMcpClient; probe?: McpProbe; ompProfile?: () => Promise<void> };
+type ExecutionOptions = {
+  auth?: CliAuthService;
+  client?: CompanyOsMcpClient;
+  probe?: McpProbe;
+  ompProfile?: () => Promise<string>;
+  ompVersion?: () => Promise<string>;
+  ompPluginDoctor?: () => Promise<void>;
+};
 type Check = { id: string; ok: boolean; detail: string };
-
-const MCP_ENTRY = fileURLToPath(new URL("./omp-mcp.js", import.meta.url));
+const execFileAsync = promisify(execFile);
 
 function usageError(message: string): Error {
   return new Error(`${message}\n\n${mcpHelpText()}`);
@@ -194,7 +203,7 @@ export function mcpHelpText(topic?: string): string {
     );
     if (section === "doctor") return commandHelp(
       "Company OS MCP doctor", "companyos mcp doctor [--client omp] [--company-id UUID] [--json]", [
-        ["--client omp", "Check the OMP CLI-bound MCP profile (current supported client)"],
+        ["--client omp", "Check OMP version, plugins, and CLI-bound MCP profile"],
         ["--company-id UUID", "Inspect the company bound to the CLI grant"],
         ["--json", "Print each check and its result as JSON"],
       ],
@@ -284,15 +293,14 @@ async function context(command: { companyId?: string }, options: ExecutionOption
 
 /** Probe the same CLI-bound stdio server installed for OMP, using a real MCP handshake. */
 export async function inspectCliBoundMcp(companyId: string): Promise<ToolSummary[]> {
-  const transport = new StdioClientTransport({ command: process.execPath, args: [MCP_ENTRY], stderr: "pipe" });
+  const transport = new StdioClientTransport({
+    command: COMPANYOS_MCP_STDIO.command, args: [...COMPANYOS_MCP_STDIO.args], stderr: "pipe",
+  });
   const client = new Client({ name: "companyos-mcp-doctor", version: "1.0.0" });
   try {
     await client.connect(transport);
     const listed = await client.listTools();
-    const names = new Set(listed.tools.map((tool) => tool.name));
-    if (!names.has("company_os_health") || !names.has("company_os_get_company") || names.has("company_os_create_task")) {
-      throw new Error("CLI-bound MCP tool scope is missing verification tools or exposes a mutation");
-    }
+    verifyCliReadOnlyTools(listed.tools);
     for (const [name, args] of [
       ["company_os_health", {}],
       ["company_os_get_company", { company_id: companyId }],
@@ -306,7 +314,16 @@ export async function inspectCliBoundMcp(companyId: string): Promise<ToolSummary
   }
 }
 
-async function inspectOmpProfile(): Promise<void> {
+function verifyCliReadOnlyTools(tools: ToolSummary[]): void {
+  const names = new Set(tools.map((tool) => tool.name));
+  if (!names.has("company_os_health") || !names.has("company_os_get_company")) {
+    throw new Error("CLI-bound MCP tool scope is missing verification tools");
+  }
+  const unexpected = [...names].filter((name) => !CLI_READ_TOOLS.has(name));
+  if (unexpected.length) throw new Error(`MCP tool outside the CLI read-only scope: ${unexpected.join(", ")}`);
+}
+
+async function inspectOmpProfile(): Promise<string> {
   const path = join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".omp", "agent"), "mcp.json");
   let raw: string;
   try {
@@ -323,15 +340,66 @@ async function inspectOmpProfile(): Promise<void> {
     throw new Error(`OMP MCP profile is invalid JSON at ${path}: ${detail(error)}`);
   }
   const server = record(record(profile.mcpServers)["company-os"]);
-  if (server.type !== "stdio" || server.command !== process.execPath
-      || !Array.isArray(server.args) || server.args.length !== 1 || server.args[0] !== MCP_ENTRY) {
+  const args = server.args;
+  if (server.type !== COMPANYOS_MCP_STDIO.type || server.command !== COMPANYOS_MCP_STDIO.command
+      || !Array.isArray(args) || args.length !== COMPANYOS_MCP_STDIO.args.length
+      || !COMPANYOS_MCP_STDIO.args.every((arg, index) => args[index] === arg)) {
     throw new Error(`OMP company-os profile is missing or stale at ${path}; run companyos mcp connect omp`);
+  }
+  return "public companyos stdio profile";
+}
+
+function ompCommandError(error: unknown): string {
+  const stderr = record(error).stderr;
+  if (typeof stderr === "string") {
+    const lines = stderr.split(/\r?\n/).map((line) => line.trim());
+    const reason = lines.find((line) => line.startsWith("error:"));
+    const permission = lines.find((line) => line.includes("EPERM:"));
+    if (reason) return permission ? `${reason} (${permission})` : reason;
+  }
+  return detail(error).split("\n")[0];
+}
+
+async function inspectOmpVersion(): Promise<string> {
+  try {
+    const result = await execFileAsync("omp", ["--version"], { timeout: 10_000, maxBuffer: 64_000 });
+    const version = result.stdout.trim();
+    if (!version || version.length > 80 || version.includes("\n")) throw new Error("OMP did not return a concise version");
+    return version;
+  } catch (error) {
+    throw new Error(`OMP version check failed: ${ompCommandError(error)}`);
+  }
+}
+
+async function inspectOmpPluginDoctor(): Promise<void> {
+  try {
+    await execFileAsync("omp", ["plugin", "doctor"], { timeout: 30_000, maxBuffer: 128_000 });
+  } catch (error) {
+    throw new Error(`OMP plugin doctor failed: ${ompCommandError(error)}`);
   }
 }
 
 async function status(command: Extract<McpCliCommand, {kind: "status" | "doctor"}>, options: ExecutionOptions) {
   const checks: Check[] = [];
   const report: Record<string, unknown> = { schema: "hsm.company_os.mcp_cli_status.v1", ok: false, checks };
+  if (command.kind === "doctor" && command.client === "omp") {
+    try {
+      checks.push({ id: "omp_version", ok: true, detail: await (options.ompVersion ?? inspectOmpVersion)() });
+    } catch (error) {
+      checks.push({ id: "omp_version", ok: false, detail: detail(error) });
+    }
+    try {
+      await (options.ompPluginDoctor ?? inspectOmpPluginDoctor)();
+      checks.push({ id: "omp_plugin_doctor", ok: true, detail: "OMP plugins passed their health check" });
+    } catch (error) {
+      checks.push({ id: "omp_plugin_doctor", ok: false, detail: detail(error) });
+    }
+    try {
+      checks.push({ id: "omp_profile", ok: true, detail: await (options.ompProfile ?? inspectOmpProfile)() });
+    } catch (error) {
+      checks.push({ id: "omp_profile", ok: false, detail: detail(error) });
+    }
+  }
   let resolved: Awaited<ReturnType<typeof context>>;
   try {
     resolved = await context(command, options);
@@ -372,18 +440,11 @@ async function status(command: Extract<McpCliCommand, {kind: "status" | "doctor"
   }
   try {
     const tools = await (options.probe ?? inspectCliBoundMcp)(resolved.companyId);
+    verifyCliReadOnlyTools(tools);
     report.mcp = { transport: "stdio", scope: "cli_read_only", tool_count: tools.length };
     checks.push({ id: "mcp_handshake", ok: true, detail: `${tools.length} CLI-bound tool(s) verified` });
   } catch (error) {
     checks.push({ id: "mcp_handshake", ok: false, detail: detail(error) });
-  }
-  if (command.kind === "doctor" && command.client === "omp") {
-    try {
-      await (options.ompProfile ?? inspectOmpProfile)();
-      checks.push({ id: "omp_profile", ok: true, detail: "CLI-bound OMP profile is installed" });
-    } catch (error) {
-      checks.push({ id: "omp_profile", ok: false, detail: detail(error) });
-    }
   }
   report.ok = checks.every((check) => check.ok);
   if (!report.ok) report.next_step = checks.some((check) => check.id === "omp_profile" && !check.ok)
@@ -400,6 +461,7 @@ export async function executeMcpCommand(command: McpCliCommand, options: Executi
   if (command.kind === "tools") {
     const companyName = await verifyTerminalChatCompany(resolved.client, resolved.companyId);
     const all = await (options.probe ?? inspectCliBoundMcp)(resolved.companyId);
+    verifyCliReadOnlyTools(all);
     const query = command.search?.toLowerCase();
     return {
       schema: "hsm.company_os.mcp_cli_tools.v1", company_id: resolved.companyId, company_name: companyName,

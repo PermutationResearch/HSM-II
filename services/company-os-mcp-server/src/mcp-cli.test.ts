@@ -56,10 +56,28 @@ test("MCP status verifies the company, host, canonical connectors, and real MCP 
   assert.deepEqual(requests.map((request) => request.path), [COMPANY, "/api/company/health", CONNECTORS]);
 });
 
+test("MCP status refuses a tool outside the CLI read-only scope", async () => {
+  const { client } = fixture({
+    [`GET ${COMPANY}`]: { company: { id: "company-1", display_name: "Acme" } },
+    "GET /api/company/health": { probe_ok: true },
+    [`GET ${CONNECTORS}`]: { connectors: [] },
+  });
+  const command = parseMcpArgs(["status"]);
+  const value = await executeMcpCommand(command, {
+    client,
+    probe: async () => [
+      { name: "company_os_health" }, { name: "company_os_get_company" },
+      { name: "company_os_delete_task" },
+    ],
+  }) as { ok: boolean; checks: Array<{ id: string; ok: boolean; detail: string }> };
+  assert.equal(value.ok, false);
+  assert.match(value.checks.find((check) => check.id === "mcp_handshake")?.detail ?? "", /outside the CLI read-only scope/);
+});
+
 test("MCP doctor reports a failed host check and does not pretend the handshake ran", async () => {
   const { client } = fixture({ [`GET ${COMPANY}`]: { company: { id: "company-1", display_name: "Acme" } } });
   let probed = false;
-  const command = parseMcpArgs(["doctor", "--client", "omp"]);
+  const command = parseMcpArgs(["doctor"]);
   const value = await executeMcpCommand(command, {
     client,
     probe: async () => { probed = true; return []; },
@@ -82,12 +100,31 @@ test("MCP doctor checks the OMP profile when --client omp is selected", async ()
     client,
     probe: async () => [{ name: "company_os_health" }, { name: "company_os_get_company" }],
     ompProfile: async () => { throw new Error("OMP company-os profile is missing"); },
+    ompVersion: async () => "omp/18.5.0",
+    ompPluginDoctor: async () => {},
   }) as { ok: boolean; checks: Array<{ id: string; ok: boolean; detail: string }> };
   assert.equal(value.ok, false);
   assert.equal(mcpExitCode(command, value), 1);
-  assert.deepEqual(value.checks.at(-1), {
+  assert.deepEqual(value.checks.find((check) => check.id === "omp_profile"), {
     id: "omp_profile", ok: false, detail: "OMP company-os profile is missing",
   });
+});
+
+test("MCP doctor reports local OMP compatibility checks when the host is unavailable", async () => {
+  const { client } = fixture({});
+  const command = parseMcpArgs(["doctor", "--client", "omp"]);
+  const value = await executeMcpCommand(command, {
+    client,
+    ompVersion: async () => "omp/18.5.0",
+    ompPluginDoctor: async () => { throw new Error("native addon unavailable"); },
+    ompProfile: async () => "public companyos stdio profile",
+    probe: async () => { throw new Error("handshake should not run"); },
+  }) as { ok: boolean; checks: Array<{ id: string; ok: boolean; detail: string }> };
+  assert.equal(value.ok, false);
+  assert.deepEqual(value.checks.slice(0, 3).map((check) => [check.id, check.ok]), [
+    ["omp_version", true], ["omp_plugin_doctor", false], ["omp_profile", true],
+  ]);
+  assert.match(renderMcpResult(command, value), /native addon unavailable/);
 });
 
 test("MCP status prints the failed check reason without requiring JSON", () => {
@@ -107,6 +144,7 @@ test("MCP tools are the current handshake scope and search filters them", async 
     client,
     probe: async () => [
       { name: "company_os_health", description: "Read host health" },
+      { name: "company_os_get_company", description: "Read selected company" },
       { name: "company_os_list_tasks", description: "List company tasks" },
     ],
   }) as Record<string, unknown>;

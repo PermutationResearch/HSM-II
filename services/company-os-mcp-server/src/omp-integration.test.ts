@@ -20,17 +20,17 @@ test("OMP profile refresh preserves other servers and contains no credential", a
   const agentDir = mkdtempSync(join(tmpdir(), "companyos-omp-profile-"));
   const profile = join(agentDir, "mcp.json");
   writeFileSync(profile, JSON.stringify({ mcpServers: { other: { command: "other-mcp" } }, theme: "dark" }));
-  await writeOmpCompanyProfile(agentDir, "/usr/bin/node", "/opt/company/omp-mcp.js");
+  await writeOmpCompanyProfile(agentDir);
   const first = JSON.parse(readFileSync(profile, "utf8"));
   assert.deepEqual(first.mcpServers.other, { command: "other-mcp" });
   assert.deepEqual(first.mcpServers["company-os"], {
     type: "stdio",
-    command: "/usr/bin/node",
-    args: ["/opt/company/omp-mcp.js"],
+    command: "companyos",
+    args: ["mcp", "serve", "--stdio"],
   });
   assert.equal(first.theme, "dark");
   assert.doesNotMatch(JSON.stringify(first), /(?:bearer|principal_token|refresh_token|run_grant)/i);
-  await writeOmpCompanyProfile(agentDir, "/usr/bin/node", "/opt/company/omp-mcp.js");
+  await writeOmpCompanyProfile(agentDir);
   assert.deepEqual(JSON.parse(readFileSync(profile, "utf8")), first);
 });
 

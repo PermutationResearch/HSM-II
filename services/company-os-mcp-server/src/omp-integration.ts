@@ -3,7 +3,6 @@ import { execFile } from "node:child_process";
 import { lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -12,7 +11,11 @@ import type { CliAuthService } from "./cli-client.js";
 import { resolveTerminalChatClient, verifyTerminalChatCompany } from "./terminal-chat-client.js";
 
 const execFileAsync = promisify(execFile);
-const MCP_ENTRY = fileURLToPath(new URL("./omp-mcp.js", import.meta.url));
+export const COMPANYOS_MCP_STDIO = {
+  type: "stdio",
+  command: "companyos",
+  args: ["mcp", "serve", "--stdio"],
+} as const;
 
 export type OmpConnectResult = {
   host: "omp";
@@ -36,7 +39,7 @@ async function regularFile(path: string): Promise<string | undefined> {
   }
 }
 
-export async function writeOmpCompanyProfile(agentDir: string, node = process.execPath, entry = MCP_ENTRY): Promise<string> {
+export async function writeOmpCompanyProfile(agentDir: string): Promise<string> {
   const directory = resolve(agentDir);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const dirStat = await lstat(directory);
@@ -57,7 +60,7 @@ export async function writeOmpCompanyProfile(agentDir: string, node = process.ex
     ...document,
     mcpServers: {
       ...((servers as Record<string, unknown> | undefined) ?? {}),
-      "company-os": { type: "stdio", command: node, args: [entry] },
+      "company-os": COMPANYOS_MCP_STDIO,
     },
   };
   const temporary = join(dirname(path), `.mcp.json.${process.pid}.${randomUUID()}.tmp`);
@@ -74,10 +77,10 @@ export async function writeOmpCompanyProfile(agentDir: string, node = process.ex
 
 export async function probeOmpCompanyMcp(
   companyId: string,
-  node = process.execPath,
-  entry = MCP_ENTRY,
 ): Promise<void> {
-  const transport = new StdioClientTransport({ command: node, args: [entry], stderr: "pipe" });
+  const transport = new StdioClientTransport({
+    command: COMPANYOS_MCP_STDIO.command, args: [...COMPANYOS_MCP_STDIO.args], stderr: "pipe",
+  });
   const client = new Client({ name: "companyos-connect-omp", version: "1.0.0" });
   try {
     await client.connect(transport);

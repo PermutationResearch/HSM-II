@@ -168,7 +168,27 @@ CLI until their live provider transport paths are proved end to end.
 
 `companyos mcp serve --stdio` exposes the current CLI session's read-only tools
 to an MCP client. Its standard output carries MCP protocol data only. The
-generated OMP profile uses this same CLI-bound tool scope.
+generated OMP profile invokes this public command, so it does not depend on a
+package-internal JavaScript path. Rerun `companyos mcp connect omp` to refresh an
+older profile. `companyos mcp doctor --client omp` checks the local OMP version,
+plugin health, and profile even if the Company OS host is unavailable; its host
+and live MCP checks still require a valid CLI session.
+
+For an OMP upgrade, run the offline compatibility smoke with the installed
+binary before trying a live Company OS session:
+
+```bash
+npm --prefix services/company-os-mcp-server run build
+node services/company-os-mcp-server/scripts/omp-compatibility-smoke.mjs
+COMPANY_OS_OMP_BIN=/path/to/omp2 node services/company-os-mcp-server/scripts/omp-compatibility-smoke.mjs
+```
+
+The smoke uses a temporary profile and dummy model credential. It checks OMP
+RPC startup, pinned adapter loading, and stdio MCP initialize/tools/list without
+a model prompt or company credentials. It does not verify the live host or
+governed broker. After login and host startup, `companyos mcp doctor --client omp`
+checks the real read-only handshake. Governed OMP runs retain their separate
+host-issued broker grant and receipt path.
 
 The CLI exposes `vocabulary`, task lifecycle commands, paginated task/run
 events, `ps`, `inspect`, `what`, `why`, `timeline`, `diff`, `preview`,
