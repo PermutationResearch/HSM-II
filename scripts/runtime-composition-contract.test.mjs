@@ -10,11 +10,12 @@ const read = (path) => readFileSync(join(root, path), "utf8");
 
 test("composition dump is diagnostic-only and redacted", () => {
   const cli = read("src/bin/hsm_console.rs");
+  const cliArgs = read("src/bin/hsm_console/hsm_console_cli.rs");
   const module = read("src/company_os/runtime_composition.rs");
   const docs = read("docs/company-os/RUNTIME_COMPOSITION_DUMP.md");
-  assert.match(cli, /dump-composition/);
-  assert.match(cli, /dump-profile/);
-  assert.match(cli, /profile-diff/);
+  assert.match(cliArgs, /dump-composition/);
+  assert.match(cliArgs, /dump-profile/);
+  assert.match(cliArgs, /profile-diff/);
   assert.match(cli, /runtime_composition::current/);
   // The source under test is Rust, so the profile-kind branch uses Rust's
   // equality operator rather than JavaScript's strict-equality spelling.
@@ -55,15 +56,29 @@ test("admitted Company OS agent turns install governed spill before execution", 
   for (const path of [
     "src/company_os/http_worker.rs",
     "src/company_os/http_ops.rs",
-    "src/company_os/http_companies.rs",
   ]) {
     const source = read(path);
     assert.match(
       source,
       /install_governed_spill_store/,
-      `${path} should install the tenant/run-bound spill store before the turn`,
+      `${path} should install the tenant/run-bound spill store on admitted runs`,
     );
   }
+
+  // AgentChat wires the same governed implementation directly to its
+  // ProviderTurnExecutor, so it does not call the shared registry helper.
+  const agentChat = read("src/company_os/http_companies.rs");
+  const store = agentChat.indexOf("CompanyOsSpillStore::new(");
+  const attach = agentChat.indexOf(".spill_store(", store);
+  const execute = agentChat.indexOf(".run_turn_with_cancel(", attach);
+  assert.ok(store >= 0, "AgentChat should construct the canonical governed spill store");
+  assert.ok(attach > store, "AgentChat should attach the store to its provider executor");
+  assert.ok(execute > attach, "AgentChat should attach governed spill before running the turn");
+  assert.match(
+    agentChat.slice(store, attach),
+    /company_id,\s*run_id,\s*None,\s*None,\s*actor\.clone\(\),\s*turn_context\.governance\.clone\(\)/,
+    "the direct AgentChat store must carry the admitted tenant, run, actor, and governance context",
+  );
 });
 
 test("the source audit classifies every agent_runs creation seam", () => {

@@ -34,10 +34,10 @@ test("an unknown value at a named emitter fails closed", () => {
 
 test("removing a runtime value from the catalog fails in the runtime direction", () => {
   const drifted = clone(catalog);
-  drifted.codes = drifted.codes.filter((entry) => entry.code !== "capability_denied");
+  drifted.codes = drifted.codes.filter((entry) => entry.code !== "baseline_for_every_route");
   const report = audit({ catalog: drifted, repositoryRoot });
   assert.equal(report.ok, false);
-  assert.ok(report.errors.some((error) => error.includes("unknown code capability_denied")));
+  assert.ok(report.errors.some((error) => error.includes("unknown code baseline_for_every_route")));
 });
 
 test("adding an unobserved catalog value fails in the catalog direction", () => {

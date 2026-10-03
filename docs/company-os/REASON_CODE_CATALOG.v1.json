@@ -31,13 +31,6 @@
       ]
     },
     {
-      "name": "code_mode_policy_reason",
-      "kind": "rust_then_some_literals",
-      "sources": [
-        "src/company_os/code_mode_receipts.rs"
-      ]
-    },
-    {
       "name": "run_settlement_code",
       "kind": "rust_named_constant",
       "sources": [
@@ -207,15 +200,6 @@
       "emitter": "adaptive_retrieval_channel_reasons",
       "owner": "retrieval-planner",
       "remediation": "No action; do not treat a research result as verified without this channel.",
-      "retryable": false
-    },
-    {
-      "code": "capability_denied",
-      "match": "exact",
-      "meaning": "Code-mode dispatch was refused by the governed capability policy.",
-      "emitter": "code_mode_policy_reason",
-      "owner": "code-mode-governance",
-      "remediation": "Request an explicitly admitted capability or use a permitted tool.",
       "retryable": false
     },
     {
