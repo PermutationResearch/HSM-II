@@ -338,6 +338,9 @@ jobs:
         run: node scripts/company-os-runtime-grants-check.mjs
 
   docker-image:
+    # The release Dockerfile requires a commit published on canonical main.
+    # Feature branches and pull requests run the source gates above.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
