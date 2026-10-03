@@ -342,7 +342,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build Company OS image
-        run: docker build -f infrastructure/docker/Dockerfile -t company-os:ci .
+        run: docker build --build-arg VCS_REF="$GITHUB_SHA" -f infrastructure/docker/Dockerfile -t company-os:ci .
 
   openrouter-smoke:
     if: github.event_name == 'workflow_dispatch'
