@@ -211,6 +211,42 @@ type LoginPreflight =
 /** What happened to a previously stored CLI session when a new one replaced it. */
 type PreviousSessionOutcome = "revoked" | "already_ended" | "revoke_failed";
 
+class CliAuthResponseError extends Error {
+  readonly status: number;
+  readonly detail: string;
+
+  constructor(status: number, detail: string) {
+    super(`Company OS authentication failed (${status}): ${detail}`);
+    this.status = status;
+    this.detail = detail;
+    this.name = "CliAuthResponseError";
+  }
+}
+
+function isEndedSessionError(error: unknown): error is CliAuthResponseError {
+  return error instanceof CliAuthResponseError
+    && error.status === 401
+    && error.detail === "invalid, expired, or revoked CLI refresh credential";
+}
+
+function sessionAuthorizationError(error: CliAuthResponseError, action: string): Error {
+  return new Error(
+    `Company OS could not ${action} the CLI session (HTTP ${error.status}). Check Console access; if the session was revoked, run `
+      + "`companyos login --force` to request a fresh session.",
+  );
+}
+
+function endedSessionStatus(credential: RefreshEnvelope): Record<string, unknown> {
+  return {
+    authenticated: false,
+    session_expired: true,
+    company_id: credential.company_id,
+    company_slug: credential.company_slug,
+    credential_store: "os_keychain",
+    message: `The saved Company OS session for ${credential.company_slug} has expired or was revoked. Run \`companyos login\` to sign in again.`,
+  };
+}
+
 function parseSessionStatus(value: unknown): Record<string, unknown> {
   if (!isRecord(value) || value.authenticated !== true) {
     throw new Error("Company OS returned an invalid CLI session status");
@@ -358,7 +394,7 @@ async function jsonRequest(fetchImpl: typeof fetch, url: string, body: Record<st
   }
   if (!response.ok) {
     const message = isRecord(value) && typeof value.error === "string" ? value.error : `HTTP ${response.status}`;
-    throw new Error(`Company OS authentication failed: ${message}`);
+    throw new CliAuthResponseError(response.status, message);
   }
   return value;
 }
@@ -586,20 +622,49 @@ export class CompanyOsCliAuth {
     const raw = await this.credentialStore.get();
     if (!raw) return { authenticated: false, credential_store: "os_keychain" };
     const credential = parseRefreshEnvelope(raw);
-    return parseSessionStatus(await jsonRequest(this.fetchImpl, `${credential.console_url}/api/cli-auth/session`, {
-      company_id: credential.company_id,
-      refresh_token: credential.refresh_token,
-    }));
+    try {
+      return parseSessionStatus(await jsonRequest(this.fetchImpl, `${credential.console_url}/api/cli-auth/session`, {
+        company_id: credential.company_id,
+        refresh_token: credential.refresh_token,
+      }));
+    } catch (error) {
+      if (isEndedSessionError(error)) {
+        await this.credentialStore.delete();
+        return endedSessionStatus(credential);
+      }
+      if (error instanceof CliAuthResponseError && (error.status === 401 || error.status === 403)) {
+        throw sessionAuthorizationError(error, "validate");
+      }
+      throw error;
+    }
   }
 
   async logout(): Promise<Record<string, unknown>> {
     const raw = await this.credentialStore.get();
     if (!raw) return { authenticated: false, revoked: false, credential_store: "os_keychain" };
     const credential = parseRefreshEnvelope(raw);
-    const value = await jsonRequest(this.fetchImpl, `${credential.console_url}/api/cli-auth/revoke`, {
-      company_id: credential.company_id,
-      refresh_token: credential.refresh_token,
-    });
+    let value: unknown;
+    try {
+      value = await jsonRequest(this.fetchImpl, `${credential.console_url}/api/cli-auth/revoke`, {
+        company_id: credential.company_id,
+        refresh_token: credential.refresh_token,
+      });
+    } catch (error) {
+      if (isEndedSessionError(error)) {
+        await this.credentialStore.delete();
+        return {
+          authenticated: false,
+          revoked: false,
+          already_ended: true,
+          credential_store: "os_keychain",
+          message: "The Company OS session was already expired or revoked; removed the saved credential.",
+        };
+      }
+      if (error instanceof CliAuthResponseError && (error.status === 401 || error.status === 403)) {
+        throw sessionAuthorizationError(error, "revoke");
+      }
+      throw error;
+    }
     if (!isRecord(value) || value.revoked !== true) {
       throw new Error("Company OS did not confirm CLI session revocation");
     }
@@ -617,16 +682,29 @@ export class CompanyOsCliAuth {
         throw new Error("Terminal chat requires a non-loopback Company OS endpoint. Set COMPANY_OS_CONSOLE_URL and run `company-os login` again.");
       }
     }
-    const token = parseTokenResponse(await jsonRequest(
-      this.fetchImpl,
-      `${credential.console_url}/api/cli-auth/token`,
-      {
-        grant_type: "refresh_token",
-        company_id: credential.company_id,
-        refresh_token: credential.refresh_token,
-        client_id: "companyos-cli",
-      },
-    ));
+    let tokenResponse: unknown;
+    try {
+      tokenResponse = await jsonRequest(
+        this.fetchImpl,
+        `${credential.console_url}/api/cli-auth/token`,
+        {
+          grant_type: "refresh_token",
+          company_id: credential.company_id,
+          refresh_token: credential.refresh_token,
+          client_id: "companyos-cli",
+        },
+      );
+    } catch (error) {
+      if (isEndedSessionError(error)) {
+        await this.credentialStore.delete();
+        throw new Error("The Company OS session has expired or was revoked. Run `companyos login` to sign in again.");
+      }
+      if (error instanceof CliAuthResponseError && (error.status === 401 || error.status === 403)) {
+        throw sessionAuthorizationError(error, "refresh");
+      }
+      throw error;
+    }
+    const token = parseTokenResponse(tokenResponse);
     if (token.session_id !== credential.session_id || token.company_id !== credential.company_id) {
       throw new Error("Company OS refresh response changed the bound CLI session");
     }

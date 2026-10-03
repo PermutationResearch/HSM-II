@@ -131,6 +131,42 @@ test("status validates the keychain session and never returns its refresh creden
   });
 });
 
+test("status clears an expired or revoked credential and gives a login recovery path", async () => {
+  const store = new MemoryCredentialStore();
+  storedSession(store);
+  const auth = new CompanyOsCliAuth({
+    credentialStore: store,
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl: async () => Response.json({ error: "invalid, expired, or revoked CLI refresh credential" }, { status: 401 }),
+  });
+
+  assert.deepEqual(await auth.status(), {
+    authenticated: false,
+    session_expired: true,
+    company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    company_slug: "acme",
+    credential_store: "os_keychain",
+    message: "The saved Company OS session for acme has expired or was revoked. Run `companyos login` to sign in again.",
+  });
+  assert.equal(store.value, undefined);
+});
+
+test("status explains a forbidden check without deleting the stored credential", async () => {
+  const store = new MemoryCredentialStore();
+  storedSession(store);
+  const auth = new CompanyOsCliAuth({
+    credentialStore: store,
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl: async () => Response.json({ error: "upstream authorization failed" }, { status: 403 }),
+  });
+
+  await assert.rejects(
+    auth.status(),
+    /could not validate the CLI session \(HTTP 403\).*companyos login --force/,
+  );
+  assert.notEqual(store.value, undefined);
+});
+
 test("logout revokes the server session and removes the keychain credential", async () => {
   const store = new MemoryCredentialStore();
   store.value = JSON.stringify({
@@ -159,6 +195,41 @@ test("logout revokes the server session and removes the keychain credential", as
   assert.deepEqual(await auth.logout(), { authenticated: false, revoked: true, credential_store: "os_keychain" });
   assert.equal(revoked, true);
   assert.equal(store.value, undefined);
+});
+
+test("logout removes an already expired or revoked credential", async () => {
+  const store = new MemoryCredentialStore();
+  storedSession(store);
+  const auth = new CompanyOsCliAuth({
+    credentialStore: store,
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl: async () => Response.json({ error: "invalid, expired, or revoked CLI refresh credential" }, { status: 401 }),
+  });
+
+  assert.deepEqual(await auth.logout(), {
+    authenticated: false,
+    revoked: false,
+    already_ended: true,
+    credential_store: "os_keychain",
+    message: "The Company OS session was already expired or revoked; removed the saved credential.",
+  });
+  assert.equal(store.value, undefined);
+});
+
+test("logout keeps the stored credential when revocation is forbidden", async () => {
+  const store = new MemoryCredentialStore();
+  storedSession(store);
+  const auth = new CompanyOsCliAuth({
+    credentialStore: store,
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl: async () => Response.json({ error: "upstream authorization failed" }, { status: 403 }),
+  });
+
+  await assert.rejects(
+    auth.logout(),
+    /could not revoke the CLI session \(HTTP 403\).*companyos login --force/,
+  );
+  assert.notEqual(store.value, undefined);
 });
 
 test("authenticated requests rotate the refresh credential and keep the access token in memory", async () => {
@@ -210,6 +281,38 @@ test("authenticated requests rotate the refresh credential and keep the access t
   const stored = JSON.parse(store.value ?? "") as Record<string, unknown>;
   assert.equal(stored.refresh_token, "refresh-after");
   assert.equal(stored.access_token, undefined);
+});
+
+test("refreshing an expired or revoked session clears the credential and directs the user to login", async () => {
+  const store = new MemoryCredentialStore();
+  storedSession(store);
+  const auth = new CompanyOsCliAuth({
+    credentialStore: store,
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl: async () => Response.json({ error: "invalid, expired, or revoked CLI refresh credential" }, { status: 401 }),
+  });
+
+  await assert.rejects(
+    auth.access(),
+    /The Company OS session has expired or was revoked\. Run `companyos login` to sign in again\./,
+  );
+  assert.equal(store.value, undefined);
+});
+
+test("refreshing a forbidden session keeps the credential and explains recovery", async () => {
+  const store = new MemoryCredentialStore();
+  storedSession(store);
+  const auth = new CompanyOsCliAuth({
+    credentialStore: store,
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl: async () => Response.json({ error: "upstream authorization failed" }, { status: 403 }),
+  });
+
+  await assert.rejects(
+    auth.access(),
+    /could not refresh the CLI session \(HTTP 403\).*companyos login --force/,
+  );
+  assert.notEqual(store.value, undefined);
 });
 
 test("terminal chat rejects loopback Company OS endpoints before refreshing credentials", async () => {
