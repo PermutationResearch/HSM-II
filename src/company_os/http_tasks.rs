@@ -227,21 +227,18 @@ async fn enforce_assignment_within_subtree_tx(
     let Some(target) = target.map(str::trim).filter(|t| !t.is_empty()) else {
         return Ok(());
     };
-    if target == actor {
-        return Ok(());
-    }
-
     let allowed: Option<bool> = sqlx::query_scalar(
-        r#"SELECT company_agent_can_direct($1, actor.id, target.id)
+        r#"SELECT bool_and(company_agent_can_direct($1, actor.id, target.id))
              FROM company_agents actor
              JOIN company_agents target
-               ON target.company_id = actor.company_id AND target.name = $3
+               ON target.company_id = actor.company_id
+              AND (target.name = $3 OR target.id::text = $3)
             WHERE actor.company_id = $1 AND actor.name = $2"#,
     )
     .bind(company_id)
     .bind(actor)
     .bind(target)
-    .fetch_optional(&mut **tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(task_db_err)?;
 

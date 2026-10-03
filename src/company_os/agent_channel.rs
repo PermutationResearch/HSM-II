@@ -2442,12 +2442,11 @@ async fn post_group_turn(
         if message.channel_id != channel_id
             || message.sender != actor
             || message.body != redact_text(prompt)
-            || !message
-                .attachment_refs
-                .as_array()
-                .is_some_and(|refs| refs.iter().any(|reference| {
+            || !message.attachment_refs.as_array().is_some_and(|refs| {
+                refs.iter().any(|reference| {
                     reference.get("kind").and_then(Value::as_str) == Some("group_task")
-                }))
+                })
+            })
         {
             return Err((
                 StatusCode::CONFLICT,
@@ -2462,7 +2461,7 @@ async fn post_group_turn(
     let agents: Vec<(Uuid, String)> = sqlx::query_as(
         r#"SELECT agent.id,agent.name FROM agent_channel_members member
              JOIN company_agents agent ON agent.company_id=member.company_id
-               AND agent.name=member.principal AND agent.status='active'
+               AND agent.id::text=member.principal AND agent.status='active'
             WHERE member.company_id=$1 AND member.channel_id=$2
               AND member.principal_kind='company_agent'
             ORDER BY agent.name LIMIT 9"#,
@@ -2543,7 +2542,9 @@ async fn post_group_turn(
                 specification: Some(specification),
                 source: Some("zeron_desktop_group".into()),
                 source_ref: Some(channel_id.to_string()),
-                owner_persona: Some(agent_name),
+                // The immutable roster ID survives renames and cannot be
+                // claimed by a different agent that later reuses this name.
+                owner_persona: Some(agent_id.to_string()),
                 actor: Some(actor.clone()),
                 ..Default::default()
             },
