@@ -58,7 +58,12 @@ if [[ "${1:-}" == "test" ]]; then
     echo "cargo-reliable: HSM_CARGO_MIN_FREE_KIB must be an integer; refusing test build" >&2
     exit 78
   fi
-  free_kib() { df -Pk "${CARGO_TARGET_DIR}" | awk 'NR == 2 { print $4 }'; }
+  # Swap grows on the system container even when artifacts go elsewhere, so
+  # the floor applies to both the target volume and the checkout's volume.
+  free_kib() {
+    mkdir -p "${CARGO_TARGET_DIR}"
+    df -Pk "${CARGO_TARGET_DIR}" "${ROOT}" | awk 'NR > 1 && (min == "" || $4 < min) { min = $4 } END { print min }'
+  }
   [[ "$(free_kib)" =~ ^[0-9]+$ ]] || {
     echo "cargo-reliable: cannot determine free disk space; refusing test build" >&2
     exit 78
