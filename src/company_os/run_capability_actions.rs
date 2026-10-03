@@ -141,7 +141,7 @@ pub(crate) async fn validate_bound_mcp_request(
     )
     .await?;
     let receipt: Option<SqlxJson<Value>> = sqlx::query_scalar(
-        "SELECT payload FROM governance_events WHERE company_id=$1 AND action='run_capability_action_allowed' AND subject_type='run_capability_action' AND subject_id=$2 ORDER BY created_at DESC,id DESC LIMIT 1"
+        "SELECT payload FROM governance_events WHERE company_id=$1 AND action='run_capability_action_allowed' AND subject_type='run_capability_action' AND subject_id=$2 AND NOT EXISTS (SELECT 1 FROM governance_events settled WHERE settled.company_id=$1 AND settled.action='run_capability_action_settled' AND settled.subject_type='run_capability_action' AND settled.subject_id=$2) ORDER BY created_at DESC,id DESC LIMIT 1"
     ).bind(claims.company_id).bind(action_id.to_string())
         .fetch_optional(&mut *tx).await
         .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, "run_capability_http_receipt", failure.to_string()))?;

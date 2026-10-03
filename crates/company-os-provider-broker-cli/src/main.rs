@@ -106,6 +106,7 @@ mod tests {
     fn accepts_each_admitted_broker_mode() {
         for invocation in [
             args(&["--provider", "omp", "--protocol", "acp"]),
+            args(&["--provider", "omp", "--protocol", "tui"]),
             args(&["--mcp"]),
             args(&["--readiness", "omp", "--model", "openai-codex/gpt-5.5"]),
             args(&[

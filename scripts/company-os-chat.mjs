@@ -110,11 +110,13 @@ async function run() {
   const grant = checkedGrant(admitted, companyId, selectedModel, cwd);
   await persistActiveCompanyBinding(companyId, client.principalToken);
   console.error(`Company OS · ${companyId} · governed OMP run ${grant.runId}`);
-  const child = spawn(join(root, "scripts", "company-os-provider-broker"), [
-    "--provider", "omp", "--protocol", "tui",
-  ], {
-    cwd, stdio: "inherit",
-    env: {
+  let exit;
+  try {
+    const child = spawn(join(root, "scripts", "company-os-provider-broker"), [
+      "--provider", "omp", "--protocol", "tui",
+    ], {
+      cwd, stdio: "inherit",
+      env: {
       ...process.env,
       COMPANY_OS_BROKER_PROVIDER: "omp",
       COMPANY_OS_BROKER_COMPANY_ID: companyId,
@@ -134,12 +136,18 @@ async function run() {
       COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL: binding.effective_model,
       COMPANY_OS_TUI_PROMPT: prompt ?? "",
       COMPANY_OS_CLI_CREDENTIAL_FILE: join(homedir(), "Library", "Application Support", "Company OS", "cli-refresh.json"),
-    },
-  });
-  const exit = await new Promise((resolve, reject) => {
-    child.once("error", reject);
-    child.once("exit", (code, signal) => resolve({ code: code ?? 1, signal }));
-  });
+      },
+    });
+    exit = await new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", (code, signal) => resolve({ code: code ?? 1, signal }));
+    });
+  } catch (error) {
+    await finish(grant, 1).catch((settlementError) => {
+      console.error(`Company OS could not settle failed run ${grant.runId}: ${settlementError.message}`);
+    });
+    throw error;
+  }
   const receipt = await finish(grant, exit.code);
   console.error(`Company OS run receipt ${receipt.receipt_event_id}`);
   if (exit.code !== 0) process.exitCode = exit.code;

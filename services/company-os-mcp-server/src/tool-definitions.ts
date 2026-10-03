@@ -261,7 +261,7 @@ export function createCompanyOsMcpServer(
           });
           const completedCompanyOsRoundTrip =
             client.getSuccessfulCompanyOsRoundTripCount() > roundTripsBefore;
-          if (completedCompanyOsRoundTrip) {
+          if (completedCompanyOsRoundTrip && !process.env.HSM_COMPANY_OS_MCP_RUN_GRANT) {
             const requestedCompanyId =
               input && typeof input === "object" && "company_id" in input && typeof input.company_id === "string"
                 ? input.company_id.trim()
