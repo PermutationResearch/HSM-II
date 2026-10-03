@@ -23,10 +23,11 @@ services:
     env_file: .env
     command:
       - --config=/app/config.toml
-      - --lanes=${LANES:-lst-carry,stocks,solana-atomic}
+      - --lanes=${LANES:-lst-carry,stocks,solana-atomic,solana}
       - --listen=0.0.0.0:8787
       - --api-keys=/app/secrets/api-keys.toml
       - --wal-dir=/app/data/wal
+      - --record-dir=/app/data/signals
       - --quiet
     volumes:
       - ./config.toml:/app/config.toml:ro

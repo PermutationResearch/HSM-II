@@ -6,6 +6,7 @@
 //! and tracks per-venue health so the dashboard can show why a lane is quiet.
 
 use anyhow::{Context, Result};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -32,6 +33,25 @@ pub enum Settlement {
     BasisHedge,
 }
 
+/// A conservative machine-readable gate for agents consuming route observations.
+/// No signal is a trade instruction: positive routes still need the follow-up
+/// named by the action, while incomplete or negative economics are a hard no-go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentAction {
+    DoNotTrade,
+    RefreshAndSimulate,
+    ManualTwoLegReview,
+    BasisHedgeReview,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentAssessment {
+    pub action: AgentAction,
+    pub reason: String,
+    pub limitations: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Signal {
     pub observed_at_unix_ms: u64,
@@ -51,7 +71,13 @@ pub struct Signal {
     /// `None` whenever any fee or cost input is unknown; never assumed zero.
     pub net_edge_quote: Option<String>,
     pub status: String,
-    pub max_data_age_ms: u64,
+    /// Maximum source quote age, when the source exposes timestamps in ms.
+    /// `None` means freshness is unknown or represented in another unit.
+    pub max_data_age_ms: Option<u64>,
+    /// Filled by `Radar::publish`; missing on historical records written before
+    /// the assessment field was added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_assessment: Option<AgentAssessment>,
     /// Lane-specific record with every input used to compute the edge.
     pub detail: Value,
 }
@@ -74,6 +100,9 @@ pub struct Radar {
     started_at_unix_ms: u64,
     published: Mutex<u64>,
     strategies: crate::strategy::StrategyBoard,
+    /// Candidate positions and paper fill/funding events. This is a ledger only;
+    /// it cannot create or submit venue orders.
+    paper: crate::paper::PaperLedger,
     /// Recent dry-run executor results (Solana and Robinhood Chain), newest last.
     dry_runs: Mutex<VecDeque<Value>>,
     /// Reference data that is not a strategy (per-LST pool profiles, ...), by key.
@@ -86,6 +115,7 @@ const DRY_RUN_HISTORY: usize = 200;
 impl Radar {
     pub fn new(capacity: usize, record_dir: Option<PathBuf>, print_stdout: bool) -> Arc<Self> {
         let (sender, _) = broadcast::channel(1_024);
+        let paper = crate::paper::PaperLedger::new(record_dir.as_deref());
         Arc::new(Self {
             history: Mutex::new(VecDeque::with_capacity(capacity)),
             capacity: capacity.max(1),
@@ -96,12 +126,14 @@ impl Radar {
             started_at_unix_ms: now_unix_ms(),
             published: Mutex::new(0),
             strategies: crate::strategy::StrategyBoard::default(),
+            paper,
             dry_runs: Mutex::new(VecDeque::with_capacity(DRY_RUN_HISTORY)),
             datasets: Mutex::new(BTreeMap::new()),
         })
     }
 
-    pub fn publish(&self, signal: Signal) {
+    pub fn publish(&self, mut signal: Signal) {
+        signal.agent_assessment = Some(assess_for_agent(&signal));
         if self.print_stdout {
             if let Ok(line) = serde_json::to_string(&signal) {
                 println!("{line}");
@@ -111,6 +143,9 @@ impl Radar {
             if let Err(error) = append_jsonl(dir, &signal) {
                 eprintln!("signal recorder failed: {error:#}");
             }
+        }
+        if let Err(error) = self.paper.observe(&signal) {
+            eprintln!("paper ledger could not record candidate: {error:#}");
         }
         {
             let mut history = lock(&self.history);
@@ -218,8 +253,83 @@ impl Radar {
         self.record_dir.as_ref()
     }
 
+    pub fn paper_trades(&self, limit: usize) -> Vec<crate::paper::PaperTrade> {
+        self.paper.trades(limit)
+    }
+
+    pub fn record_paper_fill(
+        &self,
+        request: crate::paper::PaperFillRequest,
+    ) -> anyhow::Result<crate::paper::PaperTrade> {
+        self.paper.record_fill(request)
+    }
+
+    pub fn record_paper_funding(
+        &self,
+        request: crate::paper::PaperFundingRequest,
+    ) -> anyhow::Result<crate::paper::PaperTrade> {
+        self.paper.record_funding(request)
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<Signal> {
         self.sender.subscribe()
+    }
+}
+
+fn assess_for_agent(signal: &Signal) -> AgentAssessment {
+    let no_go = |reason: String| AgentAssessment {
+        action: AgentAction::DoNotTrade,
+        reason,
+        limitations: Vec::new(),
+    };
+
+    if signal.status.starts_with("skip_") || signal.status.starts_with("caution_") {
+        return no_go(format!("lane_blocked:{}", signal.status));
+    }
+    let Some(net) = signal
+        .net_edge_quote
+        .as_deref()
+        .and_then(|value| value.parse::<Decimal>().ok())
+    else {
+        return no_go("net_edge_unknown_cost_inputs_incomplete".to_owned());
+    };
+    if net <= Decimal::ZERO {
+        return no_go("net_edge_not_positive_after_modeled_costs".to_owned());
+    }
+
+    match signal.settlement {
+        Settlement::Atomic => {
+            let mut limitations = vec![
+                "Net edge includes only costs in the lane's configured model.".to_owned(),
+                "This observation is not an execution approval.".to_owned(),
+            ];
+            if signal.lane == "solana_atomic" {
+                limitations.push(
+                    "The recorded dry run simulates the Jito-tip transaction; the separate Sender transaction payload is not independently simulated.".to_owned(),
+                );
+            }
+            AgentAssessment {
+                action: AgentAction::RefreshAndSimulate,
+                reason: "positive_modeled_edge_requires_fresh_quotes_and_successful_transaction_simulation".to_owned(),
+                limitations,
+            }
+        }
+        Settlement::PrefundedTwoLeg => AgentAssessment {
+            action: AgentAction::ManualTwoLegReview,
+            reason: "positive_modeled_edge_but_legs_settle_independently_and_require_prefunded_inventory".to_owned(),
+            limitations: vec![
+                "Partial fills, inventory opportunity cost, future close fees, and withdrawal or rebalancing costs are outside the estimate unless stated by the lane.".to_owned(),
+                "This observation is not an execution approval.".to_owned(),
+            ],
+        },
+        Settlement::BasisHedge => AgentAssessment {
+            action: AgentAction::BasisHedgeReview,
+            reason: "cross_instrument_or_issuer_basis_trade_not_riskless_arbitrage".to_owned(),
+            limitations: vec![
+                "Funding, borrow, margin, holding horizon, future close fees, and basis convergence risk are outside the estimate unless stated by the lane.".to_owned(),
+                "This observation is not an execution approval.".to_owned(),
+            ],
+        },
     }
 }
 
@@ -287,7 +397,8 @@ mod tests {
             gross_edge_bps: "100".to_owned(),
             net_edge_quote: None,
             status: "indicative".to_owned(),
-            max_data_age_ms: 10,
+            max_data_age_ms: Some(10),
+            agent_assessment: None,
             detail: Value::Null,
         }
     }
@@ -318,6 +429,55 @@ mod tests {
             .collect();
         assert_eq!(solana, ["3"]);
         assert_eq!(radar.published_count(), 3);
+    }
+
+    #[test]
+    fn agent_assessment_requires_complete_positive_net_and_respects_settlement() {
+        let mut candidate = signal("solana_atomic", "candidate");
+        assert_eq!(
+            assess_for_agent(&candidate).action,
+            AgentAction::DoNotTrade,
+            "unknown net is a hard no-go"
+        );
+
+        candidate.net_edge_quote = Some("0.25".to_owned());
+        assert_eq!(
+            assess_for_agent(&candidate).action,
+            AgentAction::RefreshAndSimulate
+        );
+
+        candidate.net_edge_quote = Some("-0.01".to_owned());
+        assert_eq!(
+            assess_for_agent(&candidate).action,
+            AgentAction::DoNotTrade,
+            "known negative net is a hard no-go"
+        );
+
+        candidate.net_edge_quote = Some("0.25".to_owned());
+        candidate.lane = "solana_atomic".to_owned();
+        assert!(assess_for_agent(&candidate)
+            .limitations
+            .iter()
+            .any(|limitation| limitation.contains("Sender transaction payload")));
+
+        candidate.settlement = Settlement::PrefundedTwoLeg;
+        assert_eq!(
+            assess_for_agent(&candidate).action,
+            AgentAction::ManualTwoLegReview
+        );
+
+        candidate.settlement = Settlement::BasisHedge;
+        assert_eq!(
+            assess_for_agent(&candidate).action,
+            AgentAction::BasisHedgeReview
+        );
+
+        candidate.status = "caution_pool_liquidity_withdrawn".to_owned();
+        assert_eq!(
+            assess_for_agent(&candidate).action,
+            AgentAction::DoNotTrade,
+            "venue risk blocks a positive modeled edge"
+        );
     }
 
     #[test]

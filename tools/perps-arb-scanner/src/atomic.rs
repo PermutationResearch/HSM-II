@@ -139,6 +139,13 @@ pub enum SkipReason {
 }
 
 impl SubmitPolicy {
+    /// Tip offered for a route before testing whether costs and margin clear.
+    pub fn tip_for_gross(&self, gross: u64) -> u64 {
+        let share = u64::try_from(u128::from(gross) * u128::from(self.tip_share_bps) / 10_000)
+            .unwrap_or(u64::MAX);
+        share.max(self.min_tip)
+    }
+
     /// Decides whether a route is worth one bundle. `state_age_slots` is the age
     /// of the oldest pool snapshot the route was priced from.
     pub fn decide(&self, route: &AtomicRoute, state_age_slots: u64) -> Decision {
@@ -148,9 +155,7 @@ impl SubmitPolicy {
         let Ok(gross) = u64::try_from(route.gross_edge) else {
             return Decision::Skip(SkipReason::EdgeBelowCosts);
         };
-        let share = u64::try_from(u128::from(gross) * u128::from(self.tip_share_bps) / 10_000)
-            .unwrap_or(u64::MAX);
-        let tip = share.max(self.min_tip);
+        let tip = self.tip_for_gross(gross);
         let costs = self
             .tx_fee
             .saturating_add(tip)
@@ -294,6 +299,7 @@ pub mod tests {
             panic!("40k gross clears 5.3k fee + 20k tip + 0.5k margin");
         };
         assert_eq!(tip, 20_000, "50% tip share");
+        assert_eq!(POLICY.tip_for_gross(40_000), tip);
         assert_eq!(min_profit, 25_300, "guard = fee + tip, never zero");
         assert_eq!(expected_net, 14_700);
     }

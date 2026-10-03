@@ -1,7 +1,7 @@
-//! Read-only HTTP surface: dashboard, JSON API (`/api` for the dashboard,
-//! versioned `/v1` for integrators), a live SSE stream and the MCP endpoint.
-//! With an API keys file every data route requires a scoped bearer key; without
-//! one the server only binds loopback (local development).
+//! Dashboard and JSON API (`/api` for the dashboard, versioned `/v1` for
+//! integrators), a live SSE stream and MCP endpoint. The paper routes only
+//! append simulated fill/funding records; no route submits a venue order. With
+//! API keys configured, paper writes require the `paper` scope.
 
 use crate::{
     api::{self, Auth, Guard, Scope},
@@ -107,6 +107,7 @@ pub fn router_with_builder(
         .route("/v1/stake-routes", get(api::v1_stake_routes))
         .route("/v1/venues", get(api::v1_venues))
         .route("/v1/dry-runs", get(api::v1_dry_runs))
+        .route("/v1/paper/trades", get(api::v1_paper_trades))
         .route(
             "/v1/lst-routes/build",
             post(
@@ -123,6 +124,10 @@ pub fn router_with_builder(
             }),
         )
         .route_layer(guarded(Scope::Read));
+    let paper = Router::new()
+        .route("/v1/paper/fills", post(api::record_paper_fill))
+        .route("/v1/paper/funding", post(api::record_paper_funding))
+        .route_layer(guarded(Scope::Paper));
     let stream = Router::new()
         .route("/api/stream", get(stream_signals))
         .route("/v1/stream", get(stream_signals))
@@ -171,6 +176,7 @@ pub fn router_with_builder(
         )
         .route("/v1/openapi.json", get(api::openapi))
         .merge(read)
+        .merge(paper)
         .merge(stream)
         .merge(mcp)
         .with_state(radar)
@@ -178,10 +184,9 @@ pub fn router_with_builder(
 
 fn font_response(font: &'static [u8]) -> Response {
     let mut response = Body::from(font).into_response();
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("font/woff2"),
-    );
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("font/woff2"));
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=86400"),
@@ -280,7 +285,8 @@ mod tests {
             gross_edge_bps: "10000".to_owned(),
             net_edge_quote: None,
             status: "indicative".to_owned(),
-            max_data_age_ms: 0,
+            max_data_age_ms: None,
+            agent_assessment: None,
             detail: serde_json::Value::Null,
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -792,8 +798,9 @@ mod tests {
     async fn keys_gate_every_data_route_by_scope_but_not_the_spec() {
         let (read_token, read_entry) = api::new_key("reader", &[Scope::Read], 600).unwrap();
         let (agent_token, agent_entry) = api::new_key("agent", &[Scope::Mcp], 600).unwrap();
+        let (paper_token, paper_entry) = api::new_key("paper", &[Scope::Paper], 600).unwrap();
         let path = std::env::temp_dir().join(format!("server-keys-{}.toml", std::process::id()));
-        std::fs::write(&path, format!("{read_entry}\n{agent_entry}")).unwrap();
+        std::fs::write(&path, format!("{read_entry}\n{agent_entry}\n{paper_entry}")).unwrap();
         let auth = Auth::load(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -810,7 +817,33 @@ mod tests {
             }
             request.send()
         };
+        let post_fill = |token: &str| {
+            client
+                .post(format!("http://{addr}/v1/paper/fills"))
+                .bearer_auth(token)
+                .json(&json!({"trade_id": "missing", "leg_id": "buy", "quantity_base": "0.1", "price_quote": "10"}))
+                .send()
+        };
         assert_eq!(get("/v1/strategies", None).await.unwrap().status(), 401);
+        assert_eq!(get("/v1/paper/trades", None).await.unwrap().status(), 401);
+        assert_eq!(
+            get("/v1/paper/trades", Some(&read_token))
+                .await
+                .unwrap()
+                .status(),
+            200,
+            "paper ledger reads use the read scope"
+        );
+        assert_eq!(
+            post_fill(&read_token).await.unwrap().status(),
+            403,
+            "paper writes need the paper scope"
+        );
+        assert_eq!(
+            post_fill(&paper_token).await.unwrap().status(),
+            422,
+            "paper scope reaches the fill handler (which rejects the unknown trade)"
+        );
         assert_eq!(
             get("/v1/dry-runs", None).await.unwrap().status(),
             401,

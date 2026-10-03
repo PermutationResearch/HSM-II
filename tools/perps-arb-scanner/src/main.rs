@@ -14,6 +14,7 @@ mod lst_venues;
 mod lst_wallet;
 mod meteora;
 mod orca_whirlpool;
+mod paper;
 mod pool_health;
 mod pump_amm;
 mod questdb;
@@ -165,8 +166,12 @@ enum Command {
 struct RunArgs {
     #[arg(long)]
     config: Option<PathBuf>,
-    /// Comma-separated lanes to run.
-    #[arg(long, value_delimiter = ',', default_value = "solana")]
+    /// Comma-separated lanes to run. Defaults to the deploy bundle's read-only radar lanes.
+    #[arg(
+        long,
+        value_delimiter = ',',
+        default_value = "lst-carry,stocks,solana-atomic,solana"
+    )]
     lanes: Vec<Lane>,
     /// Serve the dashboard and JSON API on this address, e.g. 127.0.0.1:8787.
     #[arg(long)]

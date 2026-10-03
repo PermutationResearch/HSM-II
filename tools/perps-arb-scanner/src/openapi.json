@@ -3,7 +3,7 @@
   "info": {
     "title": "Arb Radar API",
     "version": "1.0.0",
-    "description": "Read-only market intelligence: live strategy snapshots (carry APY, arbitrage edge in bps, paper market-making markouts), route signals, Sanctum SPL stake-pool profiles, venue health and a live signal stream. Nothing in this API places orders. All numbers are estimates from live data at observation time."
+    "description": "Read-only market intelligence plus a paper ledger for explicitly reported simulated fills and funding cashflows. Nothing in this API signs or submits orders. Observations and entry cashflow are not realized P&L."
   },
   "servers": [{ "url": "/" }],
   "security": [{ "bearer": [] }],
@@ -12,7 +12,7 @@
       "bearer": {
         "type": "http",
         "scheme": "bearer",
-        "description": "API key issued by the operator (`perps-arb-scanner api-key`). Scopes: read (REST), stream (SSE), mcp (agent endpoint). Per-key rate limits return 429 with Retry-After."
+        "description": "API key issued by the operator (`perps-arb-scanner api-key`). Scopes: read (REST), stream (SSE), mcp (agent endpoint), paper (simulated fill/funding writes). Per-key rate limits return 429 with Retry-After."
       }
     },
     "schemas": {
@@ -49,9 +49,18 @@
           "sell_proceeds_quote": { "type": "string" },
           "gross_edge_quote": { "type": "string" },
           "gross_edge_bps": { "type": "string" },
-          "net_edge_quote": { "type": ["string", "null"], "description": "Null whenever a fee or cost input is unknown; never assumed zero." },
+          "net_edge_quote": { "type": ["string", "null"], "description": "Signed estimate after only costs explicitly modeled by that lane; a negative value means known modeled costs exceed gross edge. Null means a required cost input could not be valued. A positive value is not an execution approval and may exclude structural or future costs described by settlement and agent_assessment." },
           "status": { "type": "string" },
-          "max_data_age_ms": { "type": "integer" },
+          "max_data_age_ms": { "type": ["integer", "null"], "description": "Maximum source quote age in milliseconds when source timestamps are available. Null means unknown or represented in another unit (for example, slots)." },
+          "agent_assessment": {
+            "type": ["object", "null"],
+            "description": "Conservative action gate computed by the radar; never a trade instruction.",
+            "properties": {
+              "action": { "type": "string", "enum": ["do_not_trade", "refresh_and_simulate", "manual_two_leg_review", "basis_hedge_review"] },
+              "reason": { "type": "string" },
+              "limitations": { "type": "array", "items": { "type": "string" } }
+            }
+          },
           "detail": {}
         }
       },
@@ -230,10 +239,36 @@
         "responses": { "200": { "description": "text/event-stream" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" } }
       }
     },
+    "/v1/paper/trades": {
+      "get": {
+        "summary": "Paper candidates and independent leg fills, newest first",
+        "description": "New two-leg route observations seed unfilled candidates. Report simulated fills separately for buy and sell legs; partial fills remain visible as unmatched base exposure. Funding applies only to perpetual legs. No orders are submitted, and entry cashflow is not realized P&L.",
+        "parameters": [
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 500, "default": 100 } }
+        ],
+        "responses": { "200": { "description": "Paper ledger" }, "401": { "$ref": "#/components/responses/Unauthorized" } }
+      }
+    },
+    "/v1/paper/fills": {
+      "post": {
+        "summary": "Append a reported simulated fill to one paper leg",
+        "description": "Requires the paper scope. `quantity_base` is additive and cannot exceed the remaining target. Unknown fees remain unknown. This records paper data only; it never submits an order.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["trade_id", "leg_id", "quantity_base", "price_quote"], "properties": { "trade_id": { "type": "string" }, "leg_id": { "type": "string", "enum": ["buy", "sell"] }, "quantity_base": { "type": "string" }, "price_quote": { "type": "string" }, "fee_quote": { "type": ["string", "null"] }, "reported_at_unix_ms": { "type": ["integer", "null"] }, "source": { "type": ["string", "null"] } }, "additionalProperties": false } } } },
+        "responses": { "200": { "description": "Updated paper trade" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" }, "422": { "description": "Invalid fill or unknown trade" } }
+      }
+    },
+    "/v1/paper/funding": {
+      "post": {
+        "summary": "Append a signed funding cashflow to a perpetual paper leg",
+        "description": "Requires the paper scope. Positive `cashflow_quote` is received and negative is paid. Spot legs reject funding. This records paper data only; it never submits an order.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["trade_id", "leg_id", "cashflow_quote"], "properties": { "trade_id": { "type": "string" }, "leg_id": { "type": "string", "enum": ["buy", "sell"] }, "cashflow_quote": { "type": "string" }, "funding_rate": { "type": ["string", "null"] }, "reported_at_unix_ms": { "type": ["integer", "null"] }, "source": { "type": ["string", "null"] } }, "additionalProperties": false } } } },
+        "responses": { "200": { "description": "Updated paper trade" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" }, "422": { "description": "Invalid event, spot leg, or unknown trade" } }
+      }
+    },
     "/mcp": {
       "post": {
         "summary": "Model Context Protocol endpoint (Streamable HTTP, stateless)",
-        "description": "JSON-RPC 2.0. Supports protocol 2026-07-28 (server/discover, MCP-Protocol-Version header) and 2025-11-25 / 2025-06-18 / 2025-03-26 (initialize). Tools include list_strategies, get_strategy, recent_signals, radar_status, route_report, list_lsts and find_stake_routes. Requires the mcp scope.",
+        "description": "JSON-RPC 2.0. Supports protocol 2026-07-28 (server/discover, MCP-Protocol-Version header) and 2025-11-25 / 2025-06-18 / 2025-03-26 (initialize). Includes market data and paper-ledger tools; paper calls only record simulated events. Requires the mcp scope.",
         "responses": { "200": { "description": "JSON-RPC response" }, "202": { "description": "Notification accepted" }, "400": { "description": "Malformed or mismatched protocol version" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" } }
       }
     },

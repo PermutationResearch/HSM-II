@@ -94,7 +94,8 @@ pub struct PolicyConfig {
     /// Base signature fee plus priority fee for the arbitrage transaction.
     pub tx_fee_lamports: u64,
     pub tip_share_bps: u64,
-    /// Jito's minimum bundle tip is 1,000 lamports.
+    /// Configured tip floor; the effective floor is at least 1,000,000 lamports
+    /// because the lane builds the default Helius Sender dual-route payload.
     pub min_tip_lamports: u64,
     pub safety_margin_lamports: u64,
     pub max_state_age_slots: u64,
@@ -282,7 +283,9 @@ impl PairRuntime {
 fn quote_to_lamports(quote: u64, pair: &Pair, pools: &[Box<dyn PoolQuoter>]) -> Option<u64> {
     let one_sol = 1_000_000_000_u64;
     let per_sol = lamports_to_quote(one_sol, pair, pools).filter(|value| *value > 0)?;
-    u64::try_from(u128::from(quote) * u128::from(one_sol) / u128::from(per_sol)).ok()
+    let numerator = u128::from(quote) * u128::from(one_sol);
+    let denominator = u128::from(per_sol);
+    u64::try_from(numerator.div_ceil(denominator)).ok()
 }
 
 /// Converts a lamport cost to raw quote units for this pair, if possible.
@@ -301,7 +304,14 @@ fn lamports_to_quote(lamports: u64, pair: &Pair, pools: &[Box<dyn PoolQuoter>]) 
         .iter()
         .filter_map(|pool| pool.quote_exact_in(true, one_sol))
         .max()?;
-    u64::try_from(u128::from(lamports) * u128::from(best) / u128::from(one_sol)).ok()
+    let numerator = u128::from(lamports) * u128::from(best);
+    u64::try_from(numerator.div_ceil(u128::from(one_sol))).ok()
+}
+
+fn net_after_modeled_costs(gross: i128, transaction_fee: u64, relay_tip: u64) -> Option<i128> {
+    gross
+        .checked_sub(i128::from(transaction_fee))?
+        .checked_sub(i128::from(relay_tip))
 }
 
 fn policy_in_quote(
@@ -312,7 +322,15 @@ fn policy_in_quote(
     Some(SubmitPolicy {
         tx_fee: lamports_to_quote(config.tx_fee_lamports, pair, pools)?,
         tip_share_bps: config.tip_share_bps,
-        min_tip: lamports_to_quote(config.min_tip_lamports, pair, pools)?,
+        // This lane builds both Jito and the default Helius Sender dual-route
+        // dry-run payloads. Use Sender's larger floor for the shared gate.
+        min_tip: lamports_to_quote(
+            config
+                .min_tip_lamports
+                .max(crate::sol_exec::SENDER_MIN_TIP_LAMPORTS),
+            pair,
+            pools,
+        )?,
         safety_margin: lamports_to_quote(config.safety_margin_lamports, pair, pools)?,
         max_state_age_slots: config.max_state_age_slots,
     })
@@ -951,8 +969,10 @@ fn publish_routes(
             &route,
             buy.as_ref(),
             sell.as_ref(),
+            quoters,
             route_key,
             decision,
+            policy.as_ref(),
             age,
             observed_at_ms,
         ));
@@ -1048,38 +1068,88 @@ fn amount(raw: u64, decimals: u8) -> String {
         .to_string()
 }
 
+fn signed_amount(raw: i128, decimals: u8) -> String {
+    (Decimal::from_i128_with_scale(raw, 0) / Decimal::from(10_u64.pow(decimals.into())))
+        .normalize()
+        .to_string()
+}
+
 fn signal(
     pair: &PairRuntime,
     route: &AtomicRoute,
     buy: &dyn PoolQuoter,
     sell: &dyn PoolQuoter,
+    quoters: &[Box<dyn PoolQuoter>],
     route_key: String,
     decision: Option<Decision>,
+    policy: Option<&SubmitPolicy>,
     state_age_slots: u64,
     observed_at_ms: u64,
 ) -> Signal {
     let quote_decimals = pair.pair.quote_decimals;
-    let gross_bps = (Decimal::from(route.gross_edge as i64) / Decimal::from(route.quote_in)
+    let gross_bps = (Decimal::from_i128_with_scale(route.gross_edge, 0)
+        / Decimal::from(route.quote_in)
         * Decimal::from(10_000))
     .round_dp(2);
-    let (status, net, decision_detail) = match &decision {
+    // Calculate the policy tip for every observation, including skipped ones,
+    // so a known negative net remains visible to agents.
+    let policy_tip_quote = match (&decision, policy) {
+        (Some(Decision::Submit { tip, .. }), _) => Some(*tip),
+        (_, Some(policy)) => u64::try_from(route.gross_edge)
+            .ok()
+            .map(|gross| policy.tip_for_gross(gross)),
+        _ => None,
+    };
+    let policy_tip_lamports =
+        policy_tip_quote.and_then(|tip| quote_to_lamports(tip, &pair.pair, quoters));
+    let relay_tip_quote = |minimum_tip_lamports: u64| {
+        lamports_to_quote(
+            policy_tip_lamports?.max(minimum_tip_lamports),
+            &pair.pair,
+            quoters,
+        )
+    };
+    let jito_tip_quote = relay_tip_quote(crate::sol_exec::JITO_MIN_TIP_LAMPORTS);
+    let sender_tip_quote = relay_tip_quote(crate::sol_exec::SENDER_MIN_TIP_LAMPORTS);
+    let net_after_relay = |tip_quote: Option<u64>| {
+        policy
+            .zip(tip_quote)
+            .and_then(|(policy, tip)| net_after_modeled_costs(route.gross_edge, policy.tx_fee, tip))
+    };
+    let jito_net = net_after_relay(jito_tip_quote);
+    let sender_net = net_after_relay(sender_tip_quote);
+    let net = sender_net.map(|net| signed_amount(net, quote_decimals));
+    let (status, decision_detail) = match &decision {
         Some(Decision::Submit {
             tip,
             min_profit,
             expected_net,
         }) => (
-            "submit_worthy_after_fee_tip_margin".to_owned(),
-            Some(amount(*expected_net, quote_decimals)),
-            json!({"decision": "submit", "tip": amount(*tip, quote_decimals), "on_chain_min_profit": amount(*min_profit, quote_decimals)}),
+            "candidate_clears_modeled_fee_tip_margin".to_owned(),
+            json!({
+                "decision": "simulate_candidate",
+                "tip_quote": amount(*tip, quote_decimals),
+                "on_chain_min_profit_quote": amount(*min_profit, quote_decimals),
+                "jito_tip_quote": jito_tip_quote.map(|tip| amount(tip, quote_decimals)),
+                "sender_tip_quote": sender_tip_quote.map(|tip| amount(tip, quote_decimals)),
+                "policy_expected_net_quote": amount(*expected_net, quote_decimals),
+                "estimated_net_after_jito_costs_quote": jito_net.map(|net| signed_amount(net, quote_decimals)),
+                "estimated_net_after_sender_costs_quote": sender_net.map(|net| signed_amount(net, quote_decimals)),
+            }),
         ),
         Some(Decision::Skip(reason)) => (
             format!("skip_{reason:?}").to_lowercase(),
-            None,
-            json!({"decision": "skip", "reason": format!("{reason:?}")}),
+            json!({
+                "decision": "skip",
+                "reason": format!("{reason:?}"),
+                "jito_tip_quote": jito_tip_quote.map(|tip| amount(tip, quote_decimals)),
+                "sender_tip_quote": sender_tip_quote.map(|tip| amount(tip, quote_decimals)),
+                "estimated_net_after_jito_costs_quote": jito_net.map(|net| signed_amount(net, quote_decimals)),
+                "estimated_net_after_sender_costs_quote": sender_net.map(|net| signed_amount(net, quote_decimals)),
+            }),
         ),
         None => (
             "indicative_costs_not_convertible_to_quote".to_owned(),
-            None,
             json!({"decision": "unknown_costs"}),
         ),
     };
@@ -1105,7 +1175,8 @@ fn signal(
         gross_edge_bps: gross_bps.normalize().to_string(),
         net_edge_quote: net,
         status,
-        max_data_age_ms: 0,
+        max_data_age_ms: None,
+        agent_assessment: None,
         detail: json!({
             "buy_pool": buy.pool_address(),
             "sell_pool": sell.pool_address(),
@@ -1115,6 +1186,16 @@ fn signal(
             "quote_in_raw": route.quote_in,
             "base_amount_raw": route.base_amount,
             "quote_out_raw": route.quote_out,
+            "economics": {
+                "gross_edge_definition": "sell quote out minus buy quote in; pool swap fees are included in exact-input pool quotes",
+                "transaction_fee_quote": policy.map(|policy| amount(policy.tx_fee, quote_decimals)),
+                "safety_margin_quote": policy.map(|policy| amount(policy.safety_margin, quote_decimals)),
+                "safety_margin_is_cost": false,
+                "net_edge_definition": "gross edge minus configured transaction fee and the conservative Helius Sender dual-route tip estimate; safety margin is a hurdle, not a direct fee",
+                "reported_net_relay": "helius_sender_dual_route",
+                "helius_sender_min_tip_lamports": crate::sol_exec::SENDER_MIN_TIP_LAMPORTS,
+                "jito_min_tip_lamports": crate::sol_exec::JITO_MIN_TIP_LAMPORTS,
+            },
             "submit": decision_detail,
         }),
     }
@@ -1238,6 +1319,26 @@ mod tests {
         let sol_usdc = pair(WSOL, USDC);
         let converted = lamports_to_quote(10_000, &sol_usdc, &pools).unwrap();
         assert!((1_480..=1_500).contains(&converted), "got {converted}");
+        assert!(lamports_to_quote(1, &sol_usdc, &pools).unwrap() > 0);
+        let sender_floor_quote =
+            lamports_to_quote(crate::sol_exec::SENDER_MIN_TIP_LAMPORTS, &sol_usdc, &pools).unwrap();
+        assert!(
+            quote_to_lamports(sender_floor_quote, &sol_usdc, &pools).unwrap()
+                >= crate::sol_exec::SENDER_MIN_TIP_LAMPORTS,
+            "quote conversion must not round the Sender floor below the relay minimum"
+        );
+    }
+
+    #[test]
+    fn net_after_modeled_costs_preserves_known_losses() {
+        assert_eq!(net_after_modeled_costs(100, 60, 41), Some(-1));
+        assert_eq!(net_after_modeled_costs(100, 60, 40), Some(0));
+        assert_eq!(net_after_modeled_costs(100, 60, 39), Some(1));
+        assert_eq!(
+            crate::sol_exec::SENDER_MIN_TIP_LAMPORTS,
+            1_000_000,
+            "the generated Sender payload uses dual-route defaults"
+        );
     }
 
     #[test]

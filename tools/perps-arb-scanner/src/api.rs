@@ -1,7 +1,8 @@
-//! Product API for institutions and agents.
+//! Product API for institutions and agents. Market data is read-only; the only
+//! write surface records paper fills and funding events, never venue orders.
 //!
 //! - API keys: bearer tokens stored only as SHA-256 hashes, each with scopes
-//!   (`read`, `stream`, `mcp`) and a per-key token-bucket rate limit.
+//!   (`read`, `stream`, `mcp`, `paper`) and a per-key token-bucket rate limit.
 //! - Versioned REST under `/v1` (OpenAPI 3.1 at `/v1/openapi.json`), SSE at `/v1/stream`.
 //! - MCP over Streamable HTTP at `/mcp`: stateless, speaking the 2026-07-28
 //!   protocol (`server/discover`, per-request version) and the 2025-era
@@ -42,6 +43,7 @@ pub enum Scope {
     Read,
     Stream,
     Mcp,
+    Paper,
 }
 
 #[derive(Debug, Deserialize)]
@@ -244,6 +246,7 @@ pub fn new_key(id: &str, scopes: &[Scope], requests_per_minute: u32) -> Result<(
                     Scope::Read => "read",
                     Scope::Stream => "stream",
                     Scope::Mcp => "mcp",
+                    Scope::Paper => "paper",
                 }
             )
         })
@@ -671,6 +674,49 @@ pub async fn v1_dry_runs(
         .into_response()
 }
 
+const PAPER_LEDGER_NOTE: &str = "Paper ledger records observations and explicitly reported simulated fills/funding. It never submits orders. Entry cashflow is not realized P&L; a close mark is required to calculate P&L.";
+
+#[derive(Debug, Deserialize)]
+pub struct PaperQuery {
+    limit: Option<usize>,
+}
+
+pub async fn v1_paper_trades(
+    State(radar): State<Arc<Radar>>,
+    Query(query): Query<PaperQuery>,
+) -> Response {
+    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    Json(json!({"trades": radar.paper_trades(limit), "note": PAPER_LEDGER_NOTE})).into_response()
+}
+
+pub async fn record_paper_fill(
+    State(radar): State<Arc<Radar>>,
+    Json(request): Json<crate::paper::PaperFillRequest>,
+) -> Response {
+    match radar.record_paper_fill(request) {
+        Ok(trade) => Json(json!({"trade": trade, "note": PAPER_LEDGER_NOTE})).into_response(),
+        Err(error) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error": error.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn record_paper_funding(
+    State(radar): State<Arc<Radar>>,
+    Json(request): Json<crate::paper::PaperFundingRequest>,
+) -> Response {
+    match radar.record_paper_funding(request) {
+        Ok(trade) => Json(json!({"trade": trade, "note": PAPER_LEDGER_NOTE})).into_response(),
+        Err(error) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error": error.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn openapi() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "application/json")], OPENAPI)
 }
@@ -682,7 +728,7 @@ pub const MCP_VERSIONS: [&str; 4] = ["2026-07-28", "2025-11-25", "2025-06-18", "
 #[cfg(test)]
 const MODERN: &str = "2026-07-28";
 const VERSION_META: &str = "io.modelcontextprotocol/protocolVersion";
-const INSTRUCTIONS: &str = "Read-only market intelligence: live strategy snapshots (LST carry APY and capacity, arbitrage edge in bps, paper market-making markouts), recent route signals, Sanctum stake-pool profiles and stake-account conversion estimates, the LST venue finder, dry-run execution results and venue health. Nothing here signs or places orders; dry runs are simulations.";
+const INSTRUCTIONS: &str = "Read-only market intelligence: live strategies and route observations, Sanctum stake-pool profiles, venue health, and dry-run results. For recent_signals, treat agent_assessment.action as the gate: do_not_trade is a no-go, refresh_and_simulate requires fresh quotes plus a passing simulation, manual_two_leg_review requires prefunded inventory and independent-fill review, and basis_hedge_review is not riskless arbitrage. A positive net_edge_quote covers only costs modeled by that lane; null means costs are incomplete. The paper ledger can store explicitly reported simulated fills and signed funding cashflows, including independent partial fills on each leg. Paper records never sign or submit orders; entry cashflow is not realized P&L.";
 
 fn tools() -> Value {
     json!([
@@ -698,7 +744,7 @@ fn tools() -> Value {
         },
         {
             "name": "recent_signals",
-            "description": "Most recent route signals, newest first, optionally for one lane (solana_atomic, rh_stocks, solana_cex_dex). LST carry and market making report through list_strategies.",
+            "description": "Most recent route signals, newest first, optionally for one lane (solana_atomic, rh_stocks, solana_cex_dex). Follow each signal's agent_assessment.action: do_not_trade is a no-go; refresh_and_simulate needs fresh quotes and a successful simulation; manual_two_leg_review requires prefunded inventory and independent-fill review; basis_hedge_review is a basis trade, not riskless arbitrage. gross_edge_quote includes swap price impact and pool fees already reflected by each lane's quote, but is before other modeled costs. net_edge_quote includes only explicitly modeled/configured costs; null means do not trade. Open detail.economics and agent_assessment.limitations before deciding. LST carry and market making report through list_strategies.",
             "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 500}, "lane": {"type": "string"}}, "additionalProperties": false}
         },
         {
@@ -725,6 +771,21 @@ fn tools() -> Value {
             "name": "recent_dry_runs",
             "description": "Recent dry-run executions, newest first: the exact transaction each approved route would send, simulated on mainnet (Solana: v0 transaction with a Lighthouse profit guard and Jito/Helius Sender payloads; Robinhood Chain: PoolArbExecutor.execute at the quoted block). Outcome, quoted vs simulated result, minimum profit, size and compute. Nothing is signed or sent.",
             "inputSchema": {"type": "object", "properties": {"chain": {"type": "string", "enum": ["solana", "robinhood_chain"]}, "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, "additionalProperties": false}
+        },
+        {
+            "name": "paper_trades",
+            "description": "Paper candidate ledger, newest first. Shows each route's buy and sell fill totals independently, unmatched base exposure, fee confidence and funding status. Candidates start as observations, never as fills. The ledger never sends orders.",
+            "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 500}}, "additionalProperties": false}
+        },
+        {
+            "name": "record_paper_fill",
+            "description": "Append one simulated partial or complete fill to a paper trade leg. This only records data; it never builds, signs, or submits an order. Unknown fees remain unknown.",
+            "inputSchema": {"type": "object", "properties": {"trade_id": {"type": "string"}, "leg_id": {"type": "string", "enum": ["buy", "sell"]}, "quantity_base": {"type": "string"}, "price_quote": {"type": "string"}, "fee_quote": {"type": ["string", "null"]}, "reported_at_unix_ms": {"type": ["integer", "null"]}, "source": {"type": ["string", "null"]}}, "required": ["trade_id", "leg_id", "quantity_base", "price_quote"], "additionalProperties": false}
+        },
+        {
+            "name": "record_paper_funding",
+            "description": "Append a signed funding cashflow to a paper perpetual leg (positive received, negative paid). Spot legs reject funding. This only records data and never submits orders.",
+            "inputSchema": {"type": "object", "properties": {"trade_id": {"type": "string"}, "leg_id": {"type": "string", "enum": ["buy", "sell"]}, "cashflow_quote": {"type": "string"}, "funding_rate": {"type": ["string", "null"]}, "reported_at_unix_ms": {"type": ["integer", "null"]}, "source": {"type": ["string", "null"]}}, "required": ["trade_id", "leg_id", "cashflow_quote"], "additionalProperties": false}
         },
         {
             "name": "route_report",
@@ -809,6 +870,32 @@ fn call_tool(radar: &Radar, name: &str, arguments: &Value) -> std::result::Resul
                 .clamp(1, 200) as usize;
             let chain = arguments.get("chain").and_then(Value::as_str);
             Ok(json!({"dry_runs": radar.dry_runs(limit, chain), "note": DRY_RUN_NOTE}))
+        }
+        "paper_trades" => {
+            let limit = arguments
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(100)
+                .clamp(1, 500) as usize;
+            Ok(json!({"trades": radar.paper_trades(limit), "note": PAPER_LEDGER_NOTE}))
+        }
+        "record_paper_fill" => {
+            let request =
+                serde_json::from_value::<crate::paper::PaperFillRequest>(arguments.clone())
+                    .map_err(|error| format!("invalid paper fill: {error}"))?;
+            let trade = radar
+                .record_paper_fill(request)
+                .map_err(|error| error.to_string())?;
+            Ok(json!({"trade": trade, "note": PAPER_LEDGER_NOTE}))
+        }
+        "record_paper_funding" => {
+            let request =
+                serde_json::from_value::<crate::paper::PaperFundingRequest>(arguments.clone())
+                    .map_err(|error| format!("invalid paper funding event: {error}"))?;
+            let trade = radar
+                .record_paper_funding(request)
+                .map_err(|error| error.to_string())?;
+            Ok(json!({"trade": trade, "note": PAPER_LEDGER_NOTE}))
         }
         "route_report" => {
             let signals: Vec<_> = radar.recent(usize::MAX, None).into_iter().rev().collect();
@@ -1091,7 +1178,8 @@ mod tests {
 
     #[tokio::test]
     async fn generated_keys_round_trip_through_the_keys_file() {
-        let (token, entry) = new_key("agent-1", &[Scope::Read, Scope::Mcp], 120).unwrap();
+        let (token, entry) =
+            new_key("agent-1", &[Scope::Read, Scope::Mcp, Scope::Paper], 120).unwrap();
         assert!(token.starts_with("arb_") && token.len() == 68);
         assert!(
             !entry.contains(&token),
@@ -1102,6 +1190,13 @@ mod tests {
         let auth = Auth::load(&path).unwrap();
         assert_eq!(
             auth.check(&bearer(&token), Scope::Mcp)
+                .await
+                .ok()
+                .as_deref(),
+            Some("agent-1")
+        );
+        assert_eq!(
+            auth.check(&bearer(&token), Scope::Paper)
                 .await
                 .ok()
                 .as_deref(),
@@ -1178,6 +1273,9 @@ mod tests {
                 && names.contains(&"radar_status".to_owned())
                 && names.contains(&"list_lsts".to_owned())
                 && names.contains(&"find_stake_routes".to_owned())
+                && names.contains(&"paper_trades".to_owned())
+                && names.contains(&"record_paper_fill".to_owned())
+                && names.contains(&"record_paper_funding".to_owned())
         );
         let status = handle_mcp(
             &radar,

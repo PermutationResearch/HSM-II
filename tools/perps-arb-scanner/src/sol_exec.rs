@@ -63,8 +63,10 @@ pub const SENDER_TIP_ACCOUNTS: [Pubkey; 10] = [
     pubkey!("4vieeGHPYPG2MmyPRcYjdiDmmhN3ww7hsFNap8pVN3Ey"),
     pubkey!("4TQLFNWK8AovT1gFvda5jfw2oJeRMKEmw7aH6MGBJ3or"),
 ];
-/// Sender's SWQOS-only minimum; the dual-route minimum is 1_000_000 lamports.
-pub const SENDER_MIN_TIP_LAMPORTS: u64 = 5_000;
+/// Helius Sender's default dual-route minimum. The 5,000-lamport minimum only
+/// applies when a request explicitly opts into SWQoS-only routing; our payload
+/// does not set that option, so economics and dry runs use the dual-route floor.
+pub const SENDER_MIN_TIP_LAMPORTS: u64 = 1_000_000;
 
 /// One side of the traded pair: its mint and the token program that owns the mint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

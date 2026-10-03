@@ -272,7 +272,7 @@ details summary { color: var(--primary); cursor: pointer; font-size: 11px; font-
 .scroll { overflow: auto; }
 table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12px; }
 th, td { border-bottom: 1px solid #e5eae5; padding: 11px 13px; text-align: left; white-space: nowrap; }
-th { position: sticky; top: 74px; z-index: 1; background: #f0f3ef; color: #65746b; font: 500 10px/1.25 var(--mono); letter-spacing: .035em; text-transform: uppercase; }
+th { position: sticky; top: 0; z-index: 1; background: #f0f3ef; color: #65746b; font: 500 10px/1.25 var(--mono); letter-spacing: .035em; text-transform: uppercase; }
 th[data-sort] { cursor: pointer; }
 th[data-sort]:hover { color: var(--foreground); }
 td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
@@ -283,9 +283,16 @@ tbody tr:hover { background: #faf9f4; }
 .s-atomic { border-color: #d7e5d9; background: #edf4ed; color: var(--success); }
 .s-prefunded_two_leg { border-color: #eadfca; background: #f8f1e4; color: var(--warning); }
 .s-basis_hedge { border-color: #ecd7d1; background: #f9efec; color: #a34c40; }
+.gate-do_not_trade { border-color: #ecd7d1; background: #f9efec; color: #a34c40; }
+.gate-refresh_and_simulate, .gate-manual_two_leg_review { border-color: #eadfca; background: #f8f1e4; color: #80602b; }
+.gate-basis_hedge_review { border-color: #d9dfeb; background: #eef1f7; color: #4f5f7a; }
+.gate-unassessed { border-color: #deded6; background: #f5f4ef; color: #65665f; }
 .pos { color: var(--success); }
 .neg { color: var(--destructive); }
 .empty { padding: 22px !important; color: var(--muted-foreground); line-height: 1.5; text-align: left; white-space: normal; }
+.strategy-empty { display: grid; max-width: 580px; gap: 5px; }
+.strategy-empty strong { color: var(--foreground); font-size: 12px; font-weight: 600; }
+.strategy-empty code { color: var(--foreground); font: 10px var(--mono); }
 section[data-panel] { animation: section-in .3s cubic-bezier(.2,.7,.25,1) both; }
 .flash { animation: fresh-read 1.1s cubic-bezier(.2,.7,.25,1); }
 @keyframes section-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
@@ -412,6 +419,7 @@ section[data-panel] { animation: section-in .3s cubic-bezier(.2,.7,.25,1) both; 
         <span class="nav-label" role="presentation">Monitoring</span>
         <div class="nav-tabs" role="presentation">
           <button type="button" role="tab" id="tab-signals" aria-label="Live signals" title="Live signals" aria-controls="panel-signals" data-view="signals" aria-selected="false" tabindex="-1"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3.5 12h3l2.4-6 4.2 12 2.4-6h5"/><circle cx="12" cy="12" r="9"/></svg><span class="nav-copy">Live signals</span><span class="nav-live-indicator" aria-hidden="true"></span></button>
+          <button type="button" role="tab" id="tab-paper" aria-label="Paper ledger" title="Paper ledger" aria-controls="panel-paper" data-view="paper" aria-selected="false" tabindex="-1"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4.5h14v15H5z"/><path d="M8 8h8M8 12h5M8 16h8"/><circle cx="16.5" cy="12" r="1.5"/></svg><span class="nav-copy">Paper ledger</span></button>
           <button type="button" role="tab" id="tab-dryruns" aria-label="Dry runs" title="Dry runs" aria-controls="panel-dryruns" data-view="dryruns" aria-selected="false" tabindex="-1"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M7 3.5h7l4 4v13H7z"/><path d="M14 3.5v4h4M10 12h5M10 16h5"/></svg><span class="nav-copy">Dry runs</span></button>
         </div>
       </div>
@@ -458,7 +466,7 @@ section[data-panel] { animation: section-in .3s cubic-bezier(.2,.7,.25,1) both; 
       <section class="panel" aria-labelledby="overview-tape-title">
         <div class="panel-head"><div><p class="eyebrow">Most recent first</p><h3 id="overview-tape-title">Live route reads</h3></div><div class="section-actions"><span class="panel-count" id="overview-signal-count">Waiting for first signal</span><button type="button" class="button-link" data-view="signals">Full tape ↗</button></div></div>
         <div class="opportunity-list"><table class="opportunity-table">
-          <thead><tr><th>Market & route</th><th>Structure</th><th class="num">Gross edge</th><th class="num">Net estimate</th><th class="num">Feed age</th></tr></thead>
+          <thead><tr><th>Market & route</th><th>Structure / agent gate</th><th class="num">Gross edge</th><th class="num">Modeled net</th><th class="num">Source age</th></tr></thead>
           <tbody id="overview-tape"><tr><td colspan="5" class="empty">Waiting for route observations. Check feed health above if this persists.</td></tr></tbody>
         </table></div>
         <div class="activity-block">
@@ -493,7 +501,7 @@ section[data-panel] { animation: section-in .3s cubic-bezier(.2,.7,.25,1) both; 
 
   <!-- Strategies -->
   <section id="panel-strategies" role="tabpanel" aria-labelledby="tab-strategies" tabindex="0" data-panel="strategies" hidden>
-    <div class="section-head"><div><p class="eyebrow">Compare the slate</p><h2>Strategies</h2><p>Sort by return or capacity, then open a row for its inputs and risk notes.</p></div><span class="panel-count" id="strategy-count">0 snapshots</span></div>
+    <div class="section-head"><div><p class="eyebrow">Compare the slate</p><h2>Strategies</h2><p>Live estimates from enabled lanes. Open a row for its inputs and risk notes; unknown costs stay blank.</p></div><span class="panel-count" id="strategy-count">0 snapshots</span></div>
     <div class="tabs" role="group" aria-label="Strategy kind" id="kinds">
       <button data-kind="" aria-pressed="true">All</button>
       <button data-kind="carry" aria-pressed="false">Carry</button>
@@ -508,7 +516,7 @@ section[data-panel] { animation: section-in .3s cubic-bezier(.2,.7,.25,1) both; 
           <th data-sort="name" aria-label="Sort by strategy">Strategy</th><th data-sort="kind" aria-label="Sort by type">Kind</th><th class="num" data-sort="apy_pct" aria-label="Sort by annual percentage yield">APY</th>
           <th class="num" data-sort="edge_bps" aria-label="Sort by edge">Edge bps</th><th class="num" data-sort="capacity_usd" aria-label="Sort by capacity">Capacity</th><th>Status</th>
         </tr></thead>
-        <tbody id="strategies"><tr><td colspan="6" class="empty">No strategy has reported yet.</td></tr></tbody>
+        <tbody id="strategies"><tr><td colspan="6" class="empty"><div class="strategy-empty"><strong>No live strategy snapshots yet</strong><span>The board fills after a strategy lane gets its first market read. Custom runs need <code>lst-carry</code> and/or <code>solana-atomic</code> enabled.</span></div></td></tr></tbody>
       </table>
     </div>
     <p class="note">Returns and capacity are estimates at observation time. Unknown costs stay unknown; no row represents a fill.</p>
@@ -570,10 +578,10 @@ section[data-panel] { animation: section-in .3s cubic-bezier(.2,.7,.25,1) both; 
     <div class="scroll" style="max-height: 460px; margin-top:10px">
       <table>
         <thead><tr>
-          <th>Observed</th><th>Lane</th><th>Market</th><th>Buy on</th><th>Sell on</th><th>Structure</th>
-          <th class="num">Size</th><th class="num">Gross edge</th><th class="num">Gross bps</th><th class="num">Net estimate</th><th class="num">Feed age</th>
+          <th>Observed</th><th>Lane</th><th>Market</th><th>Buy on</th><th>Sell on</th><th>Structure</th><th>Agent gate</th>
+          <th class="num">Size</th><th class="num">Gross edge</th><th class="num">Gross bps</th><th class="num">Modeled net</th><th class="num">Source age</th>
         </tr></thead>
-        <tbody id="signals"><tr><td colspan="11" class="empty">No signals yet. Quiet usually means no edge above costs, not a fault; check venue health above.</td></tr></tbody>
+        <tbody id="signals"><tr><td colspan="12" class="empty">No signals yet. Quiet usually means no edge above costs, not a fault; check venue health above.</td></tr></tbody>
       </table>
     </div>
     <h2>Routes this session</h2>
@@ -586,6 +594,22 @@ section[data-panel] { animation: section-in .3s cubic-bezier(.2,.7,.25,1) both; 
         <tbody id="routes"><tr><td colspan="10" class="empty">Nothing recorded yet.</td></tr></tbody>
       </table>
     </div>
+  </section>
+
+  <!-- Paper ledger -->
+  <section id="panel-paper" role="tabpanel" aria-labelledby="tab-paper" tabindex="0" data-panel="paper" hidden>
+    <div class="section-head"><div><p class="eyebrow">Independent leg accounting</p><h2>Paper ledger</h2><p>Route observations seed candidate records. Simulated fills are reported per leg, so partial hedges remain visible; funding is only accepted for perpetual legs.</p></div><span class="mode-tag">No orders sent</span></div>
+    <div class="cards" id="paper-summary"></div>
+    <section class="panel" aria-labelledby="paper-positions-title">
+      <div class="panel-head"><div><p class="eyebrow">Newest candidates first</p><h3 id="paper-positions-title">Two-leg positions</h3></div><span class="panel-count" id="paper-count">Loading ledger…</span></div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Observed</th><th>Market / route</th><th>Buy leg</th><th>Sell leg</th><th class="num">Unmatched base</th><th class="num">Gross edge</th><th class="num">Net estimate</th><th>Fill fees</th><th>Funding</th><th class="num">Entry cashflow</th></tr></thead>
+          <tbody id="paper-trades"><tr><td colspan="10" class="empty">Loading paper records…</td></tr></tbody>
+        </table>
+      </div>
+      <p class="note">A candidate is not a fill. Report partial paper fills through the <code>paper</code> API scope or MCP tools. Unknown fees remain unknown. Entry cashflow excludes close marks and is not P&amp;L; spot/spot routes have no funding.</p>
+    </section>
   </section>
 
   <!-- Connect -->
@@ -617,6 +641,7 @@ section[data-panel] { animation: section-in .3s cubic-bezier(.2,.7,.25,1) both; 
     <button type="button" class="command-option" data-view="lst"><span>LST venues</span><small>↵</small></button>
     <button type="button" class="command-option" data-view="chain"><span>Robinhood Chain</span><small>↵</small></button>
     <button type="button" class="command-option" data-view="signals"><span>Live signals</span><small>↵</small></button>
+    <button type="button" class="command-option" data-view="paper"><span>Paper ledger</span><small>↵</small></button>
     <button type="button" class="command-option" data-view="dryruns"><span>Dry runs</span><small>↵</small></button>
     <button type="button" class="command-option" data-view="connect"><span>Connect wallet & API</span><small>↵</small></button>
   </div>
@@ -711,6 +736,17 @@ const duration = (ms) => {
   if (n < 60_000) return `${(n / 1000).toFixed(1)} s`;
   return `${(n / 60_000).toFixed(1)} min`;
 };
+const sourceAge = (signal) => {
+  if (signal.max_data_age_ms != null) return duration(signal.max_data_age_ms);
+  if (signal.lane === "solana_atomic" && signal.detail?.state_age_slots != null) return `${fmt(signal.detail.state_age_slots, 0)} slots`;
+  return "Unknown";
+};
+const sourceAgeTitle = (signal) => {
+  if (signal.max_data_age_ms != null) return "Maximum source quote age when observed";
+  if (signal.lane === "solana_atomic") return "Source age is tracked in slots, not milliseconds";
+  if (signal.lane === "rh_stocks") return `Exchange source timestamp unavailable; quote fetch took ${fmt(signal.detail?.quote_fetch_duration_ms, 0)} ms`;
+  return "Source quote age unavailable";
+};
 const fmt = (value, digits = 4) => {
   if (value == null || (typeof value === "string" && value.trim() === "")) return "—";
   const n = Number(value);
@@ -732,7 +768,7 @@ const venueName = (value) => VENUE[value] || humanize(value);
 
 // ---- navigation ----
 const loaded = new Set();
-const PAGE_LABELS = { overview: "Overview", strategies: "Strategies", lst: "LST venues", chain: "Robinhood Chain", dryruns: "Dry runs", signals: "Live signals", connect: "Connect" };
+const PAGE_LABELS = { overview: "Overview", strategies: "Strategies", lst: "LST venues", chain: "Robinhood Chain", dryruns: "Dry runs", signals: "Live signals", paper: "Paper ledger", connect: "Connect" };
 function show(view) {
   document.querySelectorAll(".main-nav [role='tab']").forEach((b) => {
     const selected = b.dataset.view === view;
@@ -744,7 +780,7 @@ function show(view) {
   document.title = `${PAGE_LABELS[view] || "Overview"} · Arb Radar`;
   if ($("command-dialog").open) $("command-dialog").close();
   try { history.replaceState(null, "", `#${view}`); } catch { /* sandboxed */ }
-  if (!loaded.has(view)) { loaded.add(view); ({ lst: loadVenues, chain: refreshChain, dryruns: refreshDryRuns, connect: loadConnect }[view] || (() => {}))(); }
+  if (!loaded.has(view)) { loaded.add(view); ({ lst: loadVenues, chain: refreshChain, dryruns: refreshDryRuns, paper: refreshPaper, connect: loadConnect }[view] || (() => {}))(); }
 }
 document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => show(b.dataset.view)));
 const commandDialog = $("command-dialog");
@@ -868,6 +904,10 @@ function strategyRow(s, index) {
     <td><span class="status-pill">${esc(s.status)}</span></td></tr>`;
 }
 
+function strategyEmptyRow() {
+  return '<tr><td colspan="6" class="empty"><div class="strategy-empty"><strong>No live strategy snapshots yet</strong><span>The board fills after a strategy lane gets its first market read. Custom runs need <code>lst-carry</code> and/or <code>solana-atomic</code> enabled.</span></div></td></tr>';
+}
+
 function renderStrategies() {
   const needle = $("strategy-filter").value.trim().toLowerCase();
   const value = (s) => (sortKey === "name" || sortKey === "kind" ? String(s[sortKey] ?? "") : s[sortKey] == null ? null : Number(s[sortKey]));
@@ -881,7 +921,7 @@ function renderStrategies() {
       return sortDesc ? -order : order;
     });
   $("strategies").innerHTML = visible.length ? visible.map((s) => strategyRow(s, strategies.indexOf(s))).join("")
-    : '<tr><td colspan="6" class="empty">No strategy matches.</td></tr>';
+    : strategies.length ? '<tr><td colspan="6" class="empty">No strategy matches.</td></tr>' : strategyEmptyRow();
   $("strategy-count").textContent = `${visible.length} of ${strategies.length} snapshots`;
   document.querySelectorAll("#strategy-table th[data-sort]").forEach((th) => {
     if (th.dataset.sort === sortKey) th.setAttribute("aria-sort", sortDesc ? "descending" : "ascending");
@@ -902,7 +942,7 @@ function renderOverview() {
   $("best").innerHTML = [
     card("Loaded signal reads", fmt(rows.length, 0), "Most recent observations", newest ? `Newest read ${timeAgo(newest.observed_at_unix_ms)} · newest first` : "Waiting for the first route observation"),
     card("Largest gross edge", bestEdge ? signed(bestEdge.gross_edge_bps, 1, " bps") : "—", bestEdge ? bestEdge.market : "No route read yet", bestEdge ? `${laneName(bestEdge.lane)} · before costs` : "Gross edge appears when a route is observed"),
-    card("Costed reads", `${fmt(costed, 0)} / ${fmt(rows.length, 0)}`, "Net edge estimate available", rows.length ? `${fmt(rows.length - costed, 0)} observations still have unknown costs` : "No cost estimates loaded yet"),
+    card("Modeled net reads", `${fmt(costed, 0)} / ${fmt(rows.length, 0)}`, "Configured cost estimate available", rows.length ? `${fmt(rows.length - costed, 0)} observations have incomplete cost inputs` : "No cost estimates loaded yet"),
     card("Strategy snapshots", fmt(strategies.length, 0), "Reported by strategy lanes", strategies.length ? "Open Strategies for inputs and risk notes" : "No strategy lane has reported a snapshot"),
   ].join("");
 }
@@ -917,10 +957,10 @@ function renderOverviewTape() {
       : `<span class="edge-value">${signed(s.net_edge_quote, 4)} ${symbol}</span><span class="edge-sub">estimated after costs</span>`;
     return `<tr>
       <td><span class="route-market">${esc(s.market)}</span><span class="route-venues">${esc(venueName(s.buy_venue))} → ${esc(venueName(s.sell_venue))}</span></td>
-      <td>${badge(s.settlement)}<span class="route-venues">${esc(laneName(s.lane))}</span></td>
+      <td>${badge(s.settlement)}${agentGate(s)}<span class="route-venues">${esc(laneName(s.lane))}</span></td>
       <td class="num"><span class="edge-value">${fmt(s.gross_edge_quote)} ${symbol}</span><span class="edge-sub">${fmt(s.gross_edge_bps, 1)} bps gross</span></td>
       <td class="num">${net}</td>
-      <td class="num" title="Observed ${esc(new Date(s.observed_at_unix_ms).toLocaleString())}">${duration(s.max_data_age_ms)}</td>
+      <td class="num" title="${esc(sourceAgeTitle(s))}">${sourceAge(s)}</td>
     </tr>`;
   }).join("") : '<tr><td colspan="5" class="empty">No route observations yet. Check feed health above; a quiet tape can mean no edge cleared costs.</td></tr>';
   renderOverviewCharts();
@@ -1151,22 +1191,75 @@ async function refreshDryRuns() {
   } catch { /* status line reports reachability */ }
 }
 
+// ---- paper ledger ----
+function renderPaper() {
+  const trades = paperTrades;
+  const fills = trades.filter((trade) => trade.buy_leg.fills.length + trade.sell_leg.fills.length > 0).length;
+  const partial = trades.filter((trade) => trade.fill_status === "partial_or_unbalanced" || trade.fill_status === "both_legs_filled_unbalanced").length;
+  const unmatched = trades.filter((trade) => Number(trade.unmatched_base) !== 0).length;
+  const unknownFees = trades.filter((trade) => (trade.buy_leg.fills.length || trade.sell_leg.fills.length) && (trade.buy_leg.fees_quote == null || trade.sell_leg.fees_quote == null)).length;
+  const stat = (label, value, detail) => `<div class="card"><div class="k">${label}</div><div class="v">${value}</div><div class="d">${detail}</div></div>`;
+  $("paper-summary").innerHTML = stat("Candidates", fmt(trades.length, 0), "Observed two-leg routes") +
+    stat("With paper fills", fmt(fills, 0), "Reported simulated events") +
+    stat("Unmatched exposure", fmt(unmatched, 0), "Trades with buy/sell size drift") +
+    stat("Fill fee gaps", fmt(unknownFees, 0), "Trades with fills and an unknown fee");
+  $("paper-count").textContent = `${trades.length} candidates · ${partial} partial or unbalanced`;
+  $("paper-trades").innerHTML = trades.length ? trades.map((trade) => {
+    const legCell = (leg) => `<strong>${esc(venueName(leg.venue))}</strong><small>${esc(leg.fill_status)} · ${fmt(leg.filled_base)} / ${fmt(leg.target_base)} ${esc(trade.market.split("_")[0])}</small><small>fees ${leg.fees_quote == null ? "unknown" : `${fmt(leg.fees_quote, 4)} ${esc(trade.quote_symbol)}`}</small>`;
+    const funding = trade.funding_status === "not_applicable" ? "N/A · spot/spot" : `<strong>${trade.funding_cashflow_quote == null ? "No cashflow reported" : `${signed(trade.funding_cashflow_quote, 4)} ${esc(trade.quote_symbol)} reported`}</strong><small>${trade.projected_funding_per_hour_quote == null ? "current rate unavailable" : `current-rate projection ${signed(trade.projected_funding_per_hour_quote, 4)} ${esc(trade.quote_symbol)}/h`}</small>`;
+    const entry = trade.entry_cashflow_quote == null ? "Unknown" : `${signed(trade.entry_cashflow_quote, 4)} ${esc(trade.quote_symbol)}`;
+    const edge = `${signed(trade.quoted_gross_edge_quote, 4)} ${esc(trade.quote_symbol)} gross`;
+    return `<tr><td title="${esc(new Date(trade.observed_at_unix_ms).toLocaleString())}">${time(trade.observed_at_unix_ms)}</td>
+      <td><strong>${esc(trade.market)}</strong><small>${esc(trade.lane)} · ${esc(trade.fill_status.replaceAll("_", " "))}</small></td>
+      <td>${legCell(trade.buy_leg)}</td><td>${legCell(trade.sell_leg)}</td>
+      <td class="num">${signed(trade.unmatched_base, 6)} ${esc(trade.market.split("_")[0])}</td>
+      <td class="num">${edge}</td><td class="num">${trade.quoted_net_edge_quote == null ? "Unknown" : `${signed(trade.quoted_net_edge_quote, 4)} ${esc(trade.quote_symbol)}`}</td>
+      <td>${trade.buy_leg.fills.length + trade.sell_leg.fills.length === 0 ? "Awaiting fills" : trade.buy_leg.fees_quote == null || trade.sell_leg.fees_quote == null ? "Unknown" : "Known on both legs"}</td>
+      <td title="${esc(trade.funding_status)}">${funding}</td><td class="num">${entry}<small>not P&amp;L</small></td></tr>`;
+  }).join("") : '<tr><td colspan="10" class="empty">No two-leg candidates yet. New route observations appear here as unfilled paper records.</td></tr>';
+}
+let paperTrades = [];
+async function refreshPaper() {
+  try {
+    const response = await api("/v1/paper/trades?limit=200");
+    paperTrades = response.trades || [];
+    renderPaper();
+  } catch (error) {
+    $("paper-trades").innerHTML = `<tr><td colspan="10" class="empty">Paper ledger unavailable: ${esc(error.message)}</td></tr>`;
+  }
+}
+
 // ---- live signals ----
 function signalRow(s, fresh) {
+  const assessment = s.agent_assessment;
   return `<tr${fresh ? ' class="flash"' : ""}>
     <td title="${esc(new Date(s.observed_at_unix_ms).toLocaleString())}">${timeAgo(s.observed_at_unix_ms)}</td><td>${esc(laneName(s.lane))}</td><td>${esc(s.market)}</td>
     <td>${esc(venueName(s.buy_venue))}</td><td>${esc(venueName(s.sell_venue))}</td><td>${badge(s.settlement)}</td>
+    <td>${agentGate(s)}</td>
     <td class="num">${fmt(s.base_size)}</td>
     <td class="num">${fmt(s.gross_edge_quote)} ${esc(s.quote_symbol)}</td>
     <td class="num">${fmt(s.gross_edge_bps, 1)}</td>
-    <td class="num" title="${esc(s.status)}">${s.net_edge_quote == null ? "Unknown" : `${signed(s.net_edge_quote, 4)} ${esc(s.quote_symbol)}`}</td>
-    <td class="num" title="Maximum source age when observed">${duration(s.max_data_age_ms)}</td></tr>`;
+    <td class="num" title="${esc([s.status, assessment?.reason, ...(assessment?.limitations || [])].filter(Boolean).join(" · "))}">${s.net_edge_quote == null ? "Unknown" : `${signed(s.net_edge_quote, 4)} ${esc(s.quote_symbol)}`}</td>
+    <td class="num" title="${esc(sourceAgeTitle(s))}">${sourceAge(s)}</td></tr>`;
+}
+function agentGate(signal) {
+  const action = signal.agent_assessment?.action;
+  const labels = {
+    do_not_trade: "No go",
+    refresh_and_simulate: "Refresh + simulate",
+    manual_two_leg_review: "Two-leg review",
+    basis_hedge_review: "Basis review",
+  };
+  const label = labels[action] || "Unassessed";
+  const reason = signal.agent_assessment?.reason || "Historical signal without an agent assessment";
+  const css = labels[action] ? `gate-${action}` : "gate-unassessed";
+  return `<span class="status-pill ${css}" title="${esc(reason)}">${label}</span>`;
 }
 function renderSignals(freshKey) {
   const visible = rows.filter((s) => !lane || s.lane === lane);
   $("signals").innerHTML = visible.length
     ? visible.map((s, i) => signalRow(s, i === 0 && s.route_key === freshKey)).join("")
-    : '<tr><td colspan="11" class="empty">No signals for this lane yet.</td></tr>';
+    : '<tr><td colspan="12" class="empty">No signals for this lane yet.</td></tr>';
   renderOverviewTape();
   renderOverview();
 }
@@ -1200,6 +1293,10 @@ async function loadConnect() {
     `curl -H "Authorization: Bearer <your key>" ${origin}/v1/lsts\n` +
     `curl -H "Authorization: Bearer <your key>" "${origin}/v1/stake-routes?vote=<vote-account>&account_sol=10"\n` +
     `curl -X POST -H "Authorization: Bearer <your key>" -H "Content-Type: application/json" ${origin}/v1/lst-routes/build -d '{"lst":"JitoSOL","direction":"premium","dex_pool":"<pool-address>","sol_in_lamports":1000000000,"min_profit_lamports":20000,"owner":"<solana-wallet>"}'\n` +
+    `curl -H "Authorization: Bearer <read key>" ${origin}/v1/paper/trades\n` +
+    `curl -X POST -H "Authorization: Bearer <paper-scope key>" -H "Content-Type: application/json" ${origin}/v1/paper/fills -d '{"trade_id":"<candidate-id>","leg_id":"buy","quantity_base":"0.25","price_quote":"150","fee_quote":null,"source":"paper-simulator"}'\n` +
+    `# Funding cashflow is signed: positive received, negative paid; spot legs reject funding.\n` +
+    `curl -X POST -H "Authorization: Bearer <paper-scope key>" -H "Content-Type: application/json" ${origin}/v1/paper/funding -d '{"trade_id":"<perpetual-candidate-id>","leg_id":"sell","cashflow_quote":"0.12","funding_rate":"0.0001","source":"paper-simulator"}'\n` +
     `curl -H "Authorization: Bearer <your key>" ${origin}/v1/chain/stocks/flow?hours=1`;
   try {
     const probe = await fetch("/v1/access/challenge", { method: "POST", headers: { "content-type": "application/json" },
@@ -1247,6 +1344,7 @@ function refreshAll() { refreshStatus(); refreshStrategies(); refreshRoutes(); }
   setInterval(refreshRoutes, 10000);
   setInterval(renderOverviewCharts, 30000);
   setInterval(() => { if (loaded.has("dryruns")) refreshDryRuns(); }, 15000);
+  setInterval(() => { if (loaded.has("paper")) refreshPaper(); }, 10000);
   setInterval(() => { if (loaded.has("chain")) refreshChain(); }, 30000);
   subscribe("/v1/stream", {
     signal: (signal) => {

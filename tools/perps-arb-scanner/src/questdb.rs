@@ -113,11 +113,13 @@ pub fn signal_line(signal: &Signal) -> Option<String> {
         ("sell_proceeds", float(&signal.sell_proceeds_quote)),
         ("gross_edge", float(&signal.gross_edge_quote)),
         ("gross_edge_bps", float(&signal.gross_edge_bps)),
-        (
-            "max_data_age_ms",
-            Field::Int(i64::try_from(signal.max_data_age_ms).unwrap_or(i64::MAX)),
-        ),
     ];
+    if let Some(max_data_age_ms) = signal.max_data_age_ms {
+        fields.push((
+            "max_data_age_ms",
+            Field::Int(i64::try_from(max_data_age_ms).unwrap_or(i64::MAX)),
+        ));
+    }
     if let Some(net) = &signal.net_edge_quote {
         fields.push(("net_edge", float(net)));
     }

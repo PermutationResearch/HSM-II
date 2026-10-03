@@ -374,6 +374,10 @@ pub struct RouteEdge {
     pub sell_proceeds: Decimal,
     pub gross: Decimal,
     pub gross_bps: Decimal,
+    /// Sum of configured taker fees on the perp legs; unknown if any used perp fee is unset.
+    pub modeled_perp_fees: Option<Decimal>,
+    /// Configured Robinhood Chain gas; zero for perp↔perp routes, unknown if a pool leg has no gas input.
+    pub modeled_rh_gas: Option<Decimal>,
     pub net: Option<Decimal>,
 }
 
@@ -436,6 +440,8 @@ fn evaluate(
                     sell_proceeds,
                     gross,
                     gross_bps,
+                    modeled_perp_fees: fees,
+                    modeled_rh_gas: gas,
                     net,
                 },
                 json!({"buy_leg": buy.detail, "sell_leg": sell.detail}),
@@ -475,7 +481,8 @@ struct TickData {
     hyperliquid: HashMap<String, PerpBook>,
     backpack: HashMap<String, PerpBook>,
     reference: HashMap<String, Value>,
-    data_age_ms: u64,
+    /// Quote request elapsed time, not source-market age.
+    fetch_duration_ms: u64,
     /// `event` for a log-driven re-quote, otherwise the full-refresh reason.
     trigger: &'static str,
 }
@@ -883,7 +890,7 @@ impl StockLane {
             hyperliquid,
             backpack,
             reference: self.reference.clone(),
-            data_age_ms: started.elapsed().as_millis() as u64,
+            fetch_duration_ms: started.elapsed().as_millis() as u64,
             trigger,
         })
     }
@@ -1092,14 +1099,27 @@ impl StockLane {
             gross_edge_bps: edge.gross_bps.normalize().to_string(),
             net_edge_quote: edge.net.map(money),
             status: status.to_owned(),
-            max_data_age_ms: tick.data_age_ms,
+            // Exchange book payloads have no source timestamp in this adapter;
+            // fetch duration is recorded in detail, not presented as quote age.
+            max_data_age_ms: None,
+            agent_assessment: None,
             detail: json!({
                 "token": asset.token.to_string(),
                 "token_multiplier": asset.multiplier.normalize().to_string(),
                 "rh_block": tick.block,
                 "rh_trigger": tick.trigger,
+                "quote_fetch_duration_ms": tick.fetch_duration_ms,
+                "quote_source_age_ms": null,
+                "quote_source_timestamps_available": false,
                 "robinhood_reference_token_bid_ask": tick.reference.get(&asset.symbol),
                 "assumption": "USDG, USDC and USD treated as 1:1",
+                "economics": {
+                    "gross_edge_scope": "quoted proceeds minus quoted buy cost; Uniswap swap fees are already included in quoter outputs",
+                    "perp_taker_fees_usd": edge.modeled_perp_fees.map(money),
+                    "perp_taker_fee_scope": "one-way entry fees only; future perp close fees and funding cashflows are excluded",
+                    "robinhood_chain_gas_usd": edge.modeled_rh_gas.map(money),
+                    "net_edge_scope": "gross edge less modeled perp taker fees and configured Robinhood Chain gas",
+                },
                 "legs": legs_detail,
                 "pool_health": pool_health_detail,
                 "risks": pool_risks,

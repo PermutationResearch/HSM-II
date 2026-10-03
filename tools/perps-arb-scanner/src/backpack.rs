@@ -212,7 +212,8 @@ pub fn parse_depth_update(message: &Value, base_decimals: u8) -> Result<(String,
         .ok_or_else(|| anyhow::anyhow!("depth event has no market symbol"))?;
     let first_update_id = required_u64(data, &["U", "firstUpdateId", "first_update_id"])?;
     let last_update_id = required_u64(data, &["u", "lastUpdateId", "last_update_id"])?;
-    let event_time_us = required_u64(data, &["E", "eventTime", "event_time"])?;
+    let event_time_us =
+        normalize_event_time_us(required_u64(data, &["E", "eventTime", "event_time"])?)?;
     let bids = data
         .get("bids")
         .or_else(|| data.get("b"))
@@ -315,6 +316,25 @@ fn required_u64(value: &Value, names: &[&str]) -> Result<u64> {
         .ok_or_else(|| anyhow::anyhow!("depth field {} is not an unsigned integer", names[0]))
 }
 
+/// Backpack depth events use millisecond timestamps, while other supported
+/// payload spellings can already be in microseconds (or nanoseconds).
+fn normalize_event_time_us(timestamp: u64) -> Result<u64> {
+    match timestamp {
+        // Nanoseconds since the Unix epoch.
+        value if value >= 100_000_000_000_000_000 => Ok(value / 1_000),
+        // Microseconds since the Unix epoch.
+        value if value >= 100_000_000_000_000 => Ok(value),
+        // Milliseconds since the Unix epoch.
+        value if value >= 100_000_000_000 => value
+            .checked_mul(1_000)
+            .context("depth event timestamp overflows microseconds"),
+        // Seconds since the Unix epoch.
+        value => value
+            .checked_mul(1_000_000)
+            .context("depth event timestamp overflows microseconds"),
+    }
+}
+
 fn parse_levels(value: &Value, base_decimals: u8) -> Result<Vec<Level>> {
     let rows = value
         .as_array()
@@ -365,5 +385,44 @@ fn apply_levels(side: &mut BTreeMap<Decimal, u64>, levels: Vec<Level>) {
         } else {
             side.insert(level.price, level.base_amount_raw);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{normalize_event_time_us, parse_depth_update};
+    use serde_json::json;
+
+    #[test]
+    fn backpack_millisecond_event_time_is_normalized_to_microseconds() {
+        let event_time_ms = 1_800_000_000_123_u64;
+        let message = json!({
+            "stream": "depth.SOL_USDC",
+            "data": {
+                "E": event_time_ms,
+                "U": 10,
+                "u": 11,
+                "b": [["150", "1"]],
+                "a": [["151", "1"]]
+            }
+        });
+
+        let (_, update) = parse_depth_update(&message, 9).unwrap();
+
+        assert_eq!(update.event_time_us, event_time_ms * 1_000);
+    }
+
+    #[test]
+    fn event_time_normalization_preserves_microseconds_and_converts_nanoseconds() {
+        let event_time_us = 1_800_000_000_123_456_u64;
+
+        assert_eq!(
+            normalize_event_time_us(event_time_us).unwrap(),
+            event_time_us
+        );
+        assert_eq!(
+            normalize_event_time_us(event_time_us * 1_000).unwrap(),
+            event_time_us
+        );
     }
 }

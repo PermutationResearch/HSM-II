@@ -351,7 +351,7 @@ fn default_rpc_url() -> String {
     std::env::var("SOLANA_RPC_URL")
         .ok()
         .filter(|url| !url.trim().is_empty())
-        .unwrap_or_else(|| "https://solana-rpc.publicnode.com".to_owned())
+        .unwrap_or_else(|| "https://api.mainnet-beta.solana.com".to_owned())
 }
 
 fn default_ws_url() -> String {

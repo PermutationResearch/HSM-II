@@ -8,6 +8,7 @@ use crate::{
 use anyhow::{Context, Result};
 use rust_decimal::{prelude::ToPrimitive, Decimal, RoundingStrategy};
 use serde::Serialize;
+use serde_json::json;
 use std::{
     str::FromStr,
     sync::Arc,
@@ -33,7 +34,7 @@ pub struct Opportunity {
     pub priority_fee_quote: Option<String>,
     pub tip_quote: Option<String>,
     pub safety_buffer_quote: Option<String>,
-    pub edge_after_known_fees_and_costs_quote: String,
+    pub edge_after_known_costs_and_safety_quote: String,
     pub net_profit_quote: Option<String>,
     pub break_even_backpack_taker_fee_bps: Option<String>,
     pub profitability_status: String,
@@ -85,19 +86,28 @@ pub fn scan_market(
         market.quote_decimals,
     )?
     .unwrap_or_default();
-    let known_chain_cost = [network_cost, priority_cost, tip_cost, safety_cost]
+    let known_cost_and_safety = [network_cost, priority_cost, tip_cost, safety_cost]
         .into_iter()
         .flatten()
         .try_fold(0_u64, u64::checked_add)
         .context("configured quote-denominated costs overflow")?;
-    let total_chain_cost = if [network_cost, priority_cost, tip_cost, safety_cost]
+    let total_cost_and_safety = if [network_cost, priority_cost, tip_cost, safety_cost]
         .into_iter()
         .all(|cost| cost.is_some())
     {
-        Some(known_chain_cost)
+        Some(known_cost_and_safety)
     } else {
         None
     };
+    let transaction_costs = [network_cost, priority_cost, tip_cost]
+        .into_iter()
+        .flatten()
+        .try_fold(0_u64, u64::checked_add)
+        .context("configured transaction costs overflow")?;
+    let transaction_costs = [network_cost, priority_cost, tip_cost]
+        .into_iter()
+        .all(|cost| cost.is_some())
+        .then_some(transaction_costs);
     let mut opportunities = Vec::new();
 
     for pool in pools {
@@ -190,8 +200,9 @@ pub fn scan_market(
                 cex_quote,
                 dex_is_buy,
                 taker_fee_bps,
-                known_chain_cost,
-                total_chain_cost,
+                known_cost_and_safety,
+                total_cost_and_safety,
+                transaction_costs,
                 network_cost,
                 priority_cost,
                 tip_cost,
@@ -238,6 +249,18 @@ impl Opportunity {
         } else {
             (gross / buy_cost_value * Decimal::from(10_000)).round_dp(2)
         };
+        let mut detail = serde_json::to_value(self).context("serializing opportunity detail")?;
+        detail["economics"] = json!({
+            "gross_edge_definition": "quoted Backpack proceeds minus quoted DLMM input or proceeds; DLMM pool/protocol swap fees are already reflected in the exact-input/exact-output quote",
+            "net_edge_definition": "gross edge less configured Backpack taker fee and configured Solana network, priority, and tip costs",
+            "safety_buffer_quote_is_direct_cost": false,
+            "safety_buffer_role": "required headroom for route selection; excluded from net_profit_quote",
+            "excluded_costs": [
+                "future close or unwind fees on either venue",
+                "future Backpack↔Solana inventory rebalance or withdrawal costs",
+                "inventory opportunity cost and independent-leg partial-fill risk"
+            ],
+        });
         Ok(Signal {
             observed_at_unix_ms: self.observed_at_unix_ms,
             lane: LANE.to_owned(),
@@ -254,13 +277,33 @@ impl Opportunity {
             gross_edge_bps: gross_bps.normalize().to_string(),
             net_edge_quote: self.net_profit_quote.clone(),
             status: self.profitability_status.clone(),
-            max_data_age_ms: self.backpack_book_age_ms.max(self.solana_state_age_ms),
-            detail: serde_json::to_value(self).context("serializing opportunity detail")?,
+            max_data_age_ms: Some(self.backpack_book_age_ms.max(self.solana_state_age_ms)),
+            agent_assessment: None,
+            detail,
         })
     }
 }
 
 pub const LANE: &str = "solana_cex_dex";
+
+fn clears_cost_and_safety_hurdle(
+    gross_edge: i128,
+    known_cost_and_safety: u64,
+    cex_fee: Option<u64>,
+    minimum_profit: u64,
+) -> bool {
+    let remaining =
+        gross_edge - i128::from(known_cost_and_safety) - i128::from(cex_fee.unwrap_or_default());
+    remaining > 0 && remaining >= i128::from(minimum_profit)
+}
+
+fn net_after_modeled_costs(
+    gross_edge: i128,
+    cex_fee: Option<u64>,
+    transaction_costs: Option<u64>,
+) -> Option<i128> {
+    Some(gross_edge - i128::from(cex_fee?) - i128::from(transaction_costs?))
+}
 
 fn short_address(address: &str) -> String {
     if address.len() > 10 {
@@ -280,8 +323,9 @@ fn make_candidate(
     cex_quote_raw: u64,
     dex_is_buy: bool,
     taker_fee_bps: Option<Decimal>,
-    known_chain_cost: u64,
-    total_chain_cost: Option<u64>,
+    known_cost_and_safety: u64,
+    total_cost_and_safety: Option<u64>,
+    transaction_costs: Option<u64>,
     network_cost: Option<u64>,
     priority_cost: Option<u64>,
     tip_cost: Option<u64>,
@@ -300,14 +344,14 @@ fn make_candidate(
     } else {
         i128::from(pool_quote.amount) - i128::from(cex_quote_raw)
     };
-    let profit_after_known_costs =
-        gross_edge - i128::from(known_chain_cost) - i128::from(cex_fee.unwrap_or_default());
-    if profit_after_known_costs <= 0 || profit_after_known_costs < i128::from(minimum_profit) {
+    let profit_after_known_costs_and_safety =
+        gross_edge - i128::from(known_cost_and_safety) - i128::from(cex_fee.unwrap_or_default());
+    if !clears_cost_and_safety_hurdle(gross_edge, known_cost_and_safety, cex_fee, minimum_profit) {
         return Ok(None);
     }
-    let net_profit = total_chain_cost
-        .zip(cex_fee)
-        .map(|(chain_cost, cex_fee)| gross_edge - i128::from(cex_fee) - i128::from(chain_cost));
+    // The safety buffer is a required headroom, not an expense. Keep it in
+    // candidate gating, but do not subtract it from the reported net profit.
+    let net_profit = net_after_modeled_costs(gross_edge, cex_fee, transaction_costs);
     if net_profit.is_some_and(|profit| profit <= 0 || profit < i128::from(minimum_profit)) {
         return Ok(None);
     }
@@ -339,8 +383,8 @@ fn make_candidate(
         "{}:{}:{}:{}:{:?}:{:?}",
         book_update_id, pool.rpc_slot, cex_quote_raw, pool_quote.amount, cex_fee, net_profit
     );
-    let break_even_fee = total_chain_cost.and_then(|chain_cost| {
-        let margin = gross_edge - i128::from(chain_cost);
+    let break_even_fee = total_cost_and_safety.and_then(|cost_and_safety| {
+        let margin = gross_edge - i128::from(cost_and_safety);
         if margin <= 0 {
             return None;
         }
@@ -380,9 +424,9 @@ fn make_candidate(
         priority_fee_quote: priority.map(|cost| cost.normalize().to_string()),
         tip_quote: tip.map(|cost| cost.normalize().to_string()),
         safety_buffer_quote: safety.map(|cost| cost.normalize().to_string()),
-        edge_after_known_fees_and_costs_quote: from_raw_amount(
-            u64::try_from(profit_after_known_costs)
-                .context("profit after known costs does not fit quote token amount")?,
+        edge_after_known_costs_and_safety_quote: from_raw_amount(
+            u64::try_from(profit_after_known_costs_and_safety)
+                .context("profit after known costs and safety does not fit quote token amount")?,
             market.quote_decimals,
         )
         .normalize()
@@ -471,4 +515,40 @@ fn optional_cost_in_quote_raw(amount: Option<&str>, quote_decimals: u8) -> Resul
     amount
         .map(|amount| cost_in_quote_raw(amount, quote_decimals))
         .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safety_buffer_is_a_hurdle_not_a_paid_cost() {
+        let gross = 1_000_i128;
+        let cex_fee = Some(50);
+        let transaction_costs = Some(100);
+        let known_cost_and_safety = 100 + 200;
+
+        assert!(clears_cost_and_safety_hurdle(
+            gross,
+            known_cost_and_safety,
+            cex_fee,
+            0,
+        ));
+        assert_eq!(
+            net_after_modeled_costs(gross, cex_fee, transaction_costs),
+            Some(850),
+            "known fees produce a net even when no safety buffer is configured"
+        );
+        assert!(!clears_cost_and_safety_hurdle(
+            gross,
+            known_cost_and_safety,
+            cex_fee,
+            700,
+        ));
+        assert_eq!(
+            net_after_modeled_costs(gross, cex_fee, None),
+            None,
+            "incomplete paid-cost inputs never yield a net estimate"
+        );
+    }
 }

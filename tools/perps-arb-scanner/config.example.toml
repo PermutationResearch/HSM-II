@@ -10,9 +10,9 @@ ws_url = "wss://ws.backpack.exchange"
 depth_limit = 1000
 
 [solana]
-# Defaults to the free, rate-limited https://solana-rpc.publicnode.com endpoint.
+# Defaults to the free, rate-limited https://api.mainnet-beta.solana.com endpoint.
 # Override with SOLANA_RPC_URL or set rpc_url explicitly.
-# rpc_url = "https://solana-rpc.publicnode.com"
+# rpc_url = "https://api.mainnet-beta.solana.com"
 state_poll_ms = 2000
 state_max_age_ms = 5000
 bin_arrays_per_direction = 8

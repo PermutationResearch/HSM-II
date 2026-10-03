@@ -1,6 +1,6 @@
 # Arb Radar (`perps-arb-scanner`)
 
-A self-hosted, read-only strategy engine and data product. It prices arbitrage, carry and market-making strategies from live data with exact venue math, records every input for deterministic replay, streams analytics to QuestDB, and serves one **unified strategy board** to people (dashboard), systems (versioned REST + SSE) and agents (MCP). It never signs, submits or holds trading keys.
+A self-hosted market-intelligence and paper-ledger product. It prices arbitrage, carry and market-making strategies from live data with exact venue math, records inputs for deterministic replay, streams analytics to QuestDB, and serves one **unified strategy board** to people (dashboard), systems (versioned REST + SSE) and agents (MCP). Paper records can accept simulated fill and funding events; the service never signs, submits or holds trading keys.
 
 | Lane (`--lanes`) | What it does | Route types |
 |---|---|---|
@@ -22,7 +22,13 @@ Every venue's quote math is verified exact against Jupiter's router on live pool
 
 Requires Rust 1.90+. Run these from the repository root; the binary builds into the repo's shared `target/`.
 
+Without `--lanes`, the CLI starts the same read-only lanes as the deploy bundle: LST carry, Robinhood Chain stocks, Solana atomic routes, and Backpack↔Meteora. Hyperliquid market making stays opt-in because its strategy snapshots come from a simulated paper model.
+
 ```sh
+# Full read-only dashboard and strategy slate
+cargo run --manifest-path tools/perps-arb-scanner/Cargo.toml -- \
+  --listen 127.0.0.1:8787
+
 # Robinhood Chain stocks + dashboard, recording every signal
 cargo run --manifest-path tools/perps-arb-scanner/Cargo.toml -- \
   --lanes stocks --listen 127.0.0.1:8787 --record-dir data/arb-radar --quiet
@@ -37,14 +43,18 @@ cargo run --manifest-path tools/perps-arb-scanner/Cargo.toml -- report data/arb-
 
 Set `size_search` on a Solana market to also evaluate the edge-maximizing size in a range for each pool and direction. The search scans a log-spaced grid, then refines with golden-section search, because edge curves over bins and book levels can have several local peaks. Those signals are tagged `size_source: "searched"`. With no config file, built-in defaults apply. The Solana lane scans SOL/USDC. The stocks lane scans AAPL, NVDA, TSLA, and SPY at 1 and 10 tokens every 15 s against the public Robinhood Chain RPC. Copy `config.example.toml` to `tools/perps-arb-scanner/config.toml`, or pass `--config`, to change markets, sizes, fees, and costs. Environment overrides: `SOLANA_RPC_URL`, `ROBINHOOD_RPC_URL`.
 
+The `solana` Backpack↔Meteora lane is read-only. Docker enables it by default and persists its signal observations under `/app/data/signals`; these are quote snapshots, not simulated fills. Set the verified account-specific `[backpack].taker_fee_bps` and all applicable `[costs]` values to get a net estimate. Until then, net profit remains unknown and the scanner shows only gross edge and break-even fee data. It never submits either leg.
+
 `--listen` without `--api-keys` binds loopback only (local development, no auth). Any non-loopback bind requires an API keys file; see [Product API](#product-api-institutions-and-agents).
 
 ## Solana atomic lane, WAL, replay, QuestDB
 
-`--lanes solana-atomic` prices one pair (default SOL/USDC) across Meteora DLMM, Pump AMM, Raydium CPMM, Raydium CLMM and Orca Whirlpool pools, using exact per-venue quote math. Each venue is verified against Jupiter's router with `verify-quotes --venue <venue>`. The lane finds the best buy pool, sell pool and trade size for every pool pair. Each route is labelled `atomic` and carries a submit decision:
+`--lanes solana-atomic` prices one pair (default SOL/USDC) across Meteora DLMM, Pump AMM, Raydium CPMM, Raydium CLMM and Orca Whirlpool pools, using exact per-venue quote math. Each venue is verified against Jupiter's router with `verify-quotes --venue <venue>`. The lane finds the best buy pool, sell pool and trade size for every pool pair. Each route is labelled `atomic` and carries a candidate gate:
 
 - **skip** if the state is stale, or the edge is at or below transaction fee + tip + safety margin;
-- **submit** otherwise, with the on-chain `min_profit` set to fee + tip, never zero.
+- **eligible for simulation** otherwise, with the on-chain `min_profit` set to fee + tip, never zero. No transaction is signed or submitted.
+
+The `net_edge_quote` value uses the configured transaction fee and the conservative default Helius Sender dual-route tip floor (1,000,000 lamports), or the policy's larger edge-based tip. The Helius SWQoS-only 5,000-lamport floor is not assumed because the generated Sender request does not opt into SWQoS-only routing. Known negative net values remain visible on skipped routes; `null` means a required cost could not be valued. Pool quotes already include each swap's fee and price impact.
 
 The lane never signs or sends transactions. With `[solana_atomic.exec_dry_run]` it builds and simulates them; see [Dry-run execution](#dry-run-execution-profit-guard).
 
@@ -70,7 +80,7 @@ perps-arb-scanner replay --wal-dir data/wal --verify
 -- where does tick latency go?
 SELECT pair, avg(load_us)/1000 load_ms, avg(route_us)/1000 route_ms, max(routes) FROM atomic_ticks SAMPLE BY 1m;
 -- which pool pairs produce edges, and how often would they clear costs?
-SELECT buy_venue, sell_venue, count(), max(gross_edge_bps), sum(CASE WHEN net_edge IS NOT NULL THEN 1 ELSE 0 END) submit_worthy
+SELECT buy_venue, sell_venue, count(), max(gross_edge_bps), sum(CASE WHEN net_edge IS NOT NULL THEN 1 ELSE 0 END) known_costs
 FROM signals WHERE lane = 'solana_atomic' GROUP BY buy_venue, sell_venue;
 ```
 
@@ -275,9 +285,20 @@ Every read that feeds a decision goes through the sequencer (global sequence num
 | `GET /api/status` | Mode, signal count, recording path, per-venue health, disclaimer |
 | `GET /api/signals?limit=&lane=` | Recent signals, newest first (in-memory, last 10,000) |
 | `GET /api/report` | Route summary over the in-memory history |
+| `GET /v1/paper/trades?limit=` | Candidate ledger with independent buy/sell fills, unmatched exposure, fee confidence and funding status |
+| `POST /v1/paper/fills` | Append a reported simulated partial fill to one leg; requires the `paper` scope |
+| `POST /v1/paper/funding` | Append a signed reported funding cashflow to a perpetual leg; requires the `paper` scope |
 | `GET /api/stream` | Server-sent events: `signal` per new signal, `lagged` if a client fell behind |
 
 Every signal carries `buy_venue`, `sell_venue`, `settlement`, `base_size`, `buy_cost_quote`, `sell_proceeds_quote`, `gross_edge_quote`, `gross_edge_bps`, `net_edge_quote`, `status`, and a lane-specific `detail` holding every input used. `net_edge_quote` is `null` whenever a fee or cost input is unknown; unknowns are never treated as zero.
+
+### Paper ledger
+
+Every non-atomic two-leg signal creates an **observed candidate**, not a fill. A simulator or operator reports each partial fill independently with `POST /v1/paper/fills` (or the MCP `record_paper_fill` tool). The ledger aggregates filled size and average price per leg, prevents either leg from exceeding its target, and exposes the signed unmatched base amount. Omitting `fee_quote` keeps entry cashflow unknown instead of assuming a free fill.
+
+Funding reports use signed cashflows (`positive = received`, `negative = paid`) through `POST /v1/paper/funding` or MCP `record_paper_funding`. Spot/spot routes such as Backpack↔Meteora show funding as not applicable; only legs identified as perpetual accept funding. The ledger does not calculate a close mark, so `entry_cashflow_quote` is not realized P&L and `mark_to_market_pnl_quote` remains unknown. Candidate snapshots and paper events persist in `paper-trades.jsonl` under `--record-dir`.
+
+The REST write routes require an API key with `paper` scope, for example `perps-arb-scanner api-key --id paper-sim --scopes read,paper`. MCP paper tools require the normal `mcp` scope and only write local ledger records. Neither interface builds, signs, or submits orders.
 
 ## Robinhood Chain stock lane: how it prices
 

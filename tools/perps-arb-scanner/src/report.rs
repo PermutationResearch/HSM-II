@@ -195,7 +195,8 @@ mod tests {
             gross_edge_bps: bps.to_owned(),
             net_edge_quote: None,
             status: "indicative".to_owned(),
-            max_data_age_ms: 0,
+            max_data_age_ms: None,
+            agent_assessment: None,
             detail: serde_json::Value::Null,
         }
     }
