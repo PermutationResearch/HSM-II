@@ -21,7 +21,7 @@ list or passing a narrow suite does not establish release completion.
 - [ ] R5 — Replace container unpublished-schema overrides with verified
   published migration provenance. An immutable image boots and upgrades in
   actual production posture without development exceptions.
-- [ ] R6 — Reconcile reason-code, runtime-composition, receipt, and tenant
+- [x] R6 — Reconcile reason-code, runtime-composition, receipt, and tenant
   inventories against the final candidate. Fix verifier coverage rather than
   merely adjusting baselines; generate tenant inventory from isolated schema.
 - [ ] R7 — Complete the supported local and remote terminal/omp daily-driver
@@ -410,3 +410,44 @@ from about 5.2 GiB to 694 MiB; the command was interrupted (exit 130) below the
 link guard. No SQLx test ran, and no shared Cargo artifacts were cleaned. R1
 remains open pending a compiler result and the isolated PostgreSQL behavior
 test.
+
+### Continuation evidence — R6 closed against HEAD — 2026-10-03
+
+The tenant inventory was regenerated from an isolated five-role lane, not
+from a working database: `scripts/company-os-release-lane-provision.sh`
+created `hsm_tenant_inventory_lane` on the throwaway 5499 cluster (after
+applying the documented administrator grant of the four VCS/review-ledger
+roles to `hsm_company_migration_owner`), and `hsm_console --migrate-only`
+applied all 478 migrations from empty under role separation (0 failed,
+head `20261003010000`). The committed inventory now records 473 scoped
+tables (206 enforced, 68 forced, 264 structural_only, 3 derived) and
+`--check` matches the lane; inventory tests pass 7/7.
+
+The mutation-auth gate had three central-guard-only routes and one stale
+evidence string. Source review showed each route has tighter-than-central
+authority the scanner does not model: the governed OMP `capability-actions`
+`events`/`finish` handlers re-verify the signed run-capability grant in
+their tenant transaction after the SCOPE_TASKS and task locks (and the
+transport middleware already admits the grant on those exact paths), and
+`human-access/cli-grants` verifies the device-signed request and locks the
+active membership. They are now classified `specialized_auth` with handler
+evidence; the gate reports 0 review-required, 0 classification errors and 0
+central-guard-only, and its 27 tests pass, including the 25 fail-closed
+mutations. The receipt ratchet moved 293 -> 294 only for the new
+`group-turns` route, which writes its receipt in-transaction (missing 0).
+Re-check these inventories when R9 freezes the candidate.
+
+Live-database drift found while comparing (not repaired; operator decision):
+the shared `hsm_company_os` holds two tables no `main` migration creates,
+`company_artifact_manifests` (60 rows) and `company_native_sidecar_records`
+(5 rows), both without RLS and referenced only from the
+`codex/authority-boundaries-rest` worktree; and `hsm_company_readonly` lacks
+the `SELECT` the migrations grant on `company_pilot_manual_baselines` and
+`company_pilot_metric_snapshots`.
+
+Root Rust tests: `scripts/cargo-reliable.sh` no longer refuses test builds
+below 24 GiB; a watchdog on the target and checkout volumes stops the
+whole cargo process group at 1.5 GiB. The first root lib test build on the
+LaCie reached one compile error in R4's test (`ApprovalDecisionBody` lacked
+`Clone`), now fixed; the rerun is in progress.
+
