@@ -28,18 +28,19 @@ reports an error after writing the profile.
 
 ## Governed work
 
-`companyos chat` attaches a terminal prompt to Zeron's governed OMP ACP engine.
-Zeron admits the run through the Company OS host and the broker launches OMP
-with a private, grant limited MCP profile and native action guard. This command
-is a terminal projection of the engine; it does not yet launch OMP's own TUI.
-The user-facing reply must not be treated as evidence of a host turn receipt.
+`companyos chat` admits a terminal run through the Company OS host, then opens
+the installed OMP TUI in the current directory. The broker gives OMP a private,
+grant limited MCP profile and native action guard. `companyos chat --prompt TEXT`
+runs one noninteractive turn; `companyos tui` remains the Zeron terminal
+projection.
 
 Each governed MCP callback sends its signed run grant to the host's
 `capability-actions/authorize` route before the tool handler runs and settles
-the exact action afterward. The host checks the live run, tenant, principal,
-tool ceiling, expiry, and grant issuance. It records allowed, denied, approval,
-and settlement events in the governance ledger. The local JSONL audit remains
-a summary input for Zeron's turn receipt, not the authority for the tool call.
+the exact action afterward. Ordinary API requests made by that callback also
+carry the signed grant and allowed action ID. The host checks scope, expiry,
+company, run status, grant issuance, revocation, and the matching unsettled
+action receipt before dispatch. Model steps and linked tool results are written
+to the run execution ledger. The local JSONL audit remains supplementary.
 A manual `omp` session through `companyos connect omp` remains read only and
 does not create an accountable run.
 

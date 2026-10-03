@@ -78,16 +78,18 @@ success. Skill selection remains advisory and does not grant tool authority.
 
 ## Terminal chat with OMP
 
-From this checkout, `./company-os tui` verifies the current CLI session and
-company through the host, installs the read-only Company OS MCP profile for
-OMP, and opens its interactive terminal chat. The machine-local `companyos`
-shortcut can point to this command so bare `companyos` works in Tern. Use
-`./company-os login --company ID` only when the CLI session has lapsed;
-the browser is the one-time authorization step, not the chat surface.
+From this checkout, `./company-os chat` opens the installed OMP TUI in the
+current directory after the host admits a signed, company-bound run. The
+machine-local `companyos` shortcut can point to this command for use in Tern.
+Use `./company-os login --company ID` when the CLI session lapses; the browser
+is only the authorization handshake. `./company-os chat --prompt TEXT` runs one
+turn and exits. The terminal run records model, tool, approval, denial, and
+settlement evidence in the host ledger.
 
-The OMP profile can read Company OS data. OMP turns do not currently produce
-the governed run receipts of desktop AgentChat. Use a host-admitted run for
-Company OS mutations. `./company-os desktop` remains the explicit Zeron path.
+`./company-os connect omp` installs a read-only MCP profile for manual OMP
+sessions. A bare `omp` session using that profile is not a governed Company OS
+run. `./company-os tui` remains the Zeron terminal projection, and
+`./company-os desktop` opens Zeron itself.
 
 ## Lifecycle and advanced flags
 
