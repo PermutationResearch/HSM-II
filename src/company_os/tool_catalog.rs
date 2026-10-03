@@ -1,11 +1,11 @@
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -16,6 +16,132 @@ use super::no_db;
 
 mod reconciliation;
 use super::verify_company;
+
+async fn verified_worker_lease_assertion(
+    pool: &sqlx::PgPool,
+    headers: &HeaderMap,
+    company_id: Uuid,
+) -> Result<Option<super::run_capability_grant::WorkerLeaseAssertion>, (StatusCode, Json<Value>)> {
+    let Some(encoded) = headers
+        .get("x-hsm-worker-lease")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"system clock is before Unix epoch"})),
+            )
+        })?
+        .as_secs() as i64;
+    let claims = super::run_capability_grant::verify_worker_lease_assertion_from_environment(
+        encoded, now,
+    )
+    .map_err(|_| {
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"worker lease assertion is invalid or expired","code":"worker_lease_assertion_invalid"})),
+        )
+    })?;
+    if !super::run_capability_grant::worker_lease_assertion_matches_company(&claims, company_id) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(
+                json!({"error":"worker lease assertion belongs to another company","code":"worker_lease_owner_mismatch"}),
+            ),
+        ));
+    }
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db_err("worker lease assertion fence", error))?;
+    let active: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM public.company_worker_environment_leases lease
+               JOIN public.agent_runs_stored run
+                 ON run.company_id=lease.company_id AND run.id=lease.run_id
+              WHERE lease.company_id=$1 AND lease.company_agent_id=$2
+                AND lease.task_id=$3 AND lease.run_id=$4
+                AND lease.dispatch_generation=$5 AND lease.lease_id=$6
+                AND lease.state='active' AND run.company_agent_id=$2
+                AND run.task_id=$3 AND run.status='running'
+                AND run.meta->>'dispatch_generation'=$5::text
+           )"#,
+    )
+    .bind(claims.company_id)
+    .bind(claims.company_agent_id)
+    .bind(claims.task_id)
+    .bind(claims.run_id)
+    .bind(claims.dispatch_generation)
+    .bind(claims.lease_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| db_err("worker lease assertion fence", error))?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("worker lease assertion fence commit", error))?;
+    if !active {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(
+                json!({"error":"worker lease assertion is no longer active","code":"worker_lease_inactive"}),
+            ),
+        ));
+    }
+    Ok(Some(claims))
+}
+
+async fn worker_lease_tool_granted(
+    pool: &sqlx::PgPool,
+    claims: &super::run_capability_grant::WorkerLeaseAssertion,
+    tool_key: &str,
+) -> Result<bool, (StatusCode, Json<Value>)> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, claims.company_id)
+        .await
+        .map_err(|error| db_err("worker lease tool grant", error))?;
+    let allowed: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1
+                 FROM public.company_worker_environment_leases lease
+                 JOIN public.company_worker_environment_lease_tool_grants grant_row
+                   ON grant_row.company_id=lease.company_id AND grant_row.lease_id=lease.lease_id
+                 JOIN public.agent_runs_stored run
+                   ON run.company_id=lease.company_id AND run.id=lease.run_id
+                WHERE lease.company_id=$1 AND lease.company_agent_id=$2
+                  AND lease.task_id=$3 AND lease.run_id=$4
+                  AND lease.dispatch_generation=$5 AND lease.lease_id=$6
+                  AND lease.state='active' AND grant_row.tool_key=$7
+                  AND run.company_agent_id=$2 AND run.task_id=$3 AND run.status='running'
+                  AND run.meta->>'dispatch_generation'=$5::text
+           )"#,
+    )
+    .bind(claims.company_id)
+    .bind(claims.company_agent_id)
+    .bind(claims.task_id)
+    .bind(claims.run_id)
+    .bind(claims.dispatch_generation)
+    .bind(claims.lease_id)
+    .bind(tool_key)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| db_err("worker lease tool grant", error))?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("worker lease tool grant commit", error))?;
+    Ok(allowed)
+}
+
+fn worker_lease_catalog_entry_allowed(
+    is_executor_tool: bool,
+    has_worker_lease: bool,
+    grant_active: bool,
+) -> bool {
+    !is_executor_tool || !has_worker_lease || grant_active
+}
 
 pub(crate) async fn require_governed_principal(
     pool: &sqlx::PgPool,
@@ -35,8 +161,8 @@ pub(crate) async fn require_governed_principal(
                 tracing::warn!(%company_id, %error, "governed principal refusal rollback failed");
             }
             if refusal.0.is_client_error() {
-                let actor = refusal.1 .0["actor"].as_str().unwrap_or("unknown");
-                let reason_code = refusal.1 .0["code"]
+                let actor = refusal.1.0["actor"].as_str().unwrap_or("unknown");
+                let reason_code = refusal.1.0["code"]
                     .as_str()
                     .unwrap_or("governed_principal_required");
                 let write = sqlx::query(
@@ -1064,6 +1190,7 @@ async fn discover_tools(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    let worker_lease = verified_worker_lease_assertion(pool, &headers, company_id).await?;
     let limit = body.limit.unwrap_or(8).clamp(1, 40) as usize;
 
     let mut tx = pool.begin().await.map_err(|error| {
@@ -1102,7 +1229,31 @@ async fn discover_tools(
         )
     })?;
 
-    let mut scored: Vec<(i32, &ToolCatalogRow)> = rows
+    let mut visible_rows = Vec::with_capacity(rows.len());
+    for row in rows {
+        let is_executor = row
+            .meta
+            .0
+            .get("source_kind")
+            .and_then(Value::as_str)
+            .is_some_and(super::integration_executor::is_executor_source_kind);
+        if is_executor {
+            let grant_active = match worker_lease.as_ref() {
+                Some(claims) => worker_lease_tool_granted(pool, claims, &row.tool_key).await?,
+                None => false,
+            };
+            if !worker_lease_catalog_entry_allowed(
+                is_executor,
+                worker_lease.is_some(),
+                grant_active,
+            ) {
+                continue;
+            }
+        }
+        visible_rows.push(row);
+    }
+
+    let mut scored: Vec<(i32, &ToolCatalogRow)> = visible_rows
         .iter()
         .map(|r| {
             (
@@ -1148,6 +1299,7 @@ async fn describe_tool(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    let worker_lease = verified_worker_lease_assertion(pool, &headers, company_id).await?;
     let tk = sanitize_tool_key(&tool_key);
     let mut tx = pool
         .begin()
@@ -1196,7 +1348,7 @@ async fn describe_tool(
            WHERE company_id = $1 AND tool_key = $2 AND active = TRUE"#,
     )
     .bind(company_id)
-    .bind(tk)
+    .bind(&tk)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
@@ -1211,6 +1363,24 @@ async fn describe_tool(
             Json(json!({ "error": "tool not found" })),
         ));
     };
+    let is_executor = row
+        .meta
+        .0
+        .get("source_kind")
+        .and_then(Value::as_str)
+        .is_some_and(super::integration_executor::is_executor_source_kind);
+    if is_executor {
+        if let Some(claims) = worker_lease.as_ref() {
+            if !worker_lease_tool_granted(pool, claims, &tk).await? {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(
+                        json!({"error":"Executor tool is not admitted by this bot's active run lease","code":"executor_lease_grant_required"}),
+                    ),
+                ));
+            }
+        }
+    }
     let mut schema = row.schema.0;
     if row.meta.0.get("connection_source").and_then(Value::as_str) == Some("native_oauth") {
         let provider = row
@@ -1236,10 +1406,12 @@ async fn describe_tool(
         )
         .await
         .map_err(|error| db_err("describe tool account choices", error))?;
-        schema["properties"]["account_id"]["oneOf"] = json!(choices
-            .into_iter()
-            .map(|(id, label)| json!({"const":id,"title":label}))
-            .collect::<Vec<_>>());
+        schema["properties"]["account_id"]["oneOf"] = json!(
+            choices
+                .into_iter()
+                .map(|(id, label)| json!({"const":id,"title":label}))
+                .collect::<Vec<_>>()
+        );
     }
     tx.commit()
         .await
@@ -1457,6 +1629,7 @@ async fn call_tool_inner(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    let worker_lease = verified_worker_lease_assertion(pool, &headers, company_id).await?;
     let (actor, governance) = admit_call_tool(&st, &headers, &admission, company_id).await?;
     let tk = sanitize_tool_key(&tool_key);
     // A tool discovered from a registered MCP server is not runnable because a
@@ -1503,6 +1676,11 @@ async fn call_tool_inner(
     if !flow.is_object() {
         flow = json!({ "caller_flow": flow });
     }
+    // This field is an in-process handoff from the verified HTTP assertion;
+    // discard any caller-supplied copy before conditionally inserting it.
+    flow.as_object_mut()
+        .expect("flow was normalized above")
+        .remove("_verified_worker_lease");
     flow["governance"] = governance.clone();
     if let Some(idempotency_key) = body
         .idempotency_key
@@ -1548,6 +1726,22 @@ async fn call_tool_inner(
         .unwrap_or("");
 
     if super::integration_executor::is_executor_source_kind(source_kind) && !dry_run {
+        if let Some(claims) = worker_lease.as_ref() {
+            if !worker_lease_tool_granted(pool, claims, &tk).await? {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(
+                        json!({"error":"Executor tool is not admitted by this bot's active run lease","code":"executor_lease_grant_required"}),
+                    ),
+                ));
+            }
+            flow["_verified_worker_lease"] = serde_json::to_value(claims).map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":error.to_string()})),
+                )
+            })?;
+        }
         flow["tool_governance"] = governance.clone();
         return super::integration_executor::execute_catalog_tool(
             pool,
@@ -2358,6 +2552,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn worker_lease_catalog_hides_executor_tools_without_a_grant() {
+        assert!(!worker_lease_catalog_entry_allowed(true, true, false));
+        assert!(worker_lease_catalog_entry_allowed(true, true, true));
+        assert!(worker_lease_catalog_entry_allowed(false, true, false));
+        assert!(worker_lease_catalog_entry_allowed(true, false, false));
+    }
+
+    #[test]
     fn natural_outlook_queries_discover_the_managed_mail_tools() {
         let score = tool_discovery_score(
             "find francine dery's current outlook thread",
@@ -2385,11 +2587,13 @@ mod tests {
         let (status, Json(error)) = normalize_supported_tool_source_kind(" GraphQL ").unwrap_err();
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(error["code"], "graphql_runtime_unsupported");
-        assert!(!error["supported_kinds"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|kind| kind == "graphql"));
+        assert!(
+            !error["supported_kinds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|kind| kind == "graphql")
+        );
     }
 
     #[test]
@@ -2513,7 +2717,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.0, StatusCode::FORBIDDEN);
         assert!(
-            error.1 .0["error"]
+            error.1.0["error"]
                 .as_str()
                 .unwrap_or_default()
                 .contains("delegation required"),
@@ -2563,9 +2767,9 @@ mod tests {
                 .await
                 .unwrap_err();
         assert_eq!(error.0, StatusCode::FORBIDDEN);
-        assert_eq!(error.1 .0["code"], "delegation_required");
+        assert_eq!(error.1.0["code"], "delegation_required");
         assert!(
-            error.1 .0["error"]
+            error.1.0["error"]
                 .as_str()
                 .unwrap_or_default()
                 .contains("delegation required"),
@@ -2797,9 +3001,9 @@ mod tests {
             "{:?}",
             pending.1
         );
-        assert_eq!(pending.1 .0["code"], "external_effect_approval_required");
+        assert_eq!(pending.1.0["code"], "external_effect_approval_required");
         assert_eq!(executions().await, 0, "no claim before a human decides");
-        let approval_key = pending.1 .0["approval_key"].as_str().unwrap().to_string();
+        let approval_key = pending.1.0["approval_key"].as_str().unwrap().to_string();
 
         let mut tx = pool.begin().await.unwrap();
         super::super::tool_call_approvals::decide_tool_call_approval_tx(
@@ -3249,7 +3453,7 @@ mod tests {
         .expect_err("a model-backed admin carries no approval-resume authority");
         assert_eq!(error.0, StatusCode::FORBIDDEN);
         assert_eq!(
-            error.1 .0["error"],
+            error.1.0["error"],
             "approval resume requires an authenticated owner or admin"
         );
 
@@ -3354,9 +3558,11 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(audit_args.0["note"], "[redacted]");
-        assert!(escrow
-            .as_deref()
-            .is_some_and(|value| value.starts_with("enc:v2:")));
+        assert!(
+            escrow
+                .as_deref()
+                .is_some_and(|value| value.starts_with("enc:v2:"))
+        );
         assert!(!escrow.unwrap().contains("paused_operand_secret"));
 
         let _ = resume_execution(

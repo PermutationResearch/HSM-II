@@ -33,7 +33,7 @@ pub mod asupersync_region;
 #[cfg(unix)]
 pub mod attended_session;
 mod run_capability_actions;
-mod run_capability_grant;
+pub(crate) mod run_capability_grant;
 pub(crate) mod run_untrusted_ingest;
 #[cfg(feature = "asupersync-runtime")]
 pub use hsm_asupersync_runtime_adapter as asupersync_runtime_adapter;
@@ -381,6 +381,7 @@ pub mod work_package_governance;
 pub mod work_packages;
 pub mod work_wake;
 pub mod worker_kill_switch;
+pub(crate) mod worker_environment_lease;
 pub mod worker_lane;
 pub mod worker_supervisor;
 mod workflow_authoring_preview;
@@ -392,6 +393,7 @@ mod workflow_frames;
 mod workflow_state;
 mod workspace_catalog;
 mod workspace_files;
+pub(crate) use workspace_catalog::decrypt_company_secret_stored_for;
 pub mod workspace_hashline;
 pub(crate) mod workspace_lease;
 pub mod workspace_publish_journal;
@@ -446,6 +448,7 @@ pub use http_api::{
     router, start_automation_worker, start_native_worker_reclaimer, start_oauth_refresh_worker,
 };
 pub(super) use http_goals::compute_goal_ancestry_tx;
+    start_worker_environment_lease_reconciler,
 pub(super) use http_helpers::{
     bad_request, db_err, no_db, not_found, tenant_context_db_err, verify_company,
 };

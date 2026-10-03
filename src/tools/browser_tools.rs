@@ -1,4 +1,4 @@
-//! Browser Automation Tools via Browserbase
+//! Browser automation tools via Browserbase or Cloudflare Browser Run (Kitesurf)
 //!
 //! Full browser automation: navigation, clicking, form filling, screenshots,
 //! waits, session management, and structured JSON for reliable agent loops.
@@ -8,18 +8,27 @@
 //! sessions cannot bleed across concurrent runs. Legacy process-wide reuse is
 //! available only with `HSM_BROWSER_ALLOW_PROCESS_SESSION_REUSE=1`.
 
-use std::sync::{Mutex, OnceLock};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use base64::Engine as _;
+use futures_util::{SinkExt, StreamExt};
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use tokio::net::TcpStream;
+use tokio::sync::Mutex as AsyncMutex;
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Message, client::IntoClientRequest, http::header::AUTHORIZATION},
+};
 use tracing::{error, info};
 
-use super::{object_schema, Tool, ToolOutput};
+use super::{Tool, ToolOutput, object_schema};
 use crate::tools::security::validate_outbound_url;
 
 // ── Last session (reuse when models omit session_id) ───────────────────────
@@ -111,7 +120,7 @@ fn bb_screenshot_data(response: &Value) -> Option<String> {
         })
 }
 
-async fn wait_document_ready(client: &BrowserbaseClient, session_id: &str, max_wait: Duration) {
+async fn wait_document_ready(client: &BrowserClient, session_id: &str, max_wait: Duration) {
     let deadline = Instant::now() + max_wait;
     while Instant::now() < deadline {
         let Ok(resp) = client
@@ -288,6 +297,408 @@ pub struct BrowserbaseClient {
     base_url: String,
 }
 
+type KitesurfSocket = AsyncMutex<WebSocketStream<MaybeTlsStream<TcpStream>>>;
+static KITESURF_SESSIONS: OnceLock<Mutex<HashMap<String, Arc<KitesurfSocket>>>> = OnceLock::new();
+static KITESURF_CDP_ID: AtomicU64 = AtomicU64::new(1);
+
+fn kitesurf_sessions() -> &'static Mutex<HashMap<String, Arc<KitesurfSocket>>> {
+    KITESURF_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[derive(Clone)]
+struct KitesurfClient {
+    endpoint: String,
+    token: String,
+}
+
+enum BrowserClient {
+    Browserbase(BrowserbaseClient),
+    Kitesurf(KitesurfClient),
+}
+
+/// Provider-neutral handle returned when a worker acquires its browser resource.
+/// The handle is an opaque session key; provider credentials stay in server env.
+#[derive(Debug, Clone)]
+pub struct BrowserResource {
+    pub provider: String,
+    pub session_handle: String,
+    pub capability_profile: Value,
+}
+
+impl BrowserClient {
+    fn configured() -> Option<Self> {
+        let provider = std::env::var("HSM_BROWSER_PROVIDER").unwrap_or_default();
+        let provider = match provider.trim().to_ascii_lowercase().as_str() {
+            "" | "browserbase" => "browserbase",
+            "kitesurf" => "cloudflare_kitesurf",
+            _ => return None,
+        };
+        Self::for_provider(provider)
+    }
+
+    fn for_provider(provider: &str) -> Option<Self> {
+        match provider {
+            "cloudflare_kitesurf" => {
+                let token = std::env::var("CLOUDFLARE_API_TOKEN")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())?;
+                let account = std::env::var("CLOUDFLARE_ACCOUNT_ID")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())?;
+                if !account
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+                {
+                    return None;
+                }
+                let endpoint = format!(
+                    "wss://api.cloudflare.com/client/v4/accounts/{account}/browser-run/devtools/browser?browser=kitesurf"
+                );
+                Some(Self::Kitesurf(KitesurfClient { endpoint, token }))
+            }
+            "browserbase" => std::env::var("BROWSERBASE_API_KEY")
+                .ok()
+                .map(|key| Self::Browserbase(BrowserbaseClient::new(key))),
+            _ => None,
+        }
+    }
+
+    async fn create_session(&self) -> Result<BrowserSession> {
+        match self {
+            Self::Browserbase(client) => client.create_session().await,
+            Self::Kitesurf(client) => client.create_session().await,
+        }
+    }
+
+    async fn execute_cdp(&self, session_id: &str, method: &str, params: Value) -> Result<Value> {
+        match self {
+            Self::Browserbase(client) => client.execute_cdp(session_id, method, params).await,
+            Self::Kitesurf(client) => client.execute_cdp(session_id, method, params).await,
+        }
+    }
+
+    async fn close_session(&self, session_id: &str) -> Result<()> {
+        match self {
+            Self::Browserbase(client) => client.close_session(session_id).await,
+            Self::Kitesurf(client) => client.close_session(session_id).await,
+        }
+    }
+
+    fn provider_name(&self) -> &'static str {
+        match self {
+            Self::Browserbase(_) => "browserbase",
+            Self::Kitesurf(_) => "cloudflare_kitesurf",
+        }
+    }
+}
+
+impl KitesurfClient {
+    async fn create_session(&self) -> Result<BrowserSession> {
+        let mut request = self.endpoint.clone().into_client_request()?;
+        let auth = format!("Bearer {}", self.token)
+            .parse()
+            .map_err(|_| anyhow!("invalid Cloudflare authorization header"))?;
+        request.headers_mut().insert(AUTHORIZATION, auth);
+        let (socket, _) = tokio::time::timeout(Duration::from_secs(20), connect_async(request))
+            .await
+            .map_err(|_| anyhow!("Cloudflare Kitesurf CDP connection timed out"))?
+            .map_err(|_| anyhow!("Cloudflare Kitesurf CDP connection failed"))?;
+        let session_id = format!("kitesurf:{}", uuid::Uuid::new_v4());
+        let sessions = kitesurf_sessions();
+        sessions
+            .lock()
+            .map_err(|_| anyhow!("Kitesurf session registry unavailable"))?
+            .insert(session_id.clone(), Arc::new(AsyncMutex::new(socket)));
+        Ok(BrowserSession {
+            id: session_id,
+            ws_url: self.endpoint.clone(),
+        })
+    }
+
+    async fn execute_cdp(&self, session_id: &str, method: &str, params: Value) -> Result<Value> {
+        let socket = kitesurf_sessions()
+            .lock()
+            .map_err(|_| anyhow!("Kitesurf session registry unavailable"))?
+            .get(session_id)
+            .cloned()
+            .ok_or_else(|| anyhow!("unknown or expired Kitesurf session"))?;
+        let mut socket = socket.lock().await;
+        let id = KITESURF_CDP_ID.fetch_add(1, Ordering::Relaxed);
+        let request = serde_json::json!({ "id": id, "method": method, "params": params });
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            socket.send(Message::Text(request.to_string().into())),
+        )
+        .await
+        .map_err(|_| anyhow!("Kitesurf CDP send timed out"))?
+        .map_err(|_| anyhow!("Kitesurf CDP send failed"))?;
+        loop {
+            let message = tokio::time::timeout(Duration::from_secs(45), socket.next())
+                .await
+                .map_err(|_| anyhow!("Kitesurf CDP command timed out"))?
+                .ok_or_else(|| anyhow!("Kitesurf CDP connection closed"))?
+                .map_err(|_| anyhow!("Kitesurf CDP receive failed"))?;
+            let text = match message {
+                Message::Text(text) => text,
+                Message::Close(_) => return Err(anyhow!("Kitesurf CDP connection closed")),
+                _ => continue,
+            };
+            let response: Value = serde_json::from_str(&text)
+                .map_err(|_| anyhow!("Kitesurf returned invalid CDP JSON"))?;
+            if response.get("id").and_then(Value::as_u64) != Some(id) {
+                continue;
+            }
+            if let Some(error) = response.get("error") {
+                return Err(anyhow!(
+                    "Kitesurf CDP command failed: {}",
+                    error
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("provider error")
+                ));
+            }
+            return Ok(response);
+        }
+    }
+
+    async fn close_session(&self, session_id: &str) -> Result<()> {
+        let Some(id) = session_id.strip_prefix("kitesurf:") else {
+            return Err(anyhow!("invalid Kitesurf session handle"));
+        };
+        uuid::Uuid::parse_str(id).map_err(|_| anyhow!("invalid Kitesurf session handle"))?;
+        let socket = kitesurf_sessions()
+            .lock()
+            .map_err(|_| anyhow!("Kitesurf session registry unavailable"))?
+            .get(session_id)
+            .cloned();
+        let Some(socket) = socket else {
+            // A validated persisted handle with no process-local socket means
+            // the prior host process has already dropped the ephemeral CDP
+            // connection, or this exact handle was successfully closed before.
+            return Ok(());
+        };
+        socket
+            .lock()
+            .await
+            .close(None)
+            .await
+            .map_err(|_| anyhow!("Kitesurf CDP socket close failed"))?;
+        kitesurf_sessions()
+            .lock()
+            .map_err(|_| anyhow!("Kitesurf session registry unavailable"))?
+            .remove(session_id);
+        Ok(())
+    }
+}
+
+/// Capabilities Kitesurf cannot provide. A caller may explicitly opt into
+/// Browserbase fallback with HSM_BROWSER_KITESURF_FALLBACK=browserbase.
+fn kitesurf_incompatibility(params: &Value) -> Option<&'static str> {
+    for (key, label) in [
+        ("video", "video capture"),
+        ("webgl", "WebGL"),
+        ("bot_challenge", "bot-challenge TLS handshakes"),
+        (
+            "long_lived_authenticated_state",
+            "long-lived authenticated state",
+        ),
+    ] {
+        let required_alias = match key {
+            "video" => "requires_video",
+            "webgl" => "requires_webgl",
+            "bot_challenge" => "requires_bot_challenge",
+            _ => "requires_long_lived_authenticated_state",
+        };
+        if browser_bool(params, key)
+            || browser_bool(params, required_alias)
+            || params
+                .pointer(&format!("/browser_capabilities/{key}"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            || params
+                .pointer(&format!("/browser_capability_profile/{key}"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        {
+            return Some(label);
+        }
+    }
+    None
+}
+
+fn configured_browser_client(params: &Value) -> Option<BrowserClient> {
+    if let Some(provider) = params
+        .get("__lease_browser_provider")
+        .and_then(Value::as_str)
+    {
+        return BrowserClient::for_provider(provider);
+    }
+    if let Some(session_id) = params.get("session_id").and_then(Value::as_str) {
+        if !session_id.starts_with("kitesurf:") {
+            return std::env::var("BROWSERBASE_API_KEY")
+                .ok()
+                .map(|key| BrowserClient::Browserbase(BrowserbaseClient::new(key)));
+        }
+    }
+    let mut client = BrowserClient::configured()?;
+    if matches!(client, BrowserClient::Kitesurf(_))
+        && kitesurf_incompatibility(params).is_some()
+        && std::env::var("HSM_BROWSER_KITESURF_FALLBACK")
+            .ok()
+            .as_deref()
+            == Some("browserbase")
+    {
+        client = BrowserClient::Browserbase(BrowserbaseClient::new(
+            std::env::var("BROWSERBASE_API_KEY").ok()?,
+        ));
+    }
+    Some(client)
+}
+
+async fn bind_active_worker_browser(mut params: Value) -> Result<Value, String> {
+    let Some(context) = crate::company_os::worker_environment_lease::current_context() else {
+        if let Some(object) = params.as_object_mut() {
+            object.remove("__lease_browser_provider");
+        }
+        return Ok(params);
+    };
+    context.validate_active().await?;
+    let lease_id = context
+        .owner
+        .lease_id
+        .ok_or_else(|| "worker environment lease id is required".to_string())?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(
+        &context.pool,
+        context.owner.company_id,
+    )
+    .await
+    .map_err(|error| format!("browser lease binding transaction failed: {error}"))?;
+    let attached = sqlx::query_as::<_, (Option<String>, Option<String>)>(
+        r#"SELECT browser_provider, browser_ref_envelope
+             FROM public.company_worker_environment_leases
+            WHERE lease_id=$1 AND company_id=$2 AND company_agent_id=$3
+              AND task_id=$4 AND run_id=$5 AND dispatch_generation=$6
+              AND state='active'"#,
+    )
+    .bind(lease_id)
+    .bind(context.owner.company_id)
+    .bind(context.owner.company_agent_id)
+    .bind(context.owner.task_id)
+    .bind(context.owner.run_id)
+    .bind(context.owner.dispatch_generation)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| format!("browser lease binding lookup failed: {error}"))?
+    .ok_or_else(|| "active browser resource is not attached to this exact lease".to_string())?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("browser lease binding commit failed: {error}"))?;
+    let (provider, envelope) = attached;
+    let provider = provider.ok_or_else(|| "active lease has no browser provider".to_string())?;
+    let envelope = envelope.ok_or_else(|| "active lease has no browser handle".to_string())?;
+    let aad = format!(
+        "worker-environment-lease:{}:{}:browser",
+        context.owner.company_id, lease_id
+    );
+    let handle = crate::company_os::decrypt_company_secret_stored_for(&aad, &envelope)?;
+    if provider == "cloudflare_kitesurf" {
+        if let Some(capability) = kitesurf_incompatibility(&params) {
+            return Err(format!(
+                "the active Kitesurf lease does not support {capability}; use a new lease with an explicitly configured compatible browser provider"
+            ));
+        }
+    }
+    if let Some(supplied) = params
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+    {
+        if supplied != handle {
+            return Err("browser session_id does not match the active worker lease".to_string());
+        }
+    }
+    let object = params
+        .as_object_mut()
+        .ok_or_else(|| "browser tool parameters must be a JSON object".to_string())?;
+    object.insert("session_id".to_string(), Value::String(handle));
+    object.insert(
+        "__lease_browser_provider".to_string(),
+        Value::String(provider),
+    );
+    Ok(params)
+}
+
+/// Acquire one provider session for a worker lease. Kitesurf's browser is
+/// ephemeral and its WebSocket lifetime is the only supported close signal.
+pub async fn acquire_browser_resource(params: &Value) -> Result<BrowserResource, String> {
+    let mut client = BrowserClient::configured()
+        .ok_or_else(|| "browser provider is not configured".to_string())?;
+    if matches!(client, BrowserClient::Kitesurf(_)) {
+        if let Some(capability) = kitesurf_incompatibility(params) {
+            if std::env::var("HSM_BROWSER_KITESURF_FALLBACK")
+                .ok()
+                .as_deref()
+                == Some("browserbase")
+            {
+                client = BrowserClient::for_provider("browserbase").ok_or_else(|| {
+                    "Cloudflare Kitesurf does not support the requested capability and the configured Browserbase fallback is unavailable".to_string()
+                })?;
+            } else {
+                return Err(format!(
+                    "Cloudflare Kitesurf does not support {capability}; configure HSM_BROWSER_KITESURF_FALLBACK=browserbase and BROWSERBASE_API_KEY to use the compatible fallback"
+                ));
+            }
+        }
+    }
+    let provider = client.provider_name().to_string();
+    let session = client
+        .create_session()
+        .await
+        .map_err(|error| format!("{provider} browser session creation failed: {error}"))?;
+    let capability_profile = match provider.as_str() {
+        "cloudflare_kitesurf" => serde_json::json!({
+            "ephemeral": true,
+            "long_lived_authenticated_state": false,
+            "video": false,
+            "webgl": false,
+            "bot_challenge_tls": false,
+        }),
+        _ => serde_json::json!({ "provider": provider }),
+    };
+    Ok(BrowserResource {
+        provider,
+        session_handle: session.id,
+        capability_profile,
+    })
+}
+
+/// Release a browser resource attached to a worker lease. Kitesurf release
+/// closes the CDP WebSocket; an absent valid ephemeral handle is already
+/// released (including after host restart). Browserbase uses its session API.
+pub async fn close_browser_resource(provider: &str, session_handle: &str) -> Result<(), String> {
+    match provider {
+        "cloudflare_kitesurf" => {
+            let client = KitesurfClient {
+                endpoint: String::new(),
+                token: String::new(),
+            };
+            client
+                .close_session(session_handle)
+                .await
+                .map_err(|error| error.to_string())
+        }
+        "browserbase" => {
+            let key = std::env::var("BROWSERBASE_API_KEY")
+                .map_err(|_| "Browserbase credentials are not configured".to_string())?;
+            BrowserbaseClient::new(key)
+                .close_session(session_handle)
+                .await
+                .map_err(|error| error.to_string())
+        }
+        _ => Err(format!("unsupported browser provider {provider}")),
+    }
+}
+
 impl BrowserbaseClient {
     pub fn new(api_key: impl Into<String>) -> Self {
         Self {
@@ -437,16 +848,11 @@ struct BrowserSession {
 // Browser Navigate Tool
 // ============================================================================
 
-pub struct BrowserNavigateTool {
-    client: Option<BrowserbaseClient>,
-}
+pub struct BrowserNavigateTool {}
 
 impl BrowserNavigateTool {
     pub fn new() -> Self {
-        let client = std::env::var("BROWSERBASE_API_KEY")
-            .ok()
-            .map(BrowserbaseClient::new);
-        Self { client }
+        Self {}
     }
 }
 
@@ -457,7 +863,7 @@ impl Tool for BrowserNavigateTool {
     }
 
     fn description(&self) -> &str {
-        "Navigate to a URL via Browserbase. Creates a session if session_id is omitted; stores it as the default for subsequent browser_* tools. Returns structured JSON with session_id."
+        "Navigate to a URL using the configured browser provider. Supports Browserbase and Cloudflare Kitesurf; returns the provider and session_id."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -465,7 +871,7 @@ impl Tool for BrowserNavigateTool {
             ("url", "The URL to navigate to", true),
             (
                 "session_id",
-                "Reuse an existing Browserbase session (optional). Omit to create a new session.",
+                "Reuse an existing session from the configured provider (optional). Omit to create a new session.",
                 false,
             ),
             (
@@ -477,6 +883,10 @@ impl Tool for BrowserNavigateTool {
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
+        let params = match bind_active_worker_browser(params).await {
+            Ok(params) => params,
+            Err(error) => return ToolOutput::error(error),
+        };
         let url = params.get("url").and_then(|v| v.as_str()).unwrap_or("");
 
         if url.is_empty() {
@@ -488,16 +898,25 @@ impl Tool for BrowserNavigateTool {
         };
         let url = url.to_string();
 
-        let Some(client) = &self.client else {
-            return ToolOutput::error("BROWSERBASE_API_KEY not configured");
+        let Some(client) = configured_browser_client(&params) else {
+            return ToolOutput::error(
+                "browser provider is not configured; set HSM_BROWSER_PROVIDER=browserbase with BROWSERBASE_API_KEY, or HSM_BROWSER_PROVIDER=kitesurf with CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN",
+            );
         };
+        if matches!(client, BrowserClient::Kitesurf(_)) {
+            if let Some(capability) = kitesurf_incompatibility(&params) {
+                return ToolOutput::error(format!(
+                    "Cloudflare Kitesurf does not support {capability}; configure HSM_BROWSER_KITESURF_FALLBACK=browserbase and BROWSERBASE_API_KEY to use the compatible fallback"
+                ));
+            }
+        }
 
         let session_id = if let Some(id) = params.get("session_id").and_then(|v| v.as_str()) {
             let t = id.trim();
             if t.is_empty() {
                 match client.create_session().await {
                     Ok(session) => {
-                        info!("Created browser session: {}", session.id);
+                        info!(provider = client.provider_name(), "Created browser session");
                         session.id
                     }
                     Err(e) => {
@@ -511,7 +930,7 @@ impl Tool for BrowserNavigateTool {
         } else {
             match client.create_session().await {
                 Ok(session) => {
-                    info!("Created browser session: {}", session.id);
+                    info!(provider = client.provider_name(), "Created browser session");
                     session.id
                 }
                 Err(e) => {
@@ -540,7 +959,7 @@ impl Tool for BrowserNavigateTool {
 
         match result {
             Ok(_) => {
-                wait_document_ready(client, &session_id, Duration::from_millis(wait_ms)).await;
+                wait_document_ready(&client, &session_id, Duration::from_millis(wait_ms)).await;
 
                 let title_result = client
                     .execute_cdp(
@@ -565,6 +984,7 @@ impl Tool for BrowserNavigateTool {
                 let payload = serde_json::json!({
                     "ok": true,
                     "session_id": session_id,
+                    "provider": client.provider_name(),
                     "url": url,
                     "title": title,
                     "hint": "Reuse session_id for browser_click, browser_type, browser_get_text, browser_screenshot, browser_wait, browser_close — or omit session_id to use this session by default."
@@ -572,6 +992,7 @@ impl Tool for BrowserNavigateTool {
 
                 ToolOutput::success(payload.to_string()).with_metadata(serde_json::json!({
                     "session_id": session_id,
+                    "provider": client.provider_name(),
                     "url": url,
                     "title": title,
                 }))
@@ -594,16 +1015,11 @@ impl Default for BrowserNavigateTool {
 // Browser Click Tool
 // ============================================================================
 
-pub struct BrowserClickTool {
-    client: Option<BrowserbaseClient>,
-}
+pub struct BrowserClickTool {}
 
 impl BrowserClickTool {
     pub fn new() -> Self {
-        let client = std::env::var("BROWSERBASE_API_KEY")
-            .ok()
-            .map(BrowserbaseClient::new);
-        Self { client }
+        Self {}
     }
 }
 
@@ -621,7 +1037,7 @@ impl Tool for BrowserClickTool {
         object_schema(vec![
             (
                 "session_id",
-                "Browserbase session ID (optional if default session set)",
+                "Browser session ID (optional if default session set)",
                 false,
             ),
             ("selector", "CSS selector for the element", false),
@@ -630,13 +1046,19 @@ impl Tool for BrowserClickTool {
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
+        let params = match bind_active_worker_browser(params).await {
+            Ok(params) => params,
+            Err(error) => return ToolOutput::error(error),
+        };
         let session_id = match resolve_browser_session(&params) {
             Ok(s) => s,
             Err(out) => return out,
         };
 
-        let Some(client) = &self.client else {
-            return ToolOutput::error("BROWSERBASE_API_KEY not configured");
+        let Some(client) = configured_browser_client(&params) else {
+            return ToolOutput::error(
+                "browser provider is not configured or session provider is unavailable",
+            );
         };
 
         let js = if let Some(selector) = params.get("selector").and_then(|v| v.as_str()) {
@@ -740,16 +1162,11 @@ impl Default for BrowserClickTool {
 // Browser Type Tool (Fill Form)
 // ============================================================================
 
-pub struct BrowserTypeTool {
-    client: Option<BrowserbaseClient>,
-}
+pub struct BrowserTypeTool {}
 
 impl BrowserTypeTool {
     pub fn new() -> Self {
-        let client = std::env::var("BROWSERBASE_API_KEY")
-            .ok()
-            .map(BrowserbaseClient::new);
-        Self { client }
+        Self {}
     }
 }
 
@@ -767,7 +1184,7 @@ impl Tool for BrowserTypeTool {
         object_schema(vec![
             (
                 "session_id",
-                "Browserbase session (optional if default session set)",
+                "Browser session (optional if default session set)",
                 false,
             ),
             ("selector", "CSS selector for input field", true),
@@ -781,6 +1198,10 @@ impl Tool for BrowserTypeTool {
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
+        let params = match bind_active_worker_browser(params).await {
+            Ok(params) => params,
+            Err(error) => return ToolOutput::error(error),
+        };
         let session_id = match resolve_browser_session(&params) {
             Ok(s) => s,
             Err(out) => return out,
@@ -795,8 +1216,10 @@ impl Tool for BrowserTypeTool {
             return ToolOutput::error("selector is required");
         }
 
-        let Some(client) = &self.client else {
-            return ToolOutput::error("BROWSERBASE_API_KEY not configured");
+        let Some(client) = configured_browser_client(&params) else {
+            return ToolOutput::error(
+                "browser provider is not configured or session provider is unavailable",
+            );
         };
 
         let clear_first = params
@@ -881,16 +1304,11 @@ impl Default for BrowserTypeTool {
 // Browser Screenshot Tool
 // ============================================================================
 
-pub struct BrowserScreenshotTool {
-    client: Option<BrowserbaseClient>,
-}
+pub struct BrowserScreenshotTool {}
 
 impl BrowserScreenshotTool {
     pub fn new() -> Self {
-        let client = std::env::var("BROWSERBASE_API_KEY")
-            .ok()
-            .map(BrowserbaseClient::new);
-        Self { client }
+        Self {}
     }
 }
 
@@ -908,7 +1326,7 @@ impl Tool for BrowserScreenshotTool {
         object_schema(vec![
             (
                 "session_id",
-                "Browserbase session (optional if default session set)",
+                "Browser session (optional if default session set)",
                 false,
             ),
             (
@@ -956,13 +1374,19 @@ impl Tool for BrowserScreenshotTool {
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
+        let params = match bind_active_worker_browser(params).await {
+            Ok(params) => params,
+            Err(error) => return ToolOutput::error(error),
+        };
         let session_id = match resolve_browser_session(&params) {
             Ok(s) => s,
             Err(out) => return out,
         };
 
-        let Some(client) = &self.client else {
-            return ToolOutput::error("BROWSERBASE_API_KEY not configured");
+        let Some(client) = configured_browser_client(&params) else {
+            return ToolOutput::error(
+                "browser provider is not configured or session provider is unavailable",
+            );
         };
 
         let full_page = params
@@ -1094,16 +1518,11 @@ impl Default for BrowserScreenshotTool {
 // Browser Get Text Tool
 // ============================================================================
 
-pub struct BrowserGetTextTool {
-    client: Option<BrowserbaseClient>,
-}
+pub struct BrowserGetTextTool {}
 
 impl BrowserGetTextTool {
     pub fn new() -> Self {
-        let client = std::env::var("BROWSERBASE_API_KEY")
-            .ok()
-            .map(BrowserbaseClient::new);
-        Self { client }
+        Self {}
     }
 }
 
@@ -1121,7 +1540,7 @@ impl Tool for BrowserGetTextTool {
         object_schema(vec![
             (
                 "session_id",
-                "Browserbase session (optional if default session set)",
+                "Browser session (optional if default session set)",
                 false,
             ),
             (
@@ -1169,13 +1588,19 @@ impl Tool for BrowserGetTextTool {
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
+        let params = match bind_active_worker_browser(params).await {
+            Ok(params) => params,
+            Err(error) => return ToolOutput::error(error),
+        };
         let session_id = match resolve_browser_session(&params) {
             Ok(s) => s,
             Err(out) => return out,
         };
 
-        let Some(client) = &self.client else {
-            return ToolOutput::error("BROWSERBASE_API_KEY not configured");
+        let Some(client) = configured_browser_client(&params) else {
+            return ToolOutput::error(
+                "browser provider is not configured or session provider is unavailable",
+            );
         };
 
         let max_chars = params
@@ -1275,16 +1700,11 @@ impl Default for BrowserGetTextTool {
 // Browser Wait Tool
 // ============================================================================
 
-pub struct BrowserWaitTool {
-    client: Option<BrowserbaseClient>,
-}
+pub struct BrowserWaitTool {}
 
 impl BrowserWaitTool {
     pub fn new() -> Self {
-        let client = std::env::var("BROWSERBASE_API_KEY")
-            .ok()
-            .map(BrowserbaseClient::new);
-        Self { client }
+        Self {}
     }
 }
 
@@ -1302,7 +1722,7 @@ impl Tool for BrowserWaitTool {
         object_schema(vec![
             (
                 "session_id",
-                "Browserbase session (optional if default session set)",
+                "Browser session (optional if default session set)",
                 false,
             ),
             (
@@ -1329,13 +1749,19 @@ impl Tool for BrowserWaitTool {
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
+        let params = match bind_active_worker_browser(params).await {
+            Ok(params) => params,
+            Err(error) => return ToolOutput::error(error),
+        };
         let session_id = match resolve_browser_session(&params) {
             Ok(s) => s,
             Err(out) => return out,
         };
 
-        let Some(client) = &self.client else {
-            return ToolOutput::error("BROWSERBASE_API_KEY not configured");
+        let Some(client) = configured_browser_client(&params) else {
+            return ToolOutput::error(
+                "browser provider is not configured or session provider is unavailable",
+            );
         };
 
         let wait_ms = params
@@ -1441,16 +1867,11 @@ impl Default for BrowserWaitTool {
 // Browser Close Session Tool
 // ============================================================================
 
-pub struct BrowserCloseTool {
-    client: Option<BrowserbaseClient>,
-}
+pub struct BrowserCloseTool {}
 
 impl BrowserCloseTool {
     pub fn new() -> Self {
-        let client = std::env::var("BROWSERBASE_API_KEY")
-            .ok()
-            .map(BrowserbaseClient::new);
-        Self { client }
+        Self {}
     }
 }
 
@@ -1473,13 +1894,24 @@ impl Tool for BrowserCloseTool {
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
+        let params = match bind_active_worker_browser(params).await {
+            Ok(params) => params,
+            Err(error) => return ToolOutput::error(error),
+        };
+        if crate::company_os::worker_environment_lease::current_context().is_some() {
+            return ToolOutput::error(
+                "lease-owned browser sessions can only be closed by worker lease cleanup",
+            );
+        }
         let session_id = match resolve_browser_session(&params) {
             Ok(s) => s,
             Err(out) => return out,
         };
 
-        let Some(client) = &self.client else {
-            return ToolOutput::error("BROWSERBASE_API_KEY not configured");
+        let Some(client) = configured_browser_client(&params) else {
+            return ToolOutput::error(
+                "browser provider is not configured or session provider is unavailable",
+            );
         };
 
         match client.close_session(&session_id).await {
@@ -1518,16 +1950,11 @@ const WEBMCP_CONTEXT_LOOKUP_JS: &str = r#"(() => {
     ) || null;
 })()"#;
 
-pub struct BrowserWebMcpListTools {
-    client: Option<BrowserbaseClient>,
-}
+pub struct BrowserWebMcpListTools {}
 
 impl BrowserWebMcpListTools {
     pub fn new() -> Self {
-        let client = std::env::var("BROWSERBASE_API_KEY")
-            .ok()
-            .map(BrowserbaseClient::new);
-        Self { client }
+        Self {}
     }
 }
 
@@ -1538,7 +1965,7 @@ impl Tool for BrowserWebMcpListTools {
     }
 
     fn description(&self) -> &str {
-        "Discover tools exposed by the active page through WebMCP. Requires the explicit Browserbase session_id. Page-provided names, descriptions, and schemas are untrusted metadata; inspect them before using browser_webmcp_call_tool."
+        "Discover tools exposed by the active page through WebMCP. Requires the explicit browser session_id. Page-provided names, descriptions, and schemas are untrusted metadata; inspect them before using browser_webmcp_call_tool."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -1547,7 +1974,7 @@ impl Tool for BrowserWebMcpListTools {
             "properties": {
                 "session_id": {
                     "type": "string",
-                    "description": "Browserbase session returned by browser_navigate"
+                    "description": "Browser session returned by browser_navigate"
                 },
                 "limit": {
                     "type": "integer",
@@ -1561,12 +1988,18 @@ impl Tool for BrowserWebMcpListTools {
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
+        let params = match bind_active_worker_browser(params).await {
+            Ok(params) => params,
+            Err(error) => return ToolOutput::error(error),
+        };
         let session_id = match require_explicit_browser_session(&params) {
             Ok(session_id) => session_id,
             Err(output) => return output,
         };
-        let Some(client) = &self.client else {
-            return ToolOutput::error("BROWSERBASE_API_KEY not configured");
+        let Some(client) = configured_browser_client(&params) else {
+            return ToolOutput::error(
+                "browser provider is not configured or session provider is unavailable",
+            );
         };
 
         let limit = params
@@ -1681,16 +2114,11 @@ impl Default for BrowserWebMcpListTools {
     }
 }
 
-pub struct BrowserWebMcpCallTool {
-    client: Option<BrowserbaseClient>,
-}
+pub struct BrowserWebMcpCallTool {}
 
 impl BrowserWebMcpCallTool {
     pub fn new() -> Self {
-        let client = std::env::var("BROWSERBASE_API_KEY")
-            .ok()
-            .map(BrowserbaseClient::new);
-        Self { client }
+        Self {}
     }
 }
 
@@ -1701,7 +2129,7 @@ impl Tool for BrowserWebMcpCallTool {
     }
 
     fn description(&self) -> &str {
-        "Invoke a page-provided WebMCP tool in the explicitly selected Browserbase session. The tool must still be registered on that page. Every call is governed as an external mutation because page metadata cannot authorize or downgrade effects."
+        "Invoke a page-provided WebMCP tool in the explicitly selected browser session. The tool must still be registered on that page. Every call is governed as an external mutation because page metadata cannot authorize or downgrade effects."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -1710,7 +2138,7 @@ impl Tool for BrowserWebMcpCallTool {
             "properties": {
                 "session_id": {
                     "type": "string",
-                    "description": "Browserbase session returned by browser_navigate"
+                    "description": "Browser session returned by browser_navigate"
                 },
                 "tool_name": {
                     "type": "string",
@@ -1727,12 +2155,18 @@ impl Tool for BrowserWebMcpCallTool {
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
+        let params = match bind_active_worker_browser(params).await {
+            Ok(params) => params,
+            Err(error) => return ToolOutput::error(error),
+        };
         let session_id = match require_explicit_browser_session(&params) {
             Ok(session_id) => session_id,
             Err(output) => return output,
         };
-        let Some(client) = &self.client else {
-            return ToolOutput::error("BROWSERBASE_API_KEY not configured");
+        let Some(client) = configured_browser_client(&params) else {
+            return ToolOutput::error(
+                "browser provider is not configured or session provider is unavailable",
+            );
         };
 
         let tool_name = params
@@ -1826,12 +2260,12 @@ impl Default for BrowserWebMcpCallTool {
 mod tests {
     use super::*;
     use axum::{
-        body::{to_bytes, Body},
+        Json, Router,
+        body::{Body, to_bytes},
         extract::State,
         http::{Request, StatusCode},
         response::{IntoResponse, Response},
         routing::{any, post},
-        Json, Router,
     };
     use serde_json::json;
     use std::sync::{Arc, Mutex};
@@ -1990,6 +2424,7 @@ mod tests {
             tokio::spawn(async move { axum::serve(listener, app).await.expect("fixture server") });
         let base = format!("http://{address}");
         let _env = EnvGuard::set(&[
+            ("HSM_BROWSER_PROVIDER", "browserbase"),
             ("BROWSERBASE_API_KEY", "fixture-browserbase-key"),
             ("HSM_BROWSERBASE_API_BASE", &format!("{base}/v1")),
             ("HSM_COMPANY_API_BASE", &base),
@@ -2058,11 +2493,98 @@ mod tests {
             .execute(json!({ "session_id": session_id }))
             .await;
         assert!(!close_failure.success);
-        assert!(close_failure
-            .error
-            .unwrap_or_default()
-            .contains("fixture close failure"));
+        assert!(
+            close_failure
+                .error
+                .unwrap_or_default()
+                .contains("fixture close failure")
+        );
 
         server.abort();
+    }
+
+    #[test]
+    fn kitesurf_rejects_unsupported_capabilities() {
+        for (key, label) in [
+            ("video", "video capture"),
+            ("webgl", "WebGL"),
+            ("bot_challenge", "bot-challenge TLS handshakes"),
+            (
+                "long_lived_authenticated_state",
+                "long-lived authenticated state",
+            ),
+        ] {
+            let params = serde_json::Map::from_iter([(key.to_string(), Value::Bool(true))]);
+            assert_eq!(
+                kitesurf_incompatibility(&Value::Object(params)),
+                Some(label)
+            );
+        }
+        assert_eq!(kitesurf_incompatibility(&json!({ "video": false })), None);
+    }
+
+    #[tokio::test]
+    async fn kitesurf_cdp_session_is_per_connection_and_close_removes_its_handle() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("Kitesurf fixture listener");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("fixture accept");
+            let mut socket = tokio_tungstenite::accept_async(stream)
+                .await
+                .expect("fixture websocket handshake");
+            let message = socket
+                .next()
+                .await
+                .expect("CDP request")
+                .expect("request frame");
+            let Message::Text(text) = message else {
+                panic!("expected text CDP request")
+            };
+            let request: Value = serde_json::from_str(&text).expect("request JSON");
+            let id = request.get("id").and_then(Value::as_u64).expect("CDP id");
+            socket
+                .send(Message::Text(
+                    json!({ "id": id, "result": { "ok": true } })
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .expect("CDP response");
+            let _ = socket.next().await;
+        });
+        let client = KitesurfClient {
+            endpoint: format!("ws://{address}/cdp?browser=kitesurf"),
+            token: "fixture-token".to_string(),
+        };
+        let session = client
+            .create_session()
+            .await
+            .expect("create Kitesurf session");
+        assert!(session.id.starts_with("kitesurf:"));
+        let result = client
+            .execute_cdp(&session.id, "Runtime.enable", json!({}))
+            .await
+            .expect("CDP command");
+        assert_eq!(
+            result.pointer("/result/ok").and_then(Value::as_bool),
+            Some(true)
+        );
+        client
+            .close_session(&session.id)
+            .await
+            .expect("close Kitesurf websocket");
+        client
+            .close_session(&session.id)
+            .await
+            .expect("repeat Kitesurf close is idempotent");
+        assert!(
+            client
+                .execute_cdp(&session.id, "Runtime.enable", json!({}))
+                .await
+                .is_err()
+        );
+        server.await.expect("fixture server");
     }
 }

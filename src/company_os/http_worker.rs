@@ -2688,7 +2688,20 @@ async fn settle_native_worker_run(
             )
             .await?;
         if exact_replay {
-            return tx.commit().await;
+            tx.commit().await?;
+            if let Err(error) = super::worker_environment_lease::reconcile_after_terminal(
+                pool,
+                company_id,
+                task_id,
+                identity.run_id,
+                identity.dispatch_generation,
+                "terminal_replay_reconciliation",
+            )
+            .await
+            {
+                tracing::error!(target: "hsm_worker_receipts", %task_id, %company_id, run_id=%identity.run_id, %error, "worker environment cleanup reconciliation remains pending");
+            }
+            return Ok(());
         }
         return Err(sqlx::Error::RowNotFound);
     }
@@ -2980,7 +2993,20 @@ async fn settle_native_worker_run(
         successful_completion && has_linked_bead,
     )
     .await?;
-    tx.commit().await
+    tx.commit().await?;
+    if let Err(error) = super::worker_environment_lease::reconcile_after_terminal(
+        pool,
+        company_id,
+        task_id,
+        identity.run_id,
+        identity.dispatch_generation,
+        "worker_run_terminal",
+    )
+    .await
+    {
+        tracing::error!(target: "hsm_worker_receipts", %task_id, %company_id, run_id=%identity.run_id, %error, "worker environment cleanup reconciliation remains pending");
+    }
+    Ok(())
 }
 
 async fn native_terminal_replay_matches_tx(
@@ -5324,6 +5350,158 @@ async fn execute_worker_inner_for_surface_timed(
             .unwrap_or_else(|error| {
                 tracing::error!(
                     target: "hsm_worker_receipts",
+    let admitted_workspace_root = if let Some(branch) = branch.as_ref() {
+        match super::coding_worker_runtime::resolve_branch_workspace(
+            pool,
+            task.company_id,
+            task_id,
+            dispatch_identity.run_id,
+            &actor,
+            &branch.workspace_slug,
+        )
+        .await
+        {
+            Ok(root) => root,
+            Err(error) => {
+                if let Err(settlement_error) = settle_native_worker_run(
+                    pool,
+                    task_id,
+                    task.company_id,
+                    dispatch_identity,
+                    &actor,
+                    NativeWorkerTerminal::error(
+                        execution_backend_label,
+                        Some("branch workspace could not be resolved for worker lease"),
+                    ),
+                )
+                .await
+                {
+                    tracing::error!(%settlement_error, %task_id, %run_id, "branch workspace lease failure settlement failed");
+                }
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(
+                        json!({"error":"worker_environment_workspace_unavailable", "message":error}),
+                    ),
+                ));
+            }
+        }
+    } else if let Some(lease) = subagent_workspace_lease.as_ref() {
+        lease.canonical_root.clone()
+    } else if matches!(worker_backend.as_str(), "coding_worker" | "vendor_cli") {
+        let _ = settle_native_worker_run(
+            pool,
+            task_id,
+            task.company_id,
+            dispatch_identity,
+            &actor,
+            NativeWorkerTerminal::error(
+                execution_backend_label,
+                Some("coding worker requires a governed VCS workspace lease"),
+            ),
+        )
+        .await;
+        return Err((
+            StatusCode::FAILED_DEPENDENCY,
+            Json(json!({
+                "error":"worker_environment_workspace_unavailable",
+                "message":"coding worker execution requires an admitted branch or subagent workspace",
+            })),
+        ));
+    } else {
+        match super::workspace_lease::ensure_worker_workspace(
+            &super::worker_environment_lease::LeaseOwner {
+                company_id: task.company_id,
+                company_agent_id: budget_identity.id,
+                task_id,
+                run_id: dispatch_identity.run_id,
+                dispatch_generation: dispatch_identity.dispatch_generation,
+                lease_id: None,
+            },
+        )
+        .await
+        {
+            Ok(root) => root,
+            Err(error) => {
+                let _ = settle_native_worker_run(
+                    pool,
+                    task_id,
+                    task.company_id,
+                    dispatch_identity,
+                    &actor,
+                    NativeWorkerTerminal::error(
+                        execution_backend_label,
+                        Some("durable worker workspace provisioning failed"),
+                    ),
+                )
+                .await;
+                return Err((
+                    StatusCode::FAILED_DEPENDENCY,
+                    Json(
+                        json!({"error":"worker_environment_workspace_unavailable", "message":error}),
+                    ),
+                ));
+            }
+        }
+    };
+    let admitted_tool_keys = capability_resolution["requirements"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|requirement| requirement["kind"] == "tool" && requirement["status"] == "verified")
+        .filter_map(|requirement| requirement["ref"].as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    let policy_bytes = serde_json::to_vec(&capability_resolution).unwrap_or_default();
+    let policy_revision = format!("worker-policy-v1:{:x}", Sha256::digest(policy_bytes));
+    let lease_base_owner = super::worker_environment_lease::LeaseOwner {
+        company_id: task.company_id,
+        company_agent_id: budget_identity.id,
+        task_id,
+        run_id: dispatch_identity.run_id,
+        dispatch_generation: dispatch_identity.dispatch_generation,
+        lease_id: None,
+    };
+    let worker_environment_owner = match super::worker_environment_lease::acquire_and_activate(
+        pool,
+        &lease_base_owner,
+        &admitted_workspace_root,
+        &admitted_tool_keys,
+        &policy_revision,
+    )
+    .await
+    {
+        Ok(owner) => owner,
+        Err(error) => {
+            if let Err(settlement_error) = settle_native_worker_run(
+                pool,
+                task_id,
+                task.company_id,
+                dispatch_identity,
+                &actor,
+                NativeWorkerTerminal::error(
+                    execution_backend_label,
+                    Some("worker environment lease provisioning failed"),
+                ),
+            )
+            .await
+            {
+                tracing::error!(%settlement_error, %task_id, %run_id, "worker environment lease failure settlement failed");
+            }
+            return Err((
+                StatusCode::FAILED_DEPENDENCY,
+                Json(json!({
+                    "error":"worker_environment_lease_unavailable",
+                    "message":error,
+                })),
+            ));
+        }
+    };
+    let worker_environment_context =
+        super::worker_environment_lease::WorkerEnvironmentLeaseContext {
+            pool: pool.clone(),
+            owner: worker_environment_owner,
+            workspace_root: admitted_workspace_root.clone(),
+        };
                     task_id = %task_id,
                     company_id = %task.company_id,
                     run_id = %run_id,
@@ -5392,7 +5570,8 @@ async fn execute_worker_inner_for_surface_timed(
     let host_model_binding_bg = execution_envelope.host_model_binding.clone();
     let host_model_binding_typed_bg = host_model_binding_typed.clone();
     let branch_context_bg = branch.clone();
-    let subagent_workspace_lease_bg = subagent_workspace_lease.clone();
+    let worker_environment_context_bg = worker_environment_context.clone();
+    let admitted_workspace_root_bg = admitted_workspace_root.clone();
     let subagent_workspace_finalize_bg = subagent.as_ref().and_then(|dispatch| {
         subagent_workspace_lease.as_ref().map(|lease| {
             (
@@ -5440,7 +5619,9 @@ async fn execute_worker_inner_for_surface_timed(
             run_id = %run_id,
             dispatch_generation = %dispatch_identity.dispatch_generation,
         );
-        let work = async move {
+        let work = super::worker_environment_lease::with_context(
+            worker_environment_context_bg,
+            async move {
             let _llm_permit_worker = match st_bg.acquire_llm_permit(task_company_id).await {
                 Some(p) => p,
                 None => {
@@ -5575,9 +5756,7 @@ async fn execute_worker_inner_for_surface_timed(
                         }
                     }
                 } else {
-                    subagent_workspace_lease_bg
-                        .as_ref()
-                        .map(|lease| lease.canonical_root.to_string_lossy().into_owned())
+                    Some(admitted_workspace_root_bg.to_string_lossy().into_owned())
                 };
                 // A sub-agent without a workspace lease gets an empty scratch
                 // workspace of its own for native and REPL tool calls: never the
@@ -7463,7 +7642,8 @@ async fn execute_worker_inner_for_surface_timed(
                 }
             });
             self::model_gateway::with_company_llm_scope(gateway, company_scoped_work).await;
-        }
+            }
+        )
         .instrument(worker_span);
         tokio::pin!(work);
         tokio::select! {

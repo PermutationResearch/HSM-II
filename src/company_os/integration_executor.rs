@@ -11,15 +11,15 @@
 //! by a provider/account reference; adapters resolve or use them just in time.
 
 use axum::{
-    http::{HeaderMap, StatusCode},
     Json,
+    http::{HeaderMap, StatusCode},
 };
 use serde::Serialize;
-use serde_json::{json, Value};
-use sqlx::types::Json as SqlxJson;
+use serde_json::{Value, json};
+use sqlx::{PgPool, types::Json as SqlxJson};
 use uuid::Uuid;
 
-use super::governed_effect::{canonical_digest, PreparedGovernedEffect};
+use super::governed_effect::{PreparedGovernedEffect, canonical_digest};
 use super::http_api::VerifiedMutationAdmission;
 
 /// Versioned wire/evidence contract for an integration execution request.
@@ -39,6 +39,15 @@ pub(crate) struct ExecutorRequest {
     pub task_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    /// Exact bot/run lease binding. These are optional on the wire only so
+    /// non-worker compatibility callers serialize cleanly; Executor dispatch
+    /// fails closed unless all three are present and valid UUIDs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dispatch_generation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lease_id: Option<String>,
     pub provider_key: String,
     pub tool_key: String,
     pub source_kind: String,
@@ -416,6 +425,11 @@ pub(crate) fn build_request(
         principal: prepared.actor.clone(),
         task_id: flow_identity_value(flow, "task_id"),
         run_id: flow_identity_value(flow, "run_id"),
+        company_agent_id: flow_identity_value(flow, "company_agent_id")
+            .or_else(|| flow_identity_value(flow, "agent_id")),
+        dispatch_generation: flow_identity_value(flow, "dispatch_generation")
+            .or_else(|| flow_identity_value(flow, "run_generation")),
+        lease_id: flow_identity_value(flow, "lease_id"),
         provider_key,
         tool_key: prepared.tool_key.clone(),
         source_kind,
@@ -758,6 +772,15 @@ pub(crate) async fn execute_catalog_tool(
     if !flow.is_object() {
         flow = json!({ "caller_flow": flow });
     }
+    let asserted_worker_lease = flow
+        .as_object_mut()
+        .and_then(|object| object.remove("_verified_worker_lease"))
+        .and_then(|claims| {
+            serde_json::from_value::<super::run_capability_grant::WorkerLeaseAssertion>(claims).ok()
+        })
+        .filter(|claims| {
+            super::run_capability_grant::worker_lease_assertion_matches_company(claims, company_id)
+        });
     let source_kind_hint = source_kind_hint.unwrap_or("executor_mcp");
     let requested_key = requested_idempotency_key(&flow, &args);
     let prepared = super::governed_effect::prepare_catalog_effect(
@@ -789,6 +812,45 @@ pub(crate) async fn execute_catalog_tool(
             StatusCode::NOT_IMPLEMENTED,
             Json(json!({ "error": message, "code": "executor_adapter_unavailable" })),
         ));
+    }
+
+    if is_executor_source_kind(&source_kind) {
+        let owner = if let Some(lease_context) = super::worker_environment_lease::current_context()
+        {
+            if lease_context.owner.company_id != company_id
+                || lease_context.validate_active().await.is_err()
+            {
+                None
+            } else {
+                Some(lease_context.owner)
+            }
+        } else {
+            asserted_worker_lease.map(|claims| super::worker_environment_lease::LeaseOwner {
+                company_id: claims.company_id,
+                company_agent_id: claims.company_agent_id,
+                task_id: claims.task_id,
+                run_id: claims.run_id,
+                dispatch_generation: claims.dispatch_generation,
+                lease_id: Some(claims.lease_id),
+            })
+        };
+        let Some(owner) = owner else {
+            let message = "Executor tool is not admitted by this bot's active run lease";
+            reject_prepared_effect(pool, &prepared, message).await?;
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": message, "code": "executor_lease_grant_required" })),
+            ));
+        };
+        if !executor_tool_grant_is_active_for_owner(pool, &owner, tool_key).await? {
+            let message = "Executor tool is not admitted by this bot's active run lease";
+            reject_prepared_effect(pool, &prepared, message).await?;
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": message, "code": "executor_lease_grant_required" })),
+            ));
+        }
+        flow = bind_trusted_lease_identity(flow, &owner);
     }
 
     if matches!(
@@ -1058,6 +1120,67 @@ fn flow_identity_value(flow: &Value, key: &str) -> Option<String> {
     .map(str::to_owned)
 }
 
+async fn executor_tool_grant_is_active_for_owner(
+    pool: &PgPool,
+    owner: &super::worker_environment_lease::LeaseOwner,
+    tool_key: &str,
+) -> Result<bool, HttpError> {
+    let Some(lease_id) = owner.lease_id else {
+        return Ok(false);
+    };
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, owner.company_id)
+        .await
+        .map_err(|error| super::db_err("Executor lease grant transaction", error))?;
+    let allowed = sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+               SELECT 1
+                 FROM public.company_worker_environment_leases lease
+                 JOIN public.company_worker_environment_lease_tool_grants grant_row
+                   ON grant_row.company_id=lease.company_id AND grant_row.lease_id=lease.lease_id
+                 JOIN public.agent_runs_stored run
+                   ON run.company_id=lease.company_id AND run.id=lease.run_id
+                WHERE lease.company_id=$1 AND lease.company_agent_id=$2
+                  AND lease.task_id=$3 AND lease.run_id=$4
+                  AND lease.dispatch_generation=$5 AND lease.lease_id=$6
+                  AND lease.state='active' AND grant_row.tool_key=$7
+                  AND run.company_agent_id=$2 AND run.task_id=$3 AND run.status='running'
+                  AND run.meta->>'dispatch_generation'=$5::text
+           )"#,
+    )
+    .bind(owner.company_id)
+    .bind(owner.company_agent_id)
+    .bind(owner.task_id)
+    .bind(owner.run_id)
+    .bind(owner.dispatch_generation)
+    .bind(lease_id)
+    .bind(tool_key)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("Executor active lease grant check", error))?;
+    tx.commit()
+        .await
+        .map_err(|error| super::db_err("Executor lease grant commit", error))?;
+    Ok(allowed)
+}
+
+fn bind_trusted_lease_identity(
+    mut flow: Value,
+    owner: &super::worker_environment_lease::LeaseOwner,
+) -> Value {
+    let object = flow
+        .as_object_mut()
+        .expect("executor flow is normalized before lease binding");
+    object.insert("company_agent_id".into(), json!(owner.company_agent_id));
+    object.insert("task_id".into(), json!(owner.task_id));
+    object.insert("run_id".into(), json!(owner.run_id));
+    object.insert(
+        "dispatch_generation".into(),
+        json!(owner.dispatch_generation),
+    );
+    object.insert("lease_id".into(), json!(owner.lease_id));
+    flow
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1113,6 +1236,55 @@ mod tests {
         assert!(value.get("model").is_none());
         assert!(value.get("llm").is_none());
         assert!(value.get("arguments").is_none());
+    }
+
+    #[test]
+    fn executor_request_lease_identity_comes_from_trusted_worker_context() {
+        let owner = super::super::worker_environment_lease::LeaseOwner {
+            company_id: Uuid::from_u128(10),
+            company_agent_id: Uuid::from_u128(11),
+            task_id: Uuid::from_u128(12),
+            run_id: Uuid::from_u128(13),
+            dispatch_generation: Uuid::from_u128(14),
+            lease_id: Some(Uuid::from_u128(15)),
+        };
+        let flow = bind_trusted_lease_identity(
+            json!({
+                "company_agent_id": Uuid::from_u128(90),
+                "task_id": Uuid::from_u128(91),
+                "run_id": Uuid::from_u128(92),
+                "dispatch_generation": Uuid::from_u128(93),
+                "lease_id": Uuid::from_u128(94),
+            }),
+            &owner,
+        );
+        let request = build_request(
+            &prepared(json!({ "source_kind": "executor_mcp" })),
+            &json!({}),
+            &flow,
+            "executor_mcp",
+        );
+
+        assert_eq!(
+            request.company_agent_id.as_deref(),
+            Some("00000000-0000-0000-0000-00000000000b")
+        );
+        assert_eq!(
+            request.task_id.as_deref(),
+            Some("00000000-0000-0000-0000-00000000000c")
+        );
+        assert_eq!(
+            request.run_id.as_deref(),
+            Some("00000000-0000-0000-0000-00000000000d")
+        );
+        assert_eq!(
+            request.dispatch_generation.as_deref(),
+            Some("00000000-0000-0000-0000-00000000000e")
+        );
+        assert_eq!(
+            request.lease_id.as_deref(),
+            Some("00000000-0000-0000-0000-00000000000f")
+        );
     }
 
     #[test]

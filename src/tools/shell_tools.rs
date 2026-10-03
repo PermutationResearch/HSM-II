@@ -231,6 +231,23 @@ impl BashTool {
         output.metadata = Some(metadata);
         output
     }
+
+    async fn execute_lease_bound_docker(
+        command: &str,
+        cwd: Option<&str>,
+        timeout: Duration,
+        staged: bool,
+    ) -> ToolOutput {
+        let result = if staged {
+            crate::harness::run_in_docker_staged(command, cwd, timeout).await
+        } else {
+            crate::harness::run_in_docker(command, cwd, timeout).await
+        };
+        match result {
+            Ok((stdout, stderr, code)) => Self::format_bash_triple(stdout, stderr, code),
+            Err(error) => ToolOutput::error(format!("lease-bound shell execution failed: {error}")),
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -264,6 +281,25 @@ impl Tool for BashTool {
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
+        // A worker shell call is admitted only while its exact durable
+        // environment lease remains active. The per-command Docker runner
+        // mounts only the task-local leased workspace writable.
+        let lease_context = crate::company_os::worker_environment_lease::current_context();
+        if let Some(context) = lease_context.as_ref() {
+            if let Err(error) = context.validate_active().await {
+                return ToolOutput::error(format!("worker shell lease refused: {error}"));
+            }
+            if crate::harness::current_root().as_deref() != Some(context.workspace_root.as_path()) {
+                return ToolOutput::error(
+                    "worker shell refused because its scoped workspace does not match the active lease",
+                );
+            }
+            if !crate::harness::docker_bash_enabled() {
+                return ToolOutput::error(
+                    "lease-bound shell requires the isolated Docker terminal provider",
+                );
+            }
+        }
         let staged = crate::company_os::pre_write_guardrails::active_shell_requires_staging();
         let argv_param: Option<Vec<String>> = params
             .get("argv")
@@ -305,6 +341,29 @@ impl Tool for BashTool {
         };
 
         if let Some(argv) = argv_param {
+            if lease_context.is_some() {
+                let base = std::path::Path::new(&argv[0])
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(&argv[0]);
+                if Self::argv_allowlist().is_some_and(|allowed| !allowed.contains(base)) {
+                    return ToolOutput::error(format!(
+                        "program `{base}` not allowed by HSM_BASH_ARGV_ALLOWLIST"
+                    ));
+                }
+                let command = argv
+                    .iter()
+                    .map(|arg| format!("'{}'", arg.replace('\'', "'\\''")))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                return Self::execute_lease_bound_docker(
+                    &command,
+                    cwd.as_deref(),
+                    bash_command_timeout(),
+                    staged,
+                )
+                .await;
+            }
             if staged {
                 let base = std::path::Path::new(&argv[0])
                     .file_name()
@@ -482,6 +541,60 @@ mod bash_tool_tests {
             .await
             .expect("find completes");
         assert!(!listing.contains(".env"));
+    }
+
+    #[tokio::test]
+    async fn concurrent_worker_shell_scopes_cannot_resolve_each_others_workspace() {
+        let bot_a = tempfile::tempdir().expect("bot A workspace");
+        let bot_b = tempfile::tempdir().expect("bot B workspace");
+        let root_a = bot_a
+            .path()
+            .canonicalize()
+            .expect("canonical bot A workspace");
+        let root_b = bot_b
+            .path()
+            .canonicalize()
+            .expect("canonical bot B workspace");
+
+        async fn check_scope(
+            root: std::path::PathBuf,
+            foreign: std::path::PathBuf,
+            contents: &'static str,
+        ) {
+            crate::harness::with_tool_workspace_root(root.clone(), async move {
+                let own = crate::harness::resolve_tool_fs_path(".")
+                    .expect("resolve current leased workspace");
+                assert_eq!(own, root);
+                let own_file = crate::harness::resolve_tool_fs_path("owned.txt")
+                    .expect("resolve own writable file");
+                tokio::fs::write(&own_file, contents)
+                    .await
+                    .expect("write own leased workspace");
+                let foreign_file = foreign.join("owned.txt");
+                let foreign_read = crate::harness::resolve_tool_fs_path(
+                    &foreign_file.to_string_lossy(),
+                );
+                let foreign_write = crate::harness::resolve_tool_fs_path(
+                    &foreign_file.to_string_lossy(),
+                );
+                assert!(
+                    foreign_read.is_err() && foreign_write.is_err(),
+                    "a worker shell scope must refuse cross-bot reads and writes"
+                );
+            })
+            .await;
+        }
+
+        tokio::join!(
+            check_scope(root_a.clone(), root_b.clone(), "bot-a"),
+            check_scope(root_b.clone(), root_a, "bot-b")
+        );
+        assert_eq!(
+            tokio::fs::read_to_string(root_b.join("owned.txt"))
+                .await
+                .expect("bot B workspace survives bot A task completion"),
+            "bot-b"
+        );
     }
 }
 

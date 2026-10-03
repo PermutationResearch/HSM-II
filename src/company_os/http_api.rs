@@ -15,6 +15,7 @@ pub(crate) use super::http_ops::{
 };
 pub use super::http_ops::{
     start_automation_worker, start_native_worker_reclaimer, start_oauth_refresh_worker,
+    start_worker_environment_lease_reconciler,
 };
 
 /// Company OS HTTP composition root.

@@ -57,6 +57,22 @@ pub(crate) fn validate_company_tool_params_before_checkpoint(
 const MAX_COMPANY_PROVIDER_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 tokio::task_local! {
+async fn bind_worker_lease_assertion(
+    request: reqwest::RequestBuilder,
+) -> Result<reqwest::RequestBuilder, String> {
+    let Some(context) = crate::company_os::worker_environment_lease::current_context() else {
+        return Ok(request);
+    };
+    context.validate_active().await?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "system clock is before Unix epoch".to_owned())?
+        .as_secs() as i64;
+    let assertion =
+        crate::company_os::run_capability_grant::issue_worker_lease_assertion(&context.owner, now)?;
+    Ok(request.header("x-hsm-worker-lease", assertion))
+}
+
     /// Boundary-verified principal for the current async tool turn.  Unlike
     /// the legacy environment fallback this cannot bleed between concurrent
     /// workers in one process.
@@ -1105,6 +1121,12 @@ impl Tool for CompanyToolDiscoverTool {
         match req.send().await {
             Ok(resp) => {
                 let status = resp.status();
+        let req = match bind_worker_lease_assertion(req).await {
+            Ok(request) => request,
+            Err(error) => {
+                return ToolOutput::error(format!("company_tool_discover lease denied: {error}"));
+            }
+        };
                 let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
                     .await
                     .unwrap_or_default();
@@ -1395,6 +1417,12 @@ impl Tool for CompanyToolDescribeTool {
         match req.send().await {
             Ok(resp) => {
                 let status = resp.status();
+        let req = match bind_worker_lease_assertion(req).await {
+            Ok(request) => request,
+            Err(error) => {
+                return ToolOutput::error(format!("company_tool_describe lease denied: {error}"));
+            }
+        };
                 let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
                     .await
                     .unwrap_or_default();
@@ -1503,6 +1531,12 @@ impl Tool for CompanyToolCallTool {
         match req.send().await {
             Ok(resp) => {
                 let status = resp.status();
+        let req = match bind_worker_lease_assertion(req).await {
+            Ok(request) => request,
+            Err(error) => {
+                return ToolOutput::error(format!("company_tool_call lease denied: {error}"));
+            }
+        };
                 let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
                     .await
                     .unwrap_or_default();

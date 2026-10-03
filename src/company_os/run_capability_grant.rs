@@ -4,14 +4,18 @@
 //! signing, parsing, and verification live in `company-os-run-capability` so
 //! every harness can depend on one testable contract.
 
-use company_os_run_capability::{
-    decode_base64_key_material, issue, issue_child, verify_encoded, verifying_key_from_signing_key,
-    VerificationTime,
-};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 pub(crate) use company_os_run_capability::{
     ChildGrantRequest as ChildRunCapabilityGrantRequest, Claims as RunCapabilityClaims,
     GrantRequest as RunCapabilityGrantRequest, SignedGrant as SignedRunCapabilityGrant,
 };
+use company_os_run_capability::{
+    VerificationTime, decode_base64_key_material, issue, issue_child, verify_encoded,
+    verifying_key_from_signing_key,
+};
+use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 fn signing_key_from_environment() -> Result<Vec<u8>, String> {
     if let Ok(value) = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY") {
@@ -36,6 +40,164 @@ fn signing_key_from_environment() -> Result<Vec<u8>, String> {
     let value = std::fs::read_to_string(path)
         .map_err(|_| "run capability signing key file could not be read".to_owned())?;
     decode_base64_key_material(&value, "run capability signing key")
+}
+
+const WORKER_LEASE_ASSERTION_SCHEMA: &str = "hsm.company_os.worker_lease_assertion.v1";
+const WORKER_LEASE_ASSERTION_MAX_AGE_SECONDS: i64 = 60;
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct WorkerLeaseAssertion {
+    schema: String,
+    pub(crate) company_id: Uuid,
+    pub(crate) company_agent_id: Uuid,
+    pub(crate) task_id: Uuid,
+    pub(crate) run_id: Uuid,
+    pub(crate) dispatch_generation: Uuid,
+    pub(crate) lease_id: Uuid,
+    issued_at_unix: i64,
+    expires_at_unix: i64,
+}
+
+pub(crate) fn worker_lease_assertion_matches_company(
+    claims: &WorkerLeaseAssertion,
+    company_id: Uuid,
+) -> bool {
+    claims.company_id == company_id
+}
+
+fn signing_key(material: &[u8]) -> Result<SigningKey, String> {
+    let bytes: [u8; 32] = material
+        .try_into()
+        .map_err(|_| "run capability signing key must contain 32 bytes".to_owned())?;
+    Ok(SigningKey::from_bytes(&bytes))
+}
+
+pub(crate) fn issue_worker_lease_assertion(
+    owner: &super::worker_environment_lease::LeaseOwner,
+    now_unix: i64,
+) -> Result<String, String> {
+    let lease_id = owner
+        .lease_id
+        .ok_or_else(|| "worker lease assertion requires a lease id".to_owned())?;
+    let claims = WorkerLeaseAssertion {
+        schema: WORKER_LEASE_ASSERTION_SCHEMA.to_owned(),
+        company_id: owner.company_id,
+        company_agent_id: owner.company_agent_id,
+        task_id: owner.task_id,
+        run_id: owner.run_id,
+        dispatch_generation: owner.dispatch_generation,
+        lease_id,
+        issued_at_unix: now_unix,
+        expires_at_unix: now_unix + WORKER_LEASE_ASSERTION_MAX_AGE_SECONDS,
+    };
+    sign_worker_lease_assertion(&signing_key(&signing_key_from_environment()?)?, claims)
+}
+
+fn sign_worker_lease_assertion(
+    key: &SigningKey,
+    claims: WorkerLeaseAssertion,
+) -> Result<String, String> {
+    let payload = serde_json::to_vec(&claims)
+        .map_err(|_| "worker lease assertion could not be serialized".to_owned())?;
+    let mut message = b"hsm.company_os.worker_lease_assertion.v1\0".to_vec();
+    message.extend_from_slice(&payload);
+    let signature = key.sign(&message);
+    Ok(format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(payload),
+        URL_SAFE_NO_PAD.encode(signature.to_bytes())
+    ))
+}
+
+pub(crate) fn verify_worker_lease_assertion_from_environment(
+    encoded: &str,
+    now_unix: i64,
+) -> Result<WorkerLeaseAssertion, String> {
+    let key_material = signing_key_from_environment()?;
+    let verifying_key_bytes = verifying_key_from_signing_key(&key_material)?;
+    let verifying_key = VerifyingKey::from_bytes(&verifying_key_bytes)
+        .map_err(|_| "run capability verifying key is malformed".to_owned())?;
+    verify_worker_lease_assertion(encoded, &verifying_key, now_unix)
+}
+
+fn verify_worker_lease_assertion(
+    encoded: &str,
+    verifying_key: &ed25519_dalek::VerifyingKey,
+    now_unix: i64,
+) -> Result<WorkerLeaseAssertion, String> {
+    let (payload, signature) = encoded
+        .split_once('.')
+        .ok_or_else(|| "worker lease assertion is malformed".to_owned())?;
+    let payload = URL_SAFE_NO_PAD
+        .decode(payload)
+        .map_err(|_| "worker lease assertion payload is malformed".to_owned())?;
+    let signature_bytes = URL_SAFE_NO_PAD
+        .decode(signature)
+        .map_err(|_| "worker lease assertion signature is malformed".to_owned())?;
+    let signature = ed25519_dalek::Signature::from_slice(&signature_bytes)
+        .map_err(|_| "worker lease assertion signature is malformed".to_owned())?;
+    let mut message = b"hsm.company_os.worker_lease_assertion.v1\0".to_vec();
+    message.extend_from_slice(&payload);
+    verifying_key
+        .verify(&message, &signature)
+        .map_err(|_| "worker lease assertion signature is invalid".to_owned())?;
+    let claims: WorkerLeaseAssertion = serde_json::from_slice(&payload)
+        .map_err(|_| "worker lease assertion claims are malformed".to_owned())?;
+    if claims.schema != WORKER_LEASE_ASSERTION_SCHEMA
+        || claims.issued_at_unix > now_unix
+        || claims.expires_at_unix <= now_unix
+        || claims.expires_at_unix - claims.issued_at_unix > WORKER_LEASE_ASSERTION_MAX_AGE_SECONDS
+    {
+        return Err("worker lease assertion is expired or outside its validity window".to_owned());
+    }
+    Ok(claims)
+}
+
+#[cfg(test)]
+mod worker_lease_assertion_tests {
+    use super::*;
+
+    fn claims() -> WorkerLeaseAssertion {
+        WorkerLeaseAssertion {
+            schema: WORKER_LEASE_ASSERTION_SCHEMA.to_owned(),
+            company_id: Uuid::from_u128(1),
+            company_agent_id: Uuid::from_u128(2),
+            task_id: Uuid::from_u128(3),
+            run_id: Uuid::from_u128(4),
+            dispatch_generation: Uuid::from_u128(5),
+            lease_id: Uuid::from_u128(6),
+            issued_at_unix: 100,
+            expires_at_unix: 160,
+        }
+    }
+
+    #[test]
+    fn worker_lease_assertion_rejects_tampering_and_expiry() {
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let verifying_key = key.verifying_key();
+        let encoded = sign_worker_lease_assertion(&key, claims()).expect("sign assertion");
+        assert!(verify_worker_lease_assertion(&encoded, &verifying_key, 159).is_ok());
+        assert!(verify_worker_lease_assertion(&encoded, &verifying_key, 160).is_err());
+
+        let mut tampered = encoded.into_bytes();
+        let last = tampered.len() - 1;
+        tampered[last] = if tampered[last] == b'A' { b'B' } else { b'A' };
+        let tampered = String::from_utf8(tampered).expect("base64 token is UTF-8");
+        assert!(verify_worker_lease_assertion(&tampered, &verifying_key, 120).is_err());
+    }
+
+    #[test]
+    fn worker_lease_assertion_is_bound_to_its_company() {
+        let claims = claims();
+        assert!(worker_lease_assertion_matches_company(
+            &claims,
+            Uuid::from_u128(1)
+        ));
+        assert!(!worker_lease_assertion_matches_company(
+            &claims,
+            Uuid::from_u128(99)
+        ));
+    }
 }
 
 pub(crate) fn issue_run_capability_grant_from_environment(

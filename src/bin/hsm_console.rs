@@ -338,6 +338,13 @@ async fn run() -> anyhow::Result<()> {
             tracing::info!("Company OS native worker reclaimer started");
         }
         unattended_workers.retain(native_worker_reclaimer);
+        let worker_environment_lease_reconciler =
+            hyper_stigmergy::company_os::start_worker_environment_lease_reconciler(state.clone())
+                .await;
+        if worker_environment_lease_reconciler.is_some() {
+            tracing::info!("Company OS worker environment lease reconciler started");
+        }
+        unattended_workers.retain(worker_environment_lease_reconciler);
         unattended_workers.retain(hyper_stigmergy::company_os::start_ttsr_worker(
             state.clone(),
         ));

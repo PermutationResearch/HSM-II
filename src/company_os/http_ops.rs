@@ -25,6 +25,10 @@ pub(super) fn router() -> Router<ConsoleState> {
             get(list_improvement_runs).post(create_improvement_run),
         )
         .route(
+            "/api/company/companies/:company_id/agents/:agent_id/computer-leases",
+            get(list_agent_computer_leases),
+        )
+        .route(
             "/api/company/improvement-runs/:run_id/decision",
             post(decide_improvement_run),
         )
@@ -52,6 +56,68 @@ pub(super) fn router() -> Router<ConsoleState> {
             "/api/company/go-live-checklist/:item_id/complete",
             post(complete_go_live_checklist_item),
         )
+}
+
+/// Secret-free lease projection for the owning bot. Provider handles and
+/// encrypted envelopes are deliberately excluded; cleanup failures remain
+/// visible as their durable state and terminal reason.
+async fn list_agent_computer_leases(
+    State(state): State<ConsoleState>,
+    Path((company_id, agent_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let pool = state.company_db.as_ref().ok_or_else(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "company database is unavailable" })),
+        )
+    })?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db_err("agent computer lease status transaction", error))?;
+    super::http_ops::require_company_read_principal_tx(&mut tx, company_id, &headers).await?;
+    let leases = sqlx::query_scalar::<_, sqlx::types::Json<Value>>(
+        r#"SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                   'lease_id', lease.lease_id,
+                   'task_id', lease.task_id,
+                   'run_id', lease.run_id,
+                   'dispatch_generation', lease.dispatch_generation,
+                   'state', lease.state,
+                   'workspace_provider', lease.workspace_provider,
+                   'workspace_attached', lease.workspace_ref_digest IS NOT NULL,
+                   'terminal_provider', lease.terminal_provider,
+                   'terminal_attached', lease.terminal_ref_digest IS NOT NULL,
+                   'browser_provider', lease.browser_provider,
+                   'browser_attached', lease.browser_ref_digest IS NOT NULL,
+                   'browser_capability_profile', lease.browser_capability_profile,
+                   'tool_allowlist_digest', lease.tool_allowlist_digest,
+                   'granted_tools', COALESCE((
+                       SELECT jsonb_agg(grant_row.tool_key ORDER BY grant_row.tool_key)
+                         FROM public.company_worker_environment_lease_tool_grants grant_row
+                        WHERE grant_row.company_id=lease.company_id
+                          AND grant_row.lease_id=lease.lease_id
+                   ), '[]'::jsonb),
+                   'created_at', lease.created_at,
+                   'updated_at', lease.updated_at,
+                   'heartbeat_at', lease.heartbeat_at,
+                   'terminal_reason', lease.terminal_reason
+               ) ORDER BY lease.updated_at DESC), '[]'::jsonb)
+           FROM (
+               SELECT * FROM public.company_worker_environment_leases
+                WHERE company_id=$1 AND company_agent_id=$2
+                ORDER BY updated_at DESC
+                LIMIT 25
+           ) lease"#,
+    )
+    .bind(company_id)
+    .bind(agent_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| db_err("agent computer lease status query", error))?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("agent computer lease status commit", error))?;
+    Ok(Json(json!({ "leases": leases.0 })))
 }
 
 /// Length-checked constant-time byte comparison for shared secrets.
@@ -2728,6 +2794,59 @@ pub async fn start_native_worker_reclaimer(
                         }
                     }
                     tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                }
+            }
+        },
+    ))
+}
+
+/// Recover browser/provider resources left cleanup-pending by a process exit.
+/// This is a core supervised lease loop rather than an optional feature toggle:
+/// any unavailable schema is surfaced and retried after the migration lands.
+pub async fn start_worker_environment_lease_reconciler(
+    state: ConsoleState,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let Some(pool) = state.company_db.clone() else {
+        tracing::warn!(
+            target: "hsm_company_automation",
+            "worker environment lease reconciler not started because Company OS database is disabled"
+        );
+        return None;
+    };
+    Some(super::worker_supervisor::spawn_supervised_loop(
+        "worker-environment-lease-reconciler",
+        move || {
+            let pool = pool.clone();
+            async move {
+                loop {
+                    let tick = async {
+                        let company_ids: Vec<Uuid> =
+                            sqlx::query_scalar("SELECT id FROM companies ORDER BY id")
+                                .fetch_all(&pool)
+                                .await
+                                .map_err(|error| error.to_string())?;
+                        for company_id in company_ids {
+                            super::worker_environment_lease::reconcile_pending_for_company(
+                                &pool, company_id, 20,
+                            )
+                            .await?;
+                        }
+                        Ok::<(), String>(())
+                    }
+                    .await;
+                    match tick {
+                        Ok(()) => super::worker_supervisor::heartbeat(
+                            "worker-environment-lease-reconciler",
+                        ),
+                        Err(error) => {
+                            super::worker_supervisor::tick_failed(
+                                "worker-environment-lease-reconciler",
+                                "worker_environment_cleanup_tick_failed",
+                            );
+                            tracing::warn!(target: "hsm_company_automation", %error, "worker environment lease cleanup tick failed");
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
                 }
             }
         },

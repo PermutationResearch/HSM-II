@@ -5,18 +5,64 @@
 //! first; this module then derives one deterministic workspace from that bound
 //! spawn and returns its verified canonical root. No caller supplies a path.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{types::Json as SqlxJson, PgPool};
+use sqlx::{PgPool, types::Json as SqlxJson};
 use std::path::PathBuf;
 use uuid::Uuid;
 
 use super::subagent_delegation::SubagentExecutionDispatch;
 use super::vcs_backend::VcsBackendKind;
 use super::vcs_broker::{
-    deprovision_governed_workspace_clone, provision_governed_workspace_clone,
-    reconcile_governed_workspace_clone_at_parent_digest, VcsBrokerCloneRequest, VcsBrokerVault,
+    VcsBrokerCloneRequest, VcsBrokerVault, deprovision_governed_workspace_clone,
+    provision_governed_workspace_clone, reconcile_governed_workspace_clone_at_parent_digest,
 };
+
+/// Create/recover the durable, empty writable workspace owned by one bot. Its
+/// name is derived only from the admitted tenant/bot identity. The lease table
+/// permits one live run lease per bot, so sequential runs reuse this root while
+/// separate bots never share it.
+pub(crate) async fn ensure_worker_workspace(
+    owner: &super::worker_environment_lease::LeaseOwner,
+) -> Result<PathBuf, String> {
+    if owner.company_id.is_nil()
+        || owner.company_agent_id.is_nil()
+        || owner.task_id.is_nil()
+        || owner.run_id.is_nil()
+        || owner.dispatch_generation.is_nil()
+    {
+        return Err("worker workspace requires a complete admitted run identity".to_owned());
+    }
+    let workspace_id = worker_workspace_id(owner);
+    let home = crate::harness::appliance_home();
+    let root = crate::harness::ensure_thread_workspace_on_disk(&home, &workspace_id)
+        .await
+        .map_err(|error| format!("durable worker workspace provisioning failed: {error}"))?;
+    let canonical_home = tokio::fs::canonicalize(&home)
+        .await
+        .map_err(|error| format!("worker workspace home is unavailable: {error}"))?;
+    let canonical_root = tokio::fs::canonicalize(&root)
+        .await
+        .map_err(|error| format!("worker workspace root is unavailable: {error}"))?;
+    let workspaces_root = canonical_home.join("workspaces");
+    let canonical_workspaces = tokio::fs::canonicalize(&workspaces_root)
+        .await
+        .map_err(|error| format!("worker workspace parent is unavailable: {error}"))?;
+    if canonical_workspaces.parent() != Some(canonical_home.as_path())
+        || canonical_root.parent() != Some(canonical_workspaces.as_path())
+    {
+        return Err("worker workspace root escaped the managed workspaces directory".to_owned());
+    }
+    Ok(canonical_root)
+}
+
+fn worker_workspace_id(owner: &super::worker_environment_lease::LeaseOwner) -> String {
+    format!(
+        "worker-{}-{}",
+        owner.company_id.simple(),
+        owner.company_agent_id.simple()
+    )
+}
 
 #[derive(Clone)]
 pub(crate) struct WorkspaceLease {
@@ -825,6 +871,31 @@ mod tests {
             subagent_workspace_slug(spawn_id),
             "workspace-6d880612910b4a0695f02a160317a2df"
         );
+    }
+
+    #[test]
+    fn worker_workspaces_are_bot_owned_and_distinct_between_bots() {
+        let owner = |company_id, agent_id, task_id, run_id, generation| {
+            super::super::worker_environment_lease::LeaseOwner {
+                company_id,
+                company_agent_id: agent_id,
+                task_id,
+                run_id,
+                dispatch_generation: generation,
+                lease_id: None,
+            }
+        };
+        let company = Uuid::new_v4();
+        let task = Uuid::new_v4();
+        let run = Uuid::new_v4();
+        let generation = Uuid::new_v4();
+        let bot_a = owner(company, Uuid::new_v4(), task, run, generation);
+        let bot_b = owner(company, Uuid::new_v4(), task, run, generation);
+        let next_generation = owner(company, bot_a.company_agent_id, task, run, Uuid::new_v4());
+
+        assert_ne!(worker_workspace_id(&bot_a), worker_workspace_id(&bot_b));
+        assert_eq!(worker_workspace_id(&bot_a), worker_workspace_id(&next_generation));
+        assert_eq!(worker_workspace_id(&bot_a), worker_workspace_id(&bot_a));
     }
 
     #[test]

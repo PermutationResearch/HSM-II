@@ -9,6 +9,7 @@ import { AgentScopedMemoryPanel } from "@/app/components/console/AgentScopedMemo
 import { AgentOperatorChatPanel } from "@/app/components/console/AgentOperatorChatPanel";
 import { AgentWorkspacePanel } from "@/app/components/console/AgentWorkspacePanel";
 import { AgentRunsPanel } from "@/app/components/console/AgentRunsPanel";
+import { AgentComputerPanel } from "@/app/components/console/AgentComputerPanel";
 import { CompanyScopeChooser, useCompanyScope } from "@/app/components/console/CompanyScopedRoute";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
@@ -29,6 +30,7 @@ const TAB_VALUES = [
   "dashboard",
   "chat",
   "runs",
+  "computer",
 ] as const;
 type AgentTab = (typeof TAB_VALUES)[number];
 
@@ -192,6 +194,7 @@ function AgentDetailContent({
           <TabsTrigger value="dashboard">Overview</TabsTrigger>
           <TabsTrigger value="chat">Chat</TabsTrigger>
           <TabsTrigger value="runs">Runs</TabsTrigger>
+          <TabsTrigger value="computer">Computer</TabsTrigger>
         </TabsList>
 
         <TabsContent value="workspace" className="mt-6 scroll-mt-2 pt-2 sm:mt-8 sm:pt-3">
@@ -311,6 +314,10 @@ function AgentDetailContent({
             agentId={agent.id}
             companySlug={scopedCompanySlug}
           />
+        </TabsContent>
+
+        <TabsContent value="computer" className="mt-4">
+          <AgentComputerPanel apiBase={apiBase} companyId={companyId} agentId={agent.id} />
         </TabsContent>
       </Tabs>
     </div>

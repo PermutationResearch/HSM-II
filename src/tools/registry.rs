@@ -2626,7 +2626,23 @@ impl ToolRegistry {
             ),
         );
 
-        let result = if let Some(principal) = principal {
+        // Every worker tool call is fenced at the canonical registry choke
+        // point, including tools that do not have their own provider adapter.
+        // The refusal still flows through the normal completion receipt below.
+        let lease_refusal = match crate::company_os::worker_environment_lease::current_context() {
+            Some(context) => context.validate_active().await.err(),
+            None => None,
+        };
+        let result = if let Some(reason) = lease_refusal {
+            ToolCallResult {
+                call,
+                output: ToolOutput::error(format!(
+                    "worker environment lease refused tool call: {reason}"
+                )),
+                duration_ms: 0,
+                timestamp: chrono::Utc::now(),
+            }
+        } else if let Some(principal) = principal {
             super::company_os_tools::with_company_tool_principal(
                 Some(principal),
                 self.execute_inner(call),
