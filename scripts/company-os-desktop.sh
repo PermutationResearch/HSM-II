@@ -14,6 +14,7 @@ WEB_BASE="${WEB_BASE%/}"
 WORKSPACE_URL="${WEB_BASE}${HSM_AGENTCHAT_OPEN_PATH:-/workspace/start}"
 API_HEALTH_URL="${API_BASE}/api/company/health"
 WEB_HEALTH_URL="${WEB_BASE}/api/agent-chat-runtime"
+WORKSPACE_HEALTH_URL="$WORKSPACE_URL"
 WAIT_SECS="${HSM_COMPANY_OS_DESKTOP_WAIT_SECS:-30}"
 DESKTOP_APPLICATIONS="${COMPANY_OS_USER_APPLICATIONS:-${HSMII_USER_APPLICATIONS:-${HOME:-}/Applications}}"
 DESKTOP_APP="${HSM_COMPANY_OS_DESKTOP_APP:-$DESKTOP_APPLICATIONS/Company OS.app}"
@@ -23,6 +24,7 @@ SOURCE_RUNTIME_BINARY="$SOURCE_TARGET_DIR/debug/hsm_console"
 SOURCE_INSTALLER="${HSM_COMPANY_OS_DESKTOP_SOURCE_INSTALLER:-$ROOT/scripts/install-company-os-desktop-app.sh}"
 DESKTOP_LOG="${HSM_COMPANY_OS_DESKTOP_LOG:-${TMPDIR:-/tmp}/company-os-desktop.log}"
 READY_URL="$WORKSPACE_URL"
+NO_OPEN=0
 
 usage() {
   cat <<'EOF'
@@ -31,12 +33,12 @@ Company OS Desktop
 Usage:
   company-os desktop
   company-os desktop --status
-  company-os desktop --no-open  # compatibility flag; Zeron still opens
+  company-os desktop --no-open  # open Zeron without opening the browser
 
-Starts or reuses the local runtime, waits up to 30 seconds for Zeron's API
-gate, then focuses the canonical Zeron desktop. The command daemonizes the
-app and prints one URL; quit the app normally and use `company-os down` to
-stop checkout-owned local services.
+Starts or reuses the local runtime, waits for the API and Workspace page,
+then opens both the canonical Zeron desktop and the ready Workspace URL.
+The command daemonizes the app and prints one URL; quit the app normally and
+use `company-os down` to stop checkout-owned local services.
 EOF
 }
 
@@ -53,31 +55,46 @@ api_ready() {
   http_ok "$API_HEALTH_URL"
 }
 
-set_ready_url() {
-  if http_ok "$WEB_HEALTH_URL"; then
-    READY_URL="$WORKSPACE_URL"
-  else
-    READY_URL="$API_HEALTH_URL"
-  fi
+workspace_ready() {
+  http_ok "$WEB_HEALTH_URL" && http_ok "$WORKSPACE_HEALTH_URL"
 }
 
 wait_for_workspace() {
   local attempt
   for attempt in $(seq 1 "$WAIT_SECS"); do
-    if api_ready; then
-      set_ready_url
+    if api_ready && { [[ "$NO_OPEN" == "1" ]] || workspace_ready; }; then
+      if [[ "$NO_OPEN" == "1" ]]; then
+        READY_URL="$API_HEALTH_URL"
+      fi
       return 0
     fi
     sleep 1
   done
-  fail "the workspace did not become ready within ${WAIT_SECS}s"
+  if ! api_ready; then
+    fail "the Company OS API did not become ready within ${WAIT_SECS}s"
+  fi
+  fail "the Company Console workspace did not become ready at ${WORKSPACE_URL} within ${WAIT_SECS}s"
+}
+
+open_workspace() {
+  if [[ "$NO_OPEN" == "1" ]]; then
+    return 0
+  fi
+  command -v open >/dev/null 2>&1 || fail 'could not open the Workspace URL: macOS `open` is unavailable'
+  open "$WORKSPACE_URL" >>"$DESKTOP_LOG" 2>&1 \
+    || fail "the Workspace is ready but its URL could not be opened: ${WORKSPACE_URL}"
 }
 
 launch_installed_app() {
   [[ -x "$DESKTOP_APP/Contents/MacOS/company-os-desktop" ]] || return 1
   if command -v open >/dev/null 2>&1; then
-    open "$DESKTOP_APP" >>"$DESKTOP_LOG" 2>&1 || fail 'could not open the installed Zeron desktop'
-    return 0
+    if open "$DESKTOP_APP" >>"$DESKTOP_LOG" 2>&1; then
+      return 0
+    fi
+    # Launch Services can reject a valid bundle even when its signed native
+    # executable is present. Keep startup recoverable by launching Zeron
+    # directly with the same checkout/readiness context.
+    printf 'company-os: Launch Services could not open the app bundle; starting its executable directly.\n' >>"$DESKTOP_LOG"
   fi
   HSMII_HOME="$ROOT" HSM_AGENTCHAT_WAIT_SECS="$WAIT_SECS" \
     "$DESKTOP_APP/Contents/MacOS/company-os-desktop" >>"$DESKTOP_LOG" 2>&1 &
@@ -137,17 +154,16 @@ case "${1:-}" in
     exit 0
     ;;
   --status)
-    if api_ready; then
-      set_ready_url
+    if api_ready && workspace_ready; then
       printf 'company-os: %s\n' "$READY_URL"
       exit 0
     fi
-    fail 'the desktop workspace is not ready'
+    fail "the desktop workspace is not ready at ${WORKSPACE_URL}"
     ;;
   --no-open)
-    # Keep the common scripted launch vocabulary compatible. For Desktop the
-    # product is the Zeron window, so this deliberately does not suppress it
-    # or start a separate web supervisor.
+    # Keep Zeron as the product entry point while allowing scripted callers
+    # to suppress the browser window.
+    NO_OPEN=1
     ;;
   '')
     ;;
@@ -160,4 +176,5 @@ if ! launch_installed_app; then
   launch_source_app
 fi
 wait_for_workspace
+open_workspace
 printf 'company-os: %s\n' "$READY_URL"

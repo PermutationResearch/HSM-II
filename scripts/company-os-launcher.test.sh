@@ -22,7 +22,7 @@ SH
 
 cat >"$fixture/bin/open" <<'SH'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >"${HSM_TEST_OPEN_ARGS:?}"
+printf '%s\n' "$*" >>"${HSM_TEST_OPEN_ARGS:?}"
 SH
 
 cat >"$fixture/Company OS.app/Contents/MacOS/company-os-desktop" <<'SH'
@@ -98,8 +98,9 @@ expected_desktop_url="http://127.0.0.1:45202/workspace/start"
   printf 'expected exactly one desktop URL, got: %s\n' "$desktop_output" >&2
   exit 1
 }
-[[ "$(<"$fixture/desktop-open.args")" == "$fixture/Company OS.app" ]] || {
-  printf 'desktop launcher did not focus the exact Company OS.app bundle\n' >&2
+[[ "$(sed -n '1p' "$fixture/desktop-open.args")" == "$fixture/Company OS.app" \
+  && "$(sed -n '2p' "$fixture/desktop-open.args")" == "$expected_desktop_url" ]] || {
+  printf 'desktop launcher did not focus the exact Company OS.app bundle and open the Workspace\n' >&2
   exit 1
 }
 
@@ -150,7 +151,8 @@ grep -Fq "$ROOT/external/company-os-desktop|build --locked --package company-os-
   printf 'source desktop launcher did not package the built Zeron app and managed runtime\n' >&2
   exit 1
 }
-[[ "$(<"$fixture/source-open.args")" == "$source_applications/Company OS.app" ]] || {
+[[ "$(sed -n '1p' "$fixture/source-open.args")" == "$source_applications/Company OS.app" \
+  && "$(sed -n '2p' "$fixture/source-open.args")" == "$expected_source_url" ]] || {
   printf 'source desktop launcher did not open its packaged Zeron app\n' >&2
   exit 1
 }

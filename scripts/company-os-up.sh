@@ -1201,11 +1201,16 @@ trap stop_console EXIT
 
 prepare_hsm_console_binary() {
   if [[ "${HSM_CONSOLE_BUILD_COMPLETE:-0}" == "1" ]]; then
-    if [[ -z "${HSM_CONSOLE_BINARY:-}" || ! -x "$HSM_CONSOLE_BINARY" ]]; then
+    if [[ -n "${HSM_CONSOLE_BINARY:-}" && -x "$HSM_CONSOLE_BINARY" ]]; then
+      return 0
+    fi
+    if [[ "${HSM_COMPANY_OS_SKIP_BUILD:-0}" == "1" ]]; then
       echo "error: the verified hsm_console binary is no longer executable: ${HSM_CONSOLE_BINARY:-<unset>}" >&2
       return 1
     fi
-    return 0
+    echo "warning: the verified hsm_console binary disappeared; rebuilding it." >&2
+    HSM_CONSOLE_BUILD_COMPLETE=0
+    HSM_CONSOLE_BINARY=""
   fi
 
   local cargo_target_dir="${CARGO_TARGET_DIR:-$ROOT/target}"

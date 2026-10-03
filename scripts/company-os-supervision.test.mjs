@@ -499,6 +499,44 @@ test("skip-build requires an existing executable hsm_console binary", () => {
   assert.match(result.stderr, /requires an existing executable/);
 });
 
+test("a missing cached console binary is rebuilt on startup retry", () => {
+  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-company-os-rebuild-missing-console-"));
+  const binary = resolve(fixture, "target", "debug", "hsm_console");
+  const cargoLog = resolve(fixture, "cargo.log");
+  const result = spawnSync(
+    "bash",
+    [
+      "-c",
+      `${consoleLaunchFunctions()}
+ROOT="$1"
+HSM_CONSOLE_BUILD_COMPLETE=1
+HSM_CONSOLE_BINARY="$CARGO_TARGET_DIR/debug/hsm_console"
+HSM_COMPANY_OS_SKIP_BUILD=0
+cargo() {
+  printf '%s\\n' "$*" >> "$HSM_TEST_CARGO_LOG"
+  mkdir -p "$CARGO_TARGET_DIR/debug"
+  printf '#!/bin/sh\\nexit 0\\n' > "$CARGO_TARGET_DIR/debug/hsm_console"
+  chmod +x "$CARGO_TARGET_DIR/debug/hsm_console"
+}
+prepare_hsm_console_binary`,
+      "probe",
+      fixture,
+    ],
+    {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        CARGO_TARGET_DIR: resolve(fixture, "target"),
+        HSM_TEST_CARGO_LOG: cargoLog,
+      },
+    },
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(readFileSync(cargoLog, "utf8"), /build --bin hsm_console/);
+  assert.equal(existsSync(binary), true);
+});
+
 test("configured S3 store compiles the blob feature into the console", () => {
   const fixture = mkdtempSync(resolve(tmpdir(), "hsm-company-os-s3-build-"));
   const binary = resolve(fixture, "target", "debug", "hsm_console");
