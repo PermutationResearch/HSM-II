@@ -72,6 +72,28 @@ test("tenant-bound tools refuse a different company before making a request", as
   assert.equal(requests.length, 0);
 });
 
+test("CLI proxy requests carry the saved session company and refuse another tenant", async () => {
+  const { fetchImpl, requests } = mockFetch({ ok: true });
+  const client = new CompanyOsMcpClient({
+    apiBase: "https://console.example/api/cli-proxy",
+    bearerToken: "cli-access",
+    principalToken: "cli-access",
+    principalCompanyId: "company-1",
+    defaultCompanyId: "company-1",
+    fetchImpl,
+  });
+  await client.get("/api/company/companies/company-1/mcp/connectors");
+  await client.get("/api/company/health");
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].headers["x-hsm-principal-company-id"], "company-1");
+  assert.equal(requests[1].headers["x-hsm-principal-company-id"], "company-1");
+  await assert.rejects(
+    () => client.get("/api/company/companies/company-2/mcp/connectors"),
+    /bound to company-1/,
+  );
+  assert.equal(requests.length, 2);
+});
+
 test("trace query uses the company-scoped API boundary and never calls OpenSearch directly", async () => {
   const { fetchImpl, requests } = mockFetch({
     schema: "hsm.company_os.trace_query.v1",

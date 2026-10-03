@@ -588,13 +588,13 @@ async fn status(
         .begin()
         .await
         .map_err(|error| db_err("cli auth status", error))?;
-    let (_, agent_id, principal, company_slug, scopes) =
+    let (token_id, agent_id, principal, company_slug, scopes) =
         resolve_cli_principal(&mut tx, body.company_id, body.refresh_token.trim()).await?;
     let refresh_expires_at: Option<String> = sqlx::query_scalar(
-        "SELECT expires_at::text FROM company_principal_tokens WHERE company_id=$1 AND token_hash=$2",
+        "SELECT expires_at::text FROM company_principal_tokens WHERE company_id=$1 AND id=$2",
     )
     .bind(body.company_id)
-    .bind(hash_principal_token(body.refresh_token.trim()))
+    .bind(token_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| db_err("cli auth status expiry", error))?
@@ -629,19 +629,32 @@ async fn refresh(
         resolve_cli_principal(&mut tx, body.company_id, refresh_token).await?;
     lock_cli_session_tx(&mut tx, body.company_id, agent_id).await?;
 
-    let old_access_ids = sqlx::query_scalar::<_, Uuid>(
+    let old_access_candidates = sqlx::query_scalar::<_, Uuid>(
         r#"SELECT id FROM company_principal_tokens
             WHERE company_id=$1 AND principal_kind='company_agent' AND principal_id=$2
               AND id<>$3 AND status='active' AND (expires_at IS NULL OR expires_at>now())
-            ORDER BY created_at,id FOR UPDATE"#,
+            ORDER BY created_at,id"#,
     )
     .bind(body.company_id)
     .bind(agent_id)
     .bind(refresh_id)
     .fetch_all(&mut *tx)
     .await
-    .map_err(|error| db_err("cli auth old access lock", error))?;
-    for token_id in old_access_ids {
+    .map_err(|error| db_err("cli auth old access lookup", error))?;
+    for token_id in old_access_candidates {
+        // The runtime role can read token metadata but cannot take row locks
+        // directly. This definer function takes the same transaction-scoped
+        // lock and rechecks that the token is still active.
+        let locked: Option<String> =
+            sqlx::query_scalar("SELECT company_principal_token_lock_for_rotation($1,$2)")
+                .bind(body.company_id)
+                .bind(token_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|error| db_err("cli auth old access lock", error))?;
+        if locked.is_none() {
+            continue;
+        }
         let _: i64 = sqlx::query_scalar(
             "SELECT company_cli_session_token_revoke_authenticated($1,$2,'cli_access_replaced',$3,$4)",
         )
@@ -712,18 +725,31 @@ async fn revoke(
     let (refresh_id, agent_id, principal, _, _) =
         resolve_cli_principal(&mut tx, body.company_id, refresh_token).await?;
     lock_cli_session_tx(&mut tx, body.company_id, agent_id).await?;
-    let mut token_ids = sqlx::query_scalar::<_, Uuid>(
+    let token_candidates = sqlx::query_scalar::<_, Uuid>(
         r#"SELECT id FROM company_principal_tokens
             WHERE company_id=$1 AND principal_kind='company_agent' AND principal_id=$2
               AND status='active' AND (expires_at IS NULL OR expires_at>now())
-            ORDER BY (id=$3), created_at FOR UPDATE"#,
+            ORDER BY (id=$3), created_at"#,
     )
     .bind(body.company_id)
     .bind(agent_id)
     .bind(refresh_id)
     .fetch_all(&mut *tx)
     .await
-    .map_err(|error| db_err("cli auth revoke lock", error))?;
+    .map_err(|error| db_err("cli auth revoke lookup", error))?;
+    let mut token_ids = Vec::with_capacity(token_candidates.len());
+    for token_id in token_candidates {
+        let locked: Option<String> =
+            sqlx::query_scalar("SELECT company_principal_token_lock_for_rotation($1,$2)")
+                .bind(body.company_id)
+                .bind(token_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|error| db_err("cli auth revoke lock", error))?;
+        if locked.is_some() {
+            token_ids.push(token_id);
+        }
+    }
     token_ids.sort_by_key(|id| *id == refresh_id);
     for token_id in token_ids {
         let _: i64 = sqlx::query_scalar(

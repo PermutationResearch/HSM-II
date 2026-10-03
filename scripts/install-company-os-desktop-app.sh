@@ -22,6 +22,7 @@ readonly SOURCE_RTK_LICENSE="${COMPANY_OS_RTK_LICENSE:-}"
 readonly USER_APPLICATIONS="${COMPANY_OS_USER_APPLICATIONS:-${HOME:?HOME is required}/Applications}"
 readonly INSTALLED_APP="$USER_APPLICATIONS/Company OS.app"
 readonly RUNTIME_TARGET="${COMPANY_OS_RUNTIME_TARGET_DIR:-${HOME:?HOME is required}/.company-os-desktop/runtime-target}"
+readonly ROLLBACK_DIRECTORY="${COMPANY_OS_ROLLBACK_DIRECTORY:-${HOME:?HOME is required}/.company-os-desktop/rollbacks}"
 readonly VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' "$DESKTOP_ROOT/Cargo.toml" | head -1)"
 readonly SOURCE_HELPER="${COMPANY_OS_DESKTOP_HELPER_BINARY:-$HSM_ROOT/services/company-os-desktop-control/build/company-os-desktop-control}"
 readonly CONTROL_ENABLED="${COMPANY_OS_DESKTOP_COMPUTER_CONTROL:-0}"
@@ -72,14 +73,31 @@ fi
   echo 'Could not determine the Company OS desktop version' >&2
   exit 1
 }
+if [[ -f "$INSTALLED_APP/Contents/Info.plist" ]]; then
+  installed_version="$(plutil -extract CFBundleShortVersionString raw -o - "$INSTALLED_APP/Contents/Info.plist" 2>/dev/null || true)"
+  if [[ "$installed_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ \
+    && "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    && awk -F. -v installed="$installed_version" -v incoming="$VERSION" 'BEGIN {
+      split(installed, old, "."); split(incoming, newv, ".");
+      for (i = 1; i <= 3; i++) {
+        if (old[i] + 0 > newv[i] + 0) exit 0;
+        if (old[i] + 0 < newv[i] + 0) exit 1;
+      }
+      exit 1;
+    }'; then
+    echo "Refusing to replace Company OS $installed_version with older $VERSION." >&2
+    exit 2
+  fi
+fi
 [[ ! -e "$INSTALLED_APP" || "$UPDATE" == "1" ]] || {
   echo "Refusing to overwrite the existing app: $INSTALLED_APP" >&2
   exit 2
 }
 
 # Stage on the destination filesystems so publication and restoration use rename.
-mkdir -p "$USER_APPLICATIONS" "$RUNTIME_TARGET/debug"
+mkdir -p "$USER_APPLICATIONS" "$RUNTIME_TARGET/debug" "$ROLLBACK_DIRECTORY"
 chmod 700 "$RUNTIME_TARGET"
+chmod 700 "$ROLLBACK_DIRECTORY"
 bundle_tmp="$(mktemp -d "$USER_APPLICATIONS/.company-os-install.XXXXXX")"
 runtime_stage=""
 app_backup=""
@@ -177,7 +195,7 @@ cmp -s "$SOURCE_CONSOLE_BINARY" "$runtime_stage/hsm_console" || {
 # only a managed runtime existed before this installation.
 backup_tag="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 if [[ -e "$INSTALLED_APP" ]]; then
-  app_backup="$USER_APPLICATIONS/Company OS.rollback-$backup_tag.app"
+  app_backup="$ROLLBACK_DIRECTORY/Company OS.rollback-$backup_tag.app"
   mv "$INSTALLED_APP" "$app_backup"
 fi
 if [[ -e "$RUNTIME_TARGET/debug/hsm_console" ]]; then

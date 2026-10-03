@@ -88,8 +88,10 @@ company-os chat
 
 This is a terminal client for the authenticated Company OS host. On the same
 machine as Zeron, it reads the active company identity and transport credential
-from the private local auth home, then sends each turn directly to the host API
-on port 3847. No Console URL or browser login is needed. Company OS owns the
+from the private local auth home, confirms the selected company with the host,
+then sends each turn directly to the host API on port 3847. A valid company
+principal or scoped CLI session is required; an old tenant binding can expire.
+The terminal prints the confirmed company before accepting a turn. Company OS owns the
 chat thread, selects the adopted model, runs its agent harness, and records the
 run and receipts in the company ledger. The terminal can close without discarding the host
 thread; the printed thread ID can be resumed later:
@@ -97,6 +99,11 @@ thread; the printed thread ID can be resumed later:
 ```bash
 company-os chat --thread-id <thread-uuid>
 ```
+
+If the selected local company's principal expired, a signed-in owner or admin
+on an approved device can authorize a fresh local CLI session with
+`company-os login --company <company-id>`. Chat uses that session directly
+through the local host after authorization.
 
 On another machine, the CLI uses a scoped remote login. That login requires
 `company_os:tools` and a non-loopback HTTPS Company OS endpoint:

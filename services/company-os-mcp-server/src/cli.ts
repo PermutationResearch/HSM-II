@@ -11,8 +11,9 @@ import {
 } from "./client.js";
 import { bootstrapCompanion } from "./bootstrap.js";
 import { COMPANY_OS_HOSTS, connectCompanyOsHost, isCompanyOsHost, type CompanyOsHost } from "./integration.js";
+import { connectCompanyOsOmp } from "./omp-integration.js";
 import { runTerminalChat } from "./terminal-chat.js";
-import { resolveTerminalChatClient } from "./terminal-chat-client.js";
+import { resolveTerminalChatClient, verifyTerminalChatCompany } from "./terminal-chat-client.js";
 import { defaultCliAuth, resolveCliClient, type CliAuthService } from "./cli-client.js";
 import { runCliDoctor } from "./cli-doctor.js";
 import { zshCompletionScript } from "./cli-completions.js";
@@ -57,6 +58,7 @@ export type CompanyOsCliCommand =
       start: boolean;
       openBrowser: boolean;
     }
+  | { kind: "connect_omp"; agentDir?: string }
   | { kind: "completions"; shell: "zsh" }
   | { kind: "vocabulary" }
   | { kind: "utilities" }
@@ -408,6 +410,12 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
     throw usageError("company expects list, use, profile, or invoice-format");
   }
   if (command === "connect") {
+    if (rest[0]?.toLowerCase() === "omp") {
+      const parsed = parseFlags(rest.slice(1), new Set(["agent-dir"]));
+      positionalCount(parsed.positionals, 0, "connect omp");
+      if (parsed.booleans.size) throw usageError("connect omp does not accept boolean options");
+      return { kind: "connect_omp", agentDir: optional(parsed.values, "agent-dir") };
+    }
     const parsed = parseFlags(rest, new Set(["project-dir", "api-base", "install-dir", "installer"]));
     positionalCount(parsed.positionals, 1, command);
     const host = parsed.positionals[0].toLowerCase();
@@ -933,6 +941,7 @@ export async function executeCli(
   if (command.kind === "logout") return authService.logout();
   if (command.kind === "chat") throw new Error("Terminal chat must be started by the Company OS CLI host");
   if (command.kind === "company_use") return authService.login({ company: command.company });
+  if (command.kind === "connect_omp") return connectCompanyOsOmp({ auth: authService, agentDir: command.agentDir });
   if (command.kind === "connect") {
     if (command.start) {
       await bootstrapCompanion({
@@ -1312,6 +1321,7 @@ Usage:
   company-os company invoice-format show [--company-id ID]
   company-os company invoice-format set --file PROFILE_OR_INVOICE_FORMAT.json [--company-id ID] [--confirm]
   companyos connect claude|codex|cursor|windsurf|gemini|generic [--project-dir PATH] [--install-dir PATH] [--api-base URL] [--open]
+  companyos connect omp [--agent-dir PATH]  # fresh CLI session, read-only MCP probe, OMP profile and doctor
   companyos connect claude|codex|cursor|windsurf|gemini|generic --no-start  # generate host config only
                                               # generic prints the mcpServers entry for any other MCP host
   company-os completions zsh
@@ -1386,7 +1396,8 @@ export async function main(
       const command = parseCliArgs(argv);
       if (command.kind !== "chat") throw new Error("chat command parser returned an invalid command");
       const { client: chatClient, companyId } = await resolveTerminalChatClient(defaultCliAuth());
-      stderr("Company OS AgentChat · type /exit to leave.\n");
+      const companyName = await verifyTerminalChatCompany(chatClient, companyId);
+      stderr(`Company OS AgentChat · ${companyName} (${companyId}) · type /exit to leave.\n`);
       return await runTerminalChat(chatClient, companyId, { threadId: command.threadId });
     }
     const output = extractOutputMode(argv);

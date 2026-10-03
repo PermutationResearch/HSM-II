@@ -26,14 +26,21 @@ test("unknown-company states expose invitation and access-request actions in pla
   assert.doesNotMatch(shell, /principal token/i);
 });
 
-test("browser-visible company session routes never accept or return a principal bearer", () => {
+test("browser-visible company session routes project safe fields and accept no client credential", () => {
   const routePath = "app/api/company-session/route.ts";
   assert.equal(existsSync(resolve(root, routePath)), true, `${routePath} must exist`);
   const route = read(routePath);
 
   assert.match(route, /companyId/);
   assert.match(route, /company-access-broker/);
-  assert.doesNotMatch(route, /principalToken|hsm_principal_token|x-hsm-principal-token/i);
+  const sessionProjection = route.slice(route.indexOf("function safeSession"), route.indexOf("export async function GET"));
+  assert.match(sessionProjection, /principal:\s*authorization\.principal/);
+  assert.doesNotMatch(sessionProjection, /authorization\.credential|access_token|refresh_token|principal_token|principalToken|hsm_principal_token|x-hsm-principal-token/i);
+
+  const selection = route.slice(route.indexOf("export async function POST"), route.indexOf("export async function DELETE"));
+  assert.match(selection, /body\.companyId/);
+  assert.doesNotMatch(selection, /body\.(?:principalToken|principal_token|access_token|refresh_token)/i);
+  assert.equal((route.match(/NextResponse\.json\(safeSession\(companyId, authorization\)\)/g) ?? []).length, 2);
 });
 
 test("device identity and membership projections are server-owned", () => {

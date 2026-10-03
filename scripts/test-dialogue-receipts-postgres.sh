@@ -73,3 +73,18 @@ cd "$ROOT"
 RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" CARGO_INCREMENTAL=0 \
   CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR="$ROOT/target" \
   cargo test --offline -p company-os-core dialogue_receipts::tests -- --ignored
+
+# The root-crate HTTP regression shares this isolated cluster, but its test
+# binary links the monolithic root harness. Keep it opt-in and let operators
+# choose a task-specific free-space floor through cargo-reliable's existing
+# guard; its normal 24 GiB floor remains the default.
+if [[ "${HSM_DIALOGUE_TEST_ROOT_HTTP_INGEST:-0}" == "1" ]]; then
+  root_test_min_free_kib="${HSM_DIALOGUE_TEST_ROOT_MIN_FREE_KIB:-25165824}"
+  export DATABASE_URL="$COMPANY_OS_SUPERUSER_URL"
+  HSM_CARGO_MIN_FREE_KIB="$root_test_min_free_kib" \
+    CARGO_BUILD_JOBS=1 RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" \
+    CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 \
+    CARGO_TARGET_DIR="$ROOT/target" \
+    bash "$ROOT/scripts/cargo-reliable.sh" test --offline --lib \
+      dialogue_api::tests
+fi

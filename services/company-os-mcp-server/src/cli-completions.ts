@@ -14,7 +14,7 @@ export const COMMAND_SURFACE: CommandSurfaceEntry[] = [
   { command: "status", flags: [], sample: ["status"] },
   { command: "logout", flags: [], sample: ["logout"] },
   { command: "company", subcommands: ["list", "use", "profile", "invoice-format", "show", "set"], flags: ["--company-id", "--file", "--confirm", "--dry-run"], sample: ["company", "profile", "show"] },
-  { command: "connect", subcommands: ["claude", "codex", "cursor", "windsurf", "gemini", "generic"], flags: ["--project-dir", "--api-base", "--install-dir", "--installer", "--no-start", "--open"], sample: ["connect", "codex", "--no-start"] },
+  { command: "connect", subcommands: ["omp", "claude", "codex", "cursor", "windsurf", "gemini", "generic"], flags: ["--agent-dir", "--project-dir", "--api-base", "--install-dir", "--installer", "--no-start", "--open"], sample: ["connect", "codex", "--no-start"] },
   { command: "vocabulary", flags: [], sample: ["vocabulary"] },
   { command: "utilities", flags: [], sample: ["utilities"] },
   { command: "doctor", flags: ["--company-id", "--limit"], sample: ["doctor"] },

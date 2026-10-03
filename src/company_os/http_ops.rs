@@ -1201,6 +1201,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/agent-channel-messages/*/ack"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/members"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/messages"),
+    MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/group-turns"),
     MutationRoutePattern::template("/api/company/companies/*/external-adapter/wake"),
     // Workflow frames own one transaction from the canonical SCOPE_TASKS lock
     // through exact admission revalidation, frame/approval DML, wake intent,
@@ -1318,6 +1319,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/cursor"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/members"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/messages"),
+    MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/group-turns"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/presence"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channel-messages/*/moderation"),
     // zwzy D1, agent-principal class: these handlers own one transaction and

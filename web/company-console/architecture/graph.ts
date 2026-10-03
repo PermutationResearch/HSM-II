@@ -8,13 +8,14 @@
  * merged in at the bottom. Editing prose here is safe; the numbers will not
  * move under you.
  *
- * Scope is the Company OS spine: the workspace crates, the `company_os` module
- * inside the monolith, the sidecar services, the operator console, and the
- * schema. The research half of the repository — the Kuramoto experiments, the
- * paper, the eval sweeps — is deliberately outside `architecture.config.json`
- * and is not counted as unmapped.
+ * Scope is the Company OS operating spine and reviewed supporting crates,
+ * the `company_os` module inside the monolith, sidecar services, the Console,
+ * and the schema. The standalone IDA broker, compaction-window benchmark, and
+ * Phase-0 device scaffold are explicitly excluded. The research half of the
+ * repository — the Kuramoto experiments, the paper, the eval sweeps — is also
+ * outside `architecture.config.json` and is not counted as unmapped.
  *
- * Every edge below was traced to an import or an HTTP target in the source
+ * Every edge below was traced to an import, UI link, or HTTP target in the source
  * before it was drawn. Several plausible-looking ones were checked and removed:
  * `executor_bridge.rs` is a connector for an unrelated third-party project
  * rather than a route to `services/executor`, and no handler in `http_*.rs`
@@ -83,6 +84,27 @@ const SEEDS: Seed[] = [
     stack: ['Next.js 16 app router', 'React 18', 'Tailwind', 'Radix'],
   },
   {
+    id: 'financial-directory',
+    code: 'FD',
+    name: 'Financial connections directory',
+    role: 'provider discovery',
+    group: 'console',
+    whatItDoes:
+      'A public directory and JSON catalog for financial data, trading, on-chain, and agent interfaces. ' +
+      'Its availability labels distinguish repository paths from documented third-party interfaces; ' +
+      'a listing does not imply configured credentials or live connectivity.',
+    howItsBuilt:
+      'The directory, docs, and catalog endpoint share one typed catalog. Availability distinguishes ' +
+      'repository-backed paths from documented interfaces, and the API disclaims configured credentials ' +
+      'or live connectivity; this is discovery metadata, not a financial-agent execution surface.',
+    files: [
+      'web/company-console/app/financial-agents/page.tsx',
+      'web/company-console/app/financial-agents/FinancialExplore.tsx',
+      'web/company-console/app/financial-agents/docs/page.tsx',
+    ],
+    stack: ['Next.js app router', 'React'],
+  },
+  {
     id: 'console-server',
     code: 'CV',
     name: 'Console server',
@@ -98,6 +120,7 @@ const SEEDS: Seed[] = [
       'browser the API\'s whole surface with the operator\'s cookie attached.',
     files: [
       'web/company-console/app/api/company/[[...path]]/route.ts',
+      'web/company-console/app/api/financial-connectors/route.ts',
       'web/company-console/app/lib/proxy-safety.ts',
       'web/company-console/app/lib/agent-chat-stream-server.ts',
       'web/company-console/app/lib/hsm-queries.ts',
@@ -169,6 +192,8 @@ const SEEDS: Seed[] = [
       'src/company_os/http_tasks.rs',
       'src/company_os/http_worker.rs',
       'src/company_os/http_companies.rs',
+      'src/company_os/decision_episodes_http.rs',
+      'src/company_os/model_escalation_http.rs',
     ],
     stack: ['axum', 'tower', 'sqlx'],
   },
@@ -218,6 +243,9 @@ const SEEDS: Seed[] = [
       'services/company-os-gateway-transports/README.md',
       'services/company-os-mcp-server/src/client.ts',
       'src/company_os/connectors.rs',
+      'src/company_os/account_connectors.rs',
+      'src/company_os/connector_oauth.rs',
+      'src/company_os/external_records.rs',
       'src/company_os/model_gateway.rs',
       'src/company_os/provider_recovery.rs',
     ],
@@ -248,6 +276,8 @@ const SEEDS: Seed[] = [
       'src/company_os/identity.rs',
       'src/company_os/tenant.rs',
       'src/company_os/event_signatures.rs',
+      'src/company_os/principal_presentation.rs',
+      'src/company_os/human_preferences.rs',
       'crates/company-os-core/src/identity.rs',
       'crates/company-os-core/src/tenant.rs',
     ],
@@ -270,6 +300,9 @@ const SEEDS: Seed[] = [
     files: [
       'src/company_os/admission_control.rs',
       'src/company_os/worker_kill_switch.rs',
+      'src/company_os/agent_oversight.rs',
+      'src/company_os/governed_execution_admission.rs',
+      'src/company_os/tool_call_approvals.rs',
       'crates/company-os-core/src/task_admission.rs',
     ],
     stack: ['sqlx transactions'],
@@ -296,6 +329,7 @@ const SEEDS: Seed[] = [
       'src/company_os/runtime_policy_deltas.rs',
       'src/company_os/model_governance.rs',
       'src/company_os/quality_ratchet.rs',
+      'src/company_os/governance_revisions.rs',
       'crates/company-os-core/src/migration_provenance.rs',
     ],
   },
@@ -318,6 +352,8 @@ const SEEDS: Seed[] = [
       'src/company_os/governed_diff_review.rs',
       'src/company_os/review_annotation_store.rs',
       'src/company_os/hitl_scheduler.rs',
+      'src/company_os/context_projection.rs',
+      'src/company_os/diagnostics_store.rs',
     ],
   },
 
@@ -347,6 +383,11 @@ const SEEDS: Seed[] = [
       'src/company_os/session_projection.rs',
       'src/company_os/subagent_delegation.rs',
       'src/company_os/wait_poller.rs',
+      'src/company_os/agent_chat_completion.rs',
+      'src/company_os/detached_work.rs',
+      'src/company_os/executable_plan_runtime.rs',
+      'src/company_os/process_instances.rs',
+      'src/company_os/worker_environment_lease.rs',
     ],
   },
   {
@@ -370,6 +411,7 @@ const SEEDS: Seed[] = [
       'src/company_os/workflow_frames.rs',
       'src/company_os/workflow_definitions.rs',
       'src/company_os/dynamic_workflow.rs',
+      'src/company_os/executable_plan_store.rs',
     ],
   },
   {
@@ -379,14 +421,13 @@ const SEEDS: Seed[] = [
     role: 'what a run is made of',
     group: 'execution',
     whatItDoes:
-      'The layer underneath a run: daemon scheduling, the runtime mesh, the console projection of ' +
-      'what is actually booted, and the swappable owned-region runtime.',
+      'The layer underneath a run: daemon scheduling, runtime mesh, the console projection of ' +
+      'what is booted, opted-in fleet telemetry, ledger-backed OpenTelemetry export, and the ' +
+      'swappable owned-region runtime.',
     howItsBuilt:
-      'The composition module is explicitly a projector, not another runtime. The truth about a ' +
-      'booted system is already spread across the runtime inventory, provider environment, tool ' +
-      'registry, skills, policy and persistence contracts; this makes that inspectable without ' +
-      'becoming a second place where it is decided. The region runtime uses the same move that ' +
-      'carried the nanocodex adoption — abstract behind a trait in stable code, port the shape, ' +
+      'Runtime composition projects what is booted, and OpenTelemetry emits a lossy view of ledgered ' +
+      'run events; neither becomes a second source of truth. The region runtime uses the same move ' +
+      'that carried the nanocodex adoption — abstract behind a trait in stable code, port the shape, ' +
       'keep governance native.',
     files: [
       'src/company_os/runtime_composition.rs',
@@ -394,6 +435,9 @@ const SEEDS: Seed[] = [
       'src/company_os/runtime_daemons.rs',
       'src/company_os/daemon_scheduler.rs',
       'src/company_os/runtime_mesh.rs',
+      'src/company_os/agent_substrate_state.rs',
+      'src/company_os/fleet_telemetry.rs',
+      'src/company_os/otel_projection.rs',
     ],
   },
   {
@@ -417,6 +461,9 @@ const SEEDS: Seed[] = [
       'src/company_os/code_mode_transport.rs',
       'src/company_os/rlm_repl.rs',
       'src/company_os/vendor_cli_lane.rs',
+      'src/company_os/edit_format_selection.rs',
+      'src/company_os/prompt_prefix.rs',
+      'src/company_os/task_note_fence.rs',
     ],
   },
   {
@@ -439,6 +486,9 @@ const SEEDS: Seed[] = [
       'src/company_os/workspace_catalog.rs',
       'src/company_os/agent_file_leases.rs',
       'src/company_os/cow_workspace.rs',
+      'src/company_os/cow_shell_adapter.rs',
+      'src/company_os/workspace_effect.rs',
+      'src/company_os/workspace_publish_journal.rs',
     ],
   },
   {
@@ -609,6 +659,7 @@ const SEEDS: Seed[] = [
       'src/company_os/memory_arbitrator.rs',
       'src/company_os/memory_ppr.rs',
       'src/company_os/adaptive_retrieval.rs',
+      'src/company_os/dialogue_ingest.rs',
     ],
   },
   {
@@ -618,8 +669,9 @@ const SEEDS: Seed[] = [
     role: 'the loop that improves the system',
     group: 'learning',
     whatItDoes:
-      'Watches what runs did, turns successful traces into promotable skills, scores candidates, ' +
-      'runs eval packs and scenario economics, selects what to try next, and exposes read-only ' +
+      'Watches what runs did, turns successful traces into promotable skills, exposes a read-only ' +
+      'portable-skill library as a separate import source, scores candidates, runs eval packs and ' +
+      'scenario economics, selects what to try next, and exposes read-only ' +
       'stocks, flows, resilience state, capacity vectors, thresholds, resource lineage and ' +
       'receipt-backed outcome evidence.',
     howItsBuilt:
@@ -628,6 +680,7 @@ const SEEDS: Seed[] = [
       'execution authority. So the loop can be as opinionated as it likes without becoming a ' +
       'second way to start work. Promotion is gated on evidence — `trace_evidence_present` is a ' +
       'named invariant, and a candidate that cannot produce a trace does not advance. The ' +
+      'portable-skill library does not create, trust, or promote a Company Skill. The ' +
       'resilience read model composes one database snapshot with durable operating definitions, episodes, ' +
       'provider observations, threshold crossings, response reviews and authoritative output attribution. ' +
       'Response activation can only append policy-bounded operator alerts; execution authority remains forbidden.',
@@ -641,7 +694,32 @@ const SEEDS: Seed[] = [
       'src/company_os/trace_skill_promotion.rs',
       'src/company_os/scenario_lab.rs',
       'src/company_os/workflow_economics.rs',
+      'src/company_os/live_scoring.rs',
+      'src/company_os/skill_library.rs',
     ],
+  },
+  {
+    id: 'decision-engine',
+    code: 'DE',
+    name: 'Decision engine',
+    role: 'reviewable policy solve',
+    group: 'learning',
+    whatItDoes:
+      'Solves the available inventory and rolling-horizon decision problems from explicit caller inputs, ' +
+      'then returns assumptions, every candidate, optional calibration, and proposed actions for review. ' +
+      'The bounded inventory pilot remains a capability under evaluation.',
+    howItsBuilt:
+      'Sampling is deterministic from the input digest, and every proposed action stays unexecuted ' +
+      'with its required approval type attached. The registered company_decision_solve tool is ' +
+      'read-only and does not read company data; broader decision problems remain unshipped.',
+    files: [
+      'crates/company-os-decision-engine/src/lib.rs',
+      'crates/company-os-decision-engine/src/inventory.rs',
+      'crates/company-os-decision-engine/src/rolling.rs',
+      'src/tools/decision_engine_tools.rs',
+      'crates/company-os-core/src/inventory_pilot_episode.rs',
+    ],
+    stack: ['Rust', 'deterministic sampling'],
   },
   {
     id: 'company-roster',
@@ -707,6 +785,8 @@ const SEEDS: Seed[] = [
       'migrations/20260730090000__region_event_company_erasure_depth.sql',
       'src/company_os/ledger_checkpoints.rs',
       'src/company_os/retention_collector.rs',
+      'src/company_os/company_journal.rs',
+      'src/company_os/system_receipts.rs',
       'crates/company-os-core/src/database.rs',
     ],
     stack: ['PostgreSQL 16', 'sqlx migrations'],
@@ -721,6 +801,8 @@ const SEEDS: Seed[] = [
  */
 export const EDGES: ArchEdge[] = [
   { id: 'ui-server', from: 'console-ui', to: 'console-server', kind: 'call', label: 'operator action', flowIds: ['operator', 'plan'] },
+  // ConsoleAppShell.tsx links to the top-level /financial-agents discovery route.
+  { id: 'ui-financial-directory', from: 'console-ui', to: 'financial-directory', kind: 'call', label: 'directory navigation', flowIds: [] },
   // app/api/company/[[...path]]/route.ts → HSM_CONSOLE_URL (127.0.0.1:3847)
   { id: 'server-http', from: 'console-server', to: 'http-surface', kind: 'call', label: 'proxied request', flowIds: ['operator', 'plan', 'extension'] },
   // services/company-os-mcp-server/src/client.ts → the same 3847 API
@@ -779,6 +861,8 @@ export const EDGES: ArchEdge[] = [
   { id: 'coding-agent', from: 'coding-worker', to: 'agent-core', kind: 'call', label: 'runtime session', flowIds: ['ship', 'codemode'] },
   // hsm-agent-cli/src/lib.rs pulls hsm_agent_tools
   { id: 'agent-tools-e', from: 'agent-core', to: 'agent-tools', kind: 'call', label: 'typed tool call', flowIds: ['ship', 'codemode'] },
+  // decision_engine_tools.rs implements Tool and mod.rs registers it; it delegates to the crate.
+  { id: 'tool-decision-engine', from: 'agent-tools', to: 'decision-engine', kind: 'call', label: 'company_decision_solve', flowIds: [] },
   // hsm-agent-cli/src/lib.rs pulls hsm_agent_transport
   { id: 'agent-transport-e', from: 'agent-core', to: 'agent-transport', kind: 'call', label: 'provider turn', flowIds: ['ship'] },
   // code_mode_transport.rs documents the seam to services/executor CodeModeHost

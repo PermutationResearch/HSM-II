@@ -5,16 +5,17 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { persistActiveCompanyBinding } from "./active-company-binding.js";
-import { resolveTerminalChatClient } from "./terminal-chat-client.js";
+import { CompanyOsMcpClient } from "./client.js";
+import { resolveTerminalChatClient, verifyTerminalChatCompany } from "./terminal-chat-client.js";
 import type { CliAuthService } from "./cli-client.js";
 
 const companyId = "33333333-3333-4333-8333-333333333333";
 
-function unusedRemoteAuth(): CliAuthService {
+function noSavedSession(): CliAuthService {
   return {
     login: async () => ({}), loginDevice: async () => ({}),
     status: async () => ({}), logout: async () => ({}),
-    access: async () => { throw new Error("remote login must not be used"); },
+    access: async () => { throw new Error("Not logged in. Run `companyos login` first."); },
   };
 }
 
@@ -24,11 +25,60 @@ test("terminal chat attaches directly to the local host with the active company 
   await persistActiveCompanyBinding(companyId, "local-principal-token", env);
   writeFileSync(join(authHome, "company-os-api.bearer"), "local-transport-bearer\n", { mode: 0o600 });
 
-  const { client, companyId: selectedCompany } = await resolveTerminalChatClient(unusedRemoteAuth(), env);
+  const { client, companyId: selectedCompany } = await resolveTerminalChatClient(noSavedSession(), env);
   assert.equal(client.apiBase, "http://127.0.0.1:3847");
   assert.equal(client.bearerToken, "local-transport-bearer");
   assert.equal(client.principalToken, "local-principal-token");
   assert.equal(selectedCompany, companyId);
+});
+
+test("terminal chat honors the shared API URL alias", async () => {
+  const authHome = mkdtempSync(join(tmpdir(), "company-os-terminal-config-"));
+  const env = {
+    HSM_COMPANY_OS_AUTH_HOME: authHome,
+    HSM_COMPANY_API_URL: "http://127.0.0.2:4847/",
+    HSM_API_URL: "https://lower-priority.example",
+  };
+  await persistActiveCompanyBinding(companyId, "local-principal-token", env);
+  writeFileSync(join(authHome, "company-os-api.bearer"), "local-transport-bearer\n", { mode: 0o600 });
+
+  const { client } = await resolveTerminalChatClient(noSavedSession(), env);
+
+  assert.equal(client.apiBase, "http://127.0.0.2:4847");
+  assert.equal(client.bearerToken, "local-transport-bearer");
+});
+
+test("terminal chat refuses the remote endpoint configured through an API URL alias", async () => {
+  const authHome = mkdtempSync(join(tmpdir(), "company-os-terminal-remote-alias-"));
+  const env = { HSM_COMPANY_OS_AUTH_HOME: authHome, HSM_COMPANY_API_URL: "https://remote.example" };
+  await persistActiveCompanyBinding(companyId, "local-principal-token", env);
+  writeFileSync(join(authHome, "company-os-api.bearer"), "local-transport-bearer\n", { mode: 0o600 });
+
+  await assert.rejects(() => resolveTerminalChatClient(noSavedSession(), env), /loopback Company OS host/);
+});
+
+test("remote terminal chat uses the scoped Company OS proxy session", async () => {
+  const authHome = mkdtempSync(join(tmpdir(), "company-os-terminal-remote-session-"));
+  const auth: CliAuthService = {
+    ...noSavedSession(),
+    access: async () => ({
+      accessToken: "remote-cli-access",
+      apiBase: "https://company.example/api/cli-proxy",
+      companyId: "44444444-4444-4444-8444-444444444444",
+      principal: "companyos-cli-remote",
+      scopes: ["company_os:tools"],
+    }),
+  };
+
+  const { client, companyId: selectedCompany } = await resolveTerminalChatClient(auth, {
+    HSM_COMPANY_OS_AUTH_HOME: authHome,
+  });
+
+  assert.equal(client.apiBase, "https://company.example/api/cli-proxy");
+  assert.equal(client.bearerToken, "remote-cli-access");
+  assert.equal(client.principalToken, "remote-cli-access");
+  assert.equal(client.principalCompanyId, "44444444-4444-4444-8444-444444444444");
+  assert.equal(selectedCompany, "44444444-4444-4444-8444-444444444444");
 });
 
 test("terminal chat refuses to send local credentials to a non-loopback endpoint", async () => {
@@ -36,5 +86,61 @@ test("terminal chat refuses to send local credentials to a non-loopback endpoint
   const env = { HSM_COMPANY_OS_AUTH_HOME: authHome, HSM_COMPANY_API_BASE: "https://remote.example" };
   await persistActiveCompanyBinding(companyId, "local-principal-token", env);
   writeFileSync(join(authHome, "company-os-api.bearer"), "local-transport-bearer\n", { mode: 0o600 });
-  await assert.rejects(() => resolveTerminalChatClient(unusedRemoteAuth(), env), /loopback Company OS host/);
+  await assert.rejects(() => resolveTerminalChatClient(noSavedSession(), env), /loopback Company OS host/);
+});
+
+test("saved local CLI session supplies a fresh principal to the direct host client", async () => {
+  const authHome = mkdtempSync(join(tmpdir(), "company-os-terminal-session-"));
+  const env = { HSM_COMPANY_OS_AUTH_HOME: authHome };
+  await persistActiveCompanyBinding(companyId, "expired-binding-token", env);
+  writeFileSync(join(authHome, "company-os-api.bearer"), "local-transport-bearer\n", { mode: 0o600 });
+  const auth: CliAuthService = {
+    ...noSavedSession(),
+    access: async (options) => {
+      const host = options?.localHost?.();
+      assert.equal(host?.apiBase, "http://127.0.0.1:3847");
+      assert.equal(host?.bearerToken, "local-transport-bearer");
+      return {
+        accessToken: "fresh-session-token",
+        apiBase: host.apiBase,
+        companyId,
+        principal: "companyos-cli-test",
+        scopes: ["company_os:tools"],
+      };
+    },
+  };
+  const { client } = await resolveTerminalChatClient(auth, env);
+  assert.equal(client.apiBase, "http://127.0.0.1:3847");
+  assert.equal(client.bearerToken, "local-transport-bearer");
+  assert.equal(client.principalToken, "fresh-session-token");
+});
+
+test("terminal chat confirms the selected company name before a turn", async () => {
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://127.0.0.1:3847",
+    principalCompanyId: companyId,
+    principalToken: "selected-principal",
+    fetchImpl: async (input, init) => {
+      assert.equal(input.toString(), `http://127.0.0.1:3847/api/company/companies/${companyId}`);
+      assert.equal(new Headers(init?.headers).get("x-hsm-principal-company-id"), companyId);
+      return Response.json({ company: { id: companyId, display_name: "Gestion Velora" } });
+    },
+  });
+  assert.equal(await verifyTerminalChatCompany(client, companyId), "Gestion Velora");
+});
+
+test("terminal chat refuses a contradictory company identity", async () => {
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://127.0.0.1:3847",
+    fetchImpl: async () => Response.json({ company: { id: "another-company", display_name: "Call It" } }),
+  });
+  await assert.rejects(() => verifyTerminalChatCompany(client, companyId), /did not confirm the selected company identity/);
+});
+
+test("terminal chat explains how to recover an expired selected principal", async () => {
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://127.0.0.1:3847",
+    fetchImpl: async () => Response.json({ error: "principal_token_invalid" }, { status: 401 }),
+  });
+  await assert.rejects(() => verifyTerminalChatCompany(client, companyId), /signed-in owner or admin on an approved device/);
 });

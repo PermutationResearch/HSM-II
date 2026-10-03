@@ -19,8 +19,8 @@ learned from opaque input/output samples.
 | --- | --- | --- |
 | Principal authorization is rejected | Policy lookup, admission, and provider launch do not occur | The mock Company OS request ledger contains only the principal-session request |
 | Active policy denies OMP | No `POST /agent-runs`; therefore no broker grant can be minted | The request ledger stops after authorization and policy lookup |
-| Codex subscription login is removed or malformed | The real broker exits before OMP starts; no ambient-profile fallback | The fake OMP adapter records no import or ACP launch |
-| Picker selects `openai-codex/gpt-5.5` | The same model appears in admission metadata and the OMP launch argument | Company OS captures the admission body; the fake adapter captures `--model openai-codex/gpt-5.5 acp` |
+| Codex subscription login is removed or malformed | The real broker exits before OMP starts; no ambient-profile fallback | The temporary test executable named `omp` is not invoked |
+| Picker selects `openai-codex/gpt-5.5` | The same model appears in admission metadata and the OMP launch argument | Company OS captures the admission body; the temporary test executable captures `--model openai-codex/gpt-5.5 acp` |
 | Provider adapter exits nonzero | The broker preserves the exit status and diagnostic instead of manufacturing success | A synthetic provider transport failure exits 42 with its stderr intact |
 | Turn receipt write fails | A would-be completed ACP turn becomes `DoneStatus::Errored` | `governed_turn_outcome` is exercised against an unavailable ledger |
 | Terminal settlement write fails after a successful session | The terminal event is errored; governed success is not left green | The settlement failure mapping emits `Error` plus `DoneStatus::Errored` |
@@ -30,6 +30,11 @@ Credential assertions are structural and behavioral: the synthetic OAuth file
 is mode 0600, the temporary OMP store is removed, `CODEX_HOME` is absent from
 the adapter, Company OS bearer/principal tokens are absent from the provider
 environment, and grant fields are consumed before ACP launch.
+
+The broker test uses a temporary executable named `omp` only to observe whether
+the real broker invokes ACP and which arguments it passes. It does not start the
+installed OMP binary or qualify a real OMP ACP session; that remains a separate
+runtime release gate.
 
 ## Feedback and system dynamics scope
 

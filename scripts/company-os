@@ -16,7 +16,7 @@ Company OS
 Usage:
   company-os [up]                 Start or reuse the local workspace and open it.
   company-os chat [--thread-id ID] Chat with the authenticated Company OS host in this terminal.
-  company-os login [options]      Authenticate this CLI with a remote Company OS host.
+  company-os login [options]      Authenticate this CLI with a local or remote Company OS host.
   company-os logout               Revoke this CLI's Company OS session.
   company-os desktop              Start or reuse Company OS through the Zeron desktop app.
   company-os status               Print the workspace URL when it is ready.
@@ -62,7 +62,7 @@ case "${1:-up}" in
     shift
     run_operator_cli chat "$@"
     ;;
-  login|logout)
+  login|logout|connect)
     run_operator_cli "$@"
     ;;
   desktop)

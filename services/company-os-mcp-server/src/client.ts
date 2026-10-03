@@ -385,12 +385,20 @@ export class CompanyOsMcpClient {
     headers.delete("x-hsm-principal-company-id");
     if (this.bearerToken) headers.set("Authorization", `Bearer ${this.bearerToken}`);
     const requestCompanyId = this.requestCompanyId(url, options);
+    const cliProxyPath = "/api/cli-proxy/api/company/";
+    const isCliProxyRequest = this.apiBase.endsWith("/api/cli-proxy") &&
+      url.origin === this.apiOrigin && url.pathname.startsWith(cliProxyPath);
+    if (isCliProxyRequest && requestCompanyId && this.principalCompanyId &&
+        requestCompanyId !== this.normalizeCompanyId(this.principalCompanyId)) {
+      throw new Error(`Company OS principal is bound to ${this.principalCompanyId}; refusing company ${requestCompanyId}.`);
+    }
     if (
       this.principalToken &&
       this.principalCompanyId &&
       url.origin === this.apiOrigin &&
-      url.pathname.startsWith("/api/company/") &&
-      requestCompanyId === this.normalizeCompanyId(this.principalCompanyId)
+      (url.pathname.startsWith("/api/company/") || isCliProxyRequest) &&
+      (requestCompanyId === this.normalizeCompanyId(this.principalCompanyId) ||
+        (isCliProxyRequest && requestCompanyId === undefined))
     ) {
       headers.set("x-hsm-principal-token", this.principalToken);
       headers.set("x-hsm-principal-company-id", this.principalCompanyId);
@@ -426,7 +434,8 @@ export class CompanyOsMcpClient {
   private countsAsCompanyOsRoundTrip(url: URL): boolean {
     return (
       url.origin === this.apiOrigin &&
-      url.pathname.startsWith("/api/company/") &&
+      (url.pathname.startsWith("/api/company/") ||
+        (this.apiBase.endsWith("/api/cli-proxy") && url.pathname.startsWith("/api/cli-proxy/api/company/"))) &&
       !url.pathname.endsWith("/setup-readiness/observations")
     );
   }
@@ -441,7 +450,7 @@ export class CompanyOsMcpClient {
   }
 
   private requestCompanyId(url: URL, options: RequestOptions): string | undefined {
-    const pathMatch = url.pathname.match(/^\/api\/company\/companies\/([^/]+)(?:\/|$)/);
+    const pathMatch = url.pathname.match(/^\/(?:api\/cli-proxy\/)?api\/company\/companies\/([^/]+)(?:\/|$)/);
     if (pathMatch?.[1]) return this.normalizeCompanyId(decodeURIComponent(pathMatch[1]));
     const queryCompanyId = options.query?.company_id;
     if (typeof queryCompanyId === "string" && queryCompanyId.trim()) {

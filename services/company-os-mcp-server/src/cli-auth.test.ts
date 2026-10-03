@@ -1,8 +1,21 @@
 import assert from "node:assert/strict";
+import {
+  chmodSync,
+  mkdtempSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 import {
   CompanyOsCliAuth,
+  PrivateFileCredentialStore,
   SystemKeychainCredentialStore,
   type BrowserAuthorization,
   type CommandRunner,
@@ -24,6 +37,60 @@ class MemoryCredentialStore implements CredentialStore {
     this.value = undefined;
   }
 }
+
+test("private-file credential store creates private permissions and rotates the envelope", async () => {
+  const root = mkdtempSync(join(tmpdir(), "companyos-cli-credential-"));
+  const directory = join(root, "Company OS");
+  const path = join(directory, "cli-refresh.json");
+  const store = new PrivateFileCredentialStore(path);
+  try {
+    await store.set("first-refresh-envelope");
+    assert.equal(statSync(directory).mode & 0o777, 0o700);
+    assert.equal(statSync(path).mode & 0o777, 0o600);
+    assert.equal(await store.get(), "first-refresh-envelope");
+
+    await store.set("rotated-refresh-envelope");
+    assert.equal(await store.get(), "rotated-refresh-envelope");
+    assert.deepEqual(readdirSync(directory), ["cli-refresh.json"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("private-file credential store refuses a group-readable envelope", async () => {
+  const root = mkdtempSync(join(tmpdir(), "companyos-cli-credential-"));
+  const directory = join(root, "Company OS");
+  const path = join(directory, "cli-refresh.json");
+  mkdirSync(directory, { mode: 0o700 });
+  writeFileSync(path, "refresh-envelope", { mode: 0o600 });
+  chmodSync(path, 0o644);
+  try {
+    await assert.rejects(
+      new PrivateFileCredentialStore(path).get(),
+      /credential must have mode 0600/,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("private-file credential store refuses a symlink envelope", async () => {
+  const root = mkdtempSync(join(tmpdir(), "companyos-cli-credential-"));
+  const directory = join(root, "Company OS");
+  const target = join(directory, "target.json");
+  const path = join(directory, "cli-refresh.json");
+  mkdirSync(directory, { mode: 0o700 });
+  writeFileSync(target, "refresh-envelope", { mode: 0o600 });
+  symlinkSync(target, path);
+  try {
+    await assert.rejects(
+      new PrivateFileCredentialStore(path).get(),
+      /regular non-symlink file/,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("browser login uses PKCE and stores only the rotating refresh envelope", async () => {
   const store = new MemoryCredentialStore();
@@ -283,6 +350,43 @@ test("authenticated requests rotate the refresh credential and keep the access t
   assert.equal(stored.access_token, undefined);
 });
 
+test("a local CLI session refreshes against the host without using the Console proxy", async () => {
+  const store = new MemoryCredentialStore();
+  store.value = JSON.stringify({
+    schema: "hsm.company_os.cli_refresh.v1",
+    console_url: "http://127.0.0.1:3050",
+    session_id: "session-1",
+    company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    company_slug: "acme",
+    principal: "companyos-cli-session-1",
+    scopes: ["company_os:tools"],
+    refresh_token: "refresh-before",
+    refresh_expires_at: "2026-09-25T00:00:00Z",
+  });
+  const auth = new CompanyOsCliAuth({
+    credentialStore: store,
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl: async (input, init) => {
+      assert.equal(input.toString(), "http://127.0.0.1:3847/api/company/cli-auth/refresh");
+      assert.equal(new Headers(init?.headers).get("authorization"), "Bearer local-transport");
+      assert.deepEqual(JSON.parse(String(init?.body)), {
+        company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        refresh_token: "refresh-before",
+      });
+      return Response.json({
+        token_type: "Bearer", access_token: "access-after", expires_in: 3600,
+        refresh_token: "refresh-after", refresh_expires_at: "2026-09-26T00:00:00Z",
+        session_id: "session-1", company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        company_slug: "acme", principal: "companyos-cli-session-1", scopes: ["company_os:tools"],
+      });
+    },
+  });
+  const access = await auth.access({ localHost: () => ({ apiBase: "http://127.0.0.1:3847", bearerToken: "local-transport" }) });
+  assert.equal(access.apiBase, "http://127.0.0.1:3847");
+  assert.equal(access.accessToken, "access-after");
+  assert.equal(JSON.parse(store.value ?? "").refresh_token, "refresh-after");
+});
+
 test("refreshing an expired or revoked session clears the credential and directs the user to login", async () => {
   const store = new MemoryCredentialStore();
   storedSession(store);
@@ -352,23 +456,27 @@ test("terminal chat rejects loopback Company OS endpoints before refreshing cred
 
 test("macOS keychain writes secrets through stdin rather than process arguments", async () => {
   const calls: Array<{ file: string; args: string[]; input?: string }> = [];
+  let stored = "";
   const runner: CommandRunner = {
     async run(file, args, input) {
       calls.push({ file, args, input });
-      if (args[0] === "find-generic-password") return { stdout: "stored-envelope\n", stderr: "", code: 0 };
+      if (args[1] === "get") return { stdout: stored, stderr: "", code: stored ? 0 : 3 };
+      if (args[1] === "set") stored = input ?? "";
+      if (args[1] === "delete") stored = "";
       return { stdout: "", stderr: "", code: 0 };
     },
   };
   const store = new SystemKeychainCredentialStore({ platform: "darwin", runner, account: "test-user" });
 
-  await store.set("secret-envelope");
-  assert.equal(await store.get(), "stored-envelope");
+  const longSecret = "secret-envelope".repeat(50);
+  await store.set(longSecret);
+  assert.equal(await store.get(), longSecret);
   await store.delete();
 
-  assert.equal(calls[0].file, "/usr/bin/security");
-  assert.equal(calls[0].args.at(-1), "-w");
-  assert.equal(calls[0].args.includes("secret-envelope"), false);
-  assert.equal(calls[0].input, "secret-envelope");
+  assert.equal(calls[0].file, "/usr/bin/swift");
+  assert.equal(calls[0].args[1], "set");
+  assert.equal(calls[0].args.includes(longSecret), false);
+  assert.equal(calls[0].input, longSecret);
   assert.equal(calls.some((call) => call.args.some((arg) => arg.includes(".hsm-ii"))), false);
 });
 

@@ -1170,3 +1170,17 @@ the installed empty, typing and multiline states alongside the Home reference.
 - **Verification:** build the desktop, inspect Home → Model chat → model picker
   in the installed app, then reload the Console and confirm the active desktop
   company remains the same.
+
+## 2026-10-03 — Check browser Origin against the public console host
+
+- **Evidence:** a Gestion Velora CLI grant submitted from `127.0.0.1:3050`
+  returned `S-REQ-INVALID/cross_origin` before reaching the host. An invalid,
+  grant-free POST with that same Origin reproduced 403; after using the forwarded
+  host and protocol, it reached payload validation and returned 400
+  `invalid_request`. A different Origin still returned 403.
+- **Guardrail:** on Console routes behind a proxy, compare browser Origin with
+  the externally visible forwarded host and protocol, as the human-session
+  routes do. `req.nextUrl.origin` may name the internal Next server.
+- **Verification:** POST an invalid JSON body to `/api/cli-auth/authorize`
+  with the public console Origin and expect `invalid_request`; repeat with a
+  different Origin and expect `cross_origin`.

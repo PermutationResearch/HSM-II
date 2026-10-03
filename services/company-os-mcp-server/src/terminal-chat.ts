@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 
-import type { CompanyOsMcpClient } from "./client.js";
+import { CompanyOsMcpApiError, type CompanyOsMcpClient } from "./client.js";
 
 type AgentChatResponse = {
   error?: unknown;
@@ -19,9 +19,10 @@ export async function runTerminalChat(
   const terminal = createInterface({ input, output, prompt: "you> " });
   let threadId = options.threadId;
   let inputClosed = false;
+  let failed = false;
   terminal.once("close", () => { inputClosed = true; });
 
-  output.write("Connected to the Company OS AgentChat host. Type /exit to leave.\n");
+  output.write("Company OS AgentChat host reachable. Type /exit to leave.\n");
   if (threadId) output.write(`Resuming thread ${threadId}.\n`);
   output.write("\n");
   terminal.prompt();
@@ -51,7 +52,11 @@ export async function runTerminalChat(
         }
         output.write(`${response.reply}\n\n`);
       } catch (error) {
-        output.write(`\nCompany OS chat error: ${error instanceof Error ? error.message : String(error)}\n\n`);
+        failed = true;
+        const message = error instanceof CompanyOsMcpApiError && error.status === 401
+          ? `Selected company ${companyId} cannot authorize a chat turn. A signed-in owner or admin on an approved device must renew the CLI session with \`company-os login --company ${companyId}\`.`
+          : error instanceof Error ? error.message : String(error);
+        output.write(`\nCompany OS chat error: ${message}\n\n`);
       }
       terminal.setPrompt("you> ");
       if (!inputClosed) terminal.prompt();
@@ -61,5 +66,5 @@ export async function runTerminalChat(
   } finally {
     terminal.close();
   }
-  return 0;
+  return failed ? 1 : 0;
 }

@@ -235,7 +235,7 @@ function copyFor(state: CliStateId, context: CopyContext): StateCopy {
   switch (state) {
     case "S-LOADING": return { headline: "Checking this device", body: [] };
     case "S-CODE-ENTRY": return { headline: "Enter the code from your terminal", body: [`It is shown by \`${command}\`.`] };
-    case "S-REQ-INVALID": return { headline: "This sign-in link can't be used", body: [`It's incomplete, already used, or expired. Nothing was granted. Run \`${command}\` again in your terminal to get a fresh link.`] };
+    case "S-REQ-INVALID": return { headline: "This sign-in link can't be used", body: [`It's incomplete, already used, or expired. Nothing was granted. Run \`${command}\` again in your terminal to get a fresh link.${code ? ` Reason: ${code}.` : ""}`] };
     case "S-SIGNIN": return { headline: "Sign in on this device first", body: ["CLI access is granted by a signed-in person on an authorized device. After you sign in, you'll come back here."] };
     case "S-DEVICE-PROOF": return { headline: "This device needs to sign in again", body: ["Its sign-in is out of date, so Company OS can't verify requests from it."] };
     case "S-DEVICE-NOT-AUTHORIZED":

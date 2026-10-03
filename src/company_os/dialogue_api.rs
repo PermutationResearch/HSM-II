@@ -1204,7 +1204,89 @@ mod tests {
         .expect_err("a body actor cannot replace the admitted principal");
         assert_eq!(forged.0, StatusCode::FORBIDDEN);
 
-        let (status, _) = post_ingest(
+        sqlx::raw_sql(
+            r#"CREATE FUNCTION public.dialogue_api_ingest_test_fail() RETURNS trigger
+               LANGUAGE plpgsql AS $$
+               BEGIN
+                 IF NEW.action='authored_dialogue_ingest' THEN
+                   RAISE EXCEPTION 'injected completion receipt failure';
+                 END IF;
+                 RETURN NEW;
+               END $$;
+               CREATE TRIGGER dialogue_api_ingest_test_fail
+                 BEFORE INSERT ON public.governance_events_stored
+                 FOR EACH ROW EXECUTE FUNCTION public.dialogue_api_ingest_test_fail();"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("inject completion receipt failure");
+
+        let make_ingest_body = || {
+            Json(IngestBody {
+                turn_id: "turn-1".to_string(),
+                title: Some("admitted".to_string()),
+                provider: None,
+                model: None,
+                operator_text: "hello".to_string(),
+                assistant_text: Some("hi".to_string()),
+                actor: None,
+            })
+        };
+        let failed_ingest = post_ingest(
+            State(state.clone()),
+            Path((company_id, "session-a".to_string())),
+            headers.clone(),
+            Extension(admission.clone()),
+            make_ingest_body(),
+        )
+        .await
+        .expect_err("failed completion receipt must not report a successful turn");
+        assert_eq!(failed_ingest.0, StatusCode::INTERNAL_SERVER_ERROR);
+
+        sqlx::raw_sql(
+            "DROP TRIGGER dialogue_api_ingest_test_fail ON public.governance_events_stored; \
+             DROP FUNCTION public.dialogue_api_ingest_test_fail();",
+        )
+        .execute(&pool)
+        .await
+        .expect("remove injected failure");
+
+        let request_receipt_id: Uuid = sqlx::query_scalar(
+            r#"SELECT id FROM governance_events
+               WHERE company_id=$1 AND action='authored_dialogue_ingest_requested'
+                 AND subject_type='dialogue_session' AND subject_id='session-a'
+                 AND payload->>'operation_id'='turn-1'"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("persisted request receipt");
+        let (status, retry) = post_ingest(
+            State(state.clone()),
+            Path((company_id, "session-a".to_string())),
+            headers.clone(),
+            Extension(admission.clone()),
+            make_ingest_body(),
+        )
+        .await
+        .expect("retry repairs the missing completion receipt");
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(retry.0["idempotent_noop"], true);
+        assert_eq!(retry.0["events_appended"], 0);
+        assert_eq!(retry.0["request_receipt_id"], json!(request_receipt_id));
+        let completion_receipt_id: Uuid = sqlx::query_scalar(
+            r#"SELECT id FROM governance_events
+               WHERE company_id=$1 AND action='authored_dialogue_ingest'
+                 AND subject_type='dialogue_session' AND subject_id='session-a'
+                 AND payload->>'turn_id'='turn-1'"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("repaired completion receipt");
+        assert_eq!(retry.0["receipt_id"], json!(completion_receipt_id));
+
+        let conflicting_ingest = post_ingest(
             State(state.clone()),
             Path((company_id, "session-a".to_string())),
             headers.clone(),
@@ -1214,14 +1296,14 @@ mod tests {
                 title: Some("admitted".to_string()),
                 provider: None,
                 model: None,
-                operator_text: "hello".to_string(),
+                operator_text: "conflicting payload".to_string(),
                 assistant_text: Some("hi".to_string()),
                 actor: None,
             }),
         )
         .await
-        .expect("admitted ingest");
-        assert_eq!(status, StatusCode::CREATED);
+        .expect_err("an idempotency-key collision cannot change an ingested turn");
+        assert_eq!(conflicting_ingest.0, StatusCode::CONFLICT);
 
         let root = company_sessions_root(&pool, company_id)
             .await
@@ -1230,6 +1312,7 @@ mod tests {
             .expect("source store")
             .load_events()
             .expect("events");
+        assert_eq!(events.len(), 4, "retry must not duplicate dialogue frames");
         let event_id = events[1].event_id;
 
         let _ = post_rewind(

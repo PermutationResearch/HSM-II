@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
@@ -29,6 +29,26 @@ test('check rejects unowned source even after regenerating the map', () => {
     const result = spawnSync(process.execPath, [script, '--check'], options)
     assert.equal(result.status, 1, 'regeneration must not turn missing ownership green')
     assert.match(result.stdout + result.stderr, /unowned\.rs/)
+  } finally {
+    rmSync(fixture, { recursive: true, force: true })
+  }
+})
+
+test('scope exclusions can omit documented out-of-scope source families', () => {
+  const fixture = mkdtempSync(join(tmpdir(), 'company-os-architecture-scope-'))
+  try {
+    writeFileSync(join(fixture, 'coverage.json'), '{}')
+    writeFileSync(join(fixture, 'unowned.rs'), 'pub struct InScope;\n')
+    mkdirSync(join(fixture, 'excluded', 'nested'), { recursive: true })
+    writeFileSync(join(fixture, 'excluded', 'benchmark.rs'), 'pub struct OutOfScope;\n')
+    writeFileSync(join(fixture, 'excluded', 'nested', 'support.rs'), 'pub struct AlsoOutOfScope;\n')
+    const result = measure(fixture, {
+      coverage: 'coverage.json',
+      output: 'measured.ts',
+      sources: ['**/*.rs'],
+      ignore: ['excluded/**/*.rs'],
+    })
+    assert.deepEqual(result.unclaimed, ['unowned.rs'])
   } finally {
     rmSync(fixture, { recursive: true, force: true })
   }

@@ -3,13 +3,13 @@ import { isIP } from "node:net";
 import { join } from "node:path";
 
 import { activeCompanyAuthHome, readActiveCompanyBinding } from "./active-company-binding.js";
-import { CompanyOsMcpClient } from "./client.js";
+import { CompanyOsMcpApiError, CompanyOsMcpClient, resolveConfig } from "./client.js";
 import type { CliAuthService } from "./cli-client.js";
 
 type Env = Record<string, string | undefined>;
 
 function localHostOrigin(env: Env): string {
-  const parsed = new URL(env.HSM_COMPANY_API_BASE ?? "http://127.0.0.1:3847");
+  const parsed = new URL(resolveConfig(env).apiBase);
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
   const loopback = host === "localhost" || host === "::1" || (isIP(host) === 4 && host.startsWith("127."));
   if (!loopback || !["http:", "https:"].includes(parsed.protocol)
@@ -46,12 +46,48 @@ function localTransportBearer(env: Env, authHome: string): string {
 export async function resolveTerminalChatClient(
   authService: CliAuthService,
   env: Env = process.env,
-): Promise<{ client: CompanyOsMcpClient; companyId: string }> {
+  options: { requireCliSession?: boolean } = {},
+): Promise<{ client: CompanyOsMcpClient; companyId: string; session?: { principal: string; scopes: string[] } }> {
   const localEnv = {
     ...env,
     HSM_COMPANY_OS_AUTH_HOME: env.HSM_COMPANY_OS_AUTH_HOME ?? env.HSMII_HOME,
   };
-  const binding = readActiveCompanyBinding(localEnv);
+  const binding = options.requireCliSession ? null : readActiveCompanyBinding(localEnv);
+  let localBearer: string | undefined;
+  let access: Awaited<ReturnType<CliAuthService["access"]>> | undefined;
+  try {
+    access = await authService.access({
+      localHost: () => {
+        const apiBase = localHostOrigin(env);
+        localBearer = localTransportBearer(env, activeCompanyAuthHome(localEnv));
+        return { apiBase, bearerToken: localBearer };
+      },
+    });
+  } catch (error) {
+    if (options.requireCliSession || !(error instanceof Error) || error.message !== "Not logged in. Run `companyos login` first.") {
+      throw error;
+    }
+  }
+  if (access) {
+    if (!access.scopes?.includes("company_os:tools")) {
+      throw new Error("Your Company OS CLI session needs the company_os:tools scope for AgentChat.");
+    }
+    if (localBearer && binding && access.companyId !== binding.companyId) {
+      throw new Error("The local CLI session belongs to a different company than Zeron's active company");
+    }
+    return {
+      companyId: access.companyId,
+      session: { principal: access.principal, scopes: access.scopes },
+      client: new CompanyOsMcpClient({
+        apiBase: access.apiBase,
+        bearerToken: localBearer ?? access.accessToken,
+        principalToken: access.accessToken,
+        principalCompanyId: access.companyId,
+        defaultCompanyId: access.companyId,
+        actor: access.principal,
+      }),
+    };
+  }
   if (binding) {
     const apiBase = localHostOrigin(env);
     const bearerToken = localTransportBearer(env, activeCompanyAuthHome(localEnv));
@@ -67,28 +103,25 @@ export async function resolveTerminalChatClient(
       }),
     };
   }
+  throw new Error("No active Company OS session. Select a company in Zeron or log in to Company OS from this terminal.");
+}
 
-  let access: Awaited<ReturnType<CliAuthService["access"]>>;
+export async function verifyTerminalChatCompany(client: CompanyOsMcpClient, companyId: string): Promise<string> {
+  let response: { company?: { id?: unknown; display_name?: unknown } };
   try {
-    access = await authService.access({ requireRemote: true });
+    response = await client.get<{ company?: { id?: unknown; display_name?: unknown } }>(
+      `/api/company/companies/${encodeURIComponent(companyId)}`,
+      { principalCompanyId: companyId },
+    );
   } catch (error) {
-    if (error instanceof Error && error.message === "Not logged in. Run `companyos login` first.") {
-      throw new Error("No active local Company OS company. Select a company in Zeron, or log in to a remote Company OS host.");
+    if (error instanceof CompanyOsMcpApiError && error.status === 401) {
+      throw new Error(`Selected company ${companyId} needs a fresh authorized CLI session. A signed-in owner or admin on an approved device must run \`company-os login --company ${companyId}\`.`);
     }
     throw error;
   }
-  if (!access.scopes?.includes("company_os:tools")) {
-    throw new Error("Your remote Company OS login needs the company_os:tools scope for AgentChat.");
+  if (response.company?.id !== companyId || typeof response.company.display_name !== "string"
+      || !response.company.display_name.trim()) {
+    throw new Error("Company OS did not confirm the selected company identity");
   }
-  return {
-    companyId: access.companyId,
-    client: new CompanyOsMcpClient({
-      apiBase: access.apiBase,
-      bearerToken: access.accessToken,
-      principalToken: access.accessToken,
-      principalCompanyId: access.companyId,
-      defaultCompanyId: access.companyId,
-      actor: access.principal,
-    }),
-  };
+  return response.company.display_name.trim();
 }

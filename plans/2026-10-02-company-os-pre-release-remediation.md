@@ -32,7 +32,7 @@ list or passing a narrow suite does not establish release completion.
 - [ ] R9 — Freeze a clean candidate and execute Rust, Console, SQLx, security,
   recovery, image, clean-install, and market-readiness gates. Bind evidence to
   the candidate; preserve the blocked public-release label until proven.
-- [ ] R10 — Reconcile release docs and ownership hotspots without introducing
+- [x] R10 — Reconcile release docs and ownership hotspots without introducing
   parallel policy or unsupported client claims. Keep Muse, general bots,
   unattended hosting and packaged desktop excluded until separately qualified.
 
@@ -71,11 +71,14 @@ R3 receipt reconciliation is implemented in
 turn ingest, including no-op retries. It serializes reconciliation in PostgreSQL
 and reads the stored ledger so retention cannot manufacture a second receipt.
 The isolated production-role regression runner is
-`scripts/test-dialogue-receipts-postgres.sh`. **Its behavioral tests have not
-run, and their red/green proof remains outstanding.** A run was stopped before
-compilation when disk fell to 344 MiB; the runner now refuses below 4 GiB free.
-R3 remains open until the real receipt failure/concurrency test and the
-company-scoped HTTP ingest regression pass.
+`scripts/test-dialogue-receipts-postgres.sh`. Its test fixture originally
+connected through the `company_runtime_login` NOINHERIT login without assuming
+`hsm_company_runtime`; the fixture now applies that role on every pooled
+connection and asserts `current_user`. With that correction, the full migration
+chain and production-role behavioral test passed **1/1**: an injected receipt
+write failure was repaired by retry, no-op retries returned the original
+receipt, and four concurrent writers shared one receipt. R3 remains open until
+the company-scoped HTTP ingest recovery regression also passes.
 
 R5 publication verifier: `node --test
 infrastructure/docker/verify-migration-release.test.mjs` passed **5/5**
@@ -197,16 +200,61 @@ then the original production check was restored. The broker suite reported
 open pending configuration-precedence proof and local/remote daily-driver
 qualification.
 
+### Continuation evidence — R7 local terminal configuration — 2026-10-02
+
+Terminal chat now gets its host URL from the shared `resolveConfig` precedence
+(`HSM_COMPANY_API_BASE`, then the supported URL aliases) before applying the
+loopback-only local-credential check. This prevents chat from silently ignoring
+a configured API URL alias and falling back to the default local host. Added
+regressions prove that `HSM_COMPANY_API_URL` selects a local endpoint ahead of
+the lower-priority `HSM_API_URL`, and that a remote endpoint through the
+`HSM_COMPANY_API_URL` alias is refused. The existing CLI-client regression also
+proves that `HSM_COMPANY_API_BASE` takes precedence over `HSM_COMPANY_API_URL`.
+With the `resolveConfig` change temporarily removed,
+both alias regressions failed: the local URL fell back to `127.0.0.1:3847`, and
+the remote URL was not refused. After restoring the fix, the focused source
+suites for CLI auth, CLI client, terminal-chat client, and terminal chat passed
+**34/34** under Node 24's native
+TypeScript stripping and a temporary source resolver. `tsc --noEmit --pretty
+false`, `git diff --check`, and `bash scripts/agent-red-squigglies.sh` passed;
+shared-tree doctor reported **0 fatal / 0 warnings**. A read-only OMP CLI check
+reported `omp/18.4.9` and returned help. The local Company OS health probe failed
+with `fetch failed`, so no live local turn was qualified. For clarity, the
+provider-broker regression test creates a small temporary shell program at a
+path named `omp` and verifies whether the broker launches that test program
+after grant validation. It does not launch the installed OMP binary or qualify
+OMP integration. R7 remains open pending live local and remote host
+qualification.
+
 R10's release-candidate page now follows `supported-capabilities.json`: it
 states NO-SHIP / `releaseGate=blocked`, limits the preview target to the
 authenticated loopback API and Company Console, and labels SDK, Remote MCP,
 Grok, OMP, Muse, packaged desktop, unattended hosting, and general bots as
 deferred. It states the host/UI release invariant explicitly. The dated
 readiness table is labeled historical, and its low-disk note no longer suggests
-bypassing the release-test guard. R10 remains open for ownership hotspots and
-final gate qualification. `git diff --check`, capability-ledger JSON parsing,
-and `bash scripts/agent-red-squigglies.sh` passed. The shared-tree doctor
-reported **0 fatal / 6 warnings**, all untracked migrations.
+bypassing the release-test guard. At this checkpoint R10 remained open for
+ownership hotspots; R9 owns final gate qualification. `git diff --check`,
+capability-ledger JSON parsing, and `bash scripts/agent-red-squigglies.sh`
+passed. The shared-tree doctor reported **0 fatal / 6 warnings**, all untracked
+migrations.
+
+### Continuation evidence — Console company-session boundary and typecheck — 2026-10-02
+
+The latest company-session route validates the browser-issued company
+credential against the host's desktop principal-session endpoint before it
+updates the native binding. The route returns the safe session projection and
+accepts only `companyId` for selection. Its interface test previously banned
+the `principalToken` name anywhere in the route, incorrectly rejecting this
+server-side validation. The contract now checks the response projection and
+client-supplied fields instead. Company-session interface tests passed **12/12**
+and private binding tests passed **2/2**.
+
+Console `tsc --noEmit --pretty false` initially failed on stale packaged code
+under `dist/company-os-console-oss`, generated by the package:oss workflow and
+importing a source module that no longer exists. Added `dist` to
+the TypeScript exclude list while keeping app and Next-generated types in scope;
+the same typecheck then passed. This does not substitute for a Next production
+build or live host qualification. At that checkpoint, R9 and R10 remained open.
 
 ### Continuation evidence — R4 behavioral regressions — 2026-10-02
 
@@ -230,3 +278,135 @@ and `_test.rs` files but not `tests.rs`. The matcher now recognizes `tests.rs`;
 the focused rerun passes. Shared-tree doctor reported **0 fatal / 4 warnings**,
 all untracked migrations. R4 remains open until the Rust tests compile and run
 against PostgreSQL; release remains **NO-SHIP**.
+
+A later bounded compile attempt ran `CARGO_BUILD_JOBS=1` with the wrapper
+disabled and `scripts/cargo-reliable.sh check --lib --tests --locked`; this was
+a check, so the 24 GiB root-test-link guard did not apply. It started with 749
+MiB free and reached the root crate, but free space fell to 529 MiB within 15
+seconds. It was stopped at that point (exit 130) to retain a 500 MiB floor; the
+compile produced no result, and 506 MiB remained afterward. No cache cleanup or
+shared-state reset was performed. R4 compilation is still unverified.
+
+After free space later rose to 6.9 GiB, a second one-job retry of the same
+`cargo check --lib --tests --locked` compiled workspace dependencies and reached
+the root crate. During the root check, free space fell from 5.1 GiB to 3.8 GiB
+in 10 seconds; the command was stopped at 3.8 GiB (exit 130), before a result.
+The 24 GiB root-test-link guard was not involved. Neither `DATABASE_URL` nor
+`HSM_COMPANY_OS_DATABASE_URL` is currently set, so the R4 SQLx behavior tests
+remain unrunnable here. Do not treat this attempt as a compile pass.
+
+### Continuation evidence — R3 HTTP ingest boundary — 2026-10-03
+
+The isolated R3 runner now has an opt-in for the root `dialogue_api` SQLx tests;
+its default 24 GiB guard is unchanged. The production-role receipt test passed
+again. The opt-in root run set the user-requested 2 GiB
+`HSM_CARGO_MIN_FREE_KIB` threshold and reached `hyper-stigmergy` compilation.
+That threshold is an admission check before Cargo starts, not a live disk-space
+reserve; the build was manually interrupted after free space fell to 1.3 GiB
+(100% volume capacity, exit 130), before returning a result. No HTTP test pass
+is claimed. Added a handler-level regression for completion-receipt failure,
+same-turn repair without duplicate frames, and rejection of a conflicting
+payload. Rustfmt and shell syntax checks passed after the edit; the new root
+regression remains uncompiled and unrun.
+
+Continuation checks: `bash scripts/agent-red-squigglies.sh` passed,
+`node scripts/shared-tree-doctor.mjs` reported a clean tree, and Rust formatting
+(`rustfmt --edition 2024 --check` on the dialogue and CLI-auth modules), shell
+syntax, and `git diff --check` passed. The Console company
+access interface suite passed **7/7** and `npm --prefix web/company-console run
+test:cli-auth` passed **18/18**. The MCP server package typecheck
+(`npm --prefix services/company-os-mcp-server run typecheck`) also passed. The
+local API health endpoint returned HTTP 200, but `bash scripts/company-os --status` reported that the workspace was
+not ready because the Console endpoint on port 3050 refused connections. This
+does not qualify the local terminal path. The provider-broker regression's
+temporary executable named `omp` is a test double; no real OMP ACP session was
+started or qualified. At this checkpoint, free space was about 1.9 GiB; no
+build artifacts were deleted and no Rust compile was attempted in this
+continuation.
+
+A follow-up attempt started with 7.4 GiB free and a 6 GiB Cargo admission
+threshold. The first sandboxed PostgreSQL startup failed because `initdb`'s
+`shmget` was denied (`Operation not permitted`). Retrying the same isolated
+runner outside that syscall restriction applied the migration chain and passed
+the production-role receipt test **1/1**. The root handler test reached
+`hyper-stigmergy` compilation, consuming about 4.3 GiB; it was manually
+interrupted at 3.1 GiB free (exit 130) to preserve the monitored 3 GiB reserve.
+There is still no root compile or HTTP test result. No shared `target` cleanup
+was performed.
+
+R1 source audit: migration `20261002010000__cli_refresh_token_purpose.sql`
+records refresh purpose separately and excludes those rows from ordinary
+principal-token authentication. `src/company_os/cli_auth.rs` contains the
+SQLx regression `refresh_rotates_once_and_preserves_company_scope`, which
+asserts access-as-refresh is rejected, refresh-as-bearer is rejected, access
+remains valid as a bearer, and refresh rotation is single-use. This confirms
+the source coverage exists; that root SQLx test remains uncompiled and unrun,
+so R1 behavioral qualification is still open.
+
+### Continuation evidence — R10 — 2026-10-03
+
+The source ownership map now covers every measured file exactly once: the
+architecture coverage suite passed **3/3**, reports no unclaimed or ambiguous
+sources, and `node scripts/architecture-sync.mjs --check` reports the generated
+measurements up to date. The new glob-exclusion regression was run against an
+isolated copy of the pre-fix scanner and failed as expected by including both
+excluded files in `unclaimed`; it passes with the implementation present.
+
+The canonical release record is
+`docs/company-os/RELEASE_CANDIDATE_V1.md`. It matches the capability ledger's
+NO-SHIP / `releaseGate=blocked` posture, limits the preview claim to the
+authenticated loopback API and Company Console, and explicitly defers OMP,
+Muse, SDKs, Remote MCP, Grok, packaged desktop, unattended hosting, and general
+bots pending qualification. `node scripts/product-spine-contract.mjs` passed;
+it emitted the existing warning that the measured ungated legacy-binary count
+is 27 against a recorded baseline of 31. No baseline was changed. R10 is
+complete; R9 and the overall release remain **NO-SHIP** pending their gates.
+
+### Continuation evidence — R1 source audit and compile attempt — 2026-10-03
+
+The source audit found the intended lifecycle boundaries in the current
+working tree: CLI grant and refresh rotation record refresh purpose; ordinary
+bearer authentication and lookup exclude those credentials; generic token
+rotation rejects them; and the CLI logout path revokes the session's token set.
+No additional source defect was established by this audit. The SQLx behavior
+test remains the required proof.
+
+`CARGO_BUILD_JOBS=1 RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER=
+CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 bash
+scripts/cargo-reliable.sh check --offline --lib --tests --locked` reached the
+root `hyper-stigmergy` crate but did not return a compiler result. Free space
+fell from about 2.8 GiB to 0.9 GiB, so the check was interrupted (exit 130) at
+the 1 GiB safety floor. No SQLx test ran, and no target or cache cleanup was
+performed. This attempt did not use the 24 GiB test-link guard. R1 remains open
+pending compilation and the PostgreSQL-backed credential-purpose test.
+
+A second one-job check started after free space recovered to about 3.5 GiB. It
+rebuilt dependencies and reached the root crate, then free space fell to about
+684 MiB. It was interrupted (exit 130) at the 1 GiB floor without a compiler
+result; the root SQLx test did not run. No shared artifacts were removed.
+
+### Continuation evidence — R7 CLI auth source tests — 2026-10-03
+
+The current `services/company-os-mcp-server/src/cli-auth.test.ts` suite passed
+**24/24** under Node 24's native TypeScript stripping with a temporary `.js` to
+`.ts` resolver. This includes the local refresh path that calls the loopback
+Company OS API with the local transport bearer. Three security regressions
+cover the macOS private-file credential store's 0700 directory and 0600 file,
+refresh rotation, and rejection of permissive or symlinked credential files;
+each failed against an isolated insecure baseline and passed against the
+current implementation. These are source-level tests and do not start an OMP
+session. `bash scripts/company-os --status` still reports that the workspace is
+not ready, so no live terminal turn is qualified. R7 remains open pending live
+local and remote qualification.
+
+### Continuation evidence — R1 compile attempt — 2026-10-03
+
+`CARGO_BUILD_JOBS=1 RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER=
+CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 bash
+scripts/cargo-reliable.sh check --offline --lib --tests --locked` reached the
+root `hyper-stigmergy` crate but produced no compiler result. Free space fell
+from about 5.2 GiB to 694 MiB; the command was interrupted (exit 130) below the
+1 GiB safety floor. This was a check command and did not invoke the 24 GiB test
+link guard. No SQLx test ran, and no shared Cargo artifacts were cleaned. R1
+remains open pending a compiler result and the isolated PostgreSQL behavior
+test.

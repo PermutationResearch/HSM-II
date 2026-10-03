@@ -1,5 +1,5 @@
 {
-  "$note": "Which files each building on the map is made of. Every file matched by architecture.config.json's `sources` must be claimed exactly once. `$`-keys are notes. Scope: the Company OS spine — the crates, the monolith's company_os module, the sidecar services, the console, and the schema. The rest of the repo (research code, experiments, the paper) is deliberately outside `sources`.",
+  "$note": "Which files each building on the map is made of. Every measured source must be claimed exactly once. The map covers the Company OS operating spine and reviewed supporting crates, the monolith's company_os module, sidecars, Console, and schema. The standalone companyos-ida-broker (no Company OS admission/receipt integration), companyos-device (Phase-0 scaffold, not a canonical or release path), and hsm-compaction-window-bench (evaluation harness) are explicitly excluded. Other research code, experiments, and the paper are outside architecture.config.json's sources.",
   "console-ui": {
     "owns": [
       "web/company-console/app/components/**",
@@ -13,6 +13,11 @@
       "web/company-console/app/operator-login/**",
       "web/company-console/app/cli/**",
       "web/company-console/app/investor-demo/**"
+    ]
+  },
+  "financial-directory": {
+    "owns": [
+      "web/company-console/app/financial-agents/**"
     ]
   },
   "console-server": {
@@ -51,7 +56,8 @@
       "src/company_os/operator_utilities.rs",
       "src/company_os/runtime_control_http.rs",
       "src/company_os/mod.rs",
-      "src/api/**"
+      "src/api/**",
+      "src/company_os/*_http.rs"
     ]
   },
   "api-layer": {
@@ -95,7 +101,15 @@
       "src/company_os/integration_executor.rs",
       "src/company_os/email_control_plane.rs",
       "src/company_os/desktop_control.rs",
-      "src/company_os/pack_registry.rs"
+      "src/company_os/pack_registry.rs",
+      "src/company_os/account_connectors.rs",
+      "src/company_os/account_connectors/**",
+      "src/company_os/connector_oauth.rs",
+      "src/company_os/connector_oauth/**",
+      "src/company_os/desktop_control/**",
+      "src/company_os/enterprise_context.rs",
+      "src/company_os/external_records.rs",
+      "src/company_os/mcp_registry/launch_policy.rs"
     ]
   },
   "identity": {
@@ -116,7 +130,11 @@
       "crates/company-os-credentials/**",
       "src/company_os/cli_auth.rs",
       "src/company_os/human_access/**",
-      "src/company_os/investor_demo.rs"
+      "src/company_os/investor_demo.rs",
+      "src/company_os/human_preferences.rs",
+      "src/company_os/human_preferences/**",
+      "src/company_os/principal_presentation.rs",
+      "src/company_os/principal_presentation/**"
     ]
   },
   "admission": {
@@ -132,7 +150,11 @@
       "crates/company-os-core/src/task_admission.rs",
       "crates/company-os-core/src/task_admission/**",
       "src/company_os/setup_readiness.rs",
-      "src/company_os/pre_write_guardrails.rs"
+      "src/company_os/pre_write_guardrails.rs",
+      "src/company_os/agent_oversight.rs",
+      "src/company_os/agent_oversight/**",
+      "src/company_os/governed_execution_admission.rs",
+      "src/company_os/tool_call_approvals.rs"
     ]
   },
   "policy": {
@@ -154,7 +176,8 @@
       "src/company_os/governance_doc.rs",
       "src/company_os/risk_posture.rs",
       "src/company_os/sql_read_policy.rs",
-      "src/company_os/escalation_site_tests.rs"
+      "src/company_os/escalation_site_tests.rs",
+      "src/company_os/governance_revisions.rs"
     ]
   },
   "review": {
@@ -176,7 +199,9 @@
       "src/company_os/news_digest.rs",
       "src/company_os/news_digest_generation.rs",
       "src/company_os/news_digest_generation/**",
-      "src/company_os/news_feed.rs"
+      "src/company_os/news_feed.rs",
+      "src/company_os/context_projection.rs",
+      "src/company_os/diagnostics_store.rs"
     ]
   },
   "run-lifecycle": {
@@ -208,7 +233,19 @@
       "src/company_os/session_kernel.rs",
       "src/company_os/state_first_runtime/**",
       "src/company_os/task_state.rs",
-      "src/company_os/handoff_brief.rs"
+      "src/company_os/handoff_brief.rs",
+      "src/company_os/agent_chat_completion.rs",
+      "src/company_os/agent_chat_continuation.rs",
+      "src/company_os/agent_chat_skill_routing.rs",
+      "src/company_os/background_jobs.rs",
+      "src/company_os/detached_work.rs",
+      "src/company_os/detached_work/**",
+      "src/company_os/executable_plan_runtime.rs",
+      "src/company_os/executable_plan_runtime/**",
+      "src/company_os/model_escalation.rs",
+      "src/company_os/process_instances.rs",
+      "src/company_os/worker_environment_lease.rs",
+      "src/company_os/run_execution_events/**"
     ]
   },
   "planning": {
@@ -219,7 +256,8 @@
       "src/company_os/research_workflow.rs",
       "src/company_os/research_workflow/**",
       "src/company_os/goal_graph.rs",
-      "src/company_os/replanner.rs"
+      "src/company_os/replanner.rs",
+      "src/company_os/executable_plan_store.rs"
     ]
   },
   "runtime-substrate": {
@@ -233,7 +271,10 @@
       "src/company_os/asupersync_region.rs",
       "src/company_os/structured_runtime.rs",
       "src/company_os/typed_combinator_controller.rs",
-      "src/company_os/control_liveness.rs"
+      "src/company_os/control_liveness.rs",
+      "src/company_os/agent_substrate_state.rs",
+      "src/company_os/fleet_telemetry.rs",
+      "src/company_os/otel_projection.rs"
     ]
   },
   "coding-worker": {
@@ -251,7 +292,15 @@
       "src/company_os/tool_catalog.rs",
       "crates/company-os-command-runner/**",
       "src/company_os/command_dispatch.rs",
-      "src/company_os/governed_effect.rs"
+      "src/company_os/governed_effect.rs",
+      "src/company_os/coding_worker_runtime/**",
+      "src/company_os/edit_format_selection.rs",
+      "src/company_os/interrupted_effects.rs",
+      "src/company_os/prompt_prefix.rs",
+      "src/company_os/rlm_tools_bridge/plan_tool.rs",
+      "src/company_os/task_note_fence.rs",
+      "src/company_os/task_note_fence/**",
+      "src/company_os/tool_catalog/reconciliation.rs"
     ]
   },
   "vcs-broker": {
@@ -266,7 +315,10 @@
       "src/company_os/patch_registry.rs",
       "src/company_os/snapshot_service.rs",
       "src/company_os/bundle.rs",
-      "src/company_os/workspace_lease.rs"
+      "src/company_os/workspace_lease.rs",
+      "src/company_os/cow_shell_adapter.rs",
+      "src/company_os/workspace_effect.rs",
+      "src/company_os/workspace_publish_journal.rs"
     ]
   },
   "executor": {
@@ -339,7 +391,8 @@
       "src/company_os/dialogue_migration.rs",
       "src/company_os/dialogue_continuation.rs",
       "src/company_os/compaction_evidence.rs",
-      "src/company_os/context_manifest_ledger.rs"
+      "src/company_os/context_manifest_ledger.rs",
+      "src/company_os/dialogue_ingest.rs"
     ]
   },
   "flywheel": {
@@ -374,15 +427,14 @@
       "src/company_os/ttsr/**",
       "src/company_os/ttsr_runtime.rs",
       "src/company_os/ttsr_runtime/**",
-      "src/company_os/skill_version_history.rs"
+      "src/company_os/skill_version_history.rs",
+      "src/company_os/live_scoring.rs",
+      "src/company_os/skill_library.rs"
     ]
   },
-  "beads": {
+  "decision-engine": {
     "owns": [
-      "src/company_os/bead_*.rs",
-      "src/company_os/bead_outbox/**",
-      "src/company_os/board.rs",
-      "src/company_os/papercuts.rs"
+      "crates/company-os-decision-engine/src/**/*.rs"
     ]
   },
   "company-roster": {
@@ -403,6 +455,14 @@
       "src/company_os/shared_packages.rs"
     ]
   },
+  "beads": {
+    "owns": [
+      "src/company_os/bead_*.rs",
+      "src/company_os/bead_outbox/**",
+      "src/company_os/board.rs",
+      "src/company_os/papercuts.rs"
+    ]
+  },
   "durable-state": {
     "owns": [
       "migrations/**",
@@ -410,7 +470,9 @@
       "src/company_os/retention_collector.rs",
       "src/company_os/event_schema_registry.rs",
       "src/company_os/acp_refusal_recorder.rs",
-      "crates/company-os-db-cli/**"
+      "crates/company-os-db-cli/**",
+      "src/company_os/company_journal.rs",
+      "src/company_os/system_receipts.rs"
     ]
   }
 }

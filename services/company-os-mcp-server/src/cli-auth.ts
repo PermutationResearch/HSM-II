@@ -5,6 +5,7 @@ import { isIP } from "node:net";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 export const DEFAULT_CLI_SCOPES = [
   "company_os:tasks",
@@ -136,6 +137,7 @@ class SpawnCommandRunner implements CommandRunner {
 }
 
 const KEYCHAIN_SERVICE = "com.permutationresearch.companyos.cli";
+const MACOS_KEYCHAIN_HELPER = fileURLToPath(new URL("../scripts/macos-keychain.swift", import.meta.url));
 
 export class SystemKeychainCredentialStore implements CredentialStore {
   private readonly platform: NodeJS.Platform;
@@ -150,9 +152,7 @@ export class SystemKeychainCredentialStore implements CredentialStore {
 
   private command(operation: "get" | "set" | "delete"): { file: string; args: string[] } {
     if (this.platform === "darwin") {
-      if (operation === "get") return { file: "/usr/bin/security", args: ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", this.account, "-w"] };
-      if (operation === "set") return { file: "/usr/bin/security", args: ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", this.account, "-w"] };
-      return { file: "/usr/bin/security", args: ["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", this.account] };
+      return { file: "/usr/bin/swift", args: [MACOS_KEYCHAIN_HELPER, operation, KEYCHAIN_SERVICE, this.account] };
     }
     if (this.platform === "linux") {
       const attributes = ["service", KEYCHAIN_SERVICE, "account", this.account];
@@ -174,7 +174,11 @@ export class SystemKeychainCredentialStore implements CredentialStore {
   async get(): Promise<string | undefined> {
     const command = this.command("get");
     const result = await this.runner.run(command.file, command.args);
-    if (result.code !== 0) return undefined;
+    if (this.platform === "darwin" && result.code === 3) return undefined;
+    if (result.code !== 0) {
+      if (this.platform === "darwin") throw new Error(`OS keychain read failed: ${result.stderr.trim() || `exit ${result.code}`}`);
+      return undefined;
+    }
     return result.stdout.replace(/[\r\n]+$/, "") || undefined;
   }
 
@@ -182,12 +186,15 @@ export class SystemKeychainCredentialStore implements CredentialStore {
     const command = this.command("set");
     const result = await this.runner.run(command.file, command.args, value);
     if (result.code !== 0) throw new Error(`OS keychain write failed: ${result.stderr.trim() || `exit ${result.code}`}`);
+    if (this.platform === "darwin" && await this.get() !== value) {
+      throw new Error("OS keychain write could not be verified");
+    }
   }
 
   async delete(): Promise<void> {
     const command = this.command("delete");
     const result = await this.runner.run(command.file, command.args);
-    if (result.code !== 0 && !/could not be found|not found/i.test(result.stderr)) {
+    if (result.code !== 0 && !(this.platform === "darwin" && result.code === 3) && !/could not be found|not found/i.test(result.stderr)) {
       throw new Error(`OS keychain deletion failed: ${result.stderr.trim() || `exit ${result.code}`}`);
     }
   }
@@ -457,10 +464,15 @@ function parseRefreshEnvelope(raw: string): RefreshEnvelope {
   };
 }
 
-async function jsonRequest(fetchImpl: typeof fetch, url: string, body: Record<string, unknown>): Promise<unknown> {
+async function jsonRequest(
+  fetchImpl: typeof fetch,
+  url: string,
+  body: Record<string, unknown>,
+  headers: Record<string, string> = {},
+): Promise<unknown> {
   const response = await fetchImpl(url, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify(body),
     redirect: "error",
     signal: AbortSignal.timeout(30_000),
@@ -482,13 +494,13 @@ async function jsonRequest(fetchImpl: typeof fetch, url: string, body: Record<st
 
 export class CompanyOsCliAuth {
   private readonly credentialStore: CredentialStore;
+  private readonly browserAuthorization: BrowserAuthorization;
+  private readonly fetchImpl: typeof fetch;
+  private readonly wait: (milliseconds: number) => Promise<void>;
 
   private get credentialStoreType(): string {
     return this.credentialStore.storageType ?? "os_keychain";
   }
-  private readonly browserAuthorization: BrowserAuthorization;
-  private readonly fetchImpl: typeof fetch;
-  private readonly wait: (milliseconds: number) => Promise<void>;
   private readonly onDeviceCode: (verificationUrl: string, userCode: string) => void;
 
   constructor(options: CliAuthOptions) {
@@ -538,8 +550,8 @@ export class CompanyOsCliAuth {
   }
 
   /**
-   * Store a newly granted session. A different session already in the
-   * keychain would otherwise be dropped while it stays live on its console
+   * Store a newly granted session. A different saved session would otherwise
+   * be dropped while it stays live on its console
    * until expiry, so it is revoked first (best effort) and the outcome is
    * reported. The new session is stored even if that revoke fails.
    */
@@ -757,27 +769,37 @@ export class CompanyOsCliAuth {
     return { authenticated: false, revoked: true, credential_store: this.credentialStoreType };
   }
 
-  async access(options: { requireRemote?: boolean } = {}): Promise<{ accessToken: string; apiBase: string; companyId: string; principal: string; scopes: string[] }> {
+  async access(options: {
+    requireRemote?: boolean;
+    localHost?: () => { apiBase: string; bearerToken: string };
+  } = {}): Promise<{ accessToken: string; apiBase: string; companyId: string; principal: string; scopes: string[] }> {
     const raw = await this.credentialStore.get();
     if (!raw) throw new Error("Not logged in. Run `companyos login` first.");
     const credential = parseRefreshEnvelope(raw);
+    const localConsole = isLoopbackHostname(new URL(credential.console_url).hostname);
     if (options.requireRemote) {
-      const hostname = new URL(credential.console_url).hostname.toLowerCase();
-      if (isLoopbackHostname(hostname)) {
+      if (localConsole) {
         throw new Error("Terminal chat requires a non-loopback Company OS endpoint. Set COMPANY_OS_CONSOLE_URL and run `company-os login` again.");
       }
+    }
+    const localHost = localConsole && options.localHost ? options.localHost() : undefined;
+    if (localHost && !isLoopbackHostname(new URL(localHost.apiBase).hostname)) {
+      throw new Error("Local CLI refresh requires a loopback Company OS host");
     }
     let tokenResponse: unknown;
     try {
       tokenResponse = await jsonRequest(
         this.fetchImpl,
-        `${credential.console_url}/api/cli-auth/token`,
-        {
-          grant_type: "refresh_token",
-          company_id: credential.company_id,
-          refresh_token: credential.refresh_token,
-          client_id: "companyos-cli",
-        },
+        localHost ? `${localHost.apiBase}/api/company/cli-auth/refresh` : `${credential.console_url}/api/cli-auth/token`,
+        localHost
+          ? { company_id: credential.company_id, refresh_token: credential.refresh_token }
+          : {
+              grant_type: "refresh_token",
+              company_id: credential.company_id,
+              refresh_token: credential.refresh_token,
+              client_id: "companyos-cli",
+            },
+        localHost ? { authorization: `Bearer ${localHost.bearerToken}` } : {},
       );
     } catch (error) {
       if (isEndedSessionError(error)) {
@@ -807,7 +829,7 @@ export class CompanyOsCliAuth {
     await this.credentialStore.set(JSON.stringify(rotated));
     return {
       accessToken: token.access_token,
-      apiBase: `${credential.console_url}/api/cli-proxy`,
+      apiBase: localHost?.apiBase ?? `${credential.console_url}/api/cli-proxy`,
       companyId: token.company_id,
       principal: token.principal,
       scopes: token.scopes,

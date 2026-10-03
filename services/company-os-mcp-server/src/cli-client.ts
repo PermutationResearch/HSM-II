@@ -3,6 +3,7 @@ import { loadCompanyOsAuthFiles } from "./auth-files.js";
 import {
   CompanyOsCliAuth,
   LoopbackBrowserAuthorization,
+  PrivateFileCredentialStore,
   SystemKeychainCredentialStore,
   type CliLoginInput,
 } from "./cli-auth.js";
@@ -12,7 +13,10 @@ export interface CliAuthService {
   loginDevice(input?: CliLoginInput): Promise<Record<string, unknown>>;
   status(): Promise<Record<string, unknown>>;
   logout(): Promise<Record<string, unknown>>;
-  access(options?: { requireRemote?: boolean }): Promise<{ accessToken: string; apiBase: string; companyId: string; principal: string; scopes?: string[] }>;
+  access(options?: {
+    requireRemote?: boolean;
+    localHost?: () => { apiBase: string; bearerToken: string };
+  }): Promise<{ accessToken: string; apiBase: string; companyId: string; principal: string; scopes?: string[] }>;
 }
 
 export function defaultCliAuth(openBrowser = true): CliAuthService {
@@ -50,14 +54,9 @@ export async function resolveCliClient(
   authService: CliAuthService,
   env: Record<string, string | undefined> = process.env,
 ): Promise<CompanyOsMcpClient> {
-  let configured = resolveConfig(env);
-  if (!configured.bearerToken && !configured.principalToken) {
-    // Honor the same private auth files the MCP server hydrates at startup
-    // (install .env service bearer, active-company binding, host binding)
-    // before falling back to an interactive keychain session.
-    loadCompanyOsAuthFiles(env);
-    configured = resolveConfig(env);
-  }
+  const configured = resolveConfig(env);
+  // Explicit process credentials are intentional operator overrides. A saved
+  // CLI session otherwise takes precedence over old desktop/host bindings.
   if (configured.bearerToken || configured.principalToken) {
     return new CompanyOsMcpClient({
       apiBase: configured.apiBase,
@@ -69,13 +68,35 @@ export async function resolveCliClient(
       approvalMode: configured.approvalMode,
     });
   }
-  const access = await authService.access();
+  try {
+    const access = await authService.access();
+    return new CompanyOsMcpClient({
+      apiBase: access.apiBase,
+      bearerToken: access.accessToken,
+      principalToken: access.accessToken,
+      principalCompanyId: access.companyId,
+      defaultCompanyId: access.companyId,
+      actor: access.principal,
+    });
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== "Not logged in. Run `companyos login` first.") {
+      throw error;
+    }
+  }
+  // Legacy local installations may have a private host binding without a CLI
+  // session. It remains a fallback, never an override of fresh CLI authority.
+  loadCompanyOsAuthFiles(env);
+  const fallback = resolveConfig(env);
+  if (!fallback.bearerToken && !fallback.principalToken) {
+    throw new Error("Not logged in. Run `companyos login` first.");
+  }
   return new CompanyOsMcpClient({
-    apiBase: access.apiBase,
-    bearerToken: access.accessToken,
-    principalToken: access.accessToken,
-    principalCompanyId: access.companyId,
-    defaultCompanyId: access.companyId,
-    actor: access.principal,
+    apiBase: fallback.apiBase,
+    bearerToken: fallback.bearerToken,
+    principalToken: fallback.principalToken,
+    principalCompanyId: fallback.principalCompanyId,
+    defaultCompanyId: fallback.defaultCompanyId,
+    actor: fallback.actor,
+    approvalMode: fallback.approvalMode,
   });
 }

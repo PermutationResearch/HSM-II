@@ -448,9 +448,14 @@ async fn principal_session(
     };
     let row: (String, Uuid, Option<String>, Option<String>) = sqlx::query_as(
         r#"SELECT t.principal_kind,t.principal_id,t.expires_at::text,
-                  CASE WHEN t.principal_kind='company_agent' THEN a.role ELSE NULL END
+                  CASE WHEN t.principal_kind='company_agent' THEN a.role
+                       WHEN t.principal_kind='human_membership' THEN membership.role
+                       ELSE NULL END
            FROM company_principal_tokens t
            LEFT JOIN company_agents a ON a.id=t.principal_id AND a.company_id=t.company_id
+           LEFT JOIN company_human_memberships membership
+             ON membership.id=t.principal_id AND membership.company_id=t.company_id
+            AND t.principal_kind='human_membership' AND membership.status='active'
            WHERE t.id=$1 AND t.company_id=$2"#,
     )
     .bind(token_id)

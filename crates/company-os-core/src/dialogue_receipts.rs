@@ -1,5 +1,5 @@
 //! Completion-receipt reconciliation for filesystem-backed dialogue turns.
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 const INGEST_ACTION: &str = "authored_dialogue_ingest";
@@ -69,11 +69,27 @@ mod tests {
         )
         .await
         .unwrap();
-        let runtime = PgPool::connect(
-            &std::env::var("HSM_DIALOGUE_TEST_RUNTIME_URL").expect("isolated runtime URL"),
-        )
-        .await
-        .unwrap();
+        let runtime = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(5)
+            .after_connect(|connection, _| {
+                Box::pin(async move {
+                    sqlx::query("SET ROLE hsm_company_runtime")
+                        .execute(connection)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect(&std::env::var("HSM_DIALOGUE_TEST_RUNTIME_URL").expect("isolated runtime URL"))
+            .await
+            .unwrap();
+        let runtime_role: String = sqlx::query_scalar("SELECT current_user")
+            .fetch_one(&runtime)
+            .await
+            .unwrap();
+        assert_eq!(
+            runtime_role, "hsm_company_runtime",
+            "receipt behavior must use the production runtime capability role"
+        );
         let company: Uuid = sqlx::query_scalar("INSERT INTO companies(slug,display_name,metadata) VALUES($1,'Dialogue proof','{}') RETURNING id")
             .bind(format!("dialogue-proof-{}", Uuid::new_v4())).fetch_one(&admin).await.unwrap();
         sqlx::raw_sql(r#"CREATE FUNCTION dialogue_receipt_test_fail() RETURNS trigger LANGUAGE plpgsql AS $$

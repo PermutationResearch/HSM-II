@@ -43,3 +43,17 @@ test("terminal chat sends each turn to the host and reuses its ledger thread", a
   assert.match(rendered, /host reply 2/);
   assert.match(rendered, /thread host-thread-1/);
 });
+
+test("terminal chat exits unsuccessfully when a host turn is refused", async () => {
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://127.0.0.1:3847",
+    fetchImpl: async () => Response.json({ error: "invalid principal" }, { status: 401 }),
+  });
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let rendered = "";
+  output.on("data", (chunk: Buffer) => { rendered += chunk.toString(); });
+  input.end("hello\n/exit\n");
+  assert.equal(await runTerminalChat(client, "company-1", { input, output }), 1);
+  assert.match(rendered, /signed-in owner or admin on an approved device/);
+});

@@ -77,9 +77,16 @@ export function measure(root = ROOT, config = loadConfig()) {
     (p) => new RegExp(`^${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`),
   )
 
+  // Scope exclusions also accept globs so package boundaries cover future files.
+  const ignored = new Set(
+    config.ignore.flatMap((pattern) =>
+      globSync(pattern, cwd).map((file) => file.split('\\').join('/')),
+    ),
+  )
+
   const files = [...new Set(config.sources.flatMap((g) => globSync(g, cwd)))]
     .map((f) => f.split('\\').join('/'))
-    .filter((f) => !ignore.some((re) => re.test(f)))
+    .filter((f) => !ignore.some((re) => re.test(f)) && !ignored.has(f))
     .sort()
 
   const measured = {}

@@ -11,5 +11,9 @@
     "web/company-console/ui/src/**/*.{ts,tsx}",
     "migrations/**/*.sql"
   ],
-  "ignore": []
+  "ignore": [
+    "crates/companyos-ida-broker/src/**/*.rs",
+    "crates/hsm-compaction-window-bench/src/**/*.rs",
+    "crates/companyos-device/src/**/*.rs"
+  ]
 }

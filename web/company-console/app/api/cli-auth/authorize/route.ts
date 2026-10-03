@@ -12,6 +12,20 @@ import { isStringValue } from "@/app/lib/json-value";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+function sameOrigin(req: NextRequest): boolean {
+  const origin = req.headers.get("origin");
+  if (!origin) return true;
+  try {
+    const parsed = new URL(origin);
+    const host = (req.headers.get("x-forwarded-host") ?? req.headers.get("host") ?? "").split(",", 1)[0].trim();
+    const forwardedProtocol = (req.headers.get("x-forwarded-proto") ?? "").split(",", 1)[0].trim();
+    const protocol = forwardedProtocol ? `${forwardedProtocol}:` : req.nextUrl.protocol;
+    return parsed.host === host && parsed.protocol === protocol;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The grant is authorized by the signed-in device session, so the device
  * cookie is required: never fall back to whatever identity this host stores.
@@ -23,8 +37,7 @@ async function resolveSignedInDevice(req: Request): Promise<DeviceIdentity> {
 
 export async function GET(req: NextRequest) {
   if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
-  const origin = req.headers.get("origin");
-  if (origin && origin !== req.nextUrl.origin) return Response.json({ state: "S-REQ-INVALID", code: "cross_origin" }, { status: 403 });
+  if (!sameOrigin(req)) return Response.json({ state: "S-REQ-INVALID", code: "cross_origin" }, { status: 403 });
   const userCode = req.nextUrl.searchParams.get("user_code") ?? "";
   try {
     const result = await lookupCliDeviceAuthorization(userCode);
@@ -38,8 +51,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
-  const origin = req.headers.get("origin");
-  if (origin && origin !== req.nextUrl.origin) return Response.json({ state: "S-REQ-INVALID", code: "cross_origin" }, { status: 403 });
+  if (!sameOrigin(req)) return Response.json({ state: "S-REQ-INVALID", code: "cross_origin" }, { status: 403 });
   return authorizeCli(req, await readJsonObjectBody(req), {
     resolveDevice: resolveSignedInDevice,
     lookupDeviceAuthorization: lookupCliDeviceAuthorization,
