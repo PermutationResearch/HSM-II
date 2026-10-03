@@ -67,10 +67,13 @@ Code + PKCE request. The existing HttpOnly operator and company-principal
 sessions stay in the browser. After the operator chooses a company and approves
 the requested scopes, Company OS creates a separate scoped CLI worker and
 returns a one-hour access credential plus a rotating refresh credential. Only
-the refresh envelope is persisted, in the operating-system keychain; no user
-access key is written to `~/.hsm-ii` or a project file. Each authenticated CLI
-invocation rotates the refresh credential. `companyos logout` revokes every
-credential for that isolated CLI worker before deleting its keychain item.
+the refresh envelope is persisted. On macOS it is stored in a mode-0600 file
+under `~/Library/Application Support/Company OS/` so CLI use does not trigger
+Keychain approval dialogs; Linux and Windows use their operating-system
+credential stores. No user access key is written to `~/.hsm-ii` or a project
+file. Each authenticated CLI invocation rotates the refresh credential.
+`companyos logout` revokes every credential for that isolated CLI worker before
+deleting its locally stored refresh envelope.
 This CLI session flow does not create `~/.hsm-ii`; the Passport/MCP host
 commissioning flow described above is a separate installation path.
 

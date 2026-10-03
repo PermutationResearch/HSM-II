@@ -2,7 +2,9 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { isIP } from "node:net";
-import { userInfo } from "node:os";
+import { homedir, userInfo } from "node:os";
+import { dirname, join } from "node:path";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 
 export const DEFAULT_CLI_SCOPES = [
   "company_os:tasks",
@@ -25,9 +27,88 @@ function isLoopbackHostname(hostname: string): boolean {
 }
 
 export interface CredentialStore {
+  readonly storageType?: string;
   get(): Promise<string | undefined>;
   set(value: string): Promise<void>;
   delete(): Promise<void>;
+}
+
+/** macOS CLI auth store that never invokes Keychain UI or prompts. */
+export class PrivateFileCredentialStore implements CredentialStore {
+  readonly storageType = "private_file";
+  private readonly path: string;
+
+  constructor(path = join(homedir(), "Library", "Application Support", "Company OS", "cli-refresh.json")) {
+    this.path = path;
+  }
+
+  async get(): Promise<string | undefined> {
+    const directory = dirname(this.path);
+    let directoryStat;
+    try {
+      directoryStat = lstatSync(directory);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+    if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) {
+      throw new Error(`Company OS CLI credential directory must be a real directory: ${directory}`);
+    }
+    if ((directoryStat.mode & 0o077) !== 0) {
+      throw new Error(`Company OS CLI credential directory must have mode 0700: ${directory}`);
+    }
+    if (typeof process.getuid === "function" && directoryStat.uid !== process.getuid()) {
+      throw new Error(`Company OS CLI credential directory must be owned by the current user: ${directory}`);
+    }
+    let stat;
+    try {
+      stat = lstatSync(this.path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      throw new Error(`Company OS CLI credential must be a regular non-symlink file: ${this.path}`);
+    }
+    if ((stat.mode & 0o077) !== 0) {
+      throw new Error(`Company OS CLI credential must have mode 0600: ${this.path}`);
+    }
+    if (typeof process.getuid === "function" && stat.uid !== process.getuid()) {
+      throw new Error(`Company OS CLI credential must be owned by the current user: ${this.path}`);
+    }
+    return readFileSync(this.path, "utf8") || undefined;
+  }
+
+  async set(value: string): Promise<void> {
+    if (!value) throw new Error("refusing to store an empty Company OS CLI credential");
+    const directory = dirname(this.path);
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const directoryStat = lstatSync(directory);
+    if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) {
+      throw new Error(`Company OS CLI credential directory must be a real directory: ${directory}`);
+    }
+    if (typeof process.getuid === "function" && directoryStat.uid !== process.getuid()) {
+      throw new Error(`Company OS CLI credential directory must be owned by the current user: ${directory}`);
+    }
+    if ((directoryStat.mode & 0o077) !== 0) chmodSync(directory, 0o700);
+    const temporary = `${this.path}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
+    try {
+      writeFileSync(temporary, value, { encoding: "utf8", mode: 0o600, flag: "wx" });
+      renameSync(temporary, this.path);
+    } finally {
+      try { unlinkSync(temporary); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+  }
+
+  async delete(): Promise<void> {
+    try {
+      unlinkSync(this.path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
 }
 
 export interface BrowserAuthorization {
@@ -236,18 +317,18 @@ function sessionAuthorizationError(error: CliAuthResponseError, action: string):
   );
 }
 
-function endedSessionStatus(credential: RefreshEnvelope): Record<string, unknown> {
+function endedSessionStatus(credential: RefreshEnvelope, storageType: string): Record<string, unknown> {
   return {
     authenticated: false,
     session_expired: true,
     company_id: credential.company_id,
     company_slug: credential.company_slug,
-    credential_store: "os_keychain",
+    credential_store: storageType,
     message: `The saved Company OS session for ${credential.company_slug} has expired or was revoked. Run \`companyos login\` to sign in again.`,
   };
 }
 
-function parseSessionStatus(value: unknown): Record<string, unknown> {
+function parseSessionStatus(value: unknown, storageType: string): Record<string, unknown> {
   if (!isRecord(value) || value.authenticated !== true) {
     throw new Error("Company OS returned an invalid CLI session status");
   }
@@ -262,7 +343,7 @@ function parseSessionStatus(value: unknown): Record<string, unknown> {
     principal: stringField(value, "principal"),
     scopes,
     refresh_expires_at: stringField(value, "refresh_expires_at"),
-    credential_store: "os_keychain",
+    credential_store: storageType,
   };
 }
 
@@ -354,14 +435,14 @@ function parseRefreshEnvelope(raw: string): RefreshEnvelope {
   try {
     value = JSON.parse(raw);
   } catch {
-    throw new Error("Company OS keychain credential is not valid JSON; run `companyos logout` and sign in again");
+    throw new Error("Company OS CLI credential is not valid JSON; run `companyos logout` and sign in again");
   }
   if (!isRecord(value) || value.schema !== "hsm.company_os.cli_refresh.v1") {
-    throw new Error("Company OS keychain credential has an unsupported schema");
+    throw new Error("Company OS CLI credential has an unsupported schema");
   }
   const scopes = value.scopes;
   if (!Array.isArray(scopes) || scopes.some((scope) => typeof scope !== "string")) {
-    throw new Error("Company OS keychain credential has invalid scopes");
+    throw new Error("Company OS CLI credential has invalid scopes");
   }
   return {
     schema: "hsm.company_os.cli_refresh.v1",
@@ -401,6 +482,10 @@ async function jsonRequest(fetchImpl: typeof fetch, url: string, body: Record<st
 
 export class CompanyOsCliAuth {
   private readonly credentialStore: CredentialStore;
+
+  private get credentialStoreType(): string {
+    return this.credentialStore.storageType ?? "os_keychain";
+  }
   private readonly browserAuthorization: BrowserAuthorization;
   private readonly fetchImpl: typeof fetch;
   private readonly wait: (milliseconds: number) => Promise<void>;
@@ -449,7 +534,7 @@ export class CompanyOsCliAuth {
     if (!response.ok) return { kind: "none" };
     const text = await response.text();
     if (text.length > 256 * 1024) throw new Error("Company OS authentication response exceeded 256 KiB");
-    return { kind: "live", status: parseSessionStatus(text ? JSON.parse(text) : {}) };
+    return { kind: "live", status: parseSessionStatus(text ? JSON.parse(text) : {}, this.credentialStoreType) };
   }
 
   /**
@@ -539,7 +624,7 @@ export class CompanyOsCliAuth {
       scopes: token.scopes,
       access_expires_in: token.expires_in,
       refresh_expires_at: token.refresh_expires_at,
-      credential_store: "os_keychain",
+      credential_store: this.credentialStoreType,
       ...(previousSession ? { previous_session: previousSession } : {}),
     };
   }
@@ -613,24 +698,24 @@ export class CompanyOsCliAuth {
       scopes: token.scopes,
       access_expires_in: token.expires_in,
       refresh_expires_at: token.refresh_expires_at,
-      credential_store: "os_keychain",
+      credential_store: this.credentialStoreType,
       ...(previousSession ? { previous_session: previousSession } : {}),
     };
   }
 
   async status(): Promise<Record<string, unknown>> {
     const raw = await this.credentialStore.get();
-    if (!raw) return { authenticated: false, credential_store: "os_keychain" };
+    if (!raw) return { authenticated: false, credential_store: this.credentialStoreType };
     const credential = parseRefreshEnvelope(raw);
     try {
       return parseSessionStatus(await jsonRequest(this.fetchImpl, `${credential.console_url}/api/cli-auth/session`, {
         company_id: credential.company_id,
         refresh_token: credential.refresh_token,
-      }));
+      }), this.credentialStoreType);
     } catch (error) {
       if (isEndedSessionError(error)) {
         await this.credentialStore.delete();
-        return endedSessionStatus(credential);
+        return endedSessionStatus(credential, this.credentialStoreType);
       }
       if (error instanceof CliAuthResponseError && (error.status === 401 || error.status === 403)) {
         throw sessionAuthorizationError(error, "validate");
@@ -641,7 +726,7 @@ export class CompanyOsCliAuth {
 
   async logout(): Promise<Record<string, unknown>> {
     const raw = await this.credentialStore.get();
-    if (!raw) return { authenticated: false, revoked: false, credential_store: "os_keychain" };
+    if (!raw) return { authenticated: false, revoked: false, credential_store: this.credentialStoreType };
     const credential = parseRefreshEnvelope(raw);
     let value: unknown;
     try {
@@ -656,7 +741,7 @@ export class CompanyOsCliAuth {
           authenticated: false,
           revoked: false,
           already_ended: true,
-          credential_store: "os_keychain",
+          credential_store: this.credentialStoreType,
           message: "The Company OS session was already expired or revoked; removed the saved credential.",
         };
       }
@@ -669,7 +754,7 @@ export class CompanyOsCliAuth {
       throw new Error("Company OS did not confirm CLI session revocation");
     }
     await this.credentialStore.delete();
-    return { authenticated: false, revoked: true, credential_store: "os_keychain" };
+    return { authenticated: false, revoked: true, credential_store: this.credentialStoreType };
   }
 
   async access(options: { requireRemote?: boolean } = {}): Promise<{ accessToken: string; apiBase: string; companyId: string; principal: string; scopes: string[] }> {

@@ -17,7 +17,9 @@ export interface CliAuthService {
 
 export function defaultCliAuth(openBrowser = true): CliAuthService {
   return new CompanyOsCliAuth({
-    credentialStore: new SystemKeychainCredentialStore(),
+    credentialStore: process.platform === "darwin"
+      ? new PrivateFileCredentialStore()
+      : new SystemKeychainCredentialStore(),
     browserAuthorization: new LoopbackBrowserAuthorization({
       openBrowser,
       onAuthorizationUrl: (url) => process.stderr.write(`Open this URL to authorize Company OS CLI:\n${url}\n`),
