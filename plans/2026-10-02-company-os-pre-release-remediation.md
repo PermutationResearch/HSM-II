@@ -220,7 +220,10 @@ The tests are present but remain uncompiled and unrun: the first
 `cargo check --lib --tests --locked` attempt could not start because `sccache`
 was denied by the sandbox; retrying with `RUSTC_WRAPPER=` reached the root
 crate, then was interrupted when free space fell to 889 MiB. No database URL
-is configured, so the SQLx behavioral tests could not run in this session.
+is configured, so the SQLx behavioral tests could not run in this session. A
+second warm check again reached the root crate but produced no further output
+for about four minutes; it was stopped with 1.5 GiB free, still without a
+compile result.
 `git diff --check` passed. The warning-only agent drift guard emitted one
 source-without-test warning because its matcher recognized `tests/` directories
 and `_test.rs` files but not `tests.rs`. The matcher now recognizes `tests.rs`;

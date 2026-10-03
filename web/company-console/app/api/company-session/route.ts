@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import { clearCompanyCredential, companyCredential } from "@/app/lib/company-access-broker";
+import { clearActiveCompanySelection, persistActiveCompanyBinding, readActiveCompanyId } from "@/app/lib/active-company-binding";
 import { HUMAN_COMPANY_COOKIE, requireHumanDeviceSession } from "@/app/lib/human-session";
 import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 
@@ -44,14 +45,24 @@ export async function GET(req: NextRequest) {
   if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
   const companyId = req.cookies.get(HUMAN_COMPANY_COOKIE)?.value?.trim().toLowerCase() ?? "";
   if (!COMPANY_ID.test(companyId)) return NextResponse.json({ ok: true, active: false, company_id: null });
+  let authorization: Awaited<ReturnType<typeof companyCredential>>;
   try {
     const identity = await requireHumanDeviceSession(req);
-    const authorization = await companyCredential(identity, companyId);
-    return NextResponse.json(safeSession(companyId, authorization));
+    authorization = await companyCredential(identity, companyId);
   } catch {
     const response = NextResponse.json({ ok: true, active: false, company_id: null }, { status: 401 });
     response.cookies.set({ name: HUMAN_COMPANY_COOKIE, value: "", path: "/", maxAge: 0 });
     return response;
+  }
+  try {
+    // Refresh the native binding only for the company this device already
+    // selected. Another browser tab must not silently switch the desktop.
+    if (await readActiveCompanyId() === companyId) {
+      await persistActiveCompanyBinding({ companyId, principalToken: authorization.credential });
+    }
+    return NextResponse.json(safeSession(companyId, authorization));
+  } catch (error) {
+    return NextResponse.json({ error: error instanceof Error ? error.message : "Could not refresh desktop company access" }, { status: 503 });
   }
 }
 
@@ -65,6 +76,7 @@ export async function POST(req: NextRequest) {
   try {
     const identity = await requireHumanDeviceSession(req);
     const authorization = await companyCredential(identity, companyId);
+    await persistActiveCompanyBinding({ companyId, principalToken: authorization.credential });
     const response = NextResponse.json(safeSession(companyId, authorization));
     response.cookies.set({
       name: HUMAN_COMPANY_COOKIE,
@@ -96,6 +108,8 @@ export async function DELETE(req: NextRequest) {
     // already been revoked or the server cache was lost.
   }
   const response = NextResponse.json({ ok: true, active: false });
+  const companyId = req.cookies.get(HUMAN_COMPANY_COOKIE)?.value?.trim().toLowerCase() ?? "";
+  if (COMPANY_ID.test(companyId)) await clearActiveCompanySelection(companyId);
   response.cookies.set({ name: HUMAN_COMPANY_COOKIE, value: "", path: "/", maxAge: 0 });
   return response;
 }

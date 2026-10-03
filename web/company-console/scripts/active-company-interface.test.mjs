@@ -8,7 +8,7 @@ const read = (path) => readFileSync(resolve(root, path), "utf8");
 
 test("workspace selection follows only a verified governance session", () => {
   const context = read("app/context/WorkspaceContext.tsx");
-  assert.match(context, /method:\s*["']PATCH["']/);
+  assert.match(context, /fetch\("\/api\/company-session",\s*\{\s*method:\s*"POST"/);
   assert.match(context, /verifiedCompanyId !== requestedCompanyId/);
   assert.match(context, /setCompanyId\(verifiedCompanyId\)/);
   assert.doesNotMatch(context, /fallbackCompanyId|authorisedCompanyId\s*\?\?\s*companies\[0\]/);
@@ -37,21 +37,19 @@ test("the workspace header makes verified and rejected tenant state visible", ()
   assert.match(shell, /companySelectionPending/);
 });
 
-test("an unavailable company can be activated at the selector without becoming active early", () => {
+test("the company selector shows pending and rejected selections without switching early", () => {
   const context = read("app/context/WorkspaceContext.tsx");
   const shell = read("app/components/console/ConsoleAppShell.tsx");
 
-  assert.match(context, /companySelectionCandidateId/);
-  assert.match(context, /activateCompany/);
-  assert.match(context, /method:\s*["']POST["']/);
-  assert.match(context, /principalToken/);
-  assert.match(context, /setCompanyId\(verifiedCompanyId\)/);
-  assert.match(context, /invalidateQueries\(\{\s*queryKey:\s*\["hsm"\]/);
+  assert.match(context, /setCompanySelectionPending\(true\)/);
+  assert.match(context, /setCompanySelectionError\(error instanceof Error/);
+  assert.match(context, /if \(selectionRequest\.current !== requestId\) return;/);
+  assert.match(context, /await qc\.invalidateQueries\(\{ queryKey: \["hsm"\] \}\)/);
 
-  assert.match(shell, /companySelectionCandidateId/);
-  assert.match(shell, /type=["']password["']/);
-  assert.match(shell, /Activate and switch/);
-  assert.match(shell, /role=["']alert["']/);
+  assert.match(shell, /disabled=\{companiesLoading \|\| companySelectionPending \|\| companies\.length === 0\}/);
+  assert.match(shell, /setCompanyId\(v === NO_COMPANY_SELECT_VALUE \? null : v\)/);
+  assert.match(shell, /companySelectionError/);
+  assert.match(shell, />\s*Not authorized\s*</);
 });
 
 test("tenant-backed Radar data is keyed and fetched by the confirmed company", () => {
