@@ -16,7 +16,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { FrameWriter, readBoundedLines } from './frames.js';
-import { buildModelFacingPrompt, validateHostModelBinding } from './index.js';
+import {
+  buildModelFacingPrompt,
+  validateHostModelBinding,
+  vendorCliEnvironment,
+} from './index.js';
 import { claudeCodeAdapter, mcpToolName } from './providers/claude-code.js';
 import { codexAdapter, configPath as codexConfigPath } from './providers/codex.js';
 import { geminiAdapter, settingsPath } from './providers/gemini.js';
@@ -103,7 +107,7 @@ test('invalid provider evidence makes the launched shim fail even when CLI exits
     cwd: process.cwd(),
     env: { ...process.env, HOME: root,
       HSM_EXECUTOR_MCP_COMMAND: '/unused', HSM_EXECUTOR_MCP_SCRIPT: '/unused',
-      HSM_EXECUTOR_URL: 'http://127.0.0.1:1', HSM_EXECUTOR_CONTROL_TOKEN: 'fixture',
+      HSM_EXECUTOR_URL: 'http://127.0.0.1:1', HSM_EXECUTOR_RUN_TOKEN: 'fixture',
       HSM_VENDOR_MCP_EVIDENCE_FILE: join(root, 'evidence.jsonl') },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -178,10 +182,10 @@ async function launchFixture(overrides: Partial<ProviderLaunch> = {}): Promise<P
     mcpServer: {
       command: '/usr/bin/tsx',
       args: ['/opt/hsm/services/executor/src/mcp-server.ts'],
-      env: { HSM_EXECUTOR_URL: 'http://127.0.0.1:3849', HSM_EXECUTOR_CONTROL_TOKEN: 't' },
+      env: { HSM_EXECUTOR_URL: 'http://127.0.0.1:3849', HSM_EXECUTOR_RUN_TOKEN: 't' },
     },
     disallowedNativeTools: ['Edit', 'Write'],
-    allowedTools: ['execute', 'resume'],
+    allowedTools: ['execute'],
     ...overrides,
   };
 }
@@ -316,7 +320,7 @@ test('claude argv points at the executor MCP and denies builtin mutators', async
   // Allowed tools are the executor's surface, not the run's capability names.
   assert.equal(
     argv[argv.indexOf('--allowedTools') + 1],
-    `${mcpToolName('execute', 'executor')},${mcpToolName('resume', 'executor')}`,
+    mcpToolName('execute', 'executor'),
   );
   assert.equal(argv[argv.indexOf('--disallowedTools') + 1], 'Edit,Write');
   assert.ok(argv.includes('stream-json'));
@@ -325,6 +329,21 @@ test('claude argv points at the executor MCP and denies builtin mutators', async
   const config = JSON.parse(await readFile(configPath, 'utf8'));
   assert.equal(config.mcpServers.executor.command, '/usr/bin/tsx');
   assert.equal(config.mcpServers.executor.env.HSM_EXECUTOR_URL, 'http://127.0.0.1:3849');
+  assert.equal(config.mcpServers.executor.env.HSM_EXECUTOR_RUN_TOKEN, 't');
+  assert.equal(config.mcpServers.executor.env.HSM_EXECUTOR_CONTROL_TOKEN, undefined);
+});
+
+test('vendor child does not inherit executor credentials', () => {
+  const child = vendorCliEnvironment({
+    PATH: '/usr/bin',
+    HSM_EXECUTOR_RUN_TOKEN: 'run-scope',
+    HSM_EXECUTOR_CONTROL_TOKEN: 'host-control',
+    HSM_EXECUTOR_SOURCE_ADMIN_TOKEN: 'source-admin',
+  });
+  assert.equal(child.PATH, '/usr/bin');
+  assert.equal(child.HSM_EXECUTOR_RUN_TOKEN, undefined);
+  assert.equal(child.HSM_EXECUTOR_CONTROL_TOKEN, undefined);
+  assert.equal(child.HSM_EXECUTOR_SOURCE_ADMIN_TOKEN, undefined);
 });
 
 test('claude and codex receive the immutable host-selected model', async () => {
@@ -449,7 +468,7 @@ test('gemini argv runs non-interactively and scopes allowed tools', async () => 
   const argv = geminiAdapter.buildArgv(launch);
 
   assert.equal(argv[argv.indexOf('--prompt') + 1], 'do the thing');
-  assert.equal(argv[argv.indexOf('--allowed-tools') + 1], 'execute,resume');
+  assert.equal(argv[argv.indexOf('--allowed-tools') + 1], 'execute');
   assert.equal(argv[argv.indexOf('--output-format') + 1], 'json');
 });
 
@@ -565,7 +584,7 @@ test('opencode writes a private MCP config and denies native mutators', async ()
     '/usr/bin/tsx',
     '/opt/hsm/services/executor/src/mcp-server.ts',
   ]);
-  assert.equal(config.mcp.executor.environment.HSM_EXECUTOR_CONTROL_TOKEN, 't');
+  assert.equal(config.mcp.executor.environment.HSM_EXECUTOR_RUN_TOKEN, 't');
   assert.deepEqual(config.permission, { edit: 'deny', write: 'deny', bash: 'deny' });
   assert.deepEqual(opencodeAdapter.buildArgv(launch), [
     'run', 'do the thing', '--format', 'json', '--model', 'test/model',
@@ -616,7 +635,7 @@ test('codex config escapes TOML strings rather than producing invalid syntax', a
     mcpServer: {
       command: '/opt/with "quote"/tsx',
       args: ['/opt/a\\b/mcp.ts'],
-      env: { HSM_EXECUTOR_URL: 'http://x', HSM_EXECUTOR_CONTROL_TOKEN: 'a"b' },
+      env: { HSM_EXECUTOR_URL: 'http://x', HSM_EXECUTOR_RUN_TOKEN: 'a"b' },
     },
   });
   await codexAdapter.prepare(launch);
@@ -624,7 +643,7 @@ test('codex config escapes TOML strings rather than producing invalid syntax', a
 
   assert.ok(config.includes('command = "/opt/with \\"quote\\"/tsx"'));
   assert.ok(config.includes('"/opt/a\\\\b/mcp.ts"'));
-  assert.ok(config.includes('HSM_EXECUTOR_CONTROL_TOKEN = "a\\"b"'));
+  assert.ok(config.includes('HSM_EXECUTOR_RUN_TOKEN = "a\\"b"'));
 });
 
 test('non-JSON and non-assistant CLI output produces no frames', () => {

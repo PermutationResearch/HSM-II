@@ -508,6 +508,7 @@ async fn resolve_cli_principal(
               AND token.principal_kind='company_agent'
               AND agent.status='active'
               AND agent.role='worker'
+              AND agent.adapter_type='companyos-cli'
              JOIN companies company ON company.id=token.company_id
             WHERE token.company_id=$1 AND token.id=$2
               AND agent.name=$3 AND agent.name LIKE 'companyos-cli-%'"#,

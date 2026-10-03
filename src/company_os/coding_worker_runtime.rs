@@ -2013,8 +2013,7 @@ async fn run_execute_worker_vendor_cli_with_workspace(
 
     // The CLI's only tool source is the Company OS executor's MCP server, which
     // it spawns itself — so the sandbox must permit that runner to exec and its
-    // source tree to be read, and the control token must be injected by name
-    // (it is credential-shaped, so the generic env allowlist refuses it).
+    // source tree to be read. The host control token stays outside this lane.
     let executor = match super::vendor_cli_lane::resolve_executor_mcp() {
         Ok(executor) => executor,
         Err(error) => {
@@ -2056,7 +2055,13 @@ async fn run_execute_worker_vendor_cli_with_workspace(
     // attempt to reuse an unverified HOME/config/auth tree.
     let scratch_root =
         std::env::temp_dir().join(format!("hsm-vendor-scratch-{}", Uuid::new_v4().simple()));
-    if let Err(error) = std::fs::create_dir(&scratch_root) {
+    let mut scratch_builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        scratch_builder.mode(0o700);
+    }
+    if let Err(error) = scratch_builder.create(&scratch_root) {
         return error_run(
             format!("{label}: scratch creation failed: {error}\n"),
             "Vendor CLI could not prepare a scratch directory.",
@@ -2064,6 +2069,15 @@ async fn run_execute_worker_vendor_cli_with_workspace(
     }
 
     let mut scratch_cleanup = VendorScratchCleanup::new(scratch_root.clone());
+    let executor_run_token = match executor.register_run(company_id, run_id, &clone_root).await {
+        Ok(token) => token,
+        Err(error) => {
+            return error_run(
+                format!("{label}: executor run scope refused: {error}\n"),
+                "Vendor CLI executor scope could not be registered.",
+            );
+        }
+    };
     let mut outcome = run_execute_worker_coding_in_workspace(
         pool,
         task_id,
@@ -2082,11 +2096,22 @@ async fn run_execute_worker_vendor_cli_with_workspace(
             scratch_root,
             [exec_paths, vec![executor.command.clone()]].concat(),
             vec![executor.script_root.clone()],
-            [injected_credentials, executor.injected_env()].concat(),
+            [
+                injected_credentials,
+                executor.injected_env(&executor_run_token),
+            ]
+            .concat(),
             codex_auth_file,
         ),
     )
     .await;
+    if let Err(error) = executor.revoke_run(&executor_run_token).await {
+        outcome.run_status = "error".to_string();
+        outcome.log_append.push_str(&format!(
+            "{label}: executor run capability revocation failed: {error}\n"
+        ));
+        outcome.agent_reply = Some("Vendor CLI executor capability revocation failed.".to_string());
+    }
     if let Err(error) = scratch_cleanup.cleanup() {
         outcome.run_status = "error".to_string();
         outcome.log_append.push_str(&format!(
