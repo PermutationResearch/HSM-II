@@ -1,6 +1,6 @@
 # Company OS release candidate v1
 
-Status: **adopted 2026-09-05; gate closed**. This document records the release
+Status: **NO-SHIP; `releaseGate=blocked`**. This document records the release
 strategy and the binary gate that decides when the first supported product
 ships. It does not replace [`supported-capabilities.json`](supported-capabilities.json)
 (the desktop shell's capability ledger) or
@@ -9,11 +9,13 @@ contract); it sits above both and says what the *product* claim is.
 
 ## Release subject (decided 2026-09-15)
 
-[ADR 0002](../adr/0002-release-subject-attended-console-alpha.md) fixes the
-subject of this gate as the attended, allowlisted, browser-Console private
-Alpha on dedicated infrastructure. The packaged Zeron desktop
-([ADR 0004](../adr/0004-zeron-desktop-is-canonical.md)) and hosted
-multi-tenant serving are preview and have their own gates. The 2026-09-15 platform-grade
+[ADR 0002](../adr/0002-release-subject-attended-console-alpha.md) records the
+attended, allowlisted, browser-Console private Alpha as the qualification
+target. For this gate, the current supported surface is the authenticated
+loopback Company OS API plus the Company Console, as recorded in
+[`supported-capabilities.json`](supported-capabilities.json). The packaged
+Zeron desktop ([ADR 0004](../adr/0004-zeron-desktop-is-canonical.md)) and
+hosted multi-tenant serving remain outside this release claim. The 2026-09-15 platform-grade
 review's finding ledger is in
 [REVIEW_CLOSURE_LEDGER_2026-09-15.md](REVIEW_CLOSURE_LEDGER_2026-09-15.md).
 
@@ -36,24 +38,26 @@ company setup
 → verify result and receipt
 ```
 
-The first release contains exactly:
+The current qualification target contains exactly:
 
 | Component | Where | Release status |
 | --- | --- | --- |
-| Company OS API | `src/bin/hsm_console.rs` → `src/company_os/` | release candidate |
-| Console for operators | `web/company-console/` | release candidate |
-| Python and TypeScript SDKs | `company-os-sdk/python`, `company-os-sdk/typescript` | release candidate |
-| Read-first MCP integration | `services/company-os-mcp-server/` (Remote MCP, read-only default) | release candidate |
-| Gestion Velora reference pack | `packs/gestion-velora-property-management/` | release candidate |
+| Company OS API | `src/bin/hsm_console.rs` → `src/company_os/` | private-preview target; release gate blocked |
+| Console for operators | `web/company-console/` | private-preview target; release gate blocked |
+| Gestion Velora reference pack | `packs/gestion-velora-property-management/` | evaluation target; evidence pending |
 | One or two fully measured workflows | the Velora board-minutes lighthouse ([`GESTION_VELORA_LIGHTHOUSE.md`](GESTION_VELORA_LIGHTHOUSE.md)) | evidence pending |
 
-Everything else is **preview**, **developer-only**, or **research**. Nothing is
-deleted; it is quarantined from the production path: not in production
-navigation, not in the supported claim, not in the SDK surface. The spine
-contract (`node scripts/product-spine-contract.mjs`) keeps the quarantine
-mechanical.
+The Python and TypeScript SDKs, omp, Muse, Remote MCP, Grok, packaged desktop,
+unattended hosting, and general bot clients are outside this preview claim
+until their capability and release gates qualify them. Everything else remains
+**preview**, **developer-only**, or **research**. Nothing is deleted; the
+capability ledger and spine contract (`node scripts/product-spine-contract.mjs`)
+govern the supported claim and production navigation.
 
 ## The gate
+
+Release only if the host is the Company OS and every UI — omp, Muse, Grok, web,
+bot — is a projection or a governed driver.
 
 The release stays closed until every row is green in one
 `bash scripts/company-os-market-readiness.sh` run. Each condition maps to a
@@ -95,6 +99,11 @@ operating companies before it seeds anything.
 
 ## Where the gate stands (2026-09-05)
 
+This table is a historical snapshot, not current release evidence. The current
+scope is in [`supported-capabilities.json`](supported-capabilities.json), and
+current remediation evidence is tracked in
+[`plans/2026-10-02-company-os-pre-release-remediation.md`](../../plans/2026-10-02-company-os-pre-release-remediation.md).
+
 Every readiness report must first capture a clean, machine-readable release
 manifest with `node scripts/company-os-release-digest.mjs`. The manifest binds
 the root, desktop, and SDK commits; the root tree digest; the MCP lockfile;
@@ -121,7 +130,7 @@ source-grounded owner or an explicit SQL boundary.
 | Company OS status | green | keep |
 | AgentChat endpoint gate | fails upstream with 502: the only company holding an adopted model uses `openrouter/stealth/ox-alpha`, which OpenRouter has retired (404) | adopt a live model for one company, or pin `HSM_COMPANY_ID` to a company with one |
 | Workspace browser smoke | green once Playwright's Chromium is installed (`npx playwright install chromium` in `web/company-console`) | keep the browser installed on the gate host |
-| Sacred loops | `hsm_company_os_test` is migrated to HEAD by the rebuilt binary; the runner's operating-company guard now assumes `hsm_company_runtime` before it reads (the runtime login is privilege-less by design, so the old guard failed "permission denied" on any correctly provisioned lane); the suite then stopped at `cargo-reliable`, which refuses `cargo test` with under 24 GiB free (7 GiB available) | free about 17 GB more, or accept the wrapper's documented override `HSM_CARGO_ALLOW_LOW_DISK_TEST=1` knowingly, then run the suite with the five lane URLs as shown above |
+| Sacred loops | `hsm_company_os_test` is migrated to HEAD by the rebuilt binary; the runner's operating-company guard now assumes `hsm_company_runtime` before it reads (the runtime login is privilege-less by design, so the old guard failed "permission denied" on any correctly provisioned lane); the suite then stopped at `cargo-reliable`, which refuses `cargo test` with under 24 GiB free (7 GiB available) | restore the space required by the normal guard and rerun; an override run does not satisfy release evidence |
 | Run lifecycle ledger | repaired 2026-09-05. `20260901020000` had added `cancel_requested_at`, `cancel_requested_by` and `reclaim_refusals` to `agent_runs_stored` with no event, so 3000 of 3002 runs disagreed with their ledger and the API could not record native-worker reclaim refusals ("run projection drift: event version 3") — refusals were happening without receipts. `20260905020000` wrote 3000 rebase events and fails closed if any run is still drifted; drift is now 0 of 3002 and the runtime is appending lifecycle events again | treat "a column added to an event-sourced projection needs a rebase event in the same migration" as a migration review rule |
 | Company snapshot timezone | found and fixed 2026-09-05, and it was caused by the lifecycle rebase itself. `to_jsonb(row)` renders timestamps in the session timezone, so the snapshots `20260904080000` wrote from the migration session compared unequal to the same rows rendered by the runtime pool, and every company update failed with "company projection drift". The run ledger never had this because `20260810450000` gave it a timestamp normalizer; the company aggregate had only identity normalization. `20260905030000` adds the matching normalizer and composes it around the existing v2 identity normalization, normalizing on comparison so no historical row is rewritten. Its guard checks both the session timezone and UTC, and a dry run proved company updates succeed from both | after any rebase of a whole-row ledger, prove an ordinary update still succeeds from the runtime's own timezone, not just that the rows "look" equal |
 | Table ownership | normalized 2026-09-05: 25 Company OS tables were still owned by the bootstrap role `hsm` rather than `hsm_company_migration_owner`, which is what made `20260904060000` fail "must be owner of table company_mcp_connectors". All are reassigned (428 tables now migration-owned, 0 bootstrap-owned) so the next migration that alters one does not stop mid-run. The startup normalization block only reassigns objects owned by the *session* user, which is why it never covered these | keep the startup block, but check for bootstrap-owned relations when a migration fails "must be owner" |
@@ -130,10 +139,10 @@ source-grounded owner or an explicit SQL boundary.
 | Velora lighthouse | no result records yet | ten redacted cases through all three arms |
 | Eval release matrix | no artifacts yet | candidate and baseline matrix runs |
 
-## Three ways to run it
+## Supported preview and deferred modes
 
-`localhost` is an implementation detail and a safety boundary, not a product
-requirement. The chain today is:
+The current private-preview path uses an authenticated loopback API and the
+Company Console. The chain is:
 
 ```text
 Browser → Next Console :3050 → Rust Company OS API :3847 → Postgres :5432
@@ -143,30 +152,30 @@ Browser → Next Console :3050 → Rust Company OS API :3847 → Postgres :5432
 | Mode | Who | What it looks like |
 | --- | --- | --- |
 | Developer | engineers | explicit localhost services, `bash scripts/company-os-up.sh`, ports visible |
-| Desktop | customers on one machine | one packaged supervisor starts the API, database/runtime and UI; no port is ever typed |
-| Hosted | teams, SDK users, Grok | Console, SDK or Remote MCP connect to one HTTPS Company OS endpoint; Postgres, workers and internal services stay behind the service boundary |
+| Private preview | allowlisted operators and design partners | authenticated loopback API plus Company Console, with operator-assisted onboarding |
+| Deferred | SDK, omp, Muse, Remote MCP/Grok, packaged desktop, unattended hosted, and general bot users | outside this release claim until their capabilities and release gates qualify them |
 
-The startup script and the operator guide describe developer mode. That is
-correct for them; the product launch experience must hide it.
+The startup script and operator guide describe developer mode. That path does
+not qualify desktop packaging, unattended hosting, or external client entrypaths.
 
-## Grok
+## Deferred Remote MCP and Grok integration
 
-Grok never connects to localhost. Its chain is:
+Remote MCP and Grok are outside the current supported capability set. The
+following notes describe constraints for a future qualification; they do not
+claim that path is available in this release. If qualified, Grok must connect
+through an HTTPS Remote MCP endpoint rather than localhost:
 
 ```text
 Grok → HTTPS Remote MCP endpoint → internal Company OS API → worker + ledger
 ```
 
-The Remote MCP server already enforces the boundary described in
-[`COMPANY_OS_MCP_SERVER.md`](COMPANY_OS_MCP_SERVER.md): the server, not Grok,
-holds the API bearer and company principal; every session is bound to one
-company and a request naming another `company_id` is refused; the default tool
-allowlist is read-only and any non-read-only tool additionally requires
-`HSM_COMPANY_OS_REMOTE_MCP_ALLOW_MUTATIONS=1`; confirmation is always strict
-and a model-supplied `confirm=true` is never human approval.
+Before making a Remote MCP or Grok release claim, verify the boundary described
+in [`COMPANY_OS_MCP_SERVER.md`](COMPANY_OS_MCP_SERVER.md): the server, not Grok,
+holds the API bearer and company principal; sessions are bound to one company;
+the default tool allowlist is read-only; mutations require explicit
+configuration; and a model-supplied `confirm=true` is never human approval.
 
-Read-first profile for the first release (the server's default; listed so the
-claim is explicit):
+Proposed read-first profile for that future qualification:
 
 ```text
 company_os_health, company_os_list_companies, company_os_get_company,
@@ -176,7 +185,8 @@ company_os_search_memory, company_os_list_approvals, company_os_show_approval,
 company_os_verify_task, company_os_verify_run
 ```
 
-Mutations are added one at a time, in this order, each behind
+If this integration is brought into scope, mutations must be qualified one at
+a time, in this order, each behind
 `HSM_COMPANY_OS_REMOTE_MCP_ALLOW_MUTATIONS=1` and an explicit
 `HSM_COMPANY_OS_REMOTE_MCP_TOOLS` list, and each only after its receipt path is
 verified end to end:
@@ -185,5 +195,5 @@ verified end to end:
 2. `company_os_execute_task` (requires a caller-stable `idempotency_key`).
 3. approval decisions.
 
-If Grok runs *inside* Company OS, it uses the native worker and `ToolRegistry`
-directly; a second MCP hop is not added.
+For an internal Grok run, use the native worker and `ToolRegistry` directly;
+do not add a second MCP hop.

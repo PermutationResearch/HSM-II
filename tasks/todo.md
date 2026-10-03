@@ -1,5 +1,15 @@
 # Task Plan Board
 
+## Company OS pre-release remediation — 2026-10-02
+
+- [x] Create the review-derived task list: `plans/2026-10-02-company-os-pre-release-remediation.md`.
+- [ ] Close R1–R5 auth, dialogue, receipt, and image-provenance blockers with regression evidence.
+- [ ] Close R6–R10 inventory, client, exchange durability, documentation, and release qualification work.
+
+Current slice: dialogue ownership/recovery; token-purpose, image-provenance,
+and state-first workers left partial source changes after a usage-limit stop.
+Those changes require integration and verification before any item is complete.
+
 ## PREFLIGHT — compiler-warning and local-console startup cleanup (2026-09-02)
 
 Goal: reduce the reported `hyper-stigmergy` dead-code warnings without hiding unfinished behavior, and diagnose the `hsm_console` startup refusal without mutating a shared database unexpectedly.
