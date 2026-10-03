@@ -39,6 +39,7 @@ FROM rust:1.93-slim-bookworm@sha256:5b9332190bb3b9ece73b810cd1f1e9f06343b294ce18
 ARG SOURCE_DATE_EPOCH=0
 ARG DEBIAN_SNAPSHOT=20260902T000000Z
 ARG TARGETARCH
+ARG VCS_REF
 ENV SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
 
 # The snapshot must not predate the pinned base images (node 2026-08-25,
@@ -109,6 +110,9 @@ COPY src ./src
 # `sqlx::migrate!("../../migrations")` embeds every migration into the binary at
 # compile time, so the running image carries its own schema history.
 COPY migrations ./migrations
+COPY infrastructure/docker/verify-migration-release.sh /tmp/verify-migration-release.sh
+# Verify publication before compiling SQL into a release image.
+RUN sh /tmp/verify-migration-release.sh "$VCS_REF" /build/migrations /tmp/company-os-migration-provenance
 
 # `include_str!` reaches outside src/ for the architecture blueprint, review
 # eval pack, and two console TypeScript modules the agent-chat contract tests
@@ -122,18 +126,8 @@ COPY architecture ./architecture
 # shipping the whole plugin ring (docs/company-os/PLUGIN_RING.md).
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
-    CARGO_BUILD_JOBS=1 cargo build --locked --release --bin hsm_console --features full,otlp-telemetry \
+    HSM_VERIFIED_MIGRATION_MANIFEST=/tmp/company-os-migration-provenance CARGO_BUILD_JOBS=1 cargo build --locked --release --bin hsm_console --features full,otlp-telemetry \
     && cp target/release/hsm_console /usr/local/bin/hsm_console
-
-# A published image has no Git checkout, so the runtime provenance guard cannot
-# compare its embedded migrations with origin/main. The versions are generated
-# from this exact build input and copied into the runtime image as an auditable,
-# explicit allowlist rather than disabling the guard wholesale.
-RUN set -eu; \
-    for migration in migrations/*.sql; do \
-      basename "$migration" | awk -F__ '{print $1}'; \
-    done | sort -n | paste -sd, - > /tmp/company-os-migration-allowlist; \
-    test -s /tmp/company-os-migration-allowlist
 
 # ---------------------------------------------------------------------------
 # Runtime
@@ -179,7 +173,7 @@ RUN groupadd -r hsm && useradd -r -g hsm -m -d /home/hsm hsm
 WORKDIR /app
 
 COPY --from=rust-builder /usr/local/bin/hsm_console /usr/local/bin/hsm_console
-COPY --from=rust-builder /tmp/company-os-migration-allowlist /etc/company-os-migration-allowlist
+COPY --from=rust-builder /tmp/company-os-migration-provenance /etc/company-os-migration-provenance
 COPY --from=console-builder /console/.next/standalone /app/console
 COPY --from=console-builder /console/public /app/console/public
 COPY infrastructure/docker/company-os-entrypoint.sh /usr/local/bin/company-os-entrypoint
@@ -212,7 +206,8 @@ ENV RUST_LOG=info \
     HSM_RTK_RECALL_DB=/app/data/rtk/recall.db \
     RTK_TELEMETRY_DISABLED=1 \
     NEXT_TELEMETRY_DISABLED=1 \
-    NODE_ENV=production
+    NODE_ENV=production \
+    APP_ENV=production
 
 # tini reaps children and forwards SIGINT — hsm_console settles in-flight work on
 # signal, and losing that would strand runs.

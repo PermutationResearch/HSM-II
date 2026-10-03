@@ -91,10 +91,8 @@ services:
       HSM_OPTIONAL_BACKGROUND_WORKERS: ${HSM_OPTIONAL_BACKGROUND_WORKERS:-0}
       HSM_MEMORY_EMBED_ENABLED: ${HSM_MEMORY_EMBED_ENABLED:-0}
       HSM_COMPANY_OS_ALLOW_DEGRADED: ${HSM_COMPANY_OS_ALLOW_DEGRADED:-1}
-      # Release images contain their exact migration versions but no Git
-      # checkout. The entrypoint turns this into the explicit provenance
-      # allowlist used by the runtime migration guard.
-      HSM_COMPANY_OS_ALLOW_IMAGE_MIGRATIONS: ${HSM_COMPANY_OS_ALLOW_IMAGE_MIGRATIONS:-1}
+      # Match the release image's explicit Rust production posture.
+      APP_ENV: production
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       OPENROUTER_API_BASE: ${OPENROUTER_API_BASE:-}
       DEFAULT_LLM_MODEL: ${DEFAULT_LLM_MODEL:-}

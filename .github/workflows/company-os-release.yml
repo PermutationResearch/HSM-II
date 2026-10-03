@@ -47,4 +47,4 @@ jobs:
       - name: Verify migration-only command surface
         run: target/release/hsm_console --help | grep -- "--migrate-only"
       - name: Build deployable image
-        run: docker build -f infrastructure/docker/Dockerfile -t "company-os:${GITHUB_REF_NAME}" .
+        run: docker build --build-arg VCS_REF="$GITHUB_SHA" -f infrastructure/docker/Dockerfile -t "company-os:${GITHUB_REF_NAME}" .

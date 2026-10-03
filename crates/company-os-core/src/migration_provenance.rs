@@ -21,27 +21,11 @@
 //! otherwise it cannot safely serve the database even when auto-migration is
 //! disabled.
 //!
-//! ## Where the check does and does not run
-//!
-//! The migration set is embedded by `sqlx::migrate!` from the source tree at
-//! compile time, so provenance is judged against that same directory, resolved
-//! from `CARGO_MANIFEST_DIR`. That gives the right answer in every case:
-//!
-//! | build                          | source dir at runtime | verdict          |
-//! |--------------------------------|-----------------------|------------------|
-//! | dev tree (the hazard)          | present, in a repo    | **enforced**     |
-//! | released image (Dockerfile     | absent — `COPY` takes | **refused**       |
-//! | copies source without `.git`)  | no `.git`             | unless allowlisted|
-//! | vendored tarball, no repo      | present, not a repo   | **refused**       |
-//! | repo with no `origin` remote   | present, local-only   | **refused**       |
-//! | repo with `origin`, unfetched  | present, no ref       | **enforced**     |
-//!
-//! The check is done at runtime rather than stamped in at build time on purpose:
-//! a build-time stamp goes stale the moment you push, and would refuse a
-//! migration that is by then perfectly published until someone rebuilt.
-//!
-//! `sqlx::test` runs its own migrator against a throwaway database and never
-//! reaches this path, so the test suite is unaffected.
+//! Release images prove their migration set against a fetched canonical
+//! origin/main and release commit during Docker build. The resulting manifest
+//! is embedded in the binary and matched against SQLx's embedded checksums at
+//! runtime, so production needs neither a checkout nor an unpublished override.
+//! Development binaries continue checking the compile-time source tree.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -50,6 +34,9 @@ use std::process::Command;
 use crate::runtime_policy::is_production_app_env;
 
 /// The migration directory `sqlx::migrate!` embedded, resolved at compile time.
+const RELEASE_MANIFEST: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/migration-release-manifest"));
+
 const SOURCE_MIGRATIONS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../migrations");
 
 /// Names the specific versions an operator has authorized to apply unpublished.
@@ -76,6 +63,8 @@ pub enum UnpublishedReason {
     SourceNotInRepository,
     /// The repository has no `origin` remote to prove publication against.
     OriginRemoteMissing,
+    /// The image manifest does not match this binary's embedded migration set.
+    ReleaseManifestInvalid,
 }
 
 impl UnpublishedReason {
@@ -94,6 +83,9 @@ impl UnpublishedReason {
             }
             Self::SourceNotInRepository => {
                 "cannot be checked because the migrations directory is not in a Git repository"
+            }
+            Self::ReleaseManifestInvalid => {
+                "does not match the verified release manifest embedded in this binary"
             }
             Self::OriginRemoteMissing => {
                 "cannot be checked because the source repository has no origin remote"
@@ -116,8 +108,7 @@ pub struct UnpublishedMigration {
 /// everything pending is published or every pending version was explicitly
 /// allowlisted. Uncheckable provenance is a refusal, not a success.
 pub fn unpublished_pending(pending: &BTreeSet<i64>) -> Vec<UnpublishedMigration> {
-    let allowed = allowlist_from_env(std::env::var(ALLOWLIST_ENV).ok().as_deref());
-    classify_in(Path::new(SOURCE_MIGRATIONS_DIR), pending, &allowed)
+    classify_runtime(pending)
 }
 
 /// Classify migrations already present in the database against the exact
@@ -126,8 +117,90 @@ pub fn unpublished_pending(pending: &BTreeSet<i64>) -> Vec<UnpublishedMigration>
 /// one-way migration ledger makes the resulting split-brain effectively
 /// irreversible without the original artifact.
 pub fn unpublished_applied(applied: &BTreeSet<i64>) -> Vec<UnpublishedMigration> {
+    classify_runtime(applied)
+}
+
+fn classify_runtime(versions: &BTreeSet<i64>) -> Vec<UnpublishedMigration> {
+    if !RELEASE_MANIFEST.is_empty() {
+        let migrator = sqlx::migrate!("../../migrations");
+        let embedded = migrator.iter().map(|m| (m.version, m.checksum.as_ref()));
+        return classify_release_manifest(RELEASE_MANIFEST, versions, embedded);
+    }
     let allowed = allowlist_from_env(std::env::var(ALLOWLIST_ENV).ok().as_deref());
-    classify_in(Path::new(SOURCE_MIGRATIONS_DIR), applied, &allowed)
+    classify_in(Path::new(SOURCE_MIGRATIONS_DIR), versions, &allowed)
+}
+
+/// A release manifest is trusted only because the image build verified it and
+/// embedded it into this executable. Never load an operator-supplied runtime
+/// manifest: that would turn a publication claim into its own authorization.
+fn classify_release_manifest<'a>(
+    manifest: &[u8],
+    versions: &BTreeSet<i64>,
+    embedded: impl Iterator<Item = (i64, &'a [u8])>,
+) -> Vec<UnpublishedMigration> {
+    use std::collections::BTreeMap;
+    let valid = (|| -> Option<()> {
+        let mut lines = std::str::from_utf8(manifest).ok()?.lines();
+        if lines.next()? != "hsm.company_os.migration_release.v1" {
+            return None;
+        }
+        for label in ["release_commit", "published_main"] {
+            let (key, commit) = lines.next()?.split_once('\t')?;
+            if key != label
+                || commit.len() != 40
+                || !commit
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            {
+                return None;
+            }
+        }
+        let mut declared = BTreeMap::new();
+        for line in lines {
+            let fields: Vec<_> = line.split('\t').collect();
+            if fields.len() != 4 || fields[0] != "migration" {
+                return None;
+            }
+            let version: i64 = fields[1].parse().ok()?;
+            if version_of(fields[2]) != Some(version)
+                || !fields[2].ends_with(".sql")
+                || fields[2].contains('/')
+            {
+                return None;
+            }
+            if declared.insert(version, fields[3]).is_some() {
+                return None;
+            }
+        }
+        let actual: BTreeMap<_, _> = embedded
+            .map(|(version, checksum)| {
+                (
+                    version,
+                    checksum
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<String>(),
+                )
+            })
+            .collect();
+        if declared.is_empty()
+            || declared.len() != actual.len()
+            || !versions.iter().all(|v| actual.contains_key(v))
+        {
+            return None;
+        }
+        for (version, checksum) in actual {
+            if declared.get(&version).copied() != Some(checksum.as_str()) {
+                return None;
+            }
+        }
+        Some(())
+    })();
+    if valid.is_some() {
+        Vec::new()
+    } else {
+        unavailable_versions(versions, UnpublishedReason::ReleaseManifestInvalid)
+    }
 }
 
 /// Render the refusal an operator sees, naming each migration and the way out.
@@ -618,6 +691,78 @@ mod tests {
         assert!(msg.contains("is not committed and pushed to origin/main"));
         assert!(msg.contains("HSM_COMPANY_OS_AUTO_MIGRATE=0"));
         assert!(msg.contains("HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS=20260806150000"));
+    }
+
+    fn release_manifest(checksum: &str) -> Vec<u8> {
+        format!("hsm.company_os.migration_release.v1\nrelease_commit\t{}\npublished_main\t{}\nmigration\t20260101000000\t20260101000000__a.sql\t{checksum}\n", "a".repeat(40), "b".repeat(40)).into_bytes()
+    }
+
+    #[test]
+    fn verified_release_runs_without_a_checkout_and_rejects_changed_sql() {
+        let checksum = [7u8; 48];
+        let manifest = release_manifest(&"07".repeat(48));
+        let requested = versions(&[20260101000000]);
+        assert!(classify_release_manifest(
+            &manifest,
+            &requested,
+            [(20260101000000, checksum.as_slice())].into_iter()
+        )
+        .is_empty());
+        let changed = [8u8; 48];
+        let blocked = classify_release_manifest(
+            &manifest,
+            &requested,
+            [(20260101000000, changed.as_slice())].into_iter(),
+        );
+        assert_eq!(blocked.len(), 1, "changed embedded SQL must fail closed");
+        assert_eq!(blocked[0].reason, UnpublishedReason::ReleaseManifestInvalid);
+    }
+
+    #[test]
+    fn release_manifest_cannot_hide_missing_or_extra_migrations() {
+        let checksum = [7u8; 48];
+        let manifest = release_manifest(&"07".repeat(48));
+        let requested = versions(&[20260101000000]);
+        assert_eq!(
+            classify_release_manifest(&manifest, &requested, std::iter::empty()).len(),
+            1
+        );
+        assert_eq!(
+            classify_release_manifest(
+                &manifest,
+                &requested,
+                [
+                    (20260101000000, checksum.as_slice()),
+                    (20260102000000, checksum.as_slice())
+                ]
+                .into_iter()
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            classify_release_manifest(
+                &manifest,
+                &versions(&[20260102000000]),
+                [(20260101000000, checksum.as_slice())].into_iter()
+            )
+            .len(),
+            1
+        );
+        let duplicate = [
+            manifest.as_slice(),
+            b"migration\t20260101000000\t20260101000000__a.sql\t07\n",
+        ]
+        .concat();
+        assert_eq!(
+            classify_release_manifest(
+                &duplicate,
+                &requested,
+                [(20260101000000, checksum.as_slice())].into_iter()
+            )
+            .len(),
+            1
+        );
     }
 
     #[test]

@@ -47,8 +47,12 @@ compose_errors="$({
             !api.healthcheck.test.join(" ").includes("/api/company/health")) {
           errors.push("api.healthcheck.test must probe /api/company/health");
         }
-        if (api.environment?.HSM_COMPANY_OS_ALLOW_IMAGE_MIGRATIONS !== "1") {
-          errors.push("api must enable the release-image migration allowlist");
+        if (api.environment?.APP_ENV !== "production") {
+          errors.push("api must use explicit Rust production posture");
+        }
+        if (api.environment?.HSM_COMPANY_OS_ALLOW_IMAGE_MIGRATIONS ||
+            api.environment?.HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS) {
+          errors.push("release api must not authorize unpublished migrations");
         }
         if (!bootstrap.depends_on?.postgres ||
             bootstrap.depends_on.postgres.condition !== "service_healthy") {
@@ -159,14 +163,14 @@ grep -q -E 'HSM_COMPANY_OS_AUTO_MIGRATE' crates/company-os-core/src/database.rs 
 [[ -x infrastructure/docker/company-os-entrypoint.sh ]] || \
   fail "release image migration entrypoint must be executable"
 
-grep -q -E 'company-os-migration-allowlist' infrastructure/docker/Dockerfile \
-  || fail "Dockerfile must package the exact release-image migration allowlist"
+grep -q -E 'company-os-migration-provenance' infrastructure/docker/Dockerfile \
+  || fail "Dockerfile must package the verified release-image migration manifest"
 
 grep -q -E 'company-os-entrypoint' infrastructure/docker/Dockerfile \
   || fail "Dockerfile must install the release-image migration entrypoint"
 
-grep -q -E 'HSM_COMPANY_OS_ALLOW_IMAGE_MIGRATIONS' docker-compose.company-os.yml \
-  || fail "canonical Compose must expose the release-image migration switch"
+grep -q -E 'APP_ENV: production' docker-compose.company-os.yml \
+  || fail "canonical Compose must use explicit production posture"
 
 grep -q 'migrate-only' src/bin/hsm_console.rs \
   || fail "hsm_console must expose explicit migration-only rollout command"
