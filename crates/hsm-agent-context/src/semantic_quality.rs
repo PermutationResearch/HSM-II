@@ -30,7 +30,7 @@ pub enum MarkerKind {
     TruncationReceipt,
 }
 
-pub const CRITICAL_MARKERS: [MarkerKind; 6] = [
+pub const CRITICAL_MARKERS: [MarkerKind; 7] = [
     MarkerKind::TaskObjective,
     MarkerKind::Decision,
     MarkerKind::Constraint,
