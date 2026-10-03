@@ -626,7 +626,7 @@ test("CLI help advertises the task lifecycle and JSONL follow path", () => {
   assert.match(help, /company-os receipt verify/);
 });
 
-test("MCP subcommand help explains the connector inventory without contacting the host", async () => {
+test("MCP help indexes the operator command tree without contacting the host", async () => {
   const output: string[] = [];
   const exitCode = await main(["mcp", "--help"], {
     stdout: (text) => output.push(text),
@@ -635,24 +635,41 @@ test("MCP subcommand help explains the connector inventory without contacting th
   const help = output.join("");
 
   assert.equal(exitCode, 0);
-  assert.match(help, /Company OS MCP connector inventory/);
-  assert.match(help, /USAGE\s+companyos mcp \[FLAGS\]/);
-  assert.match(help, /--company-id=<UUID>/);
-  assert.match(help, /--table/);
-  assert.match(help, /--quiet/);
-  assert.match(help, /does not invoke connector actions\s+or expose credentials/i);
+  assert.match(help, /Company OS MCP/);
+  assert.match(help, /USAGE\s+companyos mcp \[COMMAND\]/);
+  for (const command of ["status", "doctor", "tools", "connect", "connectors", "serve"]) {
+    assert.match(help, new RegExp(`companyos mcp ${command}`));
+  }
+  assert.match(help, /host.*authorit|host.*govern/i);
 });
 
-test("MCP connector inventory accepts only options implemented by its endpoint", () => {
-  assert.deepEqual(parseCliArgs(["mcp", "--company-id", "company-1"]), {
-    kind: "utility",
-    utility: "mcp",
-    companyId: "company-1",
-    runId: undefined,
-    limit: undefined,
-  });
-  assert.throws(() => parseCliArgs(["mcp", "--run-id", "run-1"]), /unknown option --run-id/);
-  assert.throws(() => parseCliArgs(["mcp", "--limit", "10"]), /unknown option --limit/);
+test("MCP parser distinguishes status, tools, connectors, client setup, and stdio serving", () => {
+  assert.equal(parseCliArgs(["mcp"]).kind, "mcp");
+  assert.equal(parseCliArgs(["mcp", "doctor", "--client", "omp"]).kind, "mcp");
+  assert.equal(parseCliArgs(["mcp", "tools", "--search", "task"]).kind, "mcp");
+  assert.equal(parseCliArgs(["mcp", "connect", "omp"]).kind, "mcp");
+  assert.equal(parseCliArgs(["mcp", "connectors", "list"]).kind, "mcp");
+  assert.equal(parseCliArgs(["mcp", "connectors", "show", "github"]).kind, "mcp");
+  assert.equal(parseCliArgs(["mcp", "connectors", "enable", "github", "--confirm"]).kind, "mcp");
+  assert.equal(parseCliArgs(["mcp", "serve", "--stdio"]).kind, "mcp");
+  assert.throws(() => parseCliArgs(["mcp", "connectors", "enable", "github"]), /--confirm/);
+  assert.throws(() => parseCliArgs(["mcp", "connectors", "reconnect", "github"]), /unknown|unsupported|expects/i);
+});
+
+test("MCP subcommand help shows its real flags without authentication", async () => {
+  for (const path of [
+    ["status"], ["doctor"], ["tools"], ["connect"],
+    ["connectors", "list"], ["connectors", "show"], ["connectors", "enable"], ["serve"],
+  ]) {
+    const output: string[] = [];
+    const exitCode = await main(["mcp", ...path, "--help"], {
+      stdout: (text) => output.push(text),
+      stderr: () => {},
+    });
+    assert.equal(exitCode, 0, `help for ${path.join(" ")} must not require a CLI session`);
+    assert.match(output.join(""), /USAGE\s+companyos mcp/);
+    assert.match(output.join(""), /FLAGS\s+Option\s+Description/);
+  }
 });
 
 test("CLI approval decision binds the current authoritative envelope and requires confirmation", async () => {

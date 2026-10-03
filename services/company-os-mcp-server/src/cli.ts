@@ -18,6 +18,7 @@ import { defaultCliAuth, resolveCliClient, type CliAuthService } from "./cli-cli
 import { runCliDoctor } from "./cli-doctor.js";
 import { zshCompletionScript } from "./cli-completions.js";
 import { extractOutputMode, renderQuiet, renderTable } from "./cli-render.js";
+import { executeMcpCommand, mcpExitCode, parseMcpArgs, renderMcpResult, type McpCliCommand } from "./mcp-cli.js";
 
 export type { CliAuthService } from "./cli-client.js";
 
@@ -25,7 +26,8 @@ type StringFlags = Record<string, string | undefined>;
 type OperatorUtility = "doctor" | "status" | "usage" | "cost" | "mcp" | "context" | "stats";
 
 export type CompanyOsCliCommand =
-  | { kind: "help"; topic?: "mcp" }
+  | { kind: "help" }
+  | { kind: "mcp"; command: McpCliCommand }
   | { kind: "chat"; threadId?: string }
   | {
       kind: "login";
@@ -339,12 +341,11 @@ function holdDuration(values: StringFlags): number | undefined {
 
 export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
   if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h") return { kind: "help" };
-  if (argv[0] === "help") return { kind: "help", ...(argv[1] === "mcp" ? { topic: "mcp" as const } : {}) };
+  if (argv[0] === "help") return argv[1] === "mcp"
+    ? { kind: "mcp", command: parseMcpArgs(["help", ...argv.slice(2)]) }
+    : { kind: "help" };
   const [rawCommand, ...rest] = argv;
   const command = rawCommand.replaceAll("_", "-").toLowerCase();
-  if (command === "mcp" && (rest.includes("--help") || rest.includes("-h") || rest[0] === "help")) {
-    return { kind: "help", topic: "mcp" };
-  }
   if (command === "login") {
     const parsed = parseFlags(rest, new Set(["console-url", "company"]));
     positionalCount(parsed.positionals, 0, command);
@@ -459,18 +460,7 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
     return { kind: "utilities" };
   }
   if (command === "mcp") {
-    const parsed = parseFlags(rest, new Set(["company-id"]));
-    positionalCount(parsed.positionals, 0, command);
-    if (parsed.booleans.size > 0) {
-      throw usageError(`mcp does not accept --${parsed.booleans.values().next().value}`);
-    }
-    return {
-      kind: "utility",
-      utility: "mcp",
-      companyId: optional(parsed.values, "company-id"),
-      runId: undefined,
-      limit: undefined,
-    };
+    return { kind: "mcp", command: parseMcpArgs(rest) };
   }
   if (["doctor", "operator-status", "usage", "cost", "context", "stats"].includes(command)) {
     const parsed = parseFlags(rest, new Set(["company-id", "run-id", "limit"]));
@@ -948,9 +938,15 @@ export async function executeCli(
   client?: CompanyOsMcpClient,
   auth?: CliAuthService,
 ): Promise<unknown> {
-  if (command.kind === "help") return command.topic === "mcp" ? mcpHelpText() : helpText();
+  if (command.kind === "help") return helpText();
   if (command.kind === "completions") return zshCompletionScript();
   const authService = auth ?? defaultCliAuth(command.kind === "login" ? command.openBrowser : true);
+  if (command.kind === "mcp") {
+    if (command.command.kind === "connect") {
+      return executeCli(parseCliArgs(["connect", ...command.command.args]), client, authService);
+    }
+    return executeMcpCommand(command.command, { auth: authService, client });
+  }
   if (command.kind === "login") {
     const input = { consoleUrl: command.consoleUrl, company: command.company, force: command.force };
     return command.device ? authService.loginDevice(input) : authService.login(input);
@@ -1324,33 +1320,6 @@ export async function runTaskAndWatch(
   );
 }
 
-function mcpHelpText(): string {
-  return `Company OS MCP connector inventory
-
-USAGE
-  companyos mcp [FLAGS]
-
-ARGUMENTS
-  None
-
-FLAGS
-  Option                         Description
-  --company-id=<UUID>            Company to inspect (defaults to the active CLI session)
-  --table                        Render connector rows as a table
-  --quiet                        Print connector IDs only
-  -h, --help                     Show this help and exit
-
-DESCRIPTION
-  Lists configured connectors, their status, declared capabilities/resources/prompts,
-  policy, and OAuth status. This read-only report does not invoke connector actions
-  or expose credentials. JSON is the default output; --table and --quiet only change
-  local presentation.
-
-EXAMPLES
-  companyos mcp
-  companyos mcp --company-id 00000000-0000-4000-8000-000000000001 --table`;
-}
-
 export function helpText(): string {
   return `Company OS operator CLI (server-authoritative JSON façade)
 
@@ -1373,7 +1342,7 @@ Usage:
   company-os vocabulary
   company-os utilities
   company-os doctor [--company-id ID] [--limit N]  # client preflight + authoritative server checks; exits nonzero on failure
-  companyos mcp [--company-id UUID] [--table|--quiet] [--help]  # read-only MCP connector inventory
+  companyos mcp [status|doctor|tools|connect|connectors|serve] [--help]
   company-os operator-status|usage|cost|stats [--company-id ID] [--limit N]
   company-os context --run-id RUN_ID [--company-id ID]
   company-os memory search [QUERY] [--scope SCOPE] [--latest-only] [--artifact-type TYPE] [--company-id ID]
@@ -1445,9 +1414,17 @@ export async function main(
       const companyName = await verifyTerminalChatCompany(chatClient, companyId);
       return await runTerminalChat(chatClient, companyId, { companyName, threadId: command.threadId });
     }
-    const output = extractOutputMode(argv);
+    const output = argv[0]?.replaceAll("_", "-").toLowerCase() === "mcp"
+      ? { argv, mode: "json" as const }
+      : extractOutputMode(argv);
     const mode = output.mode;
     const command = parseCliArgs(output.argv);
+    if (command.kind === "mcp" && command.command.kind === "serve") {
+      // The CLI-bound entrypoint owns the stdio transport. Never print a CLI
+      // result to stdout after it attaches: stdout is MCP JSON-RPC only.
+      await import("./omp-mcp.js");
+      return typeof process.exitCode === "number" ? process.exitCode : 0;
+    }
     if (command.kind === "utility" && command.utility === "doctor") {
       const report = await runCliDoctor(command);
       stdout(`${JSON.stringify(report, null, 2)}\n`);
@@ -1464,6 +1441,10 @@ export async function main(
       return 0;
     }
     const value = await executeCli(command);
+    if (command.kind === "mcp") {
+      stdout(`${renderMcpResult(command.command, value)}\n`);
+      return mcpExitCode(command.command, value);
+    }
     if (typeof value === "string") {
       stdout(`${value}\n`);
       return 0;

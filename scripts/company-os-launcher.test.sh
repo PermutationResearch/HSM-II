@@ -158,8 +158,9 @@ grep -Fq "$ROOT/external/company-os-desktop|build --locked --package company-os-
 }
 
 mcp_help_output="$("$ROOT/company-os" mcp --help)"
-[[ "$mcp_help_output" == *"Company OS MCP connector inventory"* \
-  && "$mcp_help_output" == *"companyos mcp [FLAGS]"* ]] || {
+[[ "$mcp_help_output" == *"Company OS MCP"* \
+  && "$mcp_help_output" == *"companyos mcp [COMMAND]"* \
+  && "$mcp_help_output" == *"companyos mcp connectors list"* ]] || {
   printf 'public launcher did not forward MCP help to the operator CLI: %s\n' "$mcp_help_output" >&2
   exit 1
 }

@@ -137,6 +137,39 @@ HSM_COMPANY_API_BASE=http://127.0.0.1:3847 HSM_COMPANY_ID=<company-uuid> \
   npx company-os what <run-uuid>
 ```
 
+## MCP operator commands
+
+`companyos mcp` checks the selected CLI company's host, connector projection,
+and read-only stdio MCP handshake. `companyos mcp --help` lists the command tree;
+each command has its own `--help` without contacting the host.
+
+```bash
+companyos mcp status
+companyos mcp doctor --client omp
+companyos mcp tools --search task
+companyos mcp connect omp
+companyos mcp connectors list
+companyos mcp connectors show github
+companyos mcp connectors resources github
+companyos mcp connectors prompts github
+```
+
+Connector reads use the host's company-scoped MCP connector routes. The list
+prints connector keys, provider, status, and redacted OAuth state; `--json`
+returns the canonical response. `--quiet` on the list prints connector keys.
+Resource and prompt responses identify live transport when one is attached;
+stored projections are shown otherwise.
+
+An authorized operator can request `companyos mcp connectors enable ID --confirm`
+or `disable ID --confirm`. The host rechecks company authority and returns a
+governance receipt. `--idempotency-key KEY` makes retries explicit. A CLI
+confirmation never grants authority. OAuth and reconnect are omitted from this
+CLI until their live provider transport paths are proved end to end.
+
+`companyos mcp serve --stdio` exposes the current CLI session's read-only tools
+to an MCP client. Its standard output carries MCP protocol data only. The
+generated OMP profile uses this same CLI-bound tool scope.
+
 The CLI exposes `vocabulary`, task lifecycle commands, paginated task/run
 events, `ps`, `inspect`, `what`, `why`, `timeline`, `diff`, `preview`,
 `prepare-fork`, and `select-winner`. The first daily-operator slice is:

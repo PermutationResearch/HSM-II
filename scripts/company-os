@@ -18,7 +18,7 @@ Usage:
   company-os chat [--thread-id ID] Chat with the authenticated Company OS host in this terminal.
   company-os login [options]      Authenticate this CLI with a local or remote Company OS host.
   company-os logout               Revoke this CLI's Company OS session.
-  company-os mcp [options]        List MCP connectors configured for the active company.
+  company-os mcp [command]        Check MCP health, connect clients, and inspect governed connectors.
   company-os desktop              Start or reuse Company OS through the Zeron desktop app.
   company-os status               Print the workspace URL when it is ready.
   company-os down                 Stop local services started from this checkout.
