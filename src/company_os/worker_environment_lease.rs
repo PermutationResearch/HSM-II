@@ -731,8 +731,8 @@ pub(crate) async fn reconcile_pending_for_company(
                    OR (lease.state IN ('active','provisioning')
                        AND (run.status <> 'running'
                             OR run.meta->>'dispatch_generation' IS DISTINCT FROM lease.dispatch_generation::text
-                            OR (task.worker_lease_expires_at IS NOT NULL
-                                AND task.worker_lease_expires_at <= clock_timestamp()))))
+                            OR (run.worker_lease_expires_at IS NOT NULL
+                                AND run.worker_lease_expires_at <= clock_timestamp()))))
             ORDER BY lease.updated_at ASC, lease.lease_id ASC
             LIMIT $2"#,
     )
