@@ -1443,8 +1443,7 @@ export async function main(
       if (command.kind !== "chat") throw new Error("chat command parser returned an invalid command");
       const { client: chatClient, companyId } = await resolveTerminalChatClient(defaultCliAuth());
       const companyName = await verifyTerminalChatCompany(chatClient, companyId);
-      stderr(`Company OS AgentChat · ${companyName} (${companyId}) · type /exit to leave.\n`);
-      return await runTerminalChat(chatClient, companyId, { threadId: command.threadId });
+      return await runTerminalChat(chatClient, companyId, { companyName, threadId: command.threadId });
     }
     const output = extractOutputMode(argv);
     const mode = output.mode;
