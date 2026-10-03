@@ -26,7 +26,9 @@ done
 export PATH="/opt/homebrew/bin:/usr/local/bin:/opt/homebrew/sbin:/usr/local/sbin:${PATH}"
 
 unset CARGO_TARGET_DIR || true
-export CARGO_TARGET_DIR="${ROOT}/target"
+# HSM_CARGO_TARGET_DIR moves artifacts off a full internal disk (for example
+# onto an external volume); the free-space watchdog follows it.
+export CARGO_TARGET_DIR="${HSM_CARGO_TARGET_DIR:-${ROOT}/target}"
 
 # The root crate's unit-test harness is a single very large macOS linker job.
 # A filtered command such as `cargo test --lib shared_packages` still links the
