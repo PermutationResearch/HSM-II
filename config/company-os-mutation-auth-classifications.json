@@ -89,7 +89,7 @@
       "evidence": [
         "resolve_cli_principal(&mut tx, body.company_id, body.refresh_token.trim())",
         "\"authenticated\": true",
-        "SELECT expires_at::text FROM company_principal_tokens WHERE company_id=$1 AND token_hash=$2"
+        "SELECT expires_at::text FROM company_principal_tokens WHERE company_id=$1 AND id=$2"
       ]
     },
     {
@@ -125,6 +125,44 @@
         "pg_advisory_xact_lock(hashtextextended($1::text, 492846983221))",
         "validate_live_grant_tx(",
         "let actor = claims.principal.clone();"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/events",
+      "handler": "append_event",
+      "classification": "specialized_auth",
+      "reason": "Terminal (OMP) run evidence is authorised by the SIGNED, run-bound capability grant, not by a principal token: the transport middleware accepts the grant only on the exact capability-action endpoints (capability_path_identity lists authorize, events and finish), and the handler then takes the canonical SCOPE_TASKS lock and the task lock and re-verifies the same grant inside its own tenant transaction through validate_live_grant_tx (signed grant, issuance receipt, the bound run still active), requiring the company_os:tasks scope and the omp provider before anything is written. That grant is the route's authority; there is no principal token for the generic resolver to find. `events` appends model/tool evidence for that run; tool events must cite the action's authorization (and, once settled, settlement) receipts.",
+      "evidence": [
+        "terminal_event_invalid",
+        "lock_task_before_run(&mut tx, company_id, run_id)",
+        "validate_live_grant_tx(",
+        "terminal_scope_invalid"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/finish",
+      "handler": "finish_run",
+      "classification": "specialized_auth",
+      "reason": "Terminal (OMP) run evidence is authorised by the SIGNED, run-bound capability grant, not by a principal token: the transport middleware accepts the grant only on the exact capability-action endpoints (capability_path_identity lists authorize, events and finish), and the handler then takes the canonical SCOPE_TASKS lock and the task lock and re-verifies the same grant inside its own tenant transaction through validate_live_grant_tx (signed grant, issuance receipt, the bound run still active), requiring the company_os:tasks scope and the omp provider before anything is written. That grant is the route's authority; there is no principal token for the generic resolver to find. `finish` records the run's terminal outcome under the same grant.",
+      "evidence": [
+        "terminal_finish_invalid",
+        "lock_task_before_run(&mut tx, company_id, run_id)",
+        "validate_live_grant_tx(",
+        "terminal_scope_invalid"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/cli-grants",
+      "handler": "issue_cli_grant",
+      "classification": "specialized_auth",
+      "reason": "Issuing a CLI session grant is authorised by the human's enrolled device, not by a principal token: inside its transaction the handler verifies the device-signed request bound to the method, path and body digest (verify_device_request_tx), then locks the active device authorization, the active company membership and the human identity FOR UPDATE and refuses inactive memberships before issuing fixed CLI scopes. The device proof is the route's authority; there is no principal token for the generic resolver to find.",
+      "evidence": [
+        "verify_device_request_tx(",
+        "FOR UPDATE OF device_authorization,membership,identity",
+        "membership_inactive"
       ]
     },
     {
