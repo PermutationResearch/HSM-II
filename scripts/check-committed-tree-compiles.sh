@@ -79,7 +79,7 @@ while IFS= read -r f; do
       SYNTAX_FAILURES=$((SYNTAX_FAILURES + 1))
     fi
   fi
-done < <(cd "$WORK" && find . -name '*.rs' -not -path './target/*' | grep -vE '(^|/)(lib|mod|main|build)\.rs$' | sed 's|^\./||')
+done < <(if [[ "$USE_INDEX" == "1" ]]; then git diff --cached --name-only -- '*.rs'; else git diff --name-only "$REV^" "$REV" -- '*.rs'; fi | grep -vE '(^|/)(lib|mod|main|build)\.rs$')
 
 if [[ "$SYNTAX_FAILURES" -gt 0 ]]; then
   echo
