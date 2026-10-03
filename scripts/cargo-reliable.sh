@@ -90,16 +90,22 @@ if [[ "${1:-}" != "test" ]]; then
   exec cargo "$@"
 fi
 
+# Run cargo in its own process group so a stop reaches rustc behind the test
+# link wrapper too; signalling only cargo orphaned a multi-GiB rustc.
+set -m
 cargo "$@" &
 cargo_pid=$!
-trap 'kill -TERM "${cargo_pid}" 2>/dev/null' INT TERM
+set +m
+stop_cargo() {
+  kill -TERM -- "-${cargo_pid}" 2>/dev/null || true
+  wait "${cargo_pid}" 2>/dev/null || true
+}
+trap 'stop_cargo; exit 143' INT TERM
 while kill -0 "${cargo_pid}" 2>/dev/null; do
   available_kib="$(free_kib)"
   if [[ "${available_kib}" =~ ^[0-9]+$ ]] && (( available_kib < min_free_kib )); then
     echo "cargo-reliable: stopping cargo test: ${available_kib} KiB free is below ${min_free_kib} KiB" >&2
-    pkill -TERM -P "${cargo_pid}" 2>/dev/null || true
-    kill -TERM "${cargo_pid}" 2>/dev/null || true
-    wait "${cargo_pid}" 2>/dev/null || true
+    stop_cargo
     exit 75
   fi
   sleep 5
