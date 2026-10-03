@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { generateKeyPairSync } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, renameSync, statSync, writeFileSync } from "node:fs";
 
 const [privatePath, publicPath] = process.argv.slice(2);
 if (!privatePath || !publicPath) {
@@ -17,9 +17,21 @@ for (const path of [privatePath, publicPath]) {
 if (existsSync(privatePath) !== existsSync(publicPath)) {
   throw new Error("run-capability private/public key files must be created and rotated together");
 }
+
+function ensurePrivateMode(path) {
+  // Reapplying chmod to a file that is already private is unnecessary and can
+  // fail under macOS privacy/sandbox policies even for its owning user.
+  if ((statSync(path).mode & 0o777) !== 0o600) {
+    chmodSync(path, 0o600);
+  }
+  if ((statSync(path).mode & 0o777) !== 0o600) {
+    throw new Error(`run-capability key must have mode 600: ${path}`);
+  }
+}
+
 if (existsSync(privatePath)) {
-  chmodSync(privatePath, 0o600);
-  chmodSync(publicPath, 0o600);
+  ensurePrivateMode(privatePath);
+  ensurePrivateMode(publicPath);
   process.exit(0);
 }
 
@@ -36,5 +48,5 @@ writeFileSync(privateTemp, privateValue, { encoding: "utf8", mode: 0o600, flag: 
 writeFileSync(publicTemp, publicValue, { encoding: "utf8", mode: 0o600, flag: "wx" });
 renameSync(privateTemp, privatePath);
 renameSync(publicTemp, publicPath);
-chmodSync(privatePath, 0o600);
-chmodSync(publicPath, 0o600);
+ensurePrivateMode(privatePath);
+ensurePrivateMode(publicPath);
