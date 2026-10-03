@@ -7,7 +7,7 @@
 //! metadata patch.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 pub const HOST_MODEL_BINDING_SCHEMA_V1: &str = "hsm.company_os.host_model_binding.v1";
 pub const HOST_MODEL_BINDING_META_KEY: &str = "host_model_binding";
@@ -16,6 +16,7 @@ pub const HOST_MODEL_BINDING_META_KEY: &str = "host_model_binding";
 pub const SOURCE_CODEX_HOST: &str = "codex_host";
 pub const SOURCE_CLAUDE_HOST: &str = "claude_host";
 pub const SOURCE_ZERON_SELECTED: &str = "zeron_selected";
+pub const SOURCE_TERMINAL_SELECTED: &str = "terminal_selected";
 pub const SOURCE_COMPANY_ADOPTED_FALLBACK: &str = "company_adopted_fallback";
 
 /// Provider/adapter identities that Zeron may attest directly.  These names
@@ -74,6 +75,7 @@ pub fn binding_matches_run(
             external_system.as_str(),
             "claude" | "claude_host" | "claude_cli" | "claude_harness"
         ),
+        SOURCE_TERMINAL_SELECTED => external_system == "companyos-terminal",
         SOURCE_ZERON_SELECTED => {
             // These labels identify the desktop/ACP host itself and can carry
             // any admitted Zeron provider.  Provider-specific labels are
@@ -136,12 +138,17 @@ impl HostModelBinding {
         model: &str,
         attestation_reference: &str,
     ) -> Result<Self, String> {
-        let authority = match source {
-            SOURCE_CODEX_HOST => "codex",
-            SOURCE_CLAUDE_HOST => "claude",
-            SOURCE_ZERON_SELECTED => "zeron",
-            _ => return Err("host_selected requires a Codex, Claude, or Zeron source".into()),
-        };
+        let authority =
+            match source {
+                SOURCE_CODEX_HOST => "codex",
+                SOURCE_CLAUDE_HOST => "claude",
+                SOURCE_ZERON_SELECTED => "zeron",
+                SOURCE_TERMINAL_SELECTED => "companyos_terminal",
+                _ => return Err(
+                    "host_selected requires a Codex, Claude, Zeron, or Company OS terminal source"
+                        .into(),
+                ),
+            };
         validate_token("provider", provider)?;
         validate_token("model", model)?;
         validate_token("attestation reference", attestation_reference)?;
@@ -305,6 +312,15 @@ impl HostModelBinding {
                 }
                 "zeron"
             }
+            SOURCE_TERMINAL_SELECTED => {
+                if !is_admitted_zeron_provider(&self.provider) {
+                    return Err(
+                        "terminal_selected binding provider is not an admitted terminal lane"
+                            .into(),
+                    );
+                }
+                "companyos_terminal"
+            }
             SOURCE_COMPANY_ADOPTED_FALLBACK => "company_os",
             _ => return Err("host_model_binding source is not admitted".into()),
         };
@@ -330,7 +346,10 @@ impl HostModelBinding {
         }
 
         match self.source.as_str() {
-            SOURCE_CODEX_HOST | SOURCE_CLAUDE_HOST | SOURCE_ZERON_SELECTED => {
+            SOURCE_CODEX_HOST
+            | SOURCE_CLAUDE_HOST
+            | SOURCE_ZERON_SELECTED
+            | SOURCE_TERMINAL_SELECTED => {
                 if self.fallback_policy != "deny" {
                     return Err("host-selected binding must use fallback_policy deny".into());
                 }
@@ -418,7 +437,7 @@ mod tests {
             "provider": provider,
             "model": "anthropic/claude-opus-5",
             "source": source,
-            "attestation": {"authority": if source == SOURCE_CODEX_HOST { "codex" } else if source == SOURCE_CLAUDE_HOST { "claude" } else if source == SOURCE_ZERON_SELECTED { "zeron" } else { "company_os" }, "reference": "sha256:host-attestation"},
+            "attestation": {"authority": if source == SOURCE_CODEX_HOST { "codex" } else if source == SOURCE_CLAUDE_HOST { "claude" } else if source == SOURCE_ZERON_SELECTED { "zeron" } else if source == SOURCE_TERMINAL_SELECTED { "companyos_terminal" } else { "company_os" }, "reference": "sha256:host-attestation"},
             "fallback_policy": if source == SOURCE_COMPANY_ADOPTED_FALLBACK { "company_adopted" } else { "deny" },
             "fallback_reason": if source == SOURCE_COMPANY_ADOPTED_FALLBACK { Some("no attended host") } else { None::<&str> },
             "requested_model": null,
@@ -514,6 +533,37 @@ mod tests {
         assert_eq!(binding.provider, "openrouter");
         assert_eq!(binding.attestation.authority, "zeron");
         assert_eq!(binding.fallback_policy, "deny");
+    }
+
+    #[test]
+    fn terminal_selection_is_bound_to_the_company_os_terminal_lane() {
+        let binding = HostModelBinding::host_selected(
+            SOURCE_TERMINAL_SELECTED,
+            "omp",
+            "openai-codex/gpt-5.5",
+            "companyos-terminal:run-1",
+        )
+        .unwrap();
+        assert_eq!(binding.attestation.authority, "companyos_terminal");
+        assert!(binding_matches_run(
+            &binding,
+            "companyos-terminal",
+            &json!({})
+        ));
+        for other in [
+            "omp",
+            "zeron-desktop",
+            "companyos_terminal",
+            "operator-chat",
+        ] {
+            assert!(!binding_matches_run(&binding, other, &json!({})), "{other}");
+        }
+        let mut wrong_authority = serde_json::to_value(&binding).unwrap();
+        wrong_authority["attestation"]["authority"] = json!("zeron");
+        assert!(HostModelBinding::parse(&wrong_authority, None).is_err());
+        let mut unknown_provider = serde_json::to_value(&binding).unwrap();
+        unknown_provider["provider"] = json!("unknown-adapter");
+        assert!(HostModelBinding::parse(&unknown_provider, None).is_err());
     }
 
     #[test]

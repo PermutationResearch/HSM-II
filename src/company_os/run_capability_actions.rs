@@ -6,31 +6,173 @@
 //! bounded metadata and digests are written to `governance_events`.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
-use sqlx::{Row, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, Row};
 use uuid::Uuid;
 
 use company_os_run_capability::{
-    ACTION_SCHEMA, BaselineDecision, EligibleNativeAction as EligibleAction, NativeActionIntent,
-    eligible_native_action, native_action_binding_digest, sha256_digest,
+    eligible_native_action, native_action_binding_digest, sha256_digest, BaselineDecision,
+    EligibleNativeAction as EligibleAction, NativeActionIntent, ACTION_SCHEMA,
 };
 
 use crate::console::ConsoleState;
 
 use super::run_capability_grant::{
-    RunCapabilityClaims, verify_encoded_run_capability_grant_from_environment,
-    verify_encoded_run_capability_grant_signature_from_environment,
+    verify_encoded_run_capability_grant_from_environment,
+    verify_encoded_run_capability_grant_signature_from_environment, RunCapabilityClaims,
 };
 
 const RECEIPT_SUBJECT: &str = "run_capability_action";
 pub(crate) const RUN_CAPABILITY_GRANT_HEADER: &str = "x-hsm-run-capability-grant";
 pub(crate) const RUN_CAPABILITY_SIGNATURE_HEADER: &str = "x-hsm-run-capability-signature";
+const RUN_ACTION_ID_HEADER: &str = "x-hsm-run-action-id";
+const RUN_TOOL_NAME_HEADER: &str = "x-hsm-run-tool-name";
+
+/// An ordinary MCP HTTP request carries the exact allowed action and grant.
+/// Check both again at the host boundary immediately before its route runs.
+pub(crate) async fn validate_bound_mcp_request(
+    state: &ConsoleState,
+    headers: &HeaderMap,
+    path: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if capability_path_identity(path).is_some() {
+        return Ok(());
+    }
+    let bound = [
+        RUN_CAPABILITY_GRANT_HEADER,
+        RUN_CAPABILITY_SIGNATURE_HEADER,
+        RUN_ACTION_ID_HEADER,
+        RUN_TOOL_NAME_HEADER,
+    ]
+    .iter()
+    .any(|name| headers.contains_key(*name));
+    if !bound {
+        return Ok(());
+    }
+    let field = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let payload = field(RUN_CAPABILITY_GRANT_HEADER).ok_or_else(|| {
+        error(
+            StatusCode::UNAUTHORIZED,
+            "run_capability_http_binding_missing",
+            "missing run grant",
+        )
+    })?;
+    let signature = field(RUN_CAPABILITY_SIGNATURE_HEADER).ok_or_else(|| {
+        error(
+            StatusCode::UNAUTHORIZED,
+            "run_capability_http_binding_missing",
+            "missing run signature",
+        )
+    })?;
+    let action_id = field(RUN_ACTION_ID_HEADER)
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or_else(|| {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "run_capability_http_binding_missing",
+                "missing action id",
+            )
+        })?;
+    let tool_name = field(RUN_TOOL_NAME_HEADER).ok_or_else(|| {
+        error(
+            StatusCode::UNAUTHORIZED,
+            "run_capability_http_binding_missing",
+            "missing tool name",
+        )
+    })?;
+    let claims =
+        verify_encoded_run_capability_grant_from_environment(payload, signature, now_unix()?)
+            .map_err(|message| {
+                error(StatusCode::UNAUTHORIZED, "run_capability_invalid", message)
+            })?;
+    if !path.starts_with("/api/company/")
+        || !claims
+            .scopes
+            .iter()
+            .any(|scope| scope == "company_os:tools")
+    {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "run_capability_http_scope",
+            "MCP run scope is invalid",
+        ));
+    }
+    if let Some(company) = path
+        .strip_prefix("/api/company/companies/")
+        .and_then(|tail| tail.split('/').next())
+    {
+        if Uuid::parse_str(company).ok() != Some(claims.company_id) {
+            return Err(error(
+                StatusCode::FORBIDDEN,
+                "run_capability_http_company",
+                "request company differs from run grant",
+            ));
+        }
+    }
+    let pool = state.company_db.as_ref().ok_or_else(super::no_db)?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, claims.company_id)
+        .await
+        .map_err(|failure| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "run_capability_http_database",
+                failure.to_string(),
+            )
+        })?;
+    validate_live_grant_tx(
+        &mut tx,
+        claims.company_id,
+        claims.run_id,
+        payload,
+        signature,
+        true,
+    )
+    .await?;
+    let receipt: Option<SqlxJson<Value>> = sqlx::query_scalar(
+        "SELECT payload FROM governance_events WHERE company_id=$1 AND action='run_capability_action_allowed' AND subject_type='run_capability_action' AND subject_id=$2 ORDER BY created_at DESC,id DESC LIMIT 1"
+    ).bind(claims.company_id).bind(action_id.to_string())
+        .fetch_optional(&mut *tx).await
+        .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, "run_capability_http_receipt", failure.to_string()))?;
+    let receipt = receipt.ok_or_else(|| {
+        error(
+            StatusCode::FORBIDDEN,
+            "run_capability_http_action",
+            "action was not authorized",
+        )
+    })?;
+    if receipt.0.get("grant_id").and_then(Value::as_str)
+        != Some(claims.grant_id.to_string().as_str())
+        || receipt.0.get("run_id").and_then(Value::as_str)
+            != Some(claims.run_id.to_string().as_str())
+        || receipt.0.get("tool_name").and_then(Value::as_str) != Some(tool_name)
+    {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "run_capability_http_action",
+            "action receipt contradicts request",
+        ));
+    }
+    tx.commit().await.map_err(|failure| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "run_capability_http_commit",
+            failure.to_string(),
+        )
+    })?;
+    Ok(())
+}
 
 // One-shot human approval doorbell (hsm-denial-one-shot-grant-dwsc). A
 // require_approval authorization records a durable pending approval keyed to
@@ -59,7 +201,8 @@ fn capability_path_identity(path: &str) -> Option<(Uuid, Uuid, bool)> {
     let company_id = Uuid::parse_str(segments[3]).ok()?;
     let run_id = Uuid::parse_str(segments[5]).ok()?;
     let terminal_read = segments.len() == 9 && matches!(segments[8], "settle" | "status");
-    let authorization = segments.len() == 8 && segments[7] == "authorize";
+    let authorization =
+        segments.len() == 8 && matches!(segments[7], "authorize" | "events" | "finish");
     (authorization || terminal_read).then_some((company_id, run_id, terminal_read))
 }
 
@@ -915,7 +1058,7 @@ async fn decide_native_action_approval(
                     "native_action_approval",
                     approval_id.to_string(),
                     refusal.0,
-                    &refusal.1.0,
+                    &refusal.1 .0,
                 )
                 .await;
             }
@@ -1217,7 +1360,7 @@ async fn authorize_action(
             "agent_run",
             run_id.to_string(),
             refusal.0,
-            &refusal.1.0,
+            &refusal.1 .0,
         )
         .await;
         return Err(refusal);
@@ -1228,7 +1371,7 @@ async fn authorize_action(
     // then consumes that one-shot decision by retrying the identical action.
     if let Some(approval) = body.approval.as_ref() {
         let mut refusal = super::agent_oversight::decider_not_human();
-        refusal.1.0["attempted_approval"] = json!({
+        refusal.1 .0["attempted_approval"] = json!({
             "action_id": body.action_id,
             "decision": bounded_display(&approval.decision, 64),
             "binding_digest": bounded_display(&approval.binding_digest, 128),
@@ -1247,7 +1390,7 @@ async fn authorize_action(
             "agent_run",
             run_id.to_string(),
             refusal.0,
-            &refusal.1.0,
+            &refusal.1 .0,
         )
         .await;
         return Err(refusal);
@@ -1852,7 +1995,7 @@ async fn action_status(
 mod tests {
     use super::*;
     use axum::{
-        body::{Body, to_bytes},
+        body::{to_bytes, Body},
         http::{Method, Request},
     };
     use tower::ServiceExt;
@@ -2043,7 +2186,7 @@ mod tests {
             None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
         }
         assert_eq!(refused.0, StatusCode::LOCKED);
-        assert_eq!(refused.1.0["reason_code"], "agent_malfunction_flagged");
+        assert_eq!(refused.1 .0["reason_code"], "agent_malfunction_flagged");
         let receipt: SqlxJson<Value> = sqlx::query_scalar(
             "SELECT payload FROM governance_events WHERE company_id=$1 AND action='run_capability_action_refused' AND subject_id=$2",
         )
@@ -2276,10 +2419,13 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(requested.0, StatusCode::ACCEPTED);
-        assert_eq!(requested.1.0["decision"], "require_approval");
-        let binding_digest = requested.1.0["binding_digest"].as_str().unwrap().to_owned();
+        assert_eq!(requested.1 .0["decision"], "require_approval");
+        let binding_digest = requested.1 .0["binding_digest"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let approval_request_id =
-            Uuid::parse_str(requested.1.0["approval_request_id"].as_str().unwrap()).unwrap();
+            Uuid::parse_str(requested.1 .0["approval_request_id"].as_str().unwrap()).unwrap();
 
         // The authorize route is authenticated by the run's own signed grant,
         // so an `allow_once` carried on it is the run approving itself. It is
@@ -2309,7 +2455,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(self_approved.0, StatusCode::FORBIDDEN);
         assert_eq!(
-            self_approved.1.0["code"],
+            self_approved.1 .0["code"],
             super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN
         );
         let refusal: SqlxJson<Value> = sqlx::query_scalar(
@@ -2393,9 +2539,9 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(allowed.0, StatusCode::OK);
-        assert_eq!(allowed.1.0["decision"], "allow");
-        assert_eq!(allowed.1.0["one_shot"], true);
-        assert_eq!(allowed.1.0["binding_digest"], binding_digest.as_str());
+        assert_eq!(allowed.1 .0["decision"], "allow");
+        assert_eq!(allowed.1 .0["one_shot"], true);
+        assert_eq!(allowed.1 .0["binding_digest"], binding_digest.as_str());
 
         let replay = authorize_action(
             State(fixture.state),
@@ -2417,7 +2563,10 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(replay.0, StatusCode::CONFLICT);
-        assert_eq!(replay.1.0["error"], "run_capability_action_replay_conflict");
+        assert_eq!(
+            replay.1 .0["error"],
+            "run_capability_action_replay_conflict"
+        );
 
         let receipts = sqlx::query_scalar::<_, SqlxJson<Value>>(
             r#"SELECT payload FROM governance_events
@@ -2482,17 +2631,15 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(first.0, StatusCode::OK);
-        assert_eq!(first.1.0["decision"], "deny");
-        let approval_request_id = first.1.0["approval_request_id"]
+        assert_eq!(first.1 .0["decision"], "deny");
+        let approval_request_id = first.1 .0["approval_request_id"]
             .as_str()
             .unwrap()
             .to_owned();
-        assert!(
-            first.1.0["approval"]["decide_path"]
-                .as_str()
-                .unwrap()
-                .contains(&approval_request_id)
-        );
+        assert!(first.1 .0["approval"]["decide_path"]
+            .as_str()
+            .unwrap()
+            .contains(&approval_request_id));
 
         let second = authorize_action(
             State(fixture.state.clone()),
@@ -2503,7 +2650,7 @@ mod tests {
         .unwrap();
         assert_eq!(second.0, StatusCode::OK);
         assert_eq!(
-            second.1.0["approval_request_id"].as_str().unwrap(),
+            second.1 .0["approval_request_id"].as_str().unwrap(),
             approval_request_id
         );
 
@@ -2579,14 +2726,14 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(third.0, StatusCode::OK);
-        assert_eq!(third.1.0["decision"], "allow");
-        assert_eq!(third.1.0["one_shot"], true);
+        assert_eq!(third.1 .0["decision"], "allow");
+        assert_eq!(third.1 .0["one_shot"], true);
         assert_eq!(
-            third.1.0["approval_request_id"].as_str().unwrap(),
+            third.1 .0["approval_request_id"].as_str().unwrap(),
             approval_request_id
         );
         let consumed_receipt_id =
-            Uuid::parse_str(third.1.0["receipt_event_id"].as_str().unwrap()).unwrap();
+            Uuid::parse_str(third.1 .0["receipt_event_id"].as_str().unwrap()).unwrap();
         let consumed = sqlx::query(
             "SELECT status,consumed_receipt_id FROM company_approval_requests WHERE company_id=$1 AND id=$2",
         )
@@ -2610,7 +2757,7 @@ mod tests {
         .unwrap();
         assert_eq!(fourth.0, StatusCode::OK);
         assert_ne!(
-            fourth.1.0["approval_request_id"].as_str().unwrap(),
+            fourth.1 .0["approval_request_id"].as_str().unwrap(),
             approval_request_id
         );
 
@@ -2646,7 +2793,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(first.0, StatusCode::OK);
-        let approval_request_id = first.1.0["approval_request_id"]
+        let approval_request_id = first.1 .0["approval_request_id"]
             .as_str()
             .unwrap()
             .to_owned();
@@ -2689,7 +2836,7 @@ mod tests {
         .unwrap();
         assert_eq!(different.0, StatusCode::OK);
         assert_ne!(
-            different.1.0["approval_request_id"].as_str().unwrap(),
+            different.1 .0["approval_request_id"].as_str().unwrap(),
             approval_request_id
         );
         let untouched: String = sqlx::query_scalar(
@@ -2720,7 +2867,7 @@ mod tests {
         .unwrap();
         assert_eq!(retry.0, StatusCode::OK);
         assert_ne!(
-            retry.1.0["approval_request_id"].as_str().unwrap(),
+            retry.1 .0["approval_request_id"].as_str().unwrap(),
             approval_request_id
         );
         let lapsed: String = sqlx::query_scalar(
@@ -2801,7 +2948,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(cross_tenant.0, StatusCode::FORBIDDEN);
         assert_eq!(
-            cross_tenant.1.0["error"],
+            cross_tenant.1 .0["error"],
             "run_capability_identity_mismatch"
         );
         tx.rollback().await.unwrap();
@@ -2830,7 +2977,7 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(no_issuance.0, StatusCode::UNAUTHORIZED);
-        assert_eq!(no_issuance.1.0["error"], "run_capability_not_issued");
+        assert_eq!(no_issuance.1 .0["error"], "run_capability_not_issued");
         tx.rollback().await.unwrap();
 
         // governance_events is append-only, so a tampered issuance is seeded as
@@ -2874,7 +3021,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(issuance_mismatch.0, StatusCode::UNAUTHORIZED);
         assert_eq!(
-            issuance_mismatch.1.0["error"],
+            issuance_mismatch.1 .0["error"],
             "run_capability_issuance_mismatch"
         );
         tx.rollback().await.unwrap();
@@ -2903,7 +3050,7 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(expired_error.0, StatusCode::UNAUTHORIZED);
-        assert_eq!(expired_error.1.0["error"], "run_capability_invalid");
+        assert_eq!(expired_error.1 .0["error"], "run_capability_invalid");
         tx.rollback().await.unwrap();
 
         match previous {
@@ -2967,7 +3114,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(missing_allow.0, StatusCode::CONFLICT);
         assert_eq!(
-            missing_allow.1.0["error"],
+            missing_allow.1 .0["error"],
             "run_capability_action_not_authorized"
         );
 
@@ -3055,9 +3202,9 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(denied.1.0["decision"], "deny");
-        let receipt_event_id = denied.1.0["receipt_event_id"].clone();
-        let binding_digest = denied.1.0["binding_digest"].clone();
+        assert_eq!(denied.1 .0["decision"], "deny");
+        let receipt_event_id = denied.1 .0["receipt_event_id"].clone();
+        let binding_digest = denied.1 .0["binding_digest"].clone();
         let receipt_count_before: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM governance_events WHERE company_id=$1 AND subject_type=$2 AND subject_id=$3",
         )
@@ -3249,19 +3396,17 @@ mod tests {
 
         assert_eq!(clean.0, StatusCode::OK);
         assert_eq!(
-            clean.1.0["decision"], "allow",
+            clean.1 .0["decision"], "allow",
             "control: the untainted run's identical action is allowed by default"
         );
         assert_eq!(tainted.0, StatusCode::ACCEPTED);
-        assert_eq!(tainted.1.0["decision"], "require_approval");
-        assert!(
-            tainted.1.0["reason"]
-                .as_str()
-                .unwrap()
-                .contains("untrusted input")
-        );
+        assert_eq!(tainted.1 .0["decision"], "require_approval");
+        assert!(tainted.1 .0["reason"]
+            .as_str()
+            .unwrap()
+            .contains("untrusted input"));
         let approval_request_id =
-            Uuid::parse_str(tainted.1.0["approval_request_id"].as_str().unwrap()).unwrap();
+            Uuid::parse_str(tainted.1 .0["approval_request_id"].as_str().unwrap()).unwrap();
         let request: SqlxJson<Value> = sqlx::query_scalar(
             "SELECT request_payload FROM company_approval_requests WHERE company_id=$1 AND id=$2",
         )
@@ -3305,7 +3450,7 @@ mod tests {
         .await
         .unwrap();
         let approval_id =
-            Uuid::parse_str(first.1.0["approval_request_id"].as_str().unwrap()).unwrap();
+            Uuid::parse_str(first.1 .0["approval_request_id"].as_str().unwrap()).unwrap();
         let semantic_digest: String = sqlx::query_scalar(
             "SELECT subject_id FROM company_approval_requests WHERE company_id=$1 AND id=$2",
         )
@@ -3344,9 +3489,9 @@ mod tests {
             None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
         }
 
-        assert_eq!(retried.1.0["decision"], "deny");
+        assert_eq!(retried.1 .0["decision"], "deny");
         let fresh_id =
-            Uuid::parse_str(retried.1.0["approval_request_id"].as_str().unwrap()).unwrap();
+            Uuid::parse_str(retried.1 .0["approval_request_id"].as_str().unwrap()).unwrap();
         assert_ne!(
             fresh_id, approval_id,
             "a fresh doorbell replaces the stale grant"
@@ -3429,7 +3574,7 @@ mod tests {
             None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
         }
         let approval_id =
-            Uuid::parse_str(first.1.0["approval_request_id"].as_str().unwrap()).unwrap();
+            Uuid::parse_str(first.1 .0["approval_request_id"].as_str().unwrap()).unwrap();
         let semantic_digest: String = sqlx::query_scalar(
             "SELECT subject_id FROM company_approval_requests WHERE company_id=$1 AND id=$2",
         )
@@ -3492,7 +3637,7 @@ mod tests {
             drop(tx);
             assert_eq!(refused.0, StatusCode::FORBIDDEN, "{actor}");
             assert_eq!(
-                refused.1.0["code"],
+                refused.1 .0["code"],
                 super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN,
                 "{actor}"
             );
@@ -3577,7 +3722,7 @@ mod tests {
             None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
         }
         let approval_id =
-            Uuid::parse_str(first.1.0["approval_request_id"].as_str().unwrap()).unwrap();
+            Uuid::parse_str(first.1 .0["approval_request_id"].as_str().unwrap()).unwrap();
         let semantic_digest: String = sqlx::query_scalar(
             "SELECT subject_id FROM company_approval_requests WHERE company_id=$1 AND id=$2",
         )
@@ -3662,7 +3807,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(refused.0, StatusCode::FORBIDDEN);
         assert_eq!(
-            refused.1.0["code"],
+            refused.1 .0["code"],
             super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN
         );
         let receipt: SqlxJson<Value> = sqlx::query_scalar(

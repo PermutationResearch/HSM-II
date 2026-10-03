@@ -91,6 +91,7 @@ test("OMP connection verifies the selected company before probing and installing
       },
     });
     assert.equal(result.company_id, companyId);
+    assert.equal(result.company_name, "Test Company");
     assert.equal(result.principal, "owner@example.test");
     assert.equal(result.authority, "cli_read_only");
     assert.deepEqual(requests, [`/api/company/companies/${companyId}`]);

@@ -115,6 +115,31 @@ test("saved local CLI session supplies a fresh principal to the direct host clie
   assert.equal(client.principalToken, "fresh-session-token");
 });
 
+test("CLI-bound OMP ignores a stale ambient transport bearer", async () => {
+  const authHome = mkdtempSync(join(tmpdir(), "company-os-omp-transport-"));
+  const env = {
+    HSM_COMPANY_OS_AUTH_HOME: authHome,
+    HSM_COMPANY_API_BEARER_TOKEN: "stale-omp-bearer",
+  };
+  writeFileSync(join(authHome, "company-os-api.bearer"), "current-host-bearer\n", { mode: 0o600 });
+  const auth: CliAuthService = {
+    ...noSavedSession(),
+    access: async (options) => {
+      assert.equal(options?.localHost?.().bearerToken, "current-host-bearer");
+      return {
+        accessToken: "fresh-session-token",
+        apiBase: "http://127.0.0.1:3847",
+        companyId,
+        principal: "companyos-cli-test",
+        scopes: ["company_os:tools"],
+      };
+    },
+  };
+
+  const { client } = await resolveTerminalChatClient(auth, env, { requireCliSession: true });
+  assert.equal(client.bearerToken, "current-host-bearer");
+});
+
 test("terminal chat confirms the selected company name before a turn", async () => {
   const client = new CompanyOsMcpClient({
     apiBase: "http://127.0.0.1:3847",

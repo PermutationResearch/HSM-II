@@ -6,6 +6,7 @@ import type {
   ToolResultEvent,
   ToolResultEventResult,
 } from "@earendil-works/pi-coding-agent";
+import { recordToolEvidence } from "./company-os-run-evidence.js";
 
 const MAX_OUTPUT_BYTES = 1_048_576;
 
@@ -14,10 +15,23 @@ type GuardResult = {
   settled?: boolean;
   reason?: string;
   denial_ref?: unknown;
+  local_only?: boolean;
+  action_id?: string;
+  authorization_receipt_id?: string;
+  receipt_event_id?: string;
 };
 
 const DENIAL_REF_SCHEMA = "hsm.company_os.native_action_denial_ref.v1";
 const DENIAL_REF_PREFIX = "Company-OS-Denial-Ref: ";
+
+function hostToolName(value: string): string {
+  if (value.startsWith("mcp__company_os__")) {
+    const name = value.slice("mcp__company_os__".length);
+    return name.startsWith("company_os_") ? name : "company_os_" + name;
+  }
+  if (value.startsWith("mcp__company_os_")) return value.slice("mcp__".length);
+  return value;
+}
 
 function boundedDenialReason(result: GuardResult): string {
   const fallback = result.reason || "Company OS did not authorize this exact native action";
@@ -161,15 +175,36 @@ function resultPayload(event: ToolResultEvent): Record<string, unknown> {
 export default function companyOsGovernanceExtension(pi: ExtensionAPI) {
   const activeBoundedWrappers = new Set<string>();
   const blockedBeforeExecution = new Set<string>();
+  const authorized = new Map<string, { actionId: string; receiptId: string }>();
 
   pi.on("tool_call", async (event: ToolCallEvent): Promise<ToolCallEventResult | undefined> => {
     try {
       const result = await invokeGuard("pre", callPayload(event, [...activeBoundedWrappers]));
       if (result.allowed === true) {
+        if (process.env.HSM_COMPANY_OS_TUI_EVIDENCE === "1" && !result.local_only) {
+          if (!result.action_id || !result.authorization_receipt_id) {
+            throw new Error("governed tool authorization lacks its host receipt");
+          }
+          authorized.set(event.toolCallId, {
+            actionId: result.action_id,
+            receiptId: result.authorization_receipt_id,
+          });
+        }
         if (isBoundedCompanyOsEval(event)) activeBoundedWrappers.add(event.toolCallId);
         return undefined;
       }
       blockedBeforeExecution.add(event.toolCallId);
+      if (process.env.HSM_COMPANY_OS_TUI_EVIDENCE === "1" && result.denial_ref
+          && typeof result.denial_ref === "object" && !Array.isArray(result.denial_ref)) {
+        const ref = result.denial_ref as Record<string, unknown>;
+        if (typeof ref.action_id === "string" && typeof ref.receipt_event_id === "string") {
+          await recordToolEvidence({
+            phase: "denied", name: hostToolName(event.toolName),
+            actionId: ref.action_id, authorizationReceiptId: ref.receipt_event_id,
+            toolInput: event.input,
+          });
+        }
+      }
       return {
         block: true,
         reason: boundedDenialReason(result),
@@ -183,11 +218,26 @@ export default function companyOsGovernanceExtension(pi: ExtensionAPI) {
   pi.on("tool_result", async (event: ToolResultEvent): Promise<ToolResultEventResult | undefined> => {
     if (blockedBeforeExecution.delete(event.toolCallId)) {
       activeBoundedWrappers.delete(event.toolCallId);
+      authorized.delete(event.toolCallId);
       return undefined;
     }
     try {
       const result = await invokeGuard("post", resultPayload(event));
-      if (result.settled === true) return undefined;
+      if (result.settled === true) {
+        const link = authorized.get(event.toolCallId);
+        if (link) {
+          if (!result.receipt_event_id || result.action_id !== link.actionId) {
+            throw new Error("governed tool settlement lacks the matching host receipt");
+          }
+          await recordToolEvidence({
+            phase: event.isError ? "failed" : "completed", name: hostToolName(event.toolName),
+            actionId: link.actionId, authorizationReceiptId: link.receiptId,
+            settlementReceiptId: result.receipt_event_id,
+            toolInput: event.input, toolOutput: { content: event.content, details: event.details },
+          });
+        }
+        return undefined;
+      }
       throw new Error(result.reason || "Company OS did not settle the exact native action");
     } catch (error) {
       return {
@@ -201,6 +251,7 @@ export default function companyOsGovernanceExtension(pi: ExtensionAPI) {
       };
     } finally {
       activeBoundedWrappers.delete(event.toolCallId);
+      authorized.delete(event.toolCallId);
     }
   });
 }

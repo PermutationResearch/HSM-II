@@ -9,9 +9,9 @@ pub(crate) use super::http_companies::{
 #[cfg(test)]
 pub(crate) use super::http_ops::PRINCIPAL_COMPANY_HEADER;
 pub(crate) use super::http_ops::{
-    VerifiedMutationAdmission, emit_task_event, enforce_runtime_budget_stop,
-    lock_mutation_authority_tx, require_company_api_auth, require_company_mutation_admission,
-    revalidate_mutation_admission_tx,
+    emit_task_event, enforce_runtime_budget_stop, lock_mutation_authority_tx,
+    require_company_api_auth, require_company_mutation_admission, revalidate_mutation_admission_tx,
+    VerifiedMutationAdmission,
 };
 pub use super::http_ops::{
     start_automation_worker, start_native_worker_reclaimer, start_oauth_refresh_worker,
@@ -57,6 +57,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(super::human_preferences::router())
         .merge(agent_runs::router())
         .merge(run_capability_actions::router())
+        .merge(run_capability_evidence::router())
         .merge(run_capability_actions::approval_router())
         .merge(tool_call_approvals::router())
         .merge(company_journal::router())

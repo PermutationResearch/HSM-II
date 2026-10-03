@@ -135,7 +135,8 @@ case "$provider" in
   *) fail "unsupported provider $provider" ;;
 esac
 if (( mcp_mode == 0 && readiness_mode == 0 && readiness_batch_mode == 0 )); then
-  [[ "$protocol" == "acp" ]] || fail "unsupported protocol $protocol"
+  [[ "$protocol" == "acp" || ( "$protocol" == "tui" && "$provider" == "omp" ) ]] \
+    || fail "unsupported protocol $protocol"
 fi
 
 # Provider credentials are reconstructed only for the provider ACP process.
@@ -369,8 +370,13 @@ if (( readiness_mode == 0 && readiness_batch_mode == 0 )); then
     || fail 'server grant host model binding provider does not match the selected provider'
   [[ "$binding_model" == "$model" && "$binding_effective_model" == "$model" ]] \
     || fail 'server grant host model binding model contradicts the selected model'
-  [[ "$binding_source" == 'zeron_selected' && "$binding_authority" == 'zeron' ]] \
-    || fail 'server grant host model binding authority is not Zeron-selected'
+  if [[ "$protocol" == 'tui' ]]; then
+    [[ "$binding_source" == 'terminal_selected' && "$binding_authority" == 'companyos_terminal' ]] \
+      || fail 'server grant host model binding authority is not terminal-selected'
+  else
+    [[ "$binding_source" == 'zeron_selected' && "$binding_authority" == 'zeron' ]] \
+      || fail 'server grant host model binding authority is not Zeron-selected'
+  fi
   [[ -n "$binding_reference" ]] || fail 'server grant host model binding attestation is missing'
   [[ "$binding_fallback_policy" == 'deny' ]] \
     || fail 'server grant host model binding permits an implicit fallback'
@@ -432,9 +438,18 @@ if (( mcp_mode == 1 )); then
     export HSM_COMPANY_OS_MCP_TOOLS="$primary_tools"
     unset primary_tools granted_tools granted_tool
   fi
-  audit_root="$HOME/.hsmii/company-os/runs"
+  # OMP runs with an isolated HOME. The host reads this audit from the
+  # operator's protected auth home, not the provider's temporary HOME.
+  audit_root="${HSM_COMPANY_OS_AUTH_HOME:-$HOME/.hsmii}/company-os/runs"
   export HSM_COMPANY_OS_MCP_AUDIT_PATH="$audit_root/$run_id.mcp.jsonl"
   export HSM_COMPANY_OS_MCP_AUDIT_REQUIRED=1
+  export HSM_COMPANY_OS_RUN_GRANT_REQUIRED=1
+  export HSM_COMPANY_OS_MCP_RUN_GRANT="$run_grant"
+  export HSM_COMPANY_OS_MCP_RUN_GRANT_SIGNATURE="$run_grant_signature"
+  export HSM_COMPANY_API_BASE='http://127.0.0.1:3847'
+  if [[ "$binding_source" == 'terminal_selected' ]]; then
+    export HSM_COMPANY_OS_TUI_EVIDENCE=1
+  fi
   # The MCP server uses the protected Company OS binding/bearer files, never
   # the provider credential reconstructed by the outer OpenRouter broker.
   # Strip every provider-shaped secret before crossing into that child.
@@ -2342,6 +2357,12 @@ environment = {
     "COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE": run_grant_signature,
     "HSM_COMPANY_OS_AUTH_HOME": company_auth_home,
 }
+if binding_source == "terminal_selected":
+    credential_file = os.environ.get("COMPANY_OS_CLI_CREDENTIAL_FILE", "")
+    if not credential_file.startswith("/") or not credential_file.endswith("/cli-refresh.json"):
+        raise SystemExit("governed terminal MCP requires a protected CLI credential path")
+    environment["COMPANY_OS_CLI_CREDENTIAL_FILE"] = credential_file
+    environment["HSM_COMPANY_OS_TUI_EVIDENCE"] = "1"
 # The child runs from inside this governed command, whose `cargo run` holds
 # the build lock; hand it the runner binary that just admitted this launch.
 cache_dir = os.environ.get("CARGO_TARGET_DIR", "")
@@ -2437,7 +2458,16 @@ case "$provider" in
     # work even when OMP has not yet persisted a model in its own profile. The
     # ACP session/set_config_option still runs and remains the wire authority.
     [[ -z "$model" || "$model" == "default" ]] || args+=(--model "$model")
-    args+=(--no-extensions --extension "${COMPANY_OS_BROKER_NATIVE_GUARD_EXTENSION:-$ROOT/tools/omp-extensions/extensions/company-os-governance.ts}" acp)
+    args+=(--no-extensions --extension "${COMPANY_OS_BROKER_NATIVE_GUARD_EXTENSION:-$ROOT/tools/omp-extensions/extensions/company-os-governance.ts}")
+    if [[ "$protocol" == 'tui' ]]; then
+      export HSM_COMPANY_OS_TUI_EVIDENCE=1
+      args+=(--extension "$ROOT/tools/omp-extensions/extensions/company-os-run-evidence.ts" --cwd "$grant_workspace_root" --max-time 55m --no-session)
+      if [[ -n "${COMPANY_OS_TUI_PROMPT:-}" ]]; then
+        args+=(--print "$COMPANY_OS_TUI_PROMPT")
+      fi
+    else
+      args+=(acp)
+    fi
     ;;
   openrouter)
     if [[ -n "${COMPANY_OS_BROKER_HSM_ACP_EXECUTABLE:-}" ]]; then
@@ -2604,6 +2634,7 @@ else
     HSM_RUN_CAPABILITY_SIGNING_KEY HSM_RUN_CAPABILITY_SIGNING_KEY_FILE \
     HSM_RUN_CAPABILITY_VERIFYING_KEY HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE
 fi
+unset COMPANY_OS_TUI_PROMPT
 
 if [[ "$provider" == "omp" && -n "$omp_launch_dir" && -d "$omp_launch_dir" ]]; then
   cd -- "$omp_launch_dir" || fail 'could not enter the governed OMP launch directory'

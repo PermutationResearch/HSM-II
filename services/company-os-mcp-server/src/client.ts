@@ -204,6 +204,11 @@ export class CompanyOsMcpClient {
   readonly approvalMode: ApprovalMode;
   /** When true, every non-GET request throws PlannedMutationError instead of reaching the server. */
   planMutations = false;
+  private governedRunAction?: { grant: string; signature: string; actionId: string; toolName: string };
+
+  bindGovernedRunAction(binding?: { grant: string; signature: string; actionId: string; toolName: string }): void {
+    this.governedRunAction = binding;
+  }
   /** Bound-mode approval named by the current tool call; consumed by the next mutating request. */
   private boundApproval?: { approvalId: string; companyId?: string };
 
@@ -384,6 +389,12 @@ export class CompanyOsMcpClient {
     headers.delete("x-hsm-principal-token");
     headers.delete("x-hsm-principal-company-id");
     if (this.bearerToken) headers.set("Authorization", `Bearer ${this.bearerToken}`);
+    if (this.governedRunAction) {
+      headers.set("x-hsm-run-capability-grant", this.governedRunAction.grant);
+      headers.set("x-hsm-run-capability-signature", this.governedRunAction.signature);
+      headers.set("x-hsm-run-action-id", this.governedRunAction.actionId);
+      headers.set("x-hsm-run-tool-name", this.governedRunAction.toolName);
+    }
     const requestCompanyId = this.requestCompanyId(url, options);
     const cliProxyPath = "/api/cli-proxy/api/company/";
     const isCliProxyRequest = this.apiBase.endsWith("/api/cli-proxy") &&

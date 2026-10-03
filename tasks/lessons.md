@@ -1184,3 +1184,50 @@ the installed empty, typing and multiline states alongside the Home reference.
 - **Verification:** POST an invalid JSON body to `/api/cli-auth/authorize`
   with the public console Origin and expect `invalid_request`; repeat with a
   different Origin and expect `cross_origin`.
+
+## 2026-10-03 — Bare Company OS in Tern opens OMP
+
+- **Evidence:** the user clarified that bare `companyos` should open an OMP-style
+  terminal chat for Gestion Velora. The installed command had opened Zeron.
+  After changing that machine-local default, Tern launched OMP, called the
+  CLI-bound `mcp__company_os_get_company` tool, and displayed “Gestion Velora
+  Inc.”
+- **Guardrail:** check the resolved installed command as well as the source
+  launcher. Verify the selected company through the host before opening OMP;
+  keep desktop available through the explicit `companyos desktop` command.
+  Describe this OMP profile as read-only Company OS access until governed run
+  receipts are implemented for its turns.
+- **Verification:** launch bare `companyos` in Tern and ask for the active
+  company through the connected tool; expect the host's display name.
+
+## 2026-10-03 — Harness choices must match host admission
+
+- **Evidence:** the desktop picker could fall back to every catalog descriptor
+  when none was enabled, including uninstalled or unbrokered agents, and could
+  reinsert a disabled harness from an existing chat. A local model preview could
+  also appear selectable before the host catalog replied.
+- **Guardrail:** offer only installed, enabled Company OS broker adapters;
+  confirm the selected model with the host and recheck harness availability at
+  run dispatch. Keep model providers such as OpenRouter inside the executing
+  harness's model list. Keep Pi Durable and Hermes out of the production picker
+  until each has its own governed adapter and receipt path.
+- **Verification:** in `external/company-os-desktop`, run the focused
+  `offered_harnesses_follow_the_catalog_enabled_flags` UI test and
+  `production_run_resolution_checks_enablement_and_broker_identity` engine
+  test, then open the desktop picker against a host with Pi and OMP installed.
+
+## 2026-10-03 — Prove terminal replies against the host ledger
+
+- **Evidence:** an installed governed OMP turn called `company_os_health` and
+  produced host `run_capability_action_allowed` and `run_capability_action_settled`
+  receipts for one run, while its `execution-events` stream remained empty.
+  Zeron later reported HTTP 401 during that run's settlement. A separate
+  consequence probe produced a denied action and pending approval receipt, but
+  the terminal surfaced a follow-up status error.
+- **Guardrail:** treat model output, local MCP audit, and a run row as separate
+  evidence. Claim turn completion only after the exact run has a host turn
+  receipt; inspect the host governance ledger for each tool authorization and
+  settlement. A terminal client must surface receipt failure explicitly.
+- **Verification:** run one installed `companyos chat` read turn, then inspect
+  its exact run's governance events and `execution-events`; attempt one
+  consequential action and confirm a host refusal with no effect.

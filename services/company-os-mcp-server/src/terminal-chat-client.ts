@@ -19,8 +19,10 @@ function localHostOrigin(env: Env): string {
   return parsed.origin;
 }
 
-function localTransportBearer(env: Env, authHome: string): string {
-  const explicit = env.HSM_COMPANY_API_BEARER_TOKEN?.trim();
+function localTransportBearer(env: Env, authHome: string, cliBound = false): string {
+  // OMP may pass an ambient bearer from another host session. A CLI-bound
+  // connection must use this host's private transport credential instead.
+  const explicit = cliBound ? undefined : env.HSM_COMPANY_API_BEARER_TOKEN?.trim();
   if (explicit) return explicit;
   const path = env.HSM_COMPANY_API_BEARER_FILE ?? join(authHome, "company-os-api.bearer");
   let stat;
@@ -59,7 +61,7 @@ export async function resolveTerminalChatClient(
     access = await authService.access({
       localHost: () => {
         const apiBase = localHostOrigin(env);
-        localBearer = localTransportBearer(env, activeCompanyAuthHome(localEnv));
+        localBearer = localTransportBearer(env, activeCompanyAuthHome(localEnv), options.requireCliSession);
         return { apiBase, bearerToken: localBearer };
       },
     });

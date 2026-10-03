@@ -20,6 +20,7 @@ export const COMPANYOS_MCP_STDIO = {
 export type OmpConnectResult = {
   host: "omp";
   company_id: string;
+  company_name: string;
   principal: string;
   config: string;
   doctor: "passed";
@@ -117,7 +118,7 @@ export async function connectCompanyOsOmp(options: {
   }
   const { client, companyId, session } = resolved;
   if (!session) throw new Error("An authorized Company OS CLI session is required for OMP connection");
-  await verifyTerminalChatCompany(client, companyId);
+  const companyName = await verifyTerminalChatCompany(client, companyId);
   await (options.probe ?? probeOmpCompanyMcp)(companyId);
   const config = await writeOmpCompanyProfile(options.agentDir ?? env.PI_CODING_AGENT_DIR ?? join(homedir(), ".omp", "agent"));
   await (options.doctor ?? (async () => {
@@ -130,6 +131,7 @@ export async function connectCompanyOsOmp(options: {
   return {
     host: "omp",
     company_id: companyId,
+    company_name: companyName,
     principal: session.principal,
     config,
     doctor: "passed",

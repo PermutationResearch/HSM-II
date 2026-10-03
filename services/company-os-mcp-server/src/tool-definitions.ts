@@ -16,6 +16,8 @@ import {
 import { COMPANY_OS_RESULT_OUTPUT_SHAPE } from "./result-output-schema.js";
 import { COMPANY_OS_MCP_OPERATING_CONTRACT } from "./operating-contract.js";
 import { loadCompanyOsAuthFiles } from "./auth-files.js";
+import { defaultCliAuth } from "./cli-client.js";
+import { resolveTerminalChatClient } from "./terminal-chat-client.js";
 import {
   answerPassport,
   commissionPreparedPassportForHost,
@@ -29,6 +31,7 @@ import {
   parseCompanyOsMcpToolScope,
 } from "./tool-scope.js";
 import { recordMcpCallAudit } from "./mcp-call-audit.js";
+import { withGovernedMcpCall } from "./governed-mcp-call.js";
 import {
   previewCompanyOsQualityPromotion,
   readCompanyOsQualityPack,
@@ -166,7 +169,25 @@ export function createCompanyOsMcpServer(
   const mcpProcessInstanceId = randomUUID();
   const protocol = options.protocol ?? "mcp_stdio";
 
-  const reloadAuth = options.reloadAuth ?? (() => {
+  const reloadAuth = options.reloadAuth ?? (async () => {
+    if (process.env.HSM_COMPANY_OS_TUI_EVIDENCE === "1") {
+      const expectedCompany = process.env.COMPANY_OS_BROKER_COMPANY_ID;
+      if (!expectedCompany || !process.env.COMPANY_OS_CLI_CREDENTIAL_FILE) {
+        throw new Error("terminal MCP requires a CLI session and admitted company");
+      }
+      const refreshed = await resolveTerminalChatClient(defaultCliAuth(false), process.env, {
+        requireCliSession: true,
+      });
+      if (refreshed.companyId !== expectedCompany || !refreshed.session?.scopes.includes("company_os:tasks")) {
+        throw new Error("refreshed terminal CLI session differs from the admitted run");
+      }
+      client.bearerToken = refreshed.client.bearerToken;
+      client.principalToken = refreshed.client.principalToken;
+      client.principalCompanyId = refreshed.companyId;
+      client.defaultCompanyId = refreshed.companyId;
+      client.actor = refreshed.session.principal;
+      return;
+    }
     if (options.loadAuthFiles !== false) {
       loadCompanyOsAuthFiles(process.env, { refreshHostBinding: true });
     }
@@ -233,9 +254,11 @@ export function createCompanyOsMcpServer(
       const { verbose, input } = splitVerbose(rawInput);
       try {
         return await withFreshClientAuth(async () => {
-          recordMcpCallAudit(name);
           const roundTripsBefore = client.getSuccessfulCompanyOsRoundTripCount();
-          const value = await definition.handler(input);
+          const value = await withGovernedMcpCall(client, name, input, definition.authority, async () => {
+            recordMcpCallAudit(name);
+            return definition.handler(input);
+          });
           const completedCompanyOsRoundTrip =
             client.getSuccessfulCompanyOsRoundTripCount() > roundTripsBefore;
           if (completedCompanyOsRoundTrip) {

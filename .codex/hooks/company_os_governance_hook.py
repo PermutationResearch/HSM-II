@@ -222,7 +222,8 @@ def _targets(tool_input: dict[str, Any], cwd: str) -> list[str]:
 
 def _canonical_mcp_tool(tool_name: str) -> str:
     if tool_name.startswith("mcp__company_os__"):
-        return "company_os_" + tool_name.removeprefix("mcp__company_os__")
+        name = tool_name.removeprefix("mcp__company_os__")
+        return name if name.startswith("company_os_") else "company_os_" + name
     if tool_name.startswith("mcp__company_os_"):
         return tool_name.removeprefix("mcp__")
     return tool_name
@@ -833,6 +834,7 @@ def run_capability_pre_tool(data: dict[str, Any]) -> dict[str, Any]:
             "allowed": True,
             "action_id": state["action_id"],
             "binding_digest": state["binding_digest"],
+            "authorization_receipt_id": state.get("authorization_receipt_id"),
         }
     response = post_capability_json(_capability_endpoint(context), intent, context)
     decision = response.get("decision")
@@ -890,6 +892,7 @@ def run_capability_pre_tool(data: dict[str, Any]) -> dict[str, Any]:
         "action_id": intent["action_id"],
         "call_action_id": intent["action_id"],
         "binding_digest": digest,
+        "authorization_receipt_id": response.get("receipt_event_id"),
         "tool_name": intent["tool_name"],
         "semantic_action_digest": _semantic_action_digest(intent),
         "alias_parent_state_file": None,
@@ -926,7 +929,8 @@ def run_capability_pre_tool(data: dict[str, Any]) -> dict[str, Any]:
         wrapper_kind=state["wrapper_kind"],
         wrapper_status=state["wrapper_status"],
     )
-    return {"allowed": True, "action_id": intent["action_id"], "binding_digest": digest}
+    return {"allowed": True, "action_id": intent["action_id"], "binding_digest": digest,
+            "authorization_receipt_id": response.get("receipt_event_id")}
 
 
 def run_capability_post_tool(data: dict[str, Any]) -> dict[str, Any]:
@@ -961,7 +965,9 @@ def run_capability_post_tool(data: dict[str, Any]) -> dict[str, Any]:
         receipt_event_id = state.get("receipt_event_id")
         if not isinstance(receipt_event_id, str) or not receipt_event_id:
             raise HookRefusal("settled native action lacks its immutable receipt identity")
-        return {"settled": True, "receipt_event_id": receipt_event_id}
+        return {"settled": True, "action_id": state["action_id"],
+                "authorization_receipt_id": state.get("authorization_receipt_id"),
+                "receipt_event_id": receipt_event_id}
     parent_filename = state.get("alias_parent_state_file")
     parent_path = None
     parent = None
@@ -1031,7 +1037,9 @@ def run_capability_post_tool(data: dict[str, Any]) -> dict[str, Any]:
             },
         )
     _write_state(path, terminal_state)
-    return {"settled": True, "receipt_event_id": receipt_event_id}
+    return {"settled": True, "action_id": state["action_id"],
+            "authorization_receipt_id": state.get("authorization_receipt_id"),
+            "receipt_event_id": receipt_event_id}
 
 
 def redact(value: Any, key: str = "") -> Any:

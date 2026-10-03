@@ -28,18 +28,29 @@ reports an error after writing the profile.
 
 ## Governed work
 
-For an accountable run, the Company OS host admits the run and issues a signed
-capability grant. The provider broker verifies it and launches `omp acp` with a
-private, grant limited MCP profile and native action guard. The host records
-turn outcomes and native action receipts; consequential native actions remain
-subject to human approval.
+`companyos chat` attaches a terminal prompt to Zeron's governed OMP ACP engine.
+Zeron admits the run through the Company OS host and the broker launches OMP
+with a private, grant limited MCP profile and native action guard. This command
+is a terminal projection of the engine; it does not yet launch OMP's own TUI.
+The user-facing reply must not be treated as evidence of a host turn receipt.
 
-The current MCP audit is local JSONL with run ID and tool name. The desktop
-runtime includes deduplicated MCP tool names and token totals in a host turn
-receipt. Ordinary MCP API requests do not yet carry the signed run grant to
-the host, and individual model steps do not each have a host receipt. A manual
-`omp` session does not create an accountable run receipt.
+Each governed MCP callback sends its signed run grant to the host's
+`capability-actions/authorize` route before the tool handler runs and settles
+the exact action afterward. The host checks the live run, tenant, principal,
+tool ceiling, expiry, and grant issuance. It records allowed, denied, approval,
+and settlement events in the governance ledger. The local JSONL audit remains
+a summary input for Zeron's turn receipt, not the authority for the tool call.
+A manual `omp` session through `companyos connect omp` remains read only and
+does not create an accountable run.
 
-The release proof still requires an installed OMP session with a live MCP call,
-an attributed host run/receipt, and a consequential action refused before human
-approval. `omp plugin doctor` alone does not provide that proof.
+Live installed OMP evidence on 2026-10-03: a `company_os_health` call in run
+`7da722ac-a140-4ae5-8fce-289dec605369` has host authorization and settlement
+receipts in `governance/events`. A later attempt to create a task through native
+shell in run `fca8efc0-d366-4422-a5b3-101db9126ca6` was denied before the
+shell effect and produced pending approval request
+`a2b31fff-3383-4217-beb0-5f07b1bbe7be`. A subsequent host task-list read
+returned 63 tasks and no `Approval gate probe` task. These prove the host action boundary;
+they do not prove model-step receipts or turn receipt parity. The read run's
+`execution-events` stream was empty, and Zeron reported HTTP 401 during its
+settlement. The terminal client must not advertise a complete governed receipt
+until a fresh installed run returns one from the host.

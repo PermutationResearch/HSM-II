@@ -2,7 +2,7 @@
 //!
 //! The signed run-capability grant, credential isolation, provider selection,
 //! and ACP/MCP wire behavior remain owned by the broker implementation. This
-//! binary is deliberately narrow: it validates the four admitted invocation
+//! binary is deliberately narrow: it validates the admitted invocation
 //! shapes and forwards the exact argv/stdin/stdout/stderr contract to that
 //! implementation. The command runner owns policy admission and receipts
 //! around this process.
@@ -67,7 +67,7 @@ fn validate_arguments(args: &[OsString]) -> Result<()> {
         [provider_flag, _, protocol_flag, protocol]
             if is(provider_flag, "--provider") && is(protocol_flag, "--protocol") =>
         {
-            is(protocol, "acp")
+            is(protocol, "acp") || (is(protocol, "tui") && is(&args[1], "omp"))
         }
         [readiness_flag, _, model_flag, _]
             if is(readiness_flag, "--readiness") && is(model_flag, "--model") =>
@@ -84,7 +84,7 @@ fn validate_arguments(args: &[OsString]) -> Result<()> {
     };
     if !matches {
         bail!(
-            "unsupported provider broker invocation; expected --provider <provider> --protocol acp, --readiness <provider> --model <model>, --readiness-batch <provider> --models <csv>, or --mcp"
+            "unsupported provider broker invocation; expected --provider <provider> --protocol acp, --provider omp --protocol tui, --readiness <provider> --model <model>, --readiness-batch <provider> --models <csv>, or --mcp"
         );
     }
     Ok(())

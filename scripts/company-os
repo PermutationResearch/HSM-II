@@ -15,7 +15,8 @@ Company OS
 
 Usage:
   company-os [up]                 Start or reuse the local workspace and open it.
-  company-os chat [--thread-id ID] Chat with the authenticated Company OS host in this terminal.
+  company-os chat [options]       Open host-governed OMP TUI in this terminal.
+  company-os tui [options]        Open the Zeron terminal projection.
   company-os login [options]      Authenticate this CLI with a local or remote Company OS host.
   company-os logout               Revoke this CLI's Company OS session.
   company-os mcp [command]        Check MCP health, connect clients, and inspect governed connectors.
@@ -61,7 +62,14 @@ case "${1:-up}" in
     ;;
   chat)
     shift
-    run_operator_cli chat "$@"
+    if [[ ! -f "$ROOT/services/company-os-mcp-server/dist/client.js" ]]; then
+      npm --prefix "$ROOT/services/company-os-mcp-server" run build >&2
+    fi
+    exec node "$ROOT/scripts/company-os-chat.mjs" "$@"
+    ;;
+  tui)
+    shift
+    exec bash "$ROOT/scripts/company-os-terminal.sh" "$@"
     ;;
   login|logout|connect|mcp)
     run_operator_cli "$@"

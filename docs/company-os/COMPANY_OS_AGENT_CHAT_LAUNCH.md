@@ -76,6 +76,19 @@ AgentChat performs the work. Recommendation outcomes are recorded as preliminary
 evidence for later verified learning, not treated as proof that a skill caused
 success. Skill selection remains advisory and does not grant tool authority.
 
+## Terminal chat with OMP
+
+From this checkout, `./company-os tui` verifies the current CLI session and
+company through the host, installs the read-only Company OS MCP profile for
+OMP, and opens its interactive terminal chat. The machine-local `companyos`
+shortcut can point to this command so bare `companyos` works in Tern. Use
+`./company-os login --company ID` only when the CLI session has lapsed;
+the browser is the one-time authorization step, not the chat surface.
+
+The OMP profile can read Company OS data. OMP turns do not currently produce
+the governed run receipts of desktop AgentChat. Use a host-admitted run for
+Company OS mutations. `./company-os desktop` remains the explicit Zeron path.
+
 ## Lifecycle and advanced flags
 
 ```bash

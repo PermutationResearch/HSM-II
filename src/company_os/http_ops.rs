@@ -1101,6 +1101,12 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template(
         "/api/company/companies/*/agent-runs/*/capability-actions/*/settle",
     ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/agent-runs/*/capability-actions/events",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/agent-runs/*/capability-actions/finish",
+    ),
     // The separate high-risk desktop surface prepares and durably claims an
     // exact frame/snapshot-bound effect, then re-takes the same task authority
     // lock immediately before input and holds it through settlement.
@@ -2564,6 +2570,12 @@ pub(crate) async fn require_company_mutation_admission(
     mut request: Request,
     next: Next,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
+    super::run_capability_actions::validate_bound_mcp_request(
+        &state,
+        request.headers(),
+        request.uri().path(),
+    )
+    .await?;
     if is_company_mutation(request.method(), request.uri().path()) {
         require_company_api_transport(request.headers(), request.uri().path()).map_err(
             |status| {
@@ -2610,7 +2622,7 @@ pub(crate) async fn require_company_mutation_admission(
                     "http_route",
                     request.uri().path().to_string(),
                     refusal.0,
-                    &refusal.1.0,
+                    &refusal.1 .0,
                 )
                 .await;
                 return Err(refusal);
@@ -3846,8 +3858,8 @@ fn scheduler_execution_intent(
     body: &super::http_worker::ExecuteTaskWorkerBody,
 ) -> Option<super::execution_intent::NormalizedExecutionIntent> {
     use super::execution_intent::{
-        AttestedEntry, BudgetRequest, CorrelationHints, EXECUTE_WORKER_OPERATION, EntryOrigin,
-        ExecutionIntents, IntentProposal, IntentTarget,
+        AttestedEntry, BudgetRequest, CorrelationHints, EntryOrigin, ExecutionIntents,
+        IntentProposal, IntentTarget, EXECUTE_WORKER_OPERATION,
     };
     let idempotency_key = format!("scheduler:{scheduler_ref}:{task_id}:{}", Uuid::new_v4());
     let payload = json!({
@@ -6869,7 +6881,7 @@ mod company_health_supervision_tests {
 #[cfg(test)]
 mod verified_turn_context_tests {
     use super::*;
-    use crate::company_os::work_package_governance::{SCOPE_TOOLS, governance_context_tx};
+    use crate::company_os::work_package_governance::{governance_context_tx, SCOPE_TOOLS};
 
     #[test]
     fn owner_context_gets_known_scopes_without_wildcard() {
@@ -6883,12 +6895,10 @@ mod verified_turn_context_tests {
             false,
             true,
         );
-        assert!(
-            context
-                .principal
-                .scopes
-                .contains(&"company_os:tasks".to_string())
-        );
+        assert!(context
+            .principal
+            .scopes
+            .contains(&"company_os:tasks".to_string()));
         assert!(!context.principal.scopes.contains(&"*".to_string()));
         assert_eq!(context.principal.token_id.as_deref(), Some("token-1"));
         assert!(context.principal.on_behalf_of.is_none());
@@ -7046,7 +7056,7 @@ mod goal_coverage_tests {
 #[cfg(test)]
 mod centralized_mutation_admission_tests {
     use super::super::work_package_governance::{
-        PRINCIPAL_TOKEN_HEADER, SCOPE_MEMORY, hash_principal_token,
+        hash_principal_token, PRINCIPAL_TOKEN_HEADER, SCOPE_MEMORY,
     };
     use super::*;
     use axum::body::Body;

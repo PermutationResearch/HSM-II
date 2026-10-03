@@ -1,16 +1,16 @@
 //! Agent execution runs (`agent_runs`) and inline feedback (`run_feedback_events`), with optional promotion to `tasks`.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::FromRow;
 use sqlx::types::Json as SqlxJson;
+use sqlx::FromRow;
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -19,19 +19,19 @@ use crate::console::ConsoleState;
 use super::next_task_display_number_tx;
 use super::no_db;
 use super::run_capability_grant::{
-    RunCapabilityGrantRequest, SignedRunCapabilityGrant,
-    issue_desktop_capability_grant_from_environment,
+    issue_desktop_capability_grant_from_environment, RunCapabilityGrantRequest,
+    SignedRunCapabilityGrant,
 };
 use super::run_status::RunStatus;
 
-use super::TaskRow;
 use super::host_model_binding::{
-    HOST_MODEL_BINDING_META_KEY, HostModelBinding, binding_matches_run,
+    binding_matches_run, HostModelBinding, HOST_MODEL_BINDING_META_KEY,
 };
 use super::normalize_capability_refs;
 use super::self_improvement;
 use super::work_package_governance::redact_value;
 use super::workspace_attachment_paths_json;
+use super::TaskRow;
 pub(super) mod feedback_learning;
 
 /// Terminally classify `running` rows that no liveness mechanism can reach:
@@ -509,15 +509,17 @@ fn idempotent_binding_conflicts(incoming_meta: Option<&Value>, stored_meta: &Val
     incoming_binding.is_some() && incoming_binding != stored_binding
 }
 
-fn run_requires_desktop_capability(row: &AgentRunRow) -> bool {
-    row.external_system == "zeron-desktop"
-        && matches!(
-            row.meta.0.get("execution_mode").and_then(Value::as_str),
-            Some("worker" | "unattended")
-        )
+fn run_requires_attended_capability(row: &AgentRunRow) -> bool {
+    matches!(
+        row.external_system.as_str(),
+        "zeron-desktop" | "companyos-terminal"
+    ) && matches!(
+        row.meta.0.get("execution_mode").and_then(Value::as_str),
+        Some("worker" | "unattended")
+    )
 }
 
-async fn issue_desktop_run_capability_tx(
+async fn issue_attended_run_capability_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     company_id: Uuid,
     row: &AgentRunRow,
@@ -543,7 +545,7 @@ async fn issue_desktop_run_capability_tx(
                 StatusCode::BAD_REQUEST,
                 Json(json!({
                     "error": "run_capability_workspace_required",
-                    "message": "governed desktop admission requires an exact workspace root",
+                    "message": "governed attended admission requires an exact workspace root",
                 })),
             )
         })?;
@@ -586,12 +588,13 @@ async fn issue_desktop_run_capability_tx(
             )
         })?
         .as_secs() as i64;
-    let desktop_control_enabled = row
-        .meta
-        .0
-        .get("request_desktop_control")
-        .and_then(Value::as_bool)
-        == Some(true)
+    let desktop_control_enabled = row.external_system == "zeron-desktop"
+        && row
+            .meta
+            .0
+            .get("request_desktop_control")
+            .and_then(Value::as_bool)
+            == Some(true)
         && super::desktop_control::local_adapter::local_desktop_control_authorized(
             company_id, actor,
         );
@@ -630,7 +633,12 @@ async fn issue_desktop_run_capability_tx(
                 .and_then(Value::as_i64)
                 .and_then(|value| i32::try_from(value).ok()),
             issued_at_unix,
-            expires_at_unix: issued_at_unix + 15 * 60,
+            expires_at_unix: issued_at_unix
+                + if row.external_system == "companyos-terminal" {
+                    60 * 60
+                } else {
+                    15 * 60
+                },
         },
         desktop_control_enabled,
     )
@@ -954,6 +962,7 @@ fn host_external_system_requires_binding(value: &str) -> bool {
             | "zeron"
             | "zeron_host"
             | "zeron_desktop"
+            | "companyos-terminal"
             | "zeron_harness"
             | "omp"
             | "pi"
@@ -1334,7 +1343,7 @@ async fn post_agent_run(
                     })),
                 ));
             }
-            let run_capability_grant = if run_requires_desktop_capability(&r) {
+            let run_capability_grant = if run_requires_attended_capability(&r) {
                 if r.status != "running" {
                     return Err((
                         StatusCode::CONFLICT,
@@ -1345,7 +1354,7 @@ async fn post_agent_run(
                     ));
                 }
                 Some(
-                    issue_desktop_run_capability_tx(
+                    issue_attended_run_capability_tx(
                         &mut tx,
                         company_id,
                         &r,
@@ -1736,9 +1745,9 @@ async fn post_agent_run(
             })),
         )
     })?;
-    let run_capability_grant = if run_requires_desktop_capability(&row) {
+    let run_capability_grant = if run_requires_attended_capability(&row) {
         Some(
-            issue_desktop_run_capability_tx(
+            issue_attended_run_capability_tx(
                 &mut tx,
                 company_id,
                 &row,
@@ -2946,7 +2955,7 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(mismatch.0, StatusCode::CONFLICT);
-        assert_eq!(mismatch.1.0["error"], "resume_task_binding_mismatch");
+        assert_eq!(mismatch.1 .0["error"], "resume_task_binding_mismatch");
 
         let claim = resume_agent_run(
             State(state.clone()),
@@ -3088,7 +3097,34 @@ mod tests {
         assert!(host_external_system_requires_binding("claude_harness"));
         assert!(host_external_system_requires_binding("codex_host"));
         assert!(host_external_system_requires_binding("zeron_desktop"));
+        assert!(host_external_system_requires_binding("companyos-terminal"));
         assert!(!host_external_system_requires_binding("operator-chat"));
+    }
+
+    #[test]
+    fn only_attended_execution_lanes_receive_a_run_capability() {
+        let mut run = AgentRunRow {
+            id: Uuid::new_v4(),
+            company_id: Uuid::new_v4(),
+            task_id: None,
+            company_agent_id: None,
+            external_run_id: Some("terminal-test".into()),
+            external_system: "companyos-terminal".into(),
+            status: "running".into(),
+            started_at: String::new(),
+            finished_at: None,
+            summary: None,
+            meta: SqlxJson(json!({"execution_mode":"worker"})),
+        };
+        assert!(run_requires_attended_capability(&run));
+        run.meta.0["execution_mode"] = json!("pending");
+        assert!(!run_requires_attended_capability(&run));
+        run.meta.0["execution_mode"] = json!("unattended");
+        assert!(run_requires_attended_capability(&run));
+        run.external_system = "omp".into();
+        assert!(!run_requires_attended_capability(&run));
+        run.external_system = "zeron-desktop".into();
+        assert!(run_requires_attended_capability(&run));
     }
 
     #[test]
@@ -3414,7 +3450,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(refused.0, StatusCode::CONFLICT);
         assert_eq!(
-            refused.1.0["code"],
+            refused.1 .0["code"],
             "task_bound_run_lifecycle_writer_forbidden"
         );
         let state: (String, Option<String>, SqlxJson<Value>) =
@@ -3425,8 +3461,8 @@ mod tests {
                 .unwrap();
         assert_eq!(state.0, "running");
         assert_eq!(state.1, None);
-        assert!(state.2.0.get("task_lifecycle_authority").is_none());
-        assert!(state.2.0.get("result_classification").is_none());
+        assert!(state.2 .0.get("task_lifecycle_authority").is_none());
+        assert!(state.2 .0.get("result_classification").is_none());
 
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-generic-run-content"),
@@ -3451,7 +3487,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(content_refused.0, StatusCode::CONFLICT);
         assert_eq!(
-            content_refused.1.0["code"],
+            content_refused.1 .0["code"],
             "task_bound_run_lifecycle_writer_forbidden"
         );
         let unchanged: (Option<String>, SqlxJson<Value>) =
@@ -3461,7 +3497,7 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(unchanged.0, None);
-        assert!(unchanged.1.0.get("caller_result").is_none());
+        assert!(unchanged.1 .0.get("caller_result").is_none());
 
         sqlx::query("UPDATE agent_runs SET status='success',finished_at=now() WHERE id=$1")
             .bind(run_id)
@@ -3491,10 +3527,10 @@ mod tests {
         .unwrap_err();
         assert_eq!(rewind.0, StatusCode::CONFLICT);
         assert_eq!(
-            rewind.1.0["code"],
+            rewind.1 .0["code"],
             "task_bound_run_lifecycle_writer_forbidden"
         );
-        assert_eq!(rewind.1.0["current_status"], "success");
+        assert_eq!(rewind.1 .0["current_status"], "success");
         let terminal_state: (String, Option<String>) =
             sqlx::query_as("SELECT status,finished_at::text FROM agent_runs WHERE id=$1")
                 .bind(run_id)
@@ -3549,16 +3585,16 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(created.0, StatusCode::CREATED);
-        let run_id: Uuid = serde_json::from_value(created.1.0["run"]["id"].clone()).unwrap();
+        let run_id: Uuid = serde_json::from_value(created.1 .0["run"]["id"].clone()).unwrap();
         assert_eq!(
-            created.1.0["run"]["meta"]["task_lifecycle_authority"],
+            created.1 .0["run"]["meta"]["task_lifecycle_authority"],
             "none"
         );
         assert_eq!(
-            created.1.0["run"]["meta"]["result_classification"],
+            created.1 .0["run"]["meta"]["result_classification"],
             "observational_nonterminal"
         );
-        assert_eq!(created.1.0["run"]["meta"]["caller_note"], "preserved");
+        assert_eq!(created.1 .0["run"]["meta"]["caller_note"], "preserved");
 
         let (finalized_headers, finalized_admission) =
             seed_admission(&pool, company_id, "run-probe").await;
@@ -3602,13 +3638,13 @@ mod tests {
                 .unwrap();
         assert_eq!(row.0, "success");
         assert!(row.1.is_some());
-        assert_eq!(row.2.0["task_lifecycle_authority"], "none");
+        assert_eq!(row.2 .0["task_lifecycle_authority"], "none");
         assert_eq!(
-            row.2.0["result_classification"],
+            row.2 .0["result_classification"],
             "observational_nonterminal"
         );
-        assert_eq!(row.2.0["caller_note"], "preserved");
-        assert_eq!(row.2.0["caller_result"], "kept");
+        assert_eq!(row.2 .0["caller_note"], "preserved");
+        assert_eq!(row.2 .0["caller_result"], "kept");
 
         let public = get_agent_run(State(state.clone()), Path((company_id, run_id)))
             .await
@@ -3637,7 +3673,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(replay.0, StatusCode::CONFLICT);
         assert_eq!(
-            replay.1.0["code"],
+            replay.1 .0["code"],
             "observational_run_terminal_transition_invalid"
         );
     }
@@ -3695,8 +3731,8 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(created.0, StatusCode::CREATED);
-        let run_id = created.1.0["run"]["id"].as_str().unwrap().to_owned();
-        let first_grant = created.1.0["run_capability_grant"].clone();
+        let run_id = created.1 .0["run"]["id"].as_str().unwrap().to_owned();
+        let first_grant = created.1 .0["run_capability_grant"].clone();
 
         let (retry_headers, retry_admission) =
             seed_admission(&pool, company_id, "grant-owner").await;
@@ -3717,9 +3753,9 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(retried.0, StatusCode::OK);
-        assert_eq!(retried.1.0["idempotent"], true);
-        assert_eq!(retried.1.0["run"]["id"], run_id);
-        let second_grant = retried.1.0["run_capability_grant"].clone();
+        assert_eq!(retried.1 .0["idempotent"], true);
+        assert_eq!(retried.1 .0["run"]["id"], run_id);
+        let second_grant = retried.1 .0["run_capability_grant"].clone();
         assert_ne!(
             first_grant["claims"]["grant_id"],
             second_grant["claims"]["grant_id"]
@@ -3764,7 +3800,7 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(terminal_retry.0, StatusCode::CONFLICT);
-        assert_eq!(terminal_retry.1.0["error"], "run_capability_run_inactive");
+        assert_eq!(terminal_retry.1 .0["error"], "run_capability_run_inactive");
 
         match previous_bearer {
             Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
@@ -3842,8 +3878,8 @@ mod tests {
         .await
         .unwrap();
 
-        let run = &created.1.0["run"];
-        let claims = &created.1.0["run_capability_grant"]["claims"];
+        let run = &created.1 .0["run"];
+        let claims = &created.1 .0["run_capability_grant"]["claims"];
         assert_eq!(run["meta"]["allow_subagents"], true);
         assert!(run["meta"].get("request_allow_subagents").is_none());
         assert_eq!(run["meta"]["policy_version"], "gestion-velora-subagents-v1");
@@ -3864,13 +3900,11 @@ mod tests {
             run["meta"]["effective_guardrail_digest"]
         );
         assert_eq!(claims["delegable"], false);
-        assert!(
-            claims["mcp_tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|tool| tool == "company_os_delegate_subagent")
-        );
+        assert!(claims["mcp_tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool == "company_os_delegate_subagent"));
         let issuance: SqlxJson<Value> = sqlx::query_scalar(
             "SELECT payload FROM governance_events
               WHERE company_id=$1 AND action='run_capability_grant_issued'
@@ -3896,8 +3930,8 @@ mod tests {
         .unwrap();
         assert_eq!(sealed.0, "hsm.company_os.effective_guardrails.v1");
         assert_eq!(sealed.1, run["meta"]["effective_guardrail_digest"]);
-        assert_eq!(sealed.2.0["digest"], sealed.1);
-        assert_eq!(sealed.2.0["limits"]["requests"], 32);
+        assert_eq!(sealed.2 .0["digest"], sealed.1);
+        assert_eq!(sealed.2 .0["limits"]["requests"], 32);
 
         match previous_bearer {
             Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
@@ -4149,7 +4183,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(patch_refused.0, StatusCode::CONFLICT);
         assert_eq!(
-            patch_refused.1.0["code"],
+            patch_refused.1 .0["code"],
             "task_bound_run_lifecycle_writer_forbidden"
         );
 
@@ -4175,8 +4209,8 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(idempotent.0, StatusCode::OK);
-        assert_eq!(idempotent.1.0["idempotent"], true);
-        assert_pending_run_is_masked(&idempotent.1.0["run"]);
+        assert_eq!(idempotent.1 .0["idempotent"], true);
+        assert_pending_run_is_masked(&idempotent.1 .0["run"]);
 
         let stored: (Option<String>, SqlxJson<Value>) =
             sqlx::query_as("SELECT summary,meta FROM agent_runs WHERE id=$1")
@@ -4185,10 +4219,10 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(stored.0.as_deref(), Some("withheld completion result"));
-        assert_eq!(stored.1.0["task_lifecycle_authority"], "canonical");
-        assert_eq!(stored.1.0["result_classification"], "authoritative");
-        assert!(stored.1.0.get("caller_secret").is_some());
-        assert!(stored.1.0.get("pending_completion_note").is_some());
+        assert_eq!(stored.1 .0["task_lifecycle_authority"], "canonical");
+        assert_eq!(stored.1 .0["result_classification"], "authoritative");
+        assert!(stored.1 .0.get("caller_secret").is_some());
+        assert!(stored.1 .0.get("pending_completion_note").is_some());
     }
 
     #[sqlx::test(migrations = "./migrations")]

@@ -33,6 +33,7 @@ pub mod asupersync_region;
 pub mod attended_session;
 mod human_preferences;
 mod run_capability_actions;
+mod run_capability_evidence;
 pub(crate) mod run_capability_grant;
 pub(crate) mod run_untrusted_ingest;
 #[cfg(feature = "asupersync-runtime")]
@@ -393,52 +394,52 @@ mod workflow_frame_operations;
 mod workflow_frames;
 mod workflow_state;
 mod workspace_catalog;
-pub(crate) use workspace_catalog::decrypt_company_secret_stored_for;
 #[cfg(test)]
 pub(crate) use workspace_catalog::credential_env_lock;
+pub(crate) use workspace_catalog::decrypt_company_secret_stored_for;
 mod workspace_files;
 pub mod workspace_hashline;
 pub(crate) mod workspace_lease;
 pub mod workspace_publish_journal;
 
 use axum::{
-    Json, Router,
     extract::{Path, Query, Request, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{header, HeaderMap, StatusCode},
     middleware::Next,
     response::sse::{Event, KeepAlive, Sse},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
+    Json, Router,
 };
-pub use bundle::{CompanyBundle, ImportRequest, export_bundle, import_bundle as run_import_bundle};
+pub use bundle::{export_bundle, import_bundle as run_import_bundle, CompanyBundle, ImportRequest};
 use chrono::{Datelike, Utc};
 use futures_util::stream;
 pub use runtime_policy_activation::active_runtime_policy_document;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 pub use spend::{record_llm_spend, spawn_record_llm_spend};
-use sqlx::PgPool;
 use sqlx::types::Json as SqlxJson;
+use sqlx::PgPool;
 use std::path::{Path as StdPath, PathBuf};
 use uuid::Uuid;
 
 use self::runtime_policy::{operator_worker_timeout_secs, shipping_verdict_present};
 use self::typed_combinator_controller::apply_typed_combinator_controller;
 use crate::console::ConsoleState;
-use crate::personal::EnhancedPersonalAgent;
 use crate::personal::gateway::{Message, Platform};
 use crate::personal::ops_config::{
-    BudgetScope, heartbeat_state_path, load_heartbeat_state, load_ops_config,
-    resolve_ops_config_path,
+    heartbeat_state_path, load_heartbeat_state, load_ops_config, resolve_ops_config_path,
+    BudgetScope,
 };
+use crate::personal::EnhancedPersonalAgent;
 
 /// Max size for `companies.context_markdown` (POST/PATCH body).
 const MAX_COMPANY_CONTEXT_MARKDOWN_BYTES: usize = 512 * 1024;
 
 pub use company_os_core::database::{
-    CompanyDatabasePools, connect_optional, connect_optional_for_migration, connect_optional_pools,
-    connect_optional_with_migrations,
+    connect_optional, connect_optional_for_migration, connect_optional_pools,
+    connect_optional_with_migrations, CompanyDatabasePools,
 };
 
 pub use daemon_scheduler::start_daemon_scheduler;
@@ -455,11 +456,11 @@ pub(super) use http_helpers::{
     bad_request, db_err, no_db, not_found, tenant_context_db_err, verify_company,
 };
 pub(super) use http_tasks::{
-    TaskRow, next_task_display_number_tx, normalize_capability_refs,
-    workspace_attachment_paths_json,
+    next_task_display_number_tx, normalize_capability_refs, workspace_attachment_paths_json,
+    TaskRow,
 };
 pub(super) use http_worker::{
-    ExecuteTaskWorkerBody, PostRunTelemetryBody, post_task_run_telemetry,
+    post_task_run_telemetry, ExecuteTaskWorkerBody, PostRunTelemetryBody,
 };
 pub(crate) use principal_presentation::require_presented_principal;
 pub use ttsr_runtime::start_worker as start_ttsr_worker;
