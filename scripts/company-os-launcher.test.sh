@@ -157,6 +157,13 @@ grep -Fq "$ROOT/external/company-os-desktop|build --locked --package company-os-
   exit 1
 }
 
+mcp_help_output="$("$ROOT/company-os" mcp --help)"
+[[ "$mcp_help_output" == *"Company OS MCP connector inventory"* \
+  && "$mcp_help_output" == *"companyos mcp [FLAGS]"* ]] || {
+  printf 'public launcher did not forward MCP help to the operator CLI: %s\n' "$mcp_help_output" >&2
+  exit 1
+}
+
 set +e
 unknown_output="$(HSM_AGENTCHAT_STACK_LOG="$fixture/unknown.log" "$ROOT/company-os" unknown 2>&1)"
 unknown_status=$?
