@@ -18,6 +18,7 @@ import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { useCompanyAgents, useCompanyOpsOverview, useCompanyTasks } from "@/app/lib/hsm-queries";
 import type { HsmTaskRow } from "@/app/lib/hsm-api-types";
 import { cn } from "@/app/lib/utils";
+import { companyScopedRunHref } from "@/app/lib/company-scoped-routes";
 
 function money(value: number | undefined): string {
   if (!Number.isFinite(value)) return "$0.00";
@@ -120,6 +121,7 @@ export default function WorkspaceDashboardPage() {
   const { data: opsOverview } = useCompanyOpsOverview(apiBase, companyId);
 
   const activeCompany = companies.find((company) => company.id === companyId) ?? companies[0] ?? null;
+  const companySlug = activeCompany?.slug;
   const taskSummary = useMemo(() => {
     const done = tasks.filter((task) => isDoneState(task.state));
     const open = tasks.filter((task) => !isDoneState(task.state));
@@ -309,23 +311,30 @@ export default function WorkspaceDashboardPage() {
           ) : (
             <div className="divide-y divide-admin-border">
               {attentionTasks.map((task) => (
-                <button
+                <div
                   key={task.id}
-                  type="button"
-                  onClick={() => openTask(task)}
-                  className="grid w-full grid-cols-[90px_minmax(0,1fr)_auto] items-center gap-3 py-3 text-left"
+                  className="grid grid-cols-[90px_minmax(0,1fr)_auto] items-center gap-3 py-3"
                 >
                   <span className="font-mono text-[11px] text-muted-foreground">{taskNumber(task)}</span>
-                  <span className="min-w-0">
-                    <span className="block truncate text-sm font-medium text-foreground">{task.title}</span>
+                  <button type="button" onClick={() => openTask(task)} className="min-w-0 text-left">
+                    <span className="block truncate text-sm font-medium text-foreground hover:text-primary">{task.title}</span>
                     <span className="mt-1 block truncate text-xs text-muted-foreground">
-                      {task.owner_persona ?? task.checked_out_by ?? "unassigned"}
+                      {task.owner_persona ?? task.checked_out_by ?? "unassigned"} · {task.requires_human ? "needs your decision" : task.state}
                     </span>
-                  </span>
-                  <span className={cn("rounded border px-2 py-1 font-mono text-[10px] uppercase", taskTone(task))}>
-                    {task.requires_human ? "approval" : task.state}
-                  </span>
-                </button>
+                  </button>
+                  {task.run?.run_id && companySlug ? (
+                    <Link
+                      href={companyScopedRunHref(companySlug, task.run.run_id)}
+                      className={cn("whitespace-nowrap rounded border px-2 py-1 font-mono text-[10px] uppercase transition-colors hover:border-primary/40 hover:text-primary", taskTone(task))}
+                    >
+                      Open run
+                    </Link>
+                  ) : (
+                    <span className={cn("rounded border px-2 py-1 font-mono text-[10px] uppercase", taskTone(task))}>
+                      {task.requires_human ? "approval" : task.state}
+                    </span>
+                  )}
+                </div>
               ))}
             </div>
           )}

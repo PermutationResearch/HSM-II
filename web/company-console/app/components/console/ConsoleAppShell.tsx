@@ -67,16 +67,17 @@ type PendingCompanyAccessRequest = {
 const WORKSPACE_NAV_PRIMARY: NavItem[] = [
   { href: "/workspace/start", label: "Chat", icon: MessagesSquare, title: "The front door — tell the company what needs to happen" },
   { href: "/workspace/issues", label: "Work", icon: FolderKanban, title: "One task ledger — every task, ready work, and approvals" },
+  { href: "/workspace/beads", label: "Beads", icon: GitBranch, title: "Task graph and ready work" },
   { href: "/workspace/quality", label: "Proof", icon: ClipboardCheck, title: "Receipts, quality, and run history for every task" },
+  { href: "/workspace/agents", label: "Agents", icon: Sparkles, title: "Team roster, roles, and agent workspaces" },
+  { href: "/workspace/credentials", label: "Connectors", icon: Zap, title: "API secrets, connected accounts, and integrations" },
   { href: "/workspace/operate", label: "Operate", icon: Settings, title: "Govern, connect, automate, and observe the company" },
 ];
 
-/** Everything else — progressive disclosure so the rail stays calm. */
-const WORKSPACE_NAV_MORE: NavItem[] = [];
-
 /**
  * Every workspace surface, grouped by job. This is the single source of truth
- * for the Operate hub — surfaces live here as sections, not nav destinations.
+ * for the full sidebar directory and the Operate hub; common routes may also
+ * appear in the primary sidebar for one-click access.
  * Vocabulary contract: work = "task", evidence = "receipt", automation = "daemon".
  */
 export type SurfaceDirectoryEntry = { href: string; label: string; title: string };
@@ -93,6 +94,7 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
       { href: "/workspace/scenarios", label: "Scenario rehearsal", title: "Forecasts and decision rehearsal" },
       { href: "/workspace/voice", label: "Voice intake", title: "Reviewed dictation to verified task evidence" },
       { href: "/workspace/review", label: "Diff review", title: "Diff review and worktree recovery" },
+      { href: "/workspace/beads", label: "Beads", title: "Task graph, dependencies, and ready work" },
       { href: "/workspace/search", label: "Search", title: "Company-wide search" },
       { href: "/workspace/files", label: "Files", title: "Workspace files and document evidence" },
       { href: "/workspace/web-clone", label: "Website studio", title: "Build a company website with the source-first web-clone workflow" },
@@ -192,7 +194,7 @@ const WORK_FAMILY_TABS: FamilyTab[] = [
   { href: "/workspace/issues", label: "All tasks" },
   { href: "/workspace/my-work", label: "Your tasks" },
   { href: "/workspace/approvals", label: "Approvals" },
-  { href: "/workspace/beads", label: "Ledger" },
+  { href: "/workspace/beads", label: "Beads" },
 ];
 const PROOF_FAMILY_TABS: FamilyTab[] = [
   { href: "/workspace/quality", label: "Quality" },
@@ -613,9 +615,14 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
   const onAgentDetail = /^\/workspace\/agents\/[0-9a-fA-F-]{36}\/?$/i.test(pathname ?? "");
 
   const moreSectionHasActiveRoute = useMemo(
-    () =>
-      WORKSPACE_NAV_MORE.some((item) => workspaceNavActive(pathname, item.href)) ||
-      hydratedPowerNav.some((item) => workspaceNavActive(pathname, item.href)),
+    () => {
+      const primaryRouteActive = WORKSPACE_NAV_PRIMARY.some((item) => workspaceNavActive(pathname, item.href));
+      return (
+        WORKSPACE_SURFACE_DIRECTORY.some((section) =>
+          section.entries.some((entry) => !primaryRouteActive && workspaceNavActive(pathname, entry.href)),
+        ) || hydratedPowerNav.some((item) => workspaceNavActive(pathname, item.href))
+      );
+    },
     [pathname, hydratedPowerNav],
   );
 
@@ -681,7 +688,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                 </Link>
               );
             })}
-            {WORKSPACE_NAV_MORE.length > 0 || hydratedPowerNav.length > 0 ? (
+            {WORKSPACE_SURFACE_DIRECTORY.length > 0 || hydratedPowerNav.length > 0 ? (
             <details
               className="mt-0.5 rounded-xl overflow-hidden"
               onToggle={(e) => {
@@ -701,7 +708,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                 )}
               >
                 <span className="flex min-w-0 flex-1 items-center gap-2 text-left">
-                  Tools
+                  All workspace areas
                   {moreSectionHasActiveRoute ? (
                     <span className="size-1.5 shrink-0 rounded-full bg-primary" title="Current page is in this section" />
                   ) : null}
@@ -715,23 +722,29 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                 />
               </summary>
               <div id="workspace-tools-nav" className="space-y-0.5 pb-1 pl-1 pt-0.5">
-                {WORKSPACE_NAV_MORE.map(({ href, label, icon: Icon, title }) => {
-                  const active = workspaceNavActive(pathname, href);
-                  return (
-                    <Link
-                      key={href}
-                      href={href}
-                      title={title}
-                      className={cn(
-                        "nd-ws-nav-link text-[12.5px]",
-                        active ? "nd-ws-nav-link--active" : "nd-ws-nav-link--idle",
-                      )}
-                    >
-                      <Icon className={cn("size-3.5 shrink-0", active ? "opacity-100" : "opacity-55")} strokeWidth={1.5} aria-hidden />
-                      {label}
-                    </Link>
-                  );
-                })}
+                {WORKSPACE_SURFACE_DIRECTORY.map((section) => (
+                  <section key={section.heading} className="space-y-0.5">
+                    <p className="px-2.5 pb-0.5 pt-2 font-mono text-[9px] uppercase tracking-wide text-[color:var(--apple-tertiary-label)]">
+                      {section.heading}
+                    </p>
+                    {section.entries.map(({ href, label, title }) => {
+                      const active = workspaceNavActive(pathname, href);
+                      return (
+                        <Link
+                          key={href}
+                          href={href}
+                          title={title}
+                          className={cn(
+                            "nd-ws-nav-link text-[12.5px]",
+                            active ? "nd-ws-nav-link--active" : "nd-ws-nav-link--idle",
+                          )}
+                        >
+                          {label}
+                        </Link>
+                      );
+                    })}
+                  </section>
+                ))}
                 {hydratedPowerNav.length > 0 ? (
                   <>
                     <p className="px-2.5 pb-0.5 pt-2 font-mono text-[9px] uppercase tracking-wide text-amber-500/80">

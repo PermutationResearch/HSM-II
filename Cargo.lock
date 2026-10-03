@@ -3043,6 +3043,7 @@ dependencies = [
  "dirs",
  "dotenvy",
  "ed25519-dalek",
+ "fs2",
  "futures",
  "futures-util",
  "glob",

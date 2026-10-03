@@ -7,8 +7,8 @@
 use chrono::{Datelike, NaiveDate, Utc};
 use serde_json::Value;
 use sqlx::PgPool;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use uuid::Uuid;
 
 use super::host_model_binding::HostModelBinding;
@@ -818,7 +818,9 @@ where
 const KILL_SWITCH_REFUSAL_MESSAGE: &str = "LLM gateway kill switch is enabled for this company";
 
 fn daily_cap_refusal_message(spent: f64, cap: f64) -> String {
-    format!("daily LLM spend cap reached ({spent:.4} >= {cap:.4} USD); raise cap or wait for UTC midnight")
+    format!(
+        "daily LLM spend cap reached ({spent:.4} >= {cap:.4} USD); raise cap or wait for UTC midnight"
+    )
 }
 
 fn monthly_cap_refusal_message(spent: f64, cap: f64) -> String {
@@ -992,6 +994,16 @@ pub async fn enter_company_llm_scope(
     let credential_boundary =
         company_os_core::credential_boundary::CredentialBoundaryConfig::from_env()
             .map_err(|error| error.to_string())?;
+    // Production posture must not read the platform key from the host
+    // environment: the isolated credential gateway is the only supported key
+    // provenance. Fail closed rather than admitting paid work with an ambient
+    // key. Local/dev (no APP_ENV) keeps the documented OPENROUTER_API_KEY path.
+    if super::runtime_policy::is_production_app_env() && !credential_boundary.is_enforced() {
+        return Err("production posture requires the credential boundary: set \
+             HSM_CREDENTIAL_BOUNDARY=openrouter-gateway-v1 and a generated gateway key; refusing \
+             to read OPENROUTER_API_KEY from the host environment"
+            .to_string());
+    }
     let evidence_pool =
         evidence_pool.ok_or_else(|| "trusted LLM gateway evidence lane unavailable".to_string())?;
     let policy = load_policy(pool, company_id)
@@ -1537,7 +1549,11 @@ mod tests {
         );
         let unfit = GatewayUsageDetail::from_billing(&billing, 1, 0, 10);
         assert_eq!(
-            (unfit.cache_read_input_tokens, unfit.cache_creation_input_tokens, unfit.reasoning_output_tokens),
+            (
+                unfit.cache_read_input_tokens,
+                unfit.cache_creation_input_tokens,
+                unfit.reasoning_output_tokens
+            ),
             (None, None, None),
             "a report the recorder would refuse is kept as not reported, so the receipt still lands"
         );
@@ -1623,12 +1639,18 @@ mod tests {
         );
         assert_eq!(
             company_spend_refusal(false, (1.0, 1.0), (99.0, 1.0)),
-            Some(CompanySpendRefusal::DailyCap { spent: 1.0, cap: 1.0 }),
+            Some(CompanySpendRefusal::DailyCap {
+                spent: 1.0,
+                cap: 1.0
+            }),
             "a cap is reached at spent == cap, and daily is decided before monthly"
         );
         assert_eq!(
             company_spend_refusal(false, (0.5, 1.0), (2.0, 2.0)),
-            Some(CompanySpendRefusal::MonthlyCap { spent: 2.0, cap: 2.0 })
+            Some(CompanySpendRefusal::MonthlyCap {
+                spent: 2.0,
+                cap: 2.0
+            })
         );
         assert_eq!(company_spend_refusal(false, (0.5, 1.0), (1.5, 2.0)), None);
     }
@@ -1636,11 +1658,19 @@ mod tests {
     #[test]
     fn per_call_refusal_messages_match_the_scope_entry_strings() {
         assert_eq!(
-            CompanySpendRefusal::DailyCap { spent: 2.0, cap: 1.0 }.message(),
+            CompanySpendRefusal::DailyCap {
+                spent: 2.0,
+                cap: 1.0
+            }
+            .message(),
             "daily LLM spend cap reached (2.0000 >= 1.0000 USD); raise cap or wait for UTC midnight"
         );
         assert_eq!(
-            CompanySpendRefusal::MonthlyCap { spent: 3.0, cap: 2.5 }.message(),
+            CompanySpendRefusal::MonthlyCap {
+                spent: 3.0,
+                cap: 2.5
+            }
+            .message(),
             "monthly LLM spend cap reached (3.0000 >= 2.5000 USD)"
         );
         assert_eq!(
@@ -1725,7 +1755,8 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn per_call_check_refuses_when_the_kill_switch_is_flipped_mid_run(pool: PgPool) {
-        let company_id = seed_company_with_gateway_policy(&pool, "per-call-kill", 100.0, true).await;
+        let company_id =
+            seed_company_with_gateway_policy(&pool, "per-call-kill", 100.0, true).await;
         let run_id = Uuid::new_v4();
 
         let mut tx = company_os_core::database::begin_tenant_transaction(&pool, company_id)
@@ -1737,7 +1768,10 @@ mod tests {
             .expect("the kill switch must refuse the call");
         tx.commit().await.unwrap();
 
-        assert_eq!(refused, "LLM gateway kill switch is enabled for this company");
+        assert_eq!(
+            refused,
+            "LLM gateway kill switch is enabled for this company"
+        );
         assert_eq!(
             company_spend_receipt_reasons(&pool, company_id, run_id).await,
             vec!["llm_kill_switch".to_string()]
@@ -1766,9 +1800,11 @@ mod tests {
         tx.commit().await.unwrap();
 
         assert_eq!(verdict, None, "spend under both caps must be admitted");
-        assert!(company_spend_receipt_reasons(&pool, company_id, run_id)
-            .await
-            .is_empty());
+        assert!(
+            company_spend_receipt_reasons(&pool, company_id, run_id)
+                .await
+                .is_empty()
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

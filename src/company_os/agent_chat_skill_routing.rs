@@ -6,12 +6,12 @@
 //! terminal result. A recommendation never expands tool or principal authority.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::company_skills::{
-    self, selector::SkillSelectionContext, CompanySkillRecommendation, SelectedCompanySkillGuidance,
+    self, CompanySkillRecommendation, SelectedCompanySkillGuidance, selector::SkillSelectionContext,
 };
 
 #[cfg(feature = "decision-calibration")]
@@ -279,8 +279,7 @@ impl AgentChatSkillRouting {
         succeeded: bool,
     ) {
         #[cfg(feature = "decision-calibration")]
-        let Some(episode_id) = self.decision_episode_id
-        else {
+        let Some(episode_id) = self.decision_episode_id else {
             return;
         };
         #[cfg(feature = "decision-calibration")]
@@ -781,7 +780,11 @@ fn auto_load_admission_rationale(admission: Option<&AutoLoadAdmission>) -> Strin
     };
     format!(
         "auto-load admission {} under {} ({}, {}); OpenJEV values are conditional, uncalibrated candidate probability mass: selected={:?}, none={:?}, runner_up={:?}, none_margin={:?}, runner_up_margin={:?}",
-        if admission.accepted { "accepted" } else { "rejected" },
+        if admission.accepted {
+            "accepted"
+        } else {
+            "rejected"
+        },
         admission.policy_version,
         admission.basis,
         admission.reason,
@@ -999,10 +1002,12 @@ mod tests {
 
         assert_eq!(routing.status, "recommended");
         assert!(routing.prompt_markdown().is_none());
-        assert!(routing.response_json()["loadedSkills"]
-            .as_array()
-            .unwrap()
-            .is_empty());
+        assert!(
+            routing.response_json()["loadedSkills"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             routing.response_json()["autoLoadAdmission"]["reason"],
             "none_margin_below_minimum"
@@ -1073,13 +1078,17 @@ mod tests {
         else {
             panic!("episode plan should record the routing recommendation");
         };
-        assert!(recorded_recommendation
-            .rationale
-            .contains("conditional, uncalibrated candidate probability mass"));
-        assert!(recorded_recommendation
-            .evidence_refs
-            .iter()
-            .any(|reference| reference.contains(AUTO_LOAD_POLICY_VERSION)));
+        assert!(
+            recorded_recommendation
+                .rationale
+                .contains("conditional, uncalibrated candidate probability mass")
+        );
+        assert!(
+            recorded_recommendation
+                .evidence_refs
+                .iter()
+                .any(|reference| reference.contains(AUTO_LOAD_POLICY_VERSION))
+        );
         let episode = company_os_core::decision_episode::DecisionEpisode::open(plan.open)
             .expect("valid open decision");
         let (episode, _) = episode

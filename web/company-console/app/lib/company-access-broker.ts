@@ -273,23 +273,61 @@ export async function adoptLegacyOwnerBinding(identity: DeviceIdentity, companyI
 
 export type HostCliGrantResult = { status: number; body: JsonObject };
 
+export type CliGrantExchange =
+  | { kind: "device"; user_code: string }
+  | { kind: "browser"; code_challenge: string; state: string };
+
+export type HostCliDeviceAuthorizationResult = { status: number; body: JsonObject };
+
+/** Create host-owned device state. The Console only adds its public verification URL. */
+export async function createCliDeviceAuthorization(
+  clientId: string,
+  scopes: string[],
+): Promise<HostCliDeviceAuthorizationResult> {
+  const path = "/api/company/cli-auth/device-authorizations";
+  const response = await directFetch(path, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ client_id: clientId, scopes }),
+  });
+  return { status: response.status, body: await readJson(response).catch(() => ({})) };
+}
+
+/** Read device scopes from the host without retaining codes in this process. */
+export async function lookupCliDeviceAuthorization(
+  userCode: string,
+): Promise<HostCliDeviceAuthorizationResult> {
+  const path = "/api/company/cli-auth/device-authorizations/lookup";
+  const response = await directFetch(path, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ user_code: userCode }),
+  });
+  return { status: response.status, body: await readJson(response).catch(() => ({})) };
+}
+
 /**
- * Ask the host to issue a human-owned Company OS CLI session for this device.
- * The request is device-signed over the idempotency key only; the host always
- * grants the fixed CLI scopes. The host's status and body are returned as-is
- * so the caller can map stable refusal codes. A network failure or timeout
- * throws: the outcome is then unknown, not refused.
+ * Ask the host to issue or recover a human-owned CLI authorization exchange.
+ * The device proof binds the idempotency key, exchange kind, user code or PKCE
+ * challenge, and state. The host grants fixed CLI scopes, encrypts the token
+ * response, and returns only receipt metadata plus the short-lived browser
+ * code when one is needed. A network failure or timeout leaves the outcome
+ * unknown; replaying the same exchange recovers the committed response.
  */
 export async function issueCliGrant(
   identity: DeviceIdentity,
   companyIdInput: string,
   idempotencyKey: string,
+  exchange: CliGrantExchange,
 ): Promise<HostCliGrantResult> {
   const companyId = companyIdInput.trim().toLowerCase();
   if (!COMPANY_ID.test(companyId)) throw new Error("Company selection is invalid");
   const path = `/api/company/companies/${companyId}/human-access/cli-grants`;
-  const bodyText = JSON.stringify({ idempotencyKey });
-  const proofBodyText = canonicalProofBody("hsm.company_os.cli_grant.v2", [idempotencyKey]);
+  const bodyText = JSON.stringify({ idempotencyKey, exchange });
+  const fields = exchange.kind === "device"
+    ? [idempotencyKey, "device", exchange.user_code, "", ""]
+    : [idempotencyKey, "browser", "", exchange.code_challenge, exchange.state];
+  const proofBodyText = canonicalProofBody("hsm.company_os.cli_grant.v3", fields);
   const response = await signedFetch(identity, "POST", path, bodyText, undefined, { proofBodyText });
   const body = await readJson(response).catch((): JsonObject => ({}));
   return { status: response.status, body };

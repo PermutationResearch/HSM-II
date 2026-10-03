@@ -8,13 +8,13 @@ mod http;
 pub(crate) use http::router;
 
 use company_os_core::execution_state::{
-    ExecutionContextMode, ExecutionContextPolicy, ExecutionStateEngine, StateFirstFallbackPolicy,
-    StateTransitionRefusal, StateTurnProposal, EXECUTION_STATE_SCHEMA_V1,
+    EXECUTION_STATE_SCHEMA_V1, ExecutionContextMode, ExecutionContextPolicy, ExecutionStateEngine,
+    StateFirstFallbackPolicy, StateTransitionRefusal, StateTurnProposal,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{types::Json as SqlxJson, PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction, types::Json as SqlxJson};
 use uuid::Uuid;
 
 const MAX_SCHEMA_REF_BYTES: usize = 128;
@@ -39,18 +39,34 @@ impl StateFirstRuntime {
         &self,
         request: PrepareTurnRequest,
     ) -> Result<PreparedTurn, StateFirstRuntimeError> {
+        let transaction = self.pool.begin().await?;
+        let (transaction, prepared) = self.prepare_turn_tx(transaction, request).await?;
+        transaction.commit().await?;
+        Ok(prepared)
+    }
+
+    // The HTTP driver carries its authority lock through state mutation and
+    // the actor-bound receipt. Internal callers retain the wrapper above.
+    pub(super) async fn prepare_turn_tx<'a>(
+        &self,
+        mut transaction: Transaction<'a, Postgres>,
+        request: PrepareTurnRequest,
+    ) -> Result<(Transaction<'a, Postgres>, PreparedTurn), StateFirstRuntimeError> {
         let policy = ExecutionContextPolicy::from_runtime_policy(&request.runtime_policy)
             .map_err(StateFirstRuntimeError::InvalidPolicy)?;
         if policy.mode == ExecutionContextMode::Current {
-            return Ok(PreparedTurn {
-                turn_id: None,
-                mode: ExecutionContextMode::Current,
-                schema_ref: None,
-                state_version: 0,
-                state_digest: None,
-                working_state: json!({}),
-                model_context: None,
-            });
+            return Ok((
+                transaction,
+                PreparedTurn {
+                    turn_id: None,
+                    mode: ExecutionContextMode::Current,
+                    schema_ref: None,
+                    state_version: 0,
+                    state_digest: None,
+                    working_state: json!({}),
+                    model_context: None,
+                },
+            ));
         }
         validate_turn_key(&request.turn_key)?;
         validate_machine_code("workflow class", &request.workflow_class)?;
@@ -97,7 +113,6 @@ impl StateFirstRuntime {
             "authoritative": request.authoritative,
             "observation": request.observation,
         }));
-        let mut transaction = self.pool.begin().await?;
         let run_exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM agent_runs WHERE company_id=$1 AND id=$2)",
         )
@@ -210,7 +225,6 @@ impl StateFirstRuntime {
                     existing.try_get("prepared_state_digest")?,
                 )
             };
-        transaction.commit().await?;
         let state_version =
             u64::try_from(replay_version).map_err(|_| StateFirstRuntimeError::Refused {
                 code: "invalid_persisted_state_version",
@@ -231,22 +245,72 @@ impl StateFirstRuntime {
                 "model_owned_path": "/working"
             }
         });
-        Ok(PreparedTurn {
-            turn_id: Some(turn_id),
-            mode: policy.mode,
-            schema_ref: Some(schema_ref),
-            state_version,
-            state_digest: Some(replay_digest),
-            working_state: replay_working,
-            model_context: Some(model_context),
-        })
+        Ok((
+            transaction,
+            PreparedTurn {
+                turn_id: Some(turn_id),
+                mode: policy.mode,
+                schema_ref: Some(schema_ref),
+                state_version,
+                state_digest: Some(replay_digest),
+                working_state: replay_working,
+                model_context: Some(model_context),
+            },
+        ))
     }
 
     pub async fn settle_turn(
         &self,
         request: SettleTurnRequest,
     ) -> Result<SettleTurnOutcome, StateFirstRuntimeError> {
-        validate_turn_key(&request.turn_key)?;
+        let transaction =
+            company_os_core::database::begin_tenant_transaction(&self.pool, request.company_id)
+                .await?;
+        let company_id = request.company_id;
+        let run_id = request.run_id;
+        let (mut transaction, outcome) = self.settle_turn_tx(transaction, request).await?;
+        match outcome {
+            SettleTurnTxOutcome::Settled(outcome) => {
+                transaction.commit().await?;
+                Ok(outcome)
+            }
+            SettleTurnTxOutcome::Refused {
+                error,
+                turn_id,
+                request_digest,
+            } => {
+                let (code, reason) = refusal_details(&error);
+                record_refusal_tx(
+                    &mut transaction,
+                    company_id,
+                    run_id,
+                    turn_id,
+                    request_digest.as_deref(),
+                    code,
+                    &reason,
+                )
+                .await?;
+                transaction.commit().await?;
+                Err(error)
+            }
+        }
+    }
+
+    pub(super) async fn settle_turn_tx<'a>(
+        &self,
+        mut transaction: Transaction<'a, Postgres>,
+        request: SettleTurnRequest,
+    ) -> Result<(Transaction<'a, Postgres>, SettleTurnTxOutcome), StateFirstRuntimeError> {
+        if let Err(error) = validate_turn_key(&request.turn_key) {
+            return Ok((
+                transaction,
+                SettleTurnTxOutcome::Refused {
+                    error,
+                    turn_id: None,
+                    request_digest: None,
+                },
+            ));
+        }
         let (proposal, current_runtime_action, fallback_reason, settlement_payload) =
             match request.settlement {
                 TurnSettlement::Proposal {
@@ -275,7 +339,6 @@ impl StateFirstRuntime {
             .get("proposal")
             .cloned()
             .unwrap_or(Value::Null);
-        let mut transaction = self.pool.begin().await?;
         let turn = sqlx::query(
             r#"SELECT id,mode,prepared_state_version,prepared_state_digest,
                       prepared_working_state,fallback_policy
@@ -287,11 +350,20 @@ impl StateFirstRuntime {
         .bind(request.run_id)
         .bind(&request.turn_key)
         .fetch_optional(&mut *transaction)
-        .await?
-        .ok_or_else(|| StateFirstRuntimeError::Refused {
-            code: "turn_not_prepared",
-            reason: "turn must be prepared before settlement".into(),
-        })?;
+        .await?;
+        let Some(turn) = turn else {
+            return Ok((
+                transaction,
+                SettleTurnTxOutcome::Refused {
+                    error: StateFirstRuntimeError::Refused {
+                        code: "turn_not_prepared",
+                        reason: "turn must be prepared before settlement".into(),
+                    },
+                    turn_id: None,
+                    request_digest: None,
+                },
+            ));
+        };
         let turn_id: Uuid = turn.try_get("id")?;
         let mode_text: String = turn.try_get("mode")?;
         let mode = parse_mode(&mode_text)?;
@@ -310,21 +382,17 @@ impl StateFirstRuntime {
         {
             let existing_digest: String = existing.try_get("request_digest")?;
             if existing_digest != settlement_digest {
-                transaction.rollback().await?;
-                record_refusal(
-                    &self.pool,
-                    request.company_id,
-                    request.run_id,
-                    None,
-                    None,
-                    "settlement_idempotency_conflict",
-                    "turn was already settled with different input",
-                )
-                .await;
-                return Err(StateFirstRuntimeError::Refused {
-                    code: "settlement_idempotency_conflict",
-                    reason: "turn was already settled with different input".into(),
-                });
+                return Ok((
+                    transaction,
+                    SettleTurnTxOutcome::Refused {
+                        error: StateFirstRuntimeError::Refused {
+                            code: "settlement_idempotency_conflict",
+                            reason: "turn was already settled with different input".into(),
+                        },
+                        turn_id: None,
+                        request_digest: None,
+                    },
+                ));
             }
             let status: String = existing.try_get("status")?;
             if status == "fallback" {
@@ -343,12 +411,13 @@ impl StateFirstRuntime {
                     fallback_index,
                     replayed: true,
                 };
-                transaction.commit().await?;
-                return Ok(SettleTurnOutcome::TranscriptFallback(receipt));
+                return Ok((
+                    transaction,
+                    SettleTurnTxOutcome::Settled(SettleTurnOutcome::TranscriptFallback(receipt)),
+                ));
             }
             if status == "refused" {
                 let code: String = existing.try_get("reason_code")?;
-                transaction.commit().await?;
                 return Err(StateFirstRuntimeError::Refused {
                     code: "turn_already_refused",
                     reason: format!("turn was already refused with reason `{code}`"),
@@ -356,27 +425,33 @@ impl StateFirstRuntime {
             }
         }
         if let Some(reason_code) = fallback_reason {
-            validate_machine_code("fallback reason", &reason_code)?;
+            if let Err(error) = validate_machine_code("fallback reason", &reason_code) {
+                return Ok((
+                    transaction,
+                    SettleTurnTxOutcome::Refused {
+                        error,
+                        turn_id: Some(turn_id),
+                        request_digest: Some(settlement_digest),
+                    },
+                ));
+            }
             if mode != ExecutionContextMode::StateFirst
                 || !fallback_policy.allowed
                 || !fallback_policy.reason_codes.contains(&reason_code)
             {
-                transaction.rollback().await?;
-                record_refusal(
-                    &self.pool,
-                    request.company_id,
-                    request.run_id,
-                    Some(turn_id),
-                    Some(&settlement_digest),
-                    "transcript_fallback_not_admitted",
-                    "transcript fallback is not admitted by the prepared RuntimePolicy",
-                )
-                .await;
-                return Err(StateFirstRuntimeError::Refused {
-                    code: "transcript_fallback_not_admitted",
-                    reason: "transcript fallback is not admitted by the prepared RuntimePolicy"
-                        .into(),
-                });
+                return Ok((
+                    transaction,
+                    SettleTurnTxOutcome::Refused {
+                        error: StateFirstRuntimeError::Refused {
+                            code: "transcript_fallback_not_admitted",
+                            reason:
+                                "transcript fallback is not admitted by the prepared RuntimePolicy"
+                                    .into(),
+                        },
+                        turn_id: Some(turn_id),
+                        request_digest: Some(settlement_digest),
+                    },
+                ));
             }
             // Serialize the per-run fallback budget on the state head. Without
             // this lock, different turns could observe the same count and both
@@ -398,28 +473,34 @@ impl StateFirstRuntime {
             .bind(request.run_id)
             .fetch_one(&mut *transaction)
             .await?;
-            let fallback_index = u16::try_from(prior_fallbacks + 1).map_err(|_| {
-                StateFirstRuntimeError::Refused {
-                    code: "transcript_fallback_limit",
-                    reason: "transcript fallback counter overflowed".into(),
+            let fallback_index = match u16::try_from(prior_fallbacks + 1) {
+                Ok(index) => index,
+                Err(_) => {
+                    return Ok((
+                        transaction,
+                        SettleTurnTxOutcome::Refused {
+                            error: StateFirstRuntimeError::Refused {
+                                code: "transcript_fallback_limit",
+                                reason: "transcript fallback counter overflowed".into(),
+                            },
+                            turn_id: Some(turn_id),
+                            request_digest: Some(settlement_digest),
+                        },
+                    ));
                 }
-            })?;
+            };
             if fallback_index > fallback_policy.max_per_run {
-                transaction.rollback().await?;
-                record_refusal(
-                    &self.pool,
-                    request.company_id,
-                    request.run_id,
-                    Some(turn_id),
-                    Some(&settlement_digest),
-                    "transcript_fallback_limit",
-                    "RuntimePolicy transcript fallback limit is exhausted",
-                )
-                .await;
-                return Err(StateFirstRuntimeError::Refused {
-                    code: "transcript_fallback_limit",
-                    reason: "RuntimePolicy transcript fallback limit is exhausted".into(),
-                });
+                return Ok((
+                    transaction,
+                    SettleTurnTxOutcome::Refused {
+                        error: StateFirstRuntimeError::Refused {
+                            code: "transcript_fallback_limit",
+                            reason: "RuntimePolicy transcript fallback limit is exhausted".into(),
+                        },
+                        turn_id: Some(turn_id),
+                        request_digest: Some(settlement_digest),
+                    },
+                ));
             }
             let settlement_id = Uuid::new_v4();
             sqlx::query(
@@ -451,14 +532,18 @@ impl StateFirstRuntime {
             })))
             .execute(&mut *transaction)
             .await?;
-            transaction.commit().await?;
-            return Ok(SettleTurnOutcome::TranscriptFallback(FallbackReceipt {
-                settlement_id,
-                mode,
-                reason_code,
-                fallback_index,
-                replayed: false,
-            }));
+            return Ok((
+                transaction,
+                SettleTurnTxOutcome::Settled(SettleTurnOutcome::TranscriptFallback(
+                    FallbackReceipt {
+                        settlement_id,
+                        mode,
+                        reason_code,
+                        fallback_index,
+                        replayed: false,
+                    },
+                )),
+            ));
         }
         if let Some(existing) = sqlx::query(
             r#"SELECT id,settlement_digest,from_version,to_version,next_digest,
@@ -474,23 +559,18 @@ impl StateFirstRuntime {
         {
             let existing_digest: String = existing.try_get("settlement_digest")?;
             if existing_digest != settlement_digest {
-                transaction.rollback().await?;
-                record_refusal(
-                    &self.pool,
-                    request.company_id,
-                    request.run_id,
-                    Some(turn_id),
-                    Some(&settlement_digest),
-                    "settlement_idempotency_conflict",
-                    "turn was already settled with a different proposal or current-runtime action",
-                )
-                .await;
-                return Err(StateFirstRuntimeError::Refused {
-                    code: "settlement_idempotency_conflict",
-                    reason:
-                        "turn was already settled with a different proposal or current-runtime action"
-                            .into(),
-                });
+                return Ok((
+                    transaction,
+                    SettleTurnTxOutcome::Refused {
+                        error: StateFirstRuntimeError::Refused {
+                            code: "settlement_idempotency_conflict",
+                            reason: "turn was already settled with a different proposal or current-runtime action"
+                                .into(),
+                        },
+                        turn_id: Some(turn_id),
+                        request_digest: Some(settlement_digest),
+                    },
+                ));
             }
             let from_version: i64 = existing.try_get("from_version")?;
             let to_version: i64 = existing.try_get("to_version")?;
@@ -505,8 +585,10 @@ impl StateFirstRuntime {
                 action_drifted: existing.try_get("action_drifted")?,
                 replayed: true,
             };
-            transaction.commit().await?;
-            return Ok(SettleTurnOutcome::Transition(result));
+            return Ok((
+                transaction,
+                SettleTurnTxOutcome::Settled(SettleTurnOutcome::Transition(result)),
+            ));
         }
 
         let head = sqlx::query(
@@ -525,21 +607,17 @@ impl StateFirstRuntime {
         let prepared_version: i64 = turn.try_get("prepared_state_version")?;
         let prepared_digest: String = turn.try_get("prepared_state_digest")?;
         if head_version != prepared_version || head_digest != prepared_digest {
-            transaction.rollback().await?;
-            record_refusal(
-                &self.pool,
-                request.company_id,
-                request.run_id,
-                Some(turn_id),
-                Some(&settlement_digest),
-                "state_version_conflict",
-                "execution state advanced after this turn was prepared",
-            )
-            .await;
-            return Err(StateFirstRuntimeError::Refused {
-                code: "state_version_conflict",
-                reason: "execution state advanced after this turn was prepared".into(),
-            });
+            return Ok((
+                transaction,
+                SettleTurnTxOutcome::Refused {
+                    error: StateFirstRuntimeError::Refused {
+                        code: "state_version_conflict",
+                        reason: "execution state advanced after this turn was prepared".into(),
+                    },
+                    turn_id: Some(turn_id),
+                    request_digest: Some(settlement_digest),
+                },
+            ));
         }
         let proposal = proposal.expect("non-fallback settlement carries a proposal");
         let transition = match self.engine.prepare_transition(
@@ -549,20 +627,14 @@ impl StateFirstRuntime {
         ) {
             Ok(transition) => transition,
             Err(error) => {
-                let code = transition_refusal_code(&error);
-                let reason = error.to_string();
-                transaction.rollback().await?;
-                record_refusal(
-                    &self.pool,
-                    request.company_id,
-                    request.run_id,
-                    Some(turn_id),
-                    Some(&settlement_digest),
-                    code,
-                    &reason,
-                )
-                .await;
-                return Err(StateFirstRuntimeError::Transition(error));
+                return Ok((
+                    transaction,
+                    SettleTurnTxOutcome::Refused {
+                        error: StateFirstRuntimeError::Transition(error),
+                        turn_id: Some(turn_id),
+                        request_digest: Some(settlement_digest),
+                    },
+                ));
             }
         };
         let proposal_action = transition
@@ -643,17 +715,19 @@ impl StateFirstRuntime {
         .bind(&settlement_digest)
         .execute(&mut *transaction)
         .await?;
-        transaction.commit().await?;
-        Ok(SettleTurnOutcome::Transition(SettledTurn {
-            transition_id,
-            mode,
-            from_version: transition.from_version,
-            to_version: transition.to_version,
-            next_digest: transition.next_digest,
-            next_working_state: transition.next_working_state,
-            action_drifted,
-            replayed: false,
-        }))
+        Ok((
+            transaction,
+            SettleTurnTxOutcome::Settled(SettleTurnOutcome::Transition(SettledTurn {
+                transition_id,
+                mode,
+                from_version: transition.from_version,
+                to_version: transition.to_version,
+                next_digest: transition.next_digest,
+                next_working_state: transition.next_working_state,
+                action_drifted,
+                replayed: false,
+            })),
+        ))
     }
 }
 
@@ -744,17 +818,17 @@ fn transition_refusal_code(error: &StateTransitionRefusal) -> &'static str {
     }
 }
 
-async fn record_refusal(
-    pool: &PgPool,
+pub(super) async fn record_refused_settlement_tx(
+    transaction: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     run_id: Uuid,
     turn_id: Option<Uuid>,
     request_digest: Option<&str>,
     code: &'static str,
     reason: &str,
-) {
+) -> Result<(), StateFirstRuntimeError> {
     if let Some(turn_id) = turn_id {
-        let settlement = sqlx::query(
+        sqlx::query(
             r#"INSERT INTO company_execution_state_settlements
                (company_id,run_id,turn_id,status,reason_code,request_digest,detail)
                VALUES($1,$2,$3,'refused',$4,$5,$6)
@@ -770,13 +844,32 @@ async fn record_refusal(
                 .unwrap_or_else(|| json_digest(&json!({"code": code, "reason": reason}))),
         )
         .bind(SqlxJson(json!({"reason": reason})))
-        .execute(pool)
-        .await;
-        if let Err(error) = settlement {
-            tracing::warn!(%company_id, %run_id, %turn_id, %code, %error, "state-first refusal settlement append failed");
-        }
+        .execute(&mut **transaction)
+        .await?;
     }
-    let receipt = sqlx::query(
+    Ok(())
+}
+
+async fn record_refusal_tx(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+    turn_id: Option<Uuid>,
+    request_digest: Option<&str>,
+    code: &'static str,
+    reason: &str,
+) -> Result<(), StateFirstRuntimeError> {
+    record_refused_settlement_tx(
+        transaction,
+        company_id,
+        run_id,
+        turn_id,
+        request_digest,
+        code,
+        reason,
+    )
+    .await?;
+    sqlx::query(
         r#"INSERT INTO governance_events
            (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
            VALUES($1,'state-first-runtime','state_transition_refused','agent_run',$2,$3,'warning','system')"#,
@@ -784,11 +877,19 @@ async fn record_refusal(
     .bind(company_id)
     .bind(run_id.to_string())
     .bind(SqlxJson(json!({"code": code, "reason": reason, "turn_id": turn_id})))
-    .execute(pool)
-    .await;
-    if let Err(error) = receipt {
-        tracing::warn!(%company_id, %run_id, %code, %error, "state-first refusal receipt append failed");
-    }
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
+}
+
+fn refusal_details(error: &StateFirstRuntimeError) -> (&'static str, String) {
+    let code = match error {
+        StateFirstRuntimeError::InvalidPolicy(_) => "invalid_execution_context_policy",
+        StateFirstRuntimeError::Refused { code, .. } => code,
+        StateFirstRuntimeError::Transition(error) => transition_refusal_code(error),
+        StateFirstRuntimeError::Database(_) => "state_first_database_error",
+    };
+    (code, error.to_string())
 }
 
 fn json_digest(value: &Value) -> String {
@@ -842,6 +943,15 @@ pub enum TurnSettlement {
 pub enum SettleTurnOutcome {
     Transition(SettledTurn),
     TranscriptFallback(FallbackReceipt),
+}
+
+pub(super) enum SettleTurnTxOutcome {
+    Settled(SettleTurnOutcome),
+    Refused {
+        error: StateFirstRuntimeError,
+        turn_id: Option<Uuid>,
+        request_digest: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

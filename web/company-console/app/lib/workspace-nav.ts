@@ -3,7 +3,7 @@ export function workspaceNavActive(pathname: string | null, href: string): boole
   if (pathname === href) return true;
   if (href === "/workspace/dashboard") return false;
   if (href === "/workspace/issues") {
-    return ["/workspace/issues", "/workspace/my-work", "/workspace/approvals", "/workspace/beads"]
+    return ["/workspace/issues", "/workspace/my-work", "/workspace/approvals"]
       .some((route) => pathname === route || pathname.startsWith(`${route}/`));
   }
   if (href === "/workspace/quality") {
@@ -13,7 +13,7 @@ export function workspaceNavActive(pathname: string | null, href: string): boole
   }
   if (href === "/workspace/operate") {
     if (!pathname.startsWith("/workspace/")) return false;
-    const excluded = ["/workspace/start", "/workspace/dashboard", "/workspace/issues", "/workspace/my-work", "/workspace/approvals", "/workspace/beads", "/workspace/quality", "/workspace/learn", "/workspace/runs", "/workspace/trace", "/workspace/papercuts"]
+    const excluded = ["/workspace/start", "/workspace/dashboard", "/workspace/issues", "/workspace/my-work", "/workspace/approvals", "/workspace/beads", "/workspace/quality", "/workspace/learn", "/workspace/runs", "/workspace/trace", "/workspace/papercuts", "/workspace/agents", "/workspace/credentials"]
       .some((route) => pathname === route || pathname.startsWith(`${route}/`));
     return !excluded && !/^\/workspace\/companies\/[^/]+\/(?:runs|agents|workflows)(?:\/|$)/i.test(pathname);
   }

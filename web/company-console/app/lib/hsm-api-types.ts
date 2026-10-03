@@ -79,6 +79,7 @@ export type HsmCompanyRow = {
 };
 
 export type HsmTaskRun = {
+  run_id?: string;
   status: string;
   tool_calls: number;
   log_tail: string;

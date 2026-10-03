@@ -1042,10 +1042,6 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   // they take the lock instead of counting them as guard-held by accident.
   ['admit_tx', ['src/company_os/company_navigator/lifecycle.rs']],
   ['apply_proposal_core', ['src/company_os/self_improvement.rs']],
-  // The execution-state prepare/settle admission: opens its own tenant
-  // transaction, takes the SCOPE_TASKS lock, revalidates, commits. Same
-  // registration caveat as `admit_tx`.
-  ['authorize', ['src/company_os/state_first_runtime/http.rs']],
   ['authorize_agent_lifecycle_tx', ['src/company_os/agents.rs']],
   // Process definitions/instances: opens the tenant transaction, takes the
   // SCOPE_TASKS lock and revalidates, then returns that same transaction to the
@@ -1179,17 +1175,6 @@ const POOL_OWNED_REVALIDATION_HELPERS = new Map([
   ['admitted_task_company_context_inner', {
     site: 'src/company_os/http_worker.rs',
     params: [/&\s*ConsoleState/],
-    body: [
-      /begin_tenant_transaction\s*\(/,
-      /lock_mutation_authority_tx\s*\(/,
-      /revalidate_mutation_admission_tx\s*\(/,
-    ],
-  }],
-  // The execution-state admission for prepare/settle turns. Same sequence on
-  // a pool-owned tenant transaction, committed before the turn transition.
-  ['authorize', {
-    site: 'src/company_os/state_first_runtime/http.rs',
-    params: [/&\s*PgPool/],
     body: [
       /begin_tenant_transaction\s*\(/,
       /lock_mutation_authority_tx\s*\(/,
@@ -1331,6 +1316,32 @@ const CANONICAL_REVALIDATION_HELPERS = [
 // transaction that took the lock. Each entry pins the statements that make
 // that argument true; drop one and the route fails the gate again.
 const REVIEWED_INLINE_REVALIDATION_HANDLERS = new Map([
+  // State-first prepare and settle keep their authority lock through the
+  // transaction-taking state mutation and actor-bound governance receipt.
+  // The former pool-owned `authorize` helper committed too early; these route
+  // handlers now own the whole atomic boundary directly.
+  ['prepare_turn', {
+    site: 'src/company_os/state_first_runtime/http.rs',
+    body: [
+      /begin_tenant_transaction\s*\(/,
+      /lock_mutation_authority_tx\s*\(/,
+      /revalidate_mutation_admission_tx\s*\(/,
+      /prepare_turn_tx\s*\(/,
+      /record_state_first_receipt_tx\s*\(/,
+      /tx\s*\.\s*commit\s*\(/,
+    ],
+  }],
+  ['settle_turn', {
+    site: 'src/company_os/state_first_runtime/http.rs',
+    body: [
+      /begin_tenant_transaction\s*\(/,
+      /lock_mutation_authority_tx\s*\(/,
+      /revalidate_mutation_admission_tx\s*\(/,
+      /settle_turn_tx\s*\(/,
+      /record_state_first_receipt_tx\s*\(/,
+      /tx\s*\.\s*commit\s*\(/,
+    ],
+  }],
   ['promote_memory_to_canonical', {
     site: 'src/company_os/canonical_promotion.rs',
     body: [

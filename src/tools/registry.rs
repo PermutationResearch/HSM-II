@@ -2203,7 +2203,8 @@ impl ToolRegistry {
                 .get(&call.name)
                 .map(|tool| tool.annotations_for_call(&call.parameters))
                 .unwrap_or_else(|| super::ToolAnnotations::for_tool(&call.name, &call.parameters));
-        } else if call_sensitive_external_tool(&call.name) || call.name.eq_ignore_ascii_case("env") {
+        } else if call_sensitive_external_tool(&call.name) || call.name.eq_ignore_ascii_case("env")
+        {
             annotations = merge_call_sensitive_annotations(
                 annotations,
                 super::ToolAnnotations::for_tool(&call.name, &call.parameters),
@@ -2499,6 +2500,13 @@ impl ToolRegistry {
     pub fn register(&mut self, tool: Arc<dyn Tool>) {
         let name = tool.name().to_string();
         debug!("Registering tool: {}", name);
+        // A duplicate name silently shadows the earlier tool in the map — two
+        // tools quietly become one. The name is the model-facing contract, so
+        // a collision is a code bug: fail fast rather than absorb it.
+        assert!(
+            !self.tools.contains_key(&name),
+            "duplicate tool registration: `{name}` is already registered"
+        );
         self.tools.insert(name.clone(), tool);
         self.stats.entry(name.clone()).or_default();
         lock_unpoisoned(&self.shared.stats).entry(name).or_default();
@@ -3608,8 +3616,10 @@ impl ToolRegistry {
             &call.parameters,
         ) {
             crate::company_os::pre_write_guardrails::record_active_revision_refusal(
-                "pre_write_guard_refused", &error,
-            ).await;
+                "pre_write_guard_refused",
+                &error,
+            )
+            .await;
             return ToolCallResult {
                 call,
                 output: ToolOutput::error(format!(
@@ -4637,6 +4647,15 @@ pub(crate) fn sealed_tool_policy_refusal(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    #[should_panic(expected = "duplicate tool registration")]
+    fn register_rejects_duplicate_tool_names() {
+        let mut registry = ToolRegistry::new();
+        let tool = std::sync::Arc::new(crate::tools::BashTool::new());
+        registry.register(tool.clone());
+        registry.register(tool);
+    }
 
     #[test]
     fn sealed_tool_policy_requires_an_exact_allow_and_silence_fails_closed() {
@@ -10047,7 +10066,10 @@ mod tests {
         let company_id: uuid::Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,'Oversight registry') RETURNING id",
         )
-        .bind(format!("oversight-registry-{}", uuid::Uuid::new_v4().simple()))
+        .bind(format!(
+            "oversight-registry-{}",
+            uuid::Uuid::new_v4().simple()
+        ))
         .fetch_one(&pool)
         .await
         .expect("seed company");
@@ -10097,8 +10119,8 @@ mod tests {
         )
         .await;
         assert!(!refused.output.success, "{:?}", refused.output);
-        let evidence = &refused.output.metadata.as_ref().expect("policy metadata")["tool_policy"]
-            ["evidence"];
+        let evidence =
+            &refused.output.metadata.as_ref().expect("policy metadata")["tool_policy"]["evidence"];
         assert!(
             evidence.as_array().expect("evidence").iter().any(|item| {
                 item["source"] == "company_os.agent_oversight"
@@ -10113,7 +10135,9 @@ mod tests {
                 let row: Value = serde_json::from_str(line).expect("trail row");
                 row["kind"] == "tool_denied"
                     && row["tool"] == "test_tool"
-                    && row["reason"].as_str().is_some_and(|reason| reason.contains("no active human owner"))
+                    && row["reason"]
+                        .as_str()
+                        .is_some_and(|reason| reason.contains("no active human owner"))
             }),
             "{trail}"
         );

@@ -14,9 +14,9 @@ pub mod adapter_protocol;
 mod admission_control;
 pub mod adoption_packets;
 pub mod agent_channel;
-pub mod agent_chat_queue;
-mod agent_chat_continuation;
 pub mod agent_chat_completion;
+mod agent_chat_continuation;
+pub mod agent_chat_queue;
 mod agent_chat_skill_routing;
 pub mod agent_definitions;
 pub mod agent_file_leases;
@@ -24,14 +24,14 @@ mod agent_hooks;
 mod agent_oversight;
 mod agent_runs;
 mod agent_runtime;
-pub mod agent_transport_adapter;
 #[cfg(feature = "agent-substrate")]
 pub(crate) mod agent_substrate_state;
+pub mod agent_transport_adapter;
 mod agents;
-mod human_preferences;
 pub mod asupersync_region;
 #[cfg(unix)]
 pub mod attended_session;
+mod human_preferences;
 mod run_capability_actions;
 pub(crate) mod run_capability_grant;
 pub(crate) mod run_untrusted_ingest;
@@ -148,6 +148,7 @@ pub mod detached_work;
 mod diagnostics_store;
 pub mod dialogue_api;
 pub mod dialogue_continuation;
+pub mod dialogue_ingest;
 pub mod dialogue_migration;
 pub mod dialogue_store;
 pub mod document_parse;
@@ -204,6 +205,8 @@ pub(crate) mod integration_executor;
 // GOVERNANCE.md is generated and drift-checked by the test suite; it is not a
 // runtime route or authority dependency.
 pub(crate) mod command_dispatch;
+pub(crate) mod company_journal;
+pub(crate) mod external_records;
 #[cfg(test)]
 pub(crate) mod governance_doc;
 pub mod governance_revisions;
@@ -235,18 +238,15 @@ pub mod intelligence_signals;
 mod interrupted_effects;
 pub(crate) mod investor_demo;
 pub mod ledger_checkpoints;
-pub(crate) mod company_journal;
-pub(crate) mod external_records;
-pub(crate) mod process_instances;
 pub mod markdown_toc;
 pub(crate) mod memory_admission;
 pub mod memory_arbitrator;
 pub(crate) mod memory_communities;
 pub(crate) mod memory_engine;
-pub mod memory_source_watch;
 pub mod memory_jsonld;
 pub(crate) mod memory_ppr;
 pub mod memory_retrieval; // pub: used by src/bin/hsm_memory_embed_backfill.rs
+pub mod memory_source_watch;
 pub(crate) mod memory_summaries;
 pub mod model_escalation;
 pub mod model_escalation_http;
@@ -262,6 +262,7 @@ pub(crate) mod observed_si_cycle;
 pub mod onboarding_contracts;
 mod outcome_quality;
 pub(crate) mod pack_registry;
+pub(crate) mod process_instances;
 pub mod workspace_effect;
 /// Provider-neutral pack discovery and governed context compilation.
 pub use company_os_core::pack;
@@ -380,8 +381,8 @@ mod work_package_api;
 pub mod work_package_governance;
 pub mod work_packages;
 pub mod work_wake;
-pub mod worker_kill_switch;
 pub(crate) mod worker_environment_lease;
+pub mod worker_kill_switch;
 pub mod worker_lane;
 pub mod worker_supervisor;
 mod workflow_authoring_preview;
@@ -392,71 +393,73 @@ mod workflow_frame_operations;
 mod workflow_frames;
 mod workflow_state;
 mod workspace_catalog;
-mod workspace_files;
 pub(crate) use workspace_catalog::decrypt_company_secret_stored_for;
+#[cfg(test)]
+pub(crate) use workspace_catalog::credential_env_lock;
+mod workspace_files;
 pub mod workspace_hashline;
 pub(crate) mod workspace_lease;
 pub mod workspace_publish_journal;
 
 use axum::{
+    Json, Router,
     extract::{Path, Query, Request, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     middleware::Next,
     response::sse::{Event, KeepAlive, Sse},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
-    Json, Router,
 };
-pub use bundle::{export_bundle, import_bundle as run_import_bundle, CompanyBundle, ImportRequest};
+pub use bundle::{CompanyBundle, ImportRequest, export_bundle, import_bundle as run_import_bundle};
 use chrono::{Datelike, Utc};
 use futures_util::stream;
 pub use runtime_policy_activation::active_runtime_policy_document;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 pub use spend::{record_llm_spend, spawn_record_llm_spend};
-use sqlx::types::Json as SqlxJson;
 use sqlx::PgPool;
+use sqlx::types::Json as SqlxJson;
 use std::path::{Path as StdPath, PathBuf};
 use uuid::Uuid;
 
 use self::runtime_policy::{operator_worker_timeout_secs, shipping_verdict_present};
 use self::typed_combinator_controller::apply_typed_combinator_controller;
 use crate::console::ConsoleState;
+use crate::personal::EnhancedPersonalAgent;
 use crate::personal::gateway::{Message, Platform};
 use crate::personal::ops_config::{
-    heartbeat_state_path, load_heartbeat_state, load_ops_config, resolve_ops_config_path,
-    BudgetScope,
+    BudgetScope, heartbeat_state_path, load_heartbeat_state, load_ops_config,
+    resolve_ops_config_path,
 };
-use crate::personal::EnhancedPersonalAgent;
 
 /// Max size for `companies.context_markdown` (POST/PATCH body).
 const MAX_COMPANY_CONTEXT_MARKDOWN_BYTES: usize = 512 * 1024;
 
 pub use company_os_core::database::{
-    connect_optional, connect_optional_for_migration, connect_optional_pools,
-    connect_optional_with_migrations, CompanyDatabasePools,
+    CompanyDatabasePools, connect_optional, connect_optional_for_migration, connect_optional_pools,
+    connect_optional_with_migrations,
 };
 
 pub use daemon_scheduler::start_daemon_scheduler;
 pub use execution_controller::start_execution_controller_supervisor;
 pub(crate) use http_api::require_company_api_auth;
 pub(crate) use http_api::require_company_mutation_admission;
-pub(crate) use principal_presentation::require_presented_principal;
 pub(super) use http_api::{build_llm_vision_alignment_addon, derive_issue_key_prefix};
 pub use http_api::{
     router, start_automation_worker, start_native_worker_reclaimer, start_oauth_refresh_worker,
+    start_worker_environment_lease_reconciler,
 };
 pub(super) use http_goals::compute_goal_ancestry_tx;
-    start_worker_environment_lease_reconciler,
 pub(super) use http_helpers::{
     bad_request, db_err, no_db, not_found, tenant_context_db_err, verify_company,
 };
 pub(super) use http_tasks::{
-    next_task_display_number_tx, normalize_capability_refs, workspace_attachment_paths_json,
-    TaskRow,
+    TaskRow, next_task_display_number_tx, normalize_capability_refs,
+    workspace_attachment_paths_json,
 };
 pub(super) use http_worker::{
-    post_task_run_telemetry, ExecuteTaskWorkerBody, PostRunTelemetryBody,
+    ExecuteTaskWorkerBody, PostRunTelemetryBody, post_task_run_telemetry,
 };
+pub(crate) use principal_presentation::require_presented_principal;
 pub use ttsr_runtime::start_worker as start_ttsr_worker;

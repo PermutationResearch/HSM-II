@@ -17,21 +17,21 @@ use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use uuid::Uuid;
 
-use hsm_core::dialogue_event::{
-    DialogueEvent, DialogueEventId, DialogueEventPayload, ProviderRef, ThreadId,
-};
 use hsm_core::CompanyId;
+#[cfg(test)]
+use hsm_core::dialogue_event::{DialogueEvent, DialogueEventPayload, ThreadId};
+use hsm_core::dialogue_event::{DialogueEventId, ProviderRef};
 
 use crate::console::ConsoleState;
 
@@ -43,9 +43,9 @@ pub const REWIND_RECEIPT_ACTION: &str = "authored_dialogue_rewind";
 pub const FORK_RECEIPT_ACTION: &str = "authored_dialogue_fork";
 pub const INGEST_RECEIPT_ACTION: &str = "authored_dialogue_ingest";
 
-/// CustomReceipt marker written once per ingested turn — the idempotency key
-/// and the AgentChat-provenance boundary between turns.
-pub const AGENT_CHAT_TURN_KIND: &str = "agent_chat_turn";
+/// Turn marker and error contract for the recoverable ingestion core.
+/// A marker alone does not prove turn completion.
+pub use super::dialogue_ingest::{AGENT_CHAT_TURN_KIND, DialogueStoreErrorShim};
 
 const MAX_THREAD_WINDOW: usize = 200;
 const DEFAULT_THREAD_WINDOW: usize = 50;
@@ -53,8 +53,8 @@ const DEFAULT_THREAD_WINDOW: usize = 50;
 type DialogueSessionLock = AsyncMutex<()>;
 type DialogueSessionLockKey = (Uuid, String);
 
-fn dialogue_session_locks(
-) -> &'static StdMutex<HashMap<DialogueSessionLockKey, Weak<DialogueSessionLock>>> {
+fn dialogue_session_locks()
+-> &'static StdMutex<HashMap<DialogueSessionLockKey, Weak<DialogueSessionLock>>> {
     static LOCKS: OnceLock<StdMutex<HashMap<DialogueSessionLockKey, Weak<DialogueSessionLock>>>> =
         OnceLock::new();
     LOCKS.get_or_init(|| StdMutex::new(HashMap::new()))
@@ -74,14 +74,13 @@ fn dialogue_session_lock(company_id: Uuid, session_id: &str) -> Arc<DialogueSess
     lock
 }
 
-/// Serialize mutations of the actual dialogue-session filesystem resource.
+/// Serialize access to the actual dialogue-session filesystem resource.
 ///
 /// The Company OS launcher supports one console supervisor tree, so a
-/// process-local lock is the narrowest correct boundary and avoids holding a
-/// database connection across filesystem I/O. Forks pass both source and
+/// process-local lock lets readers await writers without blocking a runtime
+/// thread. The store also owns an OS lock before recovery. Forks pass source and
 /// target; sorting and de-duplicating keys prevents inverted two-session lock
-/// order. If multi-process consoles become supported, replace this registry
-/// with a shared lease before enabling them against the same session root.
+/// order. Cross-process store contention fails closed at the OS lock.
 pub(crate) async fn lock_dialogue_sessions(
     company_id: Uuid,
     session_ids: &[&str],
@@ -123,22 +122,8 @@ pub fn router() -> Router<ConsoleState> {
         )
 }
 
-/// Append one AgentChat turn (operator message + optional assistant reply)
-/// into a session's durable dialogue store, creating the store's Header on the
-/// first turn. Pure store logic, unit-testable without HTTP:
-///
-/// - Idempotent by `turn_id`: a turn already marked in the store is a no-op,
-///   so harness stream retries never double-append.
-/// - Every turn writes a `CustomReceipt{agent_chat_turn, turn_id}` boundary
-///   marker first (the dedupe key and provenance record), then the operator
-///   `UserMessage`, then any `AssistantMessage` — each appended to the active
-///   leaf with a monotonic sequence.
-/// - Text is scrubbed with `redact_text` (the deterministic prose path) and
-///   the `ProviderRef` carries no credential reference, so provider secrets
-///   are never serialized into the store.
-///
-/// Returns the number of events appended (0 when the turn was already
-/// present).
+/// Scrub caller prose before the recoverable storage core sees it.
+#[allow(clippy::too_many_arguments)]
 pub fn ingest_agent_chat_turn(
     store: &mut DialogueStore,
     session_id: &str,
@@ -151,99 +136,19 @@ pub fn ingest_agent_chat_turn(
     created_by: &str,
     now_ms: u64,
 ) -> Result<u32, DialogueStoreErrorShim> {
-    // Derive a stable thread id from the session id so re-opens land on the
-    // same thread; fall back to a fresh id for non-UUID session keys.
-    let thread_id = ThreadId(Uuid::parse_str(session_id).unwrap_or_else(|_| Uuid::new_v4()));
-
-    let committed = store.load_events().map_err(DialogueStoreErrorShim::from)?;
-    // Idempotency: a matching turn marker means this turn already landed.
-    let already = committed.iter().any(|event| match &event.payload {
-        DialogueEventPayload::CustomReceipt {
-            receipt_kind,
-            detail,
-        } => {
-            receipt_kind == AGENT_CHAT_TURN_KIND
-                && detail.get("turn_id").and_then(Value::as_str) == Some(turn_id)
-        }
-        _ => false,
-    });
-    if already {
-        return Ok(0);
-    }
-
-    let mut sequence = committed
-        .iter()
-        .map(|e| e.sequence)
-        .max()
-        .map_or(0, |m| m + 1);
-    let mut parent = store
-        .active_leaf_id()
-        .map_err(DialogueStoreErrorShim::from)?;
-    let provider = ProviderRef {
-        provider: provider.provider.clone(),
-        model: provider.model.clone(),
-        credential_ref: None,
-    };
-
-    let mut appended = 0u32;
-    let mut push = |payload: DialogueEventPayload,
-                    store: &mut DialogueStore|
-     -> Result<(), DialogueStoreErrorShim> {
-        let id = hsm_core::dialogue_event::DialogueEventId(Uuid::new_v4());
-        let event =
-            DialogueEvent::new(id, parent, sequence, now_ms, company_id, thread_id, payload);
-        store.append(&event).map_err(DialogueStoreErrorShim::from)?;
-        parent = Some(id);
-        sequence += 1;
-        appended += 1;
-        Ok(())
-    };
-
-    // First turn on an empty store opens the thread.
-    if committed.is_empty() {
-        push(
-            DialogueEventPayload::Header {
-                thread_title: redact_text(title),
-                created_by: redact_text(created_by),
-                provider: provider.clone(),
-            },
-            store,
-        )?;
-    }
-    push(
-        DialogueEventPayload::CustomReceipt {
-            receipt_kind: AGENT_CHAT_TURN_KIND.to_string(),
-            detail: json!({ "turn_id": turn_id, "source": "agent_chat_harness" }),
-        },
+    let assistant = assistant_text.map(redact_text);
+    super::dialogue_ingest::ingest_redacted_agent_chat_turn(
         store,
-    )?;
-    push(
-        DialogueEventPayload::UserMessage {
-            text: redact_text(operator_text),
-        },
-        store,
-    )?;
-    if let Some(reply) = assistant_text.filter(|t| !t.trim().is_empty()) {
-        push(
-            DialogueEventPayload::AssistantMessage {
-                text: redact_text(reply),
-                provider: provider.clone(),
-            },
-            store,
-        )?;
-    }
-    Ok(appended)
-}
-
-/// Thin error wrapper so the pure ingest fn does not depend on the HTTP error
-/// tuple. Carries the store error message.
-#[derive(Debug)]
-pub struct DialogueStoreErrorShim(pub String);
-
-impl From<super::dialogue_store::DialogueStoreError> for DialogueStoreErrorShim {
-    fn from(e: super::dialogue_store::DialogueStoreError) -> Self {
-        Self(e.to_string())
-    }
+        session_id,
+        company_id,
+        turn_id,
+        &redact_text(title),
+        provider,
+        &redact_text(operator_text),
+        assistant.as_deref(),
+        &redact_text(created_by),
+        now_ms,
+    )
 }
 
 #[derive(Deserialize)]
@@ -270,8 +175,8 @@ struct IngestOutcome {
 
 /// DB-backed company-scoped ingest: resolve the session store root from the
 /// company's `hsmii_home`, enforce company scope on a populated store (create
-/// the dir on the first turn), append the turn, and record an ingest receipt
-/// when anything was written. Extracted from the HTTP handler so the full
+/// the dir on the first turn), append the turn, and reconcile its receipt even
+/// on a no-op retry. Extracted from the HTTP handler so the full
 /// company-scoped path is `#[sqlx::test]`-coverable without a running server.
 #[allow(clippy::too_many_arguments)]
 async fn ingest_turn_db(
@@ -289,22 +194,21 @@ async fn ingest_turn_db(
 ) -> Result<IngestOutcome, ApiError> {
     let root = company_sessions_root(pool, company_id).await?;
     let dir = store_dir(&root, session_id);
-    if dir.is_dir() {
-        // A populated store must belong to this company; an empty dir is a
-        // fresh session created below.
-        if DialogueStore::open(&dir)
-            .map_err(|e| internal_msg(format!("store open: {e}")))?
-            .event_count()
-            > 0
-        {
-            open_scoped_store(&root, session_id, company_id)?;
-        }
-    } else {
+    if !dir.is_dir() {
         std::fs::create_dir_all(&dir).map_err(|e| internal_msg(format!("store mkdir: {e}")))?;
     }
 
     let mut store =
         DialogueStore::open(&dir).map_err(|e| internal_msg(format!("store open: {e}")))?;
+    if let Some(first) = store
+        .load_events()
+        .map_err(|e| internal_msg(e.to_string()))?
+        .first()
+    {
+        if first.company_id.0 != company_id {
+            return Err(conflict("dialogue session belongs to another company"));
+        }
+    }
     let appended = ingest_agent_chat_turn(
         &mut store,
         session_id,
@@ -318,32 +222,31 @@ async fn ingest_turn_db(
         now_ms,
     )
     .map_err(|e| conflict(format!("ingest refused: {}", e.0)))?;
+    let event_count = store.event_count();
+    // Never retain filesystem ownership while awaiting a database receipt.
+    drop(store);
 
-    let receipt_id = if appended > 0 {
-        Some(
-            record_receipt(
-                pool,
-                company_id,
-                actor,
-                governance,
-                INGEST_RECEIPT_ACTION,
-                session_id,
-                json!({
-                    "schema": "company_os.dialogue_ingest.v1",
-                    "session_id": session_id,
-                    "turn_id": turn_id,
-                    "events_appended": appended,
-                }),
-            )
-            .await?,
+    let receipt_id = Some(
+        record_ingest_completion(
+            pool,
+            company_id,
+            actor,
+            governance,
+            session_id,
+            turn_id,
+            json!({
+                "schema": "company_os.dialogue_ingest.v1",
+                "session_id": session_id,
+                "turn_id": turn_id,
+                "events_appended": appended,
+            }),
         )
-    } else {
-        None
-    };
+        .await?,
+    );
 
     Ok(IngestOutcome {
         appended,
-        event_count: store.event_count(),
+        event_count,
         receipt_id,
     })
 }
@@ -588,6 +491,29 @@ async fn record_receipt(
     .map_err(internal)
 }
 
+/// Receipt reconciliation owns a database lock separate from the filesystem
+/// lease. Retention hides rows from the public view, so dedupe reads the stored
+/// ledger; it must never mint a replacement for an old retained-out receipt.
+async fn record_ingest_completion(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: &str,
+    governance: Option<&Value>,
+    session_id: &str,
+    turn_id: &str,
+    payload: Value,
+) -> Result<Uuid, ApiError> {
+    let payload = match governance {
+        Some(governance) => super::work_package_governance::with_governance(payload, governance),
+        None => payload,
+    };
+    company_os_core::dialogue_receipts::reconcile_ingest(
+        pool, company_id, actor, session_id, turn_id, payload,
+    )
+    .await
+    .map_err(internal)
+}
+
 /// Persist an authenticated intent before a filesystem-backed dialogue
 /// mutation begins.  The sidecar cannot share PostgreSQL's transaction, so the
 /// request receipt is the durable handoff: a failed sidecar leaves no success
@@ -703,11 +629,12 @@ pub(crate) async fn read_extension_session_window(
 ) -> Result<Value, String> {
     let session_id = safe_session_id(host_session_id)
         .ok_or_else(|| "host dialogue session id is invalid".to_string())?;
+    let _session_guards = lock_dialogue_sessions(company_id, &[session_id]).await;
     let root = company_sessions_root(pool, company_id)
         .await
-        .map_err(|error| error.1 .0.to_string())?;
+        .map_err(|error| error.1.0.to_string())?;
     materialize_thread_window(&root, company_id, session_id, recent_turns)
-        .map_err(|error| error.1 .0.to_string())
+        .map_err(|error| error.1.0.to_string())
 }
 
 /// Thread summary + the most recent bounded turns of the ACTIVE branch, in
@@ -724,6 +651,7 @@ async fn get_thread(
     let session_id =
         safe_session_id(&session_id).ok_or_else(|| bad_request("invalid session id"))?;
     let root = company_sessions_root(pool, company_id).await?;
+    let _session_guards = lock_dialogue_sessions(company_id, &[session_id]).await;
     let limit = query
         .limit
         .unwrap_or(DEFAULT_THREAD_WINDOW)
@@ -1091,6 +1019,7 @@ mod tests {
         assert_eq!(n1, 4);
 
         // Second turn (no assistant reply): marker + user = 2 events.
+        drop(store);
         let mut store = DialogueStore::open(&dir).expect("reopen");
         let n2 = ingest_agent_chat_turn(
             &mut store,
@@ -1106,6 +1035,7 @@ mod tests {
         )
         .expect("turn 2");
         assert_eq!(n2, 2);
+        drop(store);
 
         let events = DialogueStore::open(&dir)
             .expect("final")
@@ -1148,7 +1078,8 @@ mod tests {
             1_700_000_000_000,
         )
         .expect("first");
-        let before = DialogueStore::open(&dir).expect("r").event_count();
+        let before = store.event_count();
+        drop(store);
 
         // Same turn_id (e.g. a stream retry) appends nothing.
         let mut store = DialogueStore::open(&dir).expect("reopen");
@@ -1166,6 +1097,7 @@ mod tests {
         )
         .expect("retry");
         assert_eq!(n, 0, "duplicate turn_id must be a no-op");
+        drop(store);
         assert_eq!(DialogueStore::open(&dir).expect("r2").event_count(), before);
     }
 
@@ -1388,7 +1320,7 @@ mod tests {
         assert!(out.receipt_id.is_some());
         assert_eq!(out.event_count, 4);
 
-        // Idempotent retry writes nothing and mints no receipt.
+        // Idempotent retry writes nothing and returns the existing receipt.
         let dup = ingest_turn_db(
             &pool,
             company_id,
@@ -1405,7 +1337,7 @@ mod tests {
         .await
         .expect("retry");
         assert_eq!(dup.appended, 0);
-        assert!(dup.receipt_id.is_none());
+        assert_eq!(dup.receipt_id, out.receipt_id);
 
         // Second, distinct turn chains on.
         let out2 = ingest_turn_db(
@@ -1433,6 +1365,7 @@ mod tests {
             .expect("root");
         let store = open_scoped_store(&root, "chat-x", company_id).expect("scoped");
         assert_eq!(store.event_count(), 6);
+        drop(store);
         let foreign = open_scoped_store(&root, "chat-x", Uuid::new_v4());
         assert_eq!(foreign.expect_err("foreign").0, StatusCode::CONFLICT);
 
@@ -1472,6 +1405,7 @@ mod tests {
             1_700_000_000_000,
         )
         .expect("t1");
+        drop(store);
         let mut store = DialogueStore::open(&dir).expect("reopen");
         ingest_agent_chat_turn(
             &mut store,
@@ -1488,6 +1422,7 @@ mod tests {
         .expect("t2");
 
         // The ingested store is scope-checkable and branchable via Task 9 paths.
+        drop(store);
         let scoped = open_scoped_store(root, "chat-d", company).expect("scoped open");
         let events = scoped.load_events().expect("events");
         let fork_point = events[3].event_id;

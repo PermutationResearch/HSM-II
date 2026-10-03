@@ -381,6 +381,23 @@ async fn sequential_service_survives_restarts_and_hands_terminality_back_to_the_
     let implement = admit_from_fresh_service(&pool, &fixture).await;
     assert_eq!(implement["node"]["nodeId"], "implement");
     assert_eq!(implement["progress"]["worker_capacity_released"], true);
+    let admission_receipt: (String, SqlxJson<Value>) = sqlx::query_as(
+        r#"SELECT actor,payload FROM governance_events
+           WHERE company_id=$1 AND action='workflow_frame_admit_next'
+             AND subject_type='agent_run' AND subject_id=$2
+           ORDER BY created_at DESC,id DESC LIMIT 1"#,
+    )
+    .bind(fixture.company_id)
+    .bind(fixture.root_run_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("admit-next governance receipt");
+    assert_eq!(admission_receipt.0, "operator-a");
+    assert_eq!(
+        admission_receipt.1.0["schema"],
+        "hsm.company_os.workflow_frame_admit_next.v1"
+    );
+    assert_eq!(admission_receipt.1.0["decision"], "admit_first_attempt");
     let implement_frame = implement["admission"]["frame"]["id"]
         .as_str()
         .unwrap()
@@ -500,6 +517,20 @@ async fn sequential_service_survives_restarts_and_hands_terminality_back_to_the_
     .await
     .unwrap();
     assert_eq!(replay.0["idempotent_replay"], true);
+    let decision_receipt_count: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM governance_events
+           WHERE company_id=$1 AND action='workflow_approval_decided'
+             AND subject_type='workflow_approval_request' AND subject_id=$2"#,
+    )
+    .bind(fixture.company_id)
+    .bind(approval_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("approval governance receipt count");
+    assert_eq!(
+        decision_receipt_count, 1,
+        "approval replay does not mint a second receipt"
+    );
 
     let mut changed_payload = bound_approval_body(
         decision_envelope,
@@ -834,6 +865,276 @@ async fn advance_to_ship_approval(
     .await
     .unwrap();
     (approval_id, request_payload.0["decision_envelope"].clone())
+}
+
+async fn install_workflow_receipt_failure(pool: &PgPool) {
+    sqlx::query(
+        r#"CREATE FUNCTION public.workflow_success_receipt_test_abort()
+           RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN
+               IF NEW.action IN ('workflow_frame_admit_next','workflow_approval_decided')
+                  AND NEW.actor IN ('operator-a','approver-a') THEN
+                   RAISE EXCEPTION 'forced workflow success receipt failure';
+               END IF;
+               RETURN NEW;
+           END
+           $$"#,
+    )
+    .execute(pool)
+    .await
+    .expect("install workflow receipt failure trigger function");
+    sqlx::query(
+        r#"CREATE TRIGGER workflow_success_receipt_test_abort
+           BEFORE INSERT ON governance_events
+           FOR EACH ROW EXECUTE FUNCTION public.workflow_success_receipt_test_abort()"#,
+    )
+    .execute(pool)
+    .await
+    .expect("install workflow receipt failure trigger");
+}
+
+async fn remove_workflow_receipt_failure(pool: &PgPool) {
+    sqlx::query("DROP TRIGGER workflow_success_receipt_test_abort ON governance_events")
+        .execute(pool)
+        .await
+        .expect("remove workflow receipt failure trigger");
+    sqlx::query("DROP FUNCTION public.workflow_success_receipt_test_abort()")
+        .execute(pool)
+        .await
+        .expect("remove workflow receipt failure trigger function");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn admit_next_rejects_a_token_revoked_after_admission(pool: PgPool) {
+    let fixture = seed_service_fixture(&pool).await;
+    let revoked = sqlx::query(
+        "UPDATE company_principal_tokens SET status='revoked' WHERE company_id=$1 AND principal='operator-a'",
+    )
+    .bind(fixture.company_id)
+    .execute(&pool)
+    .await
+    .expect("revoke operator after admission");
+    assert_eq!(revoked.rows_affected(), 1);
+
+    let result = admit_next(
+        State(ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-workflow-revoked-admission"),
+            Some(pool.clone()),
+        )),
+        Path((fixture.company_id, fixture.root_run_id)),
+        fixture.operator_headers.clone(),
+        Extension(fixture.operator_admission.clone()),
+        Json(AdmitNextBody {
+            workflow_definition_version_id: fixture.version_id,
+            input_digest: None,
+            deadline_seconds: Some(60),
+        }),
+    )
+    .await
+    .expect_err("admit-next must revalidate the token inside its transaction");
+    assert_eq!(result.0, StatusCode::UNAUTHORIZED);
+
+    let (frame_count, receipt_count): (i64, i64) = sqlx::query_as(
+        r#"SELECT
+             (SELECT count(*) FROM company_workflow_frames WHERE company_id=$1 AND workflow_run_id=$2),
+             (SELECT count(*) FROM governance_events WHERE company_id=$1
+                AND action='workflow_frame_admit_next' AND actor='operator-a'
+                AND subject_id=$2::text)"#,
+    )
+    .bind(fixture.company_id)
+    .bind(fixture.root_run_id)
+    .fetch_one(&pool)
+    .await
+    .expect("inspect revoked workflow admission");
+    assert_eq!((frame_count, receipt_count), (0, 0));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn failed_admit_next_success_receipt_rolls_back_frame_and_lowered_task(pool: PgPool) {
+    let fixture = seed_service_fixture(&pool).await;
+    let task_count_before: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tasks WHERE company_id=$1")
+            .bind(fixture.company_id)
+            .fetch_one(&pool)
+            .await
+            .expect("count tasks before workflow admission");
+    install_workflow_receipt_failure(&pool).await;
+
+    let failed = admit_next(
+        State(ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-workflow-receipt-failure"),
+            Some(pool.clone()),
+        )),
+        Path((fixture.company_id, fixture.root_run_id)),
+        fixture.operator_headers.clone(),
+        Extension(fixture.operator_admission.clone()),
+        Json(AdmitNextBody {
+            workflow_definition_version_id: fixture.version_id,
+            input_digest: None,
+            deadline_seconds: Some(60),
+        }),
+    )
+    .await
+    .expect_err("admit-next receipt failure aborts frame admission");
+    assert_eq!(failed.0, StatusCode::INTERNAL_SERVER_ERROR);
+
+    let (frame_count, task_count_after, receipt_count): (i64, i64, i64) = sqlx::query_as(
+        r#"SELECT
+             (SELECT count(*) FROM company_workflow_frames WHERE company_id=$1 AND workflow_run_id=$2),
+             (SELECT count(*) FROM tasks WHERE company_id=$1),
+             (SELECT count(*) FROM governance_events WHERE company_id=$1
+                AND action='workflow_frame_admit_next' AND actor='operator-a'
+                AND subject_id=$2::text)"#,
+    )
+    .bind(fixture.company_id)
+    .bind(fixture.root_run_id)
+    .fetch_one(&pool)
+    .await
+    .expect("inspect rolled-back workflow admission");
+    assert_eq!(frame_count, 0);
+    assert_eq!(task_count_after, task_count_before);
+    assert_eq!(receipt_count, 0);
+
+    remove_workflow_receipt_failure(&pool).await;
+    let admitted = admit_from_fresh_service(&pool, &fixture).await;
+    assert_eq!(admitted["decision"], "admit_first_attempt");
+    let receipt_count: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM governance_events WHERE company_id=$1
+           AND action='workflow_frame_admit_next' AND actor='operator-a'
+           AND subject_id=$2"#,
+    )
+    .bind(fixture.company_id)
+    .bind(fixture.root_run_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("successful retry receipt");
+    assert_eq!(receipt_count, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn approval_decision_rejects_a_token_revoked_after_admission(pool: PgPool) {
+    let fixture = seed_service_fixture(&pool).await;
+    let (approval_id, envelope) = advance_to_ship_approval(&pool, &fixture).await;
+    let revoked = sqlx::query(
+        "UPDATE company_principal_tokens SET status='revoked' WHERE company_id=$1 AND principal='approver-a'",
+    )
+    .bind(fixture.company_id)
+    .execute(&pool)
+    .await
+    .expect("revoke approver after admission");
+    assert_eq!(revoked.rows_affected(), 1);
+
+    let result = decide_approval(
+        State(ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-workflow-approval-revoked-admission"),
+            Some(pool.clone()),
+        )),
+        Path((fixture.company_id, approval_id)),
+        fixture.approver_headers.clone(),
+        Extension(fixture.approver_admission.clone()),
+        Json(bound_approval_body(
+            &envelope,
+            "approved",
+            "revoked-approval-attempt",
+        )),
+    )
+    .await
+    .expect_err("approval decision revalidates the token inside its transaction");
+    assert_eq!(result.0, StatusCode::UNAUTHORIZED);
+
+    let (status, decision_event_count, receipt_count): (String, i64, i64) = sqlx::query_as(
+        r#"SELECT approval.status,
+                  (SELECT count(*) FROM run_execution_events event
+                   WHERE event.run_id=$2 AND event.event_type='workflow_approval_decided'),
+                  (SELECT count(*) FROM governance_events receipt WHERE receipt.company_id=$1
+                   AND receipt.action='workflow_approval_decided'
+                   AND receipt.subject_id=$3)
+           FROM company_approval_requests approval
+           WHERE approval.company_id=$1 AND approval.id=$4"#,
+    )
+    .bind(fixture.company_id)
+    .bind(fixture.root_run_id)
+    .bind(approval_id.to_string())
+    .bind(approval_id)
+    .fetch_one(&pool)
+    .await
+    .expect("inspect revoked workflow approval");
+    assert_eq!(status, "pending");
+    assert_eq!((decision_event_count, receipt_count), (0, 0));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn failed_approval_success_receipt_rolls_back_decision_and_event(pool: PgPool) {
+    let fixture = seed_service_fixture(&pool).await;
+    let (approval_id, envelope) = advance_to_ship_approval(&pool, &fixture).await;
+    let body = bound_approval_body(&envelope, "approved", "workflow-receipt-failure");
+    install_workflow_receipt_failure(&pool).await;
+
+    let failed = decide_approval(
+        State(ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-workflow-approval-receipt-failure"),
+            Some(pool.clone()),
+        )),
+        Path((fixture.company_id, approval_id)),
+        fixture.approver_headers.clone(),
+        Extension(fixture.approver_admission.clone()),
+        Json(body.clone()),
+    )
+    .await
+    .expect_err("approval receipt failure aborts decision and run event");
+    assert_eq!(failed.0, StatusCode::INTERNAL_SERVER_ERROR);
+
+    let (status, has_decision_receipt, decision_event_count, governance_receipt_count): (
+        String,
+        bool,
+        i64,
+        i64,
+    ) = sqlx::query_as(
+        r#"SELECT approval.status,
+                  approval.request_payload ? 'decision_receipt',
+                  (SELECT count(*) FROM run_execution_events event
+                   WHERE event.run_id=$2 AND event.event_type='workflow_approval_decided'),
+                  (SELECT count(*) FROM governance_events receipt WHERE receipt.company_id=$1
+                   AND receipt.action='workflow_approval_decided'
+                   AND receipt.subject_id=$3)
+           FROM company_approval_requests approval
+           WHERE approval.company_id=$1 AND approval.id=$4"#,
+    )
+    .bind(fixture.company_id)
+    .bind(fixture.root_run_id)
+    .bind(approval_id.to_string())
+    .bind(approval_id)
+    .fetch_one(&pool)
+    .await
+    .expect("inspect rolled-back approval decision");
+    assert_eq!(status, "pending");
+    assert!(!has_decision_receipt);
+    assert_eq!((decision_event_count, governance_receipt_count), (0, 0));
+
+    remove_workflow_receipt_failure(&pool).await;
+    let approved = decide_approval(
+        State(ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-workflow-approval-receipt-retry"),
+            Some(pool.clone()),
+        )),
+        Path((fixture.company_id, approval_id)),
+        fixture.approver_headers.clone(),
+        Extension(fixture.approver_admission.clone()),
+        Json(body),
+    )
+    .await
+    .expect("retry after the receipt fault is removed");
+    assert_eq!(approved.0["status"], "approved");
+    let governance_receipt_count: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM governance_events WHERE company_id=$1
+           AND action='workflow_approval_decided' AND subject_id=$2"#,
+    )
+    .bind(fixture.company_id)
+    .bind(approval_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("successful retry governance receipt");
+    assert_eq!(governance_receipt_count, 1);
 }
 
 fn principal_token_headers(raw: &str) -> HeaderMap {

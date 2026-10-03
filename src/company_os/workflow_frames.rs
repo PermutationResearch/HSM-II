@@ -7,27 +7,27 @@
 use std::collections::BTreeMap;
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use company_os_api::workflow_selector::{
-    resolve_workflow_node, WorkflowAdapterDescriptor, WorkflowNodeSelectorRequest,
+    WorkflowAdapterDescriptor, WorkflowNodeSelectorRequest, resolve_workflow_node,
 };
 use company_os_core::{
     wait_condition::{WaitPredicateKind, WaitSchedule},
-    workflow_definition::{compile_workflow_markdown, WorkflowNodeKind},
+    workflow_definition::{WorkflowNodeKind, compile_workflow_markdown},
     workflow_frame::{
+        CompositionHardStop, LoopDecision, ParallelDecision, PlannedWorkflowNode,
+        SequentialDecision, SequentialNodeDirective, SequentialPlanError, WorkflowFrameStatus,
         next_loop_decision, next_parallel_decision, next_sequential_decision,
-        plan_sequential_workflow, CompositionHardStop, LoopDecision, ParallelDecision,
-        PlannedWorkflowNode, SequentialDecision, SequentialNodeDirective, SequentialPlanError,
-        WorkflowFrameStatus,
+        plan_sequential_workflow,
     },
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
-use sqlx::{types::Json as SqlxJson, Postgres, Row, Transaction};
+use serde_json::{Value, json};
+use sqlx::{Postgres, Row, Transaction, types::Json as SqlxJson};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -571,6 +571,24 @@ async fn admit_next(
             .fetch_one(&mut *tx)
             .await
             .map_err(internal)?;
+            super::tool_catalog::record_governed_receipt_tx(
+                &mut tx,
+                company_id,
+                &actor,
+                "workflow_frame_admit_next",
+                "agent_run",
+                &run_id.to_string(),
+                json!({
+                    "schema": "hsm.company_os.workflow_frame_admit_next.v1",
+                    "run_id": run_id,
+                    "definition_version_id": binding.definition_version_id,
+                    "decision": "complete",
+                    "root_run_status": root_run_status,
+                    "root_task_state": root_task_state,
+                }),
+                &governance,
+            )
+            .await?;
             tx.commit().await.map_err(internal)?;
             return Ok(Json(json!({
                 "schema": FRAME_SCHEMA,
@@ -631,6 +649,28 @@ async fn admit_next(
             .definition()
             .budgets()
             .and_then(|budgets| budgets.max_spend_micros()),
+    )
+    .await?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "workflow_frame_admit_next",
+        "agent_run",
+        &run_id.to_string(),
+        json!({
+            "schema": "hsm.company_os.workflow_frame_admit_next.v1",
+            "run_id": run_id,
+            "task_id": binding.task_id,
+            "definition_version_id": binding.definition_version_id,
+            "definition_hash": binding.definition_hash,
+            "decision": decision_name,
+            "retry": retry,
+            "frame_id": frame_id,
+            "admission": admitted.0,
+            "progress": progress,
+        }),
+        &governance,
     )
     .await?;
     tx.commit().await.map_err(internal)?;
@@ -953,6 +993,24 @@ async fn decide_approval(
             "could not wake wait poller after workflow approval decision: {error}"
         );
     }
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "workflow_approval_decided",
+        "workflow_approval_request",
+        &approval_id.to_string(),
+        json!({
+            "schema": "hsm.company_os.workflow_approval_governance_receipt.v1",
+            "approval_request_id": approval_id,
+            "workflow_run_id": row.workflow_run_id,
+            "workflow_frame_id": row.frame_id,
+            "event_id": event.id,
+            "decision_receipt": receipt,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(internal)?;
     Ok(Json(json!({
         "schema": FRAME_SCHEMA,

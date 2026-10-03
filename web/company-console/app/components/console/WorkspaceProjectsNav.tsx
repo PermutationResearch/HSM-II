@@ -125,7 +125,7 @@ function WorkspaceProjectsNavBody() {
         title="Open an agent’s Workspace tab: task ids, pack files, and work history"
         onClick={() => setAgentsOpen((o) => !o)}
       >
-        <span>Agents</span>
+        <span>Your agents</span>
         <ChevronDown className={cn("h-3 w-3 opacity-60 transition-transform duration-200", agentsOpen && "rotate-180")} />
       </button>
       {agentsOpen ? (

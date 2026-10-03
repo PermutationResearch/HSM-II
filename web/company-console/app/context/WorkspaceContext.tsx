@@ -144,6 +144,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [companySelectionPending, setCompanySelectionPending] = useState(false);
   const [companySelectionError, setCompanySelectionError] = useState<string | null>(null);
   const selectionRequest = useRef(0);
+  const selectCompanyRef = useRef<(id: string | null) => void>(() => {});
   const [propertiesSelection, setPropertiesSelection] = useState<PropertiesSelection>(null);
 
   useEffect(() => {
@@ -218,9 +219,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (companies.length === 0) return;
 
     let cancelled = false;
-    // The verified principal session is the only tenant-selection authority.
-    // A catalog row or workspace path may suggest a company, but neither may
-    // silently become the company used for governed runs.
+    // The verified principal session is the tenant-selection authority. If
+    // this device has exactly one verified membership, establish that session
+    // automatically; multiple memberships still require an explicit choice.
     void fetch("/api/company-session", { cache: "no-store", credentials: "include" })
       .then(async (response) => {
         if (!response.ok) return null;
@@ -238,6 +239,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           ? sessionCompanyId
           : null;
         if (!authorisedCompanyId) {
+          if (companies.length === 1) {
+            // A device with exactly one verified membership has an unambiguous
+            // tenant. Establish its server-verified session automatically so
+            // the operator does not have to pick the same company on every
+            // launch. Never infer a tenant from project, catalog, or URL state.
+            selectCompanyRef.current(companies[0].id);
+            return;
+          }
           setCompanyId(null);
           setCompanySession(null);
           return;
@@ -332,6 +341,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         if (selectionRequest.current === requestId) setCompanySelectionPending(false);
       });
   }, [companySession?.companyId, qc]);
+
+  selectCompanyRef.current = selectCompany;
 
   const requestCompanyAccess = useCallback(async (companyLocator: string, note?: string) => {
     setCompanySelectionPending(true);

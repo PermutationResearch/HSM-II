@@ -10,10 +10,10 @@
 //! carried into the new store — only a vault-reference-free `ProviderRef`.
 
 use crate::coder_assistant::{Message, MessageRole, Session};
+use hsm_core::CompanyId;
 use hsm_core::dialogue_event::{
     DialogueEvent, DialogueEventId, DialogueEventPayload, ProviderRef, ThreadId, ToolResultStatus,
 };
-use hsm_core::CompanyId;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -165,7 +165,8 @@ pub fn migrate_session(
         }
     }
 
-    // Verify: reload from disk and confirm structural validity + counts.
+    // Verify only after releasing the migration writer ownership.
+    drop(store);
     let reloaded = DialogueStore::open(store_dir)?;
     let thread = reloaded.load_thread()?;
     let verified = thread.is_some() && reloaded.event_count() == sequence as usize && sequence > 0;

@@ -12,6 +12,7 @@ import {
 import { bootstrapCompanion } from "./bootstrap.js";
 import { COMPANY_OS_HOSTS, connectCompanyOsHost, isCompanyOsHost, type CompanyOsHost } from "./integration.js";
 import { runTerminalChat } from "./terminal-chat.js";
+import { resolveTerminalChatClient } from "./terminal-chat-client.js";
 import { defaultCliAuth, resolveCliClient, type CliAuthService } from "./cli-client.js";
 import { runCliDoctor } from "./cli-doctor.js";
 import { zshCompletionScript } from "./cli-completions.js";
@@ -1384,28 +1385,9 @@ export async function main(
     if (argv[0]?.replaceAll("_", "-").toLowerCase() === "chat") {
       const command = parseCliArgs(argv);
       if (command.kind !== "chat") throw new Error("chat command parser returned an invalid command");
-      let access: Awaited<ReturnType<CliAuthService["access"]>>;
-      try {
-        access = await defaultCliAuth().access({ requireRemote: true });
-      } catch (error) {
-        if (error instanceof Error && error.message === "Not logged in. Run `companyos login` first.") {
-          throw new Error("Terminal chat needs a remote Company OS login. Run `./company-os login --console-url https://<company-os-host> --device` first.");
-        }
-        throw error;
-      }
-      if (!access.scopes?.includes("company_os:tools")) {
-        throw new Error("Your Company OS login needs the company_os:tools scope for AgentChat. Run `company-os login` and request that scope.");
-      }
-      const chatClient = new CompanyOsMcpClient({
-        apiBase: access.apiBase,
-        bearerToken: access.accessToken,
-        principalToken: access.accessToken,
-        principalCompanyId: access.companyId,
-        defaultCompanyId: access.companyId,
-        actor: access.principal,
-      });
+      const { client: chatClient, companyId } = await resolveTerminalChatClient(defaultCliAuth());
       stderr("Company OS AgentChat · type /exit to leave.\n");
-      return await runTerminalChat(chatClient, access.companyId, { threadId: command.threadId });
+      return await runTerminalChat(chatClient, companyId, { threadId: command.threadId });
     }
     const output = extractOutputMode(argv);
     const mode = output.mode;

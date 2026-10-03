@@ -7,10 +7,12 @@ import { Button } from "@/app/components/ui/button";
 import type { HsmTaskRow } from "@/app/lib/hsm-api-types";
 import { isDoneTask, isPlanTask } from "@/app/lib/workspace-issue";
 import { cn } from "@/app/lib/utils";
+import { companyScopedRunHref } from "@/app/lib/company-scoped-routes";
 
 type WorkspaceTaskInspectorProps = {
   selection: { id: string; title?: string };
   task: HsmTaskRow | null;
+  companySlug?: string;
   building: boolean;
   buildError: string | null;
   formatRunText: (text: string | null | undefined) => string;
@@ -45,6 +47,7 @@ function PreviewText({ text, maxHeightClass, className }: { text: string; maxHei
 export function WorkspaceTaskInspector({
   selection,
   task,
+  companySlug,
   building,
   buildError,
   formatRunText,
@@ -133,7 +136,15 @@ export function WorkspaceTaskInspector({
         <div className="mb-3 rounded-lg border border-[#2c2c2e] bg-[#1c1c1e] px-3 py-2.5"><p className="font-mono text-[11px] text-[#636366]">{selection.id}</p></div>
       )}
 
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        {task?.run?.run_id && companySlug ? (
+          <Link
+            href={companyScopedRunHref(companySlug, task.run.run_id)}
+            className="flex-1 rounded-lg border border-[#3a3a3c] bg-transparent px-3 py-1.5 text-center font-sans text-[13px] font-medium text-[#8e8e93] transition-colors duration-[130ms] hover:bg-white/[0.06] hover:text-[#ebebf5]"
+          >
+            Open run story
+          </Link>
+        ) : null}
         <Link href={`/workspace/issues?focus=${encodeURIComponent(selection.id)}`} className="flex-1 rounded-lg border border-[#3a3a3c] bg-transparent px-3 py-1.5 text-center font-sans text-[13px] font-medium text-[#8e8e93] transition-colors duration-[130ms] hover:bg-white/[0.06] hover:text-[#ebebf5]">
           View in Issues
         </Link>

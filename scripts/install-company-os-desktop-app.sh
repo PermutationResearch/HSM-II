@@ -6,6 +6,7 @@ case "${1:-}" in
   --update) UPDATE=1; shift ;;
   --help)
     echo 'Usage: install-company-os-desktop-app.sh [--update]'
+    echo 'Set COMPANY_OS_DESKTOP_SOURCE_ROOT to package a specific desktop checkout.'
     echo 'Set COMPANY_OS_DESKTOP_COMPUTER_CONTROL=1 plus HSM_COMPANY_DESKTOP_COMPANY_ID and HSM_COMPANY_DESKTOP_PRINCIPAL to bundle computer control.'
     echo 'Set HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS to an exact comma-separated version list for a private development database.'
     exit 0 ;;
@@ -13,7 +14,7 @@ esac
 [[ $# -eq 0 ]] || { echo 'Unexpected installer argument; use --help.' >&2; exit 2; }
 
 readonly HSM_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-readonly DESKTOP_ROOT="$HSM_ROOT/external/company-os-desktop"
+readonly DESKTOP_ROOT="${COMPANY_OS_DESKTOP_SOURCE_ROOT:-$HSM_ROOT/external/company-os-desktop}"
 readonly SOURCE_BINARY="${COMPANY_OS_DESKTOP_BINARY:-$HSM_ROOT/target/debug/company-os-desktop}"
 readonly SOURCE_CONSOLE_BINARY="${COMPANY_OS_CONSOLE_BINARY:-$HSM_ROOT/target/debug/hsm_console}"
 readonly SOURCE_RTK_BINARY="${COMPANY_OS_RTK_BINARY:-}"

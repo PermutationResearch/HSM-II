@@ -604,6 +604,18 @@
       ],
       "evidence": "src/company_os/agent_oversight.rs reads open flags on every suspension check (suspension_tx), inserts a flag (flag_malfunction_tx), and lifts it once (lift_malfunction_tx); a BEFORE UPDATE trigger refuses any other rewrite, and DELETE is withheld because flags leave only with their agent (FK cascade).",
       "granted_by": "20261001020000"
+    },
+    "company_worker_environment_leases": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT"
+      ],
+      "evidence": "src/company_os/worker_environment_lease.rs reads the exact owner-bound lease for cleanup and status; all writes run through the tenant- and owner-checking SECURITY DEFINER transition function. Raw runtime INSERT, UPDATE, and DELETE are withheld.",
+      "granted_by": "20261002020000"
+    },
+    "company_worker_environment_lease_events": {
+      "consumer": "none",
+      "reason": "The append-only transition timeline is written and sequenced inside SECURITY DEFINER lease routines. hsm_company_readonly and hsm_company_reconciler receive SELECT for audit/reconciliation; no production runtime Rust path reads or writes this table directly."
     }
   }
 }

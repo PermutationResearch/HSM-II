@@ -1,7 +1,7 @@
 //! Company OS HTTP helpers for agent runtimes (human inbox / escalation, memory pool).
 
 use reqwest::Client;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -12,19 +12,20 @@ use tokio::process::Command;
 
 use super::{Tool, ToolOutput};
 use crate::company_os::adaptive_retrieval::{
-    build_adaptive_retrieval_plan, AdaptiveRetrievalRequest, RetrievalIntent,
+    AdaptiveRetrievalRequest, RetrievalIntent, build_adaptive_retrieval_plan,
 };
 use crate::company_os::dynamic_workflow::{
-    build_dynamic_workflow_plan_v1, DynamicWorkflowPlanRequest,
+    DynamicWorkflowPlanRequest, build_dynamic_workflow_plan_v1,
 };
 use crate::company_os::research_workflow::{
-    claim_is_extractively_supported, CancellationToken as ResearchCancellationToken, Citation,
-    CitationVerdict, EvidenceArtifact, EvidenceRef, ResearchBudget, ResearchPlan, ResearchStep,
-    ResearchStepKind, ResearchWorkflowExecutor, StepBudget, TerminalOutcome, WorkerFailure,
+    CancellationToken as ResearchCancellationToken, Citation, CitationVerdict, EvidenceArtifact,
+    EvidenceRef, ResearchBudget, ResearchPlan, ResearchStep, ResearchStepKind,
+    ResearchWorkflowExecutor, StepBudget, TerminalOutcome, WorkerFailure,
+    claim_is_extractively_supported,
 };
 use crate::company_os::searxng::{
-    format_searxng_results, normalize_searxng_categories, search_searxng, searxng_client,
-    MAX_SEARXNG_PAGES, MAX_SEARXNG_RESULTS,
+    MAX_SEARXNG_PAGES, MAX_SEARXNG_RESULTS, format_searxng_results, normalize_searxng_categories,
+    search_searxng, searxng_client,
 };
 use crate::tools::company_web_extract::CompanyWebExtractTool;
 use crate::tools::security::validate_outbound_url;
@@ -56,7 +57,6 @@ pub(crate) fn validate_company_tool_params_before_checkpoint(
 
 const MAX_COMPANY_PROVIDER_BODY_BYTES: usize = 4 * 1024 * 1024;
 
-tokio::task_local! {
 async fn bind_worker_lease_assertion(
     request: reqwest::RequestBuilder,
 ) -> Result<reqwest::RequestBuilder, String> {
@@ -73,6 +73,7 @@ async fn bind_worker_lease_assertion(
     Ok(request.header("x-hsm-worker-lease", assertion))
 }
 
+tokio::task_local! {
     /// Boundary-verified principal for the current async tool turn.  Unlike
     /// the legacy environment fallback this cannot bleed between concurrent
     /// workers in one process.
@@ -791,12 +792,14 @@ fn baselayer_json_body(params: &Value) -> Value {
     let mut body = serde_json::Map::new();
     body.insert(
         "browser".to_string(),
-        json!(params
-            .get("browser")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("chromium")),
+        json!(
+            params
+                .get("browser")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("chromium")
+        ),
     );
     if let Some(v) = params.get("keep_alive").and_then(|v| v.as_bool()) {
         body.insert("keepAlive".to_string(), json!(v));
@@ -1118,15 +1121,15 @@ impl Tool for CompanyToolDiscoverTool {
                 .header("Content-Type", "application/json")
                 .json(&json!({ "query": query, "limit": limit })),
         );
-        match req.send().await {
-            Ok(resp) => {
-                let status = resp.status();
         let req = match bind_worker_lease_assertion(req).await {
             Ok(request) => request,
             Err(error) => {
                 return ToolOutput::error(format!("company_tool_discover lease denied: {error}"));
             }
         };
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status();
                 let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
                     .await
                     .unwrap_or_default();
@@ -1414,15 +1417,15 @@ impl Tool for CompanyToolDescribeTool {
             urlencoding::encode(tool_key)
         );
         let req = apply_company_bearer(self.client.get(&url));
-        match req.send().await {
-            Ok(resp) => {
-                let status = resp.status();
         let req = match bind_worker_lease_assertion(req).await {
             Ok(request) => request,
             Err(error) => {
                 return ToolOutput::error(format!("company_tool_describe lease denied: {error}"));
             }
         };
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status();
                 let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
                     .await
                     .unwrap_or_default();
@@ -1528,15 +1531,15 @@ impl Tool for CompanyToolCallTool {
                 .header("Content-Type", "application/json")
                 .json(&body),
         );
-        match req.send().await {
-            Ok(resp) => {
-                let status = resp.status();
         let req = match bind_worker_lease_assertion(req).await {
             Ok(request) => request,
             Err(error) => {
                 return ToolOutput::error(format!("company_tool_call lease denied: {error}"));
             }
         };
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status();
                 let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
                     .await
                     .unwrap_or_default();
@@ -3227,9 +3230,11 @@ impl Tool for CompanyDelegateSubagentTool {
             loop {
                 let response = match apply_company_bearer(self.client.get(&run_url)).send().await {
                     Ok(response) => response,
-                    Err(error) => return ToolOutput::error(format!(
-                        "company_delegate_subagent: child run {run_id} status lookup failed: {error}"
-                    )),
+                    Err(error) => {
+                        return ToolOutput::error(format!(
+                            "company_delegate_subagent: child run {run_id} status lookup failed: {error}"
+                        ));
+                    }
                 };
                 let status = response.status();
                 let body = match response_text_limited(response, MAX_COMPANY_PROVIDER_BODY_BYTES)
@@ -3241,20 +3246,22 @@ impl Tool for CompanyDelegateSubagentTool {
                             "company_delegate_subagent: child run {run_id} status HTTP {}: {}",
                             status.as_u16(),
                             body.chars().take(600).collect::<String>()
-                        ))
+                        ));
                     }
                     Err(error) => {
                         let message = format!(
-                                "company_delegate_subagent: child run {run_id} status body failed: {error}"
-                            );
+                            "company_delegate_subagent: child run {run_id} status body failed: {error}"
+                        );
                         return ToolOutput::error(message);
                     }
                 };
                 let snapshot: Value = match serde_json::from_str(&body) {
                     Ok(value) => value,
-                    Err(error) => return ToolOutput::error(format!(
-                        "company_delegate_subagent: child run {run_id} returned invalid status JSON: {error}"
-                    )),
+                    Err(error) => {
+                        return ToolOutput::error(format!(
+                            "company_delegate_subagent: child run {run_id} returned invalid status JSON: {error}"
+                        ));
+                    }
                 };
                 let run = snapshot.get("run").unwrap_or(&snapshot);
                 let run_status = run

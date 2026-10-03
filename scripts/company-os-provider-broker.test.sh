@@ -171,6 +171,9 @@ if [[ -n "${HSM_COMPANY_OS_RUN_GRANT:-}" ]]; then
   [[ -d "${HSM_COMPANY_OS_NATIVE_ACTION_STATE_DIR:-}" ]]
   [[ -f "${HSM_COMPANY_OS_NATIVE_GUARD_HOOK:-}" ]]
 fi
+if [[ "$(basename -- "$0")" == "omp" && "${1:-}" == "--model" ]]; then
+  touch "$(dirname -- "$0")/omp-launch.marker"
+fi
 case "${CODEX_HOME:-}" in
   *company-os-native-guard.*)
     [[ -f "$CODEX_HOME/auth.json" && -f "$CODEX_HOME/hooks.json" ]]
@@ -593,6 +596,107 @@ valid_signature="$(sed -n '2p' "$signed_grant_fixture")"
 const claims = JSON.parse(Buffer.from(process.argv[2], "base64url").toString("utf8"));
 if (Object.hasOwn(claims, "budget_monthly_cents")) process.exit(1);
 JS
+
+expired_run_id=00000000-0000-4000-8000-000000000003
+expired_grant_fixture="$TEST_TMP/expired-signed-grant"
+env -i \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
+  "HOME=$TEST_TMP/home" \
+  "COMPANY_OS_BROKER_TEST_SIGN_ONLY_FILE=$expired_grant_fixture" \
+  'COMPANY_OS_TEST_GRANT_EXPIRES_OFFSET_SECONDS=-60' \
+  "COMPANY_OS_BROKER_PROVIDER=omp" \
+  "COMPANY_OS_BROKER_COMPANY_ID=$company_id" \
+  "COMPANY_OS_BROKER_PRINCIPAL=test-owner" \
+  "COMPANY_OS_BROKER_SCOPES=company_os:tasks" \
+  "COMPANY_OS_BROKER_RUN_ID=$expired_run_id" \
+  "COMPANY_OS_BROKER_MODEL=openai/gpt-5.5" \
+  "COMPANY_OS_TEST_EXPECTED_WORKSPACE=$ROOT" \
+  "$BROKER" --provider omp --protocol acp
+expired_grant="$(sed -n '1p' "$expired_grant_fixture")"
+expired_signature="$(sed -n '2p' "$expired_grant_fixture")"
+rm -f "$TEST_TMP/bin/omp-launch.marker"
+if env -i \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
+  "HOME=$TEST_TMP/home" \
+  "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
+  "COMPANY_OS_BROKER_OMP_EXECUTABLE=$TEST_TMP/bin/omp" \
+  "COMPANY_OS_BROKER_PROVIDER=omp" \
+  "COMPANY_OS_BROKER_COMPANY_ID=$company_id" \
+  "COMPANY_OS_BROKER_PRINCIPAL=test-owner" \
+  "COMPANY_OS_BROKER_SCOPES=company_os:tasks" \
+  "COMPANY_OS_BROKER_RUN_ID=$expired_run_id" \
+  "COMPANY_OS_BROKER_MODEL=openai/gpt-5.5" \
+  "COMPANY_OS_BROKER_RUN_GRANT=$expired_grant" \
+  "COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE=$expired_signature" \
+  "HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE=$TEST_TMP/home/.hsmii/company-os-run-capability-signing.pub" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_SCHEMA=hsm.company_os.host_model_binding.v1" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_PROVIDER=omp" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_MODEL=openai/gpt-5.5" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_SOURCE=zeron_selected" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_AUTHORITY=zeron" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_REFERENCE=broker-expiry-test" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_FALLBACK_POLICY=deny" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL=openai/gpt-5.5" \
+  "$REAL_BROKER" --provider omp --protocol acp \
+  >"$TEST_TMP/expired-grant-output" 2>"$TEST_TMP/expired-grant-error"; then
+  echo 'expected an expired signed grant to be rejected before provider launch' >&2
+  exit 1
+fi
+grep -q 'run capability grant signature is invalid or its claims are unusable' \
+  "$TEST_TMP/expired-grant-error"
+[[ ! -e "$TEST_TMP/bin/omp-launch.marker" ]]
+
+recovered_run_id=00000000-0000-4000-8000-000000000004
+recovered_grant_fixture="$TEST_TMP/recovered-signed-grant"
+env -i \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
+  "HOME=$TEST_TMP/home" \
+  "COMPANY_OS_BROKER_TEST_SIGN_ONLY_FILE=$recovered_grant_fixture" \
+  "COMPANY_OS_BROKER_PROVIDER=omp" \
+  "COMPANY_OS_BROKER_COMPANY_ID=$company_id" \
+  "COMPANY_OS_BROKER_PRINCIPAL=test-owner" \
+  "COMPANY_OS_BROKER_SCOPES=company_os:tasks" \
+  "COMPANY_OS_BROKER_RUN_ID=$recovered_run_id" \
+  "COMPANY_OS_BROKER_MODEL=openai/gpt-5.5" \
+  "COMPANY_OS_TEST_EXPECTED_WORKSPACE=$ROOT" \
+  "$BROKER" --provider omp --protocol acp
+recovered_grant="$(sed -n '1p' "$recovered_grant_fixture")"
+recovered_signature="$(sed -n '2p' "$recovered_grant_fixture")"
+"$TEST_TMP/bin/node" - "$recovered_grant" <<'JS'
+const claims = JSON.parse(Buffer.from(process.argv[2], "base64url").toString("utf8"));
+if (claims.expires_at_unix <= Math.floor(Date.now() / 1000)) process.exit(1);
+JS
+env -i \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
+  "HOME=$TEST_TMP/home" \
+  "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
+  "COMPANY_OS_BROKER_OMP_EXECUTABLE=$TEST_TMP/bin/omp" \
+  "COMPANY_OS_BROKER_PROVIDER=omp" \
+  "COMPANY_OS_BROKER_COMPANY_ID=$company_id" \
+  "COMPANY_OS_BROKER_PRINCIPAL=test-owner" \
+  "COMPANY_OS_BROKER_SCOPES=company_os:tasks" \
+  "COMPANY_OS_BROKER_RUN_ID=$recovered_run_id" \
+  "COMPANY_OS_BROKER_MODEL=openai/gpt-5.5" \
+  "COMPANY_OS_BROKER_RUN_GRANT=$recovered_grant" \
+  "COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE=$recovered_signature" \
+  "HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE=$TEST_TMP/home/.hsmii/company-os-run-capability-signing.pub" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_SCHEMA=hsm.company_os.host_model_binding.v1" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_PROVIDER=omp" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_MODEL=openai/gpt-5.5" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_SOURCE=zeron_selected" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_AUTHORITY=zeron" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_REFERENCE=broker-expiry-test" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_FALLBACK_POLICY=deny" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL=openai/gpt-5.5" \
+  "$REAL_BROKER" --provider omp --protocol acp \
+  >"$TEST_TMP/recovered-grant-output"
+grep -q '^adapter provider=absent model=absent company=absent principal=absent scopes=absent run=absent args=--model openai/gpt-5.5 ' \
+  "$TEST_TMP/recovered-grant-output"
+[[ -e "$TEST_TMP/bin/omp-launch.marker" ]]
 
 validate_grant_fixture() {
   local grant="$1" signature="$2" verifying_key_file="$3"

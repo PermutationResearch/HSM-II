@@ -2,8 +2,6 @@
 //! teardown, LB-2). Pure functions, free of axum and sqlx, so the rules are
 //! testable on their own; `mcp_registry` applies them.
 
-use uuid::Uuid;
-
 /// Parse the operator's stdio allowlist: a JSON array of exact argv arrays,
 /// for example `[["/usr/local/bin/github-mcp-server","stdio"]]`. An empty
 /// argv entry is dropped, since it could never match a launch.
@@ -29,24 +27,6 @@ pub(super) fn stdio_launch_allowed(
         line.split_first()
             .is_some_and(|(listed, listed_args)| listed == command && listed_args == args)
     })
-}
-
-/// The host environment variable that holds a connector's credential
-/// reference.
-///
-/// One process environment serves every company, so a company's reference is
-/// looked up under its own namespace: `ACME_TOKEN` for company `aaaaaaaa-…`
-/// resolves from `COMPANY_AAAAAAAA…_ACME_TOKEN`. A company cannot reach a host
-/// variable, or another company's, by choosing its reference. Platform
-/// built-ins (no company) resolve the plain name the operator configured.
-pub(super) fn credential_env_var(company_id: Option<Uuid>, reference: &str) -> String {
-    match company_id {
-        Some(company_id) => format!(
-            "COMPANY_{}_{reference}",
-            company_id.simple().to_string().to_ascii_uppercase()
-        ),
-        None => reference.to_owned(),
-    }
 }
 
 /// Why `actor` may not trust a connector `registrant` registered, if it may
@@ -128,23 +108,6 @@ mod tests {
             parse_stdio_allowlist("[[]]").unwrap(),
             Vec::<Vec<String>>::new()
         );
-    }
-
-    #[test]
-    fn company_credentials_resolve_inside_the_company_namespace() {
-        let company = Uuid::parse_str("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa").unwrap();
-        assert_eq!(
-            credential_env_var(Some(company), "GITHUB_TOKEN"),
-            "COMPANY_AAAAAAAAAAAA4AAA8AAAAAAAAAAAAAAA_GITHUB_TOKEN",
-            "a company naming GITHUB_TOKEN must not receive the host's GITHUB_TOKEN"
-        );
-        let other = Uuid::parse_str("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb").unwrap();
-        assert_ne!(
-            credential_env_var(Some(company), "ACME_TOKEN"),
-            credential_env_var(Some(other), "ACME_TOKEN"),
-            "two companies with the same reference read different variables"
-        );
-        assert_eq!(credential_env_var(None, "GITHUB_TOKEN"), "GITHUB_TOKEN");
     }
 
     #[test]

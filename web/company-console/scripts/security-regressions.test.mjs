@@ -84,6 +84,17 @@ test("privileged company proxy keeps the destination inside its route prefix", (
   assert.match(read("app/api/company/[[...path]]/route.ts"), /buildScopedUpstreamUrl/);
 });
 
+test("company proxy refuses bearer-only mutations without an authenticated session", () => {
+  const companyProxy = read("app/api/company/[[...path]]/route.ts");
+  assert.match(companyProxy, /!safeHeaders\.has\("x-hsm-principal-token"\)/);
+  assert.match(companyProxy, /req\.method !== "GET"/);
+  assert.match(companyProxy, /req\.method !== "HEAD"/);
+  assert.match(
+    companyProxy,
+    /an authenticated company session is required for this operation/,
+  );
+});
+
 test("workspace family children activate their collapsed primary parent", () => {
   for (const path of ["/workspace/issues", "/workspace/my-work", "/workspace/approvals", "/workspace/beads/abc"]) {
     assert.equal(workspaceNavActive(path, "/workspace/issues"), true, path);

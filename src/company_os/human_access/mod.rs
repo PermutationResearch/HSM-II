@@ -6,16 +6,16 @@
 //! principal credentials.  Browser JavaScript never receives those credentials.
 
 use axum::{
+    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use chrono::Utc;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -89,6 +89,19 @@ struct InvitationCreateBody {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct CliGrantBody {
     idempotency_key: Uuid,
+    exchange: CliGrantExchange,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum CliGrantExchange {
+    Device {
+        user_code: String,
+    },
+    Browser {
+        code_challenge: String,
+        state: String,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -617,8 +630,18 @@ async fn exchange_principal(
     })))
 }
 
-fn cli_grant_proof_body(idempotency_key: &str) -> String {
-    canonical_proof_body("hsm.company_os.cli_grant.v2", &[idempotency_key])
+fn cli_grant_proof_body(idempotency_key: &str, exchange: &CliGrantExchange) -> String {
+    let (kind, reference, challenge, state) = match exchange {
+        CliGrantExchange::Device { user_code } => ("device", user_code.as_str(), "", ""),
+        CliGrantExchange::Browser {
+            code_challenge,
+            state,
+        } => ("browser", "", code_challenge.as_str(), state.as_str()),
+    };
+    canonical_proof_body(
+        "hsm.company_os.cli_grant.v3",
+        &[idempotency_key, kind, reference, challenge, state],
+    )
 }
 
 /// Stable `grant_failed` refusal. The database error is logged under a request
@@ -639,6 +662,29 @@ fn cli_grant_failed(
     )
 }
 
+fn stored_cli_grant_response(
+    row: &sqlx::postgres::PgRow,
+    replayed: bool,
+    authorization_code: Option<String>,
+) -> Json<Value> {
+    let mut body = json!({
+        "ok": true,
+        "company_id": row.get::<Uuid, _>("company_id"),
+        "company_slug": row.get::<String, _>("company_slug"),
+        "principal": row.get::<String, _>("principal"),
+        "session_id": row.get::<Uuid, _>("session_id"),
+        "scopes": row.get::<Vec<String>, _>("scopes"),
+        "refresh_expires_at": row.get::<String, _>("refresh_expires_at"),
+        "receipt_id": row.get::<Uuid, _>("grant_receipt_id"),
+        "replaced_sessions": row.get::<i32, _>("replaced_sessions"),
+        "replayed": replayed,
+    });
+    if let Some(code) = authorization_code {
+        body["authorization_code"] = json!(code);
+    }
+    Json(body)
+}
+
 fn cli_grant_issue_error(db: sqlx::Error) -> (StatusCode, Json<Value>) {
     match db
         .as_database_error()
@@ -654,6 +700,11 @@ fn cli_grant_issue_error(db: sqlx::Error) -> (StatusCode, Json<Value>) {
             StatusCode::CONFLICT,
             "idempotency_key_conflict",
             "This idempotency key was already used from a different device",
+        ),
+        Some("23505") => error(
+            StatusCode::CONFLICT,
+            "conflict_retry",
+            "This CLI authorization request is already being recorded",
         ),
         // Unreachable while the handler holds its row locks; kept as a
         // refusal rather than a failure if the routine's own re-check fires.
@@ -700,17 +751,48 @@ async fn issue_cli_grant(
             "Company OS CLI sessions always receive the fixed CLI scopes",
         ));
     }
-    let body: CliGrantBody = serde_json::from_value(parsed).map_err(|_| {
+    let mut body: CliGrantBody = serde_json::from_value(parsed).map_err(|_| {
         error(
             StatusCode::BAD_REQUEST,
             "invalid_request",
             "A JSON body with idempotencyKey is required",
         )
     })?;
+    match &mut body.exchange {
+        CliGrantExchange::Device { user_code } => {
+            *user_code = super::cli_auth::normalize_user_code(user_code).ok_or_else(|| {
+                error(
+                    StatusCode::BAD_REQUEST,
+                    "device_code_invalid",
+                    "The CLI device code is invalid or expired",
+                )
+            })?;
+        }
+        CliGrantExchange::Browser {
+            code_challenge,
+            state,
+        } => {
+            if code_challenge.len() != 43
+                || !code_challenge
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+                || !(32..=128).contains(&state.len())
+                || !state
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+            {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "A valid CLI PKCE challenge and state are required",
+                ));
+            }
+        }
+    }
     verify_company(pool, company_id).await?;
     let idempotency_key = body.idempotency_key.to_string();
     let path = format!("/api/company/companies/{company_id}/human-access/cli-grants");
-    let proof_body = cli_grant_proof_body(&idempotency_key);
+    let proof_body = cli_grant_proof_body(&idempotency_key, &body.exchange);
     let mut tx = pool
         .begin()
         .await
@@ -773,6 +855,135 @@ async fn issue_cli_grant(
         .execute(&mut *tx)
         .await
         .map_err(|db| cli_grant_failed("tenant context", db))?;
+
+    sqlx::query("DELETE FROM host_cli_auth_exchanges WHERE expires_at<=clock_timestamp()")
+        .execute(&mut *tx)
+        .await
+        .map_err(|db| cli_grant_failed("exchange cleanup", db))?;
+
+    let (exchange_id, authorization_code) = match &body.exchange {
+        CliGrantExchange::Device { user_code } => {
+            let existing = sqlx::query(
+                r#"SELECT * FROM host_cli_auth_exchanges
+                    WHERE user_code_hash=$1 AND exchange_kind='device'
+                    FOR UPDATE"#,
+            )
+            .bind(hash_principal_token(user_code))
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|db| cli_grant_failed("device exchange lookup", db))?
+            .filter(|row| row.get::<chrono::DateTime<Utc>, _>("expires_at") > Utc::now());
+            let Some(existing) = existing else {
+                return Err(error(
+                    StatusCode::GONE,
+                    "device_code_expired",
+                    "This CLI device request is invalid or expired",
+                ));
+            };
+            let exchange_id = existing.get::<Uuid, _>("id");
+            if existing.get::<String, _>("exchange_state") == "approved" {
+                if existing.get::<Uuid, _>("company_id") != company_id
+                    || existing.get::<Uuid, _>("device_authorization_id") != authorization_id
+                {
+                    return Err(error(
+                        StatusCode::CONFLICT,
+                        "device_code_already_approved",
+                        "This CLI device request has already been approved",
+                    ));
+                }
+                tx.commit()
+                    .await
+                    .map_err(|db| cli_grant_failed("device exchange replay commit", db))?;
+                return Ok((
+                    StatusCode::CREATED,
+                    stored_cli_grant_response(&existing, true, None),
+                ));
+            }
+            (exchange_id, None)
+        }
+        CliGrantExchange::Browser {
+            code_challenge,
+            state,
+        } => {
+            let state_hash = hash_principal_token(state);
+            let existing = sqlx::query(
+                r#"SELECT * FROM host_cli_auth_exchanges
+                    WHERE exchange_kind='browser' AND device_authorization_id=$1
+                      AND state_hash=$2
+                    FOR UPDATE"#,
+            )
+            .bind(authorization_id)
+            .bind(&state_hash)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|db| cli_grant_failed("browser exchange lookup", db))?;
+            if let Some(existing) = existing {
+                if existing.get::<String, _>("code_challenge") != *code_challenge
+                    || existing.get::<Uuid, _>("company_id") != company_id
+                    || existing.get::<chrono::DateTime<Utc>, _>("expires_at") <= Utc::now()
+                {
+                    return Err(error(
+                        StatusCode::CONFLICT,
+                        "authorization_request_conflict",
+                        "This CLI authorization request has already been used",
+                    ));
+                }
+                let exchange_id = existing.get::<Uuid, _>("id");
+                let code_envelope = existing.get::<String, _>("browser_code_envelope");
+                let code = super::cli_auth::decrypt_exchange_payload(
+                    exchange_id,
+                    "browser-code",
+                    &code_envelope,
+                )
+                .map_err(|db| cli_grant_failed("browser code decrypt", db))?;
+                tx.commit()
+                    .await
+                    .map_err(|db| cli_grant_failed("browser exchange replay commit", db))?;
+                return Ok((
+                    StatusCode::CREATED,
+                    stored_cli_grant_response(&existing, true, Some(code)),
+                ));
+            }
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtext('hsm.host_cli_auth_exchanges'),hashtext('capacity'))")
+                .execute(&mut *tx)
+                .await
+                .map_err(|db| cli_grant_failed("browser exchange capacity lock", db))?;
+            let live_exchanges: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM host_cli_auth_exchanges WHERE expires_at>clock_timestamp()",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|db| cli_grant_failed("browser exchange capacity", db))?;
+            if live_exchanges >= super::cli_auth::MAX_PENDING_EXCHANGES {
+                return Err(error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "authorization_requests_full",
+                    "Company OS CLI authorization is temporarily at capacity",
+                ));
+            }
+            (
+                Uuid::new_v4(),
+                Some(super::cli_auth::new_authorization_code()),
+            )
+        }
+    };
+
+    let idempotency_reused: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(SELECT 1 FROM host_cli_auth_exchanges
+              WHERE device_authorization_id=$1 AND grant_idempotency_key=$2)"#,
+    )
+    .bind(authorization_id)
+    .bind(body.idempotency_key)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|db| cli_grant_failed("exchange idempotency lookup", db))?;
+    if idempotency_reused {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "idempotency_key_conflict",
+            "This idempotency key belongs to another CLI authorization request",
+        ));
+    }
 
     let agent_name = format!(
         "companyos-cli-{}",
@@ -841,28 +1052,133 @@ async fn issue_cli_grant(
     .fetch_one(&mut *tx)
     .await
     .map_err(|db| cli_grant_failed("receipt", db))?;
+    let Some(refresh_expires_at_value) = refresh_expires_at.as_deref() else {
+        return Err(cli_grant_failed(
+            "refresh expiry",
+            "issued CLI refresh credential has no expiry",
+        ));
+    };
+    let grant_payload = json!({
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "refresh_expires_at": refresh_expires_at_value,
+        "session_id": agent_id,
+        "company_id": company_id,
+        "company_slug": company_slug,
+        "principal": agent_name,
+        "scopes": scopes,
+    })
+    .to_string();
+    let grant_envelope =
+        super::cli_auth::encrypt_exchange_payload(exchange_id, "grant", &grant_payload)
+            .map_err(|db| cli_grant_failed("grant response encryption", db))?;
+    let mut stored_scopes = scopes.clone();
+    stored_scopes.sort();
+    match (&body.exchange, authorization_code.as_deref()) {
+        (CliGrantExchange::Device { .. }, None) => {
+            let updated = sqlx::query(
+                r#"UPDATE host_cli_auth_exchanges
+                      SET exchange_state='approved',company_id=$2,
+                          device_authorization_id=$3,grant_idempotency_key=$4,
+                          session_id=$5,company_slug=$6,principal=$7,
+                          grant_receipt_id=$8,refresh_expires_at=$9,
+                          replaced_sessions=$10,grant_envelope=$11
+                    WHERE id=$1 AND exchange_state='pending'
+                      AND expires_at>clock_timestamp()"#,
+            )
+            .bind(exchange_id)
+            .bind(company_id)
+            .bind(authorization_id)
+            .bind(body.idempotency_key)
+            .bind(agent_id)
+            .bind(&company_slug)
+            .bind(&agent_name)
+            .bind(receipt_id)
+            .bind(refresh_expires_at_value)
+            .bind(replaced_sessions)
+            .bind(grant_envelope)
+            .execute(&mut *tx)
+            .await
+            .map_err(|db| cli_grant_failed("device exchange approve", db))?;
+            if updated.rows_affected() != 1 {
+                return Err(error(
+                    StatusCode::GONE,
+                    "device_code_expired",
+                    "This CLI device request expired before approval completed",
+                ));
+            }
+        }
+        (
+            CliGrantExchange::Browser {
+                code_challenge,
+                state,
+            },
+            Some(authorization_code),
+        ) => {
+            let code_envelope = super::cli_auth::encrypt_exchange_payload(
+                exchange_id,
+                "browser-code",
+                authorization_code,
+            )
+            .map_err(|db| cli_grant_failed("browser code encryption", db))?;
+            sqlx::query(
+                r#"INSERT INTO host_cli_auth_exchanges(
+                       id,client_id,exchange_kind,exchange_state,browser_code_hash,
+                       browser_code_envelope,code_challenge,state_hash,scopes,company_id,
+                       device_authorization_id,grant_idempotency_key,session_id,company_slug,
+                       principal,grant_receipt_id,refresh_expires_at,replaced_sessions,
+                       grant_envelope,expires_at)
+                   VALUES($1,'companyos-cli','browser','approved',$2,$3,$4,$5,$6,$7,$8,$9,
+                          $10,$11,$12,$13,$14,$15,$16,
+                          clock_timestamp()+make_interval(mins=>$17))"#,
+            )
+            .bind(exchange_id)
+            .bind(hash_principal_token(authorization_code))
+            .bind(code_envelope)
+            .bind(code_challenge)
+            .bind(hash_principal_token(state))
+            .bind(&stored_scopes)
+            .bind(company_id)
+            .bind(authorization_id)
+            .bind(body.idempotency_key)
+            .bind(agent_id)
+            .bind(&company_slug)
+            .bind(&agent_name)
+            .bind(receipt_id)
+            .bind(refresh_expires_at_value)
+            .bind(replaced_sessions)
+            .bind(grant_envelope)
+            .bind(super::cli_auth::BROWSER_CODE_TTL_MINUTES)
+            .execute(&mut *tx)
+            .await
+            .map_err(|db| cli_grant_issue_error(db))?;
+        }
+        _ => {
+            return Err(cli_grant_failed(
+                "exchange shape",
+                "CLI authorization exchange changed during grant issuance",
+            ));
+        }
+    }
     tx.commit()
         .await
         .map_err(|db| cli_grant_failed("commit", db))?;
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({
-            "ok": true,
-            "company_id": company_id,
-            "company_slug": company_slug,
-            "principal": agent_name,
-            "session_id": agent_id,
-            "granted_by": grantor,
-            "scopes": scopes,
-            "access_token": access_token,
-            "refresh_token": refresh_token,
-            "refresh_expires_at": refresh_expires_at,
-            "receipt_id": receipt_id,
-            "original_receipt_id": original_receipt_id,
-            "replaced_sessions": replaced_sessions,
-            "replayed": replayed,
-        })),
-    ))
+    let mut response = json!({
+        "ok": true,
+        "company_id": company_id,
+        "company_slug": company_slug,
+        "principal": agent_name,
+        "session_id": agent_id,
+        "scopes": scopes,
+        "refresh_expires_at": refresh_expires_at_value,
+        "receipt_id": receipt_id,
+        "replaced_sessions": replaced_sessions,
+        "replayed": replayed,
+    });
+    if let Some(code) = authorization_code {
+        response["authorization_code"] = json!(code);
+    }
+    Ok((StatusCode::CREATED, Json(response)))
 }
 
 /// Reason codes the Console proxy may ledger for a refused forward. A closed
@@ -1082,7 +1398,7 @@ async fn adopt_owner_device(
             "device",
             device.device_id.to_string(),
             refusal.0,
-            &refusal.1 .0,
+            &refusal.1.0,
         )
         .await;
         return Err(refusal);
@@ -1271,7 +1587,7 @@ async fn record_admin_refusal(
         tracing::warn!(%company_id, %db, "human access admin refusal rollback failed");
     }
     if refusal.0.is_client_error() {
-        let actor = refusal.1 .0["verified_principal"]
+        let actor = refusal.1.0["verified_principal"]
             .as_str()
             .unwrap_or("unknown");
         super::http_worker::record_governance_refusal(
@@ -1282,7 +1598,7 @@ async fn record_admin_refusal(
             subject_type,
             subject_id,
             refusal.0,
-            &refusal.1 .0,
+            &refusal.1.0,
         )
         .await;
     }
@@ -1385,7 +1701,7 @@ async fn create_invitation(
                 company_id.to_string(),
                 refusal,
             )
-            .await)
+            .await);
         }
     };
     let code = mint_principal_token().replacen("hsmp_", "hsmi_", 1);
@@ -1435,7 +1751,7 @@ async fn decide_access_request(
                 request_id.to_string(),
                 refusal,
             )
-            .await)
+            .await);
         }
     };
     let request=sqlx::query("SELECT human_identity_id,device_id,requested_role FROM company_access_requests WHERE id=$1 AND company_id=$2 AND status='pending' FOR UPDATE")
@@ -1600,6 +1916,245 @@ mod tests {
                 json!({"code":code,"idempotencyKey":idempotency_key}).to_string(),
             ))
             .unwrap()
+    }
+
+    fn cli_grant_request(
+        device: &TestDevice,
+        company_id: Uuid,
+        idempotency_key: Uuid,
+        exchange: CliGrantExchange,
+    ) -> Request<Body> {
+        let idempotency_key_text = idempotency_key.to_string();
+        let proof_body = cli_grant_proof_body(&idempotency_key_text, &exchange);
+        let timestamp = Utc::now().timestamp();
+        let nonce = Uuid::new_v4();
+        let path = format!("/api/company/companies/{company_id}/human-access/cli-grants");
+        let canonical = canonical_device_proof(
+            device.device_id,
+            timestamp,
+            nonce,
+            "POST",
+            &path,
+            &body_digest(proof_body.as_bytes()),
+        );
+        let signature = device.signing_key.sign(canonical.as_bytes());
+        let exchange = match exchange {
+            CliGrantExchange::Device { user_code } => {
+                json!({ "kind": "device", "user_code": user_code })
+            }
+            CliGrantExchange::Browser {
+                code_challenge,
+                state,
+            } => json!({
+                "kind": "browser",
+                "code_challenge": code_challenge,
+                "state": state,
+            }),
+        };
+        Request::builder()
+            .method("POST")
+            .uri(&path)
+            .header("content-type", "application/json")
+            .header(DEVICE_ID_HEADER, device.device_id.to_string())
+            .header(DEVICE_TIME_HEADER, timestamp.to_string())
+            .header(DEVICE_NONCE_HEADER, nonce.to_string())
+            .header(DEVICE_SIGNATURE_HEADER, BASE64.encode(signature.to_bytes()))
+            .body(Body::from(
+                json!({ "idempotencyKey": idempotency_key, "exchange": exchange }).to_string(),
+            ))
+            .unwrap()
+    }
+
+    struct SavedCredentialEnvironment(Vec<(&'static str, Option<String>)>);
+
+    impl SavedCredentialEnvironment {
+        fn set(values: &[(&'static str, &'static str)]) -> Self {
+            let saved = values
+                .iter()
+                .map(|(name, _)| (*name, std::env::var(name).ok()))
+                .collect();
+            for (name, value) in values {
+                std::env::set_var(name, value);
+            }
+            Self(saved)
+        }
+    }
+
+    impl Drop for SavedCredentialEnvironment {
+        fn drop(&mut self) {
+            for (name, value) in &self.0 {
+                if let Some(value) = value {
+                    std::env::set_var(name, value);
+                } else {
+                    std::env::remove_var(name);
+                }
+            }
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn cli_grant_replay_recovers_encrypted_code_without_issuing_another_session(
+        pool: sqlx::PgPool,
+    ) {
+        let _credential_lock = super::super::credential_env_lock().await;
+        let _credential_environment = SavedCredentialEnvironment::set(&[
+            (
+                "HSM_COMPANY_CREDENTIALS_KEY",
+                "4444444444444444444444444444444444444444444444444444444444444444",
+            ),
+            ("HSM_COMPANY_CREDENTIALS_KEY_ID", "cli-grant-exchange-test"),
+        ]);
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('cli-grant-exchange-test','CLI Grant Exchange Test') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed CLI exchange company");
+        let device = seed_test_device(&pool, None, false).await;
+        let approving_principal = Uuid::new_v4();
+        let membership_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_human_memberships(
+                   company_id,human_identity_id,role,approved_by_principal_kind,approved_by_principal_id)
+               VALUES($1,$2,'owner','company_agent',$3) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(device.human_identity_id)
+        .bind(approving_principal)
+        .fetch_one(&pool)
+        .await
+        .expect("seed owner membership");
+        let authorization_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_device_authorizations(
+                   company_id,membership_id,device_id,approved_by_principal_kind,
+                   approved_by_principal_id,approval_source,expires_at)
+               VALUES($1,$2,$3,'company_agent',$4,'owner_approval',clock_timestamp()+INTERVAL '30 days')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(membership_id)
+        .bind(device.device_id)
+        .bind(approving_principal)
+        .fetch_one(&pool)
+        .await
+        .expect("seed owner device authorization");
+
+        let state = ConsoleState::new("/tmp/cli-grant-exchange-test".into(), Some(pool.clone()));
+        let app = super::super::cli_auth::router()
+            .merge(router())
+            .with_state(state);
+        let idempotency_key = Uuid::new_v4();
+        let state_value = "s".repeat(40);
+        let verifier = "v".repeat(43);
+        let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(Sha256::digest(verifier.as_bytes()));
+        let exchange = CliGrantExchange::Browser {
+            code_challenge: challenge.clone(),
+            state: state_value,
+        };
+        let first = app
+            .clone()
+            .oneshot(cli_grant_request(
+                &device,
+                company_id,
+                idempotency_key,
+                exchange.clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(first.status(), StatusCode::CREATED);
+        let first_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(first.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(first_body["authorization_code"].as_str().is_some());
+        assert!(first_body["receipt_id"].as_str().is_some());
+        assert!(first_body.get("access_token").is_none());
+        assert!(first_body.get("refresh_token").is_none());
+        assert_eq!(first_body["replayed"], false);
+        assert_eq!(first_body["session_id"].as_str().is_some(), true);
+        let code = first_body["authorization_code"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let replay = app
+            .clone()
+            .oneshot(cli_grant_request(
+                &device,
+                company_id,
+                idempotency_key,
+                exchange,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), StatusCode::CREATED);
+        let replay_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(replay.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(replay_body["authorization_code"], code);
+        assert_eq!(replay_body["replayed"], true);
+        assert_eq!(replay_body["session_id"], first_body["session_id"]);
+
+        let credential_exchange = json!({
+            "client_id": "companyos-cli",
+            "grant_type": "authorization_code",
+            "code": code,
+            "code_verifier": verifier,
+        })
+        .to_string();
+        let exchange_request = || {
+            Request::builder()
+                .method("POST")
+                .uri("/api/company/cli-auth/token-exchange")
+                .header("content-type", "application/json")
+                .body(Body::from(credential_exchange.clone()))
+                .unwrap()
+        };
+        let first_token_response = app.clone().oneshot(exchange_request()).await.unwrap();
+        assert_eq!(first_token_response.status(), StatusCode::OK);
+        let first_tokens: Value = serde_json::from_slice(
+            &axum::body::to_bytes(first_token_response.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let new_host = ConsoleState::new(
+            "/tmp/cli-grant-exchange-restarted-host".into(),
+            Some(pool.clone()),
+        );
+        let restarted_app = super::super::cli_auth::router()
+            .merge(router())
+            .with_state(new_host);
+        let retry_response = restarted_app.oneshot(exchange_request()).await.unwrap();
+        assert_eq!(retry_response.status(), StatusCode::OK);
+        let retry_tokens: Value = serde_json::from_slice(
+            &axum::body::to_bytes(retry_response.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(retry_tokens["access_token"], first_tokens["access_token"]);
+        assert_eq!(retry_tokens["refresh_token"], first_tokens["refresh_token"]);
+
+        let counts: (i64, i64, bool, bool, Uuid) = sqlx::query_as(
+            r#"SELECT
+                   (SELECT count(*) FROM company_agents WHERE company_id=$1 AND adapter_type='companyos-cli'),
+                   (SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='human_cli_session_granted'),
+                   (SELECT grant_envelope LIKE 'enc:v2:%' FROM host_cli_auth_exchanges WHERE browser_code_hash=$2),
+                   (SELECT browser_code_envelope LIKE 'enc:v2:%' FROM host_cli_auth_exchanges WHERE browser_code_hash=$2),
+                   (SELECT device_authorization_id FROM host_cli_auth_exchanges WHERE browser_code_hash=$2)"#,
+        )
+        .bind(company_id)
+        .bind(hash_principal_token(&code))
+        .fetch_one(&pool)
+        .await
+        .expect("inspect the durable grant and exchange");
+        assert_eq!(counts, (1, 1, true, true, authorization_id));
     }
 
     #[test]

@@ -4,16 +4,16 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path as AxumPath, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use chrono::{DateTime, Duration, Utc};
-use hsm_core::dialogue_event::{DialogueEvent, DialogueEventId, DialogueEventPayload};
 use hsm_core::CompanyId;
+use hsm_core::dialogue_event::{DialogueEvent, DialogueEventId, DialogueEventPayload};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -22,8 +22,8 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::dialogue_api::{
-    company_sessions_root, lock_dialogue_sessions, open_scoped_store, safe_session_id, store_dir,
-    ApiError,
+    ApiError, company_sessions_root, lock_dialogue_sessions, open_scoped_store, safe_session_id,
+    store_dir,
 };
 use super::dialogue_store::DialogueStore;
 use super::http_api::VerifiedMutationAdmission;
@@ -880,7 +880,7 @@ fn commit_filesystem(root: &Path, row: &ContinuationRow) -> Result<String, Strin
     let target_dir = store_dir(root, &row.target_session_id);
     let mut source =
         open_scoped_store(root, &row.source_session_id, row.company_id).map_err(|error| {
-            error.1 .0["error"]
+            error.1.0["error"]
                 .as_str()
                 .unwrap_or("source open failed")
                 .to_string()
@@ -890,8 +890,10 @@ fn commit_filesystem(root: &Path, row: &ContinuationRow) -> Result<String, Strin
     match classify_recovery(source_match, target_match) {
         RecoveryAction::AppendAndFork => {
             append_compaction(row, &mut source)?;
-            let fork = source.fork_to(&target_dir, DialogueEventId(row.compaction_event_id));
-            if let Err(error) = fork {
+            let fork_result = source
+                .fork_to(&target_dir, DialogueEventId(row.compaction_event_id))
+                .map(drop);
+            if let Err(error) = fork_result {
                 if observe_target(row, &source_dir, &target_dir)? != TargetMatch::Exact {
                     return Err(format!("fork target outcome is ambiguous: {error}"));
                 }
@@ -899,8 +901,10 @@ fn commit_filesystem(root: &Path, row: &ContinuationRow) -> Result<String, Strin
             target_chain_head(&target_dir)
         }
         RecoveryAction::Fork => {
-            let fork = source.fork_to(&target_dir, DialogueEventId(row.compaction_event_id));
-            if let Err(error) = fork {
+            let fork_result = source
+                .fork_to(&target_dir, DialogueEventId(row.compaction_event_id))
+                .map(drop);
+            if let Err(error) = fork_result {
                 if observe_target(row, &source_dir, &target_dir)? != TargetMatch::Exact {
                     return Err(format!("fork target outcome is ambiguous: {error}"));
                 }
@@ -1262,6 +1266,7 @@ mod tests {
             TargetMatch::Exact
         );
 
+        drop(source);
         let retry_head = commit_filesystem(temp.path(), &row).expect("fork-complete recovery");
         assert_eq!(retry_head, first_head);
 
@@ -1270,6 +1275,7 @@ mod tests {
         let mut source =
             DialogueStore::open(&store_dir(second_temp.path(), "source")).expect("source");
         append_compaction(&second, &mut source).expect("append only");
+        drop(source);
         assert!(commit_filesystem(second_temp.path(), &second).is_ok());
     }
 

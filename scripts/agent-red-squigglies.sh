@@ -175,7 +175,7 @@ for f in "${CHANGED_FILES[@]}"; do
   if [[ "$f" =~ ^src/.*\.rs$ || "$f" =~ ^web/company-console/app/.*\.(ts|tsx|mjs|js)$ ]]; then
     SOURCE_CHANGED=1
   fi
-  if [[ "$f" =~ (^|/)(test|tests)/ || "$f" =~ (\.test\.|_test\.rs$) || "$f" =~ ^web/company-console/scripts/.*\.test\.mjs$ ]]; then
+  if [[ "$f" =~ (^|/)(test|tests)(/|\.rs$) || "$f" =~ (\.test\.|_test\.rs$) || "$f" =~ ^web/company-console/scripts/.*\.test\.mjs$ ]]; then
     TEST_CHANGED=1
   fi
 done

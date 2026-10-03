@@ -187,12 +187,15 @@ Node 24's native TypeScript stripping and a temporary resolver because this
 checkout has no installed `tsx` or `typescript`. Package typecheck was not run
 because `tsc` is unavailable. The provider-broker harness now creates real
 signed expired and fresh run grants; the full suite passed with the expired
-grant rejected before OMP launch and the fresh grant launching OMP. The new
-expired-grant assertion was confirmed red when the verifier's expiry predicate
-was temporarily removed, then the original production check was restored. The
-broker suite reported `company-os-provider-broker tests passed`; disk stayed
-above 5 GiB. R7 remains open pending configuration-precedence proof and
-local/remote daily-driver qualification.
+grant rejected before the temporary test executable named `omp` was invoked,
+and the fresh grant reaching that same stub. This proves the broker's signed-
+grant gate and handoff to its configured executable only; it does not prove
+that real OMP started or was qualified. The new expired-grant assertion was
+confirmed red when the verifier's expiry predicate was temporarily removed,
+then the original production check was restored. The broker suite reported
+`company-os-provider-broker tests passed`; disk stayed above 5 GiB. R7 remains
+open pending configuration-precedence proof and local/remote daily-driver
+qualification.
 
 R10's release-candidate page now follows `supported-capabilities.json`: it
 states NO-SHIP / `releaseGate=blocked`, limits the preview target to the
@@ -204,3 +207,23 @@ bypassing the release-test guard. R10 remains open for ownership hotspots and
 final gate qualification. `git diff --check`, capability-ledger JSON parsing,
 and `bash scripts/agent-red-squigglies.sh` passed. The shared-tree doctor
 reported **0 fatal / 6 warnings**, all untracked migrations.
+
+### Continuation evidence — R4 behavioral regressions — 2026-10-02
+
+Added SQLx regressions for stale token revocation before state-first
+prepare/settle, workflow admit-next, and approval decision; and for
+governance-receipt failure rolling back successful state-first prepare/settle,
+workflow frame admission, and workflow approval decision. The workflow
+receipt-failure tests also retry after removing the injected failure and assert
+exactly one committed receipt.
+The tests are present but remain uncompiled and unrun: the first
+`cargo check --lib --tests --locked` attempt could not start because `sccache`
+was denied by the sandbox; retrying with `RUSTC_WRAPPER=` reached the root
+crate, then was interrupted when free space fell to 889 MiB. No database URL
+is configured, so the SQLx behavioral tests could not run in this session.
+`git diff --check` passed. The warning-only agent drift guard emitted one
+source-without-test warning because its matcher recognized `tests/` directories
+and `_test.rs` files but not `tests.rs`. The matcher now recognizes `tests.rs`;
+the focused rerun passes. Shared-tree doctor reported **0 fatal / 4 warnings**,
+all untracked migrations. R4 remains open until the Rust tests compile and run
+against PostgreSQL; release remains **NO-SHIP**.

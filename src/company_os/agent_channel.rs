@@ -16,14 +16,14 @@
 //! cannot be forged from outside.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
@@ -31,7 +31,7 @@ use crate::console::ConsoleState;
 
 use super::no_db;
 use super::work_package_governance::{
-    redact_text, resolve_admin_principal_tx, resolve_principal_tx, SCOPE_TASKS,
+    SCOPE_TASKS, redact_text, resolve_admin_principal_tx, resolve_principal_tx,
 };
 
 pub const SEND_RECEIPT_ACTION: &str = "authored_channel_send";
@@ -2188,7 +2188,7 @@ async fn record_moderation_authority_refusal(
         tracing::warn!(%company_id, %error, "channel moderation refusal rollback failed");
     }
     if refusal.0.is_client_error() {
-        let actor = refusal.1 .0["verified_actor"].as_str().unwrap_or("unknown");
+        let actor = refusal.1.0["verified_actor"].as_str().unwrap_or("unknown");
         super::http_worker::record_governance_refusal(
             st,
             company_id,
@@ -2197,7 +2197,7 @@ async fn record_moderation_authority_refusal(
             subject_type,
             subject_id,
             refusal.0,
-            &refusal.1 .0,
+            &refusal.1.0,
         )
         .await;
     }
@@ -2433,7 +2433,7 @@ async fn post_member(
             "agent_channel",
             channel_id.to_string(),
             refusal.0,
-            &refusal.1 .0,
+            &refusal.1.0,
         )
         .await;
         return Err(refusal);
@@ -2705,7 +2705,7 @@ async fn post_moderation(
                 message_id.to_string(),
                 refusal,
             )
-            .await)
+            .await);
         }
     };
     let event = append_moderation_event_tx(
@@ -3360,9 +3360,11 @@ mod tests {
             .await
             .expect("list bounded channels");
         assert_eq!(bounded.len(), 2);
-        assert!(bounded
-            .iter()
-            .all(|channel| channel.company_id == company_a));
+        assert!(
+            bounded
+                .iter()
+                .all(|channel| channel.company_id == company_a)
+        );
         assert!(bounded[0].created_at >= bounded[1].created_at);
 
         let clamped = list_channels(&pool, company_a, 0)
@@ -3477,18 +3479,20 @@ mod tests {
             visible.iter().map(|c| c.id).collect::<Vec<_>>(),
             vec![thread.id]
         );
-        assert!(send_message(
-            &pool,
-            company_id,
-            direct.id,
-            "charlie",
-            "forged",
-            "no",
-            json!([]),
-            &EnvelopeScope::default()
-        )
-        .await
-        .is_err());
+        assert!(
+            send_message(
+                &pool,
+                company_id,
+                direct.id,
+                "charlie",
+                "forged",
+                "no",
+                json!([]),
+                &EnvelopeScope::default()
+            )
+            .await
+            .is_err()
+        );
         assert!(
             read_since_for_principal(&pool, company_id, named.id, "charlie", -1, 10)
                 .await
@@ -3514,17 +3518,21 @@ mod tests {
                 .len(),
             1
         );
-        assert!(acknowledge(&pool, company_id, message.id, "charlie")
-            .await
-            .is_err());
-        assert!(acknowledge(&pool, company_id, message.id, "bob")
-            .await
-            .unwrap());
+        assert!(
+            acknowledge(&pool, company_id, message.id, "charlie")
+                .await
+                .is_err()
+        );
+        assert!(
+            acknowledge(&pool, company_id, message.id, "bob")
+                .await
+                .unwrap()
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
     async fn membership_http_is_authenticated_authorized_and_receipt_backed(pool: PgPool) {
-        use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
+        use super::super::work_package_governance::{PRINCIPAL_TOKEN_HEADER, hash_principal_token};
 
         let company_id = company(&pool).await;
         let channel = ensure_channel(
@@ -3714,7 +3722,7 @@ mod tests {
     /// owner/admin clause — which the guard must refuse.
     #[sqlx::test(migrations = "./migrations")]
     async fn a_model_backed_admin_cannot_add_a_channel_member(pool: PgPool) {
-        use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
+        use super::super::work_package_governance::{PRINCIPAL_TOKEN_HEADER, hash_principal_token};
 
         let company_id = company(&pool).await;
         let channel = ensure_channel(
@@ -4426,12 +4434,16 @@ mod tests {
         assert_eq!(overdue[0]["message_id"], json!(m.id));
 
         // Ack once, then again (idempotent).
-        assert!(acknowledge(&pool, company_id, m.id, "bob")
-            .await
-            .expect("ack"));
-        assert!(!acknowledge(&pool, company_id, m.id, "bob")
-            .await
-            .expect("re-ack"));
+        assert!(
+            acknowledge(&pool, company_id, m.id, "bob")
+                .await
+                .expect("ack")
+        );
+        assert!(
+            !acknowledge(&pool, company_id, m.id, "bob")
+                .await
+                .expect("re-ack")
+        );
         assert_eq!(
             receipt_count(&pool, company_id, ACK_RECEIPT_ACTION).await,
             1
@@ -4687,10 +4699,12 @@ mod tests {
         assert_eq!(hidden.action, "hide");
         assert_eq!(hidden.sequence, 0);
         assert!(hidden.receipt_id.is_some());
-        assert!(read_since(&pool, company_id, channel.id, -1, 10)
-            .await
-            .expect("read hidden")
-            .is_empty());
+        assert!(
+            read_since(&pool, company_id, channel.id, -1, 10)
+                .await
+                .expect("read hidden")
+                .is_empty()
+        );
 
         let restored = moderate_message(
             &pool,
@@ -4724,10 +4738,12 @@ mod tests {
         .await
         .expect("expire");
         assert_eq!(expired.sequence, 2);
-        assert!(read_since(&pool, company_id, channel.id, -1, 10)
-            .await
-            .expect("read expired")
-            .is_empty());
+        assert!(
+            read_since(&pool, company_id, channel.id, -1, 10)
+                .await
+                .expect("read expired")
+                .is_empty()
+        );
         let mut tx = pool.begin().await.expect("moderation ledger transaction");
         let ledger = list_active_moderation_tx(&mut tx, company_id, channel.id, 100)
             .await
@@ -4873,7 +4889,7 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn moderation_http_requires_authenticated_admin_principal(pool: PgPool) {
-        use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
+        use super::super::work_package_governance::{PRINCIPAL_TOKEN_HEADER, hash_principal_token};
 
         let company_id = company(&pool).await;
         let channel = ensure_channel(
@@ -5049,7 +5065,7 @@ mod tests {
     /// and worker cases above.
     #[sqlx::test(migrations = "./migrations")]
     async fn a_model_backed_admin_cannot_read_the_moderation_ledger(pool: PgPool) {
-        use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
+        use super::super::work_package_governance::{PRINCIPAL_TOKEN_HEADER, hash_principal_token};
 
         let company_id = company(&pool).await;
         let channel = ensure_channel(
@@ -5465,26 +5481,30 @@ mod tests {
         let channel = ensure_channel(&pool, company_id, &ChannelSpec::Named("c".into()), "alice")
             .await
             .expect("channel");
-        assert!(add_named_channel_member_of_kind(
-            &pool,
-            company_id,
-            channel.id,
-            "bob",
-            PRINCIPAL_KIND_AGENT,
-            "alice"
-        )
-        .await
-        .expect("seat an agent"));
-        assert!(add_named_channel_member_of_kind(
-            &pool,
-            company_id,
-            channel.id,
-            "cno",
-            PRINCIPAL_KIND_HUMAN,
-            "alice"
-        )
-        .await
-        .expect("seat a human"));
+        assert!(
+            add_named_channel_member_of_kind(
+                &pool,
+                company_id,
+                channel.id,
+                "bob",
+                PRINCIPAL_KIND_AGENT,
+                "alice"
+            )
+            .await
+            .expect("seat an agent")
+        );
+        assert!(
+            add_named_channel_member_of_kind(
+                &pool,
+                company_id,
+                channel.id,
+                "cno",
+                PRINCIPAL_KIND_HUMAN,
+                "alice"
+            )
+            .await
+            .expect("seat a human")
+        );
 
         let seated: Vec<(String, String)> = sqlx::query_as(
             "SELECT principal, principal_kind FROM agent_channel_members

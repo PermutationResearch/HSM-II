@@ -6,14 +6,14 @@
 //! verifier evidence, and append-only governance event.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
-    Json, Router,
 };
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -25,7 +25,7 @@ use company_os_core::escalation::{
 use crate::console::ConsoleState;
 
 use super::http_api::{
-    lock_mutation_authority_tx, revalidate_mutation_admission_tx, VerifiedMutationAdmission,
+    VerifiedMutationAdmission, lock_mutation_authority_tx, revalidate_mutation_admission_tx,
 };
 use super::no_db;
 use super::work_package_governance::SCOPE_TOOLS;
@@ -411,7 +411,10 @@ async fn post_admission(
                 if reason == "agent_monthly_budget_exhausted" {
                     crate::observability::emit_alert(crate::observability::Alert {
                         severity: crate::observability::AlertSeverity::Warning,
-                        title: format!("Agent monthly budget exhausted: agent {} (company {company_id})", agent.id),
+                        title: format!(
+                            "Agent monthly budget exhausted: agent {} (company {company_id})",
+                            agent.id
+                        ),
                         message: format!(
                             "Cost-incurring tool call {} refused for agent {} (company {company_id}, task {}): monthly cap reached",
                             body.tool_name, agent.id, body.task_id
@@ -826,12 +829,13 @@ mod tests {
         company_default_cents: Option<i32>,
         spend_cents: i64,
     ) -> Uuid {
-        let company_id: Uuid =
-            sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id")
-                .bind(slug)
-                .fetch_one(pool)
-                .await
-                .expect("seed company");
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .expect("seed company");
         let agent_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO company_agents(company_id,name,status,budget_monthly_cents)
                VALUES($1,'budget-hook-agent','active',$2) RETURNING id"#,
@@ -894,7 +898,9 @@ mod tests {
             seed_budget_scenario(&pool, "hook-null-budget-over", None, Some(10_000), 12_000).await;
         match budget_gate(&pool, company_id).await {
             BudgetGate::Refused(reason) => assert_eq!(reason, "agent_monthly_budget_exhausted"),
-            other => panic!("a NULL-budget agent over the company default must be refused: {other:?}"),
+            other => {
+                panic!("a NULL-budget agent over the company default must be refused: {other:?}")
+            }
         }
     }
 
@@ -902,9 +908,14 @@ mod tests {
     async fn zero_budget_agent_inherits_company_default_instead_of_being_unbounded(
         pool: sqlx::PgPool,
     ) {
-        let company_id =
-            seed_budget_scenario(&pool, "hook-zero-budget-over", Some(0), Some(10_000), 12_000)
-                .await;
+        let company_id = seed_budget_scenario(
+            &pool,
+            "hook-zero-budget-over",
+            Some(0),
+            Some(10_000),
+            12_000,
+        )
+        .await;
         match budget_gate(&pool, company_id).await {
             BudgetGate::Refused(reason) => assert_eq!(reason, "agent_monthly_budget_exhausted"),
             other => panic!("an explicit zero must not disable the cap: {other:?}"),

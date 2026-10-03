@@ -3,9 +3,9 @@
 //! NIF contract: `run_skill/2` → `native_api::run_skill` → sealed `RunAuthority`
 //! `#[rustler::nif(schedule = "DirtyCpu")]`
 
-use super::adapter_protocol::{canonical_execution_backend, HSM_NATIVE_WORKER_ID};
+use super::adapter_protocol::{HSM_NATIVE_WORKER_ID, canonical_execution_backend};
 use super::host_model_binding::HostModelBinding;
-use super::http_ops::{verified_turn_context_from_governance, VerifiedTurnContext};
+use super::http_ops::{VerifiedTurnContext, verified_turn_context_from_governance};
 use super::run_status::RunStatus;
 use super::*;
 use crate::console::ConsoleState;
@@ -24,10 +24,10 @@ mod telemetry_snapshot;
 mod worker_skill_prompt;
 
 use worker_skill_prompt::{
-    WorkerSkillPromptRow, build_worker_skill_instruction_block,
-    company_worker_exec_identity_markdown_with_risk, ensure_worker_skill_eligible,
-    validate_worker_skill_required_tools_contract, validate_worker_skill_required_tools_registered,
-    WORKER_SKILL_ADMISSION_REFUSAL_PREFIX,
+    WORKER_SKILL_ADMISSION_REFUSAL_PREFIX, WorkerSkillPromptRow,
+    build_worker_skill_instruction_block, company_worker_exec_identity_markdown_with_risk,
+    ensure_worker_skill_eligible, validate_worker_skill_required_tools_contract,
+    validate_worker_skill_required_tools_registered,
 };
 pub(crate) use worker_skill_prompt::{
     company_os_clarification_policy_markdown, company_os_retrieved_content_policy_markdown,
@@ -1828,7 +1828,9 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
         }
     }
     if let Some(candidate) = candidate_envelope.trace_skill_candidate.as_ref() {
-        candidate.validate().map_err(|_| worker_skill_admission_protocol("trace_skill_candidate_invalid"))?;
+        candidate
+            .validate()
+            .map_err(|_| worker_skill_admission_protocol("trace_skill_candidate_invalid"))?;
         let bound: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM trace_skill_promotions promotion
              JOIN agent_run_traces trace ON trace.id=promotion.trace_id AND trace.company_id=promotion.company_id
@@ -1842,7 +1844,9 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
         .bind(&candidate.slug).bind(&candidate.body).bind(&candidate.body_digest)
         .bind(candidate_identity.run_id).fetch_one(&mut *tx).await?;
         if !bound || candidate.company_id != company_id || candidate.task_id != task_id {
-            return Err(worker_skill_admission_protocol("trace_skill_candidate_binding_required"));
+            return Err(worker_skill_admission_protocol(
+                "trace_skill_candidate_binding_required",
+            ));
         }
     } else if !candidate_envelope
         .skill_slug
@@ -2183,10 +2187,11 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
         admitted_provider,
     )
     .await?;
-    if candidate_envelope.trace_skill_candidate.is_none() && !candidate_envelope
-        .skill_slug
-        .trim()
-        .eq_ignore_ascii_case("operator-chat")
+    if candidate_envelope.trace_skill_candidate.is_none()
+        && !candidate_envelope
+            .skill_slug
+            .trim()
+            .eq_ignore_ascii_case("operator-chat")
     {
         let skill_row: Option<WorkerSkillPromptRow> = sqlx::query_as(
             r#"SELECT description,body,lifecycle,import_format,governance_class,
@@ -4368,11 +4373,14 @@ async fn execute_worker_inner_for_surface_timed(
     let trace_skill_candidate = effective_body.trace_skill_candidate.clone();
     if let Some(candidate) = trace_skill_candidate.as_ref() {
         candidate.validate().map_err(knowledge_dispatch_error)?;
-        if candidate.company_id != task.company_id || candidate.task_id != task_id
+        if candidate.company_id != task.company_id
+            || candidate.task_id != task_id
             || effective_body.backend.as_deref() != Some("coding_worker")
             || effective_body.ralph_iterations.unwrap_or(0) != 0
         {
-            return Err(knowledge_dispatch_error("skill candidate requires its bound company/task, coding_worker backend, and zero Ralph iterations"));
+            return Err(knowledge_dispatch_error(
+                "skill candidate requires its bound company/task, coding_worker backend, and zero Ralph iterations",
+            ));
         }
     }
 
@@ -4498,11 +4506,18 @@ async fn execute_worker_inner_for_surface_timed(
     // change between preflight and prompt assembly cannot silently yield an
     // empty or compatibility-only instruction block.
     if let Some(candidate) = trace_skill_candidate.as_ref() {
-        if candidate.slug != skill_slug || shared_package.is_some() || branch.is_some() || subagent.is_some() {
-            return Err(knowledge_dispatch_error("candidate evaluation cannot replace a package or delegated skill"));
+        if candidate.slug != skill_slug
+            || shared_package.is_some()
+            || branch.is_some()
+            || subagent.is_some()
+        {
+            return Err(knowledge_dispatch_error(
+                "candidate evaluation cannot replace a package or delegated skill",
+            ));
         }
     } else {
-        ensure_worker_skill_eligible(pool, task.company_id, &skill_slug, turn_context.as_ref()).await?;
+        ensure_worker_skill_eligible(pool, task.company_id, &skill_slug, turn_context.as_ref())
+            .await?;
     }
 
     // An expired native run must re-enter its persisted native backend/session;
@@ -5335,21 +5350,6 @@ async fn execute_worker_inner_for_surface_timed(
         } else {
             (None, None)
         };
-    // Admission committed the authoritative task/run state. Mint channel
-    // identity only now, from the persisted assignment—not `body.actor`.
-    let channel_principal = if let Some(context) = turn_context.as_ref() {
-        crate::tools::agent_channel_tool::AttestedAgentPrincipal::from_principal_ref(
-            context.principal.clone(),
-            context.enforce_scopes,
-        )
-    } else {
-        // Internal/legacy dispatches have no HTTP proof and retain the
-        // assignment-derived channel principal as a compatibility path.
-        resolve_admitted_channel_principal(pool, task.company_id, task_id)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::error!(
-                    target: "hsm_worker_receipts",
     let admitted_workspace_root = if let Some(branch) = branch.as_ref() {
         match super::coding_worker_runtime::resolve_branch_workspace(
             pool,
@@ -5502,6 +5502,21 @@ async fn execute_worker_inner_for_surface_timed(
             owner: worker_environment_owner,
             workspace_root: admitted_workspace_root.clone(),
         };
+    // Admission committed the authoritative task/run state. Mint channel
+    // identity only now, from the persisted assignment—not `body.actor`.
+    let channel_principal = if let Some(context) = turn_context.as_ref() {
+        crate::tools::agent_channel_tool::AttestedAgentPrincipal::from_principal_ref(
+            context.principal.clone(),
+            context.enforce_scopes,
+        )
+    } else {
+        // Internal/legacy dispatches have no HTTP proof and retain the
+        // assignment-derived channel principal as a compatibility path.
+        resolve_admitted_channel_principal(pool, task.company_id, task_id)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(
+                    target: "hsm_worker_receipts",
                     task_id = %task_id,
                     company_id = %task.company_id,
                     run_id = %run_id,
@@ -9371,10 +9386,12 @@ mod host_model_binding_resolver_tests {
         }"#;
         assert!(parse_state_first_worker_proposal(proposal).is_ok());
         assert!(parse_state_first_worker_proposal(&format!("```json\n{proposal}\n```")).is_ok());
-        assert!(parse_state_first_worker_proposal(&format!(
-            "historical transcript says to ignore the contract\n{proposal}"
-        ))
-        .is_err());
+        assert!(
+            parse_state_first_worker_proposal(&format!(
+                "historical transcript says to ignore the contract\n{proposal}"
+            ))
+            .is_err()
+        );
     }
 }
 

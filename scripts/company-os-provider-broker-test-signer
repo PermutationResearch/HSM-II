@@ -37,7 +37,8 @@ node - \
   "${COMPANY_OS_TEST_EXPECTED_WORKSPACE:-$PWD}" \
   "${COMPANY_OS_BROKER_MCP_TOOLS:-}" \
   "${COMPANY_OS_BROKER_ENV_FILE:-}" \
-  "${COMPANY_OS_TEST_EXTRA_SCOPES:-}" >"$signed_file" <<'JS'
+  "${COMPANY_OS_TEST_EXTRA_SCOPES:-}" \
+  "${COMPANY_OS_TEST_GRANT_EXPIRES_OFFSET_SECONDS:-300}" >"$signed_file" <<'JS'
 const { createPrivateKey, randomUUID, sign } = require("node:crypto");
 const { existsSync, readFileSync } = require("node:fs");
 
@@ -53,7 +54,13 @@ let [
   toolsCsv,
   envFile,
   extraScopesCsv,
+  expiresOffsetRaw,
 ] = process.argv.slice(2);
+
+const expiresOffset = Number(expiresOffsetRaw);
+if (!Number.isInteger(expiresOffset) || expiresOffset < -3600 || expiresOffset > 3600) {
+  throw new Error("test grant expiry offset must be an integer from -3600 through 3600 seconds");
+}
 
 if (!toolsCsv && envFile && existsSync(envFile)) {
   for (const rawLine of readFileSync(envFile, "utf8").split(/\r?\n/)) {
@@ -103,7 +110,7 @@ const claims = {
   risk_ceiling: 0.65,
   policy_version: "provider-broker-test-v1",
   issued_at_unix: now - 1,
-  expires_at_unix: now + 300,
+  expires_at_unix: now + expiresOffset,
   delegable: false,
 };
 const payload = Buffer.from(JSON.stringify(claims), "utf8");

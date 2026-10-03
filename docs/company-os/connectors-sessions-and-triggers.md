@@ -206,3 +206,6 @@ It adds:
 2. Make connector discovery aware of actual tool schemas from `company_tool_catalog`.
 3. Add `dispatch_worker` / agent-chat wakeup as additional trigger `action_type`s beyond `create_task`.
 4. Promote `baselayer_browser_session` into `company_tool_catalog` seed data when tool-catalog seeding becomes the default for native tools.
+
+For the per-bot workspace, terminal, browser, and Executor integration target,
+see the [Agent computer runtime plan](../plans/2026-10-02-agent-computer-runtime.md).

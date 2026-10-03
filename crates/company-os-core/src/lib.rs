@@ -19,6 +19,7 @@ pub mod decision_episode;
 pub mod decision_episode_store;
 pub mod decision_learning_consumer;
 pub mod deployment_profile;
+pub mod dialogue_receipts;
 pub mod escalation;
 pub mod execution_state;
 pub mod execution_state_eval;

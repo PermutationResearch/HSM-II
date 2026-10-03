@@ -172,6 +172,17 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
     if (principalToken && boundCompanyId && legacyRequestCompanyId === boundCompanyId) {
       safeHeaders.set("x-hsm-principal-token", principalToken);
     }
+    // Fail closed: a mutation reaching this fallback without an effective
+    // principal would be forwarded with the bare transport bearer. Refuse it
+    // at the proxy instead of letting a bearer-only mutation reach the host.
+    if (!safeHeaders.has("x-hsm-principal-token")
+        && req.method !== "GET"
+        && req.method !== "HEAD") {
+      return Response.json(
+        { error: "an authenticated company session is required for this operation" },
+        { status: 403 },
+      );
+    }
   }
   const init: RequestInit = {
     method: req.method,

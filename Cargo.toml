@@ -84,6 +84,7 @@ futures = "0.3"
 futures-util = "0.3"
 async-stream = "0.3"
 tempfile = "3.27.0"
+fs2 = "0.4"
 # Structured concurrency runtime candidate for Company OS owned regions.
 # Optional because asupersync 0.3.x currently uses unstable Rust features and
 # must not raise the default Company OS build/runtime floor until the gated

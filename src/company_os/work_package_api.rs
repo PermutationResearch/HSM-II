@@ -2314,10 +2314,11 @@ async fn issue_principal_token(
             // transaction when the flag is absent. A company that already has
             // an owner/admin falls through to the normal first-token bootstrap
             // below and is not gated here.
-            if std::env::var("HSM_COMPANY_OS_ALLOW_OWNER_RECOVERY")
-                .ok()
-                .as_deref()
-                != Some("1")
+            if recovery["owner_seeded"] == true
+                && std::env::var("HSM_COMPANY_OS_ALLOW_OWNER_RECOVERY")
+                    .ok()
+                    .as_deref()
+                    != Some("1")
             {
                 return Err((
                     StatusCode::FORBIDDEN,
@@ -2536,7 +2537,7 @@ pub(crate) async fn bootstrap_owner_principal_in_tx(
     .await?;
     if active_tokens > 0 {
         return Ok(
-            json!({ "seeded": false, "reason": "company already has an active principal token" }),
+            json!({ "seeded": false, "owner_seeded": false, "reason": "company already has an active principal token" }),
         );
     }
 
@@ -2559,6 +2560,7 @@ pub(crate) async fn bootstrap_owner_principal_in_tx(
     if !mint_token {
         return Ok(json!({
             "seeded": !has_owner,
+            "owner_seeded": !has_owner,
             "owner_principal": OWNER,
             "principal_token": Value::Null,
             "note": "owner agent ensured; mint the first token via the Governance panel",
@@ -2634,6 +2636,7 @@ pub(crate) async fn bootstrap_owner_principal_in_tx(
 
     Ok(json!({
         "seeded": true,
+        "owner_seeded": !has_owner,
         "owner_principal": OWNER,
         "principal_token": token,
         "token_id": token_id,

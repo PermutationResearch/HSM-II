@@ -1,16 +1,16 @@
 //! Agent execution runs (`agent_runs`) and inline feedback (`run_feedback_events`), with optional promotion to `tasks`.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::types::Json as SqlxJson;
 use sqlx::FromRow;
+use sqlx::types::Json as SqlxJson;
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -19,19 +19,19 @@ use crate::console::ConsoleState;
 use super::next_task_display_number_tx;
 use super::no_db;
 use super::run_capability_grant::{
-    issue_desktop_capability_grant_from_environment, RunCapabilityGrantRequest,
-    SignedRunCapabilityGrant,
+    RunCapabilityGrantRequest, SignedRunCapabilityGrant,
+    issue_desktop_capability_grant_from_environment,
 };
 use super::run_status::RunStatus;
 
+use super::TaskRow;
 use super::host_model_binding::{
-    binding_matches_run, HostModelBinding, HOST_MODEL_BINDING_META_KEY,
+    HOST_MODEL_BINDING_META_KEY, HostModelBinding, binding_matches_run,
 };
 use super::normalize_capability_refs;
 use super::self_improvement;
 use super::work_package_governance::redact_value;
 use super::workspace_attachment_paths_json;
-use super::TaskRow;
 pub(super) mod feedback_learning;
 
 /// Terminally classify `running` rows that no liveness mechanism can reach:
@@ -2893,6 +2893,7 @@ mod tests {
         )
     }
 
+    mod auto_parent_close_tests;
     mod canonical_running_reconciliation_tests;
     mod pending_feedback_tests;
     mod verification_tests;
@@ -2945,7 +2946,7 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(mismatch.0, StatusCode::CONFLICT);
-        assert_eq!(mismatch.1 .0["error"], "resume_task_binding_mismatch");
+        assert_eq!(mismatch.1.0["error"], "resume_task_binding_mismatch");
 
         let claim = resume_agent_run(
             State(state.clone()),
@@ -3413,7 +3414,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(refused.0, StatusCode::CONFLICT);
         assert_eq!(
-            refused.1 .0["code"],
+            refused.1.0["code"],
             "task_bound_run_lifecycle_writer_forbidden"
         );
         let state: (String, Option<String>, SqlxJson<Value>) =
@@ -3424,8 +3425,8 @@ mod tests {
                 .unwrap();
         assert_eq!(state.0, "running");
         assert_eq!(state.1, None);
-        assert!(state.2 .0.get("task_lifecycle_authority").is_none());
-        assert!(state.2 .0.get("result_classification").is_none());
+        assert!(state.2.0.get("task_lifecycle_authority").is_none());
+        assert!(state.2.0.get("result_classification").is_none());
 
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-generic-run-content"),
@@ -3450,7 +3451,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(content_refused.0, StatusCode::CONFLICT);
         assert_eq!(
-            content_refused.1 .0["code"],
+            content_refused.1.0["code"],
             "task_bound_run_lifecycle_writer_forbidden"
         );
         let unchanged: (Option<String>, SqlxJson<Value>) =
@@ -3460,7 +3461,7 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(unchanged.0, None);
-        assert!(unchanged.1 .0.get("caller_result").is_none());
+        assert!(unchanged.1.0.get("caller_result").is_none());
 
         sqlx::query("UPDATE agent_runs SET status='success',finished_at=now() WHERE id=$1")
             .bind(run_id)
@@ -3490,10 +3491,10 @@ mod tests {
         .unwrap_err();
         assert_eq!(rewind.0, StatusCode::CONFLICT);
         assert_eq!(
-            rewind.1 .0["code"],
+            rewind.1.0["code"],
             "task_bound_run_lifecycle_writer_forbidden"
         );
-        assert_eq!(rewind.1 .0["current_status"], "success");
+        assert_eq!(rewind.1.0["current_status"], "success");
         let terminal_state: (String, Option<String>) =
             sqlx::query_as("SELECT status,finished_at::text FROM agent_runs WHERE id=$1")
                 .bind(run_id)
@@ -3548,16 +3549,16 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(created.0, StatusCode::CREATED);
-        let run_id: Uuid = serde_json::from_value(created.1 .0["run"]["id"].clone()).unwrap();
+        let run_id: Uuid = serde_json::from_value(created.1.0["run"]["id"].clone()).unwrap();
         assert_eq!(
-            created.1 .0["run"]["meta"]["task_lifecycle_authority"],
+            created.1.0["run"]["meta"]["task_lifecycle_authority"],
             "none"
         );
         assert_eq!(
-            created.1 .0["run"]["meta"]["result_classification"],
+            created.1.0["run"]["meta"]["result_classification"],
             "observational_nonterminal"
         );
-        assert_eq!(created.1 .0["run"]["meta"]["caller_note"], "preserved");
+        assert_eq!(created.1.0["run"]["meta"]["caller_note"], "preserved");
 
         let (finalized_headers, finalized_admission) =
             seed_admission(&pool, company_id, "run-probe").await;
@@ -3601,13 +3602,13 @@ mod tests {
                 .unwrap();
         assert_eq!(row.0, "success");
         assert!(row.1.is_some());
-        assert_eq!(row.2 .0["task_lifecycle_authority"], "none");
+        assert_eq!(row.2.0["task_lifecycle_authority"], "none");
         assert_eq!(
-            row.2 .0["result_classification"],
+            row.2.0["result_classification"],
             "observational_nonterminal"
         );
-        assert_eq!(row.2 .0["caller_note"], "preserved");
-        assert_eq!(row.2 .0["caller_result"], "kept");
+        assert_eq!(row.2.0["caller_note"], "preserved");
+        assert_eq!(row.2.0["caller_result"], "kept");
 
         let public = get_agent_run(State(state.clone()), Path((company_id, run_id)))
             .await
@@ -3636,7 +3637,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(replay.0, StatusCode::CONFLICT);
         assert_eq!(
-            replay.1 .0["code"],
+            replay.1.0["code"],
             "observational_run_terminal_transition_invalid"
         );
     }
@@ -3694,8 +3695,8 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(created.0, StatusCode::CREATED);
-        let run_id = created.1 .0["run"]["id"].as_str().unwrap().to_owned();
-        let first_grant = created.1 .0["run_capability_grant"].clone();
+        let run_id = created.1.0["run"]["id"].as_str().unwrap().to_owned();
+        let first_grant = created.1.0["run_capability_grant"].clone();
 
         let (retry_headers, retry_admission) =
             seed_admission(&pool, company_id, "grant-owner").await;
@@ -3716,9 +3717,9 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(retried.0, StatusCode::OK);
-        assert_eq!(retried.1 .0["idempotent"], true);
-        assert_eq!(retried.1 .0["run"]["id"], run_id);
-        let second_grant = retried.1 .0["run_capability_grant"].clone();
+        assert_eq!(retried.1.0["idempotent"], true);
+        assert_eq!(retried.1.0["run"]["id"], run_id);
+        let second_grant = retried.1.0["run_capability_grant"].clone();
         assert_ne!(
             first_grant["claims"]["grant_id"],
             second_grant["claims"]["grant_id"]
@@ -3763,7 +3764,7 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(terminal_retry.0, StatusCode::CONFLICT);
-        assert_eq!(terminal_retry.1 .0["error"], "run_capability_run_inactive");
+        assert_eq!(terminal_retry.1.0["error"], "run_capability_run_inactive");
 
         match previous_bearer {
             Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
@@ -3841,8 +3842,8 @@ mod tests {
         .await
         .unwrap();
 
-        let run = &created.1 .0["run"];
-        let claims = &created.1 .0["run_capability_grant"]["claims"];
+        let run = &created.1.0["run"];
+        let claims = &created.1.0["run_capability_grant"]["claims"];
         assert_eq!(run["meta"]["allow_subagents"], true);
         assert!(run["meta"].get("request_allow_subagents").is_none());
         assert_eq!(run["meta"]["policy_version"], "gestion-velora-subagents-v1");
@@ -3863,11 +3864,13 @@ mod tests {
             run["meta"]["effective_guardrail_digest"]
         );
         assert_eq!(claims["delegable"], false);
-        assert!(claims["mcp_tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool == "company_os_delegate_subagent"));
+        assert!(
+            claims["mcp_tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool == "company_os_delegate_subagent")
+        );
         let issuance: SqlxJson<Value> = sqlx::query_scalar(
             "SELECT payload FROM governance_events
               WHERE company_id=$1 AND action='run_capability_grant_issued'
@@ -3893,8 +3896,8 @@ mod tests {
         .unwrap();
         assert_eq!(sealed.0, "hsm.company_os.effective_guardrails.v1");
         assert_eq!(sealed.1, run["meta"]["effective_guardrail_digest"]);
-        assert_eq!(sealed.2 .0["digest"], sealed.1);
-        assert_eq!(sealed.2 .0["limits"]["requests"], 32);
+        assert_eq!(sealed.2.0["digest"], sealed.1);
+        assert_eq!(sealed.2.0["limits"]["requests"], 32);
 
         match previous_bearer {
             Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
@@ -4146,7 +4149,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(patch_refused.0, StatusCode::CONFLICT);
         assert_eq!(
-            patch_refused.1 .0["code"],
+            patch_refused.1.0["code"],
             "task_bound_run_lifecycle_writer_forbidden"
         );
 
@@ -4172,8 +4175,8 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(idempotent.0, StatusCode::OK);
-        assert_eq!(idempotent.1 .0["idempotent"], true);
-        assert_pending_run_is_masked(&idempotent.1 .0["run"]);
+        assert_eq!(idempotent.1.0["idempotent"], true);
+        assert_pending_run_is_masked(&idempotent.1.0["run"]);
 
         let stored: (Option<String>, SqlxJson<Value>) =
             sqlx::query_as("SELECT summary,meta FROM agent_runs WHERE id=$1")
@@ -4182,10 +4185,10 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(stored.0.as_deref(), Some("withheld completion result"));
-        assert_eq!(stored.1 .0["task_lifecycle_authority"], "canonical");
-        assert_eq!(stored.1 .0["result_classification"], "authoritative");
-        assert!(stored.1 .0.get("caller_secret").is_some());
-        assert!(stored.1 .0.get("pending_completion_note").is_some());
+        assert_eq!(stored.1.0["task_lifecycle_authority"], "canonical");
+        assert_eq!(stored.1.0["result_classification"], "authoritative");
+        assert!(stored.1.0.get("caller_secret").is_some());
+        assert!(stored.1.0.get("pending_completion_note").is_some());
     }
 
     #[sqlx::test(migrations = "./migrations")]

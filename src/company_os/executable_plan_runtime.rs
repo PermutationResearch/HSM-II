@@ -7,14 +7,14 @@
 //! `task_events`.
 
 use async_trait::async_trait;
-use futures::future::{join_all, BoxFuture};
+use futures::future::{BoxFuture, join_all};
 use hsm_api_contract::{
-    canonical_input_digest, canonical_json_bytes, evaluate_plan_expression, CompanyOp,
-    CompanyOpReceipt, ExecutablePlanNode, ExecutablePlanV1, PlanEvaluationLimits,
+    CompanyOp, CompanyOpReceipt, ExecutablePlanNode, ExecutablePlanV1, PlanEvaluationLimits,
     PlanEvidenceArtifactKind, PlanStepEffectRef, PlanStepEvidenceV1, WorkspacePublishSemantics,
+    canonical_input_digest, canonical_json_bytes, evaluate_plan_expression,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,12 +22,11 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 use super::execution_log::{
-    self, ExecutablePlanCheckpointV1, EXECUTABLE_PLAN_STEP_EVIDENCE_EVENT,
-    EXECUTABLE_PLAN_STEP_RESULT_EVENT, EXECUTABLE_PLAN_SUSPENDED_EVENT,
-    EXECUTABLE_PLAN_TERMINAL_EVENT,
+    self, EXECUTABLE_PLAN_STEP_EVIDENCE_EVENT, EXECUTABLE_PLAN_STEP_RESULT_EVENT,
+    EXECUTABLE_PLAN_SUSPENDED_EVENT, EXECUTABLE_PLAN_TERMINAL_EVENT, ExecutablePlanCheckpointV1,
 };
 use super::workspace_effect::{
-    execute_workspace_effect, WorkspaceEffect, WorkspaceEffectAuthority, WorkspaceEffectReceipt,
+    WorkspaceEffect, WorkspaceEffectAuthority, WorkspaceEffectReceipt, execute_workspace_effect,
 };
 use super::workspace_publish_journal::{
     self, WorkspacePublishJournalIdentityV1, WorkspacePublishJournalTerminalStatus,
@@ -361,7 +360,8 @@ impl RuntimeState {
             checkpoint.validate().map_err(PlanRuntimeError::Contract)?;
             if checkpoint.status == "suspended" && checkpoint.next_invocation_key.is_none() {
                 return Err(PlanRuntimeError::Contract(
-                    "suspended history lacks an occurrence identity; reconciliation required".into(),
+                    "suspended history lacks an occurrence identity; reconciliation required"
+                        .into(),
                 ));
             }
             let bindings = checkpoint
@@ -456,8 +456,8 @@ pub async fn execute_executable_plan(
 ) -> Result<ExecutablePlanRunResult, PlanRuntimeError> {
     let lock = lock_plan_run(pool, plan, request).await?;
     if replay_executable_plan(pool, plan, request.task_id, request.run_id)
-    .await?
-    .is_some()
+        .await?
+        .is_some()
     {
         return Err(PlanRuntimeError::Contract(
             "this plan/run already has admitted events; use authoritative recovery".into(),
@@ -516,8 +516,10 @@ async fn resume_executable_plan_at_depth(
     child_depth: usize,
 ) -> Result<ExecutablePlanRunResult, PlanRuntimeError> {
     let checkpoint = replay_executable_plan(pool, plan, request.task_id, request.run_id)
-        .await?.ok_or_else(|| PlanRuntimeError::Contract(
-            "no admitted event history exists for this run".into()))?;
+        .await?
+        .ok_or_else(|| {
+            PlanRuntimeError::Contract("no admitted event history exists for this run".into())
+        })?;
     if !matches!(checkpoint.status.as_str(), "suspended" | "running") {
         return Err(PlanRuntimeError::Contract(
             "the latest checkpoint is not suspended or running and cannot be resumed".into(),
@@ -1197,7 +1199,8 @@ fn run_node<'a>(
                 result_binding,
             } => {
                 if state.resume_approval_available
-                    && state.resume_target_invocation_key.as_deref() == Some(invocation_key.as_str())
+                    && state.resume_target_invocation_key.as_deref()
+                        == Some(invocation_key.as_str())
                 {
                     let approval = request.resume_approval.as_ref().ok_or_else(|| {
                         NodeError::Contract(
@@ -1297,7 +1300,8 @@ fn run_node<'a>(
                     // durable gate. On the next parent invocation, the same
                     // approved value is consumed by the child cursor.
                     resume_approval: if state.resume_approval_available
-                        && state.resume_target_invocation_key.as_deref() == Some(invocation_key.as_str())
+                        && state.resume_target_invocation_key.as_deref()
+                            == Some(invocation_key.as_str())
                     {
                         request.resume_approval.clone()
                     } else {
@@ -1314,7 +1318,8 @@ fn run_node<'a>(
                 .await?;
                 let output = child_result.output.clone();
                 if child_result.status != PlanTerminalStatus::Suspended
-                    && state.resume_target_invocation_key.as_deref() == Some(invocation_key.as_str())
+                    && state.resume_target_invocation_key.as_deref()
+                        == Some(invocation_key.as_str())
                 {
                     // This parent cursor represented the child's gate. The
                     // approval must not leak onward to a later, coincidentally
@@ -1448,8 +1453,10 @@ async fn run_or_recover_child_plan(
     executor: &dyn ExecutablePlanEffectExecutor,
     child_depth: usize,
 ) -> Result<ExecutablePlanRunResult, NodeError> {
-    let checkpoint = replay_executable_plan(pool, child, child_request.task_id, child_request.run_id)
-        .await.map_err(child_runtime_error)?;
+    let checkpoint =
+        replay_executable_plan(pool, child, child_request.task_id, child_request.run_id)
+            .await
+            .map_err(child_runtime_error)?;
     match checkpoint {
         None => {
             let mut initial_child_request = child_request.clone();
@@ -1693,7 +1700,9 @@ async fn settle_control(
 fn uncertain_started_effect(invocation_key: &str) -> NodeError {
     NodeError::Terminal {
         status: PlanTerminalStatus::ReconciliationRequired,
-        message: format!("effect {invocation_key} started without settled evidence; reconciliation required, never replayed"),
+        message: format!(
+            "effect {invocation_key} started without settled evidence; reconciliation required, never replayed"
+        ),
         output: Value::Null,
     }
 }
@@ -2797,17 +2806,21 @@ mod tests {
         .expect("durable terminal event");
         assert_eq!(terminal.0["status"], "failed");
         assert_eq!(terminal.0["workspacePublish"]["mode"], "explicitly_partial");
-        assert!(terminal.0["output"]["error"]
-            .as_str()
-            .is_some_and(|message| message.contains("missing_key")));
+        assert!(
+            terminal.0["output"]["error"]
+                .as_str()
+                .is_some_and(|message| message.contains("missing_key"))
+        );
         let settled_key = InvocationPath::root()
             .parallel_branch("fanout", 0)
             .key_for("settled-branch");
-        assert!(terminal.0["completedNodeIds"]
-            .as_array()
-            .is_some_and(|ids| ids
-                .iter()
-                .any(|id| id.as_str() == Some(settled_key.as_str()))));
+        assert!(
+            terminal.0["completedNodeIds"]
+                .as_array()
+                .is_some_and(|ids| ids
+                    .iter()
+                    .any(|id| id.as_str() == Some(settled_key.as_str())))
+        );
         let step_run_id: String = sqlx::query_scalar(
             "SELECT payload->>'runId' FROM task_events \
              WHERE company_id=$1 AND task_id=$2 AND event_type='executable_plan_step_result' \
@@ -3096,10 +3109,14 @@ mod tests {
         .unwrap();
         // Checkpoints are disposable. Remove only the derived rows in this
         // isolated test database; leave admissions, results, and evidence intact.
-        sqlx::raw_sql("ALTER TABLE task_events DISABLE TRIGGER USER;
+        sqlx::raw_sql(
+            "ALTER TABLE task_events DISABLE TRIGGER USER;
             DELETE FROM task_events WHERE event_type='executable_plan_checkpoint';
-            ALTER TABLE task_events ENABLE TRIGGER USER;")
-            .execute(&pool).await.unwrap();
+            ALTER TABLE task_events ENABLE TRIGGER USER;",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         let result = resume_executable_plan(&pool, &plan, request, &executor)
             .await
             .unwrap();

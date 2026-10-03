@@ -83,20 +83,20 @@ Tern shell tab:
 company-os chat
 ```
 
-This is a terminal client for the authenticated Company OS host. It sends each
-turn to the canonical `/agent-chat` API, where Company OS owns the chat thread,
-selects the adopted model, runs its agent harness, and records the run and
-receipts in the company ledger. It does not start a local web server or a local
-provider process. The terminal can close without discarding the host
+This is a terminal client for the authenticated Company OS host. On the same
+machine as Zeron, it reads the active company identity and transport credential
+from the private local auth home, then sends each turn directly to the host API
+on port 3847. No Console URL or browser login is needed. Company OS owns the
+chat thread, selects the adopted model, runs its agent harness, and records the
+run and receipts in the company ledger. The terminal can close without discarding the host
 thread; the printed thread ID can be resumed later:
 
 ```bash
 company-os chat --thread-id <thread-uuid>
 ```
 
-The CLI refreshes its OS-keychain session against a configured, non-loopback
-Company OS endpoint and requires `company_os:tools` scope. Log in to the remote
-host once from Tern, then start chat:
+On another machine, the CLI uses a scoped remote login. That login requires
+`company_os:tools` and a non-loopback HTTPS Company OS endpoint:
 
 ```bash
 ./company-os login --console-url https://<company-os-host> --device

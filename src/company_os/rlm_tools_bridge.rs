@@ -6,13 +6,13 @@
 //! - `POST …/rlm-tools/tools/call`  `{ "name", "arguments" }`
 
 use axum::{
+    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::path::{Path as FsPath, PathBuf};
@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
-use crate::tools::{register_all_tools, Tool, ToolCall, ToolOutput, ToolRegistry};
+use crate::tools::{Tool, ToolCall, ToolOutput, ToolRegistry, register_all_tools};
 
 mod plan_tool;
 
@@ -175,7 +175,7 @@ async fn governed_edit_output(
     params: &Value,
 ) -> ToolOutput {
     use super::workspace_effect::{
-        execute_workspace_effect, WorkspaceEffect, WorkspaceEffectAuthority,
+        WorkspaceEffect, WorkspaceEffectAuthority, execute_workspace_effect,
     };
     const AGENT_ID: &str = "rlm_repl";
 
@@ -707,8 +707,8 @@ async fn record_bridge_refusal(
 #[cfg(test)]
 mod tests {
     use super::{
-        bind_rlm_tool_scope, register_rlm_bridge_capability, rlm_bridge_authorized,
-        RLM_BRIDGE_CAPABILITY_HEADER,
+        RLM_BRIDGE_CAPABILITY_HEADER, bind_rlm_tool_scope, register_rlm_bridge_capability,
+        rlm_bridge_authorized,
     };
     use crate::company_os::worker_lane::WorkerLane;
     use axum::http::{HeaderMap, HeaderValue};
@@ -1146,8 +1146,10 @@ mod tests {
         let payload = bridge_payload(&response);
         assert_eq!(payload["ok"], false, "{payload}");
         assert!(!root.path().join("blocked-by-leaf.txt").exists());
-        assert_eq!(payload["metadata"]["executable_plan"]["status"], "reconciliation_required",
-            "the outer Plan was admitted and its independently denied leaf did not execute: {payload}");
+        assert_eq!(
+            payload["metadata"]["executable_plan"]["status"], "reconciliation_required",
+            "the outer Plan was admitted and its independently denied leaf did not execute: {payload}"
+        );
         let refused: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM task_events WHERE task_id=$1
             AND event_type='dispatch_refused' AND payload->>'tool'='write'",
@@ -1203,7 +1205,7 @@ mod tests {
     async fn bridge_write_honors_exhausted_run_budget(pool: sqlx::PgPool) {
         let (capability, gateway, root) = admitted_bridge(&pool, "allow").await;
         use company_os_core::guardrail_contract::{
-            charge_run_budget_tx, BudgetDimension, RunBudgetCharge,
+            BudgetDimension, RunBudgetCharge, charge_run_budget_tx,
         };
         let mut tx = pool.begin().await.unwrap();
         charge_run_budget_tx(
@@ -1362,12 +1364,16 @@ exit 9
         assert_eq!(receipt["operation"], json!("write"));
         assert_eq!(receipt["declared_write_set"], json!(["hello.rs"]));
         assert_eq!(receipt["receipt_persisted"], json!(true));
-        assert!(receipt["lease"]["generation"]
-            .as_i64()
-            .is_some_and(|generation| generation > 0));
-        assert!(receipt["lease"]["fence_digest"]
-            .as_str()
-            .is_some_and(|digest| digest.starts_with("sha256:")));
+        assert!(
+            receipt["lease"]["generation"]
+                .as_i64()
+                .is_some_and(|generation| generation > 0)
+        );
+        assert!(
+            receipt["lease"]["fence_digest"]
+                .as_str()
+                .is_some_and(|digest| digest.starts_with("sha256:"))
+        );
         assert_eq!(
             std::fs::read_to_string(root.path().join("hello.rs")).unwrap(),
             "fn hello() {}\n"

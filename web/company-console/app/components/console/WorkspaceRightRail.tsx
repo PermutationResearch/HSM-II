@@ -3004,6 +3004,7 @@ export function WorkspaceRightRail() {
         <WorkspaceTaskInspector
           selection={propertiesSelection}
           task={selectedTask ?? null}
+          companySlug={companySlug}
           building={buildIssue.isPending}
           buildError={buildIssue.isError
             ? buildIssue.error instanceof Error

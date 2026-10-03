@@ -5,6 +5,43 @@
   "routes": [
     {
       "method": "POST",
+      "path": "/api/company/cli-auth/device-authorizations",
+      "handler": "create_device_authorization",
+      "classification": "specialized_auth",
+      "reason": "Device authorization starts before a Company OS principal or company is selected, so the shared tenant-principal admission cannot apply. The Company API transport bearer is required by the outer host router, and this handler accepts only the fixed companyos-cli client and exact seven-scope set, creates hashed opaque codes, and caps live persisted exchanges under a database lock. It grants no authority until a separately authenticated human device approves the request through human-access/cli-grants; the CLI receives credentials only after polling the host token-exchange route.",
+      "evidence": [
+        "fixed_cli_scopes(body.scopes)",
+        "MAX_PENDING_EXCHANGES",
+        "device_code_hash"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/cli-auth/device-authorizations/lookup",
+      "handler": "lookup_device_authorization",
+      "classification": "specialized_auth",
+      "reason": "The Console's signed-in operator gate is checked before it calls this host lookup, while the host route remains behind the Company API transport bearer. The short user code is normalized and hashed before lookup; only pending scopes or an approved state are returned, never a credential. Known pending requests have a database-enforced review-attempt cap and expire, and the subsequent human approval still revalidates the signed device, active membership, and owner/admin eligibility in its own transaction.",
+      "evidence": [
+        "normalize_user_code(&body.user_code)",
+        "review_attempts<20",
+        "exchange_state='approved'"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/cli-auth/token-exchange",
+      "handler": "exchange_authorization",
+      "classification": "specialized_auth",
+      "reason": "This host-only transport endpoint is the credential release seam: it requires the Company API bearer, restricts the client id, verifies browser PKCE or a host-issued device code, and reads only a committed encrypted grant envelope. Device polling returns explicit pending/slow-down states and is bounded by the host's four-second interval and poll limit. It returns the same encrypted, already-issued response on retry so a lost network response does not mint a second session; browser credentials never receive access or refresh tokens.",
+      "evidence": [
+        "body.client_id != \"companyos-cli\"",
+        "code_challenge",
+        "last_polled_at<=clock_timestamp()-INTERVAL '4 seconds'",
+        "decrypt_exchange_payload(id, \"grant\", &envelope)"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/company/telemetry/v1/ingest",
       "handler": "ingest",
       "classification": "transport_bootstrap",
@@ -22,12 +59,12 @@
       "path": "/api/company/cli-auth/refresh",
       "handler": "refresh",
       "classification": "specialized_auth",
-      "reason": "The CLI session lane authenticates on a keychain-held rotating refresh credential, not a principal token header: resolve_cli_principal verifies it inside the handler's own tenant transaction and then insists the credential belongs to an ACTIVE company_agent whose name matches the token's principal and starts with `companyos-cli-`, refusing anything else 403. That isolated principal, and the active delegations it holds, are this route's authority - it cannot accept browser cookies, root authority, or an arbitrary company principal. `refresh` then mints a one-hour access token and rotates the refresh credential through the authenticated SECURITY DEFINER token routines, passing the presented credential's hash as the caller so the database - not the handler - decides whether this session may issue, rotate or revoke those rows. The superseded access tokens are locked FOR UPDATE and revoked in the same transaction, so a rotation never leaves two live access tokens behind.",
+      "reason": "The CLI session lane authenticates on a keychain-held rotating refresh credential, not a principal token header: resolve_cli_principal verifies it through the dedicated refresh-purpose verifier inside the handler's tenant transaction, then requires an active `companyos-cli-*` worker and live delegated scopes. Refresh credentials are recorded in an append-only purpose registry and excluded from ordinary principal-token authentication and actor binding. This route passes the presented refresh hash and resolved actor to dedicated SECURITY DEFINER lifecycle functions: the database permits only one-hour access issuance, same-session access-token revocation, and same-session refresh rotation, marking the rotated credential as refresh-purpose in the same transaction. Superseded access rows are locked and revoked before the old refresh credential is rotated, so no successful rotation leaves two live access tokens behind.",
       "evidence": [
-        "resolve_cli_principal(&mut tx, body.company_id, refresh_token)",
-        "company_principal_token_revoke_authenticated($1,$2,$3,'cli_access_replaced',$4)",
-        "company_principal_token_issue_authenticated($1,$2,$3,$4,$2,'company_agent',$5,$6)",
-        "company_principal_token_rotate_authenticated($1,$2,$3,$4,$5)"
+      "resolve_cli_principal(&mut tx, body.company_id, refresh_token)",
+      "company_cli_session_token_revoke_authenticated($1,$2,'cli_access_replaced',$3,$4)",
+      "company_cli_access_token_issue_authenticated($1,$2,$3,$4)",
+      "company_cli_refresh_token_rotate_authenticated($1,$2,$3,$4,$5)"
       ]
     },
     {
@@ -35,10 +72,10 @@
       "path": "/api/company/cli-auth/revoke",
       "handler": "revoke",
       "classification": "specialized_auth",
-      "reason": "The CLI session lane authenticates on a keychain-held rotating refresh credential, not a principal token header: resolve_cli_principal verifies it inside the handler's own tenant transaction and then insists the credential belongs to an ACTIVE company_agent whose name matches the token's principal and starts with `companyos-cli-`, refusing anything else 403. That isolated principal, and the active delegations it holds, are this route's authority - it cannot accept browser cookies, root authority, or an arbitrary company principal. `revoke` is logout: it locks every live token of that session FOR UPDATE, revokes them through the same authenticated routine with the presented credential as the caller - ordering the presented refresh credential last so the session can still authorise the revocation of its own siblings - and retires the isolated agent row. It can only ever reach the CLI principal it authenticated as.",
+      "reason": "The CLI logout lane accepts only a refresh-purpose credential verified in the handler's tenant transaction. Its dedicated SECURITY DEFINER revocation routine revalidates the refresh hash and actor, locks the active CLI worker, verifies each target token belongs to that same worker, and revokes its session tokens. The handler processes the refresh row last so the still-live refresh credential authorizes revocation of its access-token siblings, then retires the isolated agent row. Ordinary bearer credentials and arbitrary company principals cannot enter this lifecycle.",
       "evidence": [
-        "resolve_cli_principal(&mut tx, body.company_id, refresh_token)",
-        "company_principal_token_revoke_authenticated($1,$2,$3,'cli_logout',$4)",
+      "resolve_cli_principal(&mut tx, body.company_id, refresh_token)",
+      "company_cli_session_token_revoke_authenticated($1,$2,'cli_logout',$3,$4)",
         "token_ids.sort_by_key(|id| *id == refresh_id);",
         "UPDATE company_agents SET status='inactive',updated_at=now() WHERE company_id=$1 AND id=$2"
       ]
@@ -48,7 +85,7 @@
       "path": "/api/company/cli-auth/session",
       "handler": "status",
       "classification": "specialized_auth",
-      "reason": "The CLI session lane authenticates on a keychain-held rotating refresh credential, not a principal token header: resolve_cli_principal verifies it inside the handler's own tenant transaction and then insists the credential belongs to an ACTIVE company_agent whose name matches the token's principal and starts with `companyos-cli-`, refusing anything else 403. That isolated principal, and the active delegations it holds, are this route's authority - it cannot accept browser cookies, root authority, or an arbitrary company principal. `session` is the read side: it reports the resolved principal, its company and its live scopes without changing anything.",
+      "reason": "CLI session status accepts only a refresh-purpose credential through the dedicated verifier in its tenant transaction, then reports the active isolated CLI principal, company and delegated scopes. Access credentials are rejected at this seam, and refresh credentials are excluded from ordinary bearer authentication.",
       "evidence": [
         "resolve_cli_principal(&mut tx, body.company_id, body.refresh_token.trim())",
         "\"authenticated\": true",

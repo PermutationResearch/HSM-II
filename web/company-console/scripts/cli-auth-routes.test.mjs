@@ -5,6 +5,7 @@ import { NextRequest } from "next/server.js";
 
 process.env.OPERATOR_SECRET = "cli-route-test-secret";
 process.env.HSM_COMPANY_API_BEARER_TOKEN = "cli-route-internal-transport";
+process.env.HSM_CONSOLE_URL = "http://host.test";
 
 const { GET: reviewDeviceAuthorization, POST: authorize } = await import("../app/api/cli-auth/authorize/route.ts");
 const { POST: startDeviceAuthorization } = await import("../app/api/cli-auth/device/route.ts");
@@ -61,19 +62,41 @@ test("CLI approval keeps the Console operator gate and refuses malformed or cros
 });
 
 test("device authorization carries the requested company into browser selection", async () => {
-  const response = await startDeviceAuthorization(new Request("http://console.test/api/cli-auth/device", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ client_id: "companyos-cli", company: "acme", scopes: ["company_os:tasks"] }),
-  }));
-  assert.equal(response.status, 200);
-  const body = await response.json();
-  assert.equal(new URL(body.verification_uri).searchParams.get("company"), "acme");
-  const review = await reviewDeviceAuthorization(new NextRequest(`http://console.test/api/cli-auth/authorize?user_code=${body.user_code}`, {
-    headers: { cookie: "op_token=cli-route-test-secret" },
-  }));
-  assert.equal(review.status, 200);
-  assert.deepEqual((await review.json()).scopes, ["company_os:tasks"]);
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (input, init = {}) => {
+    calls.push({ url: String(input), init });
+    if (String(input).endsWith("/device-authorizations")) {
+      return Response.json({ device_code: "host-device-code", user_code: "ABCD-EFGH", expires_in: 600, interval: 5 });
+    }
+    return Response.json({ state: "pending", scopes: [
+      "company_os:connectors", "company_os:customers", "company_os:memory", "company_os:tasks",
+      "company_os:tools", "company_os:validation", "company_os:workspace_files",
+    ] });
+  };
+  try {
+    const response = await startDeviceAuthorization(new Request("http://console.test/api/cli-auth/device", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "companyos-cli", company: "acme", scopes: [
+        "company_os:tasks", "company_os:memory", "company_os:customers", "company_os:connectors",
+        "company_os:tools", "company_os:workspace_files", "company_os:validation",
+      ] }),
+    }));
+    assert.equal(response.status, 200, JSON.stringify(calls.map((call) => call.url)));
+    const body = await response.json();
+    assert.equal(new URL(body.verification_uri).searchParams.get("company"), "acme");
+    assert.equal(body.user_code, "ABCD-EFGH");
+    const review = await reviewDeviceAuthorization(new NextRequest(`http://console.test/api/cli-auth/authorize?user_code=${body.user_code}`, {
+      headers: { cookie: "op_token=cli-route-test-secret" },
+    }));
+    assert.equal(review.status, 200, JSON.stringify({ calls: calls.map((call) => call.url), body: await review.clone().json() }));
+    assert.equal((await review.json()).fixed_scope_set, true);
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every((call) => new Headers(call.init.headers).get("authorization") === "Bearer cli-route-internal-transport"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("CLI proxy replaces caller authority and strips unrelated headers", async () => {
@@ -101,7 +124,7 @@ test("CLI proxy replaces caller authority and strips unrelated headers", async (
     }), { params: Promise.resolve({ path: ["api", "company", "companies", companyId, "tasks"] }) });
     assert.equal(response.status, 200);
     assert.ok(forwarded);
-    assert.equal(forwarded.input, `http://127.0.0.1:3847/api/company/companies/${companyId}/tasks?state=open`);
+    assert.equal(forwarded.input, `http://host.test/api/company/companies/${companyId}/tasks?state=open`);
     const headers = new Headers(forwarded.init.headers);
     assert.equal(headers.get("authorization"), "Bearer cli-route-internal-transport");
     assert.equal(headers.get("x-hsm-principal-token"), accessToken);

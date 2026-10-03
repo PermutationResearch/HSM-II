@@ -61,12 +61,14 @@ Ports can be changed with `HSM_COMPANY_CONSOLE_PORT` and `HSM_CONSOLE_PORT`.
 ```
 
 This command starts or reuses the stack through the canonical Zeron desktop,
-waits up to 30 seconds for its API gate, focuses `Company OS.app`, and prints
-one URL. If the Company Console is not available but the native API is healthy,
-the URL is its health view instead. A source checkout silently builds and
-packages a local preview app when one is not installed; the signed public
-desktop release remains gated until its release manifest is published. The
-source-preview bundler currently supports macOS on Apple silicon only.
+waits up to 30 seconds for the API, AgentChat health route, and Workspace page,
+then opens `Company OS.app` and the ready Workspace URL in your browser. It
+prints that same URL so it is easy to reopen. If the Workspace is unavailable,
+the command reports the failed readiness check and log path instead of sending
+you to an API health page. A source checkout silently builds and packages a
+local preview app when one is not installed; the signed public desktop release
+remains gated until its release manifest is published. The source-preview
+bundler currently supports macOS on Apple silicon only.
 
 Desktop AgentChat uses the same Company OS skill-routing and governed turn path
 as the Company Console. Open JEV ranks trusted Company Skills and can abstain;
@@ -84,7 +86,7 @@ Useful flags:
 
 | Command | What it does |
 |---------|--------------|
-| `./company-os status` | Prints the ready workspace URL when API and AgentChat are healthy |
+| `./company-os status` | Prints the ready workspace URL when API, AgentChat, and Workspace are healthy |
 | `./company-os down` | Stops checkout-owned Company OS listeners |
 | `./company-os up --no-open` | Starts or reuses the stack without opening the browser |
 | `./company-os up --force-restart` | Stops checkout-owned stale listeners before launching |

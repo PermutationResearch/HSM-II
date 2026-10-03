@@ -7,6 +7,7 @@
 //! mid-segment corruption quarantine. Clean-room: designed from HSM
 //! requirements only.
 
+use fs2::FileExt;
 use hsm_core::dialogue_event::{DialogueEvent, DialogueEventId, DialogueThread};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -18,6 +19,7 @@ use std::path::{Path, PathBuf};
 const SEGMENT_MAX_EVENTS: usize = 256;
 /// Maximum bytes a single frame may occupy (bounded frame reads).
 const MAX_FRAME_BYTES: usize = 1024 * 1024;
+const MAX_BATCH_BYTES: usize = 4 * MAX_FRAME_BYTES;
 
 #[derive(Debug)]
 pub enum DialogueStoreError {
@@ -136,6 +138,10 @@ impl DialogueStore {
             .truncate(false)
             .write(true)
             .open(dir.join(".lock"))?;
+        // A lock-file name is not ownership. Recovery may truncate files, so
+        // every opener must own the OS lock before inspecting journal bytes.
+        // Fail promptly on contention rather than blocking an async host thread.
+        lock.try_lock_exclusive()?;
         let mut store = Self {
             dir: dir.to_path_buf(),
             manifest: Manifest::default(),
@@ -143,6 +149,7 @@ impl DialogueStore {
             recovery: RecoveryReport::default(),
         };
         store.recover()?;
+        store.replay_pending_batch()?;
         Ok(store)
     }
 
@@ -195,7 +202,7 @@ impl DialogueStore {
                     if is_tail {
                         // Torn final write: truncate it away.
                         self.recovery.truncated_tail_lines += 1;
-                        fs::write(&path, format!("{}\n", good.join("\n")))?;
+                        write_synced(&path, format!("{}\n", good.join("\n")).as_bytes())?;
                         if good.is_empty() {
                             fs::remove_file(&path)?;
                         }
@@ -213,6 +220,12 @@ impl DialogueStore {
                 manifest.event_count += 1;
                 good.push(line.to_string());
             }
+            // append writes JSON and its newline separately. A crash between
+            // them leaves a valid final frame that must be terminated before
+            // replay appends another frame, or the two JSON objects concatenate.
+            if !raw.ends_with('\n') && good.len() == raw.lines().count() && !good.is_empty() {
+                write_synced(&path, format!("{raw}\n").as_bytes())?;
+            }
             if let Some(first) = first_seq {
                 manifest.segments.push((id, first, good.len()));
             }
@@ -228,8 +241,101 @@ impl DialogueStore {
     /// Atomic manifest replacement (write temp + rename).
     fn write_manifest(&self) -> Result<(), DialogueStoreError> {
         let tmp = self.dir.join("manifest.json.tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(&self.manifest)?)?;
+        write_synced(&tmp, &serde_json::to_vec_pretty(&self.manifest)?)?;
         fs::rename(&tmp, self.dir.join("manifest.json"))?;
+        sync_directory(&self.dir)?;
+        Ok(())
+    }
+
+    /// Accept a complete bounded batch before writing any of its frames.
+    /// An interrupted batch is replayed under exclusive ownership at open.
+    pub fn append_batch(&mut self, events: &[DialogueEvent]) -> Result<(), DialogueStoreError> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        let path = self.dir.join("pending-batch.json");
+        if path.exists() {
+            return Err(DialogueStoreError::Tree(
+                "unfinished batch requires reopen".into(),
+            ));
+        }
+        let raw = serde_json::to_vec(events)?;
+        if raw.len() > MAX_BATCH_BYTES || events.len() > SEGMENT_MAX_EVENTS {
+            return Err(DialogueStoreError::Tree(
+                "batch exceeds storage bounds".into(),
+            ));
+        }
+        self.validate_batch(events)?;
+        let tmp = self.dir.join("pending-batch.json.tmp");
+        write_synced(&tmp, &raw)?;
+        fs::rename(tmp, &path)?;
+        sync_directory(&self.dir)?;
+        self.replay_pending_batch()
+    }
+
+    fn validate_batch(&self, batch: &[DialogueEvent]) -> Result<(), DialogueStoreError> {
+        let mut events = self.load_events()?;
+        let mut batch_ids = std::collections::BTreeSet::new();
+        // A replay may already have persisted a prefix. Event identity must
+        // match exactly; a reused id cannot silently stand for another frame.
+        let mut missing = false;
+        for event in batch {
+            if !batch_ids.insert(event.event_id) {
+                return Err(DialogueStoreError::Tree("duplicate batch event id".into()));
+            }
+            if let Some(existing) = events.iter().find(|e| e.event_id == event.event_id) {
+                if missing || existing != event {
+                    return Err(DialogueStoreError::Tree("conflicting batch replay".into()));
+                }
+            } else {
+                missing = true;
+                events.push(event.clone());
+            }
+            let frame = Frame {
+                event: event.clone(),
+                prev_frame_hash: "0".repeat(64),
+                frame_hash: "0".repeat(64),
+            };
+            if !event.payload_hash_is_valid() || serde_json::to_vec(&frame)?.len() > MAX_FRAME_BYTES
+            {
+                return Err(DialogueStoreError::Tree("invalid batch frame".into()));
+            }
+        }
+        if let Some(first) = events.first() {
+            DialogueThread::from_events(first.company_id, first.thread_id, events)
+                .map_err(|e| DialogueStoreError::Tree(format!("{e:?}")))?;
+        }
+        Ok(())
+    }
+
+    fn replay_pending_batch(&mut self) -> Result<(), DialogueStoreError> {
+        let path = self.dir.join("pending-batch.json");
+        if !path.exists() {
+            return Ok(());
+        }
+        refuse_symlinks(&path)?;
+        if fs::metadata(&path)?.len() > MAX_BATCH_BYTES as u64 {
+            return Err(DialogueStoreError::Tree(
+                "pending batch exceeds storage bounds".into(),
+            ));
+        }
+        let batch: Vec<DialogueEvent> = serde_json::from_slice(&fs::read(&path)?)?;
+        if batch.is_empty() || batch.len() > SEGMENT_MAX_EVENTS {
+            return Err(DialogueStoreError::Tree(
+                "invalid pending batch size".into(),
+            ));
+        }
+        self.validate_batch(&batch)?;
+        let committed = self.load_events()?;
+        for event in &batch {
+            if !committed.iter().any(|e| e.event_id == event.event_id) {
+                self.append_one(event)?;
+            }
+        }
+        self.manifest.active_leaf = batch.last().map(|event| event.event_id);
+        self.write_manifest()?;
+        fs::remove_file(path)?;
+        sync_directory(&self.dir)?;
         Ok(())
     }
 
@@ -238,6 +344,15 @@ impl DialogueStore {
     /// Branching contract (Task 9): a non-root event may only attach to an
     /// existing committed event — never to a speculative or foreign id.
     pub fn append(&mut self, event: &DialogueEvent) -> Result<(), DialogueStoreError> {
+        if self.dir.join("pending-batch.json").exists() {
+            return Err(DialogueStoreError::Tree(
+                "unfinished batch requires reopen".into(),
+            ));
+        }
+        self.append_one(event)
+    }
+
+    fn append_one(&mut self, event: &DialogueEvent) -> Result<(), DialogueStoreError> {
         if !event.payload_hash_is_valid() {
             return Err(DialogueStoreError::Tree("payload hash mismatch".into()));
         }
@@ -429,6 +544,18 @@ impl DialogueStore {
     }
 }
 
+fn write_synced(path: &Path, raw: &[u8]) -> Result<(), std::io::Error> {
+    let mut file = fs::File::create(path)?;
+    file.write_all(raw)?;
+    file.sync_all()
+}
+
+fn sync_directory(path: &Path) -> Result<(), std::io::Error> {
+    #[cfg(unix)]
+    fs::File::open(path)?.sync_all()?;
+    Ok(())
+}
+
 fn ids_last(dir: &Path) -> Result<Box<u64>, DialogueStoreError> {
     let mut max = 0u64;
     for entry in fs::read_dir(dir)? {
@@ -447,8 +574,8 @@ fn ids_last(dir: &Path) -> Result<Box<u64>, DialogueStoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hsm_core::dialogue_event::{DialogueEventId, DialogueEventPayload, ThreadId};
     use hsm_core::CompanyId;
+    use hsm_core::dialogue_event::{DialogueEventId, DialogueEventPayload, ThreadId};
     use uuid::Uuid;
 
     fn event(seq: u64, id: u128, parent: Option<u128>) -> DialogueEvent {
@@ -532,6 +659,108 @@ mod tests {
         assert_eq!(store.recovery.truncated_tail_lines, 1);
         assert_eq!(store.event_count(), 3);
         assert!(store.load_thread().unwrap().is_some());
+    }
+
+    #[test]
+    fn concurrent_open_cannot_recover_an_owned_partial_append() {
+        let (dir, owner) = seeded("owned-tail", 3);
+        let segment = dir.join("segment-00000000.ndjson");
+        let mut raw = fs::read_to_string(&segment).unwrap();
+        raw.push_str("{\"unfinished_writer\":");
+        fs::write(&segment, &raw).unwrap();
+
+        let reader_dir = dir.clone();
+        let reader = std::thread::spawn(move || DialogueStore::open(&reader_dir));
+        let opened = reader.join().expect("reader must finish");
+        assert!(opened.is_err(), "another owner must not run recovery");
+        assert_eq!(
+            fs::read_to_string(&segment).unwrap(),
+            raw,
+            "a spectator must not truncate the owner's partial frame"
+        );
+
+        drop(owner);
+        let recovered = DialogueStore::open(&dir).expect("recovery after release");
+        assert_eq!(recovered.event_count(), 3);
+        assert_eq!(recovered.recovery.truncated_tail_lines, 1);
+    }
+
+    #[test]
+    fn opening_replays_an_interrupted_batch_at_each_append_boundary() {
+        for written in 0..=3 {
+            for torn in [false, true] {
+                let (dir, mut store) = seeded(&format!("batch-{written}-{torn}"), 1);
+                let events: Vec<_> = (1..=3)
+                    .map(|seq| event(seq, seq as u128 + 1, Some(seq as u128)))
+                    .collect();
+                // An accepted batch intent survives before the first append and
+                // remains until its last frame and active selection are durable.
+                for next in events.iter().take(written) {
+                    store.append(next).unwrap();
+                }
+                fs::write(
+                    dir.join("pending-batch.json"),
+                    serde_json::to_vec(&events).unwrap(),
+                )
+                .unwrap();
+                if torn {
+                    let mut file = fs::OpenOptions::new()
+                        .append(true)
+                        .open(dir.join("segment-00000000.ndjson"))
+                        .unwrap();
+                    file.write_all(b"{\"event\":").unwrap();
+                    file.sync_all().unwrap();
+                }
+                drop(store);
+                let store = DialogueStore::open(&dir).unwrap();
+                assert_eq!(
+                    store.event_count(),
+                    4,
+                    "crash after {written} frames must restore the full batch"
+                );
+                assert_eq!(store.materialize().unwrap().len(), 4);
+                assert!(!dir.join("pending-batch.json").exists());
+                drop(store);
+                assert_eq!(
+                    DialogueStore::open(&dir).unwrap().event_count(),
+                    4,
+                    "replay cannot duplicate frames"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_batch_cannot_partially_write_or_leave_a_replay_intent() {
+        let (dir, mut store) = seeded("invalid-batch", 1);
+        let batch = vec![event(1, 2, Some(1)), event(2, 3, Some(999))];
+        assert!(store.append_batch(&batch).is_err());
+        assert_eq!(store.event_count(), 1);
+        assert!(!dir.join("pending-batch.json").exists());
+        assert!(
+            store
+                .append_batch(&[batch[0].clone(), batch[0].clone()])
+                .is_err()
+        );
+        assert_eq!(store.event_count(), 1);
+    }
+
+    #[test]
+    fn batch_recovery_handles_a_complete_frame_without_its_newline() {
+        let (dir, mut store) = seeded("missing-newline", 1);
+        let batch = vec![event(1, 2, Some(1)), event(2, 3, Some(2))];
+        store.append(&batch[0]).unwrap();
+        let segment = dir.join("segment-00000000.ndjson");
+        let raw = fs::read(&segment).unwrap();
+        fs::write(&segment, &raw[..raw.len() - 1]).unwrap();
+        fs::write(
+            dir.join("pending-batch.json"),
+            serde_json::to_vec(&batch).unwrap(),
+        )
+        .unwrap();
+        drop(store);
+        let recovered = DialogueStore::open(&dir).unwrap();
+        assert_eq!(recovered.load_thread().unwrap().unwrap().events().len(), 3);
     }
 
     #[test]
@@ -649,7 +878,8 @@ mod tests {
         assert_eq!(provenance.source_dir, dir);
         assert_eq!(store.event_count(), 4, "source is untouched");
 
-        // Forking into a non-empty store is refused.
+        // Forking into a non-empty store is refused after ownership releases.
+        drop(fork);
         assert!(matches!(
             store.fork_to(&fork_dir, at),
             Err(DialogueStoreError::Tree(_))

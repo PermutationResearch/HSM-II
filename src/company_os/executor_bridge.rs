@@ -48,16 +48,16 @@
 //! | (any other)          | same as namespace        |
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use futures_util::StreamExt;
 use hsm_agent_tools::mcp_config::McpServer;
 use hsm_agent_tools::mcp_protocol::McpToolCallResult;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::types::Json as SqlxJson;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -67,7 +67,7 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::mcp_discovery::McpToolCaller;
-use super::mcp_transport::{connect_http_resolved, HttpMcpConnection};
+use super::mcp_transport::{HttpMcpConnection, connect_http_resolved};
 use super::no_db;
 
 // ── Configuration ─────────────────────────────────────────────────────────────
@@ -591,6 +591,15 @@ fn executor_identity_headers(
     }
     if let Some(run_id) = request.run_id.as_deref() {
         insert_executor_header(&mut headers, "x-hsm-run-id", run_id)?;
+    }
+    if let Some(agent_id) = request.company_agent_id.as_deref() {
+        insert_executor_header(&mut headers, "x-hsm-company-agent-id", agent_id)?;
+    }
+    if let Some(generation) = request.dispatch_generation.as_deref() {
+        insert_executor_header(&mut headers, "x-hsm-dispatch-generation", generation)?;
+    }
+    if let Some(lease_id) = request.lease_id.as_deref() {
+        insert_executor_header(&mut headers, "x-hsm-worker-environment-lease-id", lease_id)?;
     }
     if let Some(source_ref) = request.source_ref.as_deref() {
         insert_executor_header(&mut headers, "x-hsm-source-ref", source_ref)?;
@@ -1498,6 +1507,9 @@ mod tests {
             principal: "operator".to_string(),
             task_id: Some("task-1".to_string()),
             run_id: Some("run-1".to_string()),
+            company_agent_id: Some(Uuid::from_u128(44).to_string()),
+            dispatch_generation: Some(Uuid::from_u128(45).to_string()),
+            lease_id: Some(Uuid::from_u128(46).to_string()),
             provider_key: "stripe".to_string(),
             tool_key: "stripe_post_refund".to_string(),
             source_kind: "executor_mcp".to_string(),
