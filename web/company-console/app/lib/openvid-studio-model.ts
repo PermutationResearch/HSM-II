@@ -1,5 +1,8 @@
-export const OPENVID_STUDIO_URL = "https://openvid.dev/en/editor?mode=video";
 import { isNumberValue } from "@/app/lib/json-value";
+
+export const OPENVID_STUDIO_URL = "https://openvid.dev/en/editor?mode=video";
+export const GSS_PLAYGROUND_URL = "https://www.gss-lang.dev/playground";
+export const GSS_DOCS_URL = "https://www.gss-lang.dev/docs";
 
 export const OPENVID_MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
 

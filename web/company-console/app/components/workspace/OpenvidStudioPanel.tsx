@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   Check,
   Clipboard,
+  Code2,
   FileVideo,
   LoaderCircle,
   Mic2,
@@ -24,6 +25,8 @@ import { isNumberValue } from "@/app/lib/json-value";
 import {
   buildOpenvidBrief,
   formatOpenvidBytes,
+  GSS_DOCS_URL,
+  GSS_PLAYGROUND_URL,
   getOpenvidUploadPlan,
   getOpenvidUploadDir,
   OPENVID_MAX_UPLOAD_BYTES,
@@ -352,9 +355,30 @@ export function OpenvidStudioPanel() {
               ) : null}
             </section>
 
-            <section className="border-b border-[color:var(--apple-separator)] p-5">
+            <section className="border-b border-[color:var(--apple-separator)] p-5" aria-labelledby="openvid-gss-heading">
               <div className="flex items-center gap-2">
                 <span className="font-mono text-[10px] text-primary">02</span>
+                <Code2 className="size-3.5 text-[color:var(--apple-tertiary-label)]" aria-hidden />
+                <h2 id="openvid-gss-heading" className="font-sans text-sm font-semibold tracking-[-0.02em] text-[color:var(--apple-label)]">Build a scene with GSS</h2>
+              </div>
+              <p className="mt-2 text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">Create animated, ray-marched 3D visuals with GPU Style Sheets, then capture the rendered scene through Openvid.</p>
+              <div className="mt-4 flex flex-wrap gap-2">
+                <Button asChild size="sm" variant="outline" className="h-8 text-[11px]" data-testid="gss-playground-button">
+                  <a href={GSS_PLAYGROUND_URL} target="_blank" rel="noopener noreferrer">
+                    <ArrowUpRight className="size-3.5" aria-hidden />
+                    Open GSS Playground
+                  </a>
+                </Button>
+                <Button asChild size="sm" variant="ghost" className="h-8 px-2 text-[11px]">
+                  <a href={GSS_DOCS_URL} target="_blank" rel="noopener noreferrer">Read GSS docs</a>
+                </Button>
+              </div>
+              <p className="mt-3 border-t border-[color:var(--apple-separator)] pt-3 text-[10px] leading-relaxed text-[color:var(--apple-tertiary-label)]">Open the playground in a tab or window. In Openvid, choose that GSS view in the screen-share prompt to record it as your video’s visual layer.</p>
+            </section>
+
+            <section className="border-b border-[color:var(--apple-separator)] p-5">
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-[10px] text-primary">03</span>
                 <h2 className="font-sans text-sm font-semibold tracking-[-0.02em] text-[color:var(--apple-label)]">Capture by choice</h2>
               </div>
               <ul className="mt-4 space-y-3">
@@ -368,7 +392,7 @@ export function OpenvidStudioPanel() {
             <section className="p-5">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
-                  <span className="font-mono text-[10px] text-primary">03</span>
+                  <span className="font-mono text-[10px] text-primary">04</span>
                   <h2 className="font-sans text-sm font-semibold tracking-[-0.02em] text-[color:var(--apple-label)]">Speaker brief</h2>
                 </div>
                 {selectedTask ? (
@@ -477,10 +501,10 @@ export function OpenvidStudioPanel() {
           </div>
           <ol className="grid divide-y divide-[color:var(--apple-separator)] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
             <li className="p-4 sm:p-5"><span className="font-mono text-[10px] text-primary">01 / CONTEXT</span><p className="mt-2 text-sm font-medium text-[color:var(--apple-label)]">Choose the work</p><p className="mt-1 text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">The selected task gives the presentation a stable workspace destination.</p></li>
-            <li className="p-4 sm:p-5"><span className="font-mono text-[10px] text-primary">02 / CREATE</span><p className="mt-2 text-sm font-medium text-[color:var(--apple-label)]">Record and edit in Openvid</p><p className="mt-1 text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">Grant screen, camera, and microphone access directly in the browser studio, then export your final take.</p></li>
+            <li className="p-4 sm:p-5"><span className="font-mono text-[10px] text-primary">02 / CREATE</span><p className="mt-2 text-sm font-medium text-[color:var(--apple-label)]">Record and edit in Openvid</p><p className="mt-1 text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">Capture a GSS scene if you want animated 3D visuals, add camera or narration, then export your final take.</p></li>
             <li className="p-4 sm:p-5"><span className="font-mono text-[10px] text-primary">03 / EVIDENCE</span><p className="mt-2 text-sm font-medium text-[color:var(--apple-label)]">Import the finished file</p><p className="mt-1 text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">Company OS stores the export through its governed upload seam and shows the resulting path for task context.</p></li>
           </ol>
-          <p className="border-t border-[color:var(--apple-separator)] px-4 py-3 font-mono text-[10px] leading-relaxed text-[color:var(--apple-tertiary-label)] sm:px-5">Boundary note: this MVP launches the public Openvid studio and imports a user-selected export. It does not silently capture, auto-upload to Openvid, or call the separate paid OpenVid generator API.</p>
+          <p className="border-t border-[color:var(--apple-separator)] px-4 py-3 font-mono text-[10px] leading-relaxed text-[color:var(--apple-tertiary-label)] sm:px-5">Boundary note: GSS runs in its public playground and must be chosen manually in Openvid’s screen-share prompt. This MVP imports only a user-selected export; it does not silently capture, auto-upload to Openvid, or call the separate paid OpenVid generator API.</p>
         </section>
       </div>
     </WorkspacePagePattern>
