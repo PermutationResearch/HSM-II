@@ -13,6 +13,8 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+mod rust_space;
+
 use super::{
     agent_runtime, execution_controller, model_gateway, no_db, python_ffi, structured_runtime,
     verify_company,
@@ -424,10 +426,12 @@ async fn get_runtime_console(
 }
 
 pub fn router() -> Router<ConsoleState> {
-    Router::new().route(
-        "/api/company/companies/:company_id/runtime/console",
-        get(get_runtime_console),
-    )
+    Router::new()
+        .route(
+            "/api/company/companies/:company_id/runtime/console",
+            get(get_runtime_console),
+        )
+        .merge(rust_space::router())
 }
 
 #[cfg(test)]

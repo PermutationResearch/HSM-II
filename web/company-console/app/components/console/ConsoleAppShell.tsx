@@ -22,6 +22,7 @@ import {
   Sparkles,
   TrendingUp,
   Camera,
+  HardDrive,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRight,
@@ -168,6 +169,7 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
     entries: [
       { href: "/workspace/costs", label: "Spend", title: "Cost by agent and task" },
       { href: "/workspace/runtime", label: "System health", title: "Local services and detected tools" },
+      { href: "/workspace/rust-space", label: "Build & disk", title: "Rust, Cargo, and workspace build storage" },
       { href: "/workspace/notifications", label: "Notify", title: "Slack and Discord notifications" },
       { href: "/workspace/pixels", label: "Agent Pixels", title: "Pixel operations map for agents and tasks" },
       { href: "/workspace/browser-lab", label: "Browser agent", title: "Browser-local agent workspace, checkpoints, and receipts" },
@@ -186,6 +188,7 @@ const POWER_NAV_ICONS = {
   "/workspace/gepa": Sparkles,
   "/workspace/dynamic-plans": GitBranch,
   "/workspace/settings": Settings,
+  "/workspace/rust-space": HardDrive,
 } satisfies Record<string, LucideIcon>;
 
 /** Sibling views of one primary destination, shown as a tab strip under the header. */
@@ -346,6 +349,7 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/automations")) return [root, { label: "One-click tasks", href: null }];
   if (pathname.startsWith("/workspace/hire")) return [root, { label: "Hire", href: null }];
   if (pathname.startsWith("/workspace/runtime")) return [root, { label: "System Health", href: null }];
+  if (pathname.startsWith("/workspace/rust-space")) return [root, { label: "Build & disk", href: null }];
   if (pathname.startsWith("/workspace/trace")) return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Trace explorer", href: null }];
   if (pathname.startsWith("/workspace/dead-star")) return [root, { label: "Dead Star", href: null }];
   return [root];
