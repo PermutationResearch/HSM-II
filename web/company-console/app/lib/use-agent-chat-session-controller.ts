@@ -7,6 +7,7 @@ import type {
   AgentChatReplyState,
 } from "@/app/lib/agent-chat-client-stream";
 import {
+  companyTaskExists,
   createCompanyTask,
   getAgentRun,
   postTaskStigmergicNote,
@@ -48,6 +49,7 @@ export type AgentChatSessionSelection = {
   companyId: string | null;
   persona: string;
   draft: string;
+  notes: StigNote[];
   taskId: string | null;
   title?: string | null;
   role?: string | null;
@@ -115,22 +117,6 @@ export const AGENT_CHAT_TURN_IN_FLIGHT_MESSAGE =
   "A reply is still in progress — stop it before sending again.";
 export const AGENT_CHAT_TURN_STOPPED_MESSAGE = "Stopped before the reply finished.";
 
-function parseNotes(value: JsonValue | undefined): StigNote[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((item) => {
-    if (!isRecordValue(item)) return [];
-    const text = isStringValue(item.text) ? item.text : "";
-    if (!text) return [];
-    const actor = isStringValue(item.actor) ? item.actor : "operator";
-    if (actor !== "operator" && isWorkerDispatchRoutingStubText(text)) return [];
-    return [{
-      at: isStringValue(item.at) ? item.at : "",
-      actor,
-      text,
-    }];
-  });
-}
-
 function isLikelyCompanionNarration(text: string): boolean {
   const normalized = text.trim().toLowerCase();
   return normalized.includes("i’ll begin by inspecting the repository layout")
@@ -165,18 +151,16 @@ async function persistOperatorTurn(
   ports: AgentChatSessionControllerPorts,
 ): Promise<{ taskId: string; notes: StigNote[] }> {
   let taskId = selection.taskId;
-  let notes: StigNote[] = [];
+  const operatorNote: StigNote = {
+    at: new Date().toISOString(),
+    actor: "operator",
+    text: selection.draft.trim(),
+  };
+  let notes = [...selection.notes, operatorNote];
   if (taskId) {
-    try {
-      const response = await postTaskStigmergicNote(selection.apiBase, taskId, {
-        text: selection.draft.trim(),
-        actor: "operator",
-      });
-      notes = parseNotes(response.context_notes);
+    if (await companyTaskExists(selection.apiBase, selection.companyId, taskId)) {
       ports.persistNotes(selection.persona, taskId, notes, null);
-    } catch (error) {
-      const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
-      if (!/not found|404|no rows|task/i.test(message)) throw error;
+    } else {
       taskId = null;
       ports.evictTask(selection.persona);
     }
@@ -189,7 +173,6 @@ async function persistOperatorTurn(
     });
     if (!response.taskId) throw new Error("Created task missing id");
     taskId = response.taskId;
-    notes = [{ at: new Date().toISOString(), actor: "operator", text: selection.draft.trim() }];
     ports.persistNotes(selection.persona, taskId, notes, null);
   }
   return { taskId, notes };
@@ -216,6 +199,36 @@ async function openTurnStream(
       skillSelectionMode: selection.skillSelectionMode,
       host_model_binding: hostModelBinding,
     }),
+  });
+}
+
+export async function fetchCompanionTranscriptNotes(
+  companyId: string,
+  companionAgentId: string,
+  signal?: AbortSignal,
+): Promise<StigNote[]> {
+  const query = new URLSearchParams({ companyId, companionAgentId });
+  const response = await fetch(`/api/agent-chat-history?${query.toString()}`, {
+    cache: "no-store",
+    credentials: "include",
+    signal,
+  });
+  const raw: JsonValue = await response.json().catch(() => ({}));
+  const root = isRecordValue(raw) ? raw : null;
+  if (!response.ok || !root) {
+    throw new Error(isStringValue(root?.error) ? root.error : `Companion history load failed (${response.status})`);
+  }
+  const context = isRecordValue(root.context) ? root.context : null;
+  const messages = Array.isArray(context?.display_messages) ? context.display_messages : [];
+  return messages.flatMap((item): StigNote[] => {
+    if (!isRecordValue(item) || (item.role !== "user" && item.role !== "assistant")) return [];
+    const text = isStringValue(item.text) ? item.text : "";
+    if (!text) return [];
+    return [{
+      at: isStringValue(item.at) ? item.at : "",
+      actor: isStringValue(item.actor) ? item.actor : item.role === "user" ? "operator" : "companion",
+      text,
+    }];
   });
 }
 
@@ -332,8 +345,7 @@ async function settleReply(params: {
     actor: selection.persona,
     text: effectiveReply,
   };
-  const fullNotes = parseNotes(reply.context_notes);
-  const notesToPersist = fullNotes.length > 0 ? fullNotes : [...notes, agentNote];
+  const notesToPersist = [...notes, agentNote];
   const rawTools = ports.getLiveToolEvents();
   const tools = rawTools.length > 0
     ? rawTools.filter((event) => !shouldSuppressAgentChatToolEvent(event))

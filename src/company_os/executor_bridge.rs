@@ -48,16 +48,16 @@
 //! | (any other)          | same as namespace        |
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use futures_util::StreamExt;
 use hsm_agent_tools::mcp_config::McpServer;
 use hsm_agent_tools::mcp_protocol::McpToolCallResult;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use sqlx::types::Json as SqlxJson;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -67,7 +67,7 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::mcp_discovery::McpToolCaller;
-use super::mcp_transport::{HttpMcpConnection, connect_http_resolved};
+use super::mcp_transport::{connect_http_resolved, HttpMcpConnection};
 use super::no_db;
 
 // ── Configuration ─────────────────────────────────────────────────────────────

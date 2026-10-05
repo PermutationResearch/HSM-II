@@ -52,13 +52,11 @@ async fn terminal_outbox_projection_is_immutable_and_company_cascade_survives(po
         "UPDATE company_bead_outbox_operations SET external_observation='{}' WHERE id=$1",
         "UPDATE company_bead_outbox_operations SET resolution_hash=repeat('e',64) WHERE id=$1",
     ] {
-        assert!(
-            sqlx::query(mutation)
-                .bind(operation.id)
-                .execute(&pool)
-                .await
-                .is_err()
-        );
+        assert!(sqlx::query(mutation)
+            .bind(operation.id)
+            .execute(&pool)
+            .await
+            .is_err());
     }
 
     let event_id: Uuid = sqlx::query_scalar(

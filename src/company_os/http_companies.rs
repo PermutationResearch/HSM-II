@@ -101,6 +101,10 @@ pub(super) fn router() -> Router<ConsoleState> {
             post(post_agent_chat),
         )
         .route(
+            "/api/company/companies/:company_id/companion-history",
+            post(post_companion_history),
+        )
+        .route(
             company_os_api::http::COMPANY_RUNTIME_CHAT_PATH,
             post(post_company_runtime_chat_completion),
         )
@@ -2282,6 +2286,7 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/agent-runs", "summary": "List / create agent execution runs (optional external_run_id idempotency)" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/traces/query", "summary": "Read-only, tenant-scoped, bounded PPL query over the disposable OpenSearch span projection" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-chat", "summary": "AgentChat: operation=enqueue persists an input; operation=obtain responds to queued inputs; legacy messages remain immediate" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/companion-history", "summary": "Authenticated companion transcript open, append, and bounded context retrieval" },
         { "scope": "company", "methods": ["GET", "PATCH"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}", "summary": "Get run + feedback timeline; patch status/summary/meta" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/verify", "summary": "Verify the run projection against its immutable lifecycle replay" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/host-model-binding", "summary": "Authenticated first-wins handoff of the host-selected immutable model binding" },
@@ -2290,6 +2295,12 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/execution-events/v2", "summary": "Append a validated provider-neutral runtime_event.v2 envelope" },
         { "scope": "global", "methods": ["GET"], "path": "/api/company/operator-utilities", "summary": "Server-authored doctor/status/usage/cost/mcp/context/stats utility map" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/story", "summary": "Bounded server-authoritative run story: frames, events, spend, approvals, waits, snapshots, rewind, forks, artifacts, blockers, and legal actions" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/surfaces", "summary": "List durable run Surfaces or publish a validated hsm.company_os.surface.v0 document" },
+        { "scope": "company", "methods": ["GET", "PUT"], "path": "/api/company/companies/{company_id}/surfaces/{surface_id}", "summary": "Read or revision-guarded replace of one company-scoped Surface" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/surfaces/events", "summary": "Replay the ordered, append-only Surface event cursor" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/surfaces/compact", "summary": "Governed event compaction that retains idempotency results and publishes snapshot recovery" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/surfaces/stream", "summary": "Authenticated replayable Surface event stream; access is rechecked for each batch" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/surfaces/{surface_id}/events", "summary": "Append an idempotent, revision-bound typed Surface interaction; submit queues existing AgentChat input" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/session", "summary": "Canonical read-only session identity, resume/checkpoint state, model binding, fork lineage, and receipt references" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/workflow-approvals", "summary": "Authenticated approval inbox with decision envelopes and receipts" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workflow-approvals/{approval_id}/decision", "summary": "Apply an authenticated approval decision bound to the current decision envelope" },
@@ -4249,6 +4260,261 @@ struct AgentChatBody {
     /// promoted, trusted, enabled roster and never add authority.
     #[serde(default, alias = "explicitSkills")]
     explicit_skills: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct CompanionHistoryBody {
+    operation: String,
+    companion_agent_id: Uuid,
+    #[serde(default)]
+    thread_id: Option<Uuid>,
+    #[serde(default)]
+    turn_id: Option<Uuid>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    idempotency_key: Option<String>,
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    start_turn_seq: Option<i64>,
+    #[serde(default)]
+    end_turn_seq: Option<i64>,
+}
+
+fn companion_history_error(
+    error: super::chat_history::ChatHistoryError,
+) -> (StatusCode, Json<Value>) {
+    let status = match &error {
+        super::chat_history::ChatHistoryError::NotFound => StatusCode::NOT_FOUND,
+        super::chat_history::ChatHistoryError::Invalid(_) => StatusCode::BAD_REQUEST,
+        super::chat_history::ChatHistoryError::Conflict(_) => StatusCode::CONFLICT,
+        super::chat_history::ChatHistoryError::Database(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (status, Json(json!({"error":error.to_string()})))
+}
+
+fn has_nonblank_text(value: Option<&str>) -> bool {
+    value.is_some_and(|text| !text.trim().is_empty())
+}
+
+/// Authenticated companion transcript access. The actor and stable owner UUID
+/// are derived from the revalidated principal; request fields select only a
+/// company roster companion and the content of an append.
+async fn post_companion_history(
+    Path(company_id): Path<Uuid>,
+    State(st): State<ConsoleState>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<CompanionHistoryBody>,
+) -> impl IntoResponse {
+    let Some(pool) = st.company_db.as_ref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"company database not configured"})),
+        )
+            .into_response();
+    };
+    if let Err((status, body)) = admission.require_company(company_id) {
+        return (status, body).into_response();
+    }
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":format!("companion history transaction failed: {error}")})),
+            )
+                .into_response();
+        }
+    };
+    if let Err((status, body)) = super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await
+    {
+        return (status, body).into_response();
+    }
+    let (actor, _) = match super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await
+    {
+        Ok(authority) => authority,
+        Err((status, body)) => return (status, body).into_response(),
+    };
+    let (provider, provider_user_id) = crate::company_os::identity::parse_actor(&actor);
+    let identity = sqlx::query_as::<_, (Uuid, Uuid)>(
+        r#"INSERT INTO user_identities
+               (company_id, provider, provider_user_id)
+           VALUES ($1,$2,$3)
+           ON CONFLICT (company_id, provider, provider_user_id) DO UPDATE
+             SET updated_at=now()
+           RETURNING id, internal_user_id"#,
+    )
+    .bind(company_id)
+    .bind(provider)
+    .bind(provider_user_id)
+    .fetch_one(&mut *tx)
+    .await;
+    let (canonical_identity_id, companion_user_id) = match identity {
+        Ok(identity) => identity,
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":format!("companion identity resolution failed: {error}")})),
+            )
+                .into_response();
+        }
+    };
+
+    let operation = body.operation.trim().to_ascii_lowercase();
+    let result = match operation.as_str() {
+        "load" | "append_user" => {
+            if operation == "append_user"
+                && (body.turn_id.is_none()
+                    || !has_nonblank_text(body.text.as_deref())
+                    || !has_nonblank_text(body.idempotency_key.as_deref()))
+            {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(
+                        json!({"error":"append_user requires turn_id, text, and idempotency_key"}),
+                    ),
+                )
+                    .into_response();
+            }
+            let thread_id = match super::chat_history::open_companion_thread_tx(
+                &mut tx,
+                company_id,
+                canonical_identity_id,
+                companion_user_id,
+                &actor,
+                body.companion_agent_id,
+            )
+            .await
+            {
+                Ok(id) => id,
+                Err(error) => return companion_history_error(error).into_response(),
+            };
+            let appended = if operation == "append_user" {
+                match super::chat_history::append_message_tx(
+                    &mut tx,
+                    company_id,
+                    companion_user_id,
+                    body.companion_agent_id,
+                    thread_id,
+                    body.turn_id.expect("validated turn id"),
+                    "user",
+                    body.text.as_deref().expect("validated text"),
+                    body.idempotency_key
+                        .as_deref()
+                        .expect("validated idempotency key"),
+                )
+                .await
+                {
+                    Ok(appended) => Some(appended),
+                    Err(error) => return companion_history_error(error).into_response(),
+                }
+            } else {
+                None
+            };
+            let query = body.query.as_deref().or(body.text.as_deref()).unwrap_or("");
+            let context = match super::chat_history::load_context_tx(
+                &mut tx,
+                company_id,
+                companion_user_id,
+                body.companion_agent_id,
+                thread_id,
+                query,
+            )
+            .await
+            {
+                Ok(context) => context,
+                Err(error) => return companion_history_error(error).into_response(),
+            };
+            json!({"thread_id":thread_id,"appended":appended,"context":context})
+        }
+        "append_assistant" => {
+            if body.thread_id.is_none()
+                || body.turn_id.is_none()
+                || !has_nonblank_text(body.text.as_deref())
+                || !has_nonblank_text(body.idempotency_key.as_deref())
+            {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error":"append_assistant requires thread_id, turn_id, text, and idempotency_key"})),
+                )
+                    .into_response();
+            }
+            let appended = match super::chat_history::append_message_tx(
+                &mut tx,
+                company_id,
+                companion_user_id,
+                body.companion_agent_id,
+                body.thread_id.expect("validated thread id"),
+                body.turn_id.expect("validated turn id"),
+                "assistant",
+                body.text.as_deref().expect("validated text"),
+                body.idempotency_key
+                    .as_deref()
+                    .expect("validated idempotency key"),
+            )
+            .await
+            {
+                Ok(appended) => appended,
+                Err(error) => return companion_history_error(error).into_response(),
+            };
+            json!({"appended":appended})
+        }
+        "expand" => {
+            if body.thread_id.is_none()
+                || body.start_turn_seq.is_none()
+                || body.end_turn_seq.is_none()
+            {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error":"expand requires thread_id, start_turn_seq, and end_turn_seq"})),
+                )
+                    .into_response();
+            }
+            let zoom = match super::chat_history::zoom_summary_tx(
+                &mut tx,
+                company_id,
+                companion_user_id,
+                body.companion_agent_id,
+                body.thread_id.expect("validated thread id"),
+                body.start_turn_seq.expect("validated start"),
+                body.end_turn_seq.expect("validated end"),
+            )
+            .await
+            {
+                Ok(zoom) => zoom,
+                Err(error) => return companion_history_error(error).into_response(),
+            };
+            json!({"thread_id": body.thread_id, "zoom": zoom})
+        }
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"operation must be load, append_user, append_assistant, or expand"})),
+            )
+                .into_response();
+        }
+    };
+    if let Err(error) = tx.commit().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":format!("companion history commit failed: {error}")})),
+        )
+            .into_response();
+    }
+    (StatusCode::OK, Json(result)).into_response()
 }
 
 /// Build a company-level context prefix for agent-chat (no task_id required).

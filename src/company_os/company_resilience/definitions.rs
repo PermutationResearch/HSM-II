@@ -481,11 +481,9 @@ mod tests {
             ],
             "stabilityCriteria":[{"id":"stable","description":"stable","evidenceSource":"c"}]
         });
-        assert!(
-            validate_attractor_definition(&duplicate)
-                .unwrap_err()
-                .contains("duplicate")
-        );
+        assert!(validate_attractor_definition(&duplicate)
+            .unwrap_err()
+            .contains("duplicate"));
 
         let unknown = json!({
             "schema":"company_minimum_viable_operating_set.v1",
@@ -494,11 +492,9 @@ mod tests {
             "capabilities":[{"id":"truthful_state","requiredStatus":"available","evidenceSource":"projection_drift"}],
             "recoveryObjectives":[{"capabilityId":"billing","objective":"restore billing","evidenceSource":"billing"}]
         });
-        assert!(
-            validate_minimum_operating_set(&unknown)
-                .unwrap_err()
-                .contains("unknown capability")
-        );
+        assert!(validate_minimum_operating_set(&unknown)
+            .unwrap_err()
+            .contains("unknown capability"));
     }
 
     #[test]
@@ -528,18 +524,14 @@ mod tests {
 
         let mut unknown_metric = measurable.clone();
         unknown_metric["desiredConditions"][0]["metric"] = json!("invented.metric");
-        assert!(
-            validate_attractor_definition(&unknown_metric)
-                .unwrap_err()
-                .contains("metric catalog")
-        );
+        assert!(validate_attractor_definition(&unknown_metric)
+            .unwrap_err()
+            .contains("metric catalog"));
 
         let mut impossible_window = measurable;
         impossible_window["measurementPolicy"]["minimumStableObservations"] = json!(100);
-        assert!(
-            validate_attractor_definition(&impossible_window)
-                .unwrap_err()
-                .contains("sampling capacity")
-        );
+        assert!(validate_attractor_definition(&impossible_window)
+            .unwrap_err()
+            .contains("sampling capacity"));
     }
 }

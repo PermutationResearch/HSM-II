@@ -6,14 +6,14 @@
 //! verifier evidence, and append-only governance event.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
+    Json, Router,
 };
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -25,7 +25,7 @@ use company_os_core::escalation::{
 use crate::console::ConsoleState;
 
 use super::http_api::{
-    VerifiedMutationAdmission, lock_mutation_authority_tx, revalidate_mutation_admission_tx,
+    lock_mutation_authority_tx, revalidate_mutation_admission_tx, VerifiedMutationAdmission,
 };
 use super::no_db;
 use super::work_package_governance::SCOPE_TOOLS;

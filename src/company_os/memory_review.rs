@@ -3,11 +3,11 @@
 
 use super::*;
 use crate::company_os::governance_revisions::{
-    GOVERNANCE_REVISION_SCHEMA_V1, GovernanceReview, GovernanceReviewDecision,
-    GovernanceRevisionEvent, GovernanceRevisionPhase, append_revision_event_tx, verify_replay_tx,
+    append_revision_event_tx, verify_replay_tx, GovernanceReview, GovernanceReviewDecision,
+    GovernanceRevisionEvent, GovernanceRevisionPhase, GOVERNANCE_REVISION_SCHEMA_V1,
 };
 use crate::company_os::memory_arbitrator::{MemoryWriteProvenance, MemoryWriteRequest};
-use hsm_api_contract::{ReplayVerificationV1, canonical_input_digest};
+use hsm_api_contract::{canonical_input_digest, ReplayVerificationV1};
 
 type ApiError = (StatusCode, Json<Value>);
 

@@ -32,15 +32,15 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     response::sse::{Event as SseEvent, KeepAlive, Sse},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
-use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, mpsc, oneshot};
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -1483,11 +1483,9 @@ mod tests {
         assert_eq!(claimed.len(), 1);
         assert_eq!(claimed[0].id, nudge_id);
         assert_eq!(claimed[0].sender, "scm-observer");
-        assert!(
-            claimed[0]
-                .as_worker_text()
-                .starts_with("[nudge from scm-observer via system]")
-        );
+        assert!(claimed[0]
+            .as_worker_text()
+            .starts_with("[nudge from scm-observer via system]"));
 
         // Exactly once: a second drain sees nothing.
         let again = claim_pending_nudges(&pool, company_id, task_id, run_id)

@@ -7,6 +7,7 @@
 //! Unknown capabilities fail closed. Prompt batching is a UX concern only —
 //! it never substitutes for authorization.
 
+use hsm_api_contract::surface::SurfaceDraft;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -29,6 +30,12 @@ pub enum CapabilityRequest {
     Session { recent_turns: usize },
     /// Surface a UI prompt/notification to the operator.
     Ui { message: String },
+    /// Publish a bounded declarative Surface for the authenticated extension
+    /// run. The host validates its manifest declaration and tenant references.
+    SurfacePublish {
+        idempotency_key: String,
+        content: SurfaceDraft,
+    },
     /// Subscribe to or emit a host event.
     Event { topic: String },
 }
@@ -42,6 +49,7 @@ impl CapabilityRequest {
             Self::Http { .. } => "http:request",
             Self::Session { .. } => "session:read",
             Self::Ui { .. } => "ui:prompt",
+            Self::SurfacePublish { .. } => "ui:surface:publish",
             Self::Event { .. } => "event:bus",
         }
     }
@@ -235,6 +243,33 @@ mod tests {
                 required: "event:bus".into()
             })
         );
+    }
+
+    #[test]
+    fn extension_surface_publication_requires_its_explicit_host_grant() {
+        let content: SurfaceDraft = serde_json::from_value(json!({
+            "schema":"hsm.company_os.surface.v0",
+            "kind":"run_review",
+            "title":"Review",
+            "runId":"00000000-0000-4000-8000-000000000001",
+            "tree":{"type":"text","key":"summary","text":"Ready"}
+        }))
+        .unwrap();
+        let request = CapabilityRequest::SurfacePublish {
+            idempotency_key: "review-v1".into(),
+            content,
+        };
+        let mut denied = policy(&["ui:prompt"], 1);
+        assert_eq!(
+            admit_request(&mut denied, &request),
+            Err(HostRefusal::NotGranted {
+                required: "ui:surface:publish".into()
+            })
+        );
+
+        let mut allowed = policy(&["ui:surface:publish"], 1);
+        admit_request(&mut allowed, &request).unwrap();
+        assert_eq!(allowed.quotas["ui:surface:publish"], 0);
     }
 
     #[test]

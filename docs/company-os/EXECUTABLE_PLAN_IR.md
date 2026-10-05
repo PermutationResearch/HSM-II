@@ -9,6 +9,34 @@ append-only governance revision events, and COW shell compatibility adapter are
 implemented in `src/company_os/`. A JS-like compiler frontend remains follow-on
 work.
 
+## Persistent company workbench
+
+The RLM bridge exposes a small persistent helper library over this closed plan
+runtime. `company_workbench` lists the latest named helper versions or saves a
+new version; `execute_plan` can run one by `helper_name` (and optional
+`helper_version`) or by its existing digest. Each helper is a
+company-scoped `ExecutablePlanV1` with no task binding. Its content remains
+immutable and content-addressed; changing a helper appends a version instead
+of rewriting the old plan. The registration event records who saved that
+version.
+
+Helpers execute inside the current admitted RLM task. Saving is available only
+to the full worker lane. A helper does not retain or broaden its creator's
+permissions: workspace effects re-enter the current task's ordinary tool
+authorization and receipt path. The bridge validates the complete registered
+child-plan graph before execution, including company/task scope and supported
+effect kinds. Nested plans therefore compose by digest while their execution
+evidence remains in the existing plan/task event ledgers.
+
+The current workbench is deliberately smaller than a persistent Lisp image:
+it stores immutable bounded plans, not a mutable process namespace or arbitrary
+JavaScript. Child-plan inputs must equal the child's sealed `frozenInputs`, so
+helpers are reusable fixed-input recipes rather than general parameterized
+functions. A source-language authoring frontend, generic input schema for
+helpers, history browser, and explicit review/promotion workflow remain future
+slices. The RLM agent can currently author the canonical JSON plan directly;
+the plan contract, not generated source code, defines what may execute.
+
 ## Design claim
 
 The durable product is a canonical JSON plan graph with bounded evaluation and

@@ -6,7 +6,7 @@ use sqlx::{Postgres, Transaction};
 use crate::company_os::{
     review_artifacts::ReviewArtifact,
     review_delivery::ReviewDeliveryPreview,
-    review_manifest::{DiffManifest, ValidatedReviewMap, parse_diff_manifest},
+    review_manifest::{parse_diff_manifest, DiffManifest, ValidatedReviewMap},
 };
 
 fn exact_keys(value: &Value, expected: &[&str], label: &str) -> Result<(), String> {

@@ -296,6 +296,16 @@ pub(crate) async fn require_company_desktop_read_principal_tx(
     require_company_read_principal_kind_tx(tx, company_id, headers, true).await
 }
 
+/// Surface documents are explicitly shared with device-authorized humans.
+/// The generic sensitive-read boundary remains agent-only.
+pub(crate) async fn require_company_surface_read_principal_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    require_company_read_principal_kind_tx(tx, company_id, headers, true).await
+}
+
 async fn require_company_read_principal_kind_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -960,6 +970,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // principals can append a verdict.
     MutationScopeRule::contains("/quality-verdicts", SCOPE_POLICY),
     MutationScopeRule::contains("/agent-runs", SCOPE_TASKS),
+    MutationScopeRule::contains("/surfaces", SCOPE_TASKS),
     MutationScopeRule::contains("/dri-assignments", SCOPE_TASKS),
     MutationScopeRule::contains("/issue-labels", SCOPE_TASKS),
     // News-digest configuration and runs are egress-policy mutations: both
@@ -1057,6 +1068,12 @@ fn mutation_scope(path: &str) -> &'static str {
 /// DML or durable external-effect claim in that same transaction. Anything not listed keeps the
 /// guard and its existing behaviour.
 const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
+    // Surface publication revalidates SCOPE_TASKS with its revision/event DML
+    // under the same company authority lock.
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/surfaces"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/surfaces/compact"),
+    MutationRoutePattern::method_template("PUT", "/api/company/companies/*/surfaces/*"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/surfaces/*/events"),
     // Enterprise-context writes own one SCOPE_VALIDATION transaction from the canonical lock
     // through principal revalidation, append-only receipt, and commit.
     MutationRoutePattern::template(
@@ -1527,6 +1544,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/external-adapter/wake"),
     MutationRoutePattern::template("/api/company/companies/*/trigger-subscriptions/*/deliver"),
     MutationRoutePattern::template("/api/company/companies/*/agent-chat"),
+    MutationRoutePattern::template("/api/company/companies/*/companion-history"),
     MutationRoutePattern::template("/api/company/tasks/*/execute-worker"),
     // Prepared run-fork branch execution performs the task admission lock and
     // revalidation before claiming the branch intent; release the central guard

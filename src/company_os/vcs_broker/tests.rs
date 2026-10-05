@@ -1,7 +1,7 @@
 use super::{
-    VcsBrokerClient, VcsBrokerOperation, VcsBrokerPeerPolicy, VcsBrokerRequest, VcsBrokerServer,
-    VcsBrokerVault, authorize_broker_request, open_broker_repository_source,
-    receive_authorized_broker_request, resolve_broker_repository_source, verify_broker_peer,
+    authorize_broker_request, open_broker_repository_source, receive_authorized_broker_request,
+    resolve_broker_repository_source, verify_broker_peer, VcsBrokerClient, VcsBrokerOperation,
+    VcsBrokerPeerPolicy, VcsBrokerRequest, VcsBrokerServer, VcsBrokerVault,
 };
 use crate::company_os::vcs_backend::VcsBackendKind;
 use serde_json::json;
@@ -12,7 +12,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::os::unix::{fs::PermissionsExt, fs::symlink};
+use std::os::unix::{fs::symlink, fs::PermissionsExt};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -90,11 +90,9 @@ fn broker_protocol_accepts_only_opaque_rewind_identities() {
         "snapshot_id": snapshot_id,
         "snapshot_path": "/tmp/attacker-controlled"
     });
-    assert!(
-        VcsBrokerRequest::from_json(raw_path)
-            .unwrap_err()
-            .contains("unknown field")
-    );
+    assert!(VcsBrokerRequest::from_json(raw_path)
+        .unwrap_err()
+        .contains("unknown field"));
 }
 
 #[test]
@@ -1112,12 +1110,10 @@ fn broker_refuses_to_reuse_a_preexisting_stage_entry() {
     let error = vault.prepare_private_workspace(&envelope).unwrap_err();
 
     assert!(error.contains("staging entry already exists"));
-    assert!(
-        std::fs::symlink_metadata(occupied)
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
+    assert!(std::fs::symlink_metadata(occupied)
+        .unwrap()
+        .file_type()
+        .is_symlink());
 }
 
 #[test]
@@ -1168,12 +1164,10 @@ fn broker_publishes_a_complete_content_root_atomically() {
         std::fs::read_to_string(published.join("src/lib.rs")).unwrap(),
         "pub fn broker_owned() {}\n"
     );
-    assert!(
-        !vault
-            .published_root()
-            .join(format!(".publish-{}", workspace.request_id()))
-            .exists()
-    );
+    assert!(!vault
+        .published_root()
+        .join(format!(".publish-{}", workspace.request_id()))
+        .exists());
     assert_eq!(receipt.vcs_commit_id(), "b".repeat(40));
     assert_eq!(receipt.vcs_change_id(), None);
     assert_eq!(receipt.content_digest().len(), 64);
@@ -1223,12 +1217,10 @@ fn broker_atomically_replaces_a_publication_and_retains_the_predecessor() {
     assert_eq!(receipt.vcs_commit_id(), "a".repeat(40));
     assert_eq!(receipt.vcs_change_id(), None);
     assert_eq!(receipt.content_digest().len(), 64);
-    assert!(
-        receipt
-            .content_digest()
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
-    );
+    assert!(receipt
+        .content_digest()
+        .bytes()
+        .all(|byte| byte.is_ascii_hexdigit()));
 }
 
 #[test]
@@ -1343,12 +1335,10 @@ fn broker_reconciles_a_crash_immediately_after_successor_swap() {
         std::fs::read_to_string(receipt.retired_root().join("version.txt")).unwrap(),
         "first\n"
     );
-    assert!(
-        second
-            .metadata_root()
-            .join("publication-intent.json")
-            .is_file()
-    );
+    assert!(second
+        .metadata_root()
+        .join("publication-intent.json")
+        .is_file());
 }
 
 #[test]
@@ -2619,11 +2609,9 @@ async fn broker_publication_ledger_rejects_direct_runtime_insertion(pool: PgPool
     .await
     .unwrap_err();
 
-    assert!(
-        error
-            .to_string()
-            .contains("direct Company OS VCS ledger DML")
-    );
+    assert!(error
+        .to_string()
+        .contains("direct Company OS VCS ledger DML"));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -2816,11 +2804,9 @@ async fn broker_governed_initial_rejects_publication_parent_replacement(pool: Pg
     let displaced = vault
         .root()
         .join(format!("published-displaced-{}", workspace.request_id()));
-    assert!(
-        displaced
-            .join(format!(".publish-{}", workspace.request_id()))
-            .is_dir()
-    );
+    assert!(displaced
+        .join(format!(".publish-{}", workspace.request_id()))
+        .is_dir());
     let state = sqlx::query_scalar::<_, String>(
         r#"SELECT state FROM company_vcs_broker_publications
                 WHERE company_id=$1 AND request_id=$2"#,
@@ -3184,12 +3170,10 @@ fn broker_import_rejects_source_bytes_that_drift_from_registered_digest() {
 
     assert!(error.contains("registered immutable digest"));
     assert!(!workspace.repository_root().exists());
-    assert!(
-        !vault
-            .repositories_root()
-            .join(format!(".import-{}", workspace.request_id()))
-            .exists()
-    );
+    assert!(!vault
+        .repositories_root()
+        .join(format!(".import-{}", workspace.request_id()))
+        .exists());
 }
 
 #[test]
@@ -3213,12 +3197,10 @@ fn broker_reuses_an_identical_repository_generation_without_leaking_import_stage
     let reused = vault.import_repository_snapshot(&handle, &second).unwrap();
 
     assert_eq!(reused, first.repository_root());
-    assert!(
-        !vault
-            .repositories_root()
-            .join(format!(".import-{second_request}"))
-            .exists()
-    );
+    assert!(!vault
+        .repositories_root()
+        .join(format!(".import-{second_request}"))
+        .exists());
 }
 
 #[test]
@@ -3246,12 +3228,10 @@ fn broker_rejects_content_drift_within_a_repository_generation_and_cleans_import
         .unwrap_err();
 
     assert!(error.contains("registered immutable digest"));
-    assert!(
-        !vault
-            .repositories_root()
-            .join(format!(".import-{second_request}"))
-            .exists()
-    );
+    assert!(!vault
+        .repositories_root()
+        .join(format!(".import-{second_request}"))
+        .exists());
     assert_eq!(
         std::fs::read_to_string(first.repository_root().join("payload.txt")).unwrap(),
         "first\n"
@@ -3287,12 +3267,10 @@ fn broker_import_rejects_an_escaping_symlink() {
 
     assert!(error.contains("symlink escapes"));
     assert!(!workspace.repository_root().exists());
-    assert!(
-        !vault
-            .repositories_root()
-            .join(format!(".import-{}", workspace.request_id()))
-            .exists()
-    );
+    assert!(!vault
+        .repositories_root()
+        .join(format!(".import-{}", workspace.request_id()))
+        .exists());
 }
 
 fn executable_fixture() -> (tempfile::TempDir, PathBuf, String) {
@@ -3550,11 +3528,9 @@ async fn broker_runs_pinned_git_with_external_private_metadata() {
         initialized.git_dir(),
         workspace.repository_root().join(".git")
     );
-    assert!(
-        initialized
-            .index_file()
-            .starts_with(workspace.metadata_root())
-    );
+    assert!(initialized
+        .index_file()
+        .starts_with(workspace.metadata_root()));
     let snapshot = initialized.verified_snapshot();
     assert_eq!(snapshot.backend, VcsBackendKind::Git);
     assert_eq!(snapshot.commit_id, expected_head);
@@ -3758,11 +3734,9 @@ async fn broker_runs_pinned_jujutsu_with_private_store_and_working_copy() {
     );
     assert_eq!(initialized.commit_id(), expected_head);
     assert!(!initialized.change_id().is_empty());
-    assert!(
-        initialized
-            .store_root()
-            .starts_with(workspace.metadata_root())
-    );
+    assert!(initialized
+        .store_root()
+        .starts_with(workspace.metadata_root()));
     assert!(initialized.store_root().join("store").is_dir());
     assert_eq!(
         std::fs::read_to_string(workspace.worktree_root().join("payload.txt")).unwrap(),
@@ -3957,11 +3931,9 @@ async fn broker_replays_a_completed_request_without_reopening_the_source(pool: P
         .unwrap_err();
 
     assert!(conflict.contains("explicit successor operation is required"));
-    assert!(
-        !staging_root
-            .join(format!("stage-{conflicting_request_id}"))
-            .exists()
-    );
+    assert!(!staging_root
+        .join(format!("stage-{conflicting_request_id}"))
+        .exists());
 
     let published = provisioner
         .vault
@@ -4049,11 +4021,9 @@ async fn broker_provisioner_runs_real_jujutsu_to_a_completed_typed_receipt(pool:
 
     assert_eq!(response.request_id(), request_id);
     assert_eq!(response.vcs_commit_id(), Some(expected_head.as_str()));
-    assert!(
-        response
-            .vcs_change_id()
-            .is_some_and(|change| !change.is_empty())
-    );
+    assert!(response
+        .vcs_change_id()
+        .is_some_and(|change| !change.is_empty()));
     assert_eq!(response.error_class(), None);
     assert_eq!(
         std::fs::read_to_string(

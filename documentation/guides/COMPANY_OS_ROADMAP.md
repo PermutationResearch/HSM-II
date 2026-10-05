@@ -11,7 +11,7 @@ This document maps **your gap table** to **concrete phases** and repo touchpoint
 | **UI** | Next.js (extend `web/company-console`) or new `web/company-os` | Task board, company switcher, budgets, governance timeline; mobile-friendly layout |
 | **API** | Extend `hsm_console` (Axum) or sidecar service | Same Rust codebase as `EnhancedPersonalAgent` for shared auth + spend hooks later |
 | **Store** | PostgreSQL v1 (`documentation/schemas/company_os_v1.sql`) | Company-scoped tables; migrations via your preferred runner |
-| **Workers** | Existing: `personal_agent`, Hermes, `hsm_a2a_adapter` | Register as `agent_bindings` rows; heartbeats hit API |
+| **Workers** | Existing: `personal_agent`, Hermes, `subagent_delegation` / `agent_channel` | Register as `agent_bindings` rows; heartbeats hit API |
 
 Sync path: **import/export** `config/operations.yaml` ↔ DB (`operations_yaml_snapshots` + ETL scripts) so current file workflow keeps working.
 

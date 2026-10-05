@@ -216,74 +216,7 @@ impl DKSSystem {
         &self.population
     }
 
-    /// Persist current state to database
-    #[cfg(feature = "legacy-roodb")]
-    pub async fn persist(&self, db: &crate::database::RooDb) -> anyhow::Result<()> {
-        let timestamp = current_timestamp();
 
-        // Save population snapshot
-        let sql = format!(
-            "INSERT INTO dks_snapshots (timestamp, generation, population_size, total_energy, avg_persistence) 
-             VALUES ({}, {}, {}, {}, {})",
-            timestamp,
-            self.generation,
-            self.population.size(),
-            self.population.total_energy(),
-            self.population.average_persistence()
-        );
-        db.execute(&sql).await?;
-
-        // Save entity states
-        for entity in self.population.entities() {
-            let entity_sql = format!(
-                "INSERT INTO dks_entities (snapshot_time, entity_id, generation, energy, 
-                 replication_rate, decay_rate, persistence_score) 
-                 VALUES ({}, '{}', {}, {}, {}, {}, {})",
-                timestamp,
-                entity.id(),
-                entity.generation(),
-                entity.energy(),
-                entity.replication_rate(),
-                entity.decay_rate(),
-                entity.persistence_score()
-            );
-            db.execute(&entity_sql).await?;
-        }
-
-        Ok(())
-    }
-
-    /// Initialize DKS database schema
-    #[cfg(feature = "legacy-roodb")]
-    pub async fn init_schema(db: &crate::database::RooDb) -> anyhow::Result<()> {
-        let sql = r#"
-            CREATE TABLE IF NOT EXISTS dks_snapshots (
-                id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                timestamp BIGINT NOT NULL,
-                generation BIGINT NOT NULL,
-                population_size INT NOT NULL,
-                total_energy DOUBLE NOT NULL,
-                avg_persistence DOUBLE NOT NULL,
-                INDEX idx_timestamp (timestamp),
-                INDEX idx_generation (generation)
-            );
-            
-            CREATE TABLE IF NOT EXISTS dks_entities (
-                id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                snapshot_time BIGINT NOT NULL,
-                entity_id VARCHAR(36) NOT NULL,
-                generation BIGINT NOT NULL,
-                energy DOUBLE NOT NULL,
-                replication_rate DOUBLE NOT NULL,
-                decay_rate DOUBLE NOT NULL,
-                persistence_score DOUBLE NOT NULL,
-                INDEX idx_snapshot (snapshot_time),
-                INDEX idx_entity (entity_id)
-            )
-        "#;
-        db.execute(sql).await?;
-        Ok(())
-    }
 }
 
 /// Result of a single DKS tick/generation
@@ -326,14 +259,6 @@ fn finite_non_negative(value: f64) -> f64 {
     }
 }
 
-#[cfg(feature = "legacy-roodb")]
-fn current_timestamp() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
 
 #[cfg(test)]
 mod tests {

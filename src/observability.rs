@@ -427,22 +427,13 @@ pub fn emit_alert(alert: Alert) {
 /// Initialize tracing with structured logging
 pub fn init_tracing() {
     use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
-
-    // Check if OTEL endpoint is configured
-    let otel_endpoint = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok();
-
-    let subscriber = tracing_subscriber::registry()
+    // OTLP span export is handled by `company_os::otel_projection` (ledger
+    // projection + backfill), not by this subscriber; see
+    // `start_ledger_projection` and `hsm_otel_ledger_backfill`.
+    tracing_subscriber::registry()
         .with(EnvFilter::from_default_env())
-        .with(tracing_subscriber::fmt::layer().json());
-
-    if otel_endpoint.is_some() {
-        // Initialize OpenTelemetry if configured
-        // This would require the opentelemetry crate setup
-        // For now, just use structured logging
-        info!("OpenTelemetry endpoint configured but OTLP support requires additional setup");
-    }
-
-    subscriber.init();
+        .with(tracing_subscriber::fmt::layer().json())
+        .init();
 }
 
 /// Create observability router

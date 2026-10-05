@@ -709,6 +709,47 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     );
   };
 
+  const readRunSurfaces = (params: WithCompany & { run_id: string }) => {
+    const companyId = client.requireCompanyId(params.company_id);
+    return client.get(`/api/company/companies/${encode(companyId)}/surfaces`, {
+      query: { runId: params.run_id, limit: 50 },
+    });
+  };
+
+  const publishSurface = (params: WithConfirm & WithCompany & {
+    run_id?: string;
+    surface_id?: string;
+    expected_revision?: number;
+    content: JsonObject;
+    idempotency_key?: string;
+  }) => {
+    requireConfirmation(client, "publishing a Company OS Surface", params);
+    const companyId = client.requireCompanyId(params.company_id);
+    const idempotencyKey = params.idempotency_key?.trim() || randomUUID();
+    if (params.surface_id && (!Number.isSafeInteger(params.expected_revision) || Number(params.expected_revision) < 1)) {
+      throw new Error("updating a Surface requires its expected_revision");
+    }
+    if (!params.surface_id && params.expected_revision !== undefined) {
+      throw new Error("expected_revision is only valid when updating a Surface");
+    }
+    if (params.run_id && params.content.runId !== params.run_id) {
+      throw new Error("run_id must match content.runId");
+    }
+    return client.request(
+      params.surface_id
+        ? "PUT"
+        : "POST",
+      params.surface_id
+        ? `/api/company/companies/${encode(companyId)}/surfaces/${encode(params.surface_id)}`
+        : `/api/company/companies/${encode(companyId)}/surfaces`,
+      { principalCompanyId: companyId, body: {
+        idempotencyKey,
+        ...(params.expected_revision !== undefined ? { expectedRevision: params.expected_revision } : {}),
+        content: params.content,
+      } },
+    );
+  };
+
   const queryTraces = (params: TraceQueryParams) => {
     const companyId = client.requireCompanyId(params.company_id);
     return client.post(
@@ -1295,6 +1336,8 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     },
 
     company_os_run_story: readRunStory,
+    company_os_list_run_surfaces: readRunSurfaces,
+    company_os_publish_surface: publishSurface,
     company_os_trace_query: queryTraces,
     company_os_inspect: readRunStory,
     company_os_what: readRunStory,

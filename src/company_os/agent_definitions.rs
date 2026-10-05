@@ -3,7 +3,7 @@
 //! A definition is a markdown file with YAML frontmatter for machine-readable
 //! routing/tool contracts and a markdown body for human-readable instructions.
 
-use anyhow::{Result, anyhow};
+use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

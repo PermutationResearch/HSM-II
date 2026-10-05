@@ -31,11 +31,13 @@ mod agents;
 pub mod asupersync_region;
 #[cfg(unix)]
 pub mod attended_session;
+pub mod chat_history;
 mod human_preferences;
 mod run_capability_actions;
 mod run_capability_evidence;
 pub(crate) mod run_capability_grant;
 pub(crate) mod run_untrusted_ingest;
+mod summary_tree;
 #[cfg(feature = "asupersync-runtime")]
 pub use hsm_asupersync_runtime_adapter as asupersync_runtime_adapter;
 pub mod background_jobs;
@@ -94,6 +96,7 @@ pub mod session_kernel;
 mod session_projection;
 pub(crate) mod setup_readiness;
 pub mod skill_library;
+mod surfaces;
 // The single authority for run-status terminality. Every Rust and SQL site that
 // decides whether a status stamps `finished_at` derives from `RunStatus::is_finished`
 // (bead `hsm-run-lifecycle-terminality-authority-u2q.1`).
@@ -124,6 +127,7 @@ mod company_ralph;
 pub mod company_search;
 mod connector_oauth;
 mod connectors;
+pub mod context;
 pub mod context_map_peek;
 mod context_map_promotion;
 mod context_policy;
@@ -203,6 +207,7 @@ pub mod gateway;
 mod gepa_service;
 pub mod goal_graph;
 pub(crate) mod integration_executor;
+pub mod workbench_store;
 // GOVERNANCE.md is generated and drift-checked by the test suite; it is not a
 // runtime route or authority dependency.
 pub(crate) mod command_dispatch;

@@ -14,13 +14,13 @@
 //! unlock automatically as upstream work completes.
 
 use axum::{
-    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -30,8 +30,8 @@ use crate::console::ConsoleState;
 
 use super::http_tasks::next_task_display_number_tx;
 use super::work_package_governance::{
-    PRINCIPAL_TOKEN_HEADER, SCOPE_TASKS, delegation_enforced_tx, governance_context_tx,
-    redact_text, resolve_principal_tx, verify_principal_token_tx, with_governance,
+    delegation_enforced_tx, governance_context_tx, redact_text, resolve_principal_tx,
+    verify_principal_token_tx, with_governance, PRINCIPAL_TOKEN_HEADER, SCOPE_TASKS,
 };
 use super::{bad_request, db_err, no_db, verify_company};
 
@@ -893,7 +893,7 @@ mod tests {
         .await
         .expect_err("a model-backed admin holds no tasks delegation and must be rejected");
         assert_eq!(denied.0, StatusCode::FORBIDDEN);
-        assert_eq!(denied.1.0["code"], "delegation_required");
+        assert_eq!(denied.1 .0["code"], "delegation_required");
         let goals: i64 = sqlx::query_scalar("SELECT count(*) FROM goals WHERE company_id=$1")
             .bind(company_id)
             .fetch_one(&pool)

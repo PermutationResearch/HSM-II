@@ -23,8 +23,8 @@ use std::os::unix::fs::MetadataExt;
 use base64::Engine;
 pub use hsm_api_contract::{WorkspaceEffectKind, WorkspaceEffectOperation};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use sqlx::{PgPool, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, PgPool};
 use uuid::Uuid;
 
 use super::{
@@ -32,7 +32,7 @@ use super::{
     governed_effect::canonical_digest,
     pre_write_guardrails, workspace_hashline,
 };
-use crate::tools::file_revision::{PublicationGuard, require_revision};
+use crate::tools::file_revision::{require_revision, PublicationGuard};
 
 pub const WORKSPACE_EFFECT_SCHEMA_V1: &str = "hsm.company_os.workspace_effect.v1";
 pub const WORKSPACE_EFFECT_RECEIPT_SCHEMA_V1: &str = "hsm.company_os.workspace_effect_receipt.v1";

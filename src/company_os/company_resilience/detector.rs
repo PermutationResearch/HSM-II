@@ -7,8 +7,8 @@
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use sqlx::{FromRow, PgPool, Postgres, Transaction, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, FromRow, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 const RECONCILER: &str = "company_overshoot_detector_reconciler";

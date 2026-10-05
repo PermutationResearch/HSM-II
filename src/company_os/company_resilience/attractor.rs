@@ -5,14 +5,14 @@
 //! opens episodes or changes admission, policy, work, routing, or recovery.
 
 use chrono::{DateTime, Duration, Utc};
-use serde_json::{Value, json};
-use sqlx::{FromRow, PgPool, Postgres, Transaction, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, FromRow, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::attractor_semantics::{self, Direction};
 use super::definitions::{
-    ComparisonOperator, MeasurableAttractorDefinition, MeasurableCondition,
-    parse_measurable_attractor_definition,
+    parse_measurable_attractor_definition, ComparisonOperator, MeasurableAttractorDefinition,
+    MeasurableCondition,
 };
 
 #[derive(Clone, Debug, FromRow)]

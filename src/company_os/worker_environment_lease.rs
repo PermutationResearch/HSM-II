@@ -7,7 +7,7 @@
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, types::Json as SqlxJson};
+use sqlx::{types::Json as SqlxJson, PgPool};
 use uuid::Uuid;
 
 const TRANSITION_SQL: &str = r#"
@@ -825,7 +825,7 @@ pub(crate) async fn status(pool: &PgPool, owner: &LeaseOwner) -> Result<Option<V
 
 #[cfg(test)]
 mod tests {
-    use super::{CleanupEntry, canonical_tool_allowlist_digest, cleanup_entry_for_state};
+    use super::{canonical_tool_allowlist_digest, cleanup_entry_for_state, CleanupEntry};
 
     #[test]
     fn tool_allowlist_digest_is_order_independent_and_deduplicated() {

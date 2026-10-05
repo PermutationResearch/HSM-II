@@ -5,13 +5,13 @@
 //! surfaces that make the existing runtime objects operator-facing.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -1496,7 +1496,10 @@ fn parse_receipt_id(value: &str) -> Result<(&str, Uuid), ReceiptApiError> {
             Json(json!({"error":"receipt id must be family-qualified"})),
         )
     })?;
-    if !matches!(family, "terminal" | "run_event" | "governance" | "spend") {
+    if !matches!(
+        family,
+        "terminal" | "run_event" | "governance" | "review_delivery" | "spend"
+    ) {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({"error":"unsupported receipt family"})),
@@ -1561,7 +1564,8 @@ async fn receipts(
     .await
     .map_err(receipt_db_error)?;
     let governance_events = sqlx::query(
-        r#"SELECT id,subject_id, action AS kind, subject_type AS phase, created_at::text AS ts, payload
+        r#"SELECT id,subject_id, action AS kind, subject_type AS phase, family,
+                  created_at::text AS ts, payload
            FROM governance_events WHERE company_id = $1 ORDER BY created_at DESC LIMIT 100"#,
     )
     .bind(company_id)
@@ -1607,10 +1611,15 @@ async fn receipts(
     for row in governance_events {
         let payload: SqlxJson<Value> = row.get("payload");
         let id = row.get::<Uuid, _>("id");
+        let family = if row.get::<String, _>("family") == "review_delivery" {
+            "review_delivery"
+        } else {
+            "governance"
+        };
         items.push(json!({
-            "id": format!("governance:{id}"),
+            "id": format!("{family}:{id}"),
             "source_id": id,
-            "family": "governance",
+            "family": family,
             "subject_id": row.get::<String, _>("subject_id"),
             "kind": row.get::<String, _>("kind"),
             "phase": row.get::<Option<String>, _>("phase"),
@@ -1738,20 +1747,23 @@ async fn receipt_show(
                 })
             })
         }
-        "governance" => {
+        "governance" | "review_delivery" => {
             let row = sqlx::query(
                 r#"SELECT id,actor,action,subject_type,subject_id,payload,created_at
-                     FROM governance_events WHERE company_id=$1 AND id=$2"#,
+                     FROM governance_events WHERE company_id=$1 AND id=$2
+                       AND (($3='review_delivery' AND family='review_delivery')
+                         OR ($3='governance' AND family<>'review_delivery'))"#,
             )
             .bind(company_id)
             .bind(source_id)
+            .bind(family)
             .fetch_optional(&mut *tx)
             .await
             .map_err(receipt_db_error)?;
             row.map(|row| {
                 let payload: SqlxJson<Value> = row.get("payload");
                 json!({
-                    "id": receipt_id,"source_id":source_id,"family":"governance",
+                    "id": receipt_id,"source_id":source_id,"family":family,
                     "actor":row.get::<String,_>("actor"),"kind":row.get::<String,_>("action"),
                     "phase":row.get::<String,_>("subject_type"),
                     "subject_id":row.get::<String,_>("subject_id"),"payload":payload.0,
@@ -2474,7 +2486,7 @@ mod immutable_spend_identity_tests {
                 .await
                 .unwrap_err();
         assert_eq!(ambiguous.0, StatusCode::CONFLICT);
-        assert_eq!(ambiguous.1.0["code"], "active_agent_identity_required");
+        assert_eq!(ambiguous.1 .0["code"], "active_agent_identity_required");
 
         sqlx::query("UPDATE company_agents SET name='retired-worker' WHERE id=$1")
             .bind(original_id)

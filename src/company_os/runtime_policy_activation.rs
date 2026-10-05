@@ -6,13 +6,13 @@
 //! behavior changes.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{Postgres, Transaction};
@@ -1092,11 +1092,9 @@ mod tests {
             mapped.receipt["activation"],
             "none_pending_review_and_verification"
         );
-        assert!(
-            mapped.receipt["source_digest"]
-                .as_str()
-                .is_some_and(|digest| digest.starts_with("sha256:"))
-        );
+        assert!(mapped.receipt["source_digest"]
+            .as_str()
+            .is_some_and(|digest| digest.starts_with("sha256:")));
     }
 
     #[test]
@@ -1159,7 +1157,7 @@ mod tests {
                 .unwrap();
         assert_eq!(delta.0, "pending_review");
         assert_eq!(
-            delta.1.0["mapping_receipt"]["unmapped_eval_only_fields"],
+            delta.1 .0["mapping_receipt"]["unmapped_eval_only_fields"],
             json!(["context_top_k"])
         );
     }
@@ -1269,7 +1267,7 @@ mod tests {
         )
         .await
         .expect_err("caller-authored proposal evidence cannot replace recorded eval evidence");
-        assert_eq!(missing.1.0["error"], "runtime_policy_evaluation_required");
+        assert_eq!(missing.1 .0["error"], "runtime_policy_evaluation_required");
         let candidate_digest = runtime_policy_digest(&candidate_policy);
         let baseline_digest = runtime_policy_digest(&baseline_policy);
         let dataset_hash: String =

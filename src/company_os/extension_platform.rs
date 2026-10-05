@@ -7,15 +7,15 @@
 //! a credential, object-store key, or native library path.
 
 use axum::{
-    Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use hsm_api_contract::extension::ExtensionManifest;
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::{

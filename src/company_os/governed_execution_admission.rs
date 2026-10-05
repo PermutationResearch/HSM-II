@@ -5,7 +5,7 @@
 //! identities under the worker-admission transaction and records one immutable
 //! receipt so a run story can reconstruct how the domains composed.
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 

@@ -197,11 +197,9 @@ async fn terminal_settlement_refuses_a_mismatched_snapshot_identity(pool: PgPool
     )
     .await
     .expect_err("mismatched task snapshot must abort terminal promotion");
-    assert!(
-        error
-            .to_string()
-            .contains("exact settlement-pending snapshot")
-    );
+    assert!(error
+        .to_string()
+        .contains("exact settlement-pending snapshot"));
     tx.rollback().await.unwrap();
 
     let unchanged: (String, String, Option<DateTime<Utc>>, Uuid, String) = sqlx::query_as(
@@ -417,11 +415,9 @@ async fn terminal_link_reopen_race_cannot_reuse_stale_generation(pool: PgPool) {
         .execute(&pool)
         .await
         .expect_err("database trigger must reject stale and missing close evidence");
-    assert!(
-        trigger_error
-            .to_string()
-            .contains("linked task terminal settlement refused")
-    );
+    assert!(trigger_error
+        .to_string()
+        .contains("linked task terminal settlement refused"));
     let terminal_context: (String, Option<Uuid>, i64) =
         sqlx::query_as("SELECT state,terminal_run_id,terminal_generation FROM tasks WHERE id=$1")
             .bind(task_id)

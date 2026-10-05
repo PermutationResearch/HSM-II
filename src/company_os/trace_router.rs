@@ -3,14 +3,14 @@
 //! Unified export → offline train → delta/activate → serve `{decision, confidence}` → gate frontier model band.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::path::PathBuf;
@@ -2239,11 +2239,9 @@ mod tests {
         let mut decision = decision_with_prediction(false);
         decision.learned_prediction = None;
         decision.confidence = 0.99;
-        assert!(
-            decision_evidence(&decision, evidence_context())
-                .unwrap()
-                .is_none()
-        );
+        assert!(decision_evidence(&decision, evidence_context())
+            .unwrap()
+            .is_none());
     }
 
     #[test]

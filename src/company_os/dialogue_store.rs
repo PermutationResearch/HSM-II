@@ -574,8 +574,8 @@ fn ids_last(dir: &Path) -> Result<Box<u64>, DialogueStoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hsm_core::CompanyId;
     use hsm_core::dialogue_event::{DialogueEventId, DialogueEventPayload, ThreadId};
+    use hsm_core::CompanyId;
     use uuid::Uuid;
 
     fn event(seq: u64, id: u128, parent: Option<u128>) -> DialogueEvent {
@@ -737,11 +737,9 @@ mod tests {
         assert!(store.append_batch(&batch).is_err());
         assert_eq!(store.event_count(), 1);
         assert!(!dir.join("pending-batch.json").exists());
-        assert!(
-            store
-                .append_batch(&[batch[0].clone(), batch[0].clone()])
-                .is_err()
-        );
+        assert!(store
+            .append_batch(&[batch[0].clone(), batch[0].clone()])
+            .is_err());
         assert_eq!(store.event_count(), 1);
     }
 

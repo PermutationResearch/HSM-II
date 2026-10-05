@@ -1,19 +1,19 @@
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
 use super::{
-    GovernedTtsrInvocation, TtsrDatasetSplitEvidence, TtsrPromptBinding, TtsrTrainerAllowlist,
-    digest_json, validate_prompt_binding,
+    digest_json, validate_prompt_binding, GovernedTtsrInvocation, TtsrDatasetSplitEvidence,
+    TtsrPromptBinding, TtsrTrainerAllowlist,
 };
 use crate::company_os::http_api::VerifiedMutationAdmission;
 use crate::company_os::work_package_governance::SCOPE_POLICY;

@@ -1231,3 +1231,29 @@ the installed empty, typing and multiline states alongside the Home reference.
 - **Verification:** run one installed `companyos chat` read turn, then inspect
   its exact run's governance events and `execution-events`; attempt one
   consequential action and confirm a host refusal with no effect.
+
+## 2026-10-04 — Preserve the parent binding in OMP MCP sidecars
+
+- **Evidence:** governed terminal receipts showed the OMP TUI and MCP startup
+  failing with exit 78. The TUI registers its Company OS MCP sidecar with the
+  same `terminal_selected` model binding as its host-admitted run, but the MCP
+  broker path classified every `mcp` invocation as Zeron-selected.
+- **Guardrail:** validate the binding authority by its declared source for an
+  OMP TUI's MCP sidecar; transport mode alone does not change the parent run's
+  model-selection authority. Keep non-terminal MCP launches bound to Zeron.
+- **Verification:** `bash -n scripts/provider-broker-implementation` and
+  `git diff --check -- scripts/provider-broker-implementation` pass. The
+  provider broker test suite was not run in this session.
+
+## 2026-10-04 — Verify installed vendor contracts before calling integration blocked
+
+- **Evidence:** the initial OMP/Tern plan called the TSP SDK unavailable, but
+  `docs.stencil.so/tern/` publishes the protocol, `tern plugin types` emits the
+  installed Luau signatures, and OMP 18.6.0 emitted native TSP frames in a
+  disposable Tern pane. Public OMP source already contains the frame backend.
+- **Guardrail:** check the installed tool, its generated types, public reference,
+  and a bounded live probe before declaring a vendor integration blocked or
+  inventing a second renderer.
+- **Verification:** `tern plugin types /private/tmp/tern-sdk-probe`,
+  `omp --version`, and `tern capture BLOCK --surfaces`; OMP's
+  `PI_TUI_TSP_RECORD` captures frame verbs for the live probe.

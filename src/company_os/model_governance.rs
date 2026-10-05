@@ -18,13 +18,13 @@
 //! in-process `parity_probe` below. No model weights are trained anywhere.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -460,7 +460,7 @@ async fn adopt_model(
                 "company_model",
                 candidate.to_string(),
                 refusal.0,
-                &refusal.1.0,
+                &refusal.1 .0,
             )
             .await;
             return Err(refusal);
@@ -1328,7 +1328,7 @@ mod tests {
         .expect_err("a model-backed agent carries no owner/admin authority for force adoption");
         assert_eq!(refused.0, StatusCode::FORBIDDEN);
         assert_eq!(
-            refused.1.0["error"],
+            refused.1 .0["error"],
             "force adoption requires an authenticated owner/admin principal"
         );
         let reason: String = sqlx::query_scalar(

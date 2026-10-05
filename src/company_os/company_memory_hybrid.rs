@@ -6,26 +6,26 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use reqwest::Client;
-use rusqlite::{Connection, params};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::adaptive_retrieval::{
-    AdaptiveRetrievalPlan, AdaptiveRetrievalRequest, LexicalMode, RetrievalChannel,
-    RetrievalIntent, build_adaptive_retrieval_plan,
+    build_adaptive_retrieval_plan, AdaptiveRetrievalPlan, AdaptiveRetrievalRequest, LexicalMode,
+    RetrievalChannel, RetrievalIntent,
 };
 use super::memory_communities::{
-    COMMUNITY_POLICY_VERSION, COMMUNITY_SUMMARY_SCHEMA_VERSION, CommunityBudgets,
+    synthesize_memory_communities, validate_community_summary, CommunityBudgets,
     CommunityEdgeInput, CommunityNodeInput, CommunitySummaryArtifact, CommunitySummaryCitation,
-    synthesize_memory_communities, validate_community_summary,
+    COMMUNITY_POLICY_VERSION, COMMUNITY_SUMMARY_SCHEMA_VERSION,
 };
 use super::memory_ppr::{
-    PprConfig, PprEdge, PprNode, PprSeed, RelationType, TenantGraph, personalized_pagerank,
+    personalized_pagerank, PprConfig, PprEdge, PprNode, PprSeed, RelationType, TenantGraph,
 };
-use super::memory_retrieval::{RetrievalPath, RetrievalSurface, text_for_embedding_l0_l1};
+use super::memory_retrieval::{text_for_embedding_l0_l1, RetrievalPath, RetrievalSurface};
 use super::work_package_governance::redact_secret_text;
 
 const RRF_K: f64 = 60.0;
@@ -3212,17 +3212,15 @@ mod tests {
             .unwrap();
         let options = HybridSearchOptions::for_scope("shared", Uuid::nil());
         let vector = vec![0.5_f32; 768];
-        assert!(
-            store_entry_embedding_if_current(
-                &pool,
-                memory_id,
-                &source,
-                RetrievalSurface::L0L1,
-                &vector
-            )
-            .await
-            .unwrap()
-        );
+        assert!(store_entry_embedding_if_current(
+            &pool,
+            memory_id,
+            &source,
+            RetrievalSurface::L0L1,
+            &vector
+        )
+        .await
+        .unwrap());
         assert_eq!(
             entry_vector_scored_ids(&pool, company_id, &vector, &options, 10)
                 .await
@@ -3250,12 +3248,10 @@ mod tests {
                 .is_empty(),
             "a content edit must make the prior vector cold"
         );
-        assert!(
-            load_dense_corpus(&pool, company_id, &options, 10)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(load_dense_corpus(&pool, company_id, &options, 10)
+            .await
+            .unwrap()
+            .is_empty());
         assert!(
             !store_entry_embedding_if_current(
                 &pool,
@@ -3274,28 +3270,24 @@ mod tests {
             .unwrap();
         let mut wrong_tenant = current.clone();
         wrong_tenant.company_id = Uuid::new_v4();
-        assert!(
-            !store_entry_embedding_if_current(
-                &pool,
-                memory_id,
-                &wrong_tenant,
-                RetrievalSurface::L0L1,
-                &vector
-            )
-            .await
-            .unwrap()
-        );
-        assert!(
-            store_entry_embedding_if_current(
-                &pool,
-                memory_id,
-                &current,
-                RetrievalSurface::L0L1,
-                &vector
-            )
-            .await
-            .unwrap()
-        );
+        assert!(!store_entry_embedding_if_current(
+            &pool,
+            memory_id,
+            &wrong_tenant,
+            RetrievalSurface::L0L1,
+            &vector
+        )
+        .await
+        .unwrap());
+        assert!(store_entry_embedding_if_current(
+            &pool,
+            memory_id,
+            &current,
+            RetrievalSurface::L0L1,
+            &vector
+        )
+        .await
+        .unwrap());
         sqlx::query(
             "UPDATE company_memory_entries SET embedding_space='obsolete-model:768' WHERE id=$1",
         )
@@ -3340,12 +3332,10 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert!(
-            vector_scored_ids(&pool, company_id, &vector, &options, 10)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(vector_scored_ids(&pool, company_id, &vector, &options, 10)
+            .await
+            .unwrap()
+            .is_empty());
         assert!(
             !store_chunk_embedding_if_current(&pool, chunk_id, &chunk_source, &vector)
                 .await

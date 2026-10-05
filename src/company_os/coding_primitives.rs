@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 pub const COMPANY_URI_RESOLUTION_SCHEMA: &str = "company_os.uri_resolution.v1";
 pub const LSP_BRIDGE_SCHEMA: &str = "company_os.lsp_bridge_request.v1";
@@ -176,11 +176,10 @@ mod tests {
             plan.get("schema").and_then(Value::as_str),
             Some(WORKTREE_SWARM_SCHEMA)
         );
-        assert!(
-            plan.get("hierarchyPolicy")
-                .and_then(Value::as_str)
-                .unwrap()
-                .contains("flat_bead_routes_first")
-        );
+        assert!(plan
+            .get("hierarchyPolicy")
+            .and_then(Value::as_str)
+            .unwrap()
+            .contains("flat_bead_routes_first"));
     }
 }

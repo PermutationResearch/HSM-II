@@ -9,8 +9,6 @@ pub mod columnar_engine;
 pub mod conductor;
 pub mod consensus;
 pub mod cypher_parser;
-#[cfg(feature = "legacy-roodb")]
-pub mod database;
 pub mod delegation;
 pub mod disk_backed_vector_index;
 #[cfg(feature = "ollama-provider")]
@@ -21,8 +19,6 @@ pub mod embedding_index;
 pub mod experiment;
 pub mod external_connectors;
 pub mod federation;
-#[cfg(all(feature = "legacy-roodb", feature = "ollama-provider"))]
-pub mod gepa;
 pub mod hyper_stigmergy;
 pub mod hypergraph;
 pub mod kuramoto;
@@ -362,23 +358,11 @@ pub use email::{
     Attachment, Email, EmailAction, EmailAgent, EmailConfig, EmailStats, OutgoingEmail,
 };
 
-#[cfg(feature = "legacy-roodb")]
-pub use database::{
-    CodeAgentMessageRow, CodeAgentSessionRow, CodeAgentToolCallRow, CouncilClaimRow,
-    DspyDemonstrationRow, DspyOptimizedConfigRow, DspyTraceRow, MessageRow, OuroborosGateAuditRow,
-    OuroborosMemoryEventRow, RecordCodeAgentToolCallParams, RewardLogRow, RooDb, RooDbConfig,
-    SkillEvidenceRow, SkillRow, VaultEmbeddingRow,
-};
-
 #[allow(deprecated)]
 pub use persistence::LadybugDb;
 pub use persistence::{ContextSnapshotRow, CouncilDecisionRow, HsmSqliteStore, TrustEdgeRow};
 
 pub use disk_backed_vector_index::DiskBackedVectorIndex;
-#[cfg(all(feature = "legacy-roodb", feature = "ollama-provider"))]
-pub use dspy::{
-    bootstrap_demonstrations, optimize_all_signatures, optimize_signature, persist_trace,
-};
 #[cfg(feature = "ollama-provider")]
 pub use dspy::{
     infer_failure_metadata, run_signature, run_signature_traced, Demonstration, DspyContext,

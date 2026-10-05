@@ -7,9 +7,9 @@
 //! after that commit. Revocation therefore prevents new claims without making
 //! an already-dispatched external effect unknowable or unsafe to reconcile.
 
-use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
-use serde_json::{Value, json};
+use axum::Json;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
@@ -617,21 +617,15 @@ mod tests {
     fn prepared_effect_rejects_dispatch_input_drift() {
         let company_id = Uuid::from_u128(7);
         let effect = prepared(&json!({"path":"a","content":"one"}));
-        assert!(
-            effect
-                .verify_dispatch(company_id, &json!({"content":"one","path":"a"}))
-                .is_ok()
-        );
-        assert!(
-            effect
-                .verify_dispatch(company_id, &json!({"path":"a","content":"two"}))
-                .is_err()
-        );
-        assert!(
-            effect
-                .verify_dispatch(Uuid::from_u128(8), &json!({"path":"a","content":"one"}))
-                .is_err()
-        );
+        assert!(effect
+            .verify_dispatch(company_id, &json!({"content":"one","path":"a"}))
+            .is_ok());
+        assert!(effect
+            .verify_dispatch(company_id, &json!({"path":"a","content":"two"}))
+            .is_err());
+        assert!(effect
+            .verify_dispatch(Uuid::from_u128(8), &json!({"path":"a","content":"one"}))
+            .is_err());
     }
 
     #[test]

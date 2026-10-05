@@ -5,7 +5,7 @@
 //! Promotion is governance-gated via `context_map_promotion` HTTP routes.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -408,13 +408,11 @@ mod tests {
         assert!(body.contains("src/company_os"));
         assert!(body.contains("grep"));
         assert_eq!(edits["version"], 2);
-        assert!(
-            edits["ops"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|op| op["entry"]["trace_id"] == trace_id.to_string())
-        );
+        assert!(edits["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|op| op["entry"]["trace_id"] == trace_id.to_string()));
     }
 
     #[test]

@@ -103,7 +103,7 @@ export function AgentOperatorChatPanel({ apiBase, companyId, agentId, agentDispl
             </CollapsibleTrigger>
             <CollapsibleContent className="mt-3 space-y-3 data-[state=closed]:pointer-events-none">
               <p className="text-xs text-muted-foreground">
-                Operator messages attach to task <span className="font-mono text-[11px] text-foreground/90">context_notes</span> for stigmergic handoffs.
+                Conversation messages live in the durable Company OS transcript. Task <span className="font-mono text-[11px] text-foreground/90">context_notes</span> carry operational handoffs.
               </p>
               <div className="rounded-lg border border-border/80 bg-muted/30 p-4">
                 <p className="font-mono text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">

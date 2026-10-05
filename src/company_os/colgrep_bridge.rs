@@ -10,7 +10,7 @@
 
 use regex::Regex;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -1247,12 +1247,10 @@ mod tests {
         assert_eq!(packet["action"], "research");
         assert_eq!(packet["root"], ".");
         assert_eq!(packet["results"][0]["path"], "src/pool.ts");
-        assert!(
-            packet["results"][0]["excerpt"]
-                .as_str()
-                .unwrap()
-                .contains("closePool")
-        );
+        assert!(packet["results"][0]["excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("closePool"));
         let escaped: ColgrepRequest = serde_json::from_value(json!({
             "action": "research",
             "query": "pool shutdown",
@@ -1260,11 +1258,9 @@ mod tests {
             "path": "../other"
         }))
         .unwrap();
-        assert!(
-            run_workspace_search_for_home(&root, &escaped)
-                .unwrap_err()
-                .contains("path escapes workspace")
-        );
+        assert!(run_workspace_search_for_home(&root, &escaped)
+            .unwrap_err()
+            .contains("path escapes workspace"));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1324,22 +1320,18 @@ mod tests {
             "pattern": "async fn"
         }))
         .unwrap();
-        assert!(
-            zvec_search_command(Path::new("/workspace"), &pattern_req)
-                .unwrap_err()
-                .contains("pattern is not supported")
-        );
+        assert!(zvec_search_command(Path::new("/workspace"), &pattern_req)
+            .unwrap_err()
+            .contains("pattern is not supported"));
 
         let code_req: ColgrepRequest = serde_json::from_value(json!({
             "query": "retry",
             "code_only": true
         }))
         .unwrap();
-        assert!(
-            zvec_search_command(Path::new("/workspace"), &code_req)
-                .unwrap_err()
-                .contains("code_only is not supported")
-        );
+        assert!(zvec_search_command(Path::new("/workspace"), &code_req)
+            .unwrap_err()
+            .contains("code_only is not supported"));
     }
 
     #[test]

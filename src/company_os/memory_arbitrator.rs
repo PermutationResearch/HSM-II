@@ -10,10 +10,10 @@ use uuid::Uuid;
 use super::company_memory_hybrid as hybrid;
 use super::env_flags;
 use super::memory_admission::{
-    AdmissionAction, AdmissionPolicy, AdmissionProvenance, AdmissionReceipt, AdmissionRequest,
-    ConflictEvidence, ConsolidationInput, ConsolidationParent, ContentHash, EntityKey,
-    ExistingMemoryCandidate, MAX_CONSOLIDATION_PARENTS, MIN_CONSOLIDATION_PARENTS, MemoryId,
-    SourceAuthority, SourceHash, TenantId, evaluate_admission,
+    evaluate_admission, AdmissionAction, AdmissionPolicy, AdmissionProvenance, AdmissionReceipt,
+    AdmissionRequest, ConflictEvidence, ConsolidationInput, ConsolidationParent, ContentHash,
+    EntityKey, ExistingMemoryCandidate, MemoryId, SourceAuthority, SourceHash, TenantId,
+    MAX_CONSOLIDATION_PARENTS, MIN_CONSOLIDATION_PARENTS,
 };
 use super::memory_retrieval::{
     artifact_type_from_tags, context_key_from_tags, normalize_artifact_type,
@@ -21,7 +21,7 @@ use super::memory_retrieval::{
 use super::memory_summaries::derive_summary_l0_l1;
 use super::runtime_policy_activation;
 use super::task_note_fence::{
-    MemoryProvenance, UNTRUSTED_MEMORY_PREAMBLE, render_untrusted_memory,
+    render_untrusted_memory, MemoryProvenance, UNTRUSTED_MEMORY_PREAMBLE,
 };
 use super::work_package_governance::{redact_secret_text, redact_text};
 

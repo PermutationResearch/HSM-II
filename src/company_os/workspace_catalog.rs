@@ -1,19 +1,19 @@
 //! Workspace-level credentials and skill-bank APIs for the company console.
 
 use aes_gcm::{
-    Aes256Gcm, Nonce,
     aead::{Aead, KeyInit, Payload},
+    Aes256Gcm, Nonce,
 };
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::get,
+    Json, Router,
 };
 use base64::Engine as _;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use sqlx::types::Json as SqlxJson;
 use std::collections::BTreeMap;
 use std::path::{Path as StdPath, PathBuf};
@@ -958,11 +958,9 @@ mod document_profile_tests {
             "brand": {"display_name": "Custom", "api_token": "do-not-store"},
             "invoice_format": {}
         });
-        assert!(
-            validate_document_brand_profile(&secret)
-                .expect_err("secret-bearing profile must be rejected")
-                .contains("not allowed")
-        );
+        assert!(validate_document_brand_profile(&secret)
+            .expect_err("secret-bearing profile must be rejected")
+            .contains("not allowed"));
         let unversioned = json!({"brand": {}, "invoice_format": {}});
         assert!(validate_document_brand_profile(&unversioned).is_err());
     }
@@ -1491,7 +1489,7 @@ async fn rewrap_credentials(
             "company",
             company_id.to_string(),
             refusal.0,
-            &refusal.1.0,
+            &refusal.1 .0,
         )
         .await;
         return Err(refusal);
@@ -1639,13 +1637,11 @@ mod credential_governance_tests {
             decrypt_company_secret_stored_for(&context, &envelope).unwrap(),
             "super-secret"
         );
-        assert!(
-            decrypt_company_secret_stored_for(
-                &company_credential_context(company_id, "other-provider"),
-                &envelope
-            )
-            .is_err()
-        );
+        assert!(decrypt_company_secret_stored_for(
+            &company_credential_context(company_id, "other-provider"),
+            &envelope
+        )
+        .is_err());
         assert!(decrypt_company_secret_stored_for(&context, "plaintext-secret").is_err());
         assert!(decrypt_company_secret_stored_for(&context, "enc:v2:test-key:bad:bad").is_err());
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY_ID");
@@ -1736,7 +1732,7 @@ mod credential_governance_tests {
         .expect_err("a model-backed admin carries no credential-rewrap authority");
         assert_eq!(error.0, StatusCode::FORBIDDEN);
         assert_eq!(
-            error.1.0["error"],
+            error.1 .0["error"],
             "credential rewrap requires an authenticated owner/admin"
         );
         let refusal_reason: String = sqlx::query_scalar(
@@ -5084,7 +5080,7 @@ mod builder_session_revision_tests {
         .await
         .expect_err("a stale window must not overwrite the clarified conversation");
         assert_eq!(refused.0, StatusCode::CONFLICT);
-        assert_eq!(refused.1.0["reason_code"], "stale_thread_session_revision");
+        assert_eq!(refused.1 .0["reason_code"], "stale_thread_session_revision");
         let stored: SqlxJson<Value> = sqlx::query_scalar("SELECT state FROM shared_thread_sessions WHERE company_id=$1 AND session_key='agent-builder:test'")
             .bind(company_id).fetch_one(&pool).await.unwrap();
         assert_eq!(stored.0["session"]["request"], "clarified request");

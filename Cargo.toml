@@ -93,7 +93,6 @@ asupersync = { version = "0.3.9", default-features = false, optional = true }
 hsm-asupersync-runtime-adapter = { path = "crates/hsm-asupersync-runtime-adapter", optional = true }
 
 # Database & Persistence
-mysql_async = { version = "0.34", optional = true }
 rusqlite = { version = "0.32", features = ["bundled", "serde_json"] }
 sqlx = { version = "0.8.6", features = [
     "runtime-tokio-native-tls",
@@ -249,8 +248,6 @@ self-improvement = []
 vcs-broker = []
 # ---- Legacy, research and optional integrations ------------------------
 agent-substrate = ["dep:prost", "dep:tonic"]
-legacy-roodb = ["dep:mysql_async"]
-legacy-binaries = ["legacy-roodb", "ollama-provider", "tui-surfaces", "paperclip-experiments"]
 s3-object-storage = ["dep:rust-s3"]
 otlp-telemetry = [
     "dep:opentelemetry",
@@ -292,20 +289,12 @@ tokio-test = "0.4"
 tower = { version = "0.4", features = ["util"] }
 wat = "1"
 
-[[bin]]
-name = "hyper-stigmergy"
-path = "src/main.rs"
-required-features = ["legacy-binaries"]
 
 [[bin]]
 name = "hsm_otel_ledger_backfill"
 path = "src/bin/hsm_otel_ledger_backfill.rs"
 required-features = ["otlp-telemetry"]
 
-[[bin]]
-name = "hypergraphd"
-path = "src/bin/hypergraphd.rs"
-required-features = ["legacy-binaries"]
 
 [[bin]]
 name = "batch_experiment"
@@ -325,10 +314,6 @@ path = "src/bin/investigate.rs"
 test = false
 required-features = ["research-tools"]
 
-[[bin]]
-name = "personal_agent"
-path = "src/bin/personal_agent.rs"
-required-features = ["legacy-binaries"]
 
 [[bin]]
 name = "tui_codex_demo"
@@ -404,11 +389,6 @@ name = "hsm_console"
 path = "src/bin/hsm_console.rs"
 test = false
 
-[[bin]]
-name = "hsm_gepa"
-path = "src/bin/hsm_gepa.rs"
-test = false
-required-features = ["legacy-roodb", "ollama-provider"]
 
 [[bin]]
 name = "conductord"
@@ -434,11 +414,6 @@ test = false
 [[bin]]
 name = "hsm_trace2skill"
 path = "src/bin/hsm_trace2skill.rs"
-test = false
-
-[[bin]]
-name = "hsm_a2a_adapter"
-path = "src/bin/hsm_a2a_adapter.rs"
 test = false
 
 [[bin]]

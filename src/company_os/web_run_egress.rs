@@ -16,7 +16,7 @@
 //! nothing and authorizes no domain filters.
 
 use serde_json::json;
-use sqlx::{PgPool, Postgres, Row, Transaction, types::Json as SqlxJson};
+use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::tools::web_run::SearchCommands;
@@ -388,7 +388,7 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .expect("egress receipt row");
-        assert_eq!(payload.0.0["input_items"], 2);
+        assert_eq!(payload.0 .0["input_items"], 2);
 
         // Tenant isolation: the other company's policy is still deny-all.
         let foreign = load_policy(&pool, other_company).await.unwrap();

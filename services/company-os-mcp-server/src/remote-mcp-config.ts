@@ -14,6 +14,7 @@ export const DEFAULT_COMPANY_OS_REMOTE_MCP_TOOLS = [
   "company_os_get_task",
   "company_os_list_agent_runs",
   "company_os_run_story",
+  "company_os_list_run_surfaces",
   "company_os_trace_query",
   "company_os_search_memory",
   "company_os_list_approvals",

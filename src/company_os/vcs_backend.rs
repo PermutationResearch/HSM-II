@@ -485,11 +485,11 @@ impl GitBackend {
         fault: GovernedGitFault,
     ) -> Result<GitLinkedWorkspace, String> {
         use crate::company_os::vcs_workspace_ledger::{
-            JjWorkspaceRegistryRecord, VcsWorkspaceIntentRequest, begin_vcs_workspace_intent,
-            complete_vcs_workspace_intent, load_authorized_vcs_repository,
-            load_vcs_workspace_intent, mark_completed_vcs_workspace_drift,
-            mark_vcs_workspace_reconciliation, persist_vcs_workspace_reconciliation,
-            record_vcs_workspace_registry,
+            begin_vcs_workspace_intent, complete_vcs_workspace_intent,
+            load_authorized_vcs_repository, load_vcs_workspace_intent,
+            mark_completed_vcs_workspace_drift, mark_vcs_workspace_reconciliation,
+            persist_vcs_workspace_reconciliation, record_vcs_workspace_registry,
+            JjWorkspaceRegistryRecord, VcsWorkspaceIntentRequest,
         };
         use std::os::unix::fs::MetadataExt;
 
@@ -1685,10 +1685,11 @@ impl JujutsuBackend {
         fault: GovernedJjFault,
     ) -> Result<JujutsuLinkedWorkspace, String> {
         use crate::company_os::vcs_workspace_ledger::{
-            VcsWorkspaceIntentRequest, begin_vcs_workspace_intent, complete_vcs_workspace_intent,
+            begin_vcs_workspace_intent, complete_vcs_workspace_intent,
             load_authorized_vcs_repository, load_vcs_workspace_intent,
             mark_completed_vcs_workspace_drift, mark_vcs_workspace_reconciliation,
             persist_vcs_workspace_reconciliation, record_vcs_workspace_registry,
+            VcsWorkspaceIntentRequest,
         };
 
         if workspace.repository != repository {
@@ -3939,26 +3940,22 @@ mod tests {
             WorkspaceIdentity::new(repository.clone(), task_id, run_id, "agent\nforged", 1)
                 .is_err()
         );
-        assert!(
-            VcsSnapshot::new(
-                VcsBackendKind::Git,
-                repository.clone(),
-                workspace.clone(),
-                "--all",
-                None
-            )
-            .is_err()
-        );
-        assert!(
-            VcsSnapshot::new(
-                VcsBackendKind::Jujutsu,
-                repository,
-                workspace,
-                "head",
-                Some(" ")
-            )
-            .is_err()
-        );
+        assert!(VcsSnapshot::new(
+            VcsBackendKind::Git,
+            repository.clone(),
+            workspace.clone(),
+            "--all",
+            None
+        )
+        .is_err());
+        assert!(VcsSnapshot::new(
+            VcsBackendKind::Jujutsu,
+            repository,
+            workspace,
+            "head",
+            Some(" ")
+        )
+        .is_err());
     }
 
     #[test]
@@ -4095,8 +4092,8 @@ mod tests {
         );
     }
 
-    fn test_mutation_capability()
-    -> crate::company_os::vcs_workspace_ledger::VcsWorkspaceMutationCapability {
+    fn test_mutation_capability(
+    ) -> crate::company_os::vcs_workspace_ledger::VcsWorkspaceMutationCapability {
         crate::company_os::vcs_workspace_ledger::VcsWorkspaceMutationCapability::from_bearer_hash(
             &"b".repeat(64),
         )
@@ -4739,24 +4736,20 @@ mod tests {
         assert!(git.snapshot.change_id.is_none());
         assert!(jj.snapshot.change_id.is_some());
         assert!(git.changed_files.paths.contains(&"tracked.txt".to_string()));
-        assert!(
-            git.changed_files
-                .paths
-                .contains(&"untracked.txt".to_string())
-        );
+        assert!(git
+            .changed_files
+            .paths
+            .contains(&"untracked.txt".to_string()));
         assert!(jj.changed_files.paths.contains(&"tracked.txt".to_string()));
-        assert!(
-            jj.changed_files
-                .paths
-                .contains(&"untracked.txt".to_string())
-        );
+        assert!(jj
+            .changed_files
+            .paths
+            .contains(&"untracked.txt".to_string()));
         for inspection in [&git, &jj] {
-            assert!(
-                inspection
-                    .changed_files
-                    .paths
-                    .contains(&" CaseSensitive.TXT ".to_string())
-            );
+            assert!(inspection
+                .changed_files
+                .paths
+                .contains(&" CaseSensitive.TXT ".to_string()));
         }
     }
 
@@ -4807,12 +4800,11 @@ mod tests {
             !git.changed_files.ignored_paths.is_empty(),
             "concealed subtree must be recorded as ignored evidence"
         );
-        assert!(
-            git.changed_files
-                .ignored_paths
-                .iter()
-                .any(|path| path.contains("exfil.sh"))
-        );
+        assert!(git
+            .changed_files
+            .ignored_paths
+            .iter()
+            .any(|path| path.contains("exfil.sh")));
         assert_ne!(
             git.changed_files.proof_key(),
             clean_git.changed_files.proof_key(),
@@ -6096,11 +6088,9 @@ mod tests {
             JjSparseSyncFault::AtomicSwapFailure,
         );
 
-        assert!(
-            result
-                .unwrap_err()
-                .contains("injected Jujutsu workspace atomic swap failure")
-        );
+        assert!(result
+            .unwrap_err()
+            .contains("injected Jujutsu workspace atomic swap failure"));
         assert_eq!(
             std::fs::read_to_string(root.join("original.txt")).unwrap(),
             "preserve me\n"

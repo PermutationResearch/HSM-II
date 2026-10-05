@@ -1204,7 +1204,9 @@ impl CompanyOsLifecycleHost {
                     .await
                     .and_then(to_json)
                 }
-                request @ (CapabilityRequest::Ui { .. } | CapabilityRequest::Event { .. }) => {
+                request @ (CapabilityRequest::Ui { .. }
+                | CapabilityRequest::SurfacePublish { .. }
+                | CapabilityRequest::Event { .. }) => {
                     super::extension_host_dispatch::dispatch_governance_request_with_token(
                         &self.pool,
                         context,

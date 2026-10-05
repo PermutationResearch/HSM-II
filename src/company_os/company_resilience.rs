@@ -3,13 +3,13 @@
 use super::{db_err, no_db};
 use crate::console::ConsoleState;
 use axum::{
-    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::get,
+    Json, Router,
 };
 use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 mod attractor;

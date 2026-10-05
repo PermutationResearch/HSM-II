@@ -1,11 +1,11 @@
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{delete, get, post, put},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -1503,7 +1503,7 @@ async fn put_connector_account_inner(
     let raw_auth_state = match body.auth_state.clone() {
         Some(value) => value,
         None if legacy_auth_needs_rewrap => {
-            let stored = &existing.as_ref().unwrap().0.0;
+            let stored = &existing.as_ref().unwrap().0 .0;
             if stored.get("__encrypted").is_some() {
                 decrypt_auth_state_stored(company_id, &provider, &account_ref, stored)
                     .map_err(|e| (StatusCode::FAILED_DEPENDENCY, Json(json!({"error":e}))))?
@@ -1827,15 +1827,15 @@ async fn put_connector_session(
             .map(str::trim)
             .map(super::work_package_governance::redact_secret_text),
     )
-    .bind(SqlxJson(redact_public_value(&json!(
-        body.linked_accounts.unwrap_or_default()
-    ))))
-    .bind(SqlxJson(redact_public_value(&json!(
-        body.preferred_connectors.unwrap_or_default()
-    ))))
-    .bind(SqlxJson(redact_public_value(&json!(
-        body.allowed_toolkits.unwrap_or_default()
-    ))))
+    .bind(SqlxJson(redact_public_value(&json!(body
+        .linked_accounts
+        .unwrap_or_default()))))
+    .bind(SqlxJson(redact_public_value(&json!(body
+        .preferred_connectors
+        .unwrap_or_default()))))
+    .bind(SqlxJson(redact_public_value(&json!(body
+        .allowed_toolkits
+        .unwrap_or_default()))))
     .bind(SqlxJson(super::work_package_governance::redact_value(
         &body.context_meta.unwrap_or_else(|| json!({})),
     )))
@@ -2006,12 +2006,10 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(missing_status, StatusCode::BAD_REQUEST);
-        assert!(
-            missing_body.0["error"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("configured connector")
-        );
+        assert!(missing_body.0["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("configured connector"));
 
         sqlx::query(
             "INSERT INTO connector_accounts(company_id,provider,account_ref,status) VALUES($1,'slack','primary','active')",
@@ -2149,12 +2147,10 @@ mod tests {
         assert_eq!(public["config_meta"]["authorization"], "[redacted]");
         assert_eq!(public["config_meta"]["region"], "ca");
         assert_eq!(public["config_meta"]["endpoint"], "[redacted]");
-        assert!(
-            !public["last_error"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("ghp_")
-        );
+        assert!(!public["last_error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("ghp_"));
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2215,15 +2211,13 @@ mod tests {
     async fn connector_vault_write_fails_closed_without_encryption_key() {
         let _env = credential_env_lock().await;
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
-        assert!(
-            encrypt_auth_state(
-                Uuid::new_v4(),
-                "github",
-                "primary",
-                &json!({"access_token":"secret"})
-            )
-            .is_err()
-        );
+        assert!(encrypt_auth_state(
+            Uuid::new_v4(),
+            "github",
+            "primary",
+            &json!({"access_token":"secret"})
+        )
+        .is_err());
     }
 }
 

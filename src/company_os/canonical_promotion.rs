@@ -25,14 +25,14 @@
 //! returned by `git rev-parse --show-toplevel` from the process cwd.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
+    Json, Router,
 };
 use chrono::Utc;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::path::{Path as StdPath, PathBuf};
 use std::process::Command;
@@ -45,8 +45,8 @@ use crate::console::ConsoleState;
 use super::{
     no_db,
     work_package_governance::{
-        SCOPE_MEMORY, governance_context_tx, redact_secret_text, resolve_principal_tx,
-        with_governance,
+        governance_context_tx, redact_secret_text, resolve_principal_tx, with_governance,
+        SCOPE_MEMORY,
     },
 };
 
@@ -546,7 +546,7 @@ async fn promote_memory_to_canonical(
             "company_memory_entry",
             entry_id.to_string(),
             refusal.0,
-            &refusal.1.0,
+            &refusal.1 .0,
         )
         .await;
         return Err(refusal);
@@ -1315,7 +1315,7 @@ mod governance_tests {
         );
         assert_eq!(refused.0, StatusCode::FORBIDDEN);
         assert_eq!(
-            refused.1.0["error"],
+            refused.1 .0["error"],
             "active owner/admin or company_os:memory delegation required"
         );
         let reason: String = sqlx::query_scalar(

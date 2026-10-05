@@ -313,11 +313,11 @@ version: 1
     assert_eq!(stored.0, "succeeded");
     assert_eq!(stored.1.as_deref(), Some("producer-a"));
     assert_eq!(
-        stored.2.0["canonical_node_run_id"],
+        stored.2 .0["canonical_node_run_id"],
         child_run_id.to_string()
     );
-    assert_eq!(stored.2.0["spend_by_unit"]["usd"], "1.2500");
-    let selector = &stored.2.0["workflow_node_selector"];
+    assert_eq!(stored.2 .0["spend_by_unit"]["usd"], "1.2500");
+    let selector = &stored.2 .0["workflow_node_selector"];
     assert_eq!(
         selector["schema"],
         "hsm.company_os.workflow_node_selector.v1"
@@ -325,11 +325,9 @@ version: 1
     assert_eq!(selector["nodeId"], "implement");
     assert_eq!(selector["selectedAdapterClass"], "native");
     assert_eq!(selector["selectedProfile"], "auto");
-    assert!(
-        selector["rationale"]
-            .as_str()
-            .is_some_and(|value| !value.is_empty())
-    );
+    assert!(selector["rationale"]
+        .as_str()
+        .is_some_and(|value| !value.is_empty()));
 
     let review_node = plan.iter().find(|node| node.node_id == "review").unwrap();
     let mut tx = pool.begin().await.unwrap();

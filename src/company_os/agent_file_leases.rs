@@ -35,7 +35,7 @@
 //! `hsm-native-vcs-git-jj-m0z` gate that blocked this has CLOSED, so
 //! promotion is now a scheduled step rather than a blocked one.
 
-use anyhow::{Result, anyhow};
+use anyhow::{anyhow, Result};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::json;
 use sqlx::PgPool;
@@ -848,12 +848,10 @@ mod tests {
             "rename over a held source must conflict: {blocked:?}"
         );
         // Nothing was acquired on the destination either (all-or-nothing).
-        assert!(
-            active_lease(&pool, company_id, "b1", "src/bar.rs")
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(active_lease(&pool, company_id, "b1", "src/bar.rs")
+            .await
+            .unwrap()
+            .is_none());
         release(&pool, company_id, &held.fence).await.unwrap();
 
         // Now A holds the DESTINATION instead — still refused.
@@ -869,12 +867,10 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(blocked, AcquireOutcome::Conflict { .. }));
-        assert!(
-            active_lease(&pool, company_id, "b1", "src/foo.rs")
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(active_lease(&pool, company_id, "b1", "src/foo.rs")
+            .await
+            .unwrap()
+            .is_none());
         release(&pool, company_id, &dest.fence).await.unwrap();
 
         // Both sides free: the rename takes BOTH.
@@ -886,12 +882,10 @@ mod tests {
             panic!("rename should acquire")
         };
         assert_eq!(source.path, "src/foo.rs");
-        assert!(
-            active_lease(&pool, company_id, "b1", "src/bar.rs")
-                .await
-                .unwrap()
-                .is_some()
-        );
+        assert!(active_lease(&pool, company_id, "b1", "src/bar.rs")
+            .await
+            .unwrap()
+            .is_some());
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -943,11 +937,9 @@ mod tests {
             "self-rename must be refused"
         );
         // Case-only rename collides under the case-insensitive path key.
-        assert!(
-            acquire_rename(&pool, company_id, "a1", "a.rs", "A.rs", 600)
-                .await
-                .is_err()
-        );
+        assert!(acquire_rename(&pool, company_id, "a1", "a.rs", "A.rs", 600)
+            .await
+            .is_err());
         assert!(
             acquire_rename(&pool, company_id, "a1", "../escape.rs", "b.rs", 600)
                 .await
@@ -980,15 +972,12 @@ mod tests {
         .fetch_all(&pool)
         .await
         .unwrap();
-        assert!(
-            rows.iter()
-                .any(|(action, _, severity)| action == "file_lease_acquire" && severity == "info")
-        );
-        assert!(
-            rows.iter()
-                .any(|(action, _, severity)| action == "file_lease_conflict"
-                    && severity == "warning")
-        );
+        assert!(rows
+            .iter()
+            .any(|(action, _, severity)| action == "file_lease_acquire" && severity == "info"));
+        assert!(rows
+            .iter()
+            .any(|(action, _, severity)| action == "file_lease_conflict" && severity == "warning"));
     }
 
     #[sqlx::test(migrations = "./migrations")]

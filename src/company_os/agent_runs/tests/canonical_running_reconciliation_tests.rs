@@ -51,9 +51,9 @@ async fn exact_trace_and_no_evidence_receive_distinct_receipted_dispositions(poo
     let traced_receipt = rows.iter().find(|row| row.0 == traced).unwrap();
     let unknown_receipt = rows.iter().find(|row| row.0 == unknown).unwrap();
     assert_eq!(traced_receipt.1, "success");
-    assert_eq!(traced_receipt.2.0["outcome_inferred"], false);
+    assert_eq!(traced_receipt.2 .0["outcome_inferred"], false);
     assert_eq!(unknown_receipt.1, "cancelled");
-    assert_eq!(unknown_receipt.2.0["trace_count"], 0);
+    assert_eq!(unknown_receipt.2 .0["trace_count"], 0);
 
     sqlx::query(
         "CREATE UNIQUE INDEX uq_agent_runs_one_canonical_running_per_task ON agent_runs_stored(company_id,task_id) WHERE status='running' AND task_id IS NOT NULL AND external_system IN ('hsm','hsm_auto','external_adapter') AND COALESCE(meta->>'task_lifecycle_authority','canonical')<>'none'",

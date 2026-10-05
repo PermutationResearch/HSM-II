@@ -7,10 +7,10 @@
 //! through [`crate::tools::security::governed_outbound_client`] (SSRF
 //! validation, DNS pinning, redirects off).
 
-use quick_xml::Reader;
 use quick_xml::events::Event;
+use quick_xml::Reader;
 use serde_json::json;
-use sqlx::{PgPool, Postgres, Transaction, types::Json as SqlxJson};
+use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::tools::security::{governed_outbound_client, validate_outbound_url};
@@ -512,11 +512,10 @@ mod tests {
             .expect("live fetch");
         assert!(feed.feed_title.is_some());
         assert!(!feed.items.is_empty() && feed.items.len() <= MAX_ITEMS);
-        assert!(
-            feed.items
-                .iter()
-                .all(|i| !i.title.is_empty() && validate_outbound_url(&i.link).is_ok())
-        );
+        assert!(feed
+            .items
+            .iter()
+            .all(|i| !i.title.is_empty() && validate_outbound_url(&i.link).is_ok()));
     }
 
     #[sqlx::test(migrations = "./migrations")]

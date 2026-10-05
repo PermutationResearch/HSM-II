@@ -37,15 +37,15 @@ use std::{
 };
 
 use axum::{
-    Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{delete, get, post},
+    Json, Router,
 };
 use hsm_agent_tools::mcp_config::McpServer;
 use hsm_agent_tools::tool_search::DeferredToolEntry;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
@@ -3148,27 +3148,23 @@ mod tests {
             base + REGISTRY_SESSION_SWEEP_INTERVAL + Duration::from_secs(1),
         );
         assert_eq!(cache.entries.len(), REGISTRY_SESSION_MAX_ENTRIES);
-        assert!(
-            cache
-                .get(
-                    first_key,
-                    "sha256:first",
-                    base + REGISTRY_SESSION_SWEEP_INTERVAL + Duration::from_secs(1),
-                )
-                .is_none()
-        );
+        assert!(cache
+            .get(
+                first_key,
+                "sha256:first",
+                base + REGISTRY_SESSION_SWEEP_INTERVAL + Duration::from_secs(1),
+            )
+            .is_none());
 
         let stale_key = (Uuid::new_v4(), Uuid::new_v4());
         cache.insert(stale_key, cache_test_session("sha256:stale"), base);
-        assert!(
-            cache
-                .get(
-                    stale_key,
-                    "sha256:stale",
-                    base + REGISTRY_SESSION_TTL + Duration::from_secs(1),
-                )
-                .is_none()
-        );
+        assert!(cache
+            .get(
+                stale_key,
+                "sha256:stale",
+                base + REGISTRY_SESSION_TTL + Duration::from_secs(1),
+            )
+            .is_none());
     }
 
     #[test]
@@ -3284,7 +3280,7 @@ mod tests {
             Err(error) => error,
         };
         assert_eq!(error.0, StatusCode::FORBIDDEN);
-        assert_eq!(error.1.0["reason_code"], "mcp_connector_untrusted");
+        assert_eq!(error.1 .0["reason_code"], "mcp_connector_untrusted");
     }
 
     #[test]
@@ -3309,10 +3305,9 @@ mod tests {
         );
         // Whatever comes out must satisfy the catalog's key constraint.
         let key = connector_key_from_registry_name("ai.smithery/@smithery/notion!");
-        assert!(
-            key.chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
-        );
+        assert!(key
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-'));
         assert!(!key.is_empty() && key.len() <= 64);
     }
 
@@ -3520,12 +3515,10 @@ mod tests {
             .expect("Chrome DevTools is a platform capability");
         assert_eq!(chrome.transport, "stdio");
         assert_eq!(chrome.command.as_deref(), Some("npx"));
-        assert!(
-            chrome
-                .args
-                .iter()
-                .any(|arg| arg == "chrome-devtools-mcp@1.9.0")
-        );
+        assert!(chrome
+            .args
+            .iter()
+            .any(|arg| arg == "chrome-devtools-mcp@1.9.0"));
         assert!(chrome.args.iter().any(|arg| arg == "--headless"));
         assert!(chrome.args.iter().any(|arg| arg == "--isolated"));
         let expected_source_digest = source_descriptor_digest(
@@ -3617,12 +3610,10 @@ mod tests {
         );
 
         // A tool nobody registered is not this gate's business.
-        assert!(
-            refuse_unpromoted_tool(&pool, company_id, "native.echo")
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(refuse_unpromoted_tool(&pool, company_id, "native.echo")
+            .await
+            .unwrap()
+            .is_none());
 
         sqlx::query(
             "UPDATE company_mcp_connector_tools
@@ -3738,7 +3729,7 @@ mod tests {
         .expect_err("the registrant must not trust its own connector");
         assert_eq!(refused.0, StatusCode::FORBIDDEN);
         assert_eq!(
-            refused.1.0["reason_code"],
+            refused.1 .0["reason_code"],
             "mcp_connector_self_trust_refused"
         );
         let still_untrusted: String = sqlx::query_scalar(

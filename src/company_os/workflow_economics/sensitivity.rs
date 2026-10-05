@@ -5,7 +5,7 @@
 //! contract overrides and their lineage for every point.
 
 use super::calculator::fixed_decimal::FixedDecimal;
-use super::calculator::{CalculatorRefusal, CalculatorRequest, calculate};
+use super::calculator::{calculate, CalculatorRefusal, CalculatorRequest};
 use super::{
     CalculationReceipt, CompletenessGrade, Confidence, EvidenceValue, Metric, OutputMetric,
     ProvenanceClass, Unit, WorkflowEconomicsContract,

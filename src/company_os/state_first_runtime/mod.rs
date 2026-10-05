@@ -8,13 +8,13 @@ mod http;
 pub(crate) use http::router;
 
 use company_os_core::execution_state::{
-    EXECUTION_STATE_SCHEMA_V1, ExecutionContextMode, ExecutionContextPolicy, ExecutionStateEngine,
-    StateFirstFallbackPolicy, StateTransitionRefusal, StateTurnProposal,
+    ExecutionContextMode, ExecutionContextPolicy, ExecutionStateEngine, StateFirstFallbackPolicy,
+    StateTransitionRefusal, StateTurnProposal, EXECUTION_STATE_SCHEMA_V1,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Postgres, Row, Transaction, types::Json as SqlxJson};
+use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 const MAX_SCHEMA_REF_BYTES: usize = 128;

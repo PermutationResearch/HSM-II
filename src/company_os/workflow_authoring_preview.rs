@@ -1,5 +1,5 @@
 use super::*;
-use company_os_core::workflow_definition::{WorkflowTreePreview, compile_workflow_markdown};
+use company_os_core::workflow_definition::{compile_workflow_markdown, WorkflowTreePreview};
 
 const WORKFLOW_DEFINITION_PREVIEW_SCHEMA: &str = "hsm.company_os.workflow_definition_preview.v1";
 

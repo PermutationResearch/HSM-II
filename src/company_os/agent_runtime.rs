@@ -5,7 +5,7 @@
 //! actually try, in order. This honors `HSM_LLM_PROVIDER_ORDER` when set so
 //! the dashboard never contradicts the runtime.
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 /// All providers known to `LlmClient`. The legacy default order (used when
 /// `HSM_LLM_PROVIDER_ORDER` is unset) mirrors the precedence in `client.rs`:

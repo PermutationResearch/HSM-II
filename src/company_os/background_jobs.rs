@@ -15,8 +15,8 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Transaction};
 use std::sync::OnceLock;
 use uuid::Uuid;
 
@@ -717,12 +717,10 @@ mod tests {
         );
         let listed = list_for_run(&pool, company_id, run_id, 10).await.unwrap();
         assert_eq!(listed.len(), 2);
-        assert!(
-            get_for_run(&pool, company_id, Uuid::new_v4(), immediate.id)
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(get_for_run(&pool, company_id, Uuid::new_v4(), immediate.id)
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -887,20 +885,18 @@ mod tests {
             .await
             .unwrap();
         assert!(!renew_owner_lease(&pool, company_id, job.id).await.unwrap());
-        assert!(
-            transition(
-                &pool,
-                company_id,
-                job.id,
-                BackgroundJobState::Landed,
-                None,
-                None,
-                "stale-worker"
-            )
-            .await
-            .unwrap()
-            .is_none()
-        );
+        assert!(transition(
+            &pool,
+            company_id,
+            job.id,
+            BackgroundJobState::Landed,
+            None,
+            None,
+            "stale-worker"
+        )
+        .await
+        .unwrap()
+        .is_none());
         assert_eq!(
             reconcile_orphans(&pool, company_id).await.unwrap(),
             0,

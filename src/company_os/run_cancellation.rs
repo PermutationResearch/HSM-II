@@ -213,7 +213,7 @@ pub(crate) fn deliver_live_cancel(company_id: Uuid, run_ids: &[Uuid]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{LiveRunSelector, request_cancel_tx};
+    use super::{request_cancel_tx, LiveRunSelector};
     use sqlx::PgPool;
     use uuid::Uuid;
 

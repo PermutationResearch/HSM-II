@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::extension_trust::{CapabilityTokenContext, verify_capability_token_tx};
+use super::extension_trust::{verify_capability_token_tx, CapabilityTokenContext};
 
 #[derive(Debug)]
 pub enum ExtensionTelemetryError {
@@ -240,7 +240,7 @@ const fn verifier_status_name(value: ExtensionVerifierStatus) -> &'static str {
 mod tests {
     use super::*;
     use hsm_api_contract::extension::{
-        CapabilityGrant, EXTENSION_TELEMETRY_SCHEMA, EXTENSION_TOKEN_SCHEMA, ExtensionResourceScope,
+        CapabilityGrant, ExtensionResourceScope, EXTENSION_TELEMETRY_SCHEMA, EXTENSION_TOKEN_SCHEMA,
     };
 
     fn token(context: CapabilityTokenContext) -> CapabilityToken {
@@ -310,27 +310,23 @@ mod tests {
         let telemetry = telemetry(context);
         validate_scope(context, &token, &telemetry).expect("exact scope is admitted");
 
-        assert!(
-            validate_scope(
-                context,
-                &token,
-                &ExtensionTelemetry {
-                    run_id: Uuid::new_v4(),
-                    ..telemetry.clone()
-                }
-            )
-            .is_err()
-        );
-        assert!(
-            validate_scope(
-                context,
-                &token,
-                &ExtensionTelemetry {
-                    effect: EffectClass::ExternalMutation,
-                    ..telemetry
-                }
-            )
-            .is_err()
-        );
+        assert!(validate_scope(
+            context,
+            &token,
+            &ExtensionTelemetry {
+                run_id: Uuid::new_v4(),
+                ..telemetry.clone()
+            }
+        )
+        .is_err());
+        assert!(validate_scope(
+            context,
+            &token,
+            &ExtensionTelemetry {
+                effect: EffectClass::ExternalMutation,
+                ..telemetry
+            }
+        )
+        .is_err());
     }
 }

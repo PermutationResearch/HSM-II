@@ -10,13 +10,13 @@
 //! outside the router wiring.
 
 use axum::{
-    Json, Router,
     extract::State,
     http::StatusCode,
     routing::{get, post},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
@@ -27,7 +27,7 @@ use super::http_api::{bootstrap_company_skills, derive_issue_key_prefix};
 use super::http_tasks::next_task_display_number_tx;
 use super::no_db;
 use super::onboarding_contracts::{
-    OnboardingGateResult, evaluate_gate_results, find_contract, load_contracts_hot,
+    evaluate_gate_results, find_contract, load_contracts_hot, OnboardingGateResult,
 };
 
 pub(super) fn router() -> Router<ConsoleState> {
@@ -1367,13 +1367,11 @@ mod tests {
                 .decision_mode,
             "admin_required"
         );
-        assert!(
-            draft
-                .policy_rules
-                .iter()
-                .filter(|rule| matches!(rule.action_type.as_str(), "update_budget" | "cut_lock"))
-                .all(|rule| rule.decision_mode == "blocked")
-        );
+        assert!(draft
+            .policy_rules
+            .iter()
+            .filter(|rule| matches!(rule.action_type.as_str(), "update_budget" | "cut_lock"))
+            .all(|rule| rule.decision_mode == "blocked"));
     }
 
     #[test]
@@ -1397,11 +1395,9 @@ mod tests {
         );
         assert_eq!(blockers.len(), 2);
         assert!(blockers.iter().any(|item| item.contains("Bank is stale")));
-        assert!(
-            blockers
-                .iter()
-                .any(|item| item.contains("Invoices freshness policy is invalid"))
-        );
+        assert!(blockers
+            .iter()
+            .any(|item| item.contains("Invoices freshness policy is invalid")));
     }
 
     #[test]

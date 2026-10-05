@@ -17,21 +17,21 @@ use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use uuid::Uuid;
 
-use hsm_core::CompanyId;
 #[cfg(test)]
-use hsm_core::dialogue_event::{DialogueEvent, DialogueEventPayload, ThreadId};
+use hsm_core::dialogue_event::{DialogueEvent, DialogueEventPayload};
 use hsm_core::dialogue_event::{DialogueEventId, ProviderRef};
+use hsm_core::CompanyId;
 
 use crate::console::ConsoleState;
 
@@ -45,7 +45,7 @@ pub const INGEST_RECEIPT_ACTION: &str = "authored_dialogue_ingest";
 
 /// Turn marker and error contract for the recoverable ingestion core.
 /// A marker alone does not prove turn completion.
-pub use super::dialogue_ingest::{AGENT_CHAT_TURN_KIND, DialogueStoreErrorShim};
+pub use super::dialogue_ingest::{DialogueStoreErrorShim, AGENT_CHAT_TURN_KIND};
 
 const MAX_THREAD_WINDOW: usize = 200;
 const DEFAULT_THREAD_WINDOW: usize = 50;
@@ -53,8 +53,8 @@ const DEFAULT_THREAD_WINDOW: usize = 50;
 type DialogueSessionLock = AsyncMutex<()>;
 type DialogueSessionLockKey = (Uuid, String);
 
-fn dialogue_session_locks()
--> &'static StdMutex<HashMap<DialogueSessionLockKey, Weak<DialogueSessionLock>>> {
+fn dialogue_session_locks(
+) -> &'static StdMutex<HashMap<DialogueSessionLockKey, Weak<DialogueSessionLock>>> {
     static LOCKS: OnceLock<StdMutex<HashMap<DialogueSessionLockKey, Weak<DialogueSessionLock>>>> =
         OnceLock::new();
     LOCKS.get_or_init(|| StdMutex::new(HashMap::new()))
@@ -632,9 +632,9 @@ pub(crate) async fn read_extension_session_window(
     let _session_guards = lock_dialogue_sessions(company_id, &[session_id]).await;
     let root = company_sessions_root(pool, company_id)
         .await
-        .map_err(|error| error.1.0.to_string())?;
+        .map_err(|error| error.1 .0.to_string())?;
     materialize_thread_window(&root, company_id, session_id, recent_turns)
-        .map_err(|error| error.1.0.to_string())
+        .map_err(|error| error.1 .0.to_string())
 }
 
 /// Thread summary + the most recent bounded turns of the ACTIVE branch, in

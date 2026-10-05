@@ -709,9 +709,6 @@ fn active_feature_flags() -> Vec<String> {
     if cfg!(feature = "asupersync-runtime") {
         flags.push("asupersync-runtime".to_string());
     }
-    if cfg!(feature = "legacy-roodb") {
-        flags.push("legacy-roodb".to_string());
-    }
     flags
 }
 

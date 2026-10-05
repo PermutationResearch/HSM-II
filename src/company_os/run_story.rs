@@ -11,24 +11,24 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::{
-    Json, Router,
     extract::{Path, State},
     http::StatusCode,
     routing::get,
+    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
 use hsm_agent_core::{AgentEvent, AgentEventKind};
-use hsm_agent_runtime::{RunSummaryProjection, fold_projection, runtime_invariants};
+use hsm_agent_runtime::{fold_projection, runtime_invariants, RunSummaryProjection};
 
 use crate::console::ConsoleState;
 
 use super::{no_db, run_status::RunStatus};
-use effective_run_contract::{EffectiveRunEvidence, project_effective_run_contract};
+use effective_run_contract::{project_effective_run_contract, EffectiveRunEvidence};
 
 const STORY_SCHEMA: &str = "hsm.company_os.run_story.v1";
 const EVENT_LIMIT: i64 = 500;
@@ -1807,13 +1807,11 @@ mod tests {
     #[test]
     fn claim_checks_follow_canonical_axes_and_expose_their_source_envelopes() {
         let story = build_story(Uuid::new_v4(), settled_snapshot("pass")).expect("story");
-        assert!(
-            story
-                .claim_checks
-                .iter()
-                .filter(|claim| claim.code != "summary_accuracy")
-                .all(|claim| claim.status == "supported" && !claim.evidence_refs.is_empty())
-        );
+        assert!(story
+            .claim_checks
+            .iter()
+            .filter(|claim| claim.code != "summary_accuracy")
+            .all(|claim| claim.status == "supported" && !claim.evidence_refs.is_empty()));
         assert_eq!(
             story.receipts["terminal_run_receipts"]
                 .as_array()
@@ -1829,22 +1827,18 @@ mod tests {
         let mut failed = settled_snapshot("fail");
         failed.terminal_run_receipts.0[0]["status"] = json!("error");
         let story = build_story(Uuid::new_v4(), failed).expect("story");
-        assert!(
-            story
-                .claim_checks
-                .iter()
-                .filter(|claim| claim.code != "summary_accuracy")
-                .all(|claim| claim.status == "contradicted")
-        );
+        assert!(story
+            .claim_checks
+            .iter()
+            .filter(|claim| claim.code != "summary_accuracy")
+            .all(|claim| claim.status == "contradicted"));
 
         let story =
             build_story(Uuid::new_v4(), snapshot("running", json!([]), json!([]))).expect("story");
-        assert!(
-            story
-                .claim_checks
-                .iter()
-                .all(|claim| claim.status == "unverified")
-        );
+        assert!(story
+            .claim_checks
+            .iter()
+            .all(|claim| claim.status == "unverified"));
     }
 
     fn snapshot(status: &str, frames: Value, events: Value) -> StorySnapshotRow {
@@ -2458,20 +2452,18 @@ mod tests {
         assert_eq!(story.economics["usage"]["total_tokens"], 15);
         assert_eq!(story.economics["usage"]["cost_usd"], 0.25);
         assert_eq!(story.run.current_blocker.unwrap().code, "approval_pending");
-        assert!(
-            story
-                .legal_actions
-                .iter()
-                .any(|action| action.id == "decide_approval")
-        );
+        assert!(story
+            .legal_actions
+            .iter()
+            .any(|action| action.id == "decide_approval"));
     }
 
     #[sqlx::test(migrations = "./migrations")]
     async fn snapshot_query_projects_the_exact_git_commit_bound_to_the_run(pool: PgPool) {
         use crate::company_os::vcs_workspace_ledger::{
-            BrokerProducedRewindSnapshot, JjWorkspaceRegistryRecord, VcsRewindPhaseBoundary,
-            VcsWorkspaceIntentRequest, VcsWorkspaceMutationCapability, begin_vcs_workspace_intent,
-            complete_vcs_workspace_intent, record_vcs_rewind_point, record_vcs_workspace_registry,
+            begin_vcs_workspace_intent, complete_vcs_workspace_intent, record_vcs_rewind_point,
+            record_vcs_workspace_registry, BrokerProducedRewindSnapshot, JjWorkspaceRegistryRecord,
+            VcsRewindPhaseBoundary, VcsWorkspaceIntentRequest, VcsWorkspaceMutationCapability,
         };
 
         let (company_id, task_id, run_id) =

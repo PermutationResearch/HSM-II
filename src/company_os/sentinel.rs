@@ -33,16 +33,16 @@
 //!    `do_not_revert` audit entry is blocked and surfaced separately.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use sqlx::FromRow;
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
+use sqlx::FromRow;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
@@ -1265,5 +1265,9 @@ fn estimate_fp_delta(patches: &[PolicyPatch]) -> f64 {
 }
 
 fn higher_priority(a: RecommendationPriority, b: RecommendationPriority) -> RecommendationPriority {
-    if b > a { b } else { a }
+    if b > a {
+        b
+    } else {
+        a
+    }
 }

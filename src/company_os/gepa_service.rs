@@ -4,14 +4,14 @@
 //! boundary, tenant/task metadata, timeout, and failure shape.
 
 use axum::{
-    Json, Router,
     extract::{Path, State},
     http::StatusCode,
     routing::post,
+    Json, Router,
 };
 use hsm_api_contract::{OptimizeRequest, OptimizeResponse};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;

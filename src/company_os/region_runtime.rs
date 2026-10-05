@@ -42,7 +42,7 @@
 //! journal-before-dispatch tables (gate item 2).
 
 use hsm_agent_transport::BoundaryOutcome;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -169,7 +169,7 @@ pub trait RegionRuntime {
     ///
     /// Returns an error if the region is cancelled or not open.
     fn record_step(&mut self, label: &str, payload: Value)
-    -> Result<DurableRegionIdentity, String>;
+        -> Result<DurableRegionIdentity, String>;
 
     /// Cancels the region. Idempotent.
     fn cancel(&mut self);
@@ -1421,25 +1421,27 @@ mod tests {
 
         let mut conflicting_event = original.clone();
         conflicting_event.events[0]["payload"] = json!({ "n": 99 });
-        assert!(
-            persist_region_replay(&pool, company_id, None, &conflicting_event, "coding-worker")
-                .await
-                .is_err()
-        );
+        assert!(persist_region_replay(
+            &pool,
+            company_id,
+            None,
+            &conflicting_event,
+            "coding-worker"
+        )
+        .await
+        .is_err());
 
         let mut conflicting_outcome = original.clone();
         conflicting_outcome.outcome = Some(RegionOutcome::Failed);
-        assert!(
-            persist_region_replay(
-                &pool,
-                company_id,
-                None,
-                &conflicting_outcome,
-                "coding-worker"
-            )
-            .await
-            .is_err()
-        );
+        assert!(persist_region_replay(
+            &pool,
+            company_id,
+            None,
+            &conflicting_outcome,
+            "coding-worker"
+        )
+        .await
+        .is_err());
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1478,11 +1480,9 @@ mod tests {
             .await
             .unwrap();
         }
-        assert!(
-            load_region_replay(&pool, company_id, region_id)
-                .await
-                .is_err()
-        );
+        assert!(load_region_replay(&pool, company_id, region_id)
+            .await
+            .is_err());
         assert!(
             load_region_replay(&pool, other_company_id, region_id)
                 .await
@@ -1512,11 +1512,9 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        assert!(
-            load_region_replay(&pool, company_id, corrupt_region_id)
-                .await
-                .is_err()
-        );
+        assert!(load_region_replay(&pool, company_id, corrupt_region_id)
+            .await
+            .is_err());
     }
 
     #[sqlx::test(migrations = "./migrations")]

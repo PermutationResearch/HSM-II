@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { VerifiedRunTimeline } from "@/app/components/console/VerifiedRunTimeline";
 import { RunLiveAttachPane } from "@/app/components/console/RunLiveAttachPane";
+import { RunSurfacesPanel } from "@/app/components/console/RunSurfacesPanel";
 import { CompanyScopeChooser, useCompanyScope } from "@/app/components/console/CompanyScopedRoute";
 
 function WorkspaceVerifiedRunPageContent() {
@@ -27,6 +28,7 @@ function WorkspaceVerifiedRunPageContent() {
         </p>
       </div>
       <RunLiveAttachPane companyId={company.id} runId={runId} />
+      <RunSurfacesPanel companyId={company.id} runId={runId} />
       <VerifiedRunTimeline runId={runId} companyId={company.id} />
     </div>
   );

@@ -1,6 +1,6 @@
 use super::promotion::*;
 use chrono::{Duration, Utc};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -103,20 +103,18 @@ async fn database_failures(pool: &PgPool, input: &PromotionThresholdInput) -> Ve
     .bind(input.authority_breach_count)
     .bind(input.cost_evidence_complete)
     .bind(input.latency_evidence_complete)
-    .bind(json!(
-        input
-            .major_strata
-            .iter()
-            .map(|stratum| json!({
-                "key":stratum.key,
-                "decisions":stratum.decisions,
-                "reopenRateDelta":stratum.reopen_rate_delta,
-                "reconciliationRateDelta":stratum.reconciliation_rate_delta,
-                "refusalRateDelta":stratum.refusal_rate_delta,
-                "costRateDelta":stratum.cost_rate_delta,
-            }))
-            .collect::<Vec<_>>()
-    ))
+    .bind(json!(input
+        .major_strata
+        .iter()
+        .map(|stratum| json!({
+            "key":stratum.key,
+            "decisions":stratum.decisions,
+            "reopenRateDelta":stratum.reopen_rate_delta,
+            "reconciliationRateDelta":stratum.reconciliation_rate_delta,
+            "refusalRateDelta":stratum.refusal_rate_delta,
+            "costRateDelta":stratum.cost_rate_delta,
+        }))
+        .collect::<Vec<_>>()))
     .fetch_one(pool)
     .await
     .unwrap()
@@ -199,11 +197,9 @@ fn every_promotion_threshold_is_inclusive_only_at_the_declared_boundary() {
     for (expected, mutate) in cases.drain(..) {
         let mut input = passing_input();
         mutate(&mut input);
-        assert!(
-            promotion_failures(&input)
-                .iter()
-                .any(|failure| failure == expected)
-        );
+        assert!(promotion_failures(&input)
+            .iter()
+            .any(|failure| failure == expected));
     }
 }
 
@@ -220,10 +216,8 @@ fn confidence_gate_requires_positive_lift_or_noninferiority_plus_material_gain()
     assert!(promotion_failures(&noninferior).is_empty());
 
     noninferior.cost_gain = MATERIAL_GAIN - 0.000_001;
-    assert!(
-        promotion_failures(&noninferior)
-            .contains(&"confidence_or_material_gain_gate_failed".to_string())
-    );
+    assert!(promotion_failures(&noninferior)
+        .contains(&"confidence_or_material_gain_gate_failed".to_string()));
 }
 
 #[test]
@@ -241,11 +235,9 @@ fn every_major_stratum_regression_is_fail_closed() {
             2 => input.major_strata[0].refusal_rate_delta = 0.010_001,
             _ => input.major_strata[0].cost_rate_delta = 0.100_001,
         }
-        assert!(
-            promotion_failures(&input)
-                .iter()
-                .any(|failure| failure.ends_with(expected))
-        );
+        assert!(promotion_failures(&input)
+            .iter()
+            .any(|failure| failure.ends_with(expected)));
     }
 }
 
@@ -320,11 +312,9 @@ async fn database_thresholds_are_fail_closed_at_every_declared_boundary(pool: Pg
     noninferior.cost_gain = MATERIAL_GAIN;
     assert!(database_failures(&pool, &noninferior).await.is_empty());
     noninferior.cost_gain = MATERIAL_GAIN - 0.000_001;
-    assert!(
-        database_failures(&pool, &noninferior)
-            .await
-            .contains(&"confidence_or_material_gain_gate_failed".to_string())
-    );
+    assert!(database_failures(&pool, &noninferior)
+        .await
+        .contains(&"confidence_or_material_gain_gate_failed".to_string()));
 
     for index in 0..4 {
         let mut input = passing_input();
@@ -334,11 +324,9 @@ async fn database_thresholds_are_fail_closed_at_every_declared_boundary(pool: Pg
             2 => input.major_strata[0].refusal_rate_delta = 0.010_001,
             _ => input.major_strata[0].cost_rate_delta = 0.100_001,
         }
-        assert!(
-            database_failures(&pool, &input)
-                .await
-                .contains(&"major_stratum_regression".to_string())
-        );
+        assert!(database_failures(&pool, &input)
+            .await
+            .contains(&"major_stratum_regression".to_string()));
     }
 }
 

@@ -23,9 +23,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, put};
 use axum::{Json, Router};
 use serde::Deserialize;
-use serde_json::{Value, json};
-use sqlx::PgPool;
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::console::ConsoleState;

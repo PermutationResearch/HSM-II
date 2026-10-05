@@ -53,7 +53,8 @@ test("terminal chat exits unsuccessfully when a host turn is refused", async () 
   const output = new PassThrough();
   let rendered = "";
   output.on("data", (chunk: Buffer) => { rendered += chunk.toString(); });
+  const run = runTerminalChat(client, "company-1", { input, output });
   input.end("hello\n/exit\n");
-  assert.equal(await runTerminalChat(client, "company-1", { input, output }), 1);
+  assert.equal(await run, 1);
   assert.match(rendered, /signed-in owner or admin on an approved device/);
 });

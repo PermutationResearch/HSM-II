@@ -25,16 +25,16 @@ use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use company_os_core::escalation::{ESCALATION_SCHEMA, EscalationEnvelope};
+use company_os_core::escalation::{EscalationEnvelope, ESCALATION_SCHEMA};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
-use super::risk_posture::{RiskPosture, raise_posture_tx};
+use super::risk_posture::{raise_posture_tx, RiskPosture};
 
 /// What an armed condition does when it trips.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -624,7 +624,7 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn ungoverned_arm_and_ingest_are_refused(pool: PgPool) {
-        use axum::body::{Body, to_bytes};
+        use axum::body::{to_bytes, Body};
         use axum::http::{Method, Request};
         use tower::ServiceExt;
 

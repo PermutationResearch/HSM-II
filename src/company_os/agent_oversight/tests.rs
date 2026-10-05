@@ -72,13 +72,11 @@ fn model_binding_changes_are_reserved_but_skill_curation_is_not() {
     let before = json!({"model": "a", "paperclip": {"skills": ["x"]}});
     let new_skills = json!({"model": "a", "paperclip": {"skills": ["x", "y"]}});
     let new_model = json!({"model": "b", "paperclip": {"skills": ["x"]}});
-    assert!(
-        reserved_agent_changes(
-            standing("worker", "active", Some("claude"), &before),
-            standing("worker", "active", Some("claude"), &new_skills),
-        )
-        .is_empty()
-    );
+    assert!(reserved_agent_changes(
+        standing("worker", "active", Some("claude"), &before),
+        standing("worker", "active", Some("claude"), &new_skills),
+    )
+    .is_empty());
     assert_eq!(
         reserved_agent_changes(
             standing("worker", "active", Some("claude"), &before),
@@ -357,7 +355,7 @@ async fn an_admin_flags_but_only_an_owner_lifts(pool: PgPool) {
     .await
     .expect_err("lifting is member-reserved");
     assert_eq!(refused.0, StatusCode::FORBIDDEN);
-    assert_eq!(refused.1.0["code"], REASON_OWNER_REQUIRED);
+    assert_eq!(refused.1 .0["code"], REASON_OWNER_REQUIRED);
     let refusal_receipt: String = sqlx::query_scalar(
         "SELECT payload->>'reason_code' FROM governance_events WHERE company_id=$1 AND action='company_agent_update_refused' AND subject_id=$2",
     )
@@ -453,5 +451,5 @@ async fn a_declared_owner_authority_refuses_an_admin_decider(pool: PgPool) {
     )
     .await
     .expect_err("an unknown declared authority fails closed");
-    assert_eq!(unknown.1.0["code"], "approval_authority_unknown");
+    assert_eq!(unknown.1 .0["code"], "approval_authority_unknown");
 }

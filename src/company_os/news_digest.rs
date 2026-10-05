@@ -8,7 +8,7 @@
 
 use serde::Serialize;
 use serde_json::Value;
-use sqlx::{PgPool, Postgres, Transaction, types::Json as SqlxJson};
+use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 pub const STATUS_COMPLETED: &str = "completed";
@@ -198,12 +198,10 @@ mod tests {
         assert_eq!(listed[0].id, row.id);
 
         assert!(list_digests(&pool, company_b, 10).await.unwrap().is_empty());
-        assert!(
-            get_digest(&pool, company_b, row.id)
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(get_digest(&pool, company_b, row.id)
+            .await
+            .unwrap()
+            .is_none());
         let fetched = get_digest(&pool, company_a, row.id).await.unwrap().unwrap();
         assert_eq!(fetched.lead_markdown, "lead");
     }

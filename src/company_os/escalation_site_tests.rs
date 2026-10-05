@@ -25,14 +25,12 @@ fn agent_tool_receipts_site_emits_the_documented_envelope() {
     let receipt_id = Uuid::new_v4();
 
     // Below the threshold there is no envelope at all.
-    assert!(
-        super::agent_hooks::tool_failure_escalation(
-            company_id,
-            receipt_id,
-            super::agent_hooks::TOOL_FAILURE_ESCALATION_THRESHOLD - 1
-        )
-        .is_none()
-    );
+    assert!(super::agent_hooks::tool_failure_escalation(
+        company_id,
+        receipt_id,
+        super::agent_hooks::TOOL_FAILURE_ESCALATION_THRESHOLD - 1
+    )
+    .is_none());
 
     let envelope = super::agent_hooks::tool_failure_escalation(
         company_id,
@@ -66,14 +64,12 @@ fn beads_projection_site_emits_the_documented_envelope() {
     let company_id = Uuid::new_v4();
     let event_id = Uuid::new_v4();
 
-    assert!(
-        super::flywheel_selector::projection_failure_escalation(
-            company_id,
-            event_id,
-            super::flywheel_selector::PROJECTION_CONSECUTIVE_FAILURE_ALARM - 1,
-        )
-        .is_none()
-    );
+    assert!(super::flywheel_selector::projection_failure_escalation(
+        company_id,
+        event_id,
+        super::flywheel_selector::PROJECTION_CONSECUTIVE_FAILURE_ALARM - 1,
+    )
+    .is_none());
 
     let envelope = super::flywheel_selector::projection_failure_escalation(
         company_id,

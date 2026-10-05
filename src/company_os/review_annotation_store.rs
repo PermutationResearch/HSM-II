@@ -24,19 +24,19 @@
 //!   Draft/submitted describes annotation delivery readiness only; neither
 //!   state is an approval or a capability.
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Utc};
 use hsm_hashline::AnchorRef;
 use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::agent_channel::{EnvelopeScope, acknowledge_tx, send_message_tx};
+use super::agent_channel::{acknowledge_tx, send_message_tx, EnvelopeScope};
 #[cfg(test)]
-use super::agent_channel::{MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER, wait_for_test_barrier};
+use super::agent_channel::{wait_for_test_barrier, MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER};
 use super::agent_file_leases::active_lease_tx;
 use super::governed_diff_review::{
-    AnnotationRefusal, GovernedAnnotation, ReviewProvenance, ReviewScope, file_lease_fence_digest,
+    file_lease_fence_digest, AnnotationRefusal, GovernedAnnotation, ReviewProvenance, ReviewScope,
 };
 use super::work_package_governance::redact_secret_text;
 
@@ -1370,17 +1370,17 @@ pub async fn list_annotations_for_file(
 
 #[cfg(test)]
 mod tests {
-    use hsm_hashline::{SnapshotPolicy, take_snapshot};
+    use hsm_hashline::{take_snapshot, SnapshotPolicy};
 
     use super::super::agent_channel::{
-        ChannelSpec, acknowledge, add_named_channel_member, ensure_channel, send_message,
+        acknowledge, add_named_channel_member, ensure_channel, send_message, ChannelSpec,
     };
     use super::super::agent_file_leases::{
-        AcquireOutcome, AcquireRequest, Lease, LeaseMode, acquire, release,
+        acquire, release, AcquireOutcome, AcquireRequest, Lease, LeaseMode,
     };
     use super::super::governed_diff_review::{
-        AnnotationBounds, AnnotationTarget, ReviewProvenance, ReviewScope, bind_annotation,
-        file_lease_fence_digest, revalidate,
+        bind_annotation, file_lease_fence_digest, revalidate, AnnotationBounds, AnnotationTarget,
+        ReviewProvenance, ReviewScope,
     };
     use super::*;
 
@@ -2164,19 +2164,17 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(
-            deliver_annotation(
-                &pool,
-                company_id,
-                draft.id,
-                "reviewer-1",
-                channel.id,
-                "author-1",
-                "atomic-delivery",
-            )
-            .await
-            .is_err()
-        );
+        assert!(deliver_annotation(
+            &pool,
+            company_id,
+            draft.id,
+            "reviewer-1",
+            channel.id,
+            "author-1",
+            "atomic-delivery",
+        )
+        .await
+        .is_err());
         let messages: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM agent_channel_messages WHERE company_id=$1")
                 .bind(company_id)
@@ -2424,11 +2422,9 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("task-thread delivery is disabled")
-        );
+        assert!(error
+            .to_string()
+            .contains("task-thread delivery is disabled"));
     }
 
     #[sqlx::test(migrations = "./migrations")]

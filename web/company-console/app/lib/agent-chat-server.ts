@@ -2806,14 +2806,22 @@ export async function buildCompactedContextBundle(params: {
   companyId: string;
   taskId: string;
   agentRegistryId?: string;
+  includeOperatorThreadDigest?: boolean;
   budgetBytes?: number;
   /** Optional out-param: receives one accounting row for the assembled bundle text. */
   usageSections?: ContextSectionUsage[];
 }): Promise<CompactedContextBundle> {
-  const { companyId, taskId, agentRegistryId, budgetBytes = 5200, usageSections } = params;
+  const {
+    companyId,
+    taskId,
+    agentRegistryId,
+    includeOperatorThreadDigest = true,
+    budgetBytes = 5200,
+    usageSections,
+  } = params;
   const [taskCtxData, threadData, memoryData] = await Promise.all([
     safeFetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/llm-context`, 5000),
-    agentRegistryId
+    includeOperatorThreadDigest && agentRegistryId
       ? safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agents/${encodeURIComponent(agentRegistryId)}/operator-thread`, 5000)
       : Promise.resolve(null),
     safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/memory`, 5000),
@@ -4986,4 +4994,3 @@ export async function saveCompactionToMemory(
     }),
   });
 }
-

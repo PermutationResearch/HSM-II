@@ -79,6 +79,7 @@ import {
 } from "@/app/lib/agent-chat-client-stream";
 import type { AgentChatSkillSelectionMode } from "@/app/lib/agent-chat-turn-contract";
 import {
+  fetchCompanionTranscriptNotes,
   useAgentChatSessionController,
   type AgentChatSessionSelection,
 } from "@/app/lib/use-agent-chat-session-controller";
@@ -605,7 +606,7 @@ function parseChannelMap(value: JsonValue): ChannelStore {
     for (const [persona, entry] of Object.entries(company)) {
       const row = asObject(entry);
       const taskId = isStringValue(row?.taskId) ? row.taskId : null;
-      if (!taskId) continue;
+      if (taskId === null) continue;
       const notes = parseNotesFromResponse(row?.notes);
       const toolEvents = Array.isArray(row?.toolEvents)
         ? row.toolEvents.flatMap((item) => {
@@ -690,6 +691,7 @@ function buildAgentChatSessionSelection(params: {
     companyId: params.companyId,
     persona,
     draft: params.draft,
+    notes: params.channels[persona]?.notes ?? [],
     taskId,
     title: params.selectedRow?.title,
     role: params.selectedRow?.role,
@@ -2563,6 +2565,30 @@ export function WorkspaceRightRail() {
     propertiesKind: propertiesSelection?.kind,
     skillSelectionMode,
   });
+
+  useEffect(() => {
+    const companionAgentId = agentChatSessionSelection.registryId?.trim();
+    if (!companyId || !chatPersona || !companionAgentId || sending || thinking) return;
+    let active = true;
+    void fetchCompanionTranscriptNotes(companyId, companionAgentId)
+      .then((transcriptNotes) => {
+        if (!active) return;
+        setChannels((previous) => {
+          const current = previous[chatPersona];
+          const taskId = current?.taskId || findBestTaskForPersona(tasks, chatPersona) || "";
+          const payload: ChannelPersist = { taskId, notes: transcriptNotes };
+          if (current?.toolEvents?.length) payload.toolEvents = current.toolEvents;
+          saveChannel(companyId, chatPersona, payload);
+          return { ...previous, [chatPersona]: payload };
+        });
+      })
+      .catch(() => {
+        // Chat prompts read the authenticated Company OS transcript directly;
+        // the local session cache is only a display optimization.
+      });
+    return () => { active = false; };
+  }, [companyId, chatPersona, agentChatSessionSelection.registryId, sending, thinking, tasks]);
+
   const { sendHandoff, stopHandoff } = useAgentChatSessionController(
     agentChatSessionSelection,
     {
@@ -3151,7 +3177,7 @@ export function WorkspaceRightRail() {
             />
             <button
               type="button"
-              title="Reset session"
+              title="Refresh transcript"
               onClick={resetAgentSessionCache}
               className="flex size-8 shrink-0 items-center justify-center rounded-lg text-[#555555] transition-colors hover:bg-white/[0.06] hover:text-[#aaaaaa]"
             >

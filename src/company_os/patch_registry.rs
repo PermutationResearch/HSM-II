@@ -7,14 +7,14 @@
 //!   REQUIRES_HUMAN      — surfaces that require explicit human approval before canary
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
-use sqlx::{PgPool, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, PgPool};
 use uuid::Uuid;
 
 use super::no_db;

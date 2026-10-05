@@ -7,8 +7,8 @@ use uuid::Uuid;
 // a glance instead of by grep, and a glob would quietly re-admit all of it the
 // first time a broker helper is added here.
 use super::{
-    VCS_BROKER_MAX_FRAME_BYTES, VCS_BROKER_PROTOCOL_VERSION, VcsBackendKind,
-    VcsRewindPhaseBoundary, VcsWorkspaceMutationCapability,
+    VcsBackendKind, VcsRewindPhaseBoundary, VcsWorkspaceMutationCapability,
+    VCS_BROKER_MAX_FRAME_BYTES, VCS_BROKER_PROTOCOL_VERSION,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]

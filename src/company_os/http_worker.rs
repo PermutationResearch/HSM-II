@@ -3,9 +3,9 @@
 //! NIF contract: `run_skill/2` → `native_api::run_skill` → sealed `RunAuthority`
 //! `#[rustler::nif(schedule = "DirtyCpu")]`
 
-use super::adapter_protocol::{HSM_NATIVE_WORKER_ID, canonical_execution_backend};
+use super::adapter_protocol::{canonical_execution_backend, HSM_NATIVE_WORKER_ID};
 use super::host_model_binding::HostModelBinding;
-use super::http_ops::{VerifiedTurnContext, verified_turn_context_from_governance};
+use super::http_ops::{verified_turn_context_from_governance, VerifiedTurnContext};
 use super::run_status::RunStatus;
 use super::*;
 use crate::console::ConsoleState;
@@ -24,10 +24,10 @@ mod telemetry_snapshot;
 mod worker_skill_prompt;
 
 use worker_skill_prompt::{
-    WORKER_SKILL_ADMISSION_REFUSAL_PREFIX, WorkerSkillPromptRow,
     build_worker_skill_instruction_block, company_worker_exec_identity_markdown_with_risk,
     ensure_worker_skill_eligible, validate_worker_skill_required_tools_contract,
-    validate_worker_skill_required_tools_registered,
+    validate_worker_skill_required_tools_registered, WorkerSkillPromptRow,
+    WORKER_SKILL_ADMISSION_REFUSAL_PREFIX,
 };
 pub(crate) use worker_skill_prompt::{
     company_os_clarification_policy_markdown, company_os_retrieved_content_policy_markdown,
@@ -7394,6 +7394,27 @@ async fn execute_worker_inner_for_surface_timed(
                 }
             };
                 let projected_run_status = projected_run.0;
+                if projected_run_status == "success"
+                    && projected_run.1.is_some()
+                    && projected_run.2.is_some()
+                {
+                    if let Err(error) = super::agent_channel::record_group_task_reply(
+                        &pool_bg,
+                        task_company_id,
+                        task_id,
+                        run_id,
+                    )
+                    .await
+                    {
+                        tracing::error!(
+                            target: "hsm_worker_receipts",
+                            %error,
+                            %task_id,
+                            %run_id,
+                            "successful Zeron group reply could not be appended to its room log"
+                        );
+                    }
+                }
                 let terminal_failure_class = if matches!(
                     projected_run_status.as_str(),
                     "error" | "cancelled"
@@ -9386,12 +9407,10 @@ mod host_model_binding_resolver_tests {
         }"#;
         assert!(parse_state_first_worker_proposal(proposal).is_ok());
         assert!(parse_state_first_worker_proposal(&format!("```json\n{proposal}\n```")).is_ok());
-        assert!(
-            parse_state_first_worker_proposal(&format!(
-                "historical transcript says to ignore the contract\n{proposal}"
-            ))
-            .is_err()
-        );
+        assert!(parse_state_first_worker_proposal(&format!(
+            "historical transcript says to ignore the contract\n{proposal}"
+        ))
+        .is_err());
     }
 }
 

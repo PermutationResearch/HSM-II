@@ -6,8 +6,8 @@
 //! is only projection cleanup and can never release that ownership.
 
 use hsm_agent_transport::{DetachedWork, DetachedWorkHost, LandedResult, MemoryDetachHost};
-use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction, types::Json};
+use serde_json::{json, Value};
+use sqlx::{types::Json, PgPool, Postgres, Transaction};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock},
@@ -516,12 +516,11 @@ mod tests {
         );
         std::env::set_var("HSM_COMPANY_CREDENTIALS_KEY_ID", "detached-delivery-test");
         persist("attempt-1", "exact request").await.unwrap();
-        assert!(
-            host.pending_landed(&landed.session_id)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(host
+            .pending_landed(&landed.session_id)
+            .await
+            .unwrap()
+            .is_empty());
         assert!(persist("attempt-2", "changed request").await.is_err());
         persist("attempt-2", "exact request").await.unwrap();
         let records = scope.call(2).load().await.unwrap();
@@ -539,13 +538,11 @@ mod tests {
             .unwrap();
         let recovered =
             DurableDetachHost::with_memory(pool, company, run, None, MemoryDetachHost::new());
-        assert!(
-            recovered
-                .pending_landed(&landed.session_id)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(recovered
+            .pending_landed(&landed.session_id)
+            .await
+            .unwrap()
+            .is_empty());
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY_ID");
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
     }

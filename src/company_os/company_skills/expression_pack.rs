@@ -3,17 +3,17 @@
 use std::collections::BTreeSet;
 
 use axum::{
-    Json, Router,
     extract::{Path, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
+    Json, Router,
 };
 use hsm_api_contract::canonical_input_digest;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, types::Json as SqlxJson};
+use sqlx::{types::Json as SqlxJson, PgPool};
 use uuid::Uuid;
 
 use crate::{
@@ -381,7 +381,7 @@ async fn resolve_task_pack(
     .map_err(|error| db_err("load task expression binding", error))?
     .ok_or_else(|| error_response("expression_pack_not_found".into()))?;
     http_ops::require_company_read_principal(pool, task.0, headers).await?;
-    let reference = select_expression_ref(task.1.0.as_array().map(Vec::as_slice).unwrap_or(&[]))
+    let reference = select_expression_ref(task.1 .0.as_array().map(Vec::as_slice).unwrap_or(&[]))
         .map_err(error_response)?;
     let slug = reference.trim_start_matches("expression:");
     let resolved = resolve_row(fetch_row(pool, task.0, slug).await?).map_err(error_response)?;

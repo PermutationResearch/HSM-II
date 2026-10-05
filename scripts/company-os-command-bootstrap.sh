@@ -45,9 +45,9 @@ export RUSTUP_TOOLCHAIN=1.97.0 RUSTUP_AUTO_INSTALL=0
 # already went through the runner hands its binary down instead; only a
 # regular executable inside this wrapper-owned cache is honored, everything
 # else keeps building through cargo.
-company_os_exec_typed_command() {
-  local legacy_path="$1"
-  shift
+_company_os_exec_typed_dispatch() {
+  local selector_flag="$1" selector_value="$2"
+  shift 2
   local prebuilt="${HSM_COMMAND_RUNNER_EXECUTABLE:-}" prebuilt_dir=""
   if [[ -n "$prebuilt" && -f "$prebuilt" && -x "$prebuilt" && ! -L "$prebuilt" ]]; then
     # Compare resolved paths: the cache root is resolved, the handed-down
@@ -58,8 +58,42 @@ company_os_exec_typed_command() {
     prebuilt=""
   fi
   if [[ -n "$prebuilt" && "$prebuilt" == "$CARGO_TARGET_DIR"/* ]]; then
-    exec "$prebuilt" dispatch --legacy-path "$legacy_path" -- "$@"
+    exec "$prebuilt" dispatch "$selector_flag" "$selector_value" -- "$@"
   fi
-  exec env RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= cargo run --quiet -p company-os-command-runner -- dispatch \
-    --legacy-path "$legacy_path" -- "$@"
+
+  # `cargo run` keeps Cargo's build-directory lock for the full lifetime of
+  # the runner. Long-lived commands such as the governed provider broker may
+  # launch another typed wrapper (for example, the provider-evidence recorder)
+  # before that runner exits. Build first, then execute the binary directly so
+  # those nested wrappers can acquire the same cache without self-deadlocking.
+  prebuilt="$CARGO_TARGET_DIR/debug/company-os-command-runner"
+  if ! env RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= cargo build --quiet \
+    --manifest-path "$ROOT/Cargo.toml" \
+    -p company-os-command-runner --bin company-os-command-runner; then
+    return 1
+  fi
+  if [[ ! -f "$prebuilt" || ! -x "$prebuilt" || -L "$prebuilt" ]]; then
+    printf 'Company OS command bootstrap: typed command runner was not built in the wrapper cache.\n' >&2
+    return 78
+  fi
+  prebuilt_dir="$(cd -- "$(dirname -- "$prebuilt")" 2>/dev/null && pwd -P || true)"
+  prebuilt="${prebuilt_dir:+$prebuilt_dir/$(basename -- "$prebuilt")}"
+  if [[ -z "$prebuilt_dir" || "$prebuilt" != "$CARGO_TARGET_DIR"/* ]]; then
+    printf 'Company OS command bootstrap: typed command runner resolved outside the wrapper cache.\n' >&2
+    return 78
+  fi
+  export HSM_COMMAND_RUNNER_EXECUTABLE="$prebuilt"
+  exec "$prebuilt" dispatch "$selector_flag" "$selector_value" -- "$@"
+}
+
+company_os_exec_typed_command() {
+  local legacy_path="$1"
+  shift
+  _company_os_exec_typed_dispatch --legacy-path "$legacy_path" "$@"
+}
+
+company_os_exec_typed_operation() {
+  local operation_id="$1"
+  shift
+  _company_os_exec_typed_dispatch --operation "$operation_id" "$@"
 }

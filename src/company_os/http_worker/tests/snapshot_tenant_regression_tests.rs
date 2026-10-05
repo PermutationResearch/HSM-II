@@ -91,7 +91,7 @@ async fn telemetry_neither_reads_nor_mutates_a_foreign_snapshot_if_boundary_is_a
     .await
     .expect_err("company-scoped telemetry must not load a foreign snapshot");
     assert_eq!(error.0, StatusCode::CONFLICT);
-    assert_eq!(error.1.0["code"], "task_run_telemetry_authority_required");
+    assert_eq!(error.1 .0["code"], "task_run_telemetry_authority_required");
 
     let snapshot: (Uuid, String, i32, String) = sqlx::query_as(
         "SELECT company_id,run_status,tool_calls,log_tail FROM task_run_snapshots WHERE task_id=$1",

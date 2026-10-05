@@ -16,7 +16,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -354,11 +354,9 @@ mod tests {
         assert_eq!(brief["facts"][0]["class"], "repo_grounded");
         let assumptions = brief["assumptions"].as_array().unwrap();
         assert_eq!(assumptions.len(), 2, "prose + unclassified are assumptions");
-        assert!(
-            assumptions
-                .iter()
-                .any(|a| a["text"].as_str().unwrap().contains("trust me"))
-        );
+        assert!(assumptions
+            .iter()
+            .any(|a| a["text"].as_str().unwrap().contains("trust me")));
         assert_eq!(brief["artifacts_touched"], json!(["src/gate.rs"]));
         assert_eq!(brief["open_refusals"][0]["code"], "evidence_path_untracked");
         assert_eq!(brief["next_pending_decision"], "human_approval_required");

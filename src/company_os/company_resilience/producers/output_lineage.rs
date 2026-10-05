@@ -6,9 +6,9 @@
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, PgPool, Postgres, Transaction, types::Json as SqlxJson};
+use sqlx::{types::Json as SqlxJson, FromRow, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 const PRODUCER: &str = "company_resilience_output_lineage_reconciler";

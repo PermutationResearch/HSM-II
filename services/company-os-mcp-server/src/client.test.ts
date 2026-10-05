@@ -596,6 +596,34 @@ test("run story adapter returns the server-authoritative inspect/what projection
   assert.equal(requests[0].body, undefined);
 });
 
+test("Surface adapters keep reads tenant-scoped and publish with optimistic revision", async () => {
+  const { fetchImpl, requests } = mockFetch({ id: "surface-1", revision: 2 });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    approvalMode: "permissive",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+  await tools.company_os_list_run_surfaces({ run_id: "run-1" });
+  await tools.company_os_publish_surface({
+    run_id: "run-1",
+    surface_id: "surface-1",
+    expected_revision: 1,
+    idempotency_key: "surface-revision-2",
+    content: { schema: "hsm.company_os.surface.v0", runId: "run-1", title: "Review" },
+  });
+  assert.equal(requests[0].method, "GET");
+  assert.match(requests[0].url, /\/surfaces\?runId=run-1&limit=50$/);
+  assert.equal(requests[1].method, "PUT");
+  assert.match(requests[1].url, /\/surfaces\/surface-1$/);
+  assert.deepEqual(requests[1].body, {
+    idempotencyKey: "surface-revision-2",
+    expectedRevision: 1,
+    content: { schema: "hsm.company_os.surface.v0", runId: "run-1", title: "Review" },
+  });
+});
+
 test("frame evidence adapters preserve exact timeline, diff, and preview routes", async () => {
   const { fetchImpl, requests } = mockFetch({ schema: "hsm.company_os.workflow_frame_operation_preview.v1" });
   const client = new CompanyOsMcpClient({

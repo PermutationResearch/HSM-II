@@ -8,7 +8,7 @@
 //! (receipted by the caller per hsm-refusal-receipts-g3ki), never silent
 //! accepts. Notes without a `verification` block are untouched legacy prose.
 
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use sqlx::{Postgres, Transaction};
 use std::path::{Component, Path};
 use uuid::Uuid;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::company_os::bead_outbox::{ExecutionObservation, begin_execution, settle_execution};
+use crate::company_os::bead_outbox::{begin_execution, settle_execution, ExecutionObservation};
 
 pub(super) async fn reject_external_event(pool: &PgPool, event_type: &str) {
     assert!(

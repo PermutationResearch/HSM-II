@@ -1,6 +1,6 @@
 //! Dispatches verifier-backed terminal outcomes to reputation-api.
 
-use reqwest::{Client, redirect::Policy as RedirectPolicy};
+use reqwest::{redirect::Policy as RedirectPolicy, Client};
 use serde_json::Value;
 use sqlx::{FromRow, PgPool};
 use std::time::Duration;

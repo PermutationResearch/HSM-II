@@ -20,8 +20,8 @@
 //!   rolled back, so reported counts are exact.
 
 use super::evidence::{
-    EvidenceSnapshotRequest, WorkflowEvidenceSnapshot, canonical_spend_source_digest,
-    materialize_evidence_snapshot,
+    canonical_spend_source_digest, materialize_evidence_snapshot, EvidenceSnapshotRequest,
+    WorkflowEvidenceSnapshot,
 };
 use chrono::{DateTime, Duration, Utc};
 use sha2::{Digest, Sha256};

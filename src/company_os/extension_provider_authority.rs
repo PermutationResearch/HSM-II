@@ -13,7 +13,7 @@ use hsm_api_contract::extension_provider_resolution::{
     ExtensionProviderCandidate, ProviderAdmissionStatus, ProviderConstraints, ProviderHealthStatus,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{FromRow, PgPool, Postgres, Transaction};

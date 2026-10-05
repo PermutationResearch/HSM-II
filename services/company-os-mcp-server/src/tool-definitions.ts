@@ -108,6 +108,7 @@ export const COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES = new Set<string>([
   "company_os_show_receipt",
   "company_os_verify_receipt",
   "company_os_get_agent_run",
+  "company_os_list_run_surfaces",
   "company_os_workflow_frame_timeline",
   "company_os_workflow_frame_diff",
   "company_os_workflow_frame_operation_preview",
@@ -831,6 +832,29 @@ tool(
   "Read one bounded server-authoritative run story: the shared inspect/what/timeline evidence for frames, events, approvals, waits, spend, snapshots, rewind points, forks, blockers, conclusions, and legal next actions.",
   { company_id: companyId, run_id: z.string().uuid() },
   (input) => tools.company_os_run_story(input),
+);
+
+tool(
+  "company_os_list_run_surfaces",
+  "List the durable, company-scoped semantic Surfaces linked to one run. Returned action references are navigation hints and carry no approval authority.",
+  { company_id: companyId, run_id: z.string().uuid() },
+  (input) => tools.company_os_list_run_surfaces(input),
+);
+
+tool(
+  "company_os_publish_surface",
+  "Publish or revise a bounded hsm.company_os.surface.v0 document for an existing company run. Supply camelCase content matching the Surface contract; updates require surface_id and expected_revision. This publishes a declarative projection and does not execute action references.",
+  {
+    company_id: companyId,
+    run_id: z.string().uuid().optional(),
+    surface_id: z.string().uuid().optional(),
+    expected_revision: z.number().int().positive().optional(),
+    idempotency_key: z.string().min(1).max(128).optional(),
+    content: z.record(z.unknown()),
+    confirm,
+    approval_id: z.string().uuid().optional(),
+  },
+  (input) => tools.company_os_publish_surface(input),
 );
 
 tool(

@@ -16,14 +16,14 @@
 //! out.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Row, Transaction, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -609,7 +609,7 @@ async fn decide_tool_call_approval(
                     "tool_call_approval",
                     approval_key.to_string(),
                     refusal.0,
-                    &refusal.1.0,
+                    &refusal.1 .0,
                 )
                 .await;
             }
@@ -1254,12 +1254,10 @@ mod tests {
         else {
             panic!("the other run's call is pending");
         };
-        assert!(
-            request_payload(&pool, other_id)
-                .await
-                .get("untrusted_input")
-                .is_none()
-        );
+        assert!(request_payload(&pool, other_id)
+            .await
+            .get("untrusted_input")
+            .is_none());
     }
 
     #[sqlx::test(migrations = "./migrations")]

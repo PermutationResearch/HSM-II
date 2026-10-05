@@ -5,17 +5,17 @@
 //! first; this module then derives one deterministic workspace from that bound
 //! spawn and returns its verified canonical root. No caller supplies a path.
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, types::Json as SqlxJson};
+use sqlx::{types::Json as SqlxJson, PgPool};
 use std::path::PathBuf;
 use uuid::Uuid;
 
 use super::subagent_delegation::SubagentExecutionDispatch;
 use super::vcs_backend::VcsBackendKind;
 use super::vcs_broker::{
-    VcsBrokerCloneRequest, VcsBrokerVault, deprovision_governed_workspace_clone,
-    provision_governed_workspace_clone, reconcile_governed_workspace_clone_at_parent_digest,
+    deprovision_governed_workspace_clone, provision_governed_workspace_clone,
+    reconcile_governed_workspace_clone_at_parent_digest, VcsBrokerCloneRequest, VcsBrokerVault,
 };
 
 /// Create/recover the durable, empty writable workspace owned by one bot. Its
@@ -894,7 +894,10 @@ mod tests {
         let next_generation = owner(company, bot_a.company_agent_id, task, run, Uuid::new_v4());
 
         assert_ne!(worker_workspace_id(&bot_a), worker_workspace_id(&bot_b));
-        assert_eq!(worker_workspace_id(&bot_a), worker_workspace_id(&next_generation));
+        assert_eq!(
+            worker_workspace_id(&bot_a),
+            worker_workspace_id(&next_generation)
+        );
         assert_eq!(worker_workspace_id(&bot_a), worker_workspace_id(&bot_a));
     }
 

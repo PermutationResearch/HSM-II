@@ -401,6 +401,6 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    println!("Delegation: ./scripts/demo_multi_agent.sh (A2A heartbeat_tick + --dry-run).");
+    println!("Delegation: governed subagent_delegation (capability grants, spawn trees, receipts).");
     Ok(())
 }

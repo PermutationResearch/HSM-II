@@ -4,14 +4,14 @@
 //! latter is an operator/Console projection while checkpoint arguments can be
 //! sensitive. Only redacted metadata may leave this module.
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{anyhow, Context, Result};
 use axum::{
-    Json,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
+    Json,
 };
 use hsm_agent_transport::{ReplayChatResponse, ReplayFrame, ReplayRecording};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;

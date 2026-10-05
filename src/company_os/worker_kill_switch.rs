@@ -275,36 +275,26 @@ mod tests {
         let by_adapter = WorkerKillSwitches::builder()
             .adapter("coding_worker")
             .build();
-        assert!(
-            by_adapter
-                .evaluate(run(company, "coding_worker", None, run_id))
-                .is_killed()
-        );
-        assert!(
-            !by_adapter
-                .evaluate(run(company, "rlm_repl", None, run_id))
-                .is_killed()
-        );
+        assert!(by_adapter
+            .evaluate(run(company, "coding_worker", None, run_id))
+            .is_killed());
+        assert!(!by_adapter
+            .evaluate(run(company, "rlm_repl", None, run_id))
+            .is_killed());
 
         let by_version = WorkerKillSwitches::builder().version("bad-build").build();
-        assert!(
-            by_version
-                .evaluate(run(company, "coding_worker", Some("bad-build"), run_id))
-                .is_killed()
-        );
+        assert!(by_version
+            .evaluate(run(company, "coding_worker", Some("bad-build"), run_id))
+            .is_killed());
         // A run with no known version cannot match a version switch.
-        assert!(
-            !by_version
-                .evaluate(run(company, "coding_worker", None, run_id))
-                .is_killed()
-        );
+        assert!(!by_version
+            .evaluate(run(company, "coding_worker", None, run_id))
+            .is_killed());
 
         let by_run = WorkerKillSwitches::builder().run(run_id).build();
-        assert!(
-            by_run
-                .evaluate(run(company, "coding_worker", None, run_id))
-                .is_killed()
-        );
+        assert!(by_run
+            .evaluate(run(company, "coding_worker", None, run_id))
+            .is_killed());
     }
 
     #[test]
@@ -361,27 +351,21 @@ mod tests {
         let switches = WorkerKillSwitches::from_getter(|key| vars.get(key).cloned());
 
         assert!(switches.any_armed());
-        assert!(
-            switches
-                .evaluate(run(company, "other", None, Uuid::from_u128(1)))
-                .is_killed()
-        );
-        assert!(
-            switches
-                .evaluate(run(
-                    Uuid::from_u128(99),
-                    "coding_worker",
-                    None,
-                    Uuid::from_u128(1)
-                ))
-                .is_killed()
-        );
+        assert!(switches
+            .evaluate(run(company, "other", None, Uuid::from_u128(1)))
+            .is_killed());
+        assert!(switches
+            .evaluate(run(
+                Uuid::from_u128(99),
+                "coding_worker",
+                None,
+                Uuid::from_u128(1)
+            ))
+            .is_killed());
         // The malformed run uuid was dropped, not treated as a wildcard.
-        assert!(
-            !switches
-                .evaluate(run(Uuid::from_u128(99), "other", None, Uuid::from_u128(1)))
-                .is_killed()
-        );
+        assert!(!switches
+            .evaluate(run(Uuid::from_u128(99), "other", None, Uuid::from_u128(1)))
+            .is_killed());
     }
 
     #[test]

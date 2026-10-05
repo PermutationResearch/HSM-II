@@ -19,23 +19,23 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use axum::{
-    Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::get,
+    Json, Router,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::{DateTime, Duration, Utc};
 use ed25519_dalek::{Signer, SigningKey};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
 use super::event_signatures::{
-    DOMAIN_LEDGER_CHECKPOINT, payload_digest, register_signing_key, signing_payload,
+    payload_digest, register_signing_key, signing_payload, DOMAIN_LEDGER_CHECKPOINT,
 };
 use super::ledger_checkpoints::{checkpoint_signing_payload, latest_checkpoint, record_checkpoint};
 

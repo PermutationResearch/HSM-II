@@ -44,12 +44,10 @@ async fn native_reclaim_replays_private_provider_response_through_fresh_agent_lo
         crate::tools::tool_permissions::ToolPermissionContext::permissive(),
     );
     original_registry.set_private_tool_cycle_journal_scope(first_scope);
-    assert!(
-        original_registry
-            .checkpoint_private_provider_dispatch_intent(0)
-            .await
-            .expect("persist first-process provider intent")
-    );
+    assert!(original_registry
+        .checkpoint_private_provider_dispatch_intent(0)
+        .await
+        .expect("persist first-process provider intent"));
     let final_message = "Recovered final response without a second provider request.";
     original_registry
         .checkpoint_private_provider_accepted_response(
@@ -209,12 +207,10 @@ async fn recovered_last_turn_tool_skips_unjournaled_finalize_fallback(pool: PgPo
         crate::tools::tool_permissions::ToolPermissionContext::permissive(),
     );
     original_registry.set_private_tool_cycle_journal_scope(first_scope);
-    assert!(
-        original_registry
-            .checkpoint_private_provider_dispatch_intent(0)
-            .await
-            .expect("persist first-process provider intent")
-    );
+    assert!(original_registry
+        .checkpoint_private_provider_dispatch_intent(0)
+        .await
+        .expect("persist first-process provider intent"));
     original_registry
         .checkpoint_private_provider_accepted_response(
             0,
@@ -709,11 +705,9 @@ async fn native_process_kill_restart_acceptance(pool: PgPool) {
         )
         .await
         .expect_err("prior-generation zombie cannot execute");
-    assert!(
-        stale_write
-            .to_string()
-            .contains("lease generation is stale")
-    );
+    assert!(stale_write
+        .to_string()
+        .contains("lease generation is stale"));
     assert!(
         settle_native_worker_run(
             &pool,

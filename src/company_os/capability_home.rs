@@ -1,13 +1,13 @@
 //! Company-scoped projection of effective agent capabilities and global safe mode.
 
 use axum::{
-    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -374,7 +374,7 @@ async fn set_safe_mode(
 mod tests {
     use super::*;
     use axum::{
-        body::{Body, to_bytes},
+        body::{to_bytes, Body},
         http::Request,
     };
     use tower::ServiceExt;

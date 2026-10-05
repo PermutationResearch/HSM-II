@@ -6,13 +6,13 @@
 //!      task failures, budget overruns, and unlinked goals from Postgres.
 
 use axum::{
-    Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
     routing::get,
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;

@@ -6,16 +6,16 @@
 //! principal credentials.  Browser JavaScript never receives those credentials.
 
 use axum::{
-    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::Utc;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -1398,7 +1398,7 @@ async fn adopt_owner_device(
             "device",
             device.device_id.to_string(),
             refusal.0,
-            &refusal.1.0,
+            &refusal.1 .0,
         )
         .await;
         return Err(refusal);
@@ -1587,7 +1587,7 @@ async fn record_admin_refusal(
         tracing::warn!(%company_id, %db, "human access admin refusal rollback failed");
     }
     if refusal.0.is_client_error() {
-        let actor = refusal.1.0["verified_principal"]
+        let actor = refusal.1 .0["verified_principal"]
             .as_str()
             .unwrap_or("unknown");
         super::http_worker::record_governance_refusal(
@@ -1598,7 +1598,7 @@ async fn record_admin_refusal(
             subject_type,
             subject_id,
             refusal.0,
-            &refusal.1.0,
+            &refusal.1 .0,
         )
         .await;
     }

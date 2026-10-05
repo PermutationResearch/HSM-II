@@ -394,10 +394,10 @@ async fn sequential_service_survives_restarts_and_hands_terminality_back_to_the_
     .expect("admit-next governance receipt");
     assert_eq!(admission_receipt.0, "operator-a");
     assert_eq!(
-        admission_receipt.1.0["schema"],
+        admission_receipt.1 .0["schema"],
         "hsm.company_os.workflow_frame_admit_next.v1"
     );
-    assert_eq!(admission_receipt.1.0["decision"], "admit_first_attempt");
+    assert_eq!(admission_receipt.1 .0["decision"], "admit_first_attempt");
     let implement_frame = implement["admission"]["frame"]["id"]
         .as_str()
         .unwrap()

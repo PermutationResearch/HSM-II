@@ -1,25 +1,25 @@
 //! Append-only persistence and human promotion for review calibration.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
-use sqlx::{FromRow, PgPool, Postgres, Transaction, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, FromRow, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
     company_os::{
         http_api::{
-            VerifiedMutationAdmission, lock_mutation_authority_tx, revalidate_mutation_admission_tx,
+            lock_mutation_authority_tx, revalidate_mutation_admission_tx, VerifiedMutationAdmission,
         },
         review_artifacts::ReviewArtifact,
         review_calibration::{
-            BoundedReviewPolicyDelta, CalibrationDecision, ExplicitFindingOutcome,
-            FindingOutcomeKind, HeldOutReviewEval, evaluate_calibration_candidate,
+            evaluate_calibration_candidate, BoundedReviewPolicyDelta, CalibrationDecision,
+            ExplicitFindingOutcome, FindingOutcomeKind, HeldOutReviewEval,
         },
         review_delivery_store::require_human_owner_admin,
         review_intelligence::authorize_artifact_read,

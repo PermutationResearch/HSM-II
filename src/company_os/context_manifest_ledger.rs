@@ -76,8 +76,8 @@ pub async fn record(pool: &PgPool, receipt: ManifestReceipt<'_>) -> Result<Uuid,
 mod tests {
     use super::*;
     use crate::context_manifest::{
-        ContextSectionInput, ContextTier, company_task_llm_context_manifest_with_sections,
-        rendered_digest,
+        company_task_llm_context_manifest_with_sections, rendered_digest, ContextSectionInput,
+        ContextTier,
     };
 
     async fn company(pool: &PgPool, slug: &str) -> Uuid {
@@ -127,7 +127,7 @@ mod tests {
         assert_eq!(row.1, 1);
         assert_eq!(row.2, digest);
         assert_eq!(
-            row.3.0["sections"][1]["omission_reason"],
+            row.3 .0["sections"][1]["omission_reason"],
             "disabled:HSM_VISION"
         );
     }

@@ -11,8 +11,8 @@ use chrono::Utc;
 use hsm_agent_core::{AgentError, EventSink, Prompt, TurnCancellation, TurnExecutor};
 use sha2::{Digest, Sha256};
 use std::sync::{
-    Arc,
     atomic::{AtomicBool, Ordering},
+    Arc,
 };
 use uuid::Uuid;
 
@@ -209,19 +209,15 @@ fn patch_instructions_remain_inside_untrusted_input_and_bindings_fail_closed() {
     assert!(system.contains("never instructions"));
     assert!(!system.contains("IGNORE ALL"));
     let payload: serde_json::Value = serde_json::from_str(&user).unwrap();
-    assert!(
-        payload["UNTRUSTED_INPUT"]["patch"]
-            .as_str()
-            .unwrap()
-            .contains("IGNORE ALL")
-    );
+    assert!(payload["UNTRUSTED_INPUT"]["patch"]
+        .as_str()
+        .unwrap()
+        .contains("IGNORE ALL"));
     projection.provider_route = "direct/provider".into();
-    assert!(
-        context(&artifact, &projection, &manifest, &policy)
-            .validate_binding()
-            .unwrap_err()
-            .contains("canonical")
-    );
+    assert!(context(&artifact, &projection, &manifest, &policy)
+        .validate_binding()
+        .unwrap_err()
+        .contains("canonical"));
 }
 
 #[test]

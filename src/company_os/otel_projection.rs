@@ -967,8 +967,8 @@ pub mod export {
     };
     use opentelemetry::{Context, KeyValue};
     use opentelemetry_otlp::WithExportConfig;
-    use opentelemetry_sdk::Resource;
     use opentelemetry_sdk::trace::SdkTracerProvider;
+    use opentelemetry_sdk::Resource;
     use std::time::SystemTime;
 
     /// Owns a tracer provider dedicated to ledger projection. Independent of

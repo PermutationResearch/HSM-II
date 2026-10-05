@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -221,7 +221,7 @@ pub(super) fn test_observation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::{PgPool, types::Json as SqlxJson};
+    use sqlx::{types::Json as SqlxJson, PgPool};
 
     #[sqlx::test(migrations = "./migrations")]
     async fn operating_definitions_survive_configuration_replay_without_drift(pool: PgPool) {

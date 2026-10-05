@@ -7,14 +7,14 @@
 //! owner/admin-only transaction with a governance receipt.
 
 use axum::{
-    Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Row, Transaction, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Row, Transaction};
 #[cfg(test)]
 use std::collections::HashSet;
 use std::collections::{BTreeMap, HashMap};
@@ -22,9 +22,9 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
-use super::flywheel_selector::{FlywheelRecommendation, rank_ready_tasks};
+use super::flywheel_selector::{rank_ready_tasks, FlywheelRecommendation};
 use super::work_package_governance::{
-    SCOPE_POLICY, governance_context_tx, resolve_admin_principal_tx, with_governance,
+    governance_context_tx, resolve_admin_principal_tx, with_governance, SCOPE_POLICY,
 };
 use super::{no_db, verify_company};
 
@@ -2082,7 +2082,7 @@ mod tests {
 
 #[cfg(test)]
 mod lease_conflict_tests {
-    use super::super::agent_file_leases::{AcquireOutcome, AcquireRequest, LeaseMode, acquire};
+    use super::super::agent_file_leases::{acquire, AcquireOutcome, AcquireRequest, LeaseMode};
     use sqlx::PgPool;
     use uuid::Uuid;
 
@@ -2179,10 +2179,10 @@ mod lease_conflict_tests {
 #[cfg(test)]
 mod coordination_evidence_tests {
     use super::super::agent_channel::{
-        ChannelSpec, EnvelopeScope, acknowledge, advance_cursor, ensure_channel, send_message,
+        acknowledge, advance_cursor, ensure_channel, send_message, ChannelSpec, EnvelopeScope,
     };
     use super::coordination_channel_rows;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     use sqlx::PgPool;
     use uuid::Uuid;
 
@@ -2235,11 +2235,9 @@ mod coordination_evidence_tests {
         )
         .await
         .expect("send m1");
-        assert!(
-            acknowledge(&pool, company_id, acked_msg.id, "coder-b")
-                .await
-                .expect("ack m1")
-        );
+        assert!(acknowledge(&pool, company_id, acked_msg.id, "coder-b")
+            .await
+            .expect("ack m1"));
 
         // The message ledger is append-only (no UPDATE), so the overdue case
         // is a directly inserted ledger-shaped row: unacknowledged, past the
@@ -2393,12 +2391,10 @@ mod selection_decision_tests {
         seed_decision(&pool, company_id, 42).await;
         // A second company sees none of the first's decisions.
         let other = company(&pool).await;
-        assert!(
-            selection_decision_rows(&pool, other)
-                .await
-                .expect("foreign rows")
-                .is_empty()
-        );
+        assert!(selection_decision_rows(&pool, other)
+            .await
+            .expect("foreign rows")
+            .is_empty());
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2487,12 +2483,10 @@ mod selection_decision_tests {
 
         // Tenant isolation: another company sees none of these handoffs.
         let other = company(&pool).await;
-        assert!(
-            claim_handoff_rows(&pool, other)
-                .await
-                .expect("foreign rows")
-                .is_empty()
-        );
+        assert!(claim_handoff_rows(&pool, other)
+            .await
+            .expect("foreign rows")
+            .is_empty());
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2552,12 +2546,10 @@ mod selection_decision_tests {
 
         // Tenant isolation.
         let other = company(&pool).await;
-        assert!(
-            bead_evidence_rows(&pool, other)
-                .await
-                .expect("foreign rows")
-                .is_empty()
-        );
+        assert!(bead_evidence_rows(&pool, other)
+            .await
+            .expect("foreign rows")
+            .is_empty());
     }
 }
 
@@ -2736,12 +2728,10 @@ mod override_tests {
 
         record(&pool, company_id, task_id, "hold", None).await;
         let release_id = record(&pool, company_id, task_id, "release", None).await;
-        assert!(
-            !held_task_ids(&pool, company_id)
-                .await
-                .expect("held")
-                .contains(&task_id)
-        );
+        assert!(!held_task_ids(&pool, company_id)
+            .await
+            .expect("held")
+            .contains(&task_id));
 
         // Rolling back the release reverts to the state the hold established --
         // the derivation walks back to the latest action still standing.
@@ -2989,24 +2979,18 @@ mod override_tests {
         let hold_id = record(&pool, company_id, task_id, "hold", None).await;
 
         let other = company(&pool).await;
-        assert!(
-            effective_override_rows(&pool, other)
-                .await
-                .expect("foreign effective")
-                .is_empty()
-        );
-        assert!(
-            override_ledger_rows(&pool, other)
-                .await
-                .expect("foreign ledger")
-                .is_empty()
-        );
-        assert!(
-            held_task_ids(&pool, other)
-                .await
-                .expect("foreign holds")
-                .is_empty()
-        );
+        assert!(effective_override_rows(&pool, other)
+            .await
+            .expect("foreign effective")
+            .is_empty());
+        assert!(override_ledger_rows(&pool, other)
+            .await
+            .expect("foreign ledger")
+            .is_empty());
+        assert!(held_task_ids(&pool, other)
+            .await
+            .expect("foreign holds")
+            .is_empty());
 
         // A rollback may not reach across the tenant boundary to revert
         // another company's override.
@@ -3052,12 +3036,12 @@ mod override_tests {
     // Acceptance: every admission mutation is authenticated and receipt-backed,
     // and viewing or claiming never grants authority.
 
-    use super::super::work_package_governance::{PRINCIPAL_TOKEN_HEADER, hash_principal_token};
-    use super::{OverrideBody, OverrideRollbackBody, apply_override, rollback_override};
+    use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
+    use super::{apply_override, rollback_override, OverrideBody, OverrideRollbackBody};
     use crate::console::ConsoleState;
-    use axum::Json;
     use axum::extract::{Path, State};
     use axum::http::{HeaderMap, StatusCode};
+    use axum::Json;
 
     /// Seeds an agent with a principal token and returns the headers that
     /// authenticate as it.
@@ -3133,18 +3117,14 @@ mod override_tests {
         assert_eq!(error.0, StatusCode::FORBIDDEN);
 
         // The refusal leaves no ledger row and no receipt behind.
-        assert!(
-            held_task_ids(&pool, company_id)
-                .await
-                .expect("held")
-                .is_empty()
-        );
-        assert!(
-            override_ledger_rows(&pool, company_id)
-                .await
-                .expect("ledger")
-                .is_empty()
-        );
+        assert!(held_task_ids(&pool, company_id)
+            .await
+            .expect("held")
+            .is_empty());
+        assert!(override_ledger_rows(&pool, company_id)
+            .await
+            .expect("ledger")
+            .is_empty());
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -3191,12 +3171,10 @@ mod override_tests {
             effective[0]["receipt_id"].as_str().unwrap(),
             receipt_id.to_string()
         );
-        assert!(
-            held_task_ids(&pool, company_id)
-                .await
-                .expect("held")
-                .contains(&task_id)
-        );
+        assert!(held_task_ids(&pool, company_id)
+            .await
+            .expect("held")
+            .contains(&task_id));
 
         // A second hold on the same task is refused rather than duplicated.
         let duplicate = apply_override(
@@ -3422,12 +3400,10 @@ mod override_tests {
         .await
         .expect_err("rollback demands owner/admin authority");
         assert_eq!(denied.0, StatusCode::FORBIDDEN);
-        assert!(
-            held_task_ids(&pool, company_id)
-                .await
-                .expect("held")
-                .contains(&task_id)
-        );
+        assert!(held_task_ids(&pool, company_id)
+            .await
+            .expect("held")
+            .contains(&task_id));
 
         let reverted = rollback_override(
             State(state(pool.clone())),

@@ -7,8 +7,8 @@
 //! consumed by the caller exactly once before an approval is applied.
 
 use base64::{
-    Engine as _,
     engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD},
+    Engine as _,
 };
 use openssl::{ec::EcKey, pkey::PKey};
 use serde_json::{Map, Value};

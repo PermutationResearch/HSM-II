@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{FromRow, PgPool, Postgres, Transaction};
@@ -20,8 +20,8 @@ use crate::console::ConsoleState;
 use super::host_model_binding::HostModelBinding;
 use super::memory_arbitrator::{self, MemoryWriteRequest};
 use super::work_package_governance::{
-    SCOPE_SELF_IMPROVEMENT, delegation_enforced_tx, governance_context_tx, redact_secret_text,
-    resolve_principal_tx,
+    delegation_enforced_tx, governance_context_tx, redact_secret_text, resolve_principal_tx,
+    SCOPE_SELF_IMPROVEMENT,
 };
 use super::{db_err, no_db};
 
@@ -34,7 +34,7 @@ mod optimizer_tests;
 #[cfg(test)]
 mod weakness_tests;
 pub(crate) use failure_recording::record_published_feedback_failure_tx;
-pub use failure_recording::{FailureInput, record_failure_event};
+pub use failure_recording::{record_failure_event, FailureInput};
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()

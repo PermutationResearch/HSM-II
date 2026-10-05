@@ -231,6 +231,16 @@ async fn post_observation(
         .context("Company OS provider evidence endpoint is unavailable")?;
     let status = response.status();
     if !status.is_success() {
+        let refusal_code = read_bounded(response)
+            .await
+            .ok()
+            .and_then(|body| safe_refusal_code(&body));
+        if let Some(code) = refusal_code {
+            bail!(
+                "Company OS refused provider evidence with HTTP {} ({code})",
+                status.as_u16()
+            );
+        }
         bail!(
             "Company OS refused provider evidence with HTTP {}",
             status.as_u16()
@@ -251,6 +261,36 @@ async fn post_observation(
         bail!("Company OS provider evidence receipt is invalid");
     }
     Ok(())
+}
+
+fn safe_refusal_code(body: &[u8]) -> Option<&'static str> {
+    let response: Value = serde_json::from_slice(body).ok()?;
+    let code = match response.get("code").and_then(Value::as_str) {
+        Some("delegation_required") => Some("delegation_required"),
+        Some("viewer_read_only") => Some("viewer_read_only"),
+        _ => None,
+    };
+    if code.is_some() {
+        return code;
+    }
+
+    // Some Company OS admission refusals predate stable `code` fields. Map
+    // only exact, static error strings; never print arbitrary response text,
+    // which could contain principal or tenant details.
+    match response.get("error").and_then(Value::as_str) {
+        Some("principal token is bound to a different company") => {
+            Some("principal_company_mismatch")
+        }
+        Some("principal company binding does not match the token") => {
+            Some("principal_company_binding_mismatch")
+        }
+        Some("configured platform authority required for global mutation") => {
+            Some("platform_authority_required")
+        }
+        Some("platform authority is valid only for global scope") => Some("invalid_platform_scope"),
+        Some("company_global_safe_mode") => Some("company_safe_mode_active"),
+        _ => None,
+    }
 }
 
 async fn read_bounded(response: reqwest::Response) -> Result<Vec<u8>> {

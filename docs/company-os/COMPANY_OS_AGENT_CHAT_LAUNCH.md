@@ -91,6 +91,9 @@ sessions. A bare `omp` session using that profile is not a governed Company OS
 run. `./company-os tui` remains the Zeron terminal projection, and
 `./company-os desktop` opens Zeron itself.
 
+For Tern's native command palette, key bindings, Workspace link, and explicit
+OMP setup/diagnostics, see the [Company OS Tern plugin](../../integrations/tern-companyos/README.md).
+
 ## Lifecycle and advanced flags
 
 ```bash

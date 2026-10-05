@@ -33,12 +33,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use hsm_agent_tools::ToolDefinition;
 use hsm_agent_tools::mcp_protocol::McpToolCallResult;
 use hsm_agent_tools::tool_search::{DeferredCatalog, DeferredToolEntry, SearchResponse};
+use hsm_agent_tools::ToolDefinition;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use tokio::sync::{OnceCell, watch};
+use tokio::sync::{watch, OnceCell};
 
 const SCHEMA_CATALOG_VERSION: &str = "mcp-discovery-v1";
 
@@ -494,10 +494,10 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use hsm_agent_tools::mcp_protocol::McpToolCallResult;
-    use hsm_agent_tools::tool_search::{DeferredToolEntry, canonical_tool_name};
+    use hsm_agent_tools::tool_search::{canonical_tool_name, DeferredToolEntry};
     use serde_json::{Map, Value};
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use std::time::Duration;
     use tokio::sync::{Barrier, Notify};
 
@@ -638,11 +638,9 @@ mod tests {
         changed.insert("required".into(), serde_json::json!(["message"]));
         let refreshed =
             DeferredToolEntry::new("fixture", "echo", None, "Echo a message", &changed, None);
-        assert!(
-            discovery
-                .refresh_server_connected("fixture", vec![refreshed], caller)
-                .unwrap()
-        );
+        assert!(discovery
+            .refresh_server_connected("fixture", vec![refreshed], caller)
+            .unwrap());
         assert_ne!(
             discovery.server_schema_revision("fixture").unwrap(),
             first_revision
@@ -715,11 +713,9 @@ mod tests {
         );
         let response = search.await.unwrap().unwrap();
         assert_eq!(response.pending_servers, 0);
-        assert!(
-            discovery
-                .active_entry(&canonical_tool_name("fixture", "echo"))
-                .is_some()
-        );
+        assert!(discovery
+            .active_entry(&canonical_tool_name("fixture", "echo"))
+            .is_some());
     }
 
     #[tokio::test]

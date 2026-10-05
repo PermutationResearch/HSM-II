@@ -20,8 +20,8 @@ mod reconciliation;
 // in the signatures of the server and daemon runtime.
 use authorization::send_one_shot_broker_stream;
 pub use authorization::{
-    AuthorizedVcsBrokerRequest, VcsBrokerPeerPolicy, VerifiedVcsBrokerPeer,
     authorize_broker_request, receive_one_shot_broker_stream, verify_broker_peer,
+    AuthorizedVcsBrokerRequest, VcsBrokerPeerPolicy, VerifiedVcsBrokerPeer,
 };
 mod wire_protocol;
 mod workspace_clone;
@@ -47,17 +47,17 @@ use reconciliation::{
 // and the database row — the gap the reconciliation module exists to survive.
 #[cfg(test)]
 use reconciliation::{
-    VcsBrokerLedgerFault, begin_broker_publication_ledger_with_fault,
-    complete_broker_publication_ledger_with_fault, record_broker_publication_published_with_fault,
+    begin_broker_publication_ledger_with_fault, complete_broker_publication_ledger_with_fault,
+    record_broker_publication_published_with_fault, VcsBrokerLedgerFault,
 };
 
 // Private bindings also remain available to the `workspace_clone` descendant.
 #[cfg(any(target_os = "linux", test))]
 use fs_safety::copy_broker_content_tree_with;
 use fs_safety::{
-    BrokerContentBudget, copy_broker_content_tree, create_private_broker_directory,
-    directory_entry_names, openat_file, readlinkat_path, sync_directory,
-    validate_private_broker_directory, validate_relative_import_symlink, verify_opened_identity,
+    copy_broker_content_tree, create_private_broker_directory, directory_entry_names, openat_file,
+    readlinkat_path, sync_directory, validate_private_broker_directory,
+    validate_relative_import_symlink, verify_opened_identity, BrokerContentBudget,
 };
 
 use wire_protocol::receive_broker_request_frame;
@@ -65,9 +65,9 @@ pub use wire_protocol::{
     VcsBrokerAuthorization, VcsBrokerOperation, VcsBrokerRequest, VcsBrokerResponse,
 };
 pub use workspace_clone::{
-    VcsBrokerCloneReceipt, VcsBrokerCloneRequest, WorkspaceCloneBackend,
     clone_broker_content_tree_cow, deprovision_governed_workspace_clone,
-    provision_governed_workspace_clone,
+    provision_governed_workspace_clone, VcsBrokerCloneReceipt, VcsBrokerCloneRequest,
+    WorkspaceCloneBackend,
 };
 // The reconcile half of the clone lifecycle (bead `hsm-cow-workspace-isolation-y5x`,
 // slices 8-10). Exported for the same reason provision/deprovision are: this is a
@@ -76,8 +76,9 @@ pub use workspace_clone::{
 // was missing was any way for a consumer to call them, which is what the acceptance
 // clause "a clone can be diffed and reconciled through the broker" actually requires.
 pub use workspace_clone::{
-    WorkspaceCloneApplyOutcome, WorkspaceCloneDiff, apply_governed_workspace_clone_reconciliation,
-    reconcile_governed_workspace_clone, reconcile_governed_workspace_clone_at_parent_digest,
+    apply_governed_workspace_clone_reconciliation, reconcile_governed_workspace_clone,
+    reconcile_governed_workspace_clone_at_parent_digest, WorkspaceCloneApplyOutcome,
+    WorkspaceCloneDiff,
 };
 
 const VCS_BROKER_PROTOCOL_VERSION: u16 = 2;

@@ -1,13 +1,13 @@
 //! Governance events and policy rules HTTP handlers.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -15,7 +15,7 @@ use crate::console::ConsoleState;
 
 use super::no_db;
 use super::work_package_governance::{
-    SCOPE_POLICY, governance_context_tx, redact_value, resolve_admin_principal_tx, with_governance,
+    governance_context_tx, redact_value, resolve_admin_principal_tx, with_governance, SCOPE_POLICY,
 };
 
 pub fn router() -> Router<ConsoleState> {

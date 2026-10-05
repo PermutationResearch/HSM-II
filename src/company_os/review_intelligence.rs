@@ -5,23 +5,23 @@
 //! attention, but they cannot mutate the artifact, task, or approval state.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use sqlx::{FromRow, PgPool, Postgres, Transaction, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, FromRow, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
     company_os::{
         http_api::{
-            VerifiedMutationAdmission, lock_mutation_authority_tx, revalidate_mutation_admission_tx,
+            lock_mutation_authority_tx, revalidate_mutation_admission_tx, VerifiedMutationAdmission,
         },
-        review_artifacts::{ReviewArtifact, get_review_artifact_tx},
+        review_artifacts::{get_review_artifact_tx, ReviewArtifact},
         work_package_governance::SCOPE_TASKS,
     },
     console::ConsoleState,
@@ -568,7 +568,7 @@ pub(crate) mod tests {
         },
     };
     use axum::{
-        body::{Body, to_bytes},
+        body::{to_bytes, Body},
         http::{Method, Request},
     };
     use sha2::{Digest, Sha256};

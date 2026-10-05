@@ -1,11 +1,11 @@
 //! Bounded, supervised delivery of completed tools to idle AgentChat threads.
 //! The journal owns results; NOTIFY only reduces the time to the next sweep.
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::agent_chat_continuation::{self, ContinuationAuthority};
-use super::run_execution_events::{AppendRunEventBody, append_guarded_idempotent_tx};
+use super::run_execution_events::{append_guarded_idempotent_tx, AppendRunEventBody};
 use crate::console::ConsoleState;
 
 const REFUSED: &str = "authored_agent_chat_continuation_refused";

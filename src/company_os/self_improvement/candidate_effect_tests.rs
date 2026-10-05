@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
-use axum::{Json, Router, routing::post};
-use serde_json::{Value, json};
+use axum::{routing::post, Json, Router};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use tokio::net::TcpListener;
 use uuid::Uuid;

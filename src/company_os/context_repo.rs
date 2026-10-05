@@ -1,15 +1,15 @@
 //! Context repository HTTP API: layout contract, publish into shared memory (hybrid / “supermemory”), rollback.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
-use sqlx::PgPool;
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
+use sqlx::PgPool;
 use std::path::PathBuf;
 use uuid::Uuid;
 use walkdir::WalkDir;
@@ -27,8 +27,8 @@ type PublishRow = (
 
 use crate::console::ConsoleState;
 use crate::harness::context_repo::{
-    CONTEXT_REPO_FORMAT_VERSION, ContextRepoManifest, INDEX_FILE, MANIFEST_FILE, NOTES_DIR,
-    SNAPSHOTS_DIR, default_manifest_for_session,
+    default_manifest_for_session, ContextRepoManifest, CONTEXT_REPO_FORMAT_VERSION, INDEX_FILE,
+    MANIFEST_FILE, NOTES_DIR, SNAPSHOTS_DIR,
 };
 use crate::harness::context_repo::{repo_root_for_company_home, sanitize_session_key};
 

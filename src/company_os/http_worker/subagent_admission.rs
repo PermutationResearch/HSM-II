@@ -4,22 +4,22 @@
 //! budget, and broker-provisioned workspace. HTTP orchestration should only
 //! consume the resulting signed grant; it does not own grant derivation.
 
-use axum::{Json, http::StatusCode};
-use serde_json::{Value, json};
+use axum::{http::StatusCode, Json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, types::Json as SqlxJson};
+use sqlx::{types::Json as SqlxJson, PgPool};
 use std::path::Path;
 use uuid::Uuid;
 
 use crate::company_os::host_model_binding::HostModelBinding;
 use crate::company_os::run_capability_grant::{
-    ChildRunCapabilityGrantRequest, RunCapabilityClaims, SignedRunCapabilityGrant,
-    issue_child_run_capability_grant_from_environment,
+    issue_child_run_capability_grant_from_environment, ChildRunCapabilityGrantRequest,
+    RunCapabilityClaims, SignedRunCapabilityGrant,
 };
 use crate::company_os::subagent_delegation::SubagentExecutionDispatch;
 use crate::company_os::workspace_lease::WorkspaceLease;
 
-use super::{NativeWorkerDispatchIdentity, NativeWorkerTerminal, settle_native_worker_run};
+use super::{settle_native_worker_run, NativeWorkerDispatchIdentity, NativeWorkerTerminal};
 
 type HttpError = (StatusCode, Json<Value>);
 

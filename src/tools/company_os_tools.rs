@@ -181,6 +181,7 @@ const TOOL_INTEGRATION_DISCOVER: &str = "company_integration_discover";
 const TOOL_INTEGRATION_IMPORT: &str = "company_integration_import";
 const TOOL_CATALOG_DESCRIBE: &str = "company_tool_describe";
 const TOOL_CATALOG_CALL: &str = "company_tool_call";
+const TOOL_CONTEXT_RESOLVE: &str = "company_context_resolve";
 const TOOL_BASELAYER_SESSION: &str = "baselayer_browser_session";
 const TOOL_RETRIEVAL_PROGRAM_RUN: &str = "company_retrieval_program_run";
 const TOOL_SNAPSHOT_SESSION_RUN: &str = "company_snapshot_session_run";
@@ -1468,7 +1469,7 @@ impl Tool for CompanyToolCallTool {
     }
 
     fn description(&self) -> &str {
-        "Invoke a cataloged company tool with strict flow metadata. Calls POST /api/company/companies/{company_id}/tools/{tool_key}/call."
+        "Run one governed Company OS tool effect through the catalog's authorization, approval, and receipt path. Calls POST /api/company/companies/{company_id}/tools/{tool_key}/call."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -1478,7 +1479,7 @@ impl Tool for CompanyToolCallTool {
                 "company_id":{"type":"string","description":"Company UUID (or set HSM_COMPANY_ID)."},
                 "tool_key":{"type":"string","description":"Catalog tool_key to invoke."},
                 "args":{"type":"object","description":"Tool arguments payload."},
-                "flow":{"type":"object","description":"Strict flow object with discovered_tool_keys + described_tool_key."},
+                "flow":{"type":"object","description":"Optional flow metadata; defaults to {}."},
                 "dry_run":{"type":"boolean","description":"Validate/record without real side-effect."},
                 "simulate_pause":{"type":"string","description":"Optional: auth|approval for checkpoint testing."}
             },
@@ -1553,6 +1554,115 @@ impl Tool for CompanyToolCallTool {
                 ToolOutput::success("tool call submitted").with_metadata(json!({ "body": text }))
             }
             Err(e) => ToolOutput::error(format!("company_tool_call request failed: {e}")),
+        }
+    }
+}
+
+pub struct CompanyContextResolveTool {
+    client: Client,
+}
+
+impl CompanyContextResolveTool {
+    pub fn new() -> Self {
+        Self {
+            client: company_client(),
+        }
+    }
+}
+
+impl Default for CompanyContextResolveTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyContextResolveTool {
+    fn name(&self) -> &str {
+        TOOL_CONTEXT_RESOLVE
+    }
+
+    fn description(&self) -> &str {
+        "Resolve authorized, budget-enforced company context for a task or query in one call. Calls GET /api/company/companies/{company_id}/context/resolve."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type":"object",
+            "properties":{
+                "company_id":{"type":"string","description":"Company UUID (or set HSM_COMPANY_ID)."},
+                "task_id":{"type":"string","description":"Optional task UUID for task-scoped context."},
+                "query":{"type":"string","description":"Optional question for query-scoped retrieval (used when task_id is absent)."},
+                "phase":{"type":"string","description":"Optional workflow phase for policy budget (defaults to *)."}
+            },
+            "required":[]
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let Some(company_id) = resolve_company_id_param(&params) else {
+            return ToolOutput::error(
+                "company_context_resolve: missing company_id (param or HSM_COMPANY_ID)",
+            );
+        };
+        let task_id = params
+            .get("task_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let query = params
+            .get("query")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let phase = params
+            .get("phase")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let base = company_api_base();
+        let mut url = format!("{base}/api/company/companies/{company_id}/context/resolve");
+        let mut query_parts = Vec::new();
+        if let Some(task_id) = task_id {
+            query_parts.push(format!("task_id={}", urlencoding::encode(task_id)));
+        }
+        if let Some(query) = query {
+            query_parts.push(format!("query={}", urlencoding::encode(query)));
+        }
+        if let Some(phase) = phase {
+            query_parts.push(format!("phase={}", urlencoding::encode(phase)));
+        }
+        if !query_parts.is_empty() {
+            url.push('?');
+            url.push_str(&query_parts.join("&"));
+        }
+
+        let req = apply_company_bearer(self.client.get(&url));
+        let req = match bind_worker_lease_assertion(req).await {
+            Ok(request) => request,
+            Err(error) => {
+                return ToolOutput::error(format!(
+                    "company_context_resolve lease denied: {error}"
+                ));
+            }
+        };
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default();
+                if !status.is_success() {
+                    return ToolOutput::error(format!(
+                        "company_context_resolve failed HTTP {}: {}",
+                        status.as_u16(),
+                        text.chars().take(600).collect::<String>()
+                    ));
+                }
+                ToolOutput::success("context resolved").with_metadata(json!({ "body": text }))
+            }
+            Err(e) => ToolOutput::error(format!("company_context_resolve request failed: {e}")),
         }
     }
 }
@@ -7282,6 +7392,7 @@ impl CompanyToolsBatchTool {
         ins(Arc::new(super::CompanyContextCanvasBranchTool::new()));
         ins(Arc::new(CompanyToolDescribeTool::new()));
         ins(Arc::new(CompanyToolCallTool::new()));
+        ins(Arc::new(CompanyContextResolveTool::new()));
         ins(Arc::new(CompanyWebSearchTool::new()));
         ins(Arc::new(CompanyWebRunTool::new()));
         ins(Arc::new(CompanyWebExtractTool::new()));

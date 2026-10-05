@@ -8,7 +8,7 @@ use crate::{
     ollama_client::{OllamaClient, OllamaConfig},
 };
 
-use super::{ReviewMapContext, ReviewMapProposal, ValidatedReviewMap, validate_review_map};
+use super::{validate_review_map, ReviewMapContext, ReviewMapProposal, ValidatedReviewMap};
 
 pub struct ReviewMapRuntimeExecutor {
     client: OllamaClient,

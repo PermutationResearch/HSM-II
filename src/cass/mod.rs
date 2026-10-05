@@ -208,58 +208,7 @@ impl CASS {
         }
     }
 
-    /// Persist CASS state to RooDB
-    #[cfg(feature = "legacy-roodb")]
-    pub async fn persist(&self, db: &crate::database::RooDb) -> anyhow::Result<()> {
-        // Persist embedding cache
-        for (skill_id, embedding) in &self.embedding_cache {
-            let skill_id_sql = sql_string_literal(skill_id);
-            let embedding_sql = sql_string_literal(&serde_json::to_string(&embedding.vector)?);
-            let sql = format!(
-                "INSERT INTO cass_embeddings (skill_id, embedding, updated_at) 
-                 VALUES ({}, {}, {})
-                 ON DUPLICATE KEY UPDATE 
-                 embedding = VALUES(embedding), updated_at = VALUES(updated_at)",
-                skill_id_sql,
-                embedding_sql,
-                current_timestamp()
-            );
-            db.execute(&sql).await?;
-        }
 
-        // Persist semantic graph edges
-        self.semantic_graph.persist(db).await?;
-
-        Ok(())
-    }
-
-    /// Initialize CASS database schema
-    #[cfg(feature = "legacy-roodb")]
-    pub async fn init_schema(db: &crate::database::RooDb) -> anyhow::Result<()> {
-        let sql = r#"
-            CREATE TABLE IF NOT EXISTS cass_embeddings (
-                id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                skill_id VARCHAR(255) NOT NULL UNIQUE,
-                embedding TEXT NOT NULL,
-                updated_at BIGINT NOT NULL,
-                INDEX idx_skill (skill_id)
-            );
-            
-            CREATE TABLE IF NOT EXISTS cass_graph_edges (
-                id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                source_skill VARCHAR(255) NOT NULL,
-                target_skill VARCHAR(255) NOT NULL,
-                edge_type VARCHAR(50) NOT NULL,
-                weight DOUBLE NOT NULL,
-                created_at BIGINT NOT NULL,
-                UNIQUE KEY unique_edge (source_skill, target_skill, edge_type),
-                INDEX idx_source (source_skill),
-                INDEX idx_target (target_skill)
-            )
-        "#;
-        db.execute(sql).await?;
-        Ok(())
-    }
 }
 
 /// A skill match with semantic scoring
@@ -287,19 +236,11 @@ pub struct RelatedSkill {
     pub strength: f64,
 }
 
-#[cfg(any(feature = "legacy-roodb", test))]
+#[cfg(test)]
 pub(crate) fn sql_string_literal(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
 }
 
-#[cfg(feature = "legacy-roodb")]
-fn current_timestamp() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
 
 #[cfg(test)]
 mod tests {

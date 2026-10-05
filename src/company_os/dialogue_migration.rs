@@ -10,10 +10,10 @@
 //! carried into the new store — only a vault-reference-free `ProviderRef`.
 
 use crate::coder_assistant::{Message, MessageRole, Session};
-use hsm_core::CompanyId;
 use hsm_core::dialogue_event::{
     DialogueEvent, DialogueEventId, DialogueEventPayload, ProviderRef, ThreadId, ToolResultStatus,
 };
+use hsm_core::CompanyId;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};

@@ -7,27 +7,27 @@
 use std::collections::BTreeMap;
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use company_os_api::workflow_selector::{
-    WorkflowAdapterDescriptor, WorkflowNodeSelectorRequest, resolve_workflow_node,
+    resolve_workflow_node, WorkflowAdapterDescriptor, WorkflowNodeSelectorRequest,
 };
 use company_os_core::{
     wait_condition::{WaitPredicateKind, WaitSchedule},
-    workflow_definition::{WorkflowNodeKind, compile_workflow_markdown},
+    workflow_definition::{compile_workflow_markdown, WorkflowNodeKind},
     workflow_frame::{
-        CompositionHardStop, LoopDecision, ParallelDecision, PlannedWorkflowNode,
-        SequentialDecision, SequentialNodeDirective, SequentialPlanError, WorkflowFrameStatus,
         next_loop_decision, next_parallel_decision, next_sequential_decision,
-        plan_sequential_workflow,
+        plan_sequential_workflow, CompositionHardStop, LoopDecision, ParallelDecision,
+        PlannedWorkflowNode, SequentialDecision, SequentialNodeDirective, SequentialPlanError,
+        WorkflowFrameStatus,
     },
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
-use sqlx::{Postgres, Row, Transaction, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -195,7 +195,7 @@ struct FrameCheckpoint {
     approval_request_id: Option<Uuid>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApprovalDecisionBody {
     decision: String,

@@ -3,7 +3,7 @@
 //!
 //! IRC/mail-style direct/group/thread/broadcast messaging for agents, as a
 //! coordination *projection*: Beads remains task/dependency authority and
-//! dialogue storage remains conversation authority. Bead ID is the canonical
+//! this append-only room log is the canonical history for room dialogue. Bead ID is the canonical
 //! work-thread correlation key. Every envelope is company/task/run/attempt
 //! scoped; messages are append-only with a monotonic per-channel sequence,
 //! idempotent send, a durable delivery cursor + explicit acknowledgement, and
@@ -16,22 +16,26 @@
 //! cannot be forged from outside.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
 use super::no_db;
+use super::summary_tree::{
+    digest_children, first_sentence_excerpt, summary_char_limit, truncate_utf8, SUMMARY_ALGORITHM,
+};
 use super::work_package_governance::{
-    SCOPE_TASKS, redact_text, resolve_admin_principal_tx, resolve_principal_tx,
+    redact_text, resolve_admin_principal_tx, resolve_principal_tx, SCOPE_TASKS,
 };
 
 pub const SEND_RECEIPT_ACTION: &str = "authored_channel_send";
@@ -49,6 +53,9 @@ const MAX_READ_LIMIT: i64 = 500;
 const DEFAULT_READ_LIMIT: i64 = 100;
 const MAX_CHANNEL_LIST_LIMIT: i64 = 200;
 const DEFAULT_CHANNEL_LIST_LIMIT: i64 = 100;
+const GROUP_RECENT_MESSAGE_COUNT: i64 = 8;
+const GROUP_RECENT_CONTEXT_BYTES: usize = 8 * 1024;
+const GROUP_SUMMARY_CONTEXT_BYTES: usize = 3 * 1024;
 const MAX_MODERATION_LIST_LIMIT: i64 = 200;
 const DEFAULT_MODERATION_LIST_LIMIT: i64 = 100;
 const MAX_PENDING_MESSAGES_PER_CHANNEL: i64 = 2_000;
@@ -1373,7 +1380,426 @@ async fn send_message_with_reply_tx(
         }
     }
 
+    append_channel_pairwise_summaries_tx(tx, company_id, channel_id, seq).await?;
+
     Ok((insert, true))
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ChannelSummaryNode {
+    id: Uuid,
+    level: i16,
+    start_sequence: i64,
+    end_sequence: i64,
+    source_oldest_at: DateTime<Utc>,
+    source_digest: String,
+    summary_text: String,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ChannelSummaryMessage {
+    id: Uuid,
+    sequence: i64,
+    sender: String,
+    body: String,
+    created_at: DateTime<Utc>,
+}
+
+async fn append_channel_pairwise_summaries_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    channel_id: Uuid,
+    completed_sequence: i64,
+) -> Result<(), ChannelError> {
+    for level in 1_i16..=32 {
+        let span = 1_i64 << level;
+        let Some(end_sequence) = completed_sequence
+            .checked_add(1)
+            .filter(|next| next % span == 0)
+            .map(|_| completed_sequence)
+        else {
+            continue;
+        };
+        let start_sequence = end_sequence - span + 1;
+        let (summary_text, source_digest, source_oldest_at, left_child_id, right_child_id) =
+            if level == 1 {
+                let messages = sqlx::query_as::<_, ChannelSummaryMessage>(
+                    r#"SELECT id, sequence, sender, body, created_at FROM agent_channel_messages
+                    WHERE company_id=$1 AND channel_id=$2 AND sequence BETWEEN $3 AND $4
+                    ORDER BY sequence"#,
+                )
+                .bind(company_id)
+                .bind(channel_id)
+                .bind(start_sequence)
+                .bind(end_sequence)
+                .fetch_all(&mut **tx)
+                .await?;
+                if messages.len() != 2 {
+                    continue;
+                }
+                let digest = digest_channel_messages(&messages);
+                let summary = summarize_channel_pair(start_sequence, end_sequence, &messages);
+                let source_oldest_at = messages[0]
+                    .created_at
+                    .clone()
+                    .min(messages[1].created_at.clone());
+                (summary, digest, source_oldest_at, None, None)
+            } else {
+                let half = span / 2;
+                let left_start = start_sequence;
+                let left_end = left_start + half - 1;
+                let right_start = left_end + 1;
+                let left = sqlx::query_as::<_, ChannelSummaryNode>(
+                    r#"SELECT id, level, start_sequence, end_sequence, source_oldest_at,
+                          source_digest, summary_text
+                     FROM agent_channel_summary_nodes
+                    WHERE company_id=$1 AND channel_id=$2 AND level=$3
+                      AND start_sequence=$4 AND end_sequence=$5
+                      AND algorithm_version=$6
+                    ORDER BY created_at DESC LIMIT 1"#,
+                )
+                .bind(company_id)
+                .bind(channel_id)
+                .bind(level - 1)
+                .bind(left_start)
+                .bind(left_end)
+                .bind(SUMMARY_ALGORITHM)
+                .fetch_optional(&mut **tx)
+                .await?;
+                let right = sqlx::query_as::<_, ChannelSummaryNode>(
+                    r#"SELECT id, level, start_sequence, end_sequence, source_oldest_at,
+                          source_digest, summary_text
+                     FROM agent_channel_summary_nodes
+                    WHERE company_id=$1 AND channel_id=$2 AND level=$3
+                      AND start_sequence=$4 AND end_sequence=$5
+                      AND algorithm_version=$6
+                    ORDER BY created_at DESC LIMIT 1"#,
+                )
+                .bind(company_id)
+                .bind(channel_id)
+                .bind(level - 1)
+                .bind(right_start)
+                .bind(end_sequence)
+                .bind(SUMMARY_ALGORITHM)
+                .fetch_optional(&mut **tx)
+                .await?;
+                let (Some(left), Some(right)) = (left, right) else {
+                    continue;
+                };
+                let digest =
+                    digest_children(left.id, &left.source_digest, right.id, &right.source_digest);
+                let summary =
+                    summarize_channel_children(start_sequence, end_sequence, level, &left, &right);
+                let source_oldest_at = left
+                    .source_oldest_at
+                    .clone()
+                    .min(right.source_oldest_at.clone());
+                (
+                    summary,
+                    digest,
+                    source_oldest_at,
+                    Some(left.id),
+                    Some(right.id),
+                )
+            };
+
+        sqlx::query(
+            r#"INSERT INTO agent_channel_summary_nodes(
+                   company_id, channel_id, level, start_sequence, end_sequence,
+                   left_child_id, right_child_id, source_oldest_at, source_digest,
+                   summary_text, algorithm_version
+               ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+               ON CONFLICT DO NOTHING"#,
+        )
+        .bind(company_id)
+        .bind(channel_id)
+        .bind(level)
+        .bind(start_sequence)
+        .bind(end_sequence)
+        .bind(left_child_id)
+        .bind(right_child_id)
+        .bind(source_oldest_at)
+        .bind(source_digest)
+        .bind(summary_text)
+        .bind(SUMMARY_ALGORITHM)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn load_group_history_context_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    channel_id: Uuid,
+    query: &str,
+) -> Result<String, ChannelError> {
+    let max_sequence: Option<i64> = sqlx::query_scalar(
+        "SELECT max(sequence) FROM agent_channel_messages WHERE company_id=$1 AND channel_id=$2",
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let Some(max_sequence) = max_sequence else {
+        return Ok(String::new());
+    };
+    let recent_start = (max_sequence - GROUP_RECENT_MESSAGE_COUNT + 1).max(0);
+    let recent = sqlx::query_as::<_, ChannelSummaryMessage>(
+        r#"SELECT message.id, message.sequence, message.sender, message.body, message.created_at
+             FROM agent_channel_messages message
+             LEFT JOIN LATERAL (
+                 SELECT action FROM agent_channel_moderation_events event
+                  WHERE event.company_id=message.company_id AND event.message_id=message.id
+                  ORDER BY event.sequence DESC LIMIT 1
+             ) moderation ON true
+            WHERE message.company_id=$1 AND message.channel_id=$2
+              AND message.sequence >= $3 AND message.deliver_at <= clock_timestamp()
+              AND COALESCE(moderation.action, 'restore') NOT IN ('hide','expire')
+            ORDER BY message.sequence"#,
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(recent_start)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    let mut context = String::new();
+    if max_sequence >= GROUP_RECENT_MESSAGE_COUNT {
+        let old_end = recent_start - 1;
+        let mut cursor = old_end;
+        let mut used = 0usize;
+        let mut summaries = Vec::new();
+        while cursor >= 0 {
+            let node = sqlx::query_as::<_, ChannelSummaryNode>(
+                r#"SELECT id, level, start_sequence, end_sequence, source_oldest_at,
+                          source_digest, summary_text
+                     FROM agent_channel_summary_nodes
+                    WHERE company_id=$1 AND channel_id=$2 AND end_sequence=$3
+                      AND start_sequence <= $3 AND algorithm_version=$4
+                      AND COALESCE(
+                          source_oldest_at > public.company_retention_cutoff(company_id, 'messages'),
+                          TRUE
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM public.governance_events_stored retention
+                           WHERE retention.company_id=agent_channel_summary_nodes.company_id
+                             AND retention.action='retention_reclaimed'
+                             AND retention.payload->>'subject_type'='messages'
+                             AND agent_channel_summary_nodes.source_oldest_at
+                                 <= (retention.payload->>'cutoff')::timestamptz
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM agent_channel_messages message
+                          LEFT JOIN LATERAL (
+                              SELECT action FROM agent_channel_moderation_events event
+                               WHERE event.company_id=message.company_id AND event.message_id=message.id
+                               ORDER BY event.sequence DESC LIMIT 1
+                          ) moderation ON true
+                          WHERE message.company_id=agent_channel_summary_nodes.company_id
+                            AND message.channel_id=agent_channel_summary_nodes.channel_id
+                            AND message.sequence BETWEEN agent_channel_summary_nodes.start_sequence
+                                                     AND agent_channel_summary_nodes.end_sequence
+                            AND (message.deliver_at > clock_timestamp()
+                                 OR COALESCE(moderation.action, 'restore') IN ('hide','expire'))
+                      )
+                    ORDER BY level DESC, start_sequence ASC, created_at DESC LIMIT 1"#,
+            )
+            .bind(company_id)
+            .bind(channel_id)
+            .bind(cursor)
+            .bind(SUMMARY_ALGORITHM)
+            .fetch_optional(&mut **tx)
+            .await?;
+            if let Some(node) = node {
+                let line = truncate_utf8(
+                    &format!(
+                        "[messages {}-{}; level {}] {}",
+                        node.start_sequence, node.end_sequence, node.level, node.summary_text
+                    ),
+                    GROUP_SUMMARY_CONTEXT_BYTES.saturating_sub(used),
+                );
+                if used + line.len() > GROUP_SUMMARY_CONTEXT_BYTES {
+                    break;
+                }
+                used += line.len();
+                summaries.push(line);
+                cursor = node.start_sequence - 1;
+                continue;
+            }
+            let fallback = sqlx::query_as::<_, ChannelSummaryMessage>(
+                r#"SELECT message.id, message.sequence, message.sender, message.body, message.created_at
+                     FROM agent_channel_messages message
+                     LEFT JOIN LATERAL (
+                         SELECT action FROM agent_channel_moderation_events event
+                          WHERE event.company_id=message.company_id AND event.message_id=message.id
+                          ORDER BY event.sequence DESC LIMIT 1
+                     ) moderation ON true
+                    WHERE message.company_id=$1 AND message.channel_id=$2
+                      AND message.sequence=$3 AND message.deliver_at <= clock_timestamp()
+                      AND COALESCE(moderation.action, 'restore') NOT IN ('hide','expire')"#,
+            )
+            .bind(company_id)
+            .bind(channel_id)
+            .bind(cursor)
+            .fetch_optional(&mut **tx)
+            .await?;
+            if let Some(message) = fallback {
+                let line = truncate_utf8(
+                    &format!(
+                        "[older message {}; raw fallback] {}",
+                        message.sequence,
+                        summarize_channel_message(&message, 240)
+                    ),
+                    GROUP_SUMMARY_CONTEXT_BYTES.saturating_sub(used),
+                );
+                if used + line.len() > GROUP_SUMMARY_CONTEXT_BYTES {
+                    break;
+                }
+                used += line.len();
+                summaries.push(line);
+            }
+            cursor -= 1;
+        }
+        summaries.reverse();
+        if !summaries.is_empty() {
+            context.push_str("Earlier room history (compressed; exact messages remain in the Company OS room log):\n");
+            context.push_str(&summaries.join("\n"));
+            context.push_str("\n\n");
+        }
+    }
+
+    context.push_str("Recent room messages:\n");
+    let mut recent_lines = Vec::new();
+    let mut recent_bytes = 0usize;
+    for message in recent.iter().rev() {
+        let line = truncate_utf8(
+            &format!("{}: {}", message.sender, message.body),
+            GROUP_RECENT_CONTEXT_BYTES.saturating_sub(recent_bytes),
+        );
+        if recent_bytes + line.len() > GROUP_RECENT_CONTEXT_BYTES {
+            break;
+        }
+        recent_bytes += line.len();
+        recent_lines.push(line);
+    }
+    recent_lines.reverse();
+    context.push_str(&recent_lines.join("\n"));
+
+    let query = query.trim();
+    if query.split_whitespace().count() >= 2 && recent_start > 0 {
+        let recalled = sqlx::query_as::<_, ChannelSummaryMessage>(
+            r#"SELECT message.id, message.sequence, message.sender, message.body, message.created_at
+                 FROM agent_channel_messages AS message
+                 LEFT JOIN LATERAL (
+                     SELECT action FROM agent_channel_moderation_events event
+                      WHERE event.company_id=message.company_id AND event.message_id=message.id
+                      ORDER BY event.sequence DESC LIMIT 1
+                 ) moderation ON true
+                WHERE message.company_id=$1 AND message.channel_id=$2
+                  AND message.sequence < $3
+                  AND message.deliver_at <= clock_timestamp()
+                  AND COALESCE(moderation.action, 'restore') NOT IN ('hide','expire')
+                  AND to_tsvector('simple', message.body) @@ websearch_to_tsquery('simple', $4)
+                ORDER BY ts_rank_cd(
+                             to_tsvector('simple', message.body),
+                             websearch_to_tsquery('simple', $4)
+                         ) DESC,
+                         message.sequence DESC, message.id DESC
+                LIMIT 3"#,
+        )
+        .bind(company_id)
+        .bind(channel_id)
+        .bind(recent_start)
+        .bind(truncate_utf8(query, 1000))
+        .fetch_all(&mut **tx)
+        .await?;
+        if !recalled.is_empty() {
+            let mut block = String::from("\n\nExact older room messages matching this turn:\n");
+            let mut used = block.len();
+            for message in recalled {
+                let line = format!(
+                    "\n- Message {}: {}",
+                    message.sequence,
+                    format!(
+                        "{}: {}",
+                        message.sender,
+                        truncate_utf8(
+                            &message
+                                .body
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                            700
+                        )
+                    )
+                );
+                if used + line.len() > 2 * 1024 {
+                    break;
+                }
+                used += line.len();
+                block.push_str(&line);
+            }
+            if context.len() + block.len()
+                <= GROUP_RECENT_CONTEXT_BYTES + GROUP_SUMMARY_CONTEXT_BYTES + 1024
+            {
+                context.push_str(&block);
+            }
+        }
+    }
+    Ok(context)
+}
+
+fn summarize_channel_pair(start: i64, end: i64, messages: &[ChannelSummaryMessage]) -> String {
+    let details = messages
+        .iter()
+        .map(|message| summarize_channel_message(message, 320))
+        .collect::<Vec<_>>()
+        .join("; ");
+    truncate_utf8(
+        &format!("Messages {start}-{end}: {details}"),
+        summary_char_limit(1),
+    )
+}
+
+fn summarize_channel_message(message: &ChannelSummaryMessage, limit: usize) -> String {
+    format!(
+        "{}: {}",
+        message.sender,
+        first_sentence_excerpt(&message.body, limit)
+    )
+}
+
+fn summarize_channel_children(
+    start: i64,
+    end: i64,
+    level: i16,
+    left: &ChannelSummaryNode,
+    right: &ChannelSummaryNode,
+) -> String {
+    let limit = summary_char_limit(level);
+    let half = limit.saturating_sub(80) / 2;
+    truncate_utf8(
+        &format!(
+            "Messages {start}-{end}: earlier {}; later {}",
+            truncate_utf8(&left.summary_text, half),
+            truncate_utf8(&right.summary_text, half)
+        ),
+        limit,
+    )
+}
+
+fn digest_channel_messages(messages: &[ChannelSummaryMessage]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(SUMMARY_ALGORITHM.as_bytes());
+    for message in messages {
+        digest.update(message.id.as_bytes());
+        digest.update(message.sequence.to_be_bytes());
+        digest.update(message.created_at.timestamp_micros().to_be_bytes());
+        digest.update(message.sender.as_bytes());
+        digest.update(message.body.as_bytes());
+    }
+    format!("{:x}", digest.finalize())
 }
 
 /// Bounded read of messages after a sequence (durable replay). Ordered by
@@ -2192,7 +2618,7 @@ async fn record_moderation_authority_refusal(
         tracing::warn!(%company_id, %error, "channel moderation refusal rollback failed");
     }
     if refusal.0.is_client_error() {
-        let actor = refusal.1.0["verified_actor"].as_str().unwrap_or("unknown");
+        let actor = refusal.1 .0["verified_actor"].as_str().unwrap_or("unknown");
         super::http_worker::record_governance_refusal(
             st,
             company_id,
@@ -2201,7 +2627,7 @@ async fn record_moderation_authority_refusal(
             subject_type,
             subject_id,
             refusal.0,
-            &refusal.1.0,
+            &refusal.1 .0,
         )
         .await;
     }
@@ -2219,6 +2645,10 @@ struct ChannelBody {
     bead_id: Option<String>,
     #[serde(default)]
     actor: Option<String>,
+    /// Active company-agent IDs to add atomically when creating a group.
+    /// This is reserved for named `zeron-group:` channels.
+    #[serde(default)]
+    initial_agent_ids: Vec<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -2258,6 +2688,32 @@ async fn post_channel(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    if body.initial_agent_ids.len() > 8 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"a group can contain at most eight agents"})),
+        ));
+    }
+    if !body.initial_agent_ids.is_empty() {
+        let is_group = body.kind == "named"
+            && body
+                .name
+                .as_deref()
+                .is_some_and(|name| name.starts_with("zeron-group:"));
+        if !is_group {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"initial agents are only valid for named groups"})),
+            ));
+        }
+        let mut seen = std::collections::HashSet::new();
+        if !body.initial_agent_ids.iter().all(|id| seen.insert(*id)) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"select each agent only once"})),
+            ));
+        }
+    }
     // Handler-owned admission (bead `hsm-20f`). This route is registered in
     // `HANDLER_OWNED_ADMISSION_ROUTES`, so the central guard commits and hands
     // its connection back before this handler runs. Everything that needs the
@@ -2281,7 +2737,7 @@ async fn post_channel(
     // above re-checks the admission the central guard already granted; it does
     // not decide which principal owns the channel, and collapsing the two would
     // silently change who this route lets you open a channel as.
-    let (actor, _auth) = resolve_principal_tx(
+    let (actor, auth) = resolve_principal_tx(
         &mut tx,
         company_id,
         &headers,
@@ -2289,6 +2745,34 @@ async fn post_channel(
         "agent",
     )
     .await?;
+    if !body.initial_agent_ids.is_empty()
+        && auth
+            .as_ref()
+            .and_then(|value| value.get("auth_mode"))
+            .and_then(Value::as_str)
+            != Some("principal_token")
+    {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"creating a group requires an authenticated principal token"})),
+        ));
+    }
+    if !body.initial_agent_ids.is_empty() {
+        let active_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_agents WHERE company_id=$1 AND id=ANY($2) AND status='active'",
+        )
+        .bind(company_id)
+        .bind(&body.initial_agent_ids)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        if active_count != body.initial_agent_ids.len() as i64 {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"a selected agent is no longer active in this company"})),
+            ));
+        }
+    }
     let spec = match body.kind.as_str() {
         "direct" => {
             let peer = body
@@ -2328,6 +2812,79 @@ async fn post_channel(
     let channel = ensure_channel_tx(&mut tx, company_id, &spec, &actor)
         .await
         .map_err(channel_api_error)?;
+    if !body.initial_agent_ids.is_empty() {
+        // Match the standalone member endpoint's creator/admin rule. A name
+        // collision must not let a caller add agents to someone else's room.
+        let authorized: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                 SELECT 1 FROM agent_channels c
+                 WHERE c.company_id=$1 AND c.id=$2 AND c.kind='named'
+                   AND (c.created_by=$3 OR EXISTS(
+                     SELECT 1 FROM company_agents a
+                     WHERE a.company_id=$1 AND a.name=$3 AND a.status='active'
+                       AND lower(a.role) IN ('owner','admin') AND a.adapter_type IS NULL
+                   )))"#,
+        )
+        .bind(company_id)
+        .bind(channel.id)
+        .bind(&actor)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        if !authorized {
+            let refusal = (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "named-channel creator or active owner/admin required",
+                    "code": "channel_membership_authority_required",
+                })),
+            );
+            if let Err(error) = tx.rollback().await {
+                tracing::warn!(%company_id, channel_id=%channel.id, %error, "group creation refusal rollback failed");
+            }
+            super::http_worker::record_governance_refusal(
+                &st,
+                company_id,
+                &actor,
+                "channel_membership_refused",
+                "agent_channel",
+                channel.id.to_string(),
+                refusal.0,
+                &refusal.1 .0,
+            )
+            .await;
+            return Err(refusal);
+        }
+        for agent_id in &body.initial_agent_ids {
+            let principal = agent_id.to_string();
+            let inserted = sqlx::query_scalar::<_, String>(
+                "INSERT INTO agent_channel_members(company_id,channel_id,principal,principal_kind,added_by) VALUES($1,$2,$3,'company_agent',$4) ON CONFLICT DO NOTHING RETURNING principal",
+            )
+            .bind(company_id)
+            .bind(channel.id)
+            .bind(&principal)
+            .bind(&actor)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(internal)?;
+            if inserted.is_some() {
+                insert_receipt_tx(
+                    &mut tx,
+                    company_id,
+                    &actor,
+                    MEMBERSHIP_RECEIPT_ACTION,
+                    &channel.id.to_string(),
+                    json!({
+                        "schema": "company_os.channel_membership.v1",
+                        "channel_id": channel.id,
+                        "member": principal,
+                    }),
+                )
+                .await
+                .map_err(internal)?;
+            }
+        }
+    }
     tx.commit().await.map_err(internal)?;
     Ok((StatusCode::OK, Json(json!({ "channel": channel }))))
 }
@@ -2477,56 +3034,12 @@ async fn post_group_turn(
             Json(json!({"error":"group requires 1–8 active company agents"})),
         ));
     }
-    // Prior user turns and verified run summaries form a bounded shared
-    // context. A prior agent reply is included only when its canonical run is
-    // terminal and bound to that exact assigned task and company agent.
-    let previous: Vec<(String, Value)> = sqlx::query_as(
-        "SELECT body,attachment_refs FROM agent_channel_messages WHERE company_id=$1 AND channel_id=$2 ORDER BY sequence DESC LIMIT 8",
-    ).bind(company_id).bind(channel_id).fetch_all(&mut *tx).await.map_err(internal)?;
-    let mut context = String::new();
-    for (old_prompt, refs) in previous.into_iter().rev() {
-        context.push_str("Human: ");
-        context.push_str(&old_prompt);
-        context.push('\n');
-        for reference in refs.as_array().into_iter().flatten() {
-            let Some(task_id) = reference
-                .get("task_id")
-                .and_then(Value::as_str)
-                .and_then(|raw| Uuid::parse_str(raw).ok())
-            else {
-                continue;
-            };
-            let Some(agent_id) = reference
-                .get("agent_id")
-                .and_then(Value::as_str)
-                .and_then(|raw| Uuid::parse_str(raw).ok())
-            else {
-                continue;
-            };
-            let reply: Option<(String, String)> = sqlx::query_as(
-                r#"SELECT agent.name,run.summary FROM agent_runs run
-                     JOIN company_agents agent ON agent.id=run.company_agent_id AND agent.company_id=run.company_id
-                    WHERE run.company_id=$1 AND run.task_id=$2 AND run.company_agent_id=$3
-                      AND run.status='success' AND run.summary IS NOT NULL
-                    ORDER BY run.finished_at DESC LIMIT 1"#,
-            ).bind(company_id).bind(task_id).bind(agent_id)
-             .fetch_optional(&mut *tx).await.map_err(internal)?;
-            if let Some((name, summary)) = reply {
-                context.push_str(&name);
-                context.push_str(": ");
-                context.push_str(&summary);
-                context.push('\n');
-            }
-        }
-    }
-    let context: String = context
-        .chars()
-        .rev()
-        .take(8_000)
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
+    // The append-only room message stream is the source transcript. Recent
+    // messages stay verbatim; aligned older ranges are composed from immutable
+    // pairwise summaries under a fixed context budget.
+    let context = load_group_history_context_tx(&mut tx, company_id, channel_id, prompt)
+        .await
+        .map_err(channel_api_error)?;
     let mut refs = Vec::with_capacity(agents.len());
     for (agent_id, agent_name) in agents {
         let specification = format!(
@@ -2578,6 +3091,97 @@ async fn post_group_turn(
         StatusCode::ACCEPTED,
         Json(json!({"message":message,"queued":true})),
     ))
+}
+
+/// Project a successfully settled Zeron group task reply into its append-only
+/// room log. The run must be successful, assigned to the immutable agent ID,
+/// and referenced by the exact group prompt before it may speak in the room.
+pub(crate) async fn record_group_task_reply(
+    pool: &PgPool,
+    company_id: Uuid,
+    task_id: Uuid,
+    run_id: Uuid,
+) -> Result<bool, ChannelError> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(ChannelError::Db)?;
+    let task: Option<(Option<String>, Uuid, String)> = sqlx::query_as(
+        r#"SELECT task.source_ref, run.company_agent_id, run.summary
+             FROM tasks task
+             JOIN agent_runs run ON run.company_id=task.company_id AND run.task_id=task.id
+            WHERE task.company_id=$1 AND task.id=$2 AND run.id=$3
+              AND task.source='zeron_desktop_group'
+              AND EXISTS (
+                    SELECT 1 FROM agent_channels channel
+                     WHERE channel.company_id=task.company_id
+                       AND channel.id::text=task.source_ref
+                       AND channel.kind='named' AND channel.name LIKE 'zeron-group:%'
+              )
+              AND run.status='success' AND run.summary IS NOT NULL
+              AND run.company_agent_id IS NOT NULL
+              AND task.owner_persona=run.company_agent_id::text"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .bind(run_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ChannelError::Db)?;
+    let Some((Some(channel_id), agent_id, summary)) = task else {
+        tx.rollback().await.map_err(ChannelError::Db)?;
+        return Ok(false);
+    };
+    let Ok(channel_id) = Uuid::parse_str(&channel_id) else {
+        tx.rollback().await.map_err(ChannelError::Db)?;
+        return Ok(false);
+    };
+    let parent_message_id: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT message.id FROM agent_channel_messages message
+            WHERE message.company_id=$1 AND message.channel_id=$2
+              AND message.attachment_refs @> jsonb_build_array(
+                    jsonb_build_object('kind','group_task','task_id',$3::text))
+            ORDER BY message.sequence DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(task_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ChannelError::Db)?;
+    let Some(parent_message_id) = parent_message_id else {
+        tx.rollback().await.map_err(ChannelError::Db)?;
+        return Ok(false);
+    };
+
+    let actor = agent_id.to_string();
+    let body = truncate_utf8(&summary, MAX_BODY_CHARS);
+    let (_, inserted) = send_message_with_reply_tx(
+        &mut tx,
+        company_id,
+        channel_id,
+        &actor,
+        &format!("zeron-group-run:{run_id}"),
+        &body,
+        Some(parent_message_id),
+        json!([{
+            "ref": format!("company-os://tasks/{task_id}/runs/{run_id}"),
+            "kind": "group_reply",
+            "task_id": task_id,
+            "run_id": run_id,
+            "agent_id": agent_id,
+        }]),
+        &EnvelopeScope {
+            task_id: Some(task_id),
+            run_id: Some(run_id),
+            ..EnvelopeScope::default()
+        },
+        false,
+        None,
+        None,
+    )
+    .await?;
+    tx.commit().await.map_err(ChannelError::Db)?;
+    Ok(inserted)
 }
 
 /// Only a room member can discover its roster. The returned principal is the
@@ -2695,7 +3299,7 @@ async fn post_member(
             "agent_channel",
             channel_id.to_string(),
             refusal.0,
-            &refusal.1.0,
+            &refusal.1 .0,
         )
         .await;
         return Err(refusal);
@@ -3622,11 +4226,9 @@ mod tests {
             .await
             .expect("list bounded channels");
         assert_eq!(bounded.len(), 2);
-        assert!(
-            bounded
-                .iter()
-                .all(|channel| channel.company_id == company_a)
-        );
+        assert!(bounded
+            .iter()
+            .all(|channel| channel.company_id == company_a));
         assert!(bounded[0].created_at >= bounded[1].created_at);
 
         let clamped = list_channels(&pool, company_a, 0)
@@ -3741,20 +4343,18 @@ mod tests {
             visible.iter().map(|c| c.id).collect::<Vec<_>>(),
             vec![thread.id]
         );
-        assert!(
-            send_message(
-                &pool,
-                company_id,
-                direct.id,
-                "charlie",
-                "forged",
-                "no",
-                json!([]),
-                &EnvelopeScope::default()
-            )
-            .await
-            .is_err()
-        );
+        assert!(send_message(
+            &pool,
+            company_id,
+            direct.id,
+            "charlie",
+            "forged",
+            "no",
+            json!([]),
+            &EnvelopeScope::default()
+        )
+        .await
+        .is_err());
         assert!(
             read_since_for_principal(&pool, company_id, named.id, "charlie", -1, 10)
                 .await
@@ -3780,21 +4380,17 @@ mod tests {
                 .len(),
             1
         );
-        assert!(
-            acknowledge(&pool, company_id, message.id, "charlie")
-                .await
-                .is_err()
-        );
-        assert!(
-            acknowledge(&pool, company_id, message.id, "bob")
-                .await
-                .unwrap()
-        );
+        assert!(acknowledge(&pool, company_id, message.id, "charlie")
+            .await
+            .is_err());
+        assert!(acknowledge(&pool, company_id, message.id, "bob")
+            .await
+            .unwrap());
     }
 
     #[sqlx::test(migrations = "./migrations")]
     async fn membership_http_is_authenticated_authorized_and_receipt_backed(pool: PgPool) {
-        use super::super::work_package_governance::{PRINCIPAL_TOKEN_HEADER, hash_principal_token};
+        use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
 
         let company_id = company(&pool).await;
         let channel = ensure_channel(
@@ -3984,7 +4580,7 @@ mod tests {
     /// owner/admin clause — which the guard must refuse.
     #[sqlx::test(migrations = "./migrations")]
     async fn a_model_backed_admin_cannot_add_a_channel_member(pool: PgPool) {
-        use super::super::work_package_governance::{PRINCIPAL_TOKEN_HEADER, hash_principal_token};
+        use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
 
         let company_id = company(&pool).await;
         let channel = ensure_channel(
@@ -4696,16 +5292,12 @@ mod tests {
         assert_eq!(overdue[0]["message_id"], json!(m.id));
 
         // Ack once, then again (idempotent).
-        assert!(
-            acknowledge(&pool, company_id, m.id, "bob")
-                .await
-                .expect("ack")
-        );
-        assert!(
-            !acknowledge(&pool, company_id, m.id, "bob")
-                .await
-                .expect("re-ack")
-        );
+        assert!(acknowledge(&pool, company_id, m.id, "bob")
+            .await
+            .expect("ack"));
+        assert!(!acknowledge(&pool, company_id, m.id, "bob")
+            .await
+            .expect("re-ack"));
         assert_eq!(
             receipt_count(&pool, company_id, ACK_RECEIPT_ACTION).await,
             1
@@ -4961,12 +5553,10 @@ mod tests {
         assert_eq!(hidden.action, "hide");
         assert_eq!(hidden.sequence, 0);
         assert!(hidden.receipt_id.is_some());
-        assert!(
-            read_since(&pool, company_id, channel.id, -1, 10)
-                .await
-                .expect("read hidden")
-                .is_empty()
-        );
+        assert!(read_since(&pool, company_id, channel.id, -1, 10)
+            .await
+            .expect("read hidden")
+            .is_empty());
 
         let restored = moderate_message(
             &pool,
@@ -5000,12 +5590,10 @@ mod tests {
         .await
         .expect("expire");
         assert_eq!(expired.sequence, 2);
-        assert!(
-            read_since(&pool, company_id, channel.id, -1, 10)
-                .await
-                .expect("read expired")
-                .is_empty()
-        );
+        assert!(read_since(&pool, company_id, channel.id, -1, 10)
+            .await
+            .expect("read expired")
+            .is_empty());
         let mut tx = pool.begin().await.expect("moderation ledger transaction");
         let ledger = list_active_moderation_tx(&mut tx, company_id, channel.id, 100)
             .await
@@ -5151,7 +5739,7 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn moderation_http_requires_authenticated_admin_principal(pool: PgPool) {
-        use super::super::work_package_governance::{PRINCIPAL_TOKEN_HEADER, hash_principal_token};
+        use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
 
         let company_id = company(&pool).await;
         let channel = ensure_channel(
@@ -5327,7 +5915,7 @@ mod tests {
     /// and worker cases above.
     #[sqlx::test(migrations = "./migrations")]
     async fn a_model_backed_admin_cannot_read_the_moderation_ledger(pool: PgPool) {
-        use super::super::work_package_governance::{PRINCIPAL_TOKEN_HEADER, hash_principal_token};
+        use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
 
         let company_id = company(&pool).await;
         let channel = ensure_channel(
@@ -5743,30 +6331,26 @@ mod tests {
         let channel = ensure_channel(&pool, company_id, &ChannelSpec::Named("c".into()), "alice")
             .await
             .expect("channel");
-        assert!(
-            add_named_channel_member_of_kind(
-                &pool,
-                company_id,
-                channel.id,
-                "bob",
-                PRINCIPAL_KIND_AGENT,
-                "alice"
-            )
-            .await
-            .expect("seat an agent")
-        );
-        assert!(
-            add_named_channel_member_of_kind(
-                &pool,
-                company_id,
-                channel.id,
-                "cno",
-                PRINCIPAL_KIND_HUMAN,
-                "alice"
-            )
-            .await
-            .expect("seat a human")
-        );
+        assert!(add_named_channel_member_of_kind(
+            &pool,
+            company_id,
+            channel.id,
+            "bob",
+            PRINCIPAL_KIND_AGENT,
+            "alice"
+        )
+        .await
+        .expect("seat an agent"));
+        assert!(add_named_channel_member_of_kind(
+            &pool,
+            company_id,
+            channel.id,
+            "cno",
+            PRINCIPAL_KIND_HUMAN,
+            "alice"
+        )
+        .await
+        .expect("seat a human"));
 
         let seated: Vec<(String, String)> = sqlx::query_as(
             "SELECT principal, principal_kind FROM agent_channel_members

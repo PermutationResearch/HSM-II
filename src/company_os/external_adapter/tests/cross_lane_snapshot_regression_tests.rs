@@ -70,7 +70,7 @@ async fn external_admission_clears_stale_native_snapshot_before_linked_success(p
     .expect_err("late native telemetry cannot recreate an external-lane snapshot");
     assert_eq!(late_native.0, StatusCode::CONFLICT);
     assert_eq!(
-        late_native.1.0["code"],
+        late_native.1 .0["code"],
         "task_run_telemetry_authority_required"
     );
 
@@ -139,7 +139,7 @@ async fn external_admission_clears_stale_native_snapshot_before_linked_success(p
     .expect_err("close_pending task cannot gain an unbound snapshot");
     assert_eq!(late_unbound.0, StatusCode::CONFLICT);
     assert_eq!(
-        late_unbound.1.0["code"],
+        late_unbound.1 .0["code"],
         "task_run_telemetry_authority_required"
     );
 

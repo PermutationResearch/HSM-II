@@ -4,14 +4,14 @@
 //! signing, parsing, and verification live in `company-os-run-capability` so
 //! every harness can depend on one testable contract.
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use company_os_run_capability::{
+    decode_base64_key_material, issue, issue_child, verify_encoded, verifying_key_from_signing_key,
+    VerificationTime,
+};
 pub(crate) use company_os_run_capability::{
     ChildGrantRequest as ChildRunCapabilityGrantRequest, Claims as RunCapabilityClaims,
     GrantRequest as RunCapabilityGrantRequest, SignedGrant as SignedRunCapabilityGrant,
-};
-use company_os_run_capability::{
-    VerificationTime, decode_base64_key_material, issue, issue_child, verify_encoded,
-    verifying_key_from_signing_key,
 };
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};

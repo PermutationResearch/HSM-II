@@ -4,7 +4,7 @@
 //! See `docs/company-os/knowledge-representation.md`.
 
 use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 

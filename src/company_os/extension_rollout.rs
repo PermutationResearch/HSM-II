@@ -7,8 +7,8 @@
 
 use chrono::{DateTime, Utc};
 use hsm_api_contract::extension_provider_resolution::{
-    ExtensionProviderCandidate, ProviderAdmissionStatus, ProviderResolution,
-    ProviderResolutionRequest, resolve_extension_provider,
+    resolve_extension_provider, ExtensionProviderCandidate, ProviderAdmissionStatus,
+    ProviderResolution, ProviderResolutionRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -1318,13 +1318,13 @@ mod tests {
     use serde_json::json;
 
     use super::super::extension_provider_authority::{
-        ExtensionProviderAuthorityInput, ExtensionProviderResolutionIntent,
-        record_provider_authority, record_provider_policy,
+        record_provider_authority, record_provider_policy, ExtensionProviderAuthorityInput,
+        ExtensionProviderResolutionIntent,
     };
     use super::super::extension_trust::{
-        CapabilityTokenContext, ExtensionRow, ProviderResolutionAuthority, canonical_manifest_hash,
-        grant_capabilities, mint_tenant_capability_token, register_extension, transition_extension,
-        verify_capability_token,
+        canonical_manifest_hash, grant_capabilities, mint_tenant_capability_token,
+        register_extension, transition_extension, verify_capability_token, CapabilityTokenContext,
+        ExtensionRow, ProviderResolutionAuthority,
     };
 
     async fn seed_company(pool: &PgPool, slug: &str) -> Uuid {
@@ -1949,18 +1949,16 @@ mod tests {
         .fetch_one(&pool)
         .await
         .expect("activate global kill switch");
-        assert!(
-            project_authoritative_provider_candidates(
-                &pool,
-                company_id,
-                "customer-1",
-                "crm.customer.read",
-                Utc::now(),
-            )
-            .await
-            .expect("kill-switched projection")
-            .is_empty()
-        );
+        assert!(project_authoritative_provider_candidates(
+            &pool,
+            company_id,
+            "customer-1",
+            "crm.customer.read",
+            Utc::now(),
+        )
+        .await
+        .expect("kill-switched projection")
+        .is_empty());
         sqlx::query("UPDATE company_extension_kill_switches SET active=FALSE WHERE id=$1")
             .bind(kill_switch_id)
             .execute(&pool)
@@ -1970,18 +1968,16 @@ mod tests {
         transition_extension(&pool, company_id, provider.id, "quarantined", None)
             .await
             .expect("quarantine canonical provider authority");
-        assert!(
-            project_authoritative_provider_candidates(
-                &pool,
-                company_id,
-                "customer-1",
-                "crm.customer.read",
-                Utc::now(),
-            )
-            .await
-            .expect("stale generation projection")
-            .is_empty()
-        );
+        assert!(project_authoritative_provider_candidates(
+            &pool,
+            company_id,
+            "customer-1",
+            "crm.customer.read",
+            Utc::now(),
+        )
+        .await
+        .expect("stale generation projection")
+        .is_empty());
         assert_eq!(active.status, ExtensionRolloutStatus::Active);
         assert_event_agreement(&pool, company_id).await;
     }
@@ -2036,42 +2032,36 @@ mod tests {
             .len(),
             1
         );
-        assert!(
-            project_authoritative_provider_candidates(
-                &pool,
-                company_id,
-                &rejected_key,
-                "crm.customer.read",
-                policy.started_at,
-            )
-            .await
-            .expect("project rejected cohort")
-            .is_empty()
-        );
-        assert!(
-            project_authoritative_provider_candidates(
-                &pool,
-                company_id,
-                &admitted_key,
-                "crm.customer.read",
-                policy.ends_at,
-            )
-            .await
-            .expect("project at exclusive canary end")
-            .is_empty()
-        );
-        assert!(
-            project_authoritative_provider_candidates(
-                &pool,
-                company_id,
-                &admitted_key,
-                "crm.customer.read",
-                conformance.expires_at,
-            )
-            .await
-            .expect("project at exclusive conformance expiry")
-            .is_empty()
-        );
+        assert!(project_authoritative_provider_candidates(
+            &pool,
+            company_id,
+            &rejected_key,
+            "crm.customer.read",
+            policy.started_at,
+        )
+        .await
+        .expect("project rejected cohort")
+        .is_empty());
+        assert!(project_authoritative_provider_candidates(
+            &pool,
+            company_id,
+            &admitted_key,
+            "crm.customer.read",
+            policy.ends_at,
+        )
+        .await
+        .expect("project at exclusive canary end")
+        .is_empty());
+        assert!(project_authoritative_provider_candidates(
+            &pool,
+            company_id,
+            &admitted_key,
+            "crm.customer.read",
+            conformance.expires_at,
+        )
+        .await
+        .expect("project at exclusive conformance expiry")
+        .is_empty());
         assert_event_agreement(&pool, company_id).await;
     }
 
@@ -2194,18 +2184,16 @@ mod tests {
             effect: EffectClass::ReadOnly,
             resources: vec![ExtensionResourceScope::Invocation],
         }];
-        assert!(
-            mint_tenant_capability_token(
-                &pool,
-                provider.id,
-                context,
-                &mismatched_grants,
-                Duration::minutes(1),
-                selection,
-            )
-            .await
-            .is_err()
-        );
+        assert!(mint_tenant_capability_token(
+            &pool,
+            provider.id,
+            context,
+            &mismatched_grants,
+            Duration::minutes(1),
+            selection,
+        )
+        .await
+        .is_err());
 
         quarantine_extension_version(
             &pool,
@@ -2217,41 +2205,35 @@ mod tests {
         )
         .await
         .expect("quarantine provider");
-        assert!(
-            verify_capability_token(&pool, context, &token, Utc::now())
-                .await
-                .is_err()
-        );
-        assert!(
-            mint_tenant_capability_token(
-                &pool,
-                provider.id,
-                context,
-                &grants,
-                Duration::minutes(1),
-                selection,
-            )
+        assert!(verify_capability_token(&pool, context, &token, Utc::now())
             .await
-            .is_err()
-        );
+            .is_err());
+        assert!(mint_tenant_capability_token(
+            &pool,
+            provider.id,
+            context,
+            &grants,
+            Duration::minutes(1),
+            selection,
+        )
+        .await
+        .is_err());
     }
 
     #[test]
     fn canary_boundaries_and_expired_evidence_fail_closed() {
         let now = Utc::now();
         for traffic_bps in [0, 10_000] {
-            assert!(
-                validate_canary(
-                    &ExtensionCanaryPolicy {
-                        traffic_bps,
-                        cohort_digest: format!("sha256:{}", "d".repeat(64)),
-                        started_at: now - Duration::seconds(1),
-                        ends_at: now + Duration::minutes(1),
-                    },
-                    now,
-                )
-                .is_err()
-            );
+            assert!(validate_canary(
+                &ExtensionCanaryPolicy {
+                    traffic_bps,
+                    cohort_digest: format!("sha256:{}", "d".repeat(64)),
+                    started_at: now - Duration::seconds(1),
+                    ends_at: now + Duration::minutes(1),
+                },
+                now,
+            )
+            .is_err());
         }
         let expired = ExtensionConformanceEvidence {
             suite: "suite.v1".into(),

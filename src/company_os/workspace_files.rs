@@ -1,18 +1,18 @@
 //! Read/write files under a company's Paperclip `hsmii_home` from the console (path-safe).
 
 use axum::{
-    Json, Router,
     body::Body,
     extract::{Extension, Multipart, Path as PathParam, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{header, HeaderMap, StatusCode},
     response::Response,
     routing::{get, post},
+    Json, Router,
 };
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Transaction};
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
@@ -21,8 +21,8 @@ use crate::console::ConsoleState;
 use super::agent_file_leases::{AcquireOutcome, AcquireRequest, Lease, LeaseMode};
 use super::no_db;
 use super::work_package_governance::{
-    SCOPE_WORKSPACE_FILES, delegation_enforced_tx, governance_context_tx, redact_secret_text,
-    resolve_principal_tx, with_governance,
+    delegation_enforced_tx, governance_context_tx, redact_secret_text, resolve_principal_tx,
+    with_governance, SCOPE_WORKSPACE_FILES,
 };
 
 const MAX_READ_BYTES: usize = 2 * 1024 * 1024;
@@ -1956,7 +1956,7 @@ mod governance_tests {
     use axum::extract::FromRequest;
 
     use super::super::work_package_governance::{
-        PRINCIPAL_TOKEN_HEADER, hash_principal_token, known_scopes,
+        hash_principal_token, known_scopes, PRINCIPAL_TOKEN_HEADER,
     };
     use super::*;
 

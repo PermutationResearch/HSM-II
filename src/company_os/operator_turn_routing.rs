@@ -845,12 +845,10 @@ mod parity_tests {
         // exists after "check" and the tool verb matches. Rust's default
         // Unicode `\b` sees no boundary and would miss it.
         assert!(looks_like_execution_intent("checké the tests file"));
-        assert!(
-            Regex::new(r"(?i)\bcheck\b")
-                .expect("control pattern compiles")
-                .is_match("checké the tests file")
-                .eq(&false)
-        );
+        assert!(Regex::new(r"(?i)\bcheck\b")
+            .expect("control pattern compiles")
+            .is_match("checké the tests file")
+            .eq(&false));
     }
 
     #[test]

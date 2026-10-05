@@ -250,31 +250,6 @@ impl SemanticGraph {
             .collect()
     }
 
-    /// Persist graph edges to database
-    #[cfg(feature = "legacy-roodb")]
-    pub async fn persist(&self, db: &crate::database::RooDb) -> anyhow::Result<()> {
-        for edge in &self.edges {
-            if !edge.weight.is_finite() {
-                continue;
-            }
-            let source_sql = super::sql_string_literal(&edge.source);
-            let target_sql = super::sql_string_literal(&edge.target);
-            let edge_type_sql = super::sql_string_literal(&format!("{:?}", edge.edge_type));
-            let sql = format!(
-                "INSERT INTO cass_graph_edges 
-                 (source_skill, target_skill, edge_type, weight, created_at)
-                 VALUES ({}, {}, {}, {}, {})
-                 ON DUPLICATE KEY UPDATE weight = VALUES(weight)",
-                source_sql,
-                target_sql,
-                edge_type_sql,
-                edge.weight,
-                current_timestamp()
-            );
-            db.execute(&sql).await?;
-        }
-        Ok(())
-    }
 
     fn add_edge(&mut self, source: String, target: String, edge_type: EdgeType, weight: f64) {
         if !weight.is_finite() {
@@ -346,11 +321,3 @@ impl Default for SemanticGraph {
     }
 }
 
-#[cfg(feature = "legacy-roodb")]
-fn current_timestamp() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}

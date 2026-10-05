@@ -1,26 +1,26 @@
 //! Durable approval, connector delivery, synchronization, and explicit task promotion.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
     company_os::{
         http_api::{
-            VerifiedMutationAdmission, lock_mutation_authority_tx, revalidate_mutation_admission_tx,
+            lock_mutation_authority_tx, revalidate_mutation_admission_tx, VerifiedMutationAdmission,
         },
         review_artifacts::ReviewArtifact,
         review_delivery::{
-            ConnectorDeliveryReceipt, ConnectorIdentity, ConnectorResolution, DeliveryDestination,
-            OutboundFinding, ReviewDeliveryConnector, ReviewDeliveryPreview,
-            build_delivery_preview,
+            build_delivery_preview, ConnectorDeliveryReceipt, ConnectorIdentity,
+            ConnectorResolution, DeliveryDestination, OutboundFinding, ReviewDeliveryConnector,
+            ReviewDeliveryPreview,
         },
         review_intelligence::authorize_artifact_read,
         tool_catalog::record_governed_receipt_tx,
@@ -403,26 +403,28 @@ async fn deliver_claimed_batch<C: ReviewDeliveryConnector>(
                 return Err(format!("connector delivery outcome is unknown: {error}"));
             }
             sqlx::query(
-                r#"INSERT INTO company_review_delivery_receipts
-                   (company_id,delivery_batch_id,delivery_attempt_id,connector_idempotency_key,
-                    delivery_attempt_generation,connector_id,account_id,connector_config_digest,
-                    provider,remote_id,acknowledged,resolved,receipt)
-                   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-                   ON CONFLICT(company_id,delivery_batch_id) DO NOTHING"#,
+                r#"INSERT INTO governance_events
+                   (company_id,actor,action,subject_type,subject_id,payload,origin,family)
+                   VALUES($1,'review_delivery_connector','review_delivery_connector_receipt',
+                          'review_delivery_batch',$2,$3,'system','review_delivery')"#,
             )
             .bind(company_id)
-            .bind(batch_id)
-            .bind(attempt.0)
-            .bind(&idempotency_key)
-            .bind(attempt.1)
-            .bind(batch.connector.0.connector_id)
-            .bind(batch.connector.0.account_id)
-            .bind(&batch.connector.0.config_digest)
-            .bind(&receipt.provider)
-            .bind(&receipt.remote_id)
-            .bind(receipt.acknowledged)
-            .bind(receipt.resolved)
-            .bind(SqlxJson(&receipt))
+            .bind(batch_id.to_string())
+            .bind(SqlxJson(json!({
+                "schema": "company-os.review-delivery-receipt/v1",
+                "delivery_batch_id": batch_id,
+                "delivery_attempt_id": attempt.0,
+                "delivery_attempt_generation": attempt.1,
+                "connector_idempotency_key": idempotency_key,
+                "connector_id": batch.connector.0.connector_id,
+                "account_id": batch.connector.0.account_id,
+                "connector_config_digest": batch.connector.0.config_digest,
+                "provider": receipt.provider,
+                "remote_id": receipt.remote_id,
+                "acknowledged": receipt.acknowledged,
+                "resolved": receipt.resolved,
+                "receipt": receipt,
+            })))
             .execute(&mut *settle)
             .await
             .map_err(|error| error.to_string())?;

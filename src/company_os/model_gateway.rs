@@ -7,8 +7,8 @@
 use chrono::{Datelike, NaiveDate, Utc};
 use serde_json::Value;
 use sqlx::PgPool;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use uuid::Uuid;
 
 use super::host_model_binding::HostModelBinding;
@@ -1800,11 +1800,9 @@ mod tests {
         tx.commit().await.unwrap();
 
         assert_eq!(verdict, None, "spend under both caps must be admitted");
-        assert!(
-            company_spend_receipt_reasons(&pool, company_id, run_id)
-                .await
-                .is_empty()
-        );
+        assert!(company_spend_receipt_reasons(&pool, company_id, run_id)
+            .await
+            .is_empty());
     }
 
     #[sqlx::test(migrations = "./migrations")]

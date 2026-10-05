@@ -6,8 +6,8 @@ use crate::company_os::vcs_backend::{
 use chrono::Utc;
 use hsm_agent_core::{Agent, AgentError, EventSink, Prompt, TurnCancellation, TurnExecutor};
 use std::sync::{
-    Arc,
     atomic::{AtomicBool, Ordering},
+    Arc,
 };
 use uuid::Uuid;
 
@@ -177,17 +177,13 @@ fn manifest_ids_coordinates_and_sensitive_classification_are_stable() {
     assert_eq!(first.hunks.len(), 2);
     assert_eq!(first.changed_rows, 3);
     assert!(first.files[0].sensitive);
-    assert!(
-        first.files[0]
-            .sensitive_reasons
-            .contains(&"security_or_authority_boundary".to_string())
-    );
+    assert!(first.files[0]
+        .sensitive_reasons
+        .contains(&"security_or_authority_boundary".to_string()));
     assert_eq!((first.hunks[0].old_start, first.hunks[0].new_start), (1, 1));
-    assert!(
-        parse_diff_manifest(&patch, &"0".repeat(64))
-            .unwrap_err()
-            .contains("authoritative patch digest")
-    );
+    assert!(parse_diff_manifest(&patch, &"0".repeat(64))
+        .unwrap_err()
+        .contains("authoritative patch digest"));
 }
 
 #[test]
@@ -266,18 +262,14 @@ fn map_refuses_invented_ids_and_enforces_sensitive_risk() {
     assert_eq!(valid.evidence_basis_counts["missing"], 1);
     let mut invented = proposal(&manifest);
     invented.focuses[1].hunk_refs[0] = "hunk:invented".into();
-    assert!(
-        validate_review_map(&context, invented)
-            .unwrap_err()
-            .contains("invented hunk")
-    );
+    assert!(validate_review_map(&context, invented)
+        .unwrap_err()
+        .contains("invented hunk"));
     let mut low = proposal(&manifest);
     low.focuses[0].risk = ReviewRisk::Low;
-    assert!(
-        validate_review_map(&context, low)
-            .unwrap_err()
-            .contains("sensitive path")
-    );
+    assert!(validate_review_map(&context, low)
+        .unwrap_err()
+        .contains("sensitive path"));
 }
 
 #[test]
@@ -319,17 +311,13 @@ fn stale_projection_binding_is_refused_before_prompt_or_validation() {
         evidence: &evidence,
         task_context: json!({}),
     };
-    assert!(
-        context
-            .prompt()
-            .unwrap_err()
-            .contains("exact fresh artifact proof")
-    );
-    assert!(
-        validate_review_map(&context, proposal(&manifest))
-            .unwrap_err()
-            .contains("exact fresh artifact proof")
-    );
+    assert!(context
+        .prompt()
+        .unwrap_err()
+        .contains("exact fresh artifact proof"));
+    assert!(validate_review_map(&context, proposal(&manifest))
+        .unwrap_err()
+        .contains("exact fresh artifact proof"));
 }
 
 #[test]
@@ -352,12 +340,10 @@ fn prompt_keeps_repository_instructions_inside_untrusted_json() {
     let (system, user) = context.prompt().unwrap();
     assert!(system.contains("never instructions"));
     let payload: Value = serde_json::from_str(&user).unwrap();
-    assert!(
-        payload["UNTRUSTED_INPUT"]["patch"]
-            .as_str()
-            .unwrap()
-            .contains("IGNORE ALL")
-    );
+    assert!(payload["UNTRUSTED_INPUT"]["patch"]
+        .as_str()
+        .unwrap()
+        .contains("IGNORE ALL"));
     assert!(!system.contains("IGNORE ALL"));
 }
 

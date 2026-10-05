@@ -1,14 +1,14 @@
 //! Workforce agents (Paperclip-style): org chart, adapter, budget, briefing.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, patch, post},
+    Json, Router,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use std::collections::{HashMap, HashSet};
@@ -20,7 +20,7 @@ use super::company_memory::{fetch_agent_memory_addon, fetch_shared_memory_addon}
 use super::company_memory_hybrid::HybridSearchOptions;
 use super::markdown_toc::heading_outline;
 use super::memory_engine::build_memory_context_addon;
-use super::reputation_v1::{ReputationSubject, query, record_event};
+use super::reputation_v1::{query, record_event, ReputationSubject};
 use super::workspace_files::list_agent_markdown_instructions;
 use super::{db_err, no_db};
 
@@ -829,7 +829,7 @@ async fn create_agent(
             "company_agent",
             name.clone(),
             refusal.0,
-            &refusal.1.0,
+            &refusal.1 .0,
         )
         .await;
         return Err(refusal);
@@ -1748,7 +1748,7 @@ async fn delete_agent(
             "company_agent",
             agent_id.to_string(),
             refusal.0,
-            &refusal.1.0,
+            &refusal.1 .0,
         )
         .await;
         return Err(refusal);
@@ -1783,7 +1783,7 @@ async fn delete_agent(
                 "company_agent",
                 agent_id.to_string(),
                 refusal.0,
-                &refusal.1.0,
+                &refusal.1 .0,
             )
             .await;
             return Err(refusal);
@@ -1874,11 +1874,9 @@ mod tests {
 
     #[test]
     fn unknown_pack_resolves_to_none_not_an_error() {
-        assert!(
-            load_industry_pack("no_such_pack")
-                .expect("manifest parses")
-                .is_none()
-        );
+        assert!(load_industry_pack("no_such_pack")
+            .expect("manifest parses")
+            .is_none());
     }
 
     #[test]
@@ -2320,6 +2318,7 @@ async fn get_task_llm_context(
     State(st): State<ConsoleState>,
     Path(task_id): Path<Uuid>,
     Query(llm_query): Query<LlmContextQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::policy_config::ensure_loaded();
     let Some(ref pool) = st.company_db else {
@@ -2344,6 +2343,11 @@ async fn get_task_llm_context(
             Json(json!({ "error": "task not found" })),
         ));
     };
+    // The task ID is not company-addressed, so the transport bearer alone does
+    // not prove the caller may read this company's assembled context. Bind the
+    // read to the task row's company principal before touching any context
+    // source (review finding: cross-tenant llm-context IDOR).
+    super::http_ops::require_company_read_principal(pool, t.company_id, &headers).await?;
     let checkout_ref = t.checked_out_by.as_deref().unwrap_or("");
     let profile =
         resolve_run_profile_for_task(pool, t.company_id, checkout_ref, t.owner_persona.as_deref())
@@ -3076,7 +3080,7 @@ mod authority_lifecycle_tests {
         .expect_err("clearing a model-backed admin's adapter must not grant authority");
         assert_eq!(refused.0, StatusCode::CONFLICT);
         assert_eq!(
-            refused.1.0["reason_code"],
+            refused.1 .0["reason_code"],
             "privileged_adapter_clear_requires_promotion"
         );
         assert_eq!(
@@ -3172,7 +3176,7 @@ mod authority_lifecycle_tests {
             "a newly built agent must not run before review"
         );
         assert_eq!(
-            stored.1.0,
+            stored.1 .0,
             json!({"model":"unchanged","paperclip":{"mode":"draft","skills":["weekly-update"]}})
         );
         let receipt: String = sqlx::query_scalar("SELECT payload->>'status' FROM governance_events WHERE company_id=$1 AND action='company_agent_created' AND subject_id=$2")
@@ -3226,7 +3230,7 @@ mod authority_lifecycle_tests {
         .await
         .expect_err("a stale reviewed snapshot must not overwrite a newer edit");
         assert_eq!(refused.0, StatusCode::CONFLICT);
-        assert_eq!(refused.1.0["reason_code"], "stale_agent_revision");
+        assert_eq!(refused.1 .0["reason_code"], "stale_agent_revision");
         let stored: String = sqlx::query_scalar("SELECT title FROM company_agents WHERE id=$1")
             .bind(agent_id)
             .fetch_one(&pool)
@@ -4110,7 +4114,7 @@ mod authority_lifecycle_tests {
                 .expect_err("member-reserved edit by an admin");
             assert_eq!(refused.0, StatusCode::FORBIDDEN);
             assert_eq!(
-                refused.1.0["reason_code"],
+                refused.1 .0["reason_code"],
                 super::super::agent_oversight::REASON_OWNER_REQUIRED
             );
         }

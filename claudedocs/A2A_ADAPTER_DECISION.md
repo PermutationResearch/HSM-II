@@ -1,7 +1,7 @@
 # Decision record: retire the a2a_adapter sidecar
 
 **Bead:** hsm-a2a-adapter-decision-o8vq
-**Status:** decided — deprecate now, delete after one quiet cycle (operator ratifies the deletion)
+**Status:** executed — 2026-10-04: bin target, `src/bin/hsm_a2a_adapter.rs`, and `documentation/references/a2a_schemas/` deleted; `A2A_MESSAGE_CONTRACTS.md` retained as historical reference.
 **Date:** 2026-08-27
 
 ## What it is

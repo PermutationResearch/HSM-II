@@ -11,12 +11,10 @@ async fn complete_deadline_crossing_is_replayable_without_effect_or_completion(p
         get_context(state(&pool), &fixture, Some(&fixture.token)).await;
     assert_eq!(query_status, StatusCode::OK, "{query_body}");
     let query: QueryResultEnvelope = serde_json::from_value(query_body).unwrap();
-    assert!(
-        query
-            .allowed_action_offers
-            .iter()
-            .any(|offer| offer.binding.operation == ControlOperation::SettleWork)
-    );
+    assert!(query
+        .allowed_action_offers
+        .iter()
+        .any(|offer| offer.binding.operation == ControlOperation::SettleWork));
 
     // Offer identity is immutable, so insert a separately server-shaped short
     // offer with the exact principal/task/run/version binding. Holding the

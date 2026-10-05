@@ -1,17 +1,17 @@
 //! Schema catalog for agents: tables/columns/types, semantic metadata, search, safe SQL, evolution.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use futures_util::TryStreamExt;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
-use sqlx::{Column, PgPool, Postgres, Row, Transaction, postgres::PgPoolOptions};
+use sqlx::{postgres::PgPoolOptions, Column, PgPool, Postgres, Row, Transaction};
 use std::path::PathBuf;
 use uuid::Uuid;
 

@@ -25,14 +25,14 @@
 //! | POST | `…/openapi/execute` | Execute any ingested operation (sandboxed HTTP) |
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -2474,11 +2474,11 @@ mod security_tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert!(
-            record_native_oauth_access_result(&pool, company_id, account_id, version, "GET", 403)
-                .await
-                .unwrap()
-        );
+        assert!(record_native_oauth_access_result(
+            &pool, company_id, account_id, version, "GET", 403
+        )
+        .await
+        .unwrap());
         let denied: Value = sqlx::query_scalar("SELECT jsonb_build_object('success',last_success_at,'failure',last_failure_at,'error',last_error,'refresh',token_refresh_status,'version',updated_at) FROM connector_accounts WHERE id=$1")
             .bind(account_id).fetch_one(&pool).await.unwrap();
         assert!(denied["success"].is_null());
@@ -2496,11 +2496,11 @@ mod security_tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert!(
-            !record_native_oauth_access_result(&pool, company_id, account_id, version, "GET", 404)
-                .await
-                .unwrap()
-        );
+        assert!(!record_native_oauth_access_result(
+            &pool, company_id, account_id, version, "GET", 404
+        )
+        .await
+        .unwrap());
         let after_404: Value = sqlx::query_scalar("SELECT jsonb_build_object('success',last_success_at,'failure',last_failure_at,'error',last_error,'refresh',token_refresh_status,'version',updated_at) FROM connector_accounts WHERE id=$1")
             .bind(account_id).fetch_one(&pool).await.unwrap();
         assert_eq!(
@@ -2531,11 +2531,11 @@ mod security_tests {
                 .unwrap(),
             "a write is not read-access evidence"
         );
-        assert!(
-            record_native_oauth_access_result(&pool, company_id, account_id, version, "GET", 200)
-                .await
-                .unwrap()
-        );
+        assert!(record_native_oauth_access_result(
+            &pool, company_id, account_id, version, "GET", 200
+        )
+        .await
+        .unwrap());
         let success: Value = sqlx::query_scalar("SELECT jsonb_build_object('success',last_success_at,'error',last_error,'refresh',token_refresh_status) FROM connector_accounts WHERE id=$1")
             .bind(account_id).fetch_one(&pool).await.unwrap();
         assert!(!success["success"].is_null());

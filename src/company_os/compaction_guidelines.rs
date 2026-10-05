@@ -31,8 +31,8 @@ use uuid::Uuid;
 use super::compaction_evidence::CompactionFailurePair;
 use crate::company_os::work_package_governance::redact_text;
 use crate::lcm::semantic_quality::{
-    self, CompactionProposal, GuidelineRule, MAX_EVIDENCE_CHARS, Marker, MarkerKind,
-    admit_compaction,
+    self, admit_compaction, CompactionProposal, GuidelineRule, Marker, MarkerKind,
+    MAX_EVIDENCE_CHARS,
 };
 
 pub const COMPACTION_GUIDELINE_SURFACE: &str = "compaction_guideline";
@@ -779,12 +779,10 @@ mod tests {
         assert_eq!(rules[0].kind, MarkerKind::Constraint);
 
         deactivate_guideline(&pool, guideline_id).await.unwrap();
-        assert!(
-            load_active_rules(&pool, company_id)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(load_active_rules(&pool, company_id)
+            .await
+            .unwrap()
+            .is_empty());
         let status: String =
             sqlx::query_scalar(r#"SELECT status FROM self_improvement_proposals WHERE id = $1"#)
                 .bind(proposal_id)

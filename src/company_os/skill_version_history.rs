@@ -8,7 +8,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use sqlx::{PgPool, types::Json as SqlxJson};
+use sqlx::{types::Json as SqlxJson, PgPool};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Serialize, sqlx::FromRow)]
@@ -220,12 +220,10 @@ mod tests {
         let skill_id = skill(&pool, first, "body").await;
         let versions = list_versions(&pool, first, skill_id).await.unwrap();
         assert_eq!(versions[0].body.as_deref(), Some("# v1"));
-        assert!(
-            list_versions(&pool, second, skill_id)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(list_versions(&pool, second, skill_id)
+            .await
+            .unwrap()
+            .is_empty());
         let error = sqlx::query("UPDATE company_skill_bodies SET body=body WHERE company_id=$1")
             .bind(first)
             .execute(&pool)

@@ -31,6 +31,7 @@ pub mod gateway;
 pub mod optimization;
 pub mod pack;
 pub mod prepared_knowledge;
+pub mod surface;
 pub mod tasks;
 
 pub use company_op::*;

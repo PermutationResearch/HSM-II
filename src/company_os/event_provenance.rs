@@ -16,11 +16,11 @@
 //! leak one request's identity into another transaction.
 
 use axum::{
-    Json,
     http::StatusCode,
     http::{HeaderMap, HeaderValue},
+    Json,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 

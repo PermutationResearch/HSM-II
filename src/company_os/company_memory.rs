@@ -1,17 +1,17 @@
 //! Company-scoped shared memory pool (`company_memory_entries`) and HTTP API.
 
 use axum::{
-    Json, Router,
     body::Body,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{header, HeaderMap, StatusCode},
     response::Response,
     routing::{delete, get, post},
+    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use sqlx::{PgPool, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, PgPool};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -19,13 +19,13 @@ use crate::console::ConsoleState;
 use super::adaptive_retrieval::RetrievalIntent;
 use super::company_memory_hybrid as hybrid;
 use super::memory_retrieval::{
-    RetrievalPath, RetrievalSurface, artifact_type_from_tags, context_key_from_tags,
-    normalize_artifact_type,
+    artifact_type_from_tags, context_key_from_tags, normalize_artifact_type, RetrievalPath,
+    RetrievalSurface,
 };
 use super::memory_summaries::derive_summary_l0_l1;
 use super::no_db;
 use super::task_note_fence::{
-    MemoryProvenance, UNTRUSTED_MEMORY_PREAMBLE, render_untrusted_memory,
+    render_untrusted_memory, MemoryProvenance, UNTRUSTED_MEMORY_PREAMBLE,
 };
 use super::work_package_governance::{
     delegation_enforced_tx, governance_context_tx, redact_secret_text, redact_value,
@@ -2020,11 +2020,9 @@ mod delegation_posture_tests {
 
         let mut tx = pool.begin().await.unwrap();
         let scoped = json!({ "delegation": { "mode": "scoped" } });
-        assert!(
-            enforce_memory_delegation_tx(&mut tx, company_id, &scoped)
-                .await
-                .is_ok()
-        );
+        assert!(enforce_memory_delegation_tx(&mut tx, company_id, &scoped)
+            .await
+            .is_ok());
         tx.rollback().await.unwrap();
     }
 }
@@ -2596,12 +2594,10 @@ mod shared_memory_fallback_tests {
         .await
         .expect("seed future row");
 
-        assert!(
-            fetch_shared_memory_addon(&pool, company_id)
-                .await
-                .expect("fetch empty fallback")
-                .is_empty()
-        );
+        assert!(fetch_shared_memory_addon(&pool, company_id)
+            .await
+            .expect("fetch empty fallback")
+            .is_empty());
     }
 }
 

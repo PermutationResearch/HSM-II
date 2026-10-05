@@ -21,15 +21,15 @@
 //! database triggers (migration 20261001080000), which also journals it.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, put},
+    Json, Router,
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
-use sqlx::{Postgres, Row, Transaction, postgres::PgRow, types::Json as SqlxJson};
+use serde_json::{json, Map, Value};
+use sqlx::{postgres::PgRow, types::Json as SqlxJson, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -614,7 +614,7 @@ async fn put_external_record(
                             write.kind, write.source_system, write.external_ref
                         ),
                         refusal.0,
-                        &refusal.1.0,
+                        &refusal.1 .0,
                     )
                     .await;
                 }
@@ -882,7 +882,7 @@ async fn begin_read<'a>(
             SUBJECT_TYPE,
             company_id.to_string(),
             refusal.0,
-            &refusal.1.0,
+            &refusal.1 .0,
         )
         .await;
         return Err(refusal);
@@ -1173,7 +1173,7 @@ mod tests {
             deleted: false,
         };
         let code = |result: Result<ExternalRecordWrite, ApiError>| {
-            result.expect_err("refused").1.0["error"]
+            result.expect_err("refused").1 .0["error"]
                 .as_str()
                 .unwrap_or_default()
                 .to_string()

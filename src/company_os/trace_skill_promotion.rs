@@ -5,13 +5,13 @@
 //! through the existing company_skills catalog read by worker context.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
@@ -21,8 +21,8 @@ use crate::console::ConsoleState;
 use super::{
     no_db,
     work_package_governance::{
-        SCOPE_TRACE_PROMOTION, delegation_enforced_tx, governance_context_tx, redact_secret_text,
-        redact_value, resolve_principal_tx, with_governance,
+        delegation_enforced_tx, governance_context_tx, redact_secret_text, redact_value,
+        resolve_principal_tx, with_governance, SCOPE_TRACE_PROMOTION,
     },
 };
 
@@ -2697,8 +2697,13 @@ mod governance_adoption_tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(error.0, StatusCode::CONFLICT, "refusal body: {}", error.1.0);
-        assert_eq!(error.1.0["error"], json!("re-run required before approve"));
+        assert_eq!(
+            error.0,
+            StatusCode::CONFLICT,
+            "refusal body: {}",
+            error.1 .0
+        );
+        assert_eq!(error.1 .0["error"], json!("re-run required before approve"));
 
         let approve = |regression_eval_run_id| VerifyTraceSkillPromotionBody {
             decision: "approve".into(),
@@ -2746,7 +2751,7 @@ mod governance_adoption_tests {
         .await
         .unwrap_err();
         assert_eq!(
-            missing_snapshot.1.0["code"],
+            missing_snapshot.1 .0["code"],
             json!("trace_rerun_exact_binding_required")
         );
         let refusal_count: i64 = sqlx::query_scalar(
@@ -2775,7 +2780,7 @@ mod governance_adoption_tests {
         .await
         .unwrap_err();
         assert_eq!(
-            one_evidence.1.0["code"],
+            one_evidence.1 .0["code"],
             json!("trace_skill_distinct_task_evidence_required")
         );
 
@@ -2819,11 +2824,11 @@ mod governance_adoption_tests {
         .await
         .unwrap_err();
         assert_eq!(
-            wrong_revision_evidence.1.0["code"],
+            wrong_revision_evidence.1 .0["code"],
             json!("trace_skill_distinct_task_evidence_required")
         );
         assert_eq!(
-            wrong_revision_evidence.1.0["observed_task_count"],
+            wrong_revision_evidence.1 .0["observed_task_count"],
             json!(1),
             "matching proposal text must not launder traces that observed a different revision"
         );
@@ -2844,7 +2849,7 @@ mod governance_adoption_tests {
         .await
         .unwrap_err();
         assert_eq!(
-            eval_required.1.0["code"],
+            eval_required.1 .0["code"],
             json!("trace_skill_regression_eval_required")
         );
 
@@ -2869,7 +2874,7 @@ mod governance_adoption_tests {
         .await
         .unwrap_err();
         assert_eq!(
-            unattributed.1.0["code"],
+            unattributed.1 .0["code"],
             json!("trace_skill_regression_eval_not_attributable")
         );
 
@@ -2891,7 +2896,7 @@ mod governance_adoption_tests {
         .await
         .unwrap_err();
         assert_eq!(
-            wrong_revision.1.0["code"],
+            wrong_revision.1 .0["code"],
             json!("trace_skill_regression_eval_not_attributable")
         );
         sqlx::query(

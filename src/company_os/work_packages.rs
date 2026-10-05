@@ -4,7 +4,7 @@
 //! files, validate their contracts, and emit Beads/receipt-shaped artifacts that
 //! a scheduler or API route can persist later.
 
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -1111,12 +1111,10 @@ Only act when source evidence is clear.
     fn daemon_wake_creates_bead_receipt() {
         let out = daemon_wake_receipt(DAEMON, "memory", Some("c1"), json!({"kind":"test"}), true);
         assert_eq!(out["ok"], true);
-        assert!(
-            out["bead"]["bead_id"]
-                .as_str()
-                .unwrap()
-                .starts_with("daemon-wake-")
-        );
+        assert!(out["bead"]["bead_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("daemon-wake-"));
     }
 
     #[test]
@@ -1147,12 +1145,10 @@ Only act when source evidence is clear.
         assert_eq!(out["prompt_deltas"].as_array().unwrap().len(), 0);
         assert_eq!(out["skill_candidates"].as_array().unwrap().len(), 0);
         assert_eq!(out["eval_cases"].as_array().unwrap().len(), 0);
-        assert!(
-            out["report_id"]
-                .as_str()
-                .unwrap()
-                .starts_with("halo-report-")
-        );
+        assert!(out["report_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("halo-report-"));
     }
 
     #[test]
@@ -1178,16 +1174,12 @@ Only act when source evidence is clear.
             .find(|d| d["kind"] == "failure_signal")
             .expect("structured failure diagnosis");
         let evidence = failure["evidence"].as_array().unwrap();
-        assert!(
-            evidence
-                .iter()
-                .any(|e| e["kind"] == "nonzero_exit" && e["path"] == "steps[0].exit_code")
-        );
-        assert!(
-            evidence
-                .iter()
-                .any(|e| e["kind"] == "failed_status" && e["path"] == "steps[0].status")
-        );
+        assert!(evidence
+            .iter()
+            .any(|e| e["kind"] == "nonzero_exit" && e["path"] == "steps[0].exit_code"));
+        assert!(evidence
+            .iter()
+            .any(|e| e["kind"] == "failed_status" && e["path"] == "steps[0].status"));
     }
 
     #[test]

@@ -6,9 +6,9 @@
 //! 3. Decision-affecting actions append `governance_events` (Postgres audit chain).
 //! 4. Promotion only when metrics improve; regressions auto-revert (see `run_auto_revert_checks`).
 
-use axum::Json;
 use axum::http::StatusCode;
-use serde_json::{Value, json};
+use axum::Json;
+use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
@@ -516,15 +516,13 @@ mod tests {
             "promote": true,
             "verified_by": "reviewer-b"
         });
-        assert!(
-            validate_ship_artifact_meta(
-                &mut ok,
-                Some(&verifier),
-                Some("worker-a"),
-                Some(Uuid::from_u128(1))
-            )
-            .is_ok()
-        );
+        assert!(validate_ship_artifact_meta(
+            &mut ok,
+            Some(&verifier),
+            Some("worker-a"),
+            Some(Uuid::from_u128(1))
+        )
+        .is_ok());
         assert_eq!(ok["verified_by"], "reviewer-b");
         std::env::remove_var("HSM_PROMOTION_GATES_STRICT");
     }
@@ -546,15 +544,13 @@ mod tests {
             "promote": true,
             "verified_by": "operator"
         });
-        assert!(
-            validate_ship_artifact_meta(
-                &mut artifact,
-                Some(&verifier),
-                Some("worker-a"),
-                Some(Uuid::from_u128(1))
-            )
-            .is_err()
-        );
+        assert!(validate_ship_artifact_meta(
+            &mut artifact,
+            Some(&verifier),
+            Some("worker-a"),
+            Some(Uuid::from_u128(1))
+        )
+        .is_err());
         std::env::set_var("HSM_PROMOTION_GATES_STRICT", "0");
         assert!(
             validate_ship_artifact_meta(
@@ -593,10 +589,14 @@ mod tests {
         let candidate = json!({ "score": 0.6, "source_run_id": "r1" });
         let unbounded = BoundVerdict::Unbounded;
         let metrics_fail = json!({ "retest_passed": false });
-        assert!(
-            require_promotion_evidence(&baseline, &candidate, &metrics_fail, &gate, &unbounded)
-                .is_err()
-        );
+        assert!(require_promotion_evidence(
+            &baseline,
+            &candidate,
+            &metrics_fail,
+            &gate,
+            &unbounded
+        )
+        .is_err());
         let metrics_ok = json!({
             "retest_passed": true,
             "trace_id": "t1",
@@ -630,7 +630,7 @@ mod tests {
         };
         let error = require_activation_evidence(PromotionDomain::RuntimePolicy, &evidence)
             .expect_err("activation must remain gated when local diagnostics are relaxed");
-        assert_eq!(error.1.0["error"], "separate_verifier_required");
+        assert_eq!(error.1 .0["error"], "separate_verifier_required");
         std::env::remove_var("HSM_PROMOTION_GATES_STRICT");
     }
 
@@ -658,14 +658,14 @@ mod tests {
             require_activation_evidence(PromotionDomain::RuntimePolicy, &evidence)
                 .expect_err("runtime policy requires a canary")
                 .1
-                .0["error"],
+                 .0["error"],
             "promotion_canary_required"
         );
         assert_eq!(
             require_activation_evidence(PromotionDomain::Selector, &evidence)
                 .expect_err("runtime selectors require a canary")
                 .1
-                .0["error"],
+                 .0["error"],
             "promotion_canary_required"
         );
     }
@@ -697,7 +697,7 @@ mod tests {
         };
         let err = require_promotion_evidence(&baseline, &candidate, &metrics, &gate, &below)
             .expect_err("must refuse a candidate below the demonstrated floor");
-        assert_eq!(err.1.0["error"], "promotion_quality_ratchet");
+        assert_eq!(err.1 .0["error"], "promotion_quality_ratchet");
 
         // An eval-pack edit leaves no comparable bound. That is missing
         // evidence, not a clean slate, so it must not promote either.

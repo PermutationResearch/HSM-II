@@ -370,7 +370,10 @@ if (( readiness_mode == 0 && readiness_batch_mode == 0 )); then
     || fail 'server grant host model binding provider does not match the selected provider'
   [[ "$binding_model" == "$model" && "$binding_effective_model" == "$model" ]] \
     || fail 'server grant host model binding model contradicts the selected model'
-  if [[ "$protocol" == 'tui' ]]; then
+  # The OMP TUI's MCP sidecar carries the same host-selected binding as its
+  # parent terminal run, although this broker invocation uses protocol=mcp.
+  if [[ "$protocol" == 'tui' \
+    || ( "$protocol" == 'mcp' && "$binding_source" == 'terminal_selected' ) ]]; then
     [[ "$binding_source" == 'terminal_selected' && "$binding_authority" == 'companyos_terminal' ]] \
       || fail 'server grant host model binding authority is not terminal-selected'
   else

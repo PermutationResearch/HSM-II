@@ -1,8 +1,8 @@
 //! Typed, authenticated, shadow-only adapter for reputation-api.
 
-use reqwest::{Client, redirect::Policy as RedirectPolicy};
+use reqwest::{redirect::Policy as RedirectPolicy, Client};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::{fmt, time::Duration};
 use uuid::Uuid;

@@ -4,7 +4,7 @@
 //! production task surface readable while preserving private helper access.
 
 use super::*;
-use axum::body::{Body, to_bytes};
+use axum::body::{to_bytes, Body};
 use axum::http::{Method, Request};
 use chrono::DateTime;
 use tower::ServiceExt;
@@ -792,11 +792,9 @@ async fn task_create_context_and_spawn_require_tasks_delegation(pool: PgPool) {
     sqlx::query("UPDATE companies SET metadata=jsonb_set(metadata,'{work_package_policy}',COALESCE(metadata->'work_package_policy','{}'::jsonb) || jsonb_build_object('enforce_delegation',true),true) WHERE id=$1")
         .bind(company_id).execute(&pool).await.unwrap();
     let mut policy_tx = pool.begin().await.unwrap();
-    assert!(
-        delegation_enforced_tx(&mut policy_tx, company_id)
-            .await
-            .unwrap()
-    );
+    assert!(delegation_enforced_tx(&mut policy_tx, company_id)
+        .await
+        .unwrap());
     policy_tx.rollback().await.unwrap();
     let owner_id = sqlx::query_scalar::<_, Uuid>("INSERT INTO company_agents (company_id,name,role) VALUES ($1,'owner','owner') RETURNING id")
         .bind(company_id).fetch_one(&pool).await.unwrap();
@@ -1052,7 +1050,7 @@ async fn harness_constitution_spawned_subagent_cannot_delegate(pool: PgPool) {
     .await
     .expect_err("subagent must not spawn another subagent");
     assert_eq!(refusal.0, StatusCode::CONFLICT);
-    assert_eq!(refusal.1.0["code"], "nested_subagent_spawn_forbidden");
+    assert_eq!(refusal.1 .0["code"], "nested_subagent_spawn_forbidden");
 
     let create_request = Request::builder()
         .method(Method::POST)
@@ -1346,7 +1344,7 @@ async fn checkout_refuses_unfinished_dependency_and_records_reason(pool: PgPool)
     .await
     .unwrap_err();
     assert_eq!(refused.0, StatusCode::CONFLICT);
-    assert_eq!(refused.1.0["reason"], "dependency_blocked");
+    assert_eq!(refused.1 .0["reason"], "dependency_blocked");
     let task_state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
         .bind(task_id)
         .fetch_one(&pool)
@@ -1502,7 +1500,7 @@ async fn duplicate_task_decision_does_not_mutate_task(pool: PgPool) {
         duplicate_error.0,
         StatusCode::CONFLICT,
         "duplicate decision refusal: {}",
-        duplicate_error.1.0
+        duplicate_error.1 .0
     );
     let stored: (String, Option<String>) =
         sqlx::query_as("SELECT state, status_reason FROM tasks WHERE id=$1 AND company_id=$2")
@@ -1734,7 +1732,7 @@ async fn human_decision_cannot_release_a_dependency_blocked_task(pool: PgPool) {
     .await
     .unwrap_err();
     assert_eq!(denied.0, StatusCode::CONFLICT);
-    assert_eq!(denied.1.0["reason"], "dependency_blocked");
+    assert_eq!(denied.1 .0["reason"], "dependency_blocked");
     let state_and_gate: (String, bool) =
         sqlx::query_as("SELECT state,requires_human FROM tasks WHERE id=$1")
             .bind(task_id)
@@ -1987,8 +1985,8 @@ async fn projection_state_patch_is_snapshot_cas_revisioned_and_atomic(pool: PgPo
     .await
     .expect_err("stale snapshot must not mutate task state");
     assert_eq!(stale.0, StatusCode::CONFLICT);
-    assert_eq!(stale.1.0["code"], "task_state_snapshot_stale");
-    assert_eq!(stale.1.0["current_version"], 1);
+    assert_eq!(stale.1 .0["code"], "task_state_snapshot_stale");
+    assert_eq!(stale.1 .0["current_version"], 1);
 
     let revision = "git:0123456789abcdef0123456789abcdef01234567;bead:2026-07-30T12:00:00Z";
     let fresh = patch_task_state(
@@ -2026,8 +2024,8 @@ async fn projection_state_patch_is_snapshot_cas_revisioned_and_atomic(pool: PgPo
     .await
     .expect_err("a stale event-log version must not mutate task state");
     assert_eq!(stale_version.0, StatusCode::CONFLICT);
-    assert_eq!(stale_version.1.0["code"], "task_state_version_stale");
-    assert_eq!(stale_version.1.0["current_version"], 2);
+    assert_eq!(stale_version.1 .0["code"], "task_state_version_stale");
+    assert_eq!(stale_version.1 .0["current_version"], 2);
 
     let receipt_payload: SqlxJson<Value> = sqlx::query_scalar(
         r#"SELECT payload FROM governance_events
@@ -2168,7 +2166,7 @@ async fn exact_terminal_state_patch_replays_without_duplicate_evidence(pool: PgP
     .await
     .unwrap_err();
     assert_eq!(conflict.0, StatusCode::CONFLICT);
-    assert_eq!(conflict.1.0["current_state"], "done");
+    assert_eq!(conflict.1 .0["current_state"], "done");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -2204,7 +2202,7 @@ async fn linked_direct_terminal_refuses_and_named_break_glass_is_receipted(pool:
     .await
     .unwrap_err();
     assert_eq!(refused.0, StatusCode::CONFLICT);
-    assert_eq!(refused.1.0["code"], "external_close_unsettled");
+    assert_eq!(refused.1 .0["code"], "external_close_unsettled");
 
     let run_id: Uuid = sqlx::query_scalar(
         "INSERT INTO agent_runs(company_id,task_id,status,external_system) VALUES($1,$2,'settlement_pending','test') RETURNING id",
@@ -2452,7 +2450,7 @@ async fn spawn_rule_redacts_contracts_before_storage_and_projection(pool: PgPool
     .await
     .expect("spawn rule created")
     .1
-    .0;
+     .0;
     assert!(!created.to_string().contains(secret));
     let stored: SqlxJson<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('handoff',handoff_contract,'review',review_contract,'title',title_pattern) FROM task_spawn_rules WHERE company_id=$1",
@@ -2880,11 +2878,11 @@ async fn create_task_refuses_an_owner_persona_above_the_caller(pool: PgPool) {
     )
     .await
     .expect_err("a builder must not open a task owned by its manager");
-    assert_eq!(refusal.0, StatusCode::FORBIDDEN, "body: {}", refusal.1.0);
+    assert_eq!(refusal.0, StatusCode::FORBIDDEN, "body: {}", refusal.1 .0);
     assert_eq!(
-        refusal.1.0["field"], "owner_persona",
+        refusal.1 .0["field"], "owner_persona",
         "body: {}",
-        refusal.1.0
+        refusal.1 .0
     );
 
     let downward: CreateTaskBody = serde_json::from_value(json!({

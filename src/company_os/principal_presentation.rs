@@ -21,18 +21,18 @@
 pub(crate) mod scope;
 
 use axum::{
-    Json,
     extract::{Request, State},
     http::{HeaderMap, Method, StatusCode},
     middleware::Next,
     response::Response,
+    Json,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
-use scope::{ReadScope, Refusal, classify};
+use scope::{classify, ReadScope, Refusal};
 
 fn header_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers

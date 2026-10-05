@@ -40,11 +40,11 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::tools::file_revision::{PublicationGuard, RevisionError, require_revision};
-use anyhow::{Context, Result, anyhow};
+use crate::tools::file_revision::{require_revision, PublicationGuard, RevisionError};
+use anyhow::{anyhow, Context, Result};
 use hsm_hashline::{
-    AnchorRef, ChangedFileProof, EditOp, EditPolicy, EditRequest, Snapshot, SnapshotPolicy,
-    apply_edit, take_snapshot,
+    apply_edit, take_snapshot, AnchorRef, ChangedFileProof, EditOp, EditPolicy, EditRequest,
+    Snapshot, SnapshotPolicy,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -53,7 +53,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::agent_file_leases::{
-    AcquireOutcome, AcquireRequest, Lease, LeaseMode, acquire, active_lease, release,
+    acquire, active_lease, release, AcquireOutcome, AcquireRequest, Lease, LeaseMode,
 };
 
 /// Resolves `rel` under `root` with containment: the final canonical path
@@ -1026,7 +1026,7 @@ mod tests {
     use hsm_hashline::{AnchorRef, EditOp};
 
     use super::*;
-    use crate::company_os::agent_file_leases::{AcquireOutcome, AcquireRequest, acquire, release};
+    use crate::company_os::agent_file_leases::{acquire, release, AcquireOutcome, AcquireRequest};
 
     async fn lease_for(
         pool: &PgPool,
@@ -1132,11 +1132,9 @@ mod tests {
             "fn a() {}\nfn b_new() { real(); }\n"
         );
         assert_eq!(proof.old_file_digest, snapshot.file_digest);
-        assert!(
-            receipts(&pool, company_id)
-                .await
-                .contains(&"edit_publish".to_owned())
-        );
+        assert!(receipts(&pool, company_id)
+            .await
+            .contains(&"edit_publish".to_owned()));
         release(&pool, company_id, &lease.fence).await.unwrap();
     }
 
@@ -1164,11 +1162,9 @@ mod tests {
             "ONE\ntwo\n",
             "refused edit must leave the published file untouched"
         );
-        assert!(
-            receipts(&pool, company_id)
-                .await
-                .contains(&"edit_refused".to_owned())
-        );
+        assert!(receipts(&pool, company_id)
+            .await
+            .contains(&"edit_refused".to_owned()));
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1208,11 +1204,9 @@ mod tests {
         let write = edit_from(&snapshot, 1, "sneaky write");
         let outcome = apply_hashline_edit(&pool, root.path(), company_id, "reader-1", &write).await;
         assert!(outcome.is_err());
-        assert!(
-            receipts(&pool, company_id)
-                .await
-                .contains(&"edit_refused".to_owned())
-        );
+        assert!(receipts(&pool, company_id)
+            .await
+            .contains(&"edit_refused".to_owned()));
     }
 
     /// Acceptance: lease expiry/revocation must stop an in-flight editor. A
@@ -1247,11 +1241,9 @@ mod tests {
             "before\n",
             "refused edit must leave the file byte-identical"
         );
-        assert!(
-            receipts(&pool, company_id)
-                .await
-                .contains(&"edit_refused".to_owned())
-        );
+        assert!(receipts(&pool, company_id)
+            .await
+            .contains(&"edit_refused".to_owned()));
     }
 
     /// Acceptance: crash boundary. The publish is a same-directory temp +
@@ -1374,11 +1366,9 @@ mod tests {
         );
         // The write is receipted through the hashline governance projection —
         // evidence a raw fs::write never produced.
-        assert!(
-            governance_actions(&pool, company_id)
-                .await
-                .contains(&"hashline_edit_publish".to_owned())
-        );
+        assert!(governance_actions(&pool, company_id)
+            .await
+            .contains(&"hashline_edit_publish".to_owned()));
         // The short-lived lease is released, so the path is immediately editable.
         assert_eq!(active_lease_count(&pool, company_id, "src/new.rs").await, 0);
     }
@@ -1439,11 +1429,9 @@ mod tests {
             "let x = 1;\nlet y = 42;\n"
         );
         assert_eq!(proof.ops_applied, 1);
-        assert!(
-            receipts(&pool, company_id)
-                .await
-                .contains(&"edit_publish".to_owned())
-        );
+        assert!(receipts(&pool, company_id)
+            .await
+            .contains(&"edit_publish".to_owned()));
         assert_eq!(active_lease_count(&pool, company_id, "m.rs").await, 0);
     }
 
@@ -1472,11 +1460,9 @@ mod tests {
             "let x = 1;\n",
             "a refused edit must leave the file byte-identical"
         );
-        assert!(
-            receipts(&pool, company_id)
-                .await
-                .contains(&"edit_refused".to_owned())
-        );
+        assert!(receipts(&pool, company_id)
+            .await
+            .contains(&"edit_refused".to_owned()));
         // Even a refused edit releases its lease.
         assert_eq!(active_lease_count(&pool, company_id, "m.rs").await, 0);
     }

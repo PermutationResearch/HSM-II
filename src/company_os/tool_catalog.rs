@@ -1,11 +1,11 @@
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -161,8 +161,8 @@ pub(crate) async fn require_governed_principal(
                 tracing::warn!(%company_id, %error, "governed principal refusal rollback failed");
             }
             if refusal.0.is_client_error() {
-                let actor = refusal.1.0["actor"].as_str().unwrap_or("unknown");
-                let reason_code = refusal.1.0["code"]
+                let actor = refusal.1 .0["actor"].as_str().unwrap_or("unknown");
+                let reason_code = refusal.1 .0["code"]
                     .as_str()
                     .unwrap_or("governed_principal_required");
                 let write = sqlx::query(
@@ -358,6 +358,11 @@ pub(crate) async fn require_governed_principal_read_only_tx(
     Ok((principal, governance))
 }
 
+/// Default family for governed receipts whose producer has not yet migrated to
+/// an explicit family. The unified timeline's `family` dimension is now written
+/// here instead of derived from `action` at read time.
+const RECEIPT_FAMILY_DEFAULT: &str = "governance";
+
 pub(crate) async fn record_governed_receipt_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     company_id: Uuid,
@@ -392,9 +397,10 @@ pub(crate) async fn record_governed_receipt_returning_id_tx(
     payload: Value,
     governance: &Value,
 ) -> Result<Uuid, (StatusCode, Json<Value>)> {
-    let receipt_id = sqlx::query_scalar("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin) VALUES($1,$2,$3,$4,$5,$6,'system') RETURNING id")
+    let receipt_id = sqlx::query_scalar("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin,family) VALUES($1,$2,$3,$4,$5,$6,'system',$7) RETURNING id")
         .bind(company_id).bind(actor).bind(action).bind(subject_type).bind(subject_id)
         .bind(SqlxJson(super::work_package_governance::with_governance(payload, governance)))
+        .bind(RECEIPT_FAMILY_DEFAULT)
         .fetch_one(&mut **tx).await.map_err(|e| db_err("tool governance receipt", e))?;
     Ok(receipt_id)
 }
@@ -445,9 +451,10 @@ pub(crate) async fn record_governed_receipt_idempotent_tx(
         }
         return Ok(receipt_id);
     }
-    sqlx::query_scalar("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin) VALUES($1,$2,$3,$4,$5,$6,'system') RETURNING id")
+    sqlx::query_scalar("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin,family) VALUES($1,$2,$3,$4,$5,$6,'system',$7) RETURNING id")
         .bind(company_id).bind(actor).bind(action).bind(subject_type).bind(subject_id)
         .bind(SqlxJson(payload))
+        .bind(RECEIPT_FAMILY_DEFAULT)
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| db_err("idempotent governance receipt", error))
@@ -1406,12 +1413,10 @@ async fn describe_tool(
         )
         .await
         .map_err(|error| db_err("describe tool account choices", error))?;
-        schema["properties"]["account_id"]["oneOf"] = json!(
-            choices
-                .into_iter()
-                .map(|(id, label)| json!({"const":id,"title":label}))
-                .collect::<Vec<_>>()
-        );
+        schema["properties"]["account_id"]["oneOf"] = json!(choices
+            .into_iter()
+            .map(|(id, label)| json!({"const":id,"title":label}))
+            .collect::<Vec<_>>());
     }
     tx.commit()
         .await
@@ -2587,13 +2592,11 @@ mod tests {
         let (status, Json(error)) = normalize_supported_tool_source_kind(" GraphQL ").unwrap_err();
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(error["code"], "graphql_runtime_unsupported");
-        assert!(
-            !error["supported_kinds"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|kind| kind == "graphql")
-        );
+        assert!(!error["supported_kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|kind| kind == "graphql"));
     }
 
     #[test]
@@ -2717,7 +2720,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.0, StatusCode::FORBIDDEN);
         assert!(
-            error.1.0["error"]
+            error.1 .0["error"]
                 .as_str()
                 .unwrap_or_default()
                 .contains("delegation required"),
@@ -2767,9 +2770,9 @@ mod tests {
                 .await
                 .unwrap_err();
         assert_eq!(error.0, StatusCode::FORBIDDEN);
-        assert_eq!(error.1.0["code"], "delegation_required");
+        assert_eq!(error.1 .0["code"], "delegation_required");
         assert!(
-            error.1.0["error"]
+            error.1 .0["error"]
                 .as_str()
                 .unwrap_or_default()
                 .contains("delegation required"),
@@ -3001,9 +3004,9 @@ mod tests {
             "{:?}",
             pending.1
         );
-        assert_eq!(pending.1.0["code"], "external_effect_approval_required");
+        assert_eq!(pending.1 .0["code"], "external_effect_approval_required");
         assert_eq!(executions().await, 0, "no claim before a human decides");
-        let approval_key = pending.1.0["approval_key"].as_str().unwrap().to_string();
+        let approval_key = pending.1 .0["approval_key"].as_str().unwrap().to_string();
 
         let mut tx = pool.begin().await.unwrap();
         super::super::tool_call_approvals::decide_tool_call_approval_tx(
@@ -3453,7 +3456,7 @@ mod tests {
         .expect_err("a model-backed admin carries no approval-resume authority");
         assert_eq!(error.0, StatusCode::FORBIDDEN);
         assert_eq!(
-            error.1.0["error"],
+            error.1 .0["error"],
             "approval resume requires an authenticated owner or admin"
         );
 
@@ -3558,11 +3561,9 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(audit_args.0["note"], "[redacted]");
-        assert!(
-            escrow
-                .as_deref()
-                .is_some_and(|value| value.starts_with("enc:v2:"))
-        );
+        assert!(escrow
+            .as_deref()
+            .is_some_and(|value| value.starts_with("enc:v2:")));
         assert!(!escrow.unwrap().contains("paused_operand_secret"));
 
         let _ = resume_execution(

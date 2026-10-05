@@ -7,14 +7,14 @@
 //! `task_events`.
 
 use async_trait::async_trait;
-use futures::future::{BoxFuture, join_all};
+use futures::future::{join_all, BoxFuture};
 use hsm_api_contract::{
-    CompanyOp, CompanyOpReceipt, ExecutablePlanNode, ExecutablePlanV1, PlanEvaluationLimits,
+    canonical_input_digest, canonical_json_bytes, evaluate_plan_expression, CompanyOp,
+    CompanyOpReceipt, ExecutablePlanNode, ExecutablePlanV1, PlanEvaluationLimits,
     PlanEvidenceArtifactKind, PlanStepEffectRef, PlanStepEvidenceV1, WorkspacePublishSemantics,
-    canonical_input_digest, canonical_json_bytes, evaluate_plan_expression,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,11 +22,12 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 use super::execution_log::{
-    self, EXECUTABLE_PLAN_STEP_EVIDENCE_EVENT, EXECUTABLE_PLAN_STEP_RESULT_EVENT,
-    EXECUTABLE_PLAN_SUSPENDED_EVENT, EXECUTABLE_PLAN_TERMINAL_EVENT, ExecutablePlanCheckpointV1,
+    self, ExecutablePlanCheckpointV1, EXECUTABLE_PLAN_STEP_EVIDENCE_EVENT,
+    EXECUTABLE_PLAN_STEP_RESULT_EVENT, EXECUTABLE_PLAN_SUSPENDED_EVENT,
+    EXECUTABLE_PLAN_TERMINAL_EVENT,
 };
 use super::workspace_effect::{
-    WorkspaceEffect, WorkspaceEffectAuthority, WorkspaceEffectReceipt, execute_workspace_effect,
+    execute_workspace_effect, WorkspaceEffect, WorkspaceEffectAuthority, WorkspaceEffectReceipt,
 };
 use super::workspace_publish_journal::{
     self, WorkspacePublishJournalIdentityV1, WorkspacePublishJournalTerminalStatus,
@@ -2806,21 +2807,17 @@ mod tests {
         .expect("durable terminal event");
         assert_eq!(terminal.0["status"], "failed");
         assert_eq!(terminal.0["workspacePublish"]["mode"], "explicitly_partial");
-        assert!(
-            terminal.0["output"]["error"]
-                .as_str()
-                .is_some_and(|message| message.contains("missing_key"))
-        );
+        assert!(terminal.0["output"]["error"]
+            .as_str()
+            .is_some_and(|message| message.contains("missing_key")));
         let settled_key = InvocationPath::root()
             .parallel_branch("fanout", 0)
             .key_for("settled-branch");
-        assert!(
-            terminal.0["completedNodeIds"]
-                .as_array()
-                .is_some_and(|ids| ids
-                    .iter()
-                    .any(|id| id.as_str() == Some(settled_key.as_str())))
-        );
+        assert!(terminal.0["completedNodeIds"]
+            .as_array()
+            .is_some_and(|ids| ids
+                .iter()
+                .any(|id| id.as_str() == Some(settled_key.as_str()))));
         let step_run_id: String = sqlx::query_scalar(
             "SELECT payload->>'runId' FROM task_events \
              WHERE company_id=$1 AND task_id=$2 AND event_type='executable_plan_step_result' \

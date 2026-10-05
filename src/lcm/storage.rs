@@ -3,21 +3,11 @@
 //! Provides persistence for the DAG structure and nodes.
 
 use super::{ContextDag, DagNode, NodeId};
-#[cfg(feature = "legacy-roodb")]
-use crate::database::RooDb;
 use async_trait::async_trait;
-#[cfg(feature = "legacy-roodb")]
-use chrono::Utc;
-#[cfg(feature = "legacy-roodb")]
-use mysql_async::prelude::*;
-#[cfg(feature = "legacy-roodb")]
-use mysql_async::Value;
 use regex::Regex;
 use serde_json;
 use std::collections::HashMap;
 use std::path::PathBuf;
-#[cfg(feature = "legacy-roodb")]
-use std::sync::Arc;
 
 /// Trait for LCM storage backends
 #[async_trait]
@@ -241,135 +231,3 @@ impl LcmStorage for MemoryStorage {
     }
 }
 
-/// RooDB-backed LCM storage.
-#[cfg(feature = "legacy-roodb")]
-pub struct RooStorage {
-    db: Arc<RooDb>,
-}
-
-#[cfg(feature = "legacy-roodb")]
-impl RooStorage {
-    pub fn new(db: Arc<RooDb>) -> Self {
-        Self { db }
-    }
-
-    pub async fn ensure_schema(&self) -> anyhow::Result<()> {
-        let mut conn = self.db.get_conn().await?;
-        conn.query_drop(
-            "CREATE TABLE IF NOT EXISTS lcm_nodes (
-                node_id VARCHAR(128) PRIMARY KEY,
-                created_at BIGINT NOT NULL,
-                node_data JSON NOT NULL
-            )",
-        )
-        .await?;
-        conn.query_drop(
-            "CREATE TABLE IF NOT EXISTS lcm_dag (
-                id TINYINT PRIMARY KEY,
-                dag_data JSON NOT NULL
-            )",
-        )
-        .await?;
-        Ok(())
-    }
-
-    fn node_created_at(node: &DagNode) -> i64 {
-        node.created_at.timestamp_millis()
-    }
-}
-
-#[cfg(feature = "legacy-roodb")]
-#[async_trait]
-impl LcmStorage for RooStorage {
-    async fn save_node(&self, node_id: &NodeId, node: &DagNode) -> anyhow::Result<()> {
-        let mut conn = self.db.get_conn().await?;
-        let payload = serde_json::to_string(node)?;
-        let created_at = Self::node_created_at(node);
-        conn.exec_drop(
-            "INSERT INTO lcm_nodes (node_id, created_at, node_data) VALUES (?, ?, ?)
-             ON DUPLICATE KEY UPDATE created_at = VALUES(created_at), node_data = VALUES(node_data)",
-            (node_id, created_at, payload)
-        ).await?;
-        Ok(())
-    }
-
-    async fn load_node(&self, node_id: &NodeId) -> anyhow::Result<Option<DagNode>> {
-        let mut conn = self.db.get_conn().await?;
-        let row: Option<String> = conn
-            .exec_first(
-                "SELECT node_data FROM lcm_nodes WHERE node_id = ?",
-                (node_id,),
-            )
-            .await?;
-        if let Some(json) = row {
-            let node: DagNode = serde_json::from_str(&json)?;
-            Ok(Some(node))
-        } else {
-            Ok(None)
-        }
-    }
-
-    async fn save_dag(&self, dag: &ContextDag) -> anyhow::Result<()> {
-        let mut conn = self.db.get_conn().await?;
-        let payload = serde_json::to_string(dag)?;
-        conn.exec_drop(
-            "INSERT INTO lcm_dag (id, dag_data) VALUES (1, ?)
-             ON DUPLICATE KEY UPDATE dag_data = VALUES(dag_data)",
-            (payload,),
-        )
-        .await?;
-        Ok(())
-    }
-
-    async fn load_dag(&self) -> anyhow::Result<Option<ContextDag>> {
-        let mut conn = self.db.get_conn().await?;
-        let row: Option<String> = conn
-            .exec_first("SELECT dag_data FROM lcm_dag WHERE id = 1", ())
-            .await?;
-        if let Some(json) = row {
-            let dag: ContextDag = serde_json::from_str(&json)?;
-            Ok(Some(dag))
-        } else {
-            Ok(None)
-        }
-    }
-
-    async fn search(&self, pattern: &str) -> anyhow::Result<Vec<(NodeId, DagNode)>> {
-        let mut conn = self.db.get_conn().await?;
-        let regex = Regex::new(pattern).ok();
-        let rows: Vec<Option<String>> = conn
-            .query("SELECT node_data FROM lcm_nodes")
-            .await?
-            .into_iter()
-            .map(mysql_value_to_string)
-            .collect();
-        let mut results = Vec::new();
-        for json in rows.into_iter().flatten() {
-            if let Ok(node) = serde_json::from_str::<DagNode>(&json) {
-                if regex.as_ref().is_none_or(|re| re.is_match(&json)) {
-                    results.push((node.id.clone(), node));
-                }
-            }
-        }
-        Ok(results)
-    }
-
-    async fn delete_older_than(&self, days: u32) -> anyhow::Result<usize> {
-        let mut conn = self.db.get_conn().await?;
-        let cutoff = Utc::now()
-            .checked_sub_signed(chrono::Duration::days(days as i64))
-            .map(|dt| dt.timestamp_millis())
-            .unwrap_or(0);
-        conn.exec_drop("DELETE FROM lcm_nodes WHERE created_at < ?", (cutoff,))
-            .await?;
-        Ok(conn.affected_rows() as usize)
-    }
-}
-
-#[cfg(feature = "legacy-roodb")]
-fn mysql_value_to_string(value: Value) -> Option<String> {
-    match value {
-        Value::Bytes(bytes) => Some(String::from_utf8_lossy(&bytes).to_string()),
-        _ => None,
-    }
-}

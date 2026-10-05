@@ -1,20 +1,20 @@
 //! Task CRUD, queue, checkout, spawn, and handoff HTTP handlers.
 
 use axum::{
-    Json, Router,
     body::Body,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{header, HeaderMap, StatusCode},
     response::Response,
     routing::{delete, get, patch, post},
+    Json, Router,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use sqlx::types::Json as SqlxJson;
 #[cfg(test)]
 use sqlx::PgPool;
-use sqlx::types::Json as SqlxJson;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
@@ -24,24 +24,24 @@ use crate::tools::security::validate_outbound_url;
 use super::adoption_packets::{ContextPacket, EvidencePacket, PacketPersistenceError};
 use super::agents;
 use super::flat_intake::{
-    TaskEnvelopeInput, append_flat_bead_capability_refs, flat_intake_artifacts,
+    append_flat_bead_capability_refs, flat_intake_artifacts, TaskEnvelopeInput,
 };
 use super::http_api::{emit_task_event, enforce_runtime_budget_stop};
 use super::http_goals::compute_goal_ancestry_tx;
 use super::http_governance::normalize_decision;
 use super::no_db;
-use super::reputation_v1::{ReputationSubject, query, record_event};
+use super::reputation_v1::{query, record_event, ReputationSubject};
 use super::separate_verifier;
 use super::work_package_governance::{
-    PRINCIPAL_TOKEN_HEADER, delegation_enforced_tx, governance_context_tx, hash_principal_token,
-    redact_secret_text, redact_text, redact_value, require_company_agent_principal_tx,
-    resolve_principal_tx, with_governance,
+    delegation_enforced_tx, governance_context_tx, hash_principal_token, redact_secret_text,
+    redact_text, redact_value, require_company_agent_principal_tx, resolve_principal_tx,
+    with_governance, PRINCIPAL_TOKEN_HEADER,
 };
 
 mod terminal_break_glass;
+use terminal_break_glass::post_task_terminal_break_glass;
 #[cfg(test)]
 use terminal_break_glass::TerminalBreakGlassBody;
-use terminal_break_glass::post_task_terminal_break_glass;
 
 const TASK_MUTATION_SCOPE: &str = "company_os:tasks";
 const TASK_ASSIGNMENT_SCOPE: &str = "company_os:assignments";
@@ -2444,7 +2444,7 @@ async fn create_task_inner(
                     "company",
                     company_id.to_string(),
                     refusal.0,
-                    &refusal.1.0,
+                    &refusal.1 .0,
                 )
                 .await;
             }
@@ -3416,7 +3416,7 @@ async fn post_task_decision(
     .await
     .map_err(task_db_err)?;
     let recovery_parent = task_identity.0.filter(|_| {
-        task_identity.1.0.as_array().is_some_and(|refs| {
+        task_identity.1 .0.as_array().is_some_and(|refs| {
             refs.iter().any(|reference| {
                 reference.get("kind").and_then(Value::as_str) == Some("replanner")
                     && reference.get("ref").and_then(Value::as_str)

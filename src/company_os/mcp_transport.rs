@@ -49,9 +49,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use hsm_agent_tools::mcp_config::{McpBuilder, McpServer, McpServerSet, McpTransport};
 use hsm_agent_tools::mcp_protocol::{
-    MCP_MAX_RESULT_BYTES, McpClientSession, McpPromptGetResult, McpPromptsPage,
-    McpResourceReadResult, McpResourcesPage, McpToolCallResult, McpToolsPage,
-    deferred_entries_for_page,
+    deferred_entries_for_page, McpClientSession, McpPromptGetResult, McpPromptsPage,
+    McpResourceReadResult, McpResourcesPage, McpToolCallResult, McpToolsPage, MCP_MAX_RESULT_BYTES,
 };
 use hsm_agent_tools::tool_search::DeferredToolEntry;
 use serde_json::{Map, Value};
@@ -1056,7 +1055,7 @@ mod tests {
     use super::*;
     use axum::routing::post;
     use hsm_agent_tools::mcp_config::{McpBuilder, McpServer};
-    use serde_json::{Map, Value, json};
+    use serde_json::{json, Map, Value};
     use std::net::SocketAddr;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
@@ -1080,11 +1079,9 @@ mod tests {
         let (entries, connection) = connect_stdio("fixture", &stdio_config(), VERSION)
             .await
             .expect("stdio connect");
-        assert!(
-            entries
-                .iter()
-                .any(|entry| entry.canonical_name == "mcp__fixture__echo")
-        );
+        assert!(entries
+            .iter()
+            .any(|entry| entry.canonical_name == "mcp__fixture__echo"));
 
         let mut arguments = Map::new();
         arguments.insert("message".into(), Value::String("hello".into()));
@@ -1344,11 +1341,9 @@ mod tests {
         let (entries, connection) = connect_http("httpfix", &config, VERSION)
             .await
             .expect("http connect");
-        assert!(
-            entries
-                .iter()
-                .any(|entry| entry.canonical_name == "mcp__httpfix__echo")
-        );
+        assert!(entries
+            .iter()
+            .any(|entry| entry.canonical_name == "mcp__httpfix__echo"));
 
         let mut arguments = Map::new();
         arguments.insert("message".into(), Value::String("hi".into()));
@@ -1357,21 +1352,17 @@ mod tests {
         assert_eq!(result.text, "http:hi");
 
         let state = state.lock().unwrap();
-        assert!(
-            state
-                .authorizations
-                .iter()
-                .all(|value| value == "Bearer secret-bearer")
-        );
+        assert!(state
+            .authorizations
+            .iter()
+            .all(|value| value == "Bearer secret-bearer"));
         assert!(state.tenants.iter().all(|value| value == "acme"));
         // The first request has no session; every later request must echo the
         // server-issued session id.
         assert_eq!(state.session_ids[0], None);
-        assert!(
-            state.session_ids[1..]
-                .iter()
-                .all(|value| value.as_deref() == Some("session-abc"))
-        );
+        assert!(state.session_ids[1..]
+            .iter()
+            .all(|value| value.as_deref() == Some("session-abc")));
         // Likewise, only requests after `initialize` carry the negotiated
         // protocol revision header.
         assert_eq!(state.protocol_versions[0], None);
@@ -1447,11 +1438,9 @@ mod tests {
             ]
         );
         assert_eq!(state.session_ids[0], None);
-        assert!(
-            state.session_ids[1..]
-                .iter()
-                .all(|value| value.as_deref() == Some("session-abc"))
-        );
+        assert!(state.session_ids[1..]
+            .iter()
+            .all(|value| value.as_deref() == Some("session-abc")));
     }
 
     // ------------------------------------------------------------------
