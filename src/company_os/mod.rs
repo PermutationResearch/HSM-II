@@ -270,6 +270,7 @@ pub(crate) mod observed_si_cycle;
 pub mod onboarding_contracts;
 mod outcome_quality;
 pub(crate) mod pack_registry;
+mod policy_rules;
 pub(crate) mod process_instances;
 pub mod workspace_effect;
 /// Provider-neutral pack discovery and governed context compilation.
