@@ -58,6 +58,9 @@ The same entrypoint owns the complete lifecycle: `--upgrade`, `--rollback`,
 source checkout the equivalent verbs are `./company-os install`, `upgrade`,
 `rollback`, `uninstall`, and `purge`.
 
+To have a coding agent run the install for you, hand it the
+[agent-assisted installation prompt](docs/QUICKSTART.md#agent-assisted-installation).
+
 Run `bash install.sh --help` for the option list; [docs/QUICKSTART.md](docs/QUICKSTART.md) documents every option and is contract-tested against that help output. To check a running install at any time:
 
 ```bash
