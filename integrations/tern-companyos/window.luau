@@ -174,32 +174,23 @@ local function ensure_status_sync()
 	tern.timer(0, sync_tick)
 end
 
-tern.chrome.status(function(_pane: StatusPaneInfo): { StatusSegment }?
-	local phase = status_cache.shown
-	if phase == "ready" then
-		return { { text = "Company OS", icon = "sparkle", command = "plugin.companyos.agentchat" } }
-	elseif phase == "error" then
-		return {
-			{
-				text = "Company OS not ready",
-				icon = "sparkle",
-				tone = "error",
-				command = "plugin.companyos.readiness-cockpit",
-			},
-		}
-	elseif phase == "stale" then
-		return {
-			{
-				text = "Company OS status stale",
-				icon = "sparkle",
-				tone = "muted",
-				command = "plugin.companyos.readiness-cockpit",
-			},
-		}
-	end
-	return {
+-- Built once at load so the 4 ms formatter only indexes a table: a pure
+-- formatter still overran that budget once while the machine was under load.
+local STATUS_SEGMENTS: { [string]: { StatusSegment } } = {
+	ready = { { text = "Company OS", icon = "sparkle", command = "plugin.companyos.agentchat" } },
+	error = {
+		{ text = "Company OS not ready", icon = "sparkle", tone = "error", command = "plugin.companyos.readiness-cockpit" },
+	},
+	stale = {
+		{ text = "Company OS status stale", icon = "sparkle", tone = "muted", command = "plugin.companyos.readiness-cockpit" },
+	},
+	checking = {
 		{ text = "Company OS …", icon = "sparkle", tone = "muted", command = "plugin.companyos.readiness-cockpit" },
-	}
+	},
+}
+
+tern.chrome.status(function(_pane: StatusPaneInfo): { StatusSegment }?
+	return STATUS_SEGMENTS[status_cache.shown]
 end)
 
 tern.on("window_start", function(_cx: WindowCx)

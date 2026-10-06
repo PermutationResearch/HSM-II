@@ -100,7 +100,11 @@ The host half runs `company-os status` when the plugin loads and then every
 plugin's key/value store. The cockpit's own readiness check stores its result
 too. The window half never runs the check: it only re-reads that small store
 every 5 seconds and on focus changes and finished commands, and the status
-formatter reads an in-memory copy with no IO, inside Tern's 4 ms chrome budget.
+formatter only looks up a segment built at load, with no IO. That keeps it far
+under Tern's 4 ms chrome budget in normal use, but not always under heavy
+memory pressure: if the formatter overruns, Tern hides the segment until the
+plugin reloads (`tern plugin reload`). The host keeps polling, and the cockpit
+still works.
 
 Process work stays out of the window half because it runs on Tern's UI thread.
 There, spawning the check from a timer went over the 50 ms hook budget when
