@@ -5,11 +5,11 @@
 // --apply: writes capture records to Company OS. Needs a Company OS principal
 // token with `company_os:tasks`, read from HSM_CRM_CAPTURE_TOKEN or --token-file.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
 import { captureDeals } from "../src/capture.mjs";
-import { assertLoopbackApi, createCompanyOsClient, syncCaptures } from "../src/company-os-client.mjs";
+import { assertLoopbackApi, companyMatches, createCompanyOsClient, parseEnvFile, syncCaptures } from "../src/company-os-client.mjs";
 import { readMailOpsMessages } from "../src/mailops-source.mjs";
 
 const { values } = parseArgs({
@@ -22,6 +22,8 @@ const { values } = parseArgs({
     api: { type: "string", default: "http://127.0.0.1:3847" },
     "company-id": { type: "string" },
     "token-file": { type: "string" },
+    "tenant-env": { type: "string" },
+    "expect-company": { type: "string" },
     "allow-remote": { type: "boolean", default: false },
     json: { type: "boolean", default: false },
     help: { type: "boolean", default: false },
@@ -32,7 +34,12 @@ function usage(message) {
   if (message) console.error(`crm-email-capture: ${message}\n`);
   console.error(`Usage: crm-email-capture --mailops-db <path> --own-address <addr> [--own-address <addr>...]
                          [--since 2026-06-01] [--currency CAD] [--json]
-                         [--apply --company-id <uuid> [--api http://127.0.0.1:3847] [--token-file <path>]]`);
+                         [--apply --expect-company <name> (--tenant-env <file> | --company-id <uuid> [--token-file <path>])
+                          [--api http://127.0.0.1:3847]]
+
+--tenant-env reads HSM_COMPANY_ID and HSM_PRINCIPAL_TOKEN from a Company OS tenant file
+(~/.hsmii/company-os-tenants/<id>.env). --apply refuses to write unless the company's
+slug or name contains --expect-company.`);
   process.exit(message ? 2 : 0);
 }
 
@@ -41,6 +48,7 @@ if (!values["mailops-db"]) usage("--mailops-db is required");
 if (values["own-address"].length === 0) usage("at least one --own-address is required (the company's own mailbox)");
 
 const since = values.since || new Date(Date.now() - 180 * 86_400_000).toISOString().slice(0, 10);
+if (!existsSync(values["mailops-db"])) usage(`MailOps database not found: ${values["mailops-db"]}`);
 const messages = readMailOpsMessages({ dbPath: values["mailops-db"], ownAddresses: values["own-address"], since });
 const records = captureDeals(messages, { ownAddresses: values["own-address"], currency: values.currency });
 
@@ -62,12 +70,23 @@ if (!values.apply) {
   process.exit(0);
 }
 
-if (!values["company-id"]) usage("--apply needs --company-id");
+if (!values["expect-company"]) usage("--apply needs --expect-company (part of the company's name) so captures cannot land in the wrong company");
+const tenant = values["tenant-env"] ? parseEnvFile(readFileSync(values["tenant-env"], "utf8")) : {};
+const companyId = values["company-id"] ?? tenant.HSM_COMPANY_ID ?? "";
+if (!companyId) usage("--apply needs --company-id or --tenant-env");
 if (!values["allow-remote"]) assertLoopbackApi(values.api);
-const token = (values["token-file"] ? readFileSync(values["token-file"], "utf8") : (process.env.HSM_CRM_CAPTURE_TOKEN ?? "")).trim();
-if (!token) usage("--apply needs a token in HSM_CRM_CAPTURE_TOKEN or --token-file");
+const token = (
+  values["token-file"] ? readFileSync(values["token-file"], "utf8") : (tenant.HSM_PRINCIPAL_TOKEN ?? process.env.HSM_CRM_CAPTURE_TOKEN ?? "")
+).trim();
+if (!token) usage("--apply needs a token: --tenant-env, --token-file, or HSM_CRM_CAPTURE_TOKEN");
 
-const client = createCompanyOsClient({ apiUrl: values.api, token, companyId: values["company-id"] });
+const client = createCompanyOsClient({ apiUrl: values.api, token, companyId });
+const identity = await client.companyIdentity();
+if (!companyMatches(identity, values["expect-company"])) {
+  console.error(`Refusing to write: company ${identity.displayName || identity.slug} (${identity.id}) does not match "${values["expect-company"]}".`);
+  process.exit(3);
+}
+console.log(`\nWriting to ${identity.displayName} (${identity.slug}, ${identity.id})`);
 const results = await syncCaptures(client, records);
 const failed = results.filter((result) => result.outcome === "error" || result.outcome === "conflict");
 for (const result of results) console.log(`${result.outcome.padEnd(10)} ${result.ref}${result.detail ? ` (${result.detail})` : ""}`);

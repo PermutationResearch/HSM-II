@@ -35,6 +35,13 @@ export function createCompanyOsClient({ apiUrl, token, companyId, fetchImpl = fe
   }
 
   return {
+    /** The company these writes go to, so the caller can confirm it before writing. */
+    async companyIdentity() {
+      const { status, json } = await request("GET", `/api/company/companies/${encodeURIComponent(companyId)}`);
+      if (status !== 200) throw new Error(`Company lookup failed: HTTP ${status} ${json?.error ?? json?.code ?? ""}`.trim());
+      return { id: String(json?.company?.id ?? companyId), slug: String(json?.company?.slug ?? ""), displayName: String(json?.company?.display_name ?? "") };
+    },
+
     /** Current source_version of every capture record, keyed by external_ref. */
     async captureVersions() {
       const versions = new Map();
@@ -84,4 +91,22 @@ export async function syncCaptures(client, records) {
     results.push({ ref: record.externalRef, ...(await client.putCapture(record)) });
   }
   return results;
+}
+
+/** True when the expected text names this company (slug or display name, case-insensitive). */
+export function companyMatches(identity, expected) {
+  const needle = String(expected ?? "").trim().toLowerCase();
+  if (!needle) return false;
+  return [identity.slug, identity.displayName].some((value) => value.toLowerCase().includes(needle));
+}
+
+/** Parse a KEY=value env file (no shell expansion). */
+export function parseEnvFile(text) {
+  const values = {};
+  for (const line of text.split(/\r?\n/)) {
+    const match = line.match(/^\s*(?:export\s+)?([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
+    if (!match) continue;
+    values[match[1]] = match[2].replace(/^(['"])(.*)\1$/, "$2");
+  }
+  return values;
 }

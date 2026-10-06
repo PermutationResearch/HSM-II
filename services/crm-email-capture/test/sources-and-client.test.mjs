@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
-import { assertLoopbackApi, createCompanyOsClient, syncCaptures } from "../src/company-os-client.mjs";
+import { assertLoopbackApi, companyMatches, createCompanyOsClient, parseEnvFile, syncCaptures } from "../src/company-os-client.mjs";
 import { readMailOpsMessages } from "../src/mailops-source.mjs";
 
 test("MailOps rows map to capture messages with direction from the folder or sender", () => {
@@ -73,4 +73,17 @@ test("writes stay on loopback unless explicitly allowed", () => {
   assert.doesNotThrow(() => assertLoopbackApi("http://127.0.0.1:3847"));
   assert.doesNotThrow(() => assertLoopbackApi("http://localhost:3847"));
   assert.throws(() => assertLoopbackApi("https://company.example.com"), /non-loopback/);
+});
+
+test("the target company must match the expected name before any write", async () => {
+  const fetchImpl = async () => new Response(JSON.stringify({ company: { id: "co-1", slug: "gestion-velora", display_name: "Gestion Velora" } }), { status: 200 });
+  const identity = await createCompanyOsClient({ apiUrl: "http://127.0.0.1:1", token: "t", companyId: "co-1", fetchImpl }).companyIdentity();
+  assert.deepEqual(identity, { id: "co-1", slug: "gestion-velora", displayName: "Gestion Velora" });
+  assert.equal(companyMatches(identity, "velora"), true);
+  assert.equal(companyMatches(identity, "Enticy"), false);
+  assert.equal(companyMatches(identity, "  "), false, "an empty expectation never matches");
+});
+
+test("tenant env files yield the company id and token without shell expansion", () => {
+  assert.deepEqual(parseEnvFile('HSM_COMPANY_ID=abc\nexport HSM_PRINCIPAL_TOKEN="t$x"\n# comment\n'), { HSM_COMPANY_ID: "abc", HSM_PRINCIPAL_TOKEN: "t$x" });
 });

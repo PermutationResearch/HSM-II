@@ -63,11 +63,14 @@ node services/crm-email-capture/bin/crm-email-capture.mjs \
   --own-address info@example.com --since 2026-06-01
 ```
 
-That is a dry run. Add `--apply --company-id <uuid>` to write captures. Writes
-need a Company OS principal token with `company_os:tasks`, read from
-`HSM_CRM_CAPTURE_TOKEN` or `--token-file`; the API URL must be loopback unless
-`--allow-remote` is passed. Re-running is safe: versions already in Company OS
-are skipped.
+That is a dry run. To write captures, add `--apply`, `--expect-company <part
+of the company name>`, and either `--tenant-env
+~/.hsmii/company-os-tenants/<company-id>.env` (company id and principal token
+from the local tenant file) or `--company-id <uuid>` with `--token-file` or
+`HSM_CRM_CAPTURE_TOKEN`. The token needs `company_os:tasks`. Before writing, the
+CLI looks the company up and refuses unless its slug or name contains
+`--expect-company`. The API URL must be loopback unless `--allow-remote` is
+passed. Re-running is safe: versions already in Company OS are skipped.
 
 The first source adapter reads a MailOps SQLite database read-only. Other
 mailboxes (Graph, Gmail, IMAP) need an adapter that produces the same message

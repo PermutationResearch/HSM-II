@@ -8,8 +8,9 @@ review policy: [docs/company-os/CRM_EMAIL_CAPTURE.md](../../docs/company-os/CRM_
 node bin/crm-email-capture.mjs --mailops-db <path> --own-address info@example.com --since 2026-06-01
 
 # Write suggestions to Company OS (token needs company_os:tasks).
-HSM_CRM_CAPTURE_TOKEN=... node bin/crm-email-capture.mjs --mailops-db <path> \
-  --own-address info@example.com --apply --company-id <uuid>
+# Refuses unless the target company's slug or name contains --expect-company.
+node bin/crm-email-capture.mjs --mailops-db <path> --own-address info@example.com \
+  --apply --expect-company example --tenant-env ~/.hsmii/company-os-tenants/<company-id>.env
 
 npm test
 ```
