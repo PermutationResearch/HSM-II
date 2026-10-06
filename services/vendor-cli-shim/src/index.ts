@@ -277,7 +277,7 @@ const ADAPTERS: Record<string, ProviderAdapter> = {
  * decides the sandbox profile, so it is the only thing that knows which
  * executable and script the CLI is actually permitted to launch and read.
  */
-function executorMcpServer(identity: RunManifest['identity']): McpServerSpec {
+function executorMcpServer(): McpServerSpec {
   const required = (name: string): string => {
     const value = process.env[name]?.trim();
     if (!value) throw new Error(`${name} is required for the vendor CLI tool path`);
@@ -289,11 +289,6 @@ function executorMcpServer(identity: RunManifest['identity']): McpServerSpec {
     env: {
       HSM_EXECUTOR_URL: required('HSM_EXECUTOR_URL'),
       HSM_EXECUTOR_RUN_TOKEN: required('HSM_EXECUTOR_RUN_TOKEN'),
-      HSM_VENDOR_MCP_EVIDENCE_FILE: required('HSM_VENDOR_MCP_EVIDENCE_FILE'),
-      HSM_VENDOR_MCP_COMPANY_ID: identity.company_id,
-      HSM_VENDOR_MCP_TASK_ID: identity.task_id ?? '',
-      HSM_VENDOR_MCP_RUN_ID: identity.run_id,
-      HSM_VENDOR_MCP_ATTEMPT_ID: identity.attempt_id,
     },
   };
 }
@@ -365,7 +360,7 @@ async function main(): Promise<number> {
     home: process.env['HOME'] ?? provider.clone_root,
     configDir: await mkdtemp(join(tmpdir(), 'hsm-vendor-shim-')),
     mcpServerName: MCP_SERVER_NAME,
-    mcpServer: executorMcpServer(manifest.identity),
+    mcpServer: executorMcpServer(),
     disallowedNativeTools: provider.disallowed_native_tools,
     allowedTools: [...EXECUTOR_TOOLS],
   };

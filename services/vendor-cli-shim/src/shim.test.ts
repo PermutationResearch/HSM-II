@@ -107,8 +107,7 @@ test('invalid provider evidence makes the launched shim fail even when CLI exits
     cwd: process.cwd(),
     env: { ...process.env, HOME: root,
       HSM_EXECUTOR_MCP_COMMAND: '/unused', HSM_EXECUTOR_MCP_SCRIPT: '/unused',
-      HSM_EXECUTOR_URL: 'http://127.0.0.1:1', HSM_EXECUTOR_RUN_TOKEN: 'fixture',
-      HSM_VENDOR_MCP_EVIDENCE_FILE: join(root, 'evidence.jsonl') },
+      HSM_EXECUTOR_URL: 'http://127.0.0.1:1', HSM_EXECUTOR_RUN_TOKEN: 'fixture' },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let stdout = '';
@@ -331,6 +330,12 @@ test('claude argv points at the executor MCP and denies builtin mutators', async
   assert.equal(config.mcpServers.executor.env.HSM_EXECUTOR_URL, 'http://127.0.0.1:3849');
   assert.equal(config.mcpServers.executor.env.HSM_EXECUTOR_RUN_TOKEN, 't');
   assert.equal(config.mcpServers.executor.env.HSM_EXECUTOR_CONTROL_TOKEN, undefined);
+  // Evidence is journaled by the executor; the model-reachable MCP server gets
+  // no evidence file to write.
+  assert.deepEqual(
+    Object.keys(config.mcpServers.executor.env).filter((name) => name.startsWith('HSM_VENDOR_MCP_')),
+    [],
+  );
 });
 
 test('vendor child does not inherit executor credentials', () => {

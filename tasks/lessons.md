@@ -1257,3 +1257,59 @@ the installed empty, typing and multiline states alongside the Home reference.
 - **Verification:** `tern plugin types /private/tmp/tern-sdk-probe`,
   `omp --version`, and `tern capture BLOCK --surfaces`; OMP's
   `PI_TUI_TSP_RECORD` captures frame verbs for the live probe.
+
+## 2026-10-06 — Search for an existing fix before writing one
+
+- **Evidence:** the vendor CLI lane injected the shared
+  `HSM_EXECUTOR_CONTROL_TOKEN` into the model-driven CLI. A complete fix
+  already existed as `6b44fafe` on `fix/port-authority-boundaries`, unmerged
+  for three days, and a third uncommitted attempt sat in the
+  `exec-plane-delta` worktree.
+- **Guardrail:** before implementing a security fix, run
+  `git log --all --oneline -i --grep=<topic>` and `git worktree list`, and read
+  any matching branch or worktree diff. Land and verify the existing fix rather
+  than writing a competing one.
+- **Verification:** the fix landed by cherry-picking `6b44fafe` onto
+  `integrate/p0-consolidation`, not by a fresh implementation.
+
+## 2026-10-06 — Evidence written by a model-reachable process is not evidence
+
+- **Evidence:** vendor MCP evidence was appended by the executor MCP server to
+  a journal in the vendor CLI's writable scratch tree. The model could append
+  forged success records or delete records that required reconciliation; the
+  host's identity and bounds checks only saw what was in the file.
+- **Guardrail:** produce authoritative evidence on the side that holds
+  authority. The executor now journals each run-token `/execute` itself, and
+  the host collects it through the control-only `POST /runs/close`, which also
+  seals the token. Missing or in-flight records make the evidence incomplete,
+  and incomplete evidence fails the run.
+- **Verification:** `node --import tsx --test src/run-token-routing.test.ts`
+  in `services/executor` drives a real sandboxed run-token execution and
+  asserts the host-collected record; `src/run-capabilities.test.ts` covers
+  in-flight, abandoned, and overflowing journals.
+
+## 2026-10-06 — Test authorization at the router, not only its parts
+
+- **Evidence:** the run-token registry and the MCP tool surface had unit
+  tests, but nothing exercised how `services/executor/src/server.ts` combines
+  the host bearer with a run token. Honouring a run token on every route
+  passed every existing test.
+- **Guardrail:** for any route-level authorization change, add a test that
+  boots the real router and asserts refusal on each protected route, then
+  break the wiring and watch the test fail.
+- **Verification:** with `runCapability` forced on for every route,
+  `src/run-token-routing.test.ts` failed on `POST /elicit/respond`; restoring
+  the gate made it pass.
+
+## 2026-10-06 — Check a review's claims against code, not documentation
+
+- **Evidence:** an architecture review graded the repository largely from its
+  own documentation. It described the vendor CLI lane as bounded while the
+  code injected the shared executor control token, and it repeated a vector
+  fencing gap from a doc dated before `c6ef0b91` closed it.
+- **Guardrail:** treat a doc's description of its own gaps as a lead, not as
+  evidence. For security-relevant claims, read the code path. For "not found"
+  claims, state the search scope.
+- **Verification:** `docs/company-os/evidence-replay-and-cache-boundaries.md`
+  now records the fence; the review corrections are in
+  `claudedocs/2026-10-06-architecture-review-corrections.md`.

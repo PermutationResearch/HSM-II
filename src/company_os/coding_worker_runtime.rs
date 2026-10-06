@@ -2069,7 +2069,14 @@ async fn run_execute_worker_vendor_cli_with_workspace(
     }
 
     let mut scratch_cleanup = VendorScratchCleanup::new(scratch_root.clone());
-    let executor_run_token = match executor.register_run(company_id, run_id, &clone_root).await {
+    // The run's own deadline plus a minute for the post-run revoke; within the
+    // executor's 65-minute ceiling because the lane TTL is clamped to an hour.
+    let run_capability_ttl_ms =
+        resolve_ttl_ms(|key| std::env::var(key).ok(), VENDOR_VARS) + 60_000;
+    let executor_run_token = match executor
+        .register_run(company_id, run_id, &clone_root, run_capability_ttl_ms)
+        .await
+    {
         Ok(token) => token,
         Err(error) => {
             return error_run(
