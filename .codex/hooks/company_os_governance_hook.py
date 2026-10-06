@@ -1325,13 +1325,41 @@ def pre_tool(data: dict[str, Any], mode: str) -> int:
     return 0
 
 
-def post_tool(data: dict[str, Any], mode: str) -> int:
+def dev_session_lease_warning(data: dict[str, Any], harness: str) -> None:
+    """Audit-mode only: lease the files an interactive session just edited and
+    show the model any shared-tree conflict (docs/company-os/DEV_SESSION_FILE_LEASES.md).
+    Fails open: an import or runtime failure changes nothing about the hook."""
+    if not harness:
+        return
+    try:
+        import dev_session_leases
+    except Exception:  # noqa: BLE001 - optional, fail open
+        return
+    warning = dev_session_leases.after_edit(data, harness)
+    if warning:
+        print(dev_session_leases.post_tool_output(warning))
+
+
+def session_end(harness: str) -> int:
+    try:
+        data = read_hook_input()
+        import dev_session_leases
+
+        dev_session_leases.session_end(data, harness)
+    except Exception:  # noqa: BLE001 - teardown must never fail a session
+        pass
+    return 0
+
+
+def post_tool(data: dict[str, Any], mode: str, harness: str = "") -> int:
     if mode == "off":
         return 0
     tool_name = data.get("tool_name")
     tool_input = data.get("tool_input")
     if not isinstance(tool_name, str) or not isinstance(tool_input, dict):
         raise HookRefusal("tool_name and tool_input are required")
+    if mode == "audit":
+        dev_session_lease_warning(data, harness)
     effect = classify(tool_name, tool_input)
     if not effect.authority_required and not _truthy(os.environ.get("HSM_COMPANY_OS_RECEIPT_ALL_TOOLS")):
         return 0
@@ -1394,9 +1422,18 @@ def post_tool(data: dict[str, Any], mode: str) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("phase", choices=("pre", "post"))
+    parser.add_argument("phase", choices=("pre", "post", "session-end"))
     parser.add_argument("--protocol", choices=("hook", "json"), default="hook")
+    parser.add_argument(
+        "--harness",
+        choices=("claude", "codex"),
+        default=None,
+        help="which harness runs this hook; enables dev-session file leases in audit mode",
+    )
     args = parser.parse_args()
+    harness = args.harness or ""
+    if args.phase == "session-end":
+        return session_end(harness)
     mode = hook_mode()
     try:
         data = read_hook_input()
@@ -1421,7 +1458,7 @@ def main() -> int:
                     )
                 return deny(reason)
             return 0
-        return pre_tool(data, mode) if args.phase == "pre" else post_tool(data, mode)
+        return pre_tool(data, mode) if args.phase == "pre" else post_tool(data, mode, harness)
     except HookRefusal as exc:
         if mode == "audit":
             audit_warning(str(exc))

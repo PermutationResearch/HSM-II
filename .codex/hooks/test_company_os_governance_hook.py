@@ -1151,5 +1151,40 @@ class GovernanceHookTests(unittest.TestCase):
             self.assertTrue(settlement["result_digest"].startswith("sha256:"))
 
 
+class DevSessionLeaseWiringTests(unittest.TestCase):
+    """The governance hook hands audit-mode edits to dev_session_leases and
+    never does so for governed sessions."""
+
+    EDIT = {
+        "tool_name": "Edit",
+        "tool_input": {"file_path": "/tmp/x.rs"},
+        "session_id": "s-1",
+        "cwd": "/tmp",
+    }
+
+    def test_audit_mode_emits_the_conflict_warning_as_post_tool_context(self):
+        out = io.StringIO()
+        with patch.dict(os.environ, {}, clear=True), patch(
+            "dev_session_leases.after_edit", return_value="Shared tree: x.rs held"
+        ) as after_edit, redirect_stdout(out):
+            with self.assertRaises(hook.HookRefusal):  # audit mode: missing governed context
+                hook.post_tool(dict(self.EDIT), "audit", "claude")
+        after_edit.assert_called_once()
+        self.assertEqual(after_edit.call_args.args[1], "claude")
+        payload = json.loads(out.getvalue())
+        self.assertEqual(
+            payload["hookSpecificOutput"],
+            {"hookEventName": "PostToolUse", "additionalContext": "Shared tree: x.rs held"},
+        )
+
+    def test_enforce_mode_and_missing_harness_never_lease(self):
+        with patch("dev_session_leases.after_edit") as after_edit, redirect_stdout(io.StringIO()):
+            with patch.dict(os.environ, {}, clear=True), self.assertRaises(hook.HookRefusal):
+                hook.post_tool(dict(self.EDIT), "enforce", "claude")
+            with patch.dict(os.environ, {}, clear=True), self.assertRaises(hook.HookRefusal):
+                hook.post_tool(dict(self.EDIT), "audit", "")
+        after_edit.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
