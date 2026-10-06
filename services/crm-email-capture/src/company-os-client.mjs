@@ -1,0 +1,87 @@
+// Minimal Company OS client for capture records.
+//
+// Writes go through the governed external-records route
+// (PUT /api/company/companies/:id/external-records/deal/:ref), which checks the
+// caller's `company_os:tasks` authority, enforces source_version ordering, and
+// records a receipt and an immutable event per change.
+
+import { CAPTURE_SOURCE_SYSTEM } from "./capture.mjs";
+
+const PAGE_LIMIT = 200;
+const MAX_PAGES = 50;
+
+export function assertLoopbackApi(apiUrl) {
+  const url = new URL(apiUrl);
+  if (!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) {
+    throw new Error(`Refusing non-loopback Company OS URL ${url.origin}; pass --allow-remote to override.`);
+  }
+}
+
+export function createCompanyOsClient({ apiUrl, token, companyId, fetchImpl = fetch }) {
+  const base = apiUrl.replace(/\/+$/, "");
+  const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+  const recordsPath = `/api/company/companies/${encodeURIComponent(companyId)}/external-records`;
+
+  async function request(method, path, body) {
+    const res = await fetchImpl(`${base}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const text = await res.text();
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      json = null;
+    }
+    return { status: res.status, json };
+  }
+
+  return {
+    /** Current source_version of every capture record, keyed by external_ref. */
+    async captureVersions() {
+      const versions = new Map();
+      let after = null;
+      for (let page = 0; page < MAX_PAGES; page += 1) {
+        const params = new URLSearchParams({ kind: "deal", limit: String(PAGE_LIMIT), include_deleted: "true" });
+        if (after) params.set("after_id", after);
+        const { status, json } = await request("GET", `${recordsPath}?${params}`);
+        if (status !== 200) throw new Error(`List external records failed: HTTP ${status} ${json?.error ?? json?.code ?? ""}`.trim());
+        for (const record of json?.records ?? []) {
+          if (record.source_system === CAPTURE_SOURCE_SYSTEM) versions.set(record.external_ref, Number(record.source_version));
+        }
+        after = json?.next_after_id ?? null;
+        if (!after) return versions;
+      }
+      throw new Error(`More than ${PAGE_LIMIT * MAX_PAGES} deal records; refusing to continue without a complete view.`);
+    },
+
+    /** Upsert one capture record. Returns created | updated | unchanged | conflict | error. */
+    async putCapture(record) {
+      const path = `${recordsPath}/deal/${encodeURIComponent(record.externalRef)}`;
+      const { status, json } = await request("PUT", path, {
+        source_system: record.sourceSystem,
+        source_version: record.sourceVersion,
+        payload: record.payload,
+      });
+      if (status === 409) return { outcome: "conflict", status, detail: json?.code ?? json?.error ?? null };
+      if (status >= 200 && status < 300) return { outcome: json?.outcome ?? json?.status ?? "written", status, detail: null };
+      return { outcome: "error", status, detail: json?.code ?? json?.error ?? null };
+    },
+  };
+}
+
+/**
+ * Write captures that are newer than what Company OS already holds.
+ * Older or equal versions are skipped locally so an unchanged mailbox makes no writes.
+ */
+export async function syncCaptures(client, records) {
+  const existing = await client.captureVersions();
+  const results = [];
+  for (const record of records) {
+    const current = existing.get(record.externalRef);
+    if (current !== undefined && current >= record.sourceVersion) {
+      results.push({ ref: record.externalRef, outcome: "skipped", status: null, detail: "Company OS already has this version" });
+      continue;
+    }
+    results.push({ ref: record.externalRef, ...(await client.putCapture(record)) });
+  }
+  return results;
+}

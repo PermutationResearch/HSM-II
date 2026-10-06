@@ -1,0 +1,17 @@
+{
+  "name": "crm-email-capture",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Capture suggested CRM deals from a synced mailbox into Company OS external records",
+  "bin": {
+    "crm-email-capture": "bin/crm-email-capture.mjs"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "capture": "node bin/crm-email-capture.mjs",
+    "test": "node --test \"test/*.test.mjs\""
+  }
+}

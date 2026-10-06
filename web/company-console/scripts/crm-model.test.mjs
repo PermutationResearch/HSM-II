@@ -3,8 +3,14 @@ import test from "node:test";
 
 import {
   EMPTY_CRM_FILTERS,
+  buildCrmAcceptWrite,
   buildCrmAccounts,
+  buildCrmCaptureAccountPayload,
+  buildCrmDismissWrite,
   buildCrmNewAccountPayload,
+  crmSuggestionDefaults,
+  crmSuggestions,
+  findCrmAccountForCapture,
   countCrmStatuses,
   crmAccountsToCsv,
   crmActivityTrend,
@@ -183,4 +189,135 @@ test("duplicate detection matches on normalized name or exact email", () => {
   assert.deepEqual(findCrmDuplicates(all, form).map((c) => c.id), ["c-acme"]);
   assert.deepEqual(findCrmDuplicates(all, { ...form, name: "New", email: "HI@cove.test" }).map((c) => c.id), ["c-cove"]);
   assert.deepEqual(findCrmDuplicates(all, { ...form, name: "", email: "" }), []);
+});
+
+// ── Email capture review ────────────────────────────────────────────────────
+
+function captureRow(ref, stage, version, extra = {}) {
+  return {
+    id: `cap-${ref}`,
+    kind: "deal",
+    external_ref: ref,
+    source_system: "email-capture",
+    source_version: version,
+    title: extra.title ?? "Le Rodier 9",
+    status: "captured",
+    counterparty: extra.title ?? "Le Rodier 9",
+    amount_cents: extra.amount_cents ?? null,
+    currency: "CAD",
+    payload: {
+      stage,
+      stage_reason: "Management proposal sent",
+      next_action: "Follow up on the proposal if there is no reply",
+      units: 4,
+      capture: {
+        party_address: extra.address ?? "board@rodier.test",
+        contact_name: "Pat Example",
+        last_at: extra.last_at ?? "2026-09-28T03:53:52+00:00",
+        last_direction: extra.last_direction ?? "outbound",
+        events: [
+          { message_id: "m1", at: "2026-09-13T19:44:55+00:00", direction: "inbound", event: "quote_request", reason: "Inbound request", subject: "Demande de soumission" },
+          { message_id: "m2", at: "2026-09-14T20:45:19+00:00", direction: "outbound", event: "proposal_sent", reason: "Proposal", subject: "RE: Demande" },
+        ],
+      },
+      evidence: [{ message_id: "m2", web_link: "https://mail.test/m2" }],
+    },
+  };
+}
+
+function reviewRow(ref, status, stage, version, ack) {
+  return {
+    id: `crm-${ref}`,
+    kind: "deal",
+    external_ref: ref,
+    source_system: "crm",
+    source_version: version,
+    title: "Le Rodier 9",
+    status,
+    counterparty: "Le Rodier 9",
+    payload: { stage, status, owner_note: "kept", acknowledged_capture_version: ack },
+  };
+}
+
+const parse = (...rows) => parseCrmDeals({ records: rows });
+
+test("an unreviewed capture is a new-deal suggestion with days waiting on our last email", () => {
+  const [suggestion] = crmSuggestions(parse(captureRow("party:a", "proposal_sent", 10)), NOW);
+  assert.equal(suggestion.kind, "new");
+  assert.equal(suggestion.existing, null);
+  assert.equal(suggestion.daysWaiting, 8);
+  assert.equal(suggestion.capture.capture.latestEmailLink, "https://mail.test/m2");
+});
+
+test("new mail without a stage change does not re-suggest a reviewed deal; a stage advance does", () => {
+  assert.equal(crmSuggestions(parse(captureRow("party:a", "proposal_sent", 20), reviewRow("party:a", "open", "proposal_sent", 1, 10)), NOW).length, 0);
+  const [advance] = crmSuggestions(parse(captureRow("party:a", "contract_sent", 30), reviewRow("party:a", "open", "proposal_sent", 1, 10)), NOW);
+  assert.equal(advance.kind, "stage_change");
+  assert.equal(advance.existing?.stage, "proposal_sent");
+});
+
+test("dismissals stick until the prospect moves past the dismissed stage; won and lost never reopen", () => {
+  assert.equal(crmSuggestions(parse(captureRow("party:a", "proposal_sent", 20), reviewRow("party:a", "dismissed", "proposal_sent", 1, 10)), NOW).length, 0);
+  const [back] = crmSuggestions(parse(captureRow("party:a", "contract_returned", 40), reviewRow("party:a", "dismissed", "proposal_sent", 1, 10)), NOW);
+  assert.equal(back.kind, "new");
+  for (const closed of ["won", "lost"]) {
+    assert.equal(crmSuggestions(parse(captureRow("party:a", "contract_returned", 40), reviewRow("party:a", closed, "contract_sent", 1, 10)), NOW).length, 0);
+  }
+});
+
+test("unreviewed captures and dismissals stay out of the pipeline; captured emails still show as activity", () => {
+  const customers = parseCrmCustomers({ customers: [{ id: "c1", name: "Le Rodier 9", email: "board@rodier.test", status: "prospect" }] });
+  const unreviewed = buildCrmAccounts(customers, parse(captureRow("party:a", "proposal_sent", 10, { amount_cents: 158_400 })), [], NOW)[0];
+  assert.equal(unreviewed.pipeline.open, 0);
+  assert.deepEqual(unreviewed.activity.map((a) => a.id), ["email:m2", "email:m1"]);
+
+  const dismissed = buildCrmAccounts(customers, parse(reviewRow("party:a", "dismissed", "lead", 1, 10)), [], NOW)[0];
+  assert.equal(dismissed.pipeline.open, 0);
+
+  const accepted = buildCrmAccounts(customers, parse(reviewRow("party:a", "open", "proposal_sent", 1, 10)), [], NOW)[0];
+  assert.equal(accepted.pipeline.open, 1);
+});
+
+test("accept writes a person-owned record that acknowledges the capture and keeps earlier fields", () => {
+  const deals = parse(captureRow("party:a", "contract_sent", 30, { amount_cents: 158_400 }), reviewRow("party:a", "open", "proposal_sent", 4, 10));
+  const [suggestion] = crmSuggestions(deals, NOW);
+  const edits = { ...crmSuggestionDefaults(suggestion), nextAction: "Get the signature" };
+  const write = buildCrmAcceptWrite(suggestion, edits, "Le Rodier 9");
+  assert.equal(write.externalRef, "party:a");
+  assert.equal(write.body.source_system, "crm");
+  assert.equal(write.body.source_version, 5);
+  assert.equal(write.body.payload.status, "open");
+  assert.equal(write.body.payload.stage, "contract_sent");
+  assert.equal(write.body.payload.acknowledged_capture_version, 30);
+  assert.equal(write.body.payload.amount_cents, 158_400);
+  assert.equal(write.body.payload.next_action, "Get the signature");
+  assert.equal(write.body.payload.owner_note, "kept");
+
+  const dismiss = buildCrmDismissWrite(crmSuggestions(parse(captureRow("party:b", "lead", 7)), NOW)[0]);
+  assert.deepEqual(
+    { v: dismiss.body.source_version, status: dismiss.body.payload.status, ack: dismiss.body.payload.acknowledged_capture_version },
+    { v: 1, status: "dismissed", ack: 7 },
+  );
+});
+
+test("accepting links to an existing account by email or name, otherwise proposes a prospect account", () => {
+  const capture = parse(captureRow("party:a", "lead", 7))[0];
+  const customers = parseCrmCustomers({
+    customers: [
+      { id: "byname", name: "LE RODIER 9", status: "active" },
+      { id: "byemail", name: "Other", email: "Board@Rodier.test", status: "active" },
+    ],
+  });
+  assert.equal(findCrmAccountForCapture(customers, capture)?.id, "byemail");
+  assert.equal(findCrmAccountForCapture(customers.slice(0, 1), capture)?.id, "byname");
+  assert.equal(findCrmAccountForCapture([], capture), null);
+  assert.deepEqual(buildCrmCaptureAccountPayload(capture, "Le Rodier 9"), {
+    ok: true,
+    payload: {
+      name: "Le Rodier 9",
+      email: "board@rodier.test",
+      status: "prospect",
+      properties: { created_from: "email-capture", capture_ref: "party:a" },
+    },
+  });
 });

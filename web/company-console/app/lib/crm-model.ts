@@ -69,8 +69,58 @@ export type CrmCustomer = {
   updatedAt: string | null;
 };
 
+/** Deals written by the email capture worker; suggestions until a person reviews them. */
+export const CRM_CAPTURE_SOURCE = "email-capture";
+/** Deals written by people through this CRM (accepted, edited, or dismissed captures). */
+export const CRM_REVIEW_SOURCE = "crm";
+
+export const CRM_DEAL_STAGES = ["lead", "in_discussion", "proposal_sent", "contract_sent", "contract_returned"] as const;
+export type CrmDealStage = (typeof CRM_DEAL_STAGES)[number];
+
+export const CRM_STAGE_LABELS = {
+  lead: "Lead",
+  in_discussion: "In discussion",
+  proposal_sent: "Proposal sent",
+  contract_sent: "Contract sent",
+  contract_returned: "Contract returned",
+} satisfies Record<CrmDealStage, string>;
+
+export function isCrmDealStage(value: string | null): value is CrmDealStage {
+  return CRM_DEAL_STAGES.some((stage) => stage === value);
+}
+
+export function crmStageRank(stage: string | null): number {
+  return CRM_DEAL_STAGES.findIndex((candidate) => candidate === stage);
+}
+
+export function crmStageLabel(stage: string | null): string {
+  return isCrmDealStage(stage) ? CRM_STAGE_LABELS[stage] : (stage ?? "—");
+}
+
+export type CrmCaptureEvent = {
+  messageId: string;
+  at: string | null;
+  direction: "inbound" | "outbound" | null;
+  event: string;
+  reason: string;
+  subject: string;
+};
+
+export type CrmCaptureInfo = {
+  partyAddress: string | null;
+  contactName: string | null;
+  firstAt: string | null;
+  lastAt: string | null;
+  lastDirection: "inbound" | "outbound" | null;
+  events: CrmCaptureEvent[];
+  latestEmailLink: string | null;
+};
+
 export type CrmDeal = {
   id: string;
+  externalRef: string;
+  sourceSystem: string;
+  sourceVersion: number;
   title: string;
   status: string | null;
   counterparty: string | null;
@@ -79,9 +129,16 @@ export type CrmDeal = {
   amountCents: number | null;
   currency: string | null;
   updatedAt: string | null;
+  stage: string | null;
+  stageReason: string | null;
+  nextAction: string | null;
+  units: number | null;
+  acknowledgedCaptureVersion: number | null;
+  capture: CrmCaptureInfo | null;
+  payload: JsonObject;
 };
 
-export type CrmActivityKind = "order" | "invoice" | "ticket" | "request";
+export type CrmActivityKind = "order" | "invoice" | "ticket" | "request" | "email";
 
 export type CrmActivity = {
   id: string;
@@ -91,6 +148,9 @@ export type CrmActivity = {
   at: string | null;
   customerId: string | null;
   customerExternalId: string | null;
+  /** Email activity joins by the prospect's address or by name. */
+  partyAddress: string | null;
+  counterpartyKey: string | null;
 };
 
 export type CrmPipeline = {
@@ -189,9 +249,13 @@ export function parseCrmDeals(payload: JsonValue): CrmDeal[] {
     const id = text(row.id);
     if (!id || text(row.deleted_at)) return [];
     if ((text(row.kind) ?? "deal") !== "deal") return [];
+    const payload = isRecordValue(row.payload) ? row.payload : {};
     return [
       {
         id,
+        externalRef: text(row.external_ref) ?? id,
+        sourceSystem: text(row.source_system) ?? "unknown",
+        sourceVersion: finiteNumber(row.source_version) ?? 0,
         title: text(row.title) ?? text(row.external_ref) ?? "Untitled deal",
         status: text(row.status)?.toLowerCase() ?? null,
         counterparty: text(row.counterparty),
@@ -200,9 +264,60 @@ export function parseCrmDeals(payload: JsonValue): CrmDeal[] {
         amountCents: finiteNumber(row.amount_cents),
         currency: text(row.currency)?.toUpperCase() ?? null,
         updatedAt: text(row.updated_at),
+        stage: text(payload.stage),
+        stageReason: text(payload.stage_reason),
+        nextAction: text(payload.next_action),
+        units: finiteNumber(payload.units),
+        acknowledgedCaptureVersion: finiteNumber(payload.acknowledged_capture_version),
+        capture: parseCaptureInfo(payload),
+        payload,
       },
     ];
   });
+}
+
+function direction(value: JsonValue | undefined): "inbound" | "outbound" | null {
+  const raw = text(value);
+  return raw === "inbound" || raw === "outbound" ? raw : null;
+}
+
+function parseCaptureInfo(payload: JsonObject): CrmCaptureInfo | null {
+  const capture = isRecordValue(payload.capture) ? payload.capture : null;
+  if (!capture) return null;
+  const events = records(capture.events).flatMap((event): CrmCaptureEvent[] => {
+    const messageId = text(event.message_id);
+    if (!messageId) return [];
+    return [
+      {
+        messageId,
+        at: text(event.at),
+        direction: direction(event.direction),
+        event: text(event.event) ?? "email",
+        reason: text(event.reason) ?? "",
+        subject: text(event.subject) ?? "",
+      },
+    ];
+  });
+  const evidence = records(payload.evidence);
+  const latest = evidence.length ? evidence[evidence.length - 1] : null;
+  return {
+    partyAddress: text(capture.party_address)?.toLowerCase() ?? null,
+    contactName: text(capture.contact_name),
+    firstAt: text(capture.first_at),
+    lastAt: text(capture.last_at),
+    lastDirection: direction(capture.last_direction),
+    events,
+    latestEmailLink: latest ? text(latest.web_link) : null,
+  };
+}
+
+export function isCaptureDeal(deal: CrmDeal): boolean {
+  return deal.sourceSystem === CRM_CAPTURE_SOURCE;
+}
+
+/** Deals a person stands behind: everything except unreviewed captures and dismissals. */
+export function confirmedCrmDeals(deals: CrmDeal[]): CrmDeal[] {
+  return deals.filter((deal) => !isCaptureDeal(deal) && deal.status !== "dismissed");
 }
 
 export function nextCrmDealPage(payload: JsonValue): string | null {
@@ -235,6 +350,8 @@ export function parseCrmEntityActivity(payload: JsonValue): CrmActivity[] {
         at: text(row.updated_at),
         customerId: null,
         customerExternalId: text(row.customer_external_id),
+        partyAddress: null,
+        counterpartyKey: null,
       },
     ];
   });
@@ -256,6 +373,8 @@ export function parseCrmRequestActivity(payload: JsonValue): CrmActivity[] {
         at: text(request.created_at),
         customerId: text(request.customer_id),
         customerExternalId: null,
+        partyAddress: null,
+        counterpartyKey: null,
       },
     ];
   });
@@ -348,10 +467,29 @@ export function assessCrmHealth(
   return { level: "quiet", reasons: [`Last activity ${daysSince}d ago, no open deals`] };
 }
 
+/** Emails captured for a prospect become account activity once the account exists. */
+export function crmCaptureActivity(deals: CrmDeal[]): CrmActivity[] {
+  return deals.filter(isCaptureDeal).flatMap((deal) =>
+    (deal.capture?.events ?? []).map((event) => ({
+      id: `email:${event.messageId}`,
+      kind: "email" as const,
+      label: event.subject || event.reason,
+      status: event.direction,
+      at: event.at,
+      customerId: null,
+      customerExternalId: null,
+      partyAddress: deal.capture?.partyAddress ?? null,
+      counterpartyKey: crmMatchKey(deal.counterparty) || null,
+    })),
+  );
+}
+
 /**
  * Join loaded records onto customers. Matching is exact and explainable:
  * deals by counterparty = customer name or organization (normalized);
- * orders, invoices, and tickets by `customer_external_id`; requests by customer id.
+ * orders, invoices, and tickets by `customer_external_id`; requests by customer id;
+ * captured emails by the prospect's address or name. Unreviewed captures never
+ * count toward the pipeline.
  */
 export function buildCrmAccounts(
   customers: CrmCustomer[],
@@ -360,18 +498,23 @@ export function buildCrmAccounts(
   now: number,
 ): CrmAccount[] {
   const dealsByKey = new Map<string, CrmDeal[]>();
-  for (const deal of deals) {
+  for (const deal of confirmedCrmDeals(deals)) {
     const key = crmMatchKey(deal.counterparty);
     if (!key) continue;
     dealsByKey.set(key, [...(dealsByKey.get(key) ?? []), deal]);
   }
+  const push = (map: Map<string, CrmActivity[]>, key: string | null, item: CrmActivity) => {
+    if (key) map.set(key, [...(map.get(key) ?? []), item]);
+  };
   const activityByExternal = new Map<string, CrmActivity[]>();
   const activityByCustomer = new Map<string, CrmActivity[]>();
-  for (const item of activity) {
-    if (item.customerId) activityByCustomer.set(item.customerId, [...(activityByCustomer.get(item.customerId) ?? []), item]);
-    if (item.customerExternalId) {
-      activityByExternal.set(item.customerExternalId, [...(activityByExternal.get(item.customerExternalId) ?? []), item]);
-    }
+  const activityByAddress = new Map<string, CrmActivity[]>();
+  const activityByName = new Map<string, CrmActivity[]>();
+  for (const item of [...activity, ...crmCaptureActivity(deals)]) {
+    push(activityByCustomer, item.customerId, item);
+    push(activityByExternal, item.customerExternalId, item);
+    push(activityByAddress, item.partyAddress, item);
+    push(activityByName, item.counterpartyKey, item);
   }
 
   return customers.map((customer) => {
@@ -381,6 +524,8 @@ export function buildCrmAccounts(
     const linked = [
       ...(activityByCustomer.get(customer.id) ?? []),
       ...customer.externalIds.flatMap((ref) => activityByExternal.get(ref) ?? []),
+      ...(customer.email ? (activityByAddress.get(customer.email.toLowerCase()) ?? []) : []),
+      ...[...keys].flatMap((key) => activityByName.get(key) ?? []),
     ];
     const accountActivity = [...new Map(linked.map((item) => [item.id, item])).values()].sort(
       (a, b) => (timestamp(b.at) ?? 0) - (timestamp(a.at) ?? 0),
@@ -498,7 +643,7 @@ export type CrmNewAccountPayload = {
   organization?: string;
   segment?: string;
   status: CrmStatus;
-  properties: { created_from: "company-os-crm" };
+  properties: { created_from: "company-os-crm" | "email-capture"; capture_ref?: string };
 };
 
 export type CrmValidation = { ok: true; payload: CrmNewAccountPayload } | { ok: false; message: string };
@@ -535,4 +680,142 @@ export function findCrmDuplicates(accounts: CrmAccount[], form: CrmNewAccountFor
   return accounts
     .map((account) => account.customer)
     .filter((customer) => (name && crmMatchKey(customer.name) === name) || (email && customer.email?.toLowerCase() === email));
+}
+
+// ── Review of email captures ────────────────────────────────────────────────
+
+const DAY = 86_400_000;
+
+export type CrmSuggestion = {
+  capture: CrmDeal;
+  /** The person-owned record for the same prospect, if one exists. */
+  existing: CrmDeal | null;
+  kind: "new" | "stage_change";
+  /** Days since our last email when the prospect has not answered. */
+  daysWaiting: number | null;
+};
+
+/**
+ * Captures that need a person. A capture is suggested when nobody has reviewed
+ * that prospect yet, or when its stage moved past the reviewed stage. New mail
+ * that does not change the stage updates the capture quietly, and a dismissed
+ * prospect stays dismissed until its stage advances past the dismissed stage.
+ * Won and lost deals are never re-opened by capture.
+ */
+export function crmSuggestions(deals: CrmDeal[], now: number): CrmSuggestion[] {
+  const reviewed = new Map(deals.filter((deal) => deal.sourceSystem === CRM_REVIEW_SOURCE).map((deal) => [deal.externalRef, deal]));
+  return deals
+    .filter(isCaptureDeal)
+    .flatMap((capture): CrmSuggestion[] => {
+      const existing = reviewed.get(capture.externalRef) ?? null;
+      const lastAt = timestamp(capture.capture?.lastAt ?? null);
+      const daysWaiting =
+        capture.capture?.lastDirection === "outbound" && lastAt !== null ? Math.max(0, Math.floor((now - lastAt) / DAY)) : null;
+      if (!existing) return [{ capture, existing, kind: "new", daysWaiting }];
+      if (existing.status === "won" || existing.status === "lost") return [];
+      if (crmStageRank(capture.stage) <= crmStageRank(existing.stage)) return [];
+      return [{ capture, existing, kind: existing.status === "dismissed" ? "new" : "stage_change", daysWaiting }];
+    })
+    .sort((a, b) => (timestamp(b.capture.capture?.lastAt ?? null) ?? 0) - (timestamp(a.capture.capture?.lastAt ?? null) ?? 0));
+}
+
+export type CrmDealEdits = {
+  title: string;
+  stage: CrmDealStage;
+  amountCents: number | null;
+  nextAction: string;
+};
+
+export function crmSuggestionDefaults(suggestion: CrmSuggestion): CrmDealEdits {
+  const base = suggestion.kind === "stage_change" && suggestion.existing ? suggestion.existing : suggestion.capture;
+  const stage = isCrmDealStage(suggestion.capture.stage) ? suggestion.capture.stage : "lead";
+  return {
+    title: base.title,
+    stage,
+    amountCents: base.amountCents ?? suggestion.capture.amountCents,
+    nextAction: suggestion.capture.nextAction ?? "",
+  };
+}
+
+/** One governed write to `PUT /external-records/deal/:external_ref`. */
+export type CrmRecordWrite = {
+  externalRef: string;
+  body: { source_system: string; source_version: number; payload: JsonObject };
+};
+
+function reviewPayload(suggestion: CrmSuggestion, fields: JsonObject): CrmRecordWrite {
+  const previous = suggestion.existing?.payload ?? {};
+  return {
+    externalRef: suggestion.capture.externalRef,
+    body: {
+      source_system: CRM_REVIEW_SOURCE,
+      source_version: (suggestion.existing?.sourceVersion ?? 0) + 1,
+      payload: {
+        ...previous,
+        ...fields,
+        capture_ref: suggestion.capture.externalRef,
+        acknowledged_capture_version: suggestion.capture.sourceVersion,
+      },
+    },
+  };
+}
+
+/**
+ * Accepting writes a person-owned deal. `counterparty` must be the account's
+ * exact name so the deal joins the account.
+ */
+export function buildCrmAcceptWrite(suggestion: CrmSuggestion, edits: CrmDealEdits, counterparty: string): CrmRecordWrite {
+  const fields: JsonObject = {
+    title: edits.title.trim() || suggestion.capture.title,
+    counterparty,
+    status: "open",
+    stage: edits.stage,
+    stage_label: CRM_STAGE_LABELS[edits.stage],
+    next_action: edits.nextAction.trim(),
+    accepted_from: CRM_CAPTURE_SOURCE,
+  };
+  if (edits.amountCents !== null) {
+    fields.amount_cents = edits.amountCents;
+    fields.currency = suggestion.capture.currency ?? suggestion.existing?.currency ?? "CAD";
+  }
+  if (suggestion.capture.units !== null) fields.units = suggestion.capture.units;
+  return reviewPayload(suggestion, fields);
+}
+
+/** Dismissing records the decision so the same capture is not suggested again. */
+export function buildCrmDismissWrite(suggestion: CrmSuggestion): CrmRecordWrite {
+  return reviewPayload(suggestion, {
+    title: suggestion.existing?.title ?? suggestion.capture.title,
+    counterparty: suggestion.existing?.counterparty ?? suggestion.capture.counterparty ?? suggestion.capture.title,
+    status: "dismissed",
+    stage: suggestion.capture.stage ?? "lead",
+  });
+}
+
+/** The existing account a capture belongs to: same email, or same name. */
+export function findCrmAccountForCapture(customers: CrmCustomer[], capture: CrmDeal): CrmCustomer | null {
+  const address = capture.capture?.partyAddress ?? null;
+  const key = crmMatchKey(capture.counterparty ?? capture.title);
+  return (
+    customers.find((customer) => !!address && customer.email?.toLowerCase() === address) ??
+    customers.find((customer) => !!key && (crmMatchKey(customer.name) === key || crmMatchKey(customer.organization) === key)) ??
+    null
+  );
+}
+
+/** A new prospect account for a capture with no matching account. */
+export function buildCrmCaptureAccountPayload(capture: CrmDeal, name: string): CrmValidation {
+  const address = capture.capture?.partyAddress ?? "";
+  const validation = buildCrmNewAccountPayload({
+    name,
+    email: EMAIL_ADDRESS_PATTERN.test(address) ? address : "",
+    organization: "",
+    segment: "",
+    status: "prospect",
+  });
+  if (!validation.ok) return validation;
+  return {
+    ok: true,
+    payload: { ...validation.payload, properties: { created_from: "email-capture", capture_ref: capture.externalRef } },
+  };
 }

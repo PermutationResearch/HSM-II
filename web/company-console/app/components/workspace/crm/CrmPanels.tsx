@@ -15,6 +15,7 @@ import {
   CRM_STATUSES,
   CRM_TREND_MONTHS,
   buildCrmNewAccountPayload,
+  crmStageLabel,
   findCrmDuplicates,
   formatCrmMoney,
   isOpenCrmDeal,
@@ -131,7 +132,9 @@ export function CrmAccountSheet({ account, onOpenChange }: { account: CrmAccount
                           <div className="min-w-0">
                             <p className="truncate">{deal.title}</p>
                             <p className="text-xs text-muted-foreground">
-                              {deal.owner ? `${deal.owner} · ` : ""}due {formatCrmDate(deal.dueAt)}
+                              {[deal.owner, deal.nextAction ? `Next: ${deal.nextAction}` : null, deal.dueAt ? `due ${formatCrmDate(deal.dueAt)}` : null]
+                                .filter(Boolean)
+                                .join(" · ") || "No next action"}
                             </p>
                           </div>
                           <div className="flex shrink-0 items-center gap-2">
@@ -139,7 +142,7 @@ export function CrmAccountSheet({ account, onOpenChange }: { account: CrmAccount
                               <span className="tabular-nums text-muted-foreground">{formatCrmMoney({ [deal.currency ?? "—"]: deal.amountCents })}</span>
                             ) : null}
                             <Badge variant={overdue ? "destructive" : "outline"} className="font-mono text-[10px]">
-                              {overdue ? "past due" : (deal.status ?? "open")}
+                              {overdue ? "past due" : deal.stage ? crmStageLabel(deal.stage) : (deal.status ?? "open")}
                             </Badge>
                           </div>
                         </li>
@@ -167,7 +170,7 @@ export function CrmAccountSheet({ account, onOpenChange }: { account: CrmAccount
                     ))}
                   </ul>
                 ) : (
-                  <p className="text-sm text-muted-foreground">No orders, invoices, tickets, or requests linked to this account.</p>
+                  <p className="text-sm text-muted-foreground">No emails, orders, invoices, tickets, or requests linked to this account.</p>
                 )}
               </section>
 
