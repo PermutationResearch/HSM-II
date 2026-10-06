@@ -854,3 +854,149 @@ async fn task_llm_context_is_bound_to_the_tasks_company_and_open_to_its_members(
         send(&pool, request(Method::GET, &uri, Some(&member), Some(alpha.id), None)).await;
     assert_eq!(status, StatusCode::OK, "a device-authorized member: {body}");
 }
+
+/// Zeron Bots groups for desktop humans: the mutation guard resolved only
+/// agent and binding tokens, so a device-authorized human owner got 401 on
+/// group create and group turns. Owner/admin human memberships now pass an
+/// exact allowlist (group create, rename/archive, member edits, group turn),
+/// attributed to the human; everything else stays agent-only.
+#[sqlx::test(migrations = "./migrations")]
+async fn human_owner_admin_manage_bots_groups_and_nothing_else(pool: PgPool) {
+    let _env = TransportEnv::pin().await;
+    let company = company_with_owner(&pool, "bots-groups").await;
+    sqlx::query(
+        "UPDATE companies SET metadata=jsonb_set(COALESCE(metadata,'{}'::jsonb),'{work_package_policy,enforce_delegation}','true'::jsonb,true) WHERE id=$1",
+    )
+    .bind(company.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let bot_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_agents(company_id,name,role,status,adapter_type) VALUES($1,'group-bot','worker','active','claude_code') RETURNING id",
+    )
+    .bind(company.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let owner_human = human_membership_token(&pool, company.id, "owner").await;
+    let admin_human = human_membership_token(&pool, company.id, "admin").await;
+    let member_human = human_membership_token(&pool, company.id, "member").await;
+    let channels = format!("/api/company/companies/{}/agent-channels", company.id);
+    let group_name = format!("zeron-group:{}:Planning", Uuid::new_v4());
+    let create = |name: &str| {
+        json!({"kind":"named","name":name,"initial_agent_ids":[bot_id]})
+    };
+
+    // A non-admin human member cannot create a group.
+    let (status, body) = send(
+        &pool,
+        request(Method::POST, &channels, Some(&member_human), Some(company.id), Some(create(&group_name))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "human_principal_mutation_not_allowed", "{body}");
+
+    // The human owner creates a group and starts a turn, attributed to them.
+    let (status, body) = send(
+        &pool,
+        request(Method::POST, &channels, Some(&owner_human), Some(company.id), Some(create(&group_name))),
+    )
+    .await;
+    assert!(status.is_success(), "owner creates a group: {status} {body}");
+    let channel_id = body["channel"]["id"].as_str().expect("channel id").to_owned();
+    let human_actor = body["channel"]["created_by"].as_str().expect("creator").to_owned();
+    assert!(human_actor.starts_with("human-membership:"), "{body}");
+    let (status, body) = send(
+        &pool,
+        request(
+            Method::POST,
+            &format!("{channels}/{channel_id}/group-turns"),
+            Some(&owner_human),
+            Some(company.id),
+            Some(json!({"idempotency_key":"turn-1","body":"What should we plan first?"})),
+        ),
+    )
+    .await;
+    assert!(status.is_success(), "owner posts a group turn: {status} {body}");
+    assert_eq!(body["message"]["sender"], json!(human_actor), "{body}");
+
+    // An admin renames it; the member still cannot.
+    let renamed = group_name.replace(":Planning", ":Roadmap");
+    let (status, body) = send(
+        &pool,
+        request(
+            Method::PATCH,
+            &format!("{channels}/{channel_id}"),
+            Some(&admin_human),
+            Some(company.id),
+            Some(json!({"name": renamed})),
+        ),
+    )
+    .await;
+    assert!(status.is_success(), "admin renames the group: {status} {body}");
+    let (status, _) = send(
+        &pool,
+        request(
+            Method::PATCH,
+            &format!("{channels}/{channel_id}"),
+            Some(&member_human),
+            Some(company.id),
+            Some(json!({"archived": true})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Outside the allowlist a human owner is refused; a direct channel too.
+    let (status, body) = send(
+        &pool,
+        request(
+            Method::POST,
+            &format!("/api/company/companies/{}/tasks", company.id),
+            Some(&owner_human),
+            Some(company.id),
+            Some(json!({"title":"not through a human session"})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "human_principal_mutation_not_allowed", "{body}");
+    let (status, _) = send(
+        &pool,
+        request(
+            Method::POST,
+            &channels,
+            Some(&owner_human),
+            Some(company.id),
+            Some(json!({"kind":"direct","peer":"group-bot"})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Agents are unchanged: the owner agent still creates tasks and channels.
+    let (status, body) = send(
+        &pool,
+        request(
+            Method::POST,
+            &format!("/api/company/companies/{}/tasks", company.id),
+            Some(&company.owner_token),
+            Some(company.id),
+            Some(json!({"title":"agent-created task"})),
+        ),
+    )
+    .await;
+    assert!(status.is_success(), "owner agent creates a task: {status} {body}");
+    let (status, body) = send(
+        &pool,
+        request(
+            Method::POST,
+            &channels,
+            Some(&company.owner_token),
+            Some(company.id),
+            Some(json!({"kind":"named","name":"agent-room"})),
+        ),
+    )
+    .await;
+    assert!(status.is_success(), "owner agent creates a channel: {status} {body}");
+}

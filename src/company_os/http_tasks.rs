@@ -158,12 +158,29 @@ async fn assignment_mutation_guard_tx(
 ) -> Result<(), ApiError> {
     let authenticated =
         task_governance.get("auth_mode").and_then(Value::as_str) == Some("principal_token");
+    // An owner/admin human membership is admitted only on the Bots-group
+    // routes (http_ops HUMAN_OWNER_ADMIN_MUTATION_ALLOWLIST); a group turn
+    // assigns one task per group bot under that human's authority.
+    let human_owner_admin = task_governance
+        .pointer("/delegation/mode")
+        .and_then(Value::as_str)
+        == Some("human_owner_admin");
     let is_owner_or_admin = if authenticated {
         sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
+            r#"SELECT EXISTS(
+                 SELECT 1 FROM company_agents
+                  WHERE company_id=$1 AND name=$2 AND status='active'
+                    AND lower(role) IN ('owner','admin') AND adapter_type IS NULL
+               ) OR ($3::boolean AND EXISTS(
+                 SELECT 1 FROM company_human_memberships membership
+                  WHERE membership.company_id=$1 AND membership.status='active'
+                    AND membership.role IN ('owner','admin')
+                    AND 'human-membership:' || membership.id::text = $2
+               ))"#,
         )
         .bind(company_id)
         .bind(actor)
+        .bind(human_owner_admin)
         .fetch_one(&mut **tx)
         .await
         .map_err(task_db_err)?

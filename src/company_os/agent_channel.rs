@@ -642,8 +642,14 @@ async fn ensure_initial_members_tx(
         _ => vec![],
     };
     for principal in principals.into_iter().filter(|p| !p.is_empty()) {
-        sqlx::query("INSERT INTO agent_channel_members(company_id,channel_id,principal,added_by) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
-            .bind(channel.company_id).bind(channel.id).bind(principal).bind(added_by.trim()).execute(&mut **tx).await?;
+        // A human owner/admin who opens a Bots group is seated as a human.
+        let principal_kind = if principal.starts_with("human-membership:") {
+            PRINCIPAL_KIND_HUMAN
+        } else {
+            PRINCIPAL_KIND_AGENT
+        };
+        sqlx::query("INSERT INTO agent_channel_members(company_id,channel_id,principal,principal_kind,added_by) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
+            .bind(channel.company_id).bind(channel.id).bind(principal).bind(principal_kind).bind(added_by.trim()).execute(&mut **tx).await?;
     }
     Ok(())
 }
@@ -2890,6 +2896,11 @@ async fn post_channel(
         "agent",
     )
     .await?;
+    // A human session opens Bots groups only; direct, broadcast and task
+    // threads stay agent channels.
+    if actor.starts_with("human-membership:") && body.kind != "named" {
+        return Err(super::http_api::human_principal_mutation_not_allowed());
+    }
     if !body.initial_agent_ids.is_empty()
         && auth
             .as_ref()
@@ -3499,8 +3510,9 @@ async fn authenticated_channel_principal_tx(
     Ok(actor)
 }
 
-/// The named-channel creator, or an active owner/admin that is not wired to a
-/// model adapter (a model-backed agent's `role` is a job title, not authority).
+/// The named-channel creator, an active owner/admin that is not wired to a
+/// model adapter (a model-backed agent's `role` is a job title, not authority),
+/// or an active owner/admin human membership.
 async fn named_channel_authority_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -3515,6 +3527,11 @@ async fn named_channel_authority_tx(
                  SELECT 1 FROM company_agents a
                  WHERE a.company_id=$1 AND a.name=$3 AND a.status='active'
                    AND lower(a.role) IN ('owner','admin') AND a.adapter_type IS NULL
+               ) OR EXISTS(
+                 SELECT 1 FROM company_human_memberships membership
+                 WHERE membership.company_id=$1 AND membership.status='active'
+                   AND membership.role IN ('owner','admin')
+                   AND 'human-membership:' || membership.id::text = $3
                )))"#,
     )
     .bind(company_id)

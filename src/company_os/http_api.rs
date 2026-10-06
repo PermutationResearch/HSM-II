@@ -9,7 +9,8 @@ pub(crate) use super::http_companies::{
 #[cfg(test)]
 pub(crate) use super::http_ops::PRINCIPAL_COMPANY_HEADER;
 pub(crate) use super::http_ops::{
-    emit_task_event, enforce_runtime_budget_stop, lock_mutation_authority_tx,
+    emit_task_event, enforce_runtime_budget_stop, human_principal_mutation_not_allowed,
+    lock_mutation_authority_tx,
     require_company_api_auth, require_company_mutation_admission, revalidate_mutation_admission_tx,
     VerifiedMutationAdmission,
 };

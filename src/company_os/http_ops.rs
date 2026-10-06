@@ -746,6 +746,74 @@ pub(crate) async fn revalidate_mutation_admission_tx(
         .map(AdmittedMutationEnvelope::into_actor_and_governance)
 }
 
+/// Governance for an admitted human owner/admin membership, or `None` when the
+/// presented token is not a human membership (agents keep their path).
+async fn human_owner_admin_revalidation_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    headers: &HeaderMap,
+    admission: &VerifiedMutationAdmission,
+    scope: &str,
+) -> Result<Option<Value>, (StatusCode, Json<Value>)> {
+    if !admission.actor.starts_with("human-membership:") {
+        return Ok(None);
+    }
+    let token = headers
+        .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error":"principal token required"})),
+            )
+        })?;
+    let Some((token_id, actor)) = super::work_package_governance::verify_principal_token_read_only_tx(
+        tx,
+        admission.company_id,
+        token,
+    )
+    .await
+    .map_err(|error| db_err("human mutation revalidation", error))?
+    else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"invalid, expired, revoked, or inactive principal token"})),
+        ));
+    };
+    if actor != admission.actor {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"principal identity changed after admission"})),
+        ));
+    }
+    let Some((membership_id, role)) =
+        human_owner_admin_membership_tx(tx, admission.company_id, token_id)
+            .await
+            .map_err(|error| db_err("human mutation revalidation", error))?
+    else {
+        return Ok(None);
+    };
+    if !matches!(role.as_str(), "owner" | "admin") {
+        return Err(human_principal_mutation_not_allowed());
+    }
+    Ok(Some(json!({
+        "identity": {
+            "actor": actor,
+            "actor_kind": "human_membership",
+            "membership_id": membership_id,
+            "role": role,
+            "status": "active",
+            "model_backed": false,
+        },
+        "delegation": {"mode": "human_owner_admin"},
+        "scope": scope,
+        "auth_mode": "principal_token",
+        "principal_token_id": token_id,
+        "authenticated_principal": actor,
+    })))
+}
+
 /// Principal revalidation after tenant binding and identity install.
 async fn revalidate_mutation_principal_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -782,6 +850,12 @@ async fn revalidate_mutation_principal_tx(
                 "authenticated_principal": actor,
             }),
         ));
+    }
+    // A human membership token reaches a handler only through the guard's
+    // owner/admin Bots-group allowlist. Re-check that standing here, in the
+    // writing transaction, and attribute the mutation to the human.
+    if let Some(governance) = human_owner_admin_revalidation_tx(tx, headers, admission, scope).await? {
+        return Ok((admission.actor.clone(), governance));
     }
     // Revalidation, not first authentication: `admit_company_mutation_guard`
     // already authenticated this request and stamped the token's usage. Stamping
@@ -2282,6 +2356,66 @@ impl MutationRoutePattern {
     }
 }
 
+/// The only mutations a device-authorized human membership may make through
+/// the generic admission guard: Zeron Bots groups. An owner/admin member may
+/// create a group, rename or archive it, add or remove members, and start a
+/// group turn, attributed to the human principal. Every other mutation stays
+/// agent-only, and a human member below owner/admin makes none of these.
+const HUMAN_OWNER_ADMIN_MUTATION_ALLOWLIST: &[MutationRoutePattern] = &[
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/agent-channels"),
+    MutationRoutePattern::method_template("PATCH", "/api/company/companies/*/agent-channels/*"),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/agent-channels/*/group-turns",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/agent-channels/*/members",
+    ),
+    MutationRoutePattern::method_template(
+        "DELETE",
+        "/api/company/companies/*/agent-channels/*/members/*",
+    ),
+];
+
+fn human_owner_admin_mutation_is_allowlisted(method: &Method, path: &str) -> bool {
+    HUMAN_OWNER_ADMIN_MUTATION_ALLOWLIST
+        .iter()
+        .copied()
+        .any(|route| route.matches(method.as_str(), path))
+}
+
+pub(crate) fn human_principal_mutation_not_allowed() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "error": "a human company session can only manage Bots groups here, and only as a company owner or admin",
+            "code": "human_principal_mutation_not_allowed",
+        })),
+    )
+}
+
+/// The active owner/admin human membership a token authenticates, if any.
+async fn human_owner_admin_membership_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    token_id: Uuid,
+) -> Result<Option<(Uuid, String)>, sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT membership.id, lower(membership.role)
+             FROM company_principal_tokens token
+             JOIN company_human_memberships membership
+               ON membership.company_id=token.company_id AND membership.id=token.principal_id
+            WHERE token.company_id=$1 AND token.id=$2 AND token.status='active'
+              AND token.principal_kind='human_membership'
+              AND membership.status='active'"#,
+    )
+    .bind(company_id)
+    .bind(token_id)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
 pub(crate) fn handler_owns_admission(method: &str, path: &str) -> bool {
     HANDLER_OWNED_ADMISSION_ROUTES
         .iter()
@@ -2587,17 +2721,62 @@ async fn admit_company_mutation_guard(
     .fetch_all(&mut *tx)
     .await
     .map_err(|error| db_err("mutation admission", error))?;
-    if candidates.len() != 1 {
-        return Err((
+    let invalid_token = || {
+        (
             StatusCode::UNAUTHORIZED,
             Json(
                 json!({ "error": "invalid, expired, revoked, inactive, or ambiguous principal token" }),
             ),
-        ));
-    }
-    let company_id = candidates[0].get::<Uuid, _>("company_id");
-    let principal_token_id = candidates[0].get::<Uuid, _>("token_id");
-    let actor = candidates[0].get::<String, _>("principal");
+        )
+    };
+    // `company_find_active_principal_token` resolves agent and binding tokens
+    // only. A device-authorized human membership token is resolved against the
+    // company the route names, solely so the exact Bots-group allowlist below
+    // can admit an owner/admin; the shared token inventory is not widened.
+    let mut human_membership = false;
+    let (company_id, principal_token_id, actor) = match candidates.len() {
+        1 => (
+            candidates[0].get::<Uuid, _>("company_id"),
+            candidates[0].get::<Uuid, _>("token_id"),
+            candidates[0].get::<String, _>("principal"),
+        ),
+        0 => {
+            let Some(route_company) = explicit_company_id(path)? else {
+                return Err(invalid_token());
+            };
+            sqlx::query("SELECT company_set_tenant_context($1)")
+                .bind(route_company)
+                .execute(&mut *tx)
+                .await
+                .map_err(|error| db_err("human mutation admission", error))?;
+            let Some((token_id, actor)) =
+                super::work_package_governance::verify_principal_token_read_only_tx(
+                    &mut tx,
+                    route_company,
+                    token,
+                )
+                .await
+                .map_err(|error| db_err("human mutation admission", error))?
+            else {
+                return Err(invalid_token());
+            };
+            let Some((_, role)) =
+                human_owner_admin_membership_tx(&mut tx, route_company, token_id)
+                    .await
+                    .map_err(|error| db_err("human mutation admission", error))?
+            else {
+                return Err(invalid_token());
+            };
+            if !matches!(role.as_str(), "owner" | "admin")
+                || !human_owner_admin_mutation_is_allowlisted(method, path)
+            {
+                return Err(human_principal_mutation_not_allowed());
+            }
+            human_membership = true;
+            (route_company, token_id, actor)
+        }
+        _ => return Err(invalid_token()),
+    };
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 7046029254386353131))")
         .bind(company_id)
         .execute(&mut *tx)
@@ -2700,6 +2879,9 @@ async fn admit_company_mutation_guard(
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| db_err("mutation admission", error))?;
+    // An admitted human membership was checked above: active owner/admin on
+    // an allowlisted Bots route.
+    let is_owner_or_admin = is_owner_or_admin || human_membership;
     let delegated = governance
         .pointer("/delegation/mode")
         .and_then(Value::as_str)
