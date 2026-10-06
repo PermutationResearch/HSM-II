@@ -228,6 +228,73 @@ test("a selected human company can read global health without forwarding its com
   }
 });
 
+// Company OS lists companies only to a principal bound to a company, or to the host platform
+// principal (review R1). The proxy must scope the list read to the session's own company and
+// must never forward a browser-supplied binding header.
+test("the company list read is scoped to the session's company or the platform principal", async () => {
+  const boundCompanyId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const otherCompanyId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const operatorSecret = "company-list-scope-secret";
+  const platformToken = "platform-principal-token-for-company-list-0001";
+  const saved = {
+    secret: process.env.OPERATOR_SECRET,
+    platform: process.env.HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN,
+    fetch: globalThis.fetch,
+  };
+  const forwarded = [];
+  process.env.OPERATOR_SECRET = operatorSecret;
+  globalThis.fetch = async (input, init) => {
+    forwarded.push({ url: String(input instanceof Request ? input.url : input), headers: new Headers(init?.headers) });
+    return Response.json({ companies: [] });
+  };
+  const listRequest = (cookies, headers = {}) => {
+    const url = "http://console.test/api/company/companies";
+    const request = new Request(url, {
+      headers: { cookie: [`op_token=${operatorSecret}`, ...cookies].join("; "), ...headers },
+    });
+    const cookieValues = new Map(request.headers.get("cookie")?.split(";").map((pair) => {
+      const [name, ...value] = pair.trim().split("=");
+      return [name, value.join("=")];
+    }));
+    Object.defineProperties(request, {
+      nextUrl: { value: new URL(url) },
+      cookies: { value: { get: (name) => cookieValues.has(name) ? { value: cookieValues.get(name) } : undefined } },
+    });
+    return request;
+  };
+
+  try {
+    const { GET } = await import("../app/api/company/[[...path]]/route.ts");
+    const params = () => ({ params: Promise.resolve({ path: ["companies"] }) });
+
+    // A legacy principal session lists its own company, bound server-side.
+    const response = await GET(listRequest([
+      "hsm_principal_token=legacy-bound-token",
+      `hsm_principal_company_id=${boundCompanyId}`,
+    ], { "x-hsm-principal-company-id": otherCompanyId }), params());
+    assert.equal(response.status, 200);
+    assert.equal(forwarded[0].url, "http://127.0.0.1:3847/api/company/companies");
+    assert.equal(forwarded[0].headers.get("x-hsm-principal-token"), "legacy-bound-token");
+    assert.equal(forwarded[0].headers.get("x-hsm-principal-company-id"), boundCompanyId);
+
+    // An operator without a company session sends no principal unless the host exported one.
+    delete process.env.HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN;
+    await GET(listRequest([], { "x-hsm-principal-company-id": otherCompanyId }), params());
+    assert.equal(forwarded[1].headers.get("x-hsm-principal-token"), null);
+    assert.equal(forwarded[1].headers.get("x-hsm-principal-company-id"), null);
+
+    process.env.HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN = platformToken;
+    await GET(listRequest([]), params());
+    assert.equal(forwarded[2].headers.get("x-hsm-principal-token"), platformToken);
+  } finally {
+    globalThis.fetch = saved.fetch;
+    if (saved.secret === undefined) delete process.env.OPERATOR_SECRET;
+    else process.env.OPERATOR_SECRET = saved.secret;
+    if (saved.platform === undefined) delete process.env.HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN;
+    else process.env.HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN = saved.platform;
+  }
+});
+
 test("governance mount does not erase a valid shared principal session", () => {
   const panel = read("app/components/workspace/GovernanceAdminPanel.tsx");
   const companyResetEffect = panel.match(/useEffect\(\(\) => \{[\s\S]*?\}, \[companyId\]\)/)?.[0] ?? "";

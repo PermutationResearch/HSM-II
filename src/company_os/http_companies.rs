@@ -639,40 +639,81 @@ struct ListCompaniesQuery {
     include_fixtures: bool,
 }
 
+/// List the companies the caller may see (review R1).
+///
+/// The transport bearer alone sees none. The configured platform principal
+/// (the host operator) sees every company. A company principal token sees
+/// only the company named by `x-hsm-principal-company-id`, after the token is
+/// verified for exactly that company. Device-signed humans list their
+/// memberships through `/api/company/human-access/memberships` instead.
 async fn list_companies(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Query(q): Query<ListCompaniesQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let db_error = |e: sqlx::Error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    };
+    if platform_read_principal(&headers).is_some() {
+        let rows = sqlx::query_as::<_, CompanyRow>(
+            r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
+                      context_markdown, webhook_url, attractor_definition,
+                      minimum_viable_operating_set, created_at::text
+               FROM companies
+               WHERE $1::boolean OR lifecycle = 'production'
+               ORDER BY display_name"#,
+        )
+        .bind(q.include_fixtures)
+        .fetch_all(pool)
+        .await
+        .map_err(db_error)?;
+        return Ok(Json(json!({ "companies": rows, "visibility": "platform" })));
+    }
+    let bound_company = headers
+        .get(PRINCIPAL_COMPANY_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| Uuid::parse_str(value.trim()).ok())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "error": "listing companies requires a principal bound to a company (x-hsm-principal-token with x-hsm-principal-company-id) or the platform principal",
+                    "code": "company_list_principal_required",
+                    "human_devices": "/api/company/human-access/memberships",
+                })),
+            )
+        })?;
+    require_company_member_read_principal(pool, bound_company, &headers).await?;
+    // The bound caller is that company; its lifecycle does not hide it.
     let rows = sqlx::query_as::<_, CompanyRow>(
         r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
                   context_markdown, webhook_url, attractor_definition,
                   minimum_viable_operating_set, created_at::text
            FROM companies
-           WHERE $1::boolean OR lifecycle = 'production'
-           ORDER BY display_name"#,
+           WHERE id = $1"#,
     )
-    .bind(q.include_fixtures)
+    .bind(bound_company)
     .fetch_all(pool)
     .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    Ok(Json(json!({ "companies": rows })))
+    .map_err(db_error)?;
+    Ok(Json(json!({ "companies": rows, "visibility": "principal_company" })))
 }
 
 async fn get_company(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    require_company_member_read_principal(pool, company_id, &headers).await?;
     let row = sqlx::query_as::<_, CompanyRow>(
         r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
                   context_markdown, webhook_url, attractor_definition,

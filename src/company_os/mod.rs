@@ -172,6 +172,8 @@ mod improvement_episodes_http;
 // production paths call (bead hsm-doctrine-escalation-envelope-66ki).
 #[cfg(test)]
 mod escalation_site_tests;
+#[cfg(test)]
+mod tenant_security_tests;
 pub mod event_schema_registry;
 pub mod event_signatures;
 pub mod executable_plan_runtime;

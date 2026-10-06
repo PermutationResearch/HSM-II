@@ -198,7 +198,11 @@ export class CompanyOsReadBridge {
     if (this.config.bearerToken) headers.set("Authorization", `Bearer ${this.config.bearerToken}`);
     // Mirror the MCP client's constraint: the principal credential is only ever attached to
     // the configured origin, under /api/company/, for the company it was scoped to.
-    const companyId = String(params.companyId ?? this.config.defaultCompanyId ?? "");
+    // The company list has no company in its path; Company OS answers it only for a principal
+    // bound to a company, so it is scoped to the principal's own company.
+    const companyId = query === "companies"
+      ? String(this.config.principalCompanyId ?? "")
+      : String(params.companyId ?? this.config.defaultCompanyId ?? "");
     if (
       this.config.principalToken &&
       this.config.principalCompanyId &&

@@ -104,12 +104,8 @@ async function resolveCompanyId(taskId: string, hint?: string): Promise<string> 
     const id = j.task?.company_id ?? j.company_id;
     if (typeof id === 'string' && id.trim()) return id.trim();
   }
-  const list = await fetch(`${base}/api/company/companies`);
-  if (list.ok) {
-    const j = (await list.json()) as { companies?: Array<{ id?: string }> };
-    const first = j.companies?.[0]?.id;
-    if (typeof first === 'string' && first.trim()) return first.trim();
-  }
+  // No fallback to "the first listed company": a run must name its own company, and Company OS
+  // no longer lists companies to an unbound caller.
   throw new Error(
     'company_id required: set HSM_COMPANY_ID or pass company_id on RunRequest',
   );

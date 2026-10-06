@@ -518,7 +518,7 @@ tool(
   (input) => tools.company_os_operator_utility(input),
 );
 
-tool("company_os_list_companies", "List Company OS companies visible to this API token.", {}, () =>
+tool("company_os_list_companies", "List the Company OS company this principal is bound to.", {}, () =>
   tools.company_os_list_companies(),
 );
 

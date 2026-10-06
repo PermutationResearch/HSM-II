@@ -136,6 +136,21 @@ test("attaches the principal credential only for its own company", async () => {
   assert.equal(calls[1].headers["x-hsm-principal-token"], undefined);
 });
 
+// Company OS answers the company list only for a principal bound to a company; the transport
+// bearer alone is refused. The list is scoped to the principal's company, never to a caller param.
+test("the company list carries the bound principal and its company", async () => {
+  const { calls, impl } = recordingFetch({ companies: [] });
+  const other = "22222222-2222-2222-2222-222222222222";
+  const client = bridge(
+    { principalToken: "principal", principalCompanyId: COMPANY, defaultCompanyId: other },
+    impl,
+  );
+  await client.read("companies", { companyId: other });
+  assert.equal(new URL(calls[0].url).pathname, "/api/company/companies");
+  assert.equal(calls[0].headers["x-hsm-principal-token"], "principal");
+  assert.equal(calls[0].headers["x-hsm-principal-company-id"], COMPANY);
+});
+
 test("surfaces a non-2xx response as an error rather than resolving with the body", async () => {
   const impl = (async () => new Response("forbidden", { status: 403 })) as unknown as typeof fetch;
   const response = await bridge({}, impl).handle({ callId: "c", query: "health" });

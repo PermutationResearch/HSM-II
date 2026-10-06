@@ -269,6 +269,45 @@ pub(crate) async fn require_company_read_principal(
     Ok(actor)
 }
 
+/// Authenticate a reader of a company's own record or shared memory.
+///
+/// The transport bearer alone never binds a read to a company (review R1).
+/// Accepted callers are the configured platform principal (the host
+/// operator) and an active principal token issued for exactly this company:
+/// a company agent, or a device-authorized human membership. Humans are
+/// admitted here because company metadata and shared memory are what a
+/// member's Console and Desktop display; the generic sensitive-read boundary
+/// above stays agent-only.
+pub(crate) async fn require_company_member_read_principal(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    if let Some(platform) = verified_platform_principal(headers) {
+        return Ok(platform);
+    }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| db_err("company member read admission", error))?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| db_err("company member read tenant context", error))?;
+    let actor = require_company_read_principal_kind_tx(&mut tx, company_id, headers, true).await?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("company member read admission commit", error))?;
+    Ok(actor)
+}
+
+/// The configured host platform principal, when the request presents it.
+/// Listing every company is the one cross-company read it unlocks.
+pub(crate) fn platform_read_principal(headers: &HeaderMap) -> Option<String> {
+    verified_platform_principal(headers)
+}
+
 /// Verify the company-bound read principal inside an already established
 /// tenant transaction. Sensitive multi-query projections use this variant so
 /// authentication and evidence share one database snapshot.

@@ -191,10 +191,12 @@ fn memory_search_evidence(matches: &[hybrid::HybridMatch]) -> Vec<MemorySearchEv
 async fn get_memory(
     State(st): State<ConsoleState>,
     Path((company_id, memory_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_member_read_principal(pool, company_id, &headers).await?;
     let entry = sqlx::query_as::<_, CompanyMemoryRow>(
         r#"SELECT id, company_id, scope, company_agent_id, title, body, tags, source,
                   summary_l0, summary_l1, kind, created_at::text, updated_at::text
@@ -296,11 +298,13 @@ async fn fetch_memory_rows_ordered(
 async fn list_memory(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Query(q): Query<MemoryListQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_member_read_principal(pool, company_id, &headers).await?;
     let mode = q
         .scope
         .as_deref()
@@ -1251,10 +1255,12 @@ async fn delete_memory(
 async fn export_shared_memory_markdown(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_member_read_principal(pool, company_id, &headers).await?;
     let rows: Vec<(String, String, Option<String>, String)> = sqlx::query_as(
         r#"SELECT title, body, summary_l1, kind FROM company_memory_entries
            WHERE company_id = $1 AND scope = 'shared'
@@ -1438,10 +1444,12 @@ struct MemoryEdgeRow {
 async fn export_memory_jsonld_handler(
     State(st): State<ConsoleState>,
     Path((company_id, memory_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_member_read_principal(pool, company_id, &headers).await?;
     match super::memory_jsonld::export_memory_jsonld(pool, company_id, memory_id).await {
         Ok(doc) if doc.is_null() => Err((
             StatusCode::NOT_FOUND,
@@ -1458,10 +1466,12 @@ async fn export_memory_jsonld_handler(
 async fn list_memory_edges(
     State(st): State<ConsoleState>,
     Path((company_id, memory_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_member_read_principal(pool, company_id, &headers).await?;
     let rows = sqlx::query_as::<_, MemoryEdgeRow>(
         r#"SELECT id, company_id, from_memory_id, to_memory_id, relation_type,
                   confidence, metadata, created_at::text
@@ -1643,10 +1653,12 @@ async fn delete_memory_edge(
 async fn get_memory_lineage(
     State(st): State<ConsoleState>,
     Path((company_id, memory_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_member_read_principal(pool, company_id, &headers).await?;
     let rows = sqlx::query_as::<_, CompanyMemoryRow>(
         r#"WITH RECURSIVE chain AS (
              SELECT *, 0 AS depth FROM company_memory_entries WHERE id = $2 AND company_id = $1
@@ -1679,11 +1691,13 @@ fn default_hops() -> u32 {
 async fn get_memory_neighborhood(
     State(st): State<ConsoleState>,
     Path((company_id, memory_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
     Query(q): Query<NeighborhoodQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_member_read_principal(pool, company_id, &headers).await?;
     let max_hops = q.hops.min(3) as i32;
     let type_filter = q.relation_types.as_deref().unwrap_or("");
 

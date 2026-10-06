@@ -86,12 +86,24 @@ test("CLI company list reads authority and company use reauthorizes the selected
     company: "company-2",
   });
 
-  const { fetchImpl, requests } = mockFetch({ companies: [{ id: "company-1" }] });
-  const client = new CompanyOsMcpClient({ apiBase: "http://company.test", fetchImpl });
+  const { fetchImpl, requests } = mockFetch({ company: { id: "company-1" } });
+  // An unbound client cannot list: Company OS refuses the transport bearer alone.
+  const unbound = new CompanyOsMcpClient({ apiBase: "http://company.test", fetchImpl });
+  await assert.rejects(
+    executeCli(parseCliArgs(["company", "list"]), unbound),
+    /principal bound to a company/,
+  );
+  assert.equal(requests.length, 0);
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    fetchImpl,
+  });
   assert.deepEqual(await executeCli(parseCliArgs(["company", "list"]), client), {
     companies: [{ id: "company-1" }],
   });
-  assert.equal(requests[0]?.url, "http://company.test/api/company/companies");
+  assert.equal(requests[0]?.url, "http://company.test/api/company/companies/company-1");
 
   const loginInputs: unknown[] = [];
   const auth = {

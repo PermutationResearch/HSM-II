@@ -95,9 +95,23 @@ fi
 say "Company OS reachable at $API_BASE"
 
 # ── 5. Company id ────────────────────────────────────────────────────────────────────────────
-# Reads need a company. Pick one interactively rather than making the operator go find an id.
+# Reads need a company. A principal bound to one company already names it. Otherwise list the
+# companies this caller may see and pick one: Company OS lists every company only to the platform
+# principal and refuses the transport bearer alone.
+if [ -z "${HSM_COMPANY_ID:-}" ] && [ -n "${HSM_COMPANY_PRINCIPAL_COMPANY_ID:-}" ]; then
+  HSM_COMPANY_ID="$HSM_COMPANY_PRINCIPAL_COMPANY_ID"
+  say "using the principal's company: $HSM_COMPANY_ID"
+fi
 if [ -z "${HSM_COMPANY_ID:-}" ]; then
-  COMPANIES="$(curl -fsS -m 5 "$API_BASE/api/company/companies" 2>/dev/null \
+  # Credentials go to curl as a config on stdin so they never appear in the process list.
+  list_auth_config() {
+    local bearer="${HSM_COMPANY_API_BEARER_TOKEN:-${HSM_COMPANY_API_TOKEN:-}}"
+    if [ -n "$bearer" ]; then printf 'header = "Authorization: Bearer %s"\n' "$bearer"; fi
+    if [ -n "${HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN:-}" ]; then
+      printf 'header = "x-hsm-principal-token: %s"\n' "$HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN"
+    fi
+  }
+  COMPANIES="$(list_auth_config | curl -fsS -m 5 -K - "$API_BASE/api/company/companies" 2>/dev/null \
     | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{
         for (const c of (JSON.parse(d).companies||[]).slice(0,20)) console.log(c.id+" "+(c.name||c.slug||""));
       }catch{}})' || true)"

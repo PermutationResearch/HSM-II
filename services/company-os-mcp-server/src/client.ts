@@ -952,8 +952,14 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     },
 
     company_os_list_companies: async () => {
+      // Company OS lists companies only to a principal bound to a company (or to the host's
+      // platform principal, which this client never holds). The transport bearer alone is
+      // refused, so an unbound client says what to configure instead of sending a doomed read.
       if (!client.principalToken || !client.principalCompanyId) {
-        return client.get("/api/company/companies");
+        throw new Error(
+          "Listing companies needs a principal bound to a company: run `companyos login`, or set " +
+            "HSM_COMPANY_PRINCIPAL_TOKEN with HSM_COMPANY_PRINCIPAL_COMPANY_ID.",
+        );
       }
       const companyId = client.requireCompanyId(client.principalCompanyId);
       const result = await client.get<{ company: JsonValue }>(
