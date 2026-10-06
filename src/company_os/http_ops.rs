@@ -308,6 +308,60 @@ pub(crate) fn platform_read_principal(headers: &HeaderMap) -> Option<String> {
     verified_platform_principal(headers)
 }
 
+/// True when an authenticated governance projection carries human owner or
+/// admin authority: the host platform principal, or an active principal token
+/// bound to an active owner/admin company agent with no model adapter, or to
+/// an active owner/admin human membership. `company_agents.role` is otherwise
+/// a free-text job title and grants nothing. The decision keys on the
+/// authenticated token, never on the actor's display text.
+pub(crate) async fn principal_is_human_owner_or_admin_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    governance: &Value,
+) -> Result<bool, sqlx::Error> {
+    if governance.get("auth_mode").and_then(Value::as_str) == Some("platform_principal_token") {
+        return Ok(true);
+    }
+    let Some(token_id) = governance
+        .get("principal_token_id")
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value.trim()).ok())
+    else {
+        return Ok(false);
+    };
+    sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1
+                 FROM company_principal_tokens token
+                 LEFT JOIN company_agents agent
+                   ON token.principal_kind='company_agent'
+                  AND agent.company_id=token.company_id AND agent.id=token.principal_id
+                 LEFT JOIN company_human_memberships membership
+                   ON token.principal_kind='human_membership'
+                  AND membership.company_id=token.company_id AND membership.id=token.principal_id
+                WHERE token.company_id=$1 AND token.id=$2 AND token.status='active'
+                  AND ((agent.id IS NOT NULL AND agent.status='active'
+                        AND lower(agent.role) IN ('owner','admin') AND agent.adapter_type IS NULL)
+                    OR (membership.id IS NOT NULL AND membership.status='active'
+                        AND membership.role IN ('owner','admin'))))"#,
+    )
+    .bind(company_id)
+    .bind(token_id)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+/// 403 for an action reserved to human owners/admins (or the host operator).
+pub(crate) fn human_owner_or_admin_required(action: &str) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "error": format!("{action} requires a human company owner or admin, or the host operator"),
+            "code": "human_owner_or_admin_required",
+        })),
+    )
+}
+
 /// Verify the company-bound read principal inside an already established
 /// tenant transaction. Sensitive multi-query projections use this variant so
 /// authentication and evidence share one database snapshot.

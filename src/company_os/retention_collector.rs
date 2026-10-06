@@ -191,6 +191,25 @@ pub async fn retention_collector_tick(pool: &PgPool) -> Result<(), sqlx::Error> 
             }
         }
     }
+    // Deleted companies' objects and directories that could not be erased
+    // right after their deletion committed (review R2).
+    match super::company_erasure::drain_configured_erasure(pool, None).await {
+        Ok(report) if report.erased > 0 || report.still_pending > 0 => {
+            tracing::info!(
+                target: "hsm_retention_collector",
+                erased = report.erased,
+                pending = report.still_pending,
+                "company erasure outbox drained"
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(
+                target: "hsm_retention_collector",
+                "company erasure outbox drain failed: {error}"
+            );
+        }
+    }
     Ok(())
 }
 

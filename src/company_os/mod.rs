@@ -305,6 +305,7 @@ pub mod region_runtime;
 pub mod replanner;
 pub mod reputation_outbox;
 pub mod reputation_v1;
+pub(crate) mod company_erasure;
 pub mod retention_collector;
 pub mod review_annotation_store;
 pub mod review_artifacts;
