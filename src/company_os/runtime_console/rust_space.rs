@@ -2,10 +2,14 @@
 //!
 //! This surface only scans known Cargo/Rust locations. Cleanup remains an
 //! explicit operator action performed with Cargo after reviewing the command.
+//!
+//! The scan runs `cargo metadata`, `ps` and four bounded filesystem walks on
+//! the host and reports host storage, so it is reserved to the company's
+//! human owners/admins and the host platform operator.
 
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::get,
     Json, Router,
 };
@@ -20,7 +24,7 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
-use super::super::{canonical_promotion, no_db, verify_company};
+use super::super::{canonical_promotion, http_ops, no_db, verify_company};
 
 const SCAN_ENTRY_LIMIT: usize = 250_000;
 
@@ -84,6 +88,10 @@ fn device_id(_metadata: &fs::Metadata) -> Option<u64> {
 }
 
 fn scan_size(root: &FsPath) -> SizeScan {
+    scan_size_with_limit(root, SCAN_ENTRY_LIMIT)
+}
+
+fn scan_size_with_limit(root: &FsPath, entry_limit: usize) -> SizeScan {
     let Ok(root_metadata) = fs::symlink_metadata(root) else {
         return SizeScan::missing();
     };
@@ -118,7 +126,7 @@ fn scan_size(root: &FsPath) -> SizeScan {
                 result.unreadable = result.unreadable.saturating_add(1);
                 continue;
             };
-            if result.visited >= SCAN_ENTRY_LIMIT {
+            if result.visited >= entry_limit {
                 result.complete = false;
                 pending.clear();
                 break;
@@ -254,8 +262,39 @@ fn storage_value(
         "visited_entries": scan.visited,
         "unreadable_entries": scan.unreadable,
         "complete": scan.complete,
+        // An incomplete scan stopped at the entry limit: its byte and file
+        // counts are lower bounds, never totals.
+        "entry_limit": SCAN_ENTRY_LIMIT,
+        "estimate": if scan.complete { "exact" } else { "lower_bound" },
         "available_bytes": available_bytes(path),
     })
+}
+
+/// Why the cleanup suggestion is withheld, if it is.
+///
+/// A scan that stopped at the entry limit still suggests cleanup: Cargo's own
+/// `clean` does not depend on our count, and real debug `target/` trees often
+/// exceed the limit. The estimate is then reported as a lower bound. Cleanup
+/// is withheld for what does make it unsafe or misleading: no local target,
+/// a target outside the workspace, unreadable entries, or an active compiler.
+fn cleanup_withheld_reason(
+    target: &SizeScan,
+    target_is_workspace_local: bool,
+    rust_processes: Option<u64>,
+) -> Option<String> {
+    if !target.exists {
+        Some("This workspace has no target directory to clean.".to_owned())
+    } else if !target_is_workspace_local {
+        Some("Cleanup is limited to a target directory inside this workspace.".to_owned())
+    } else if target.unreadable > 0 {
+        Some("Some target directory entries could not be read, so cleanup is disabled.".to_owned())
+    } else if rust_processes.is_none() {
+        Some("The active Rust process check is unavailable on this host.".to_owned())
+    } else if rust_processes.unwrap_or_default() > 0 {
+        Some("A Cargo or Rust compiler process is active. Wait for it to finish.".to_owned())
+    } else {
+        None
+    }
 }
 
 fn running_rust_processes() -> Option<u64> {
@@ -325,19 +364,23 @@ fn inspect_rust_space(root: &FsPath) -> Value {
     };
     let home = env::var_os("HOME")
         .or_else(|| env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    // Without a home directory there is no default location; an empty
+    // fallback would silently scan paths relative to the process directory.
+    let missing_home = PathBuf::from("/nonexistent-rust-home");
     let cargo_home = configured_path(
         "CARGO_HOME",
         home.as_ref()
             .map(|path| path.join(".cargo"))
-            .unwrap_or_default(),
+            .unwrap_or_else(|| missing_home.clone()),
         &root,
     );
     let rustup_home = configured_path(
         "RUSTUP_HOME",
         home.as_ref()
             .map(|path| path.join(".rustup"))
-            .unwrap_or_default(),
+            .unwrap_or_else(|| missing_home.clone()),
         &root,
     );
     let target_scan = scan_size(&target_path);
@@ -383,19 +426,8 @@ fn inspect_rust_space(root: &FsPath) -> Value {
             .map(|metadata| !metadata.file_type().is_symlink())
             .unwrap_or(false);
     let rust_processes = running_rust_processes();
-    let clean_reason = if !target_scan.exists {
-        Some("This workspace has no target directory to clean.".to_owned())
-    } else if !target_is_workspace_local {
-        Some("Cleanup is limited to a target directory inside this workspace.".to_owned())
-    } else if !target_scan.complete || target_scan.unreadable > 0 {
-        Some("The target directory scan was incomplete, so cleanup is disabled.".to_owned())
-    } else if rust_processes.is_none() {
-        Some("The active Rust process check is unavailable on this host.".to_owned())
-    } else if rust_processes.unwrap_or_default() > 0 {
-        Some("A Cargo or Rust compiler process is active. Wait for it to finish.".to_owned())
-    } else {
-        None
-    };
+    let clean_reason =
+        cleanup_withheld_reason(&target_scan, target_is_workspace_local, rust_processes);
 
     let cleanup_command = if clean_reason.is_none() && cfg!(unix) {
         Some("CARGO_TARGET_DIR=./target cargo clean --manifest-path Cargo.toml".to_owned())
@@ -423,6 +455,8 @@ fn inspect_rust_space(root: &FsPath) -> Value {
             "reason": clean_reason,
             "command": cleanup_command,
             "estimated_bytes": target_scan.bytes,
+            "estimate": if target_scan.complete { "exact" } else { "lower_bound" },
+            "scan_limit_reached": !target_scan.complete,
             "target_directory": path_hint(&target_path, &root, home.as_deref()),
         },
     })
@@ -431,11 +465,19 @@ fn inspect_rust_space(root: &FsPath) -> Value {
 async fn get_rust_space(
     State(state): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(pool) = state.company_db.as_ref() else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    http_ops::require_human_owner_or_admin_read(
+        pool,
+        company_id,
+        &headers,
+        "the host Rust storage inventory",
+    )
+    .await?;
 
     let root = match canonical_promotion::repo_root() {
         Ok(root) => root,
@@ -461,4 +503,53 @@ pub(super) fn router() -> Router<ConsoleState> {
         "/api/company/companies/:company_id/runtime/rust-space",
         get(get_rust_space),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scan(complete: bool, unreadable: u64) -> SizeScan {
+        SizeScan {
+            bytes: 10,
+            files: 1,
+            directories: 1,
+            visited: 2,
+            unreadable,
+            complete,
+            exists: true,
+        }
+    }
+
+    /// A target tree larger than the entry limit used to disable the cleanup
+    /// suggestion outright ("scan was incomplete"), so real debug targets
+    /// never got one. The limit now only makes the estimate a lower bound.
+    #[test]
+    fn a_scan_stopped_at_the_entry_limit_still_suggests_cleanup() {
+        assert_eq!(cleanup_withheld_reason(&scan(false, 0), true, Some(0)), None);
+        assert!(cleanup_withheld_reason(&scan(true, 1), true, Some(0)).is_some());
+        assert!(cleanup_withheld_reason(&scan(true, 0), false, Some(0)).is_some());
+        assert!(cleanup_withheld_reason(&scan(true, 0), true, Some(1)).is_some());
+        assert!(cleanup_withheld_reason(&scan(true, 0), true, None).is_some());
+        assert!(cleanup_withheld_reason(&SizeScan::missing(), true, Some(0)).is_some());
+    }
+
+    #[test]
+    fn the_entry_limit_marks_the_scan_incomplete_and_the_estimate_a_lower_bound() {
+        let root = std::env::temp_dir().join(format!("hsm-rust-space-{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(root.join("deps")).unwrap();
+        for index in 0..5 {
+            fs::write(root.join("deps").join(format!("f{index}")), b"x").unwrap();
+        }
+        let capped = scan_size_with_limit(&root, 3);
+        assert!(!capped.complete);
+        assert_eq!(capped.visited, 3);
+        let full = scan_size_with_limit(&root, 100);
+        assert!(full.complete);
+        assert_eq!(full.files, 5);
+        let entry = storage_value("t", "t", "rebuildable", &root, &root, None, capped);
+        assert_eq!(entry["estimate"], "lower_bound");
+        assert_eq!(entry["entry_limit"], SCAN_ENTRY_LIMIT);
+        let _ = fs::remove_dir_all(&root);
+    }
 }

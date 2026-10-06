@@ -38,6 +38,8 @@ type RustSpaceReport = {
     reason?: string | null;
     command?: string | null;
     estimated_bytes?: number;
+    /** "lower_bound" when the scan stopped at its entry limit. */
+    estimate?: "exact" | "lower_bound";
     target_directory?: string;
   };
 };
@@ -70,6 +72,9 @@ function useRustSpace(apiBase: string, companyId: string | null) {
         `${apiBase}/api/company/companies/${companyId}/runtime/rust-space`,
         { cache: "no-store" },
       );
+      if (response.status === 401 || response.status === 403) {
+        throw new Error("Only a company owner or admin, or the host operator, can view this host’s Rust storage.");
+      }
       if (!response.ok) throw new Error(`Rust space inventory ${response.status}`);
       return response.json() as Promise<RustSpaceReport>;
     },
@@ -81,7 +86,7 @@ function useRustSpace(apiBase: string, companyId: string | null) {
 export function RustSpacePanel() {
   const { companyId } = useWorkspace();
   const apiBase = getConsoleApiBase();
-  const { data, isLoading, isError, refetch, isFetching } = useRustSpace(apiBase, companyId);
+  const { data, error, isLoading, isError, refetch, isFetching } = useRustSpace(apiBase, companyId);
   const [reviewedAt, setReviewedAt] = useState<string | null>(null);
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
 
@@ -101,7 +106,11 @@ export function RustSpacePanel() {
   if (isError || !data) {
     return (
       <section className="space-y-3 py-4">
-        <p className="text-sm text-destructive">Could not load the Rust storage inventory.</p>
+        <p className="text-sm text-destructive">
+          {error instanceof Error && error.message.startsWith("Only ")
+            ? error.message
+            : "Could not load the Rust storage inventory."}
+        </p>
         <button type="button" onClick={() => void refetch()} className="text-sm underline underline-offset-4">
           Try again
         </button>
@@ -194,7 +203,8 @@ export function RustSpacePanel() {
         {data.cleanup.available ? (
           <div className="mt-3 max-w-3xl space-y-3">
             <p className="text-sm text-muted-foreground">
-              Cargo reports about <span className="font-mono text-foreground">{formatBytes(data.cleanup.estimated_bytes)}</span> in this workspace’s target directory.
+              This workspace’s target directory uses {data.cleanup.estimate === "lower_bound" ? "at least " : "about "}
+              <span className="font-mono text-foreground">{formatBytes(data.cleanup.estimated_bytes)}</span> by Company OS’s own scan.
               `cargo clean` removes generated build artifacts; it keeps source files, downloaded crates, and Rust toolchains.
             </p>
             {!isReviewed ? (

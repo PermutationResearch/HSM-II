@@ -362,6 +362,56 @@ pub(crate) fn human_owner_or_admin_required(action: &str) -> (StatusCode, Json<V
     )
 }
 
+/// Authenticate a read reserved to the company's human owners/admins or the
+/// host operator: host inventories and other projections that expose more
+/// than the company's own records. Returns the authenticated actor.
+pub(crate) async fn require_human_owner_or_admin_read(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    action: &str,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    if let Some(platform) = verified_platform_principal(headers) {
+        return Ok(platform);
+    }
+    let token = headers
+        .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error": format!("{action} requires an authenticated principal token")})),
+            )
+        })?;
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db_err("owner read admission", error))?;
+    let Some((token_id, actor)) =
+        super::work_package_governance::verify_principal_token_read_only_tx(&mut tx, company_id, token)
+            .await
+            .map_err(|error| db_err("owner read principal verification", error))?
+    else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"invalid, expired, revoked, or inactive principal token"})),
+        ));
+    };
+    let governance = json!({"auth_mode": "principal_token", "principal_token_id": token_id});
+    let allowed = principal_is_human_owner_or_admin_tx(&mut tx, company_id, &governance)
+        .await
+        .map_err(|error| db_err("owner read authority", error))?;
+    tx.rollback()
+        .await
+        .map_err(|error| db_err("owner read admission close", error))?;
+    if allowed {
+        Ok(actor)
+    } else {
+        Err(human_owner_or_admin_required(action))
+    }
+}
+
 /// Verify the company-bound read principal inside an already established
 /// tenant transaction. Sensitive multi-query projections use this variant so
 /// authentication and evidence share one database snapshot.

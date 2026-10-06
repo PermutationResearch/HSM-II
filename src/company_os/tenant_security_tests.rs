@@ -762,3 +762,50 @@ async fn company_erasure_is_confined_to_the_companys_managed_directories(pool: P
     assert!(outside.join("keep.txt").exists(), "a symlink never leads erasure outside the root");
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// Audit F (9b946c71): any company principal could make the host run
+/// `cargo metadata`, `ps` and four filesystem walks and read host storage.
+/// The inventory is reserved to human owners/admins and the platform operator.
+#[sqlx::test(migrations = "./migrations")]
+async fn rust_space_inventory_is_reserved_to_human_owners_and_admins(pool: PgPool) {
+    let env = TransportEnv::pin().await;
+    let company = company_with_owner(&pool, "rust-space").await;
+    let (_, agent_token) = tool_agent(&pool, company.id, "build-agent").await;
+    let member = human_membership_token(&pool, company.id, "member").await;
+    let admin = human_membership_token(&pool, company.id, "admin").await;
+    let uri = format!("/api/company/companies/{}/runtime/rust-space", company.id);
+
+    let (status, body) = send(&pool, request(Method::GET, &uri, None, None, None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    for token in [&agent_token, &member] {
+        let (status, body) =
+            send(&pool, request(Method::GET, &uri, Some(token), Some(company.id), None)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["code"], "human_owner_or_admin_required", "{body}");
+    }
+
+    // Owners, admins and the platform operator pass the gate (checked at the
+    // gate itself so the test does not walk the host's Cargo directories).
+    let gate = |token: &str| {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        headers
+    };
+    for token in [company.owner_token.as_str(), admin.as_str()] {
+        super::http_ops::require_human_owner_or_admin_read(&pool, company.id, &gate(token), "test")
+            .await
+            .expect("human owner/admin passes");
+    }
+    env.enable_platform_principal();
+    super::http_ops::require_human_owner_or_admin_read(
+        &pool,
+        company.id,
+        &gate(PLATFORM_TOKEN),
+        "test",
+    )
+    .await
+    .expect("the platform operator passes");
+}
