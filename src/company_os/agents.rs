@@ -2417,7 +2417,6 @@ pub(crate) struct LlmContextQuery {
 async fn get_task_llm_context(
     State(st): State<ConsoleState>,
     Path(task_id): Path<Uuid>,
-    headers: HeaderMap,
     Query(llm_query): Query<LlmContextQuery>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
