@@ -75,6 +75,20 @@ CLI looks the company up and refuses unless its slug or name contains
 `--expect-company`. The API URL must be loopback unless `--allow-remote` is
 passed. Re-running is safe: versions already in Company OS are skipped.
 
+### Capture identity
+
+Deal records accept only a **company-agent** principal; a person's
+(`human_membership`) token gets 403. Set capture up once per company, as an
+owner or admin in the Console:
+
+1. **Agents:** add an active agent named `crm-email-capture` (no adapter).
+2. **Governance → Principal tokens:** issue a token for `crm-email-capture` and
+   save the one-time value to a private file (`chmod 600`).
+3. **Governance → Delegations:** grant `company_os:tasks` from the owner to
+   `crm-email-capture`.
+
+Then run capture with `--company-id <uuid> --token-file <that file>`.
+
 The first source adapter reads a MailOps SQLite database read-only. Other
 mailboxes (Graph, Gmail, IMAP) need an adapter that produces the same message
 shape (`src/rules.mjs`, `CaptureMessage`).

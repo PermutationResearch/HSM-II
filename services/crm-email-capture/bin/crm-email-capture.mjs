@@ -101,7 +101,20 @@ if (!companyMatches(identity, values["expect-company"])) {
   process.exit(3);
 }
 console.log(`\nWriting to ${identity.displayName} (${identity.slug}, ${identity.id})`);
-const results = await syncCaptures(client, records);
+let results;
+try {
+  results = await syncCaptures(client, records);
+} catch (error) {
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(`${message}. Nothing was written.`);
+  if (/company-agent principal/.test(message)) {
+    console.error(
+      "Deal records accept only a company-agent token. Register an agent (e.g. crm-email-capture), issue it a principal token,\n" +
+        "delegate company_os:tasks to it, and pass that token with --token-file. See docs/company-os/CRM_EMAIL_CAPTURE.md.",
+    );
+  }
+  process.exit(1);
+}
 const failed = results.filter((result) => result.outcome === "error" || result.outcome === "conflict");
 for (const result of results) console.log(`${result.outcome.padEnd(10)} ${result.ref}${result.detail ? ` (${result.detail})` : ""}`);
 console.log(`\n${results.length - failed.length} ok, ${failed.length} failed.`);
