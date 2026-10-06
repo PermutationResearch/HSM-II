@@ -43,7 +43,7 @@ function reply<T>(result: Result<T>): Response {
   return result.ok ? json(result.value) : json({ error: result.error }, result.status);
 }
 
-const BAD_INTEGER = json({ error: "expected an integer" }, 400);
+const badInteger = (): Response => json({ error: "expected an integer" }, 400);
 
 async function route(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
@@ -64,12 +64,12 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (method === "GET" && rest === "/zoom") {
     const id = integer(url.searchParams.get("id"));
     const n = integer(url.searchParams.get("n"));
-    return id === undefined || n === undefined ? BAD_INTEGER : reply(await stub.zoom(agent, id, n));
+    return id === undefined || n === undefined ? badInteger() : reply(await stub.zoom(agent, id, n));
   }
   if (method === "GET" && rest === "/log") {
     const from = integer(url.searchParams.get("from") ?? 0);
     const limit = integer(url.searchParams.get("limit") ?? 100);
-    return from === undefined || limit === undefined ? BAD_INTEGER : reply(await stub.log(agent, from, limit));
+    return from === undefined || limit === undefined ? badInteger() : reply(await stub.log(agent, from, limit));
   }
   if (method === "PUT" && rest === "/run-binding") return reply(await stub.bindRun(agent, await body(request)));
   if (method === "GET" && rest === "/self-updates") return reply(await stub.listSelfUpdates(agent));
@@ -79,7 +79,7 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (method === "POST" && rest === "/self-updates/rollback") {
     const input = await body(request);
     const to = integer(input.to_version);
-    return to === undefined ? BAD_INTEGER : reply(await stub.rollbackSelfUpdate(agent, to, String(input.reason ?? "")));
+    return to === undefined ? badInteger() : reply(await stub.rollbackSelfUpdate(agent, to, String(input.reason ?? "")));
   }
   return json({ error: "not found" }, 404);
 }
