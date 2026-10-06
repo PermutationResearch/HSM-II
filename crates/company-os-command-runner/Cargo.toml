@@ -24,3 +24,6 @@ sha2 = "0.10"
 sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio-native-tls", "postgres"] }
 tokio = { version = "1.36", features = ["rt"] }
 uuid = { version = "1.6", features = ["v4", "serde"] }
+
+[lints]
+workspace = true
