@@ -6,49 +6,26 @@ import test from "node:test";
 const root = resolve(import.meta.dirname, "..");
 const read = (path) => readFileSync(resolve(root, path), "utf8");
 
-test("Company OS image contains a checksum-pinned RTK binary and license", () => {
+test("the Company OS image does not ship RTK its Docker-managed bash can never call", () => {
   const dockerfile = read("infrastructure/docker/Dockerfile");
-  const builderStageStart = dockerfile.indexOf(" AS rust-builder");
-  const runtimeStageStart = dockerfile.indexOf(" AS runtime");
-  assert.ok(builderStageStart >= 0, "rust-builder stage must exist");
-  assert.ok(runtimeStageStart > builderStageStart, "runtime stage must follow the builder stage");
-  const builderStage = dockerfile.slice(builderStageStart, runtimeStageStart);
-  const runtimeStage = dockerfile.slice(runtimeStageStart);
+  const compose = read("docker-compose.company-os.yml");
+  const installer = read("install.sh");
+  const bashTool = read("src/tools/shell_tools.rs");
 
-  // amd64: the upstream static musl release, verified by SHA-256.
-  assert.match(builderStage, /releases\/download\/v0\.49\.0\/rtk-x86_64-unknown-linux-musl\.tar\.gz/);
-  assert.match(
-    builderStage,
-    /7278231dfd7e6a730a4ab7f847b195bcf02289c2d57622b0dab75a6411100c8f {2}\/tmp\/rtk\.tar\.gz' \\\s*\| sha256sum --check --strict/,
-  );
-  // arm64: no usable upstream release, so the tagged source is pinned to its commit and lockfile.
-  assert.match(builderStage, /rev-parse HEAD\)" = b1c0dc00649c50fbe8930f849c800d4d6ca12091/);
-  assert.match(builderStage, /cargo install --quiet --locked --path \/tmp\/rtk-src/);
-  // Both paths: verified license and version.
-  assert.match(
-    builderStage,
-    /4044ade9c21d8b084d3d16a03375cf3b7e166b946a327bb37a3fbbdb53287cfd {2}\/opt\/rtk\/licenses\/LICENSE' \\\s*\| sha256sum --check --strict/,
-  );
-  assert.match(builderStage, /\/opt\/rtk\/bin\/rtk --version \| grep -F 'rtk 0\.49\.0'/);
-
-  // The runtime stage copies the verified artifact and never downloads RTK itself.
-  assert.match(runtimeStage, /COPY --from=rust-builder \/opt\/rtk\/bin\/rtk \/usr\/local\/bin\/rtk/);
-  assert.match(runtimeStage, /COPY --from=rust-builder \/opt\/rtk\/licenses\/LICENSE \/usr\/share\/licenses\/rtk\/LICENSE/);
-  assert.doesNotMatch(runtimeStage, /github\.com\/rtk-ai\/rtk/);
-  assert.match(runtimeStage, /rtk --version \| grep -F 'rtk 0\.49\.0'/);
-  assert.match(runtimeStage, /RTK_TELEMETRY_DISABLED=1/);
+  // Image shell runs only through the Docker bash wrapper, which skips RTK.
+  assert.match(compose, /HSM_DOCKER_BASH: "1"/);
+  assert.match(bashTool, /"status": "docker_managed"/);
+  assert.doesNotMatch(dockerfile, /rtk-ai\/rtk|\/opt\/rtk|HSM_RTK_/);
+  assert.doesNotMatch(compose, /HSM_RTK_|RTK_TELEMETRY/);
+  assert.doesNotMatch(installer, /HSM_RTK_/);
 });
 
-test("Company OS enables RTK auto mode with a private recall store", () => {
-  const compose = read("docker-compose.company-os.yml");
+test("the host launcher enables RTK auto mode with a private recall store", () => {
   const launcher = read("scripts/company-os-up.sh");
-  const installer = read("install.sh");
 
-  assert.match(compose, /HSM_RTK_MODE: \$\{HSM_RTK_MODE:-auto\}/);
-  assert.match(compose, /HSM_RTK_RECALL_DB: \/app\/data\/rtk\/recall\.db/);
   assert.match(launcher, /export HSM_RTK_MODE="\$\{HSM_RTK_MODE:-auto\}"/);
+  assert.match(launcher, /export HSM_DOCKER_BASH="\$\{HSM_DOCKER_BASH:-0\}"/);
   assert.match(launcher, /export RTK_TELEMETRY_DISABLED=1/);
-  assert.match(installer, /^HSM_RTK_MODE=auto$/m);
 });
 
 test("the governed bash adapter retains explicit RTK projection metadata", () => {
