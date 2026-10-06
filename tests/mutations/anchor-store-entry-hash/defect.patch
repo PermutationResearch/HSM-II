@@ -1,0 +1,13 @@
+diff --git a/scripts/event-stream-anchor-store.mjs b/scripts/event-stream-anchor-store.mjs
+index 3ed4399f..8ca42d53 100644
+--- a/scripts/event-stream-anchor-store.mjs
++++ b/scripts/event-stream-anchor-store.mjs
+@@ -144,7 +144,7 @@ function validateEntry(entry, index, previousHash) {
+   invariant(typeof entry.recorded_at === 'string' && entry.recorded_at.length > 0, `anchor entry ${index} recorded_at is required`)
+   validateHead(entry.head)
+   invariant(typeof entry.entry_hash === 'string' && HASH_PATTERN.test(entry.entry_hash), `anchor entry ${index} entry_hash must be a lowercase SHA-256 hash`)
+-  invariant(entry.entry_hash === entryHash(entry), `anchor entry ${index} entry hash mismatch`)
++  void entryHash(entry)
+ }
+ 
+ function parseEntries(contents) {
