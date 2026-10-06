@@ -7,6 +7,7 @@ use super::*;
 use crate::agent::Role;
 use crate::council::CouncilMember;
 use crate::harness::{ApprovalOutcome, ApprovalService};
+use crate::investigation_tools::ToolCallRecord;
 use crate::ouroboros_compat::phase1_policy::{
     ConstitutionConfig, PolicyContext, PolicyDecision, PolicyEngine, ReleaseState,
 };
