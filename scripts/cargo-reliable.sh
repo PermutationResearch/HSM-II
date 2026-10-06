@@ -90,24 +90,53 @@ if [[ "${1:-}" != "test" ]]; then
   exec cargo "$@"
 fi
 
+# libtest's stdout is kept so a run whose filter selected nothing can be refused
+# below; a mistyped filter otherwise reports success with zero tests executed.
+test_log="$(mktemp "${TMPDIR:-/tmp}/cargo-reliable-test.XXXXXX")"
+
 # Run cargo in its own process group so a stop reaches rustc behind the test
 # link wrapper too; signalling only cargo orphaned a multi-GiB rustc.
 set -m
-cargo "$@" &
+{
+  cargo "$@" | tee "${test_log}"
+  exit "${PIPESTATUS[0]}"
+} &
 cargo_pid=$!
 set +m
 stop_cargo() {
   kill -TERM -- "-${cargo_pid}" 2>/dev/null || true
   wait "${cargo_pid}" 2>/dev/null || true
 }
-trap 'stop_cargo; exit 143' INT TERM
+trap 'stop_cargo; rm -f "${test_log}"; exit 143' INT TERM
 while kill -0 "${cargo_pid}" 2>/dev/null; do
   available_kib="$(free_kib)"
   if [[ "${available_kib}" =~ ^[0-9]+$ ]] && (( available_kib < min_free_kib )); then
     echo "cargo-reliable: stopping cargo test: ${available_kib} KiB free is below ${min_free_kib} KiB" >&2
     stop_cargo
+    rm -f "${test_log}"
     exit 75
   fi
   sleep 5
 done
-wait "${cargo_pid}"
+cargo_status=0
+wait "${cargo_pid}" || cargo_status=$?
+
+# Sum "N passed; M failed" over every libtest summary. No summaries at all
+# (--no-run, --list, custom harnesses) is not evidence of an empty selection.
+executed="$(sed $'s/\x1b\\[[0-9;]*m//g' "${test_log}" | awk '
+  /^test result: / {
+    seen = 1
+    for (i = 1; i < NF; i++) {
+      if ($(i + 1) ~ /^(passed|failed);$/) total += $i
+    }
+  }
+  END { if (seen) print total + 0; else print "none" }')"
+rm -f "${test_log}"
+
+if (( cargo_status != 0 )); then
+  exit "${cargo_status}"
+fi
+if [[ "${executed}" == "0" && "${HSM_CARGO_ALLOW_ZERO_TESTS:-}" != "1" ]]; then
+  echo "cargo-reliable: cargo test executed 0 tests; check the test filter (set HSM_CARGO_ALLOW_ZERO_TESTS=1 if an empty selection is intended)" >&2
+  exit 66
+fi
