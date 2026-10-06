@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { isIP } from "node:net";
-import { homedir, userInfo } from "node:os";
+import { homedir, hostname, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -32,6 +32,121 @@ export interface CredentialStore {
   get(): Promise<string | undefined>;
   set(value: string): Promise<void>;
   delete(): Promise<void>;
+  /**
+   * Run `action` while holding a cross-process advisory lock for this store.
+   * Every process that rotates the refresh credential (CLI commands, the OMP
+   * MCP sidecar, `companyos chat`) must hold it, so a stale refresh token is
+   * never presented after another process rotated it.
+   */
+  withLock?<T>(action: () => Promise<T>): Promise<T>;
+}
+
+const LOCK_POLL_MS = 25;
+/** A refresh request times out after 30s, so a lock older than this is abandoned. */
+const LOCK_STALE_MS = 90_000;
+const LOCK_TIMEOUT_MS = 60_000;
+
+function errorCode(error: unknown): string | undefined {
+  return (error as NodeJS.ErrnoException | undefined)?.code;
+}
+
+function ensurePrivateDirectory(directory: string, label: string): void {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const directoryStat = lstatSync(directory);
+  if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) {
+    throw new Error(`${label} directory must be a real directory: ${directory}`);
+  }
+  if (typeof process.getuid === "function" && directoryStat.uid !== process.getuid()) {
+    throw new Error(`${label} directory must be owned by the current user: ${directory}`);
+  }
+  if ((directoryStat.mode & 0o077) !== 0) chmodSync(directory, 0o700);
+}
+
+function processIsGone(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return true;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return errorCode(error) === "ESRCH";
+  }
+}
+
+/** True when the lock at `path` (inode `ino`) belongs to a dead process or is older than `staleMs`. */
+function lockIsStale(path: string, staleMs: number): { stale: boolean; ino?: number } {
+  let stat;
+  try {
+    stat = lstatSync(path);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return { stale: false };
+    throw error;
+  }
+  if (Date.now() - stat.mtimeMs > staleMs) return { stale: true, ino: stat.ino };
+  let owner: unknown;
+  try {
+    owner = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    // A holder that has created but not yet written its lock is still live.
+    return { stale: false };
+  }
+  const pid = isRecord(owner) && typeof owner.pid === "number" ? owner.pid : 0;
+  const sameHost = isRecord(owner) && owner.host === hostLabel();
+  return { stale: sameHost && processIsGone(pid), ino: stat.ino };
+}
+
+function hostLabel(): string {
+  return createHash("sha256").update(hostname()).digest("hex").slice(0, 16);
+}
+
+/**
+ * Advisory cross-process lock: an exclusively created lock file that records
+ * its owner. A lock whose owner process has exited, or which is older than any
+ * refresh can take, is recovered so a crashed CLI never wedges the session.
+ */
+export async function withFileLock<T>(
+  lockPath: string,
+  action: () => Promise<T>,
+  options: { staleMs?: number; timeoutMs?: number } = {},
+): Promise<T> {
+  const staleMs = options.staleMs ?? LOCK_STALE_MS;
+  const deadline = Date.now() + (options.timeoutMs ?? LOCK_TIMEOUT_MS);
+  const owner = JSON.stringify({
+    pid: process.pid,
+    host: hostLabel(),
+    nonce: randomBytes(12).toString("hex"),
+    acquired_at: new Date().toISOString(),
+  });
+  for (;;) {
+    try {
+      writeFileSync(lockPath, owner, { encoding: "utf8", mode: 0o600, flag: "wx" });
+      break;
+    } catch (error) {
+      if (errorCode(error) !== "EEXIST") throw error;
+    }
+    const { stale, ino } = lockIsStale(lockPath, staleMs);
+    if (stale) {
+      try {
+        // Only remove the exact abandoned lock, never one a peer just took.
+        if (lstatSync(lockPath).ino === ino) unlinkSync(lockPath);
+      } catch (error) {
+        if (errorCode(error) !== "ENOENT") throw error;
+      }
+      continue;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out waiting for another Company OS CLI process to finish refreshing the session (${lockPath})`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, LOCK_POLL_MS));
+  }
+  try {
+    return await action();
+  } finally {
+    try {
+      if (readFileSync(lockPath, "utf8") === owner) unlinkSync(lockPath);
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") throw error;
+    }
+  }
 }
 
 /** macOS CLI auth store that never invokes Keychain UI or prompts. */
@@ -82,16 +197,7 @@ export class PrivateFileCredentialStore implements CredentialStore {
 
   async set(value: string): Promise<void> {
     if (!value) throw new Error("refusing to store an empty Company OS CLI credential");
-    const directory = dirname(this.path);
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const directoryStat = lstatSync(directory);
-    if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) {
-      throw new Error(`Company OS CLI credential directory must be a real directory: ${directory}`);
-    }
-    if (typeof process.getuid === "function" && directoryStat.uid !== process.getuid()) {
-      throw new Error(`Company OS CLI credential directory must be owned by the current user: ${directory}`);
-    }
-    if ((directoryStat.mode & 0o077) !== 0) chmodSync(directory, 0o700);
+    ensurePrivateDirectory(dirname(this.path), "Company OS CLI credential");
     const temporary = `${this.path}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
     try {
       writeFileSync(temporary, value, { encoding: "utf8", mode: 0o600, flag: "wx" });
@@ -109,6 +215,11 @@ export class PrivateFileCredentialStore implements CredentialStore {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
+  }
+
+  async withLock<T>(action: () => Promise<T>): Promise<T> {
+    ensurePrivateDirectory(dirname(this.path), "Company OS CLI credential");
+    return await withFileLock(`${this.path}.lock`, action);
   }
 }
 
@@ -139,15 +250,29 @@ class SpawnCommandRunner implements CommandRunner {
 const KEYCHAIN_SERVICE = "com.permutationresearch.companyos.cli";
 const MACOS_KEYCHAIN_HELPER = fileURLToPath(new URL("../scripts/macos-keychain.swift", import.meta.url));
 
+/** Per-user lock location for stores that keep the credential outside the filesystem. */
+function defaultKeychainLockPath(platform: NodeJS.Platform, env: Record<string, string | undefined> = process.env): string {
+  if (platform === "win32") return join(env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "CompanyOS CLI", "refresh.lock");
+  if (platform === "darwin") return join(homedir(), "Library", "Application Support", "Company OS", "cli-refresh.json.lock");
+  return join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "companyos-cli", "refresh.lock");
+}
+
 export class SystemKeychainCredentialStore implements CredentialStore {
   private readonly platform: NodeJS.Platform;
   private readonly runner: CommandRunner;
   private readonly account: string;
+  private readonly lockPath: string;
 
-  constructor(options: { platform?: NodeJS.Platform; runner?: CommandRunner; account?: string } = {}) {
+  constructor(options: { platform?: NodeJS.Platform; runner?: CommandRunner; account?: string; lockPath?: string } = {}) {
     this.platform = options.platform ?? process.platform;
     this.runner = options.runner ?? new SpawnCommandRunner();
     this.account = options.account ?? userInfo().username;
+    this.lockPath = options.lockPath ?? defaultKeychainLockPath(this.platform);
+  }
+
+  async withLock<T>(action: () => Promise<T>): Promise<T> {
+    ensurePrivateDirectory(dirname(this.lockPath), "Company OS CLI lock");
+    return await withFileLock(this.lockPath, action);
   }
 
   private command(operation: "get" | "set" | "delete"): { file: string; args: string[] } {
@@ -377,7 +502,31 @@ type RefreshEnvelope = {
   scopes: string[];
   refresh_token: string;
   refresh_expires_at: string;
+  /**
+   * The session's current access token. The host keeps exactly one active
+   * access token per CLI session and revokes the others on every refresh, so
+   * processes sharing the session (OMP sidecar, `companyos chat`, other CLI
+   * commands) must share this token rather than each refreshing their own.
+   */
+  access_token?: string;
+  access_expires_at?: string;
 };
+
+/** Reuse a shared access token only while it has this much life left. */
+const ACCESS_TOKEN_REUSE_MARGIN_MS = 2 * 60_000;
+
+export type CliAccessOptions = {
+  requireRemote?: boolean;
+  localHost?: () => { apiBase: string; bearerToken: string };
+  /**
+   * The access token the host just rejected. A different stored token means
+   * another process already refreshed, so it is reused; the same token forces
+   * one refresh.
+   */
+  rejectedAccessToken?: string;
+};
+
+export type CliAccess = { accessToken: string; apiBase: string; companyId: string; principal: string; scopes: string[] };
 
 export type CliAuthOptions = {
   credentialStore: CredentialStore;
@@ -385,6 +534,7 @@ export type CliAuthOptions = {
   fetchImpl?: typeof fetch;
   wait?: (milliseconds: number) => Promise<void>;
   onDeviceCode?: (verificationUrl: string, userCode: string) => void;
+  now?: () => number;
 };
 
 function randomBase64Url(bytes = 32): string {
@@ -461,6 +611,10 @@ function parseRefreshEnvelope(raw: string): RefreshEnvelope {
     scopes: scopes as string[],
     refresh_token: stringField(value, "refresh_token"),
     refresh_expires_at: stringField(value, "refresh_expires_at"),
+    ...(typeof value.access_token === "string" && value.access_token
+        && typeof value.access_expires_at === "string" && value.access_expires_at
+      ? { access_token: value.access_token, access_expires_at: value.access_expires_at }
+      : {}),
   };
 }
 
@@ -497,6 +651,7 @@ export class CompanyOsCliAuth {
   private readonly browserAuthorization: BrowserAuthorization;
   private readonly fetchImpl: typeof fetch;
   private readonly wait: (milliseconds: number) => Promise<void>;
+  private readonly now: () => number;
 
   private get credentialStoreType(): string {
     return this.credentialStore.storageType ?? "os_keychain";
@@ -509,6 +664,23 @@ export class CompanyOsCliAuth {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.wait = options.wait ?? ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
     this.onDeviceCode = options.onDeviceCode ?? (() => {});
+    this.now = options.now ?? Date.now;
+  }
+
+  /** Serialize credential rotation with every other process sharing this store. */
+  private async locked<T>(action: () => Promise<T>): Promise<T> {
+    return this.credentialStore.withLock ? await this.credentialStore.withLock(action) : await action();
+  }
+
+  /**
+   * Remove the stored credential only if it is still the exact one the host
+   * rejected. Another process may have rotated it meanwhile; its successor is
+   * valid and must survive. Callers hold the store lock.
+   */
+  private async deleteIfUnchanged(rejectedRaw: string): Promise<boolean> {
+    if (await this.credentialStore.get() !== rejectedRaw) return false;
+    await this.credentialStore.delete();
+    return true;
   }
 
   /**
@@ -556,6 +728,10 @@ export class CompanyOsCliAuth {
    * reported. The new session is stored even if that revoke fails.
    */
   private async storeReplacingPrevious(envelope: RefreshEnvelope): Promise<PreviousSessionOutcome | undefined> {
+    return await this.locked(async () => await this.storeReplacingPreviousLocked(envelope));
+  }
+
+  private async storeReplacingPreviousLocked(envelope: RefreshEnvelope): Promise<PreviousSessionOutcome | undefined> {
     const raw = await this.credentialStore.get();
     let previous: RefreshEnvelope | undefined;
     try {
@@ -716,6 +892,10 @@ export class CompanyOsCliAuth {
   }
 
   async status(): Promise<Record<string, unknown>> {
+    return await this.statusAttempt(0);
+  }
+
+  private async statusAttempt(attempt: number): Promise<Record<string, unknown>> {
     const raw = await this.credentialStore.get();
     if (!raw) return { authenticated: false, credential_store: this.credentialStoreType };
     const credential = parseRefreshEnvelope(raw);
@@ -726,7 +906,10 @@ export class CompanyOsCliAuth {
       }), this.credentialStoreType);
     } catch (error) {
       if (isEndedSessionError(error)) {
-        await this.credentialStore.delete();
+        // A concurrent refresh may have rotated the token this check sent.
+        if (!await this.locked(async () => await this.deleteIfUnchanged(raw)) && attempt === 0) {
+          return await this.statusAttempt(1);
+        }
         return endedSessionStatus(credential, this.credentialStoreType);
       }
       if (error instanceof CliAuthResponseError && (error.status === 401 || error.status === 403)) {
@@ -737,6 +920,10 @@ export class CompanyOsCliAuth {
   }
 
   async logout(): Promise<Record<string, unknown>> {
+    return await this.locked(async () => await this.logoutLocked());
+  }
+
+  private async logoutLocked(): Promise<Record<string, unknown>> {
     const raw = await this.credentialStore.get();
     if (!raw) return { authenticated: false, revoked: false, credential_store: this.credentialStoreType };
     const credential = parseRefreshEnvelope(raw);
@@ -748,7 +935,7 @@ export class CompanyOsCliAuth {
       });
     } catch (error) {
       if (isEndedSessionError(error)) {
-        await this.credentialStore.delete();
+        await this.deleteIfUnchanged(raw);
         return {
           authenticated: false,
           revoked: false,
@@ -769,10 +956,19 @@ export class CompanyOsCliAuth {
     return { authenticated: false, revoked: true, credential_store: this.credentialStoreType };
   }
 
-  async access(options: {
-    requireRemote?: boolean;
-    localHost?: () => { apiBase: string; bearerToken: string };
-  } = {}): Promise<{ accessToken: string; apiBase: string; companyId: string; principal: string; scopes: string[] }> {
+  /**
+   * Return the session's current access token, refreshing at most once.
+   *
+   * The whole read-refresh-write runs under the store lock and re-reads the
+   * store first, so concurrent processes never present a refresh token another
+   * process already rotated, and they converge on the one access token the
+   * host keeps active for the session.
+   */
+  async access(options: CliAccessOptions = {}): Promise<CliAccess> {
+    return await this.locked(async () => await this.accessLocked(options, 0));
+  }
+
+  private async accessLocked(options: CliAccessOptions, attempt: number): Promise<CliAccess> {
     const raw = await this.credentialStore.get();
     if (!raw) throw new Error("Not logged in. Run `companyos login` first.");
     const credential = parseRefreshEnvelope(raw);
@@ -785,6 +981,19 @@ export class CompanyOsCliAuth {
     const localHost = localConsole && options.localHost ? options.localHost() : undefined;
     if (localHost && !isLoopbackHostname(new URL(localHost.apiBase).hostname)) {
       throw new Error("Local CLI refresh requires a loopback Company OS host");
+    }
+    const apiBase = localHost?.apiBase ?? `${credential.console_url}/api/cli-proxy`;
+    const shared = credential.access_token;
+    const sharedExpiry = credential.access_expires_at ? Date.parse(credential.access_expires_at) : Number.NaN;
+    if (shared && shared !== options.rejectedAccessToken
+        && Number.isFinite(sharedExpiry) && sharedExpiry - this.now() > ACCESS_TOKEN_REUSE_MARGIN_MS) {
+      return {
+        accessToken: shared,
+        apiBase,
+        companyId: credential.company_id,
+        principal: credential.principal,
+        scopes: credential.scopes,
+      };
     }
     let tokenResponse: unknown;
     try {
@@ -803,7 +1012,11 @@ export class CompanyOsCliAuth {
       );
     } catch (error) {
       if (isEndedSessionError(error)) {
-        await this.credentialStore.delete();
+        if (!await this.deleteIfUnchanged(raw) && attempt === 0) {
+          // A process outside this lock rotated the credential while this
+          // refresh was in flight; its successor is valid, so use that.
+          return await this.accessLocked({ ...options, rejectedAccessToken: undefined }, 1);
+        }
         throw new Error("The Company OS session has expired or was revoked. Run `companyos login` to sign in again.");
       }
       if (error instanceof CliAuthResponseError && (error.status === 401 || error.status === 403)) {
@@ -825,11 +1038,13 @@ export class CompanyOsCliAuth {
       scopes: token.scopes,
       refresh_token: token.refresh_token,
       refresh_expires_at: token.refresh_expires_at,
+      access_token: token.access_token,
+      access_expires_at: new Date(this.now() + token.expires_in * 1000).toISOString(),
     };
     await this.credentialStore.set(JSON.stringify(rotated));
     return {
       accessToken: token.access_token,
-      apiBase: localHost?.apiBase ?? `${credential.console_url}/api/cli-proxy`,
+      apiBase,
       companyId: token.company_id,
       principal: token.principal,
       scopes: token.scopes,

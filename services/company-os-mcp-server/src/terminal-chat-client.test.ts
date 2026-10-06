@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import { persistActiveCompanyBinding } from "./active-company-binding.js";
 import { CompanyOsMcpClient } from "./client.js";
+import { CompanyOsCliAuth, PrivateFileCredentialStore } from "./cli-auth.js";
 import { resolveTerminalChatClient, verifyTerminalChatCompany } from "./terminal-chat-client.js";
 import type { CliAuthService } from "./cli-client.js";
 
@@ -168,4 +169,70 @@ test("terminal chat explains how to recover an expired selected principal", asyn
     fetchImpl: async () => Response.json({ error: "principal_token_invalid" }, { status: 401 }),
   });
   await assert.rejects(() => verifyTerminalChatCompany(client, companyId), /signed-in owner or admin on an approved device/);
+});
+
+test("a launcher's client survives another process refreshing the shared CLI session", async () => {
+  const root = mkdtempSync(join(tmpdir(), "company-os-terminal-shared-session-"));
+  const credentialPath = join(root, "Company OS", "cli-refresh.json");
+  mkdirSync(join(root, "Company OS"), { mode: 0o700 });
+  const remoteCompany = "44444444-4444-4444-8444-444444444444";
+  writeFileSync(credentialPath, JSON.stringify({
+    schema: "hsm.company_os.cli_refresh.v1",
+    console_url: "https://company.example",
+    session_id: "session-1",
+    company_id: remoteCompany,
+    company_slug: "acme",
+    principal: "companyos-cli-remote",
+    scopes: ["company_os:tools", "company_os:tasks"],
+    refresh_token: "refresh-0",
+    refresh_expires_at: "2026-12-25T00:00:00Z",
+  }), { mode: 0o600 });
+  // Host semantics: one active access token per CLI session; each refresh
+  // rotates the refresh token and revokes the previous access token.
+  const host = { refresh: "refresh-0", access: "", serial: 0, agentRunTokens: [] as string[] };
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = input.toString();
+    if (url === "https://company.example/api/cli-auth/token") {
+      const body = JSON.parse(String(init?.body)) as { refresh_token: string };
+      if (body.refresh_token !== host.refresh) {
+        return Response.json({ error: "invalid, expired, or revoked CLI refresh credential" }, { status: 401 });
+      }
+      host.serial += 1;
+      host.refresh = `refresh-${host.serial}`;
+      host.access = `access-${host.serial}`;
+      return Response.json({
+        token_type: "Bearer", access_token: host.access, expires_in: 3600,
+        refresh_token: host.refresh, refresh_expires_at: "2026-12-25T00:00:00Z",
+        session_id: "session-1", company_id: remoteCompany, company_slug: "acme",
+        principal: "companyos-cli-remote", scopes: ["company_os:tools", "company_os:tasks"],
+      });
+    }
+    const token = new Headers(init?.headers).get("x-hsm-principal-token") ?? "";
+    host.agentRunTokens.push(token);
+    if (token !== host.access) return Response.json({ error: "invalid principal token" }, { status: 401 });
+    return Response.json({ renewed: true });
+  };
+  const auth = () => new CompanyOsCliAuth({
+    credentialStore: new PrivateFileCredentialStore(credentialPath),
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl,
+  });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = fetchImpl;
+  try {
+    const launcher = await resolveTerminalChatClient(auth(), { HSM_COMPANY_OS_AUTH_HOME: root }, { requireCliSession: true });
+    const original = launcher.client.principalToken;
+    // The MCP sidecar's token was rejected (expired), so it refreshed: the
+    // host revoked the launcher's token.
+    await auth().access({ rejectedAccessToken: original });
+    assert.notEqual(host.access, original);
+
+    const renewed = await launcher.client.post(`/api/company/companies/${remoteCompany}/agent-runs`, { renew: true });
+    assert.deepEqual(renewed, { renewed: true });
+    assert.deepEqual(host.agentRunTokens, [original, host.access]);
+    assert.equal(host.serial, 2, "the launcher adopts the sidecar's token instead of refreshing again");
+  } finally {
+    globalThis.fetch = realFetch;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
