@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { activeCompanyAuthHome, readActiveCompanyBinding } from "./active-company-binding.js";
 import { CompanyOsMcpApiError, CompanyOsMcpClient, resolveConfig } from "./client.js";
-import type { CliAuthService } from "./cli-client.js";
+import { cliSessionReauthorizer, type CliAuthService } from "./cli-client.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -57,14 +57,13 @@ export async function resolveTerminalChatClient(
   const binding = options.requireCliSession ? null : readActiveCompanyBinding(localEnv);
   let localBearer: string | undefined;
   let access: Awaited<ReturnType<CliAuthService["access"]>> | undefined;
+  const localHost = () => {
+    const apiBase = localHostOrigin(env);
+    localBearer = localTransportBearer(env, activeCompanyAuthHome(localEnv), options.requireCliSession);
+    return { apiBase, bearerToken: localBearer };
+  };
   try {
-    access = await authService.access({
-      localHost: () => {
-        const apiBase = localHostOrigin(env);
-        localBearer = localTransportBearer(env, activeCompanyAuthHome(localEnv), options.requireCliSession);
-        return { apiBase, bearerToken: localBearer };
-      },
-    });
+    access = await authService.access({ localHost });
   } catch (error) {
     if (options.requireCliSession || !(error instanceof Error) || error.message !== "Not logged in. Run `companyos login` first.") {
       throw error;
@@ -77,17 +76,28 @@ export async function resolveTerminalChatClient(
     if (localBearer && binding && access.companyId !== binding.companyId) {
       throw new Error("The local CLI session belongs to a different company than Zeron's active company");
     }
+    const client = new CompanyOsMcpClient({
+      apiBase: access.apiBase,
+      bearerToken: localBearer ?? access.accessToken,
+      principalToken: access.accessToken,
+      principalCompanyId: access.companyId,
+      defaultCompanyId: access.companyId,
+      actor: access.principal,
+    });
+    // A long-lived holder (the `companyos chat` launcher renewing its run
+    // grant) keeps working after another process sharing this CLI session
+    // refreshed and the host revoked the token it started with.
+    const remote = localBearer === undefined;
+    client.reauthorize = cliSessionReauthorizer(
+      authService,
+      access,
+      { localHost },
+      (accessToken) => (remote ? accessToken : localBearer ?? accessToken),
+    );
     return {
       companyId: access.companyId,
       session: { principal: access.principal, scopes: access.scopes },
-      client: new CompanyOsMcpClient({
-        apiBase: access.apiBase,
-        bearerToken: localBearer ?? access.accessToken,
-        principalToken: access.accessToken,
-        principalCompanyId: access.companyId,
-        defaultCompanyId: access.companyId,
-        actor: access.principal,
-      }),
+      client,
     };
   }
   if (binding) {
