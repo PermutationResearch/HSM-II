@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "lint": "NODE_OPTIONS='--experimental-strip-types --disable-warning=ExperimentalWarning' oxlint --config oxlint.config.mjs .",
+    "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
     "dev": "bash scripts/run-next-with-path.sh dev -H 127.0.0.1 -p 3050",
     "dev:3051": "bash scripts/run-next-with-path.sh dev -H 127.0.0.1 -p 3051",
     "build": "bash scripts/run-next-with-path.sh build --webpack && node scripts/copy-standalone-assets.mjs",

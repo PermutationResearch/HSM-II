@@ -36,6 +36,7 @@ Report outcomes exactly as the evidence supports.
 - Console dev server: `npm --prefix web/company-console run dev`
 - Console build: `npm --prefix web/company-console run build`
 - Console tests: `npm --prefix web/company-console test`
+- Console typecheck: `npm --prefix web/company-console run typecheck` (red-squigglies runs it when Console TypeScript changes)
 - Rust check/test: `bash scripts/cargo-reliable.sh check --lib` and `bash scripts/cargo-reliable.sh test --lib`
 - Live AgentChat smoke: `bash scripts/company-os-harness.sh smoke`
 - Market-readiness gate: `bash scripts/company-os-market-readiness.sh`

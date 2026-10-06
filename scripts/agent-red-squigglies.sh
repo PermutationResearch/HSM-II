@@ -195,6 +195,32 @@ if [[ "$SOURCE_CHANGED" == "1" && "$TEST_CHANGED" == "0" ]]; then
   warn "Source changed without a nearby test change. Check the repo's test mirror convention before declaring done."
 fi
 
+# Console type errors. No local gate ran tsc for the Console, so a TS2531 in
+# app/lib/hsm-queries.ts reached main (b73a67a6, fixed in 20068b00). Runs only
+# when a file tsc reads changed. tsconfig is incremental: a warm run takes a
+# few seconds, a cold one (no tsconfig.tsbuildinfo yet) roughly 30-40s.
+CONSOLE_TYPECHECK_PATTERN='^web/company-console/(.*\.(ts|tsx)|tsconfig\.json|package(-lock)?\.json)$'
+if is_changed "$CONSOLE_TYPECHECK_PATTERN"; then
+  CONSOLE_TYPECHECK_CMD=()
+  if [[ -n "${HSM_RED_SQUIGGLES_CONSOLE_TYPECHECK:-}" ]]; then
+    CONSOLE_TYPECHECK_CMD=("$HSM_RED_SQUIGGLES_CONSOLE_TYPECHECK")
+  elif [[ -f web/company-console/node_modules/typescript/bin/tsc ]]; then
+    CONSOLE_TYPECHECK_CMD=(npm --prefix web/company-console run --silent typecheck)
+  fi
+  if [[ "${#CONSOLE_TYPECHECK_CMD[@]}" -eq 0 ]]; then
+    warn "Console TypeScript changed but the typecheck could not run: web/company-console/node_modules is missing. Install it, then run npm --prefix web/company-console run typecheck."
+  elif ! CONSOLE_TYPECHECK_OUTPUT="$("${CONSOLE_TYPECHECK_CMD[@]}" 2>&1)"; then
+    warn "Console typecheck failed (npm --prefix web/company-console run typecheck):"
+    # Here-strings, not pipes: under pipefail an early-exiting reader would
+    # SIGPIPE the writer and abort the script.
+    if grep -q 'error TS' <<< "$CONSOLE_TYPECHECK_OUTPUT"; then
+      grep -m 20 'error TS' <<< "$CONSOLE_TYPECHECK_OUTPUT" | sed 's/^/  /'
+    else
+      tail -20 <<< "$CONSOLE_TYPECHECK_OUTPUT" | sed 's/^/  /'
+    fi
+  fi
+fi
+
 # Generated files should be regenerated from source inputs.
 #
 # A generator that ships a --check mode can prove its output is reproducible
