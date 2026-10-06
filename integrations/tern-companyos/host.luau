@@ -100,6 +100,8 @@ local function companyos_argv(arguments: { string }): { string }?
 	return argv
 end
 
+-- HSM_COMPANY_OS_BR, else the installer's ~/.local/bin/br when it exists,
+-- else `br` from PATH. window.luau resolves the same order for its tabs.
 local function beads_command(): { string }
 	local configured = tern.getenv("HSM_COMPANY_OS_BR")
 	if configured ~= nil and configured ~= "" then
@@ -107,9 +109,64 @@ local function beads_command(): { string }
 	end
 	local home = tern.getenv("HOME")
 	if home ~= nil and home ~= "" then
-		return { home .. "/.local/bin/br" }
+		local installed = home .. "/.local/bin/br"
+		local found, exists = pcall(tern.fs.exists, installed)
+		if found and exists then
+			return { installed }
+		end
 	end
 	return { "br" }
+end
+
+-- The status line's data. The host polls `company-os status` and publishes
+-- the phase in the plugin's kv store; the window half only reads it. The
+-- window runs on Tern's UI thread, where spawning the check from a timer
+-- pushed that hook past its 50 ms budget under memory pressure and Tern
+-- disabled it until reload, freezing the segment.
+local STATUS_KEY = "status"
+local STATUS_POLL_MS = 60000
+local STATUS_TIMEOUT_MS = 15000
+local status_seq: number? = nil
+
+local function status_url(result: ProcessResult): string?
+	if result.status ~= 0 then
+		return nil
+	end
+	return string.match(trim(result.stdout), "^company%-os:%s*(https?://%S+)")
+end
+
+-- `seq` changes on every publish so the window can tell a fresh "ready"
+-- from a poller that stopped; the two VMs share no clock.
+local function publish_status(phase: "ready" | "error")
+	if status_seq == nil then
+		local ok, previous = pcall(tern.kv.get, STATUS_KEY)
+		status_seq = if ok and type(previous) == "table" and type(previous.seq) == "number" then previous.seq else 0
+	end
+	local seq = (status_seq :: number) + 1
+	status_seq = seq
+	local ok, failure = pcall(tern.kv.set, STATUS_KEY, { phase = phase, seq = seq })
+	if not ok then
+		tern.log.warn("companyos: could not publish status", failure)
+	end
+end
+
+local function poll_status()
+	local argv = companyos_argv({ "status" })
+	if argv == nil then
+		publish_status("error")
+		tern.timer(STATUS_POLL_MS, poll_status)
+		return
+	end
+	local ok = pcall(function()
+		tern.process.run(argv, { timeout_ms = STATUS_TIMEOUT_MS }, function(result: ProcessResult)
+			publish_status(if status_url(result) ~= nil then "ready" else "error")
+			tern.timer(STATUS_POLL_MS, poll_status)
+		end)
+	end)
+	if not ok then
+		publish_status("error")
+		tern.timer(STATUS_POLL_MS, poll_status)
+	end
 end
 
 local function new_beads_state(): BeadsState
@@ -406,8 +463,9 @@ local function refresh(state: ReadinessState, cx: BlockCx, mounted: boolean)
 			end
 			local output = trim(result.stdout)
 			local diagnostics = trim(result.stderr)
-			local url = string.match(output, "^company%-os:%s*(https?://%S+)")
-			if result.status == 0 and url ~= nil then
+			local url = status_url(result)
+			publish_status(if url ~= nil then "ready" else "error")
+			if url ~= nil then
 				state.phase = "ready"
 				state.url = url
 				state.message = "Workspace, API, and AgentChat are ready."
@@ -484,7 +542,7 @@ local function beads_card(beads: BeadsState): Node
 				tern.ui.text("The Beads snapshot could not be loaded."),
 			}),
 			tern.ui.text(beads.message),
-			tern.ui.text(tern.ui.span("Set HSM_COMPANY_OS_BR or HSM_COMPANY_OS_REPO if this checkout differs.", "muted")),
+			tern.ui.text(tern.ui.span("Put br on PATH or set HSM_COMPANY_OS_BR; set HSM_COMPANY_OS_REPO if this checkout differs.", "muted")),
 		})
 	end
 
@@ -688,3 +746,6 @@ tern.block.define("readiness", {
 		end
 	end,
 })
+
+-- Start the status poller off the load path; load has its own 50 ms budget.
+tern.timer(0, poll_status)

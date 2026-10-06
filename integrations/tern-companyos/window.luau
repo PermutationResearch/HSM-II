@@ -5,21 +5,37 @@ type Launch = {
 	cwd: string?,
 }
 
-type StatusPhase = "checking" | "ready" | "error"
+type StatusPhase = "checking" | "ready" | "error" | "stale"
 
--- How often the status line re-runs `company-os status` (about 0.2 s each).
-local STATUS_POLL_MS = 60000
-local STATUS_TIMEOUT_MS = 15000
+-- host.luau polls `company-os status` every 60 s and publishes
+-- `{phase, seq}` under this kv key. This half never spawns the check: it runs
+-- on Tern's UI thread, where a spawn from a timer exceeded the 50 ms hook
+-- budget under memory pressure and Tern disabled the hook until reload.
+local STATUS_KEY = "status"
+-- How often this half re-reads the published status (a small file read).
+local STATUS_SYNC_MS = 5000
+-- Focus and command events also re-read it, at most this often, so the
+-- segment keeps updating if Tern disables any one of these hooks.
+local STATUS_EVENT_SYNC_MS = 2000
+-- Three missed host polls: the poller stopped, so stop claiming its result.
+local STATUS_STALE_MS = 180000
 
--- The status line formatter must stay pure and fast (Tern disables a chrome
--- formatter that exceeds its 4 ms budget), so it only reads this cache. The
--- poller below owns all process IO and calls `tern.chrome.refresh()`.
-local status_cache: { phase: StatusPhase } = { phase = "checking" }
-local status_polling = false
-
-local function trim(value: string): string
-	return (string.gsub(string.gsub(value, "^%s+", ""), "%s+$", ""))
-end
+-- The status formatter must stay pure and fast (Tern disables a chrome
+-- formatter that exceeds its 4 ms budget), so it only reads `shown`.
+local status_cache: {
+	shown: StatusPhase,
+	phase: StatusPhase,
+	seq: number,
+	changed_at: number,
+	synced_at: number,
+} = {
+	shown = "checking",
+	phase = "checking",
+	seq = -1,
+	changed_at = tern.now(),
+	synced_at = -math.huge,
+}
+local status_syncing = false
 
 local function shell_quote(value: string): string
 	return "'" .. string.gsub(value, "'", "'\\''") .. "'"
@@ -99,9 +115,12 @@ local function companyos_command(arguments: { string }): string
 	return table.concat(quoted, " ") .. '; exec "${SHELL:-/bin/zsh}" -l'
 end
 
+-- HSM_COMPANY_OS_BR, else the installer's ~/.local/bin/br when it exists,
+-- else `br` from the tab's PATH; host.luau resolves the same order.
 local function beads_command(arguments: string): string
-	local command = 'company_os_br="${HSM_COMPANY_OS_BR:-$HOME/.local/bin/br}"; if [ ! -x "$company_os_br" ]; then printf "Beads CLI is not executable: %s\\n" "$company_os_br" >&2; exit 127; fi; RUST_LOG=error "$company_os_br"'
-	return command .. " " .. arguments .. '; exec "${SHELL:-/bin/zsh}" -l'
+	local resolve = 'company_os_br="${HSM_COMPANY_OS_BR:-}"; if [ -z "$company_os_br" ]; then if [ -x "$HOME/.local/bin/br" ]; then company_os_br="$HOME/.local/bin/br"; else company_os_br="$(command -v br)"; fi; fi'
+	local run = 'if [ -n "$company_os_br" ] && [ -x "$company_os_br" ]; then RUST_LOG=error "$company_os_br" ' .. arguments .. '; else printf "Beads CLI not found. Put br on PATH or set HSM_COMPANY_OS_BR.\\n" >&2; fi'
+	return resolve .. "; " .. run .. '; exec "${SHELL:-/bin/zsh}" -l'
 end
 
 local function console_url(path: string): string
@@ -117,44 +136,46 @@ local function workspace_url(): string
 	return console_url("/workspace/start")
 end
 
-local function set_status(phase: StatusPhase)
-	if status_cache.phase ~= phase then
-		status_cache.phase = phase
+local function sync_status()
+	local now = tern.now()
+	status_cache.synced_at = now
+	local ok, published = pcall(tern.kv.get, STATUS_KEY)
+	if ok and type(published) == "table" and type(published.seq) == "number"
+		and (published.phase == "ready" or published.phase == "error")
+		and published.seq ~= status_cache.seq then
+		status_cache.seq = published.seq
+		status_cache.phase = published.phase
+		status_cache.changed_at = now
+	end
+	local shown: StatusPhase = if now - status_cache.changed_at > STATUS_STALE_MS then "stale" else status_cache.phase
+	if shown ~= status_cache.shown then
+		status_cache.shown = shown
 		tern.chrome.refresh()
 	end
 end
 
-local function poll_status()
-	local argv = companyos_argv({ "status" })
-	if argv == nil then
-		set_status("error")
-		tern.timer(STATUS_POLL_MS, poll_status)
-		return
-	end
-	local ok = pcall(function()
-		tern.process.run(argv, { timeout_ms = STATUS_TIMEOUT_MS }, function(result: ProcessResult)
-			local ready = result.status == 0
-				and string.match(trim(result.stdout), "^company%-os:%s*https?://%S+") ~= nil
-			set_status(if ready then "ready" else "error")
-			tern.timer(STATUS_POLL_MS, poll_status)
-		end)
-	end)
-	if not ok then
-		set_status("error")
-		tern.timer(STATUS_POLL_MS, poll_status)
+local function sync_tick()
+	-- Re-arm first so an error in this pass cannot end the loop.
+	tern.timer(STATUS_SYNC_MS, sync_tick)
+	sync_status()
+end
+
+local function sync_status_soon()
+	if tern.now() - status_cache.synced_at >= STATUS_EVENT_SYNC_MS then
+		sync_status()
 	end
 end
 
-local function ensure_status_polling()
-	if status_polling then
+local function ensure_status_sync()
+	if status_syncing then
 		return
 	end
-	status_polling = true
-	tern.timer(0, poll_status)
+	status_syncing = true
+	tern.timer(0, sync_tick)
 end
 
 tern.chrome.status(function(_pane: StatusPaneInfo): { StatusSegment }?
-	local phase = status_cache.phase
+	local phase = status_cache.shown
 	if phase == "ready" then
 		return { { text = "Company OS", icon = "sparkle", command = "plugin.companyos.agentchat" } }
 	elseif phase == "error" then
@@ -166,6 +187,15 @@ tern.chrome.status(function(_pane: StatusPaneInfo): { StatusSegment }?
 				command = "plugin.companyos.readiness-cockpit",
 			},
 		}
+	elseif phase == "stale" then
+		return {
+			{
+				text = "Company OS status stale",
+				icon = "sparkle",
+				tone = "muted",
+				command = "plugin.companyos.readiness-cockpit",
+			},
+		}
 	end
 	return {
 		{ text = "Company OS …", icon = "sparkle", tone = "muted", command = "plugin.companyos.readiness-cockpit" },
@@ -173,10 +203,16 @@ tern.chrome.status(function(_pane: StatusPaneInfo): { StatusSegment }?
 end)
 
 tern.on("window_start", function(_cx: WindowCx)
-	ensure_status_polling()
+	ensure_status_sync()
+end)
+tern.on("focus", function(_ev: any, _cx: WindowCx)
+	sync_status_soon()
+end)
+tern.on("command_finished", function(_ev: any, _cx: WindowCx)
+	sync_status_soon()
 end)
 -- A plugin reload does not necessarily replay `window_start`.
-ensure_status_polling()
+ensure_status_sync()
 
 tern.command({
 	id = "agentchat",

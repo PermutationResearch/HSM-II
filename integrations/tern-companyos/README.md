@@ -93,10 +93,21 @@ the plugin adds a **Company OS** segment:
 | `Company OS` | `company-os status` reported a ready workspace URL | Starts governed AgentChat |
 | `Company OS not ready` | The last check failed or timed out | Opens the cockpit |
 | `Company OS …` | No check has finished yet | Opens the cockpit |
+| `Company OS status stale` | No new check result for 3 minutes, so the last one is no longer shown | Opens the cockpit |
 
-The window half runs `company-os status` (about 0.2 s) when the window starts
-and then every 60 seconds, caching only the phase. The status formatter reads
-that cache and does no IO, so it stays inside Tern's 4 ms chrome budget.
+The host half runs `company-os status` when the plugin loads and then every
+60 seconds, and stores the result (`ready` or `error`, plus a counter) in the
+plugin's key/value store. The cockpit's own readiness check stores its result
+too. The window half never runs the check: it only re-reads that small store
+every 5 seconds and on focus changes and finished commands, and the status
+formatter reads an in-memory copy with no IO, inside Tern's 4 ms chrome budget.
+
+Process work stays out of the window half because it runs on Tern's UI thread.
+There, spawning the check from a timer went over the 50 ms hook budget when
+the machine was under memory pressure, and Tern disabled the timer until the
+plugin reloaded, freezing the segment. Because three window hooks keep the
+segment current, one disabled hook no longer freezes it, and a stopped host
+poller shows as stale instead of an old result.
 
 ## Governed chat and the managed host
 
@@ -120,12 +131,14 @@ What runs, and when:
 - **Palette actions** start the fixed command shown above in a new tab, through
   Tern's login shell, and leave a shell open afterwards so the output stays
   visible.
-- **The status line** runs the read-only `company-os status` when a window
-  starts and every 60 seconds after that, with a 15-second timeout.
+- **The status line** comes from the host half, which runs the read-only
+  `company-os status` when the plugin loads and every 60 seconds after that,
+  with a 15-second timeout.
 - **The cockpit block** runs the read-only `company-os status`,
   `br stats --no-activity --json`, `br ready --limit 5 --json`, and
-  `company-os map --summary --top 8` when it opens and when you refresh it. Set `HSM_COMPANY_OS_BR` to choose the `br`
-  executable.
+  `company-os map --summary --top 8` when it opens and when you refresh it.
+- **`br`** is `HSM_COMPANY_OS_BR` when set, else `~/.local/bin/br` when it
+  exists, else `br` from `PATH`, for both the cockpit and the Beads tabs.
 
 None of these probes change Beads issues or Company OS state. They run on the
 current session host, so remote sessions need the CLI and Beads workspace at
