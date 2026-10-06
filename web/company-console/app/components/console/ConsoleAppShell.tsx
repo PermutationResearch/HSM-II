@@ -154,6 +154,7 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
     heading: "Data & memory",
     blurb: "What the company knows.",
     entries: [
+      { href: "/workspace/crm", label: "CRM", title: "Accounts, pipeline health, and activity from company customers and deals" },
       { href: "/workspace/business-data", label: "Business Data", title: "Business entities, definitions, quality, and analytics" },
       { href: "/workspace/sync", label: "Sync", title: "Import, export, and local-cloud activation" },
       { href: "/workspace/graph", label: "Map", title: "How knowledge connects" },
@@ -331,6 +332,7 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/my-work")) return [root, { label: "Work", href: "/workspace/issues" }, { label: "Your tasks", href: null }];
   if (pathname.startsWith("/workspace/files")) return [root, { label: "Files", href: null }];
   if (pathname.startsWith("/workspace/web-clone")) return [root, { label: "Website Studio", href: null }];
+  if (pathname.startsWith("/workspace/crm")) return [root, { label: "CRM", href: null }];
   if (pathname.startsWith("/workspace/openvid")) return [root, { label: "Openvid Studio", href: null }];
   if (pathname.startsWith("/workspace/search")) return [root, { label: "Search", href: null }];
   if (pathname.startsWith("/workspace/voice")) return [root, { label: "Voice", href: null }];
