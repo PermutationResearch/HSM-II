@@ -10,7 +10,12 @@
 //!      - mode=ask         → pause if risk_score >= risk_threshold
 //!   3. Human sees the action (or not). If they override, agent calls
 //!      `POST .../hitl/record-override`.
-//!   4. After 3 consecutive same-direction overrides the preference auto-flips.
+//!   4. After 3 consecutive same-direction overrides the learning acts:
+//!      a transition that narrows autonomy (auto→ask, ask→always_ask) is
+//!      applied; a transition that widens it (ask→auto, always_ask→ask) is
+//!      only recorded as a proposal with a receipt. Autonomy is widened
+//!      solely by an explicit preference write from a human principal
+//!      (release gate P0-3: agents and learning never widen their own gate).
 //!
 //! Supported action_kinds:
 //!   tool_execution | memory_write | agent_spawn | external_api_call
@@ -196,7 +201,13 @@ pub struct RecordOverrideResponse {
     pub event_id: Uuid,
     pub direction: String,
     pub preference_updated: bool,
+    /// A narrowing transition the learning applied.
     pub new_mode: Option<String>,
+    /// A widening transition the learning proposes but never applies.
+    pub proposed_mode: Option<String>,
+    /// How the override is bound to the person who recorded it:
+    /// `signature`, `webauthn`, or `principal_token` (unsigned).
+    pub attestation: &'static str,
     pub new_override_count: i32,
     pub new_confidence: f64,
     pub decision_shape_hash: String,
@@ -522,12 +533,13 @@ async fn record_override_inner(
         None
     };
 
-    // KNOWN GAP, deliberately: unsigned overrides are accepted by default, so
-    // the signing lane can be adopted incrementally. Companies opt in via
-    // `work_package_policy.require_signed_hitl_overrides`. When the default
-    // flips to true, `unsigned_overrides_are_accepted_by_default` fails — that
-    // failure is the signal the posture moved, not a regression. Same shape
-    // tbh.1 used to close the `enforce_delegation` fail-open.
+    // Unsigned overrides are accepted by default so the signing lane can be
+    // adopted incrementally; companies require signatures via
+    // `work_package_policy.require_signed_hitl_overrides`. An unsigned
+    // override is still attributed to the authenticated, non-model principal
+    // and its attestation is receipted, and since learning never widens
+    // autonomy (see `apply_learning_tx`), an override of any attestation can
+    // narrow a gate or propose widening it, never open it.
     let require_signature = super::work_package_governance::policy_setting_named_tx(
         &mut tx,
         body.company_id,
@@ -633,8 +645,43 @@ async fn record_override_inner(
     let pref =
         get_or_default_preference_tx(&mut tx, body.company_id, &actor, &body.action_kind, &shape)
             .await?;
-    let (new_count, new_mode, new_confidence, preference_updated) =
-        apply_learning_tx(&mut tx, &pref, &shape, &direction, body.company_id).await?;
+    let learning = apply_learning_tx(&mut tx, &pref, &shape, &direction, body.company_id).await?;
+    let attestation = if signed.is_some() {
+        "signature"
+    } else if webauthn_assertion.is_some() {
+        "webauthn"
+    } else {
+        "principal_token"
+    };
+    // Learning outcomes are autonomy transitions: each one is receipted.
+    let transition = match (&learning.applied_mode, &learning.proposed_mode) {
+        (Some(mode), _) => Some(("hitl_autonomy_narrowed", mode)),
+        (None, Some(mode)) => Some(("hitl_autonomy_widening_proposed", mode)),
+        (None, None) => None,
+    };
+    if let Some((action, mode)) = transition {
+        super::tool_catalog::record_governed_receipt_tx(
+            &mut tx,
+            body.company_id,
+            &actor,
+            action,
+            "hitl_preference",
+            &format!("{}:{}:{}", actor, body.action_kind, shape.digest),
+            json!({
+                "action_kind": body.action_kind,
+                "decision_shape_hash": shape.digest,
+                "from_mode": pref.mode,
+                "to_mode": mode,
+                "applied": action == "hitl_autonomy_narrowed",
+                "override_count": learning.count,
+                "override_event_id": event_id,
+                "attestation": attestation,
+                "widening_requires": "an explicit preference update by a human principal",
+            }),
+            &governance,
+        )
+        .await?;
+    }
 
     super::tool_catalog::record_governed_receipt_tx(
         &mut tx,
@@ -654,6 +701,7 @@ async fn record_override_inner(
             "webauthn_credential_id": webauthn_assertion.as_ref().map(|assertion| assertion.credential_id.as_str()),
             "webauthn_ceremony_id": webauthn_assertion.as_ref().map(|assertion| assertion.ceremony_id),
             "webauthn_payload_digest": webauthn_assertion.as_ref().map(|assertion| assertion.payload_digest.as_str()),
+            "attestation": attestation,
         }),
         &governance,
     )
@@ -663,10 +711,12 @@ async fn record_override_inner(
     Ok(Json(json!(RecordOverrideResponse {
         event_id,
         direction,
-        preference_updated,
-        new_mode,
-        new_override_count: new_count,
-        new_confidence,
+        preference_updated: learning.threshold_reached,
+        new_mode: learning.applied_mode,
+        proposed_mode: learning.proposed_mode,
+        attestation,
+        new_override_count: learning.count,
+        new_confidence: learning.confidence,
         decision_shape_hash: shape.digest,
         decision_shape: shape.value,
         shape_bound: shape.bound,
@@ -985,18 +1035,51 @@ fn compute_direction(os_decision: &str, human_override: &str) -> String {
     }
 }
 
+/// Outcome of one learning update.
+#[derive(Debug, Clone, PartialEq)]
+struct LearningOutcome {
+    count: i32,
+    /// Narrowing transition written to the preference.
+    applied_mode: Option<String>,
+    /// Widening transition recorded as a proposal only.
+    proposed_mode: Option<String>,
+    confidence: f64,
+    threshold_reached: bool,
+}
+
+/// True when moving from `from` to `to` pauses less often.
+fn widens_autonomy(from: &str, to: &str) -> bool {
+    fn openness(mode: &str) -> u8 {
+        match mode {
+            "always_ask" => 0,
+            "ask" => 1,
+            "auto" => 2,
+            _ => 0,
+        }
+    }
+    openness(to) > openness(from)
+}
+
 /// Apply the learning update to the preference row.
 ///
-/// Returns (new_count, new_mode, new_confidence, did_flip).
+/// Repeated same-direction overrides may narrow autonomy on their own; a
+/// widening transition is returned as a proposal and the stored mode is left
+/// unchanged, so only an explicit human preference write can widen it.
 async fn apply_learning_tx(
     tx: &mut Transaction<'_, Postgres>,
     pref: &PreferenceRow,
     shape: &DecisionShape,
     direction: &str,
     company_id: Uuid,
-) -> Result<(i32, Option<String>, f64, bool), (StatusCode, Json<Value>)> {
+) -> Result<LearningOutcome, (StatusCode, Json<Value>)> {
     if !shape.bound {
-        return Ok((pref.override_count, None, pref.confidence, false));
+        return Ok(LearningOutcome {
+            count: pref.override_count,
+            applied_mode: None,
+            proposed_mode: None,
+            confidence: pref.confidence,
+            threshold_reached: false,
+        });
     }
     let same_direction = pref
         .last_override_direction
@@ -1046,8 +1129,13 @@ async fn apply_learning_tx(
         (None, false)
     };
 
+    let (applied_mode, proposed_mode) = match new_mode {
+        Some(mode) if widens_autonomy(&pref.mode, &mode) => (None, Some(mode)),
+        other => (other, None),
+    };
+
     // Persist the update
-    let mode_to_write = new_mode.as_deref().unwrap_or(&pref.mode);
+    let mode_to_write = applied_mode.as_deref().unwrap_or(&pref.mode);
 
     sqlx::query(
         r#"
@@ -1080,7 +1168,13 @@ async fn apply_learning_tx(
     .await
     .map_err(db_err)?;
 
-    Ok((new_count, new_mode, new_confidence, preference_updated))
+    Ok(LearningOutcome {
+        count: new_count,
+        applied_mode,
+        proposed_mode,
+        confidence: new_confidence,
+        threshold_reached: preference_updated,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1286,6 +1380,93 @@ mod decision_shape_invariant_tests {
         );
     }
 
+    /// Stand-in for a person's explicit preference write adopting `auto`.
+    pub(super) async fn adopt_auto_as_a_person(pool: &PgPool, company_id: Uuid, shape_digest: &str) {
+        let adopted = sqlx::query(
+            "UPDATE hitl_preferences SET mode='auto' WHERE company_id=$1 AND decision_shape_hash=$2",
+        )
+        .bind(company_id)
+        .bind(shape_digest)
+        .execute(pool)
+        .await
+        .unwrap();
+        assert_eq!(adopted.rows_affected(), 1);
+    }
+
+    /// Release gate P0-3: three same-direction overrides used to flip a
+    /// preference from ask to auto on their own. Learning may narrow autonomy,
+    /// but widening is only ever a proposal.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn learning_narrows_autonomy_but_only_proposes_widening_it(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('hitl-learning-gate','HITL learning gate') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let context = json!({
+            "resource": "vendor:alpha",
+            "scope": "invoice:approve",
+            "value_band": "high",
+            "policy_version": "ap-policy-v3"
+        });
+        let shape = decision_shape("external_api_call", 0.75, &context);
+        let learn = |direction: &'static str| {
+            let pool = pool.clone();
+            let shape = shape.clone();
+            async move {
+                let mut tx = pool.begin().await.unwrap();
+                let preference = get_or_default_preference_tx(
+                    &mut tx,
+                    company_id,
+                    "operator",
+                    "external_api_call",
+                    &shape,
+                )
+                .await
+                .unwrap();
+                let outcome = apply_learning_tx(&mut tx, &preference, &shape, direction, company_id)
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+                outcome
+            }
+        };
+        let stored_mode = || {
+            let pool = pool.clone();
+            let digest = shape.digest.clone();
+            async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT mode FROM hitl_preferences WHERE company_id=$1 AND decision_shape_hash=$2",
+                )
+                .bind(company_id)
+                .bind(digest)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+
+        let mut last = None;
+        for _ in 0..CONSECUTIVE_FLIP_THRESHOLD {
+            last = Some(learn("toward_auto").await);
+        }
+        let widening = last.unwrap();
+        assert!(widening.threshold_reached);
+        assert_eq!(widening.applied_mode, None, "learning never widens on its own");
+        assert_eq!(widening.proposed_mode.as_deref(), Some("auto"));
+        assert_eq!(stored_mode().await, "ask");
+
+        let mut last = None;
+        for _ in 0..CONSECUTIVE_FLIP_THRESHOLD {
+            last = Some(learn("toward_ask").await);
+        }
+        let narrowing = last.unwrap();
+        assert_eq!(narrowing.applied_mode.as_deref(), Some("always_ask"));
+        assert_eq!(narrowing.proposed_mode, None);
+        assert_eq!(stored_mode().await, "always_ask");
+    }
+
     #[sqlx::test(migrations = "./migrations")]
     async fn learned_autonomy_is_scoped_to_the_exact_decision_shape(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
@@ -1318,6 +1499,8 @@ mod decision_shape_invariant_tests {
                 .unwrap();
             tx.commit().await.unwrap();
         }
+        // Learning only proposes widening; a person adopts it explicitly.
+        adopt_auto_as_a_person(&pool, company_id, &shape_a.digest).await;
 
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-hitl-decision-shape"),
@@ -2044,6 +2227,7 @@ mod posture_floor_tests {
                 .unwrap();
             tx.commit().await.unwrap();
         }
+        super::decision_shape_invariant_tests::adopt_auto_as_a_person(&pool, company_id, &shape.digest).await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-posture-floor-arc"),
             Some(pool.clone()),
