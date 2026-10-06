@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, Plus, Search } from "lucide-react";
 
 import { CrmAccountSheet, CrmNewAccountDialog, CrmTrendBars, crmHealthVariant, formatCrmDate } from "@/app/components/workspace/crm/CrmPanels";
+import { CrmSuggestionsPanel } from "@/app/components/workspace/crm/CrmSuggestions";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
@@ -18,11 +19,16 @@ import {
   CRM_HEALTH_LEVELS,
   CRM_STATUSES,
   EMPTY_CRM_FILTERS,
+  buildCrmAcceptWrite,
   buildCrmAccounts,
+  buildCrmCaptureAccountPayload,
+  buildCrmDismissWrite,
   countCrmStatuses,
   crmAccountsToCsv,
   crmSegments,
+  crmSuggestions,
   filterCrmAccounts,
+  findCrmAccountForCapture,
   formatCrmMoney,
   nextCrmDealPage,
   parseCrmCustomers,
@@ -31,6 +37,9 @@ import {
   parseCrmRequestActivity,
   type CrmActivity,
   type CrmDeal,
+  type CrmDealEdits,
+  type CrmRecordWrite,
+  type CrmSuggestion,
   type CrmFilters,
   type CrmHealthLevel,
   type CrmNewAccountPayload,
@@ -177,6 +186,7 @@ export default function WorkspaceCrmPage() {
   const statusCounts = useMemo(() => countCrmStatuses(accounts), [accounts]);
   const segments = useMemo(() => crmSegments(accounts), [accounts]);
   const selected = accounts.find((account) => account.customer.id === selectedId) ?? null;
+  const suggestions = useMemo(() => crmSuggestions(dealsQuery.data?.deals ?? [], Date.now()), [dealsQuery.data]);
 
   const customersMissing = customersQuery.error instanceof CrmRequestError && customersQuery.error.status === 404;
   const atLimit = (customersQuery.data?.length ?? 0) >= CUSTOMER_LIMIT;
@@ -203,6 +213,45 @@ export default function WorkspaceCrmPage() {
     if (created) setSelectedId(created.id);
   };
 
+  const refreshCrm = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["hsm", "crm-customers", apiBase, companyId] }),
+      queryClient.invalidateQueries({ queryKey: ["hsm", "crm-deals", apiBase, companyId] }),
+    ]);
+  };
+
+  const putDealRecord = (write: CrmRecordWrite) =>
+    getJson(companyOsUrl(apiBase, `${base}/external-records/deal/${encodeURIComponent(write.externalRef)}`), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(write.body),
+    });
+
+  // Accepting links the deal to an existing account (same email or name) or
+  // creates a prospect account first, so the deal joins the account by name.
+  const acceptSuggestion = async (suggestion: CrmSuggestion, edits: CrmDealEdits) => {
+    const everyone = parseCrmCustomers(await getJson(companyOsUrl(apiBase, `${base}/customers?limit=${CUSTOMER_LIMIT}`)));
+    let account = findCrmAccountForCapture(everyone, suggestion.capture);
+    if (!account) {
+      const validation = buildCrmCaptureAccountPayload(suggestion.capture, edits.title);
+      if (!validation.ok) throw new Error(validation.message);
+      const created = await getJson(companyOsUrl(apiBase, `${base}/customers`), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(validation.payload),
+      });
+      account = parseCrmCustomers({ customers: [isRecordValue(created) ? (created.customer ?? null) : null] })[0] ?? null;
+      if (!account) throw new Error("The account was not returned after creation.");
+    }
+    await putDealRecord(buildCrmAcceptWrite(suggestion, edits, account.name));
+    await refreshCrm();
+  };
+
+  const dismissSuggestion = async (suggestion: CrmSuggestion) => {
+    await putDealRecord(buildCrmDismissWrite(suggestion));
+    await refreshCrm();
+  };
+
   const setNewAccountOpen = (open: boolean) => {
     setNewOpen(open);
     if (!open && window.location.hash === NEW_ACCOUNT_HASH) {
@@ -219,7 +268,7 @@ export default function WorkspaceCrmPage() {
         ? "This Company OS build does not include the customer routes (email-control-plane family)."
         : customersQuery.error
           ? `Accounts could not load: ${customersQuery.error.message}`
-          : `${accounts.length} account${accounts.length === 1 ? "" : "s"}${atRisk ? `, ${atRisk} at risk` : ""}.`,
+          : `${accounts.length} account${accounts.length === 1 ? "" : "s"}${atRisk ? `, ${atRisk} at risk` : ""}${suggestions.length ? `, ${suggestions.length} suggested from email` : ""}.`,
     primaryAction: {
       label: "New account",
       href: `/workspace/crm${NEW_ACCOUNT_HASH}`,
@@ -237,7 +286,12 @@ export default function WorkspaceCrmPage() {
         available: !!dealsQuery.data,
         detail: dealsQuery.error
           ? `Not loaded: ${dealsQuery.error.message}`
-          : `${dealsQuery.data?.deals.length ?? 0} external deal records${dealsQuery.data?.truncated ? ` (first ${DEAL_PAGE_SIZE * DEAL_MAX_PAGES})` : ""}, matched by counterparty name.`,
+          : `${dealsQuery.data?.deals.length ?? 0} deal records${dealsQuery.data?.truncated ? ` (first ${DEAL_PAGE_SIZE * DEAL_MAX_PAGES})` : ""}, matched by counterparty name.`,
+      },
+      {
+        label: "Email capture",
+        available: (dealsQuery.data?.deals ?? []).some((deal) => deal.sourceSystem === "email-capture"),
+        detail: `${suggestions.length} suggestion${suggestions.length === 1 ? "" : "s"} waiting for review. Captures come from the crm-email-capture worker.`,
       },
       {
         label: "Activity",
@@ -261,6 +315,8 @@ export default function WorkspaceCrmPage() {
       routeState={routeState}
     >
       <div className="space-y-3" data-testid="crm-workspace">
+        <CrmSuggestionsPanel suggestions={suggestions} onAccept={acceptSuggestion} onDismiss={dismissSuggestion} />
+
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-[220px] flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
