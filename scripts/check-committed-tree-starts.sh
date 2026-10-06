@@ -38,7 +38,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/committed-starts-XXXXXX")"
 TARGET="${HSM_STARTUP_GATE_TARGET_DIR:-$WORK/target}"
 SCRATCH_DB="hsm_startup_gate_$$_${RANDOM}"
 SUFFIX="$$_${RANDOM}"
-CAPABILITIES=(migration_owner runtime executor reconciler readonly)
+CAPABILITIES=(migration_owner runtime human_exchange executor reconciler readonly)
 CONSOLE_PID=""
 
 cleanup() {
@@ -83,7 +83,7 @@ CONSOLE="$TARGET/debug/hsm_console"
 
 echo "==> provisioning capability roles and scratch database $SCRATCH_DB"
 
-# ── Provision the five authority lanes ───────────────────────────────────────
+# ── Provision the six authority lanes ────────────────────────────────────────
 # Startup rejects a missing executor, reconciliation or read-only URL, shared
 # runtime credentials, and auto-migration without a separate migration URL. There
 # is no single-URL mode: a runtime connection cannot execute executor-only
@@ -101,7 +101,7 @@ adm() { psql "$PG_BASE/postgres" -q -v ON_ERROR_STOP=1 -c "$1"; }
 admdb() { psql "$PG_BASE/$SCRATCH_DB" -q -v ON_ERROR_STOP=1 -c "$1"; }
 
 NOAUTH="NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
-for cap in migration_owner runtime executor reconciler readonly; do
+for cap in "${CAPABILITIES[@]}"; do
   adm "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='hsm_company_$cap')
        THEN CREATE ROLE hsm_company_$cap NOLOGIN $NOAUTH; END IF; END \$\$;"
 done
@@ -134,6 +134,7 @@ lane_url() { # capability -> a fresh NOINHERIT login principal bound to it
 }
 export HSM_COMPANY_OS_MIGRATION_DATABASE_URL="$(lane_url migration_owner)"
 export HSM_COMPANY_OS_DATABASE_URL="$(lane_url runtime)"
+export HSM_COMPANY_OS_HUMAN_EXCHANGE_DATABASE_URL="$(lane_url human_exchange)"
 export HSM_COMPANY_OS_EXECUTOR_DATABASE_URL="$(lane_url executor)"
 export HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL="$(lane_url reconciler)"
 export HSM_COMPANY_OS_READ_ONLY_DATABASE_URL="$(lane_url readonly)"

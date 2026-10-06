@@ -34,6 +34,7 @@ export COMPANY_OS_RUNTIME_PASSWORD="runtime-fixture-password"
 export COMPANY_OS_EXECUTOR_PASSWORD="executor-fixture-password"
 export COMPANY_OS_RECONCILER_PASSWORD="reconciler-fixture-password"
 export COMPANY_OS_READONLY_PASSWORD="readonly-fixture-password"
+export COMPANY_OS_HUMAN_EXCHANGE_PASSWORD="human-exchange-fixture-password"
 export COMPANY_OS_VCS_BROKER_PASSWORD="vcs-fixture-password"
 bash "$ROOT/infrastructure/docker/postgres-init/10-company-os-roles.sh" >/dev/null
 

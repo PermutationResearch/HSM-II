@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the destructive sacred-loop proof only against an explicitly isolated
-# five-role database target.
+# six-role database target.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -14,7 +14,7 @@ fi
 node scripts/company-os-isolated-release-lane-contract.test.mjs
 node scripts/company-os-release-digest.mjs --readiness-report-id release-lane-proof >/dev/null
 
-# The recipe refuses the operating database and requires five distinct login
+# The recipe refuses the operating database and requires six distinct login
 # principals before exporting the lane URLs used by the sacred-loop suite.
 source config/company-os-isolated-release-lane.env
 

@@ -104,7 +104,10 @@ async fn a_flagged_assignee_refuses_dispatch_and_receipts_it(pool: PgPool) {
 
     let receipts = refusal_receipts(&pool, company_id, task_id).await;
     assert_eq!(receipts.len(), 1);
-    assert_eq!(receipts[0]["detail"]["reason_code"], "agent_malfunction_flagged");
+    assert_eq!(
+        receipts[0]["detail"]["reason_code"],
+        "agent_malfunction_flagged"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

@@ -1690,6 +1690,7 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
           discovered_tool_keys: string[];
           described_tool_key: string;
           dry_run?: boolean;
+          idempotency_key?: string;
           simulate_pause?: "auth" | "approval";
         },
     ) => {
@@ -1705,6 +1706,7 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
         },
         dry_run: dryRun,
       };
+      if (params.idempotency_key) body.idempotency_key = params.idempotency_key;
       if (params.simulate_pause) body.simulate_pause = params.simulate_pause;
       return client.post(`/api/company/companies/${encode(companyId)}/tools/${encode(params.tool_key)}/call`, body);
     },

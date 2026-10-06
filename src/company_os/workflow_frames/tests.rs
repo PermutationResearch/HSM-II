@@ -385,6 +385,16 @@ async fn sequential_service_survives_restarts_and_hands_terminality_back_to_the_
         .as_str()
         .unwrap()
         .to_owned();
+    let admission_receipt: (String, SqlxJson<Value>) = sqlx::query_as(
+        "SELECT actor,payload FROM governance_events WHERE company_id=$1 AND action='workflow_frame_admission_evaluated' AND subject_id=$2",
+    )
+    .bind(fixture.company_id)
+    .bind(&implement_frame)
+    .fetch_one(&pool)
+    .await
+    .expect("frame admission must share the mutation transaction with its receipt");
+    assert_eq!(admission_receipt.0, "operator-a");
+    assert_eq!(admission_receipt.1 .0["decision"], "admit_first_attempt");
     let implement_task =
         Uuid::parse_str(implement["progress"]["node_task_id"].as_str().unwrap()).unwrap();
     let implement_condition =
@@ -483,6 +493,16 @@ async fn sequential_service_survives_restarts_and_hands_terminality_back_to_the_
     .await
     .unwrap();
     assert_eq!(approved.0["status"], "approved");
+    let decision_receipt: (String, SqlxJson<Value>) = sqlx::query_as(
+        "SELECT actor,payload FROM governance_events WHERE company_id=$1 AND action='workflow_approval_decided' AND subject_id=$2",
+    )
+    .bind(fixture.company_id)
+    .bind(approval_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("approval decision must share the mutation transaction with its receipt");
+    assert_eq!(decision_receipt.1 .0["decision"], "approved");
+    assert!(!decision_receipt.0.is_empty());
     let replay = decide_approval(
         State(ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-workflow-service-restart-replay"),

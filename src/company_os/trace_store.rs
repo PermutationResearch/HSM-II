@@ -245,7 +245,8 @@ impl TraceWriter {
             return Ok(trace_id);
         }
         let mut tx =
-            company_os_core::database::begin_tenant_transaction(&self.pool, self.company_id).await?;
+            company_os_core::database::begin_tenant_transaction(&self.pool, self.company_id)
+                .await?;
         let existing = if let Some(run_id) = self.run_id {
             sqlx::query_scalar::<_, Uuid>(
                 "SELECT id FROM agent_run_traces WHERE company_id=$1 AND run_id=$2 AND outcome='settlement_pending' AND NOT trace_complete ORDER BY created_at DESC, id DESC LIMIT 1",
@@ -334,18 +335,16 @@ impl TraceWriter {
             }
         };
         self.steps.push(step);
-        let mut tx = match company_os_core::database::begin_tenant_transaction(
-            &self.pool,
-            self.company_id,
-        )
-        .await
-        {
-            Ok(tx) => tx,
-            Err(error) => {
-                self.trace_incomplete = true;
-                return Err(error);
-            }
-        };
+        let mut tx =
+            match company_os_core::database::begin_tenant_transaction(&self.pool, self.company_id)
+                .await
+            {
+                Ok(tx) => tx,
+                Err(error) => {
+                    self.trace_incomplete = true;
+                    return Err(error);
+                }
+            };
         for pending in self.steps.iter().skip(self.durable_step_count) {
             if let Err(error) = sqlx::query(
                 r#"INSERT INTO agent_run_trace_steps
@@ -1255,10 +1254,10 @@ mod tests {
         sqlx::query(
             "UPDATE agent_run_traces SET outcome='success', trace_complete=true WHERE id=$1",
         )
-            .bind(trace_id)
-            .execute(&pool)
-            .await
-            .unwrap();
+        .bind(trace_id)
+        .execute(&pool)
+        .await
+        .unwrap();
         assert!(load_trace_header(&pool, trace_id).await.unwrap().is_some());
         assert_eq!(load_trace_steps(&pool, trace_id).await.unwrap().len(), 1);
     }

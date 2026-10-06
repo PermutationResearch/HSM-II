@@ -480,7 +480,10 @@ impl ExecutorMcp {
     ) -> Result<String, String> {
         let mut token_bytes = [0u8; 32];
         rand::rngs::OsRng.fill_bytes(&mut token_bytes);
-        let token: String = token_bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        let token: String = token_bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(5))
             .redirect(reqwest::redirect::Policy::none())
@@ -538,10 +541,7 @@ impl ExecutorMcp {
                 self.script.to_string_lossy().into_owned(),
             ),
             ("HSM_EXECUTOR_URL".to_string(), self.url.clone()),
-            (
-                "HSM_EXECUTOR_RUN_TOKEN".to_string(),
-                run_token.to_string(),
-            ),
+            ("HSM_EXECUTOR_RUN_TOKEN".to_string(), run_token.to_string()),
         ]
     }
 }

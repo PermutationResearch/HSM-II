@@ -232,7 +232,110 @@ async fn a_company_without_a_human_owner_suspends_its_agents(pool: PgPool) {
         "a model-backed owner provides no oversight"
     );
     seed_agent(&pool, company_id, "owner", "owner", None).await;
-    assert_eq!(suspension(&pool, company_id, &[agent_id]).await.unwrap(), None);
+    assert_eq!(
+        suspension(&pool, company_id, &[agent_id]).await.unwrap(),
+        None
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_owner_membership_needs_a_live_identity_and_authorized_device(pool: PgPool) {
+    let company_id = seed_company(&pool).await;
+    let model_id = seed_agent(&pool, company_id, "model", "worker", Some("claude")).await;
+    let human_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO human_identities(display_name) VALUES('Owner') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let membership_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_human_memberships
+           (company_id,human_identity_id,role,status,approved_by_principal_kind,approved_by_principal_id)
+           VALUES($1,$2,'owner','active','company_agent',$3) RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(human_id)
+    .bind(model_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        suspension(&pool, company_id, &[model_id]).await.unwrap(),
+        Some(Suspension::OversightVacant),
+        "a membership without an authorized device cannot oversee agents"
+    );
+
+    let device_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO human_devices
+           (human_identity_id,display_name,public_key_base64,key_thumbprint)
+           VALUES($1,'Owner device',$2,$3) RETURNING id"#,
+    )
+    .bind(human_id)
+    .bind(format!("{}=", "A".repeat(43)))
+    .bind("a".repeat(64))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let authorization_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_device_authorizations
+           (company_id,membership_id,device_id,approved_by_principal_kind,
+            approved_by_principal_id,approval_source)
+           VALUES($1,$2,$3,'company_agent',$4,'owner_approval') RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(membership_id)
+    .bind(device_id)
+    .bind(model_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        suspension(&pool, company_id, &[model_id]).await.unwrap(),
+        None
+    );
+
+    sqlx::query(
+        "UPDATE company_device_authorizations SET expires_at=now()-interval '1 second' WHERE id=$1",
+    )
+    .bind(authorization_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        suspension(&pool, company_id, &[model_id]).await.unwrap(),
+        Some(Suspension::OversightVacant),
+        "an expired device grant cannot provide oversight"
+    );
+    sqlx::query("UPDATE company_device_authorizations SET expires_at=NULL WHERE id=$1")
+        .bind(authorization_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE human_devices SET status='revoked',revoked_at=now() WHERE id=$1")
+        .bind(device_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        suspension(&pool, company_id, &[model_id]).await.unwrap(),
+        Some(Suspension::OversightVacant),
+        "a revoked device cannot provide oversight"
+    );
+    sqlx::query("UPDATE human_devices SET status='active',revoked_at=NULL WHERE id=$1")
+        .bind(device_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE human_identities SET status='suspended' WHERE id=$1")
+        .bind(human_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        suspension(&pool, company_id, &[model_id]).await.unwrap(),
+        Some(Suspension::OversightVacant),
+        "a suspended identity cannot provide oversight"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -266,7 +369,10 @@ async fn a_malfunction_flag_suspends_only_its_agent_until_lifted(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(suspension(&pool, company_id, &[flagged]).await.unwrap(), None);
+    assert_eq!(
+        suspension(&pool, company_id, &[flagged]).await.unwrap(),
+        None
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

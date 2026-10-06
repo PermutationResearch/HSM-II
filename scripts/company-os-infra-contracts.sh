@@ -21,6 +21,7 @@ compose_model="$({
   COMPANY_OS_EXECUTOR_PASSWORD=contract-executor \
   COMPANY_OS_RECONCILER_PASSWORD=contract-reconciler \
   COMPANY_OS_READONLY_PASSWORD=contract-readonly \
+  COMPANY_OS_HUMAN_EXCHANGE_PASSWORD=contract-human-exchange \
   COMPANY_OS_VCS_BROKER_PASSWORD=contract-vcs \
   COMPANY_OS_API_TOKEN=contract-api \
     docker compose -f docker-compose.company-os.yml config --format json
@@ -49,6 +50,17 @@ compose_errors="$({
         }
         if (api.environment?.HSM_COMPANY_OS_ALLOW_IMAGE_MIGRATIONS !== "1") {
           errors.push("api must enable the release-image migration allowlist");
+        }
+        if (bootstrap.environment?.COMPANY_OS_HUMAN_EXCHANGE_PASSWORD !== "contract-human-exchange") {
+          errors.push("bootstrap must receive a distinct human exchange password");
+        }
+        const exchangeUrl = api.environment?.HSM_COMPANY_OS_HUMAN_EXCHANGE_DATABASE_URL;
+        if (typeof exchangeUrl !== "string" ||
+            !exchangeUrl.startsWith("postgres://company_human_exchange_login:contract-human-exchange@postgres:5432/")) {
+          errors.push("api must receive the dedicated human exchange database URL");
+        }
+        if (exchangeUrl === api.environment?.HSM_COMPANY_OS_DATABASE_URL) {
+          errors.push("human exchange and runtime database URLs must be distinct");
         }
         if (!bootstrap.depends_on?.postgres ||
             bootstrap.depends_on.postgres.condition !== "service_healthy") {
@@ -104,6 +116,7 @@ COMPANY_OS_RUNTIME_PASSWORD=contract-runtime \
 COMPANY_OS_EXECUTOR_PASSWORD=contract-executor \
 COMPANY_OS_RECONCILER_PASSWORD=contract-reconciler \
 COMPANY_OS_READONLY_PASSWORD=contract-readonly \
+COMPANY_OS_HUMAN_EXCHANGE_PASSWORD=contract-human-exchange \
 COMPANY_OS_VCS_BROKER_PASSWORD=contract-vcs \
 COMPANY_OS_API_TOKEN=contract-api \
   docker compose -f docker-compose.company-os.yml -f docker-compose.build.yml config --quiet \

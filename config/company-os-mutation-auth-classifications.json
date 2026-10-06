@@ -5,6 +5,32 @@
   "routes": [
     {
       "method": "POST",
+      "path": "/api/company/cli-auth/device",
+      "handler": "create_device_code",
+      "classification": "transport_bootstrap",
+      "reason": "A transport-authenticated CLI starts with an expiring random device code and the fixed scope set, before any company or human principal is known. The dedicated human exchange lane serializes a global 10000-outstanding-code cap and stores only hashes. This request cannot approve an intent or mint a token; a separately device-signed owner/admin approval and one-time redemption are required.",
+      "evidence": [
+        "fixed_scopes(&body.scopes)",
+        "pg_advisory_xact_lock(hashtext('hsm.cli_device_code_capacity'))",
+        "active >= 10_000",
+        "INSERT INTO company_cli_authorization_intents"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/cli-auth/token",
+      "handler": "redeem_cli_code",
+      "classification": "specialized_auth",
+      "reason": "The presented high-entropy code is the narrow redemption credential. The host locks its hashed, unexpired intent, checks PKCE for loopback or approved device status, revalidates the company authorization through the SQL issuer, mints tokens only then, writes the grant receipt, and consumes the intent in one transaction. A replay or invalid verifier cannot issue a worker.",
+      "evidence": [
+        "FOR UPDATE",
+        "code_challenge",
+        "company_human_cli_session_issue($1,$2,$3,$4,$5,$6)",
+        "status='consumed'"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/company/telemetry/v1/ingest",
       "handler": "ingest",
       "classification": "transport_bootstrap",
@@ -119,11 +145,13 @@
       "method": "POST",
       "path": "/api/company/companies/:company_id/agent-runs/:run_id/interactions/:resume_token/respond",
       "handler": "post_executor_elicitation_response",
-      "classification": "external_effect_no_db_mutation",
-      "reason": "Validates that the resume token is pending for the company-bound run and forwards the decision to the configured executor. The handler performs no Company OS DML; the only effect is the bounded authenticated executor request, so retaining a database authority lock across network I/O provides no serialization benefit.",
+      "classification": "handler_owned_authority",
+      "reason": "The Company host locks and revalidates the principal, claims the exact pending run interaction with a durable receipt, releases the transaction before bounded executor I/O, then settles the run state with a second authority check and receipt. A repeat or uncertain dispatch is refused for reconciliation rather than replayed.",
       "evidence": [
-        "SELECT meta FROM agent_runs WHERE id = $1 AND company_id = $2",
-        ".post(endpoint)"
+        "lock_mutation_authority_tx",
+        "revalidate_mutation_admission_tx",
+        "run_elicitation_dispatch_prepared",
+        "run_elicitation_response_delivered"
       ]
     },
     {
@@ -888,7 +916,70 @@
       "reason": "Accepting an invitation authenticates the device's signed request with verify_device_request_tx inside the handler transaction, then resolves the invitation by invite-code hash and pending status in that same transaction. The device holds no company principal until adoption commits, so company mutation admission cannot run before the handler; the invitation itself is the authority being redeemed.",
       "evidence": [
         "verify_device_request_tx(",
-        "invitation.status='pending'"
+        "company_human_invitation_accept($1,$2,$3)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/human-access/email-signin/start",
+      "handler": "start",
+      "classification": "transport_bootstrap",
+      "reason": "A verified human identity does not exist for a new email address before link redemption. This route currently refuses with a typed 503 until an approved host mail sender is installed; its intent and token are therefore unreachable through production HTTP. Activating delivery requires this classification to be reviewed again.",
+      "evidence": [
+        "Err(unavailable())"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/human-access/email-signin/verify",
+      "handler": "verify",
+      "classification": "specialized_auth",
+      "reason": "The one-time high-entropy email token is the verification credential. The host hashes it and the SQL routine locks the matching unexpired submitted intent, creates or reuses a verified identity, and records a reason-coded event. It cannot grant company access until separate device completion.",
+      "evidence": [
+        "verify_token(pool(&st)?, &body.token)",
+        "email_signin_link_invalid"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/human-access/email-signin/status",
+      "handler": "status",
+      "classification": "read_only_operation",
+      "reason": "The polling client must present both the intent ID and independent client secret. The host hashes that secret and reads pending, verified, or expired status without granting identity, device, or company authority.",
+      "evidence": [
+        "status_state(pool(&st)?,body.request_id,&body.client_secret)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/human-access/email-signin/complete",
+      "handler": "complete",
+      "classification": "specialized_auth",
+      "reason": "The independent client secret redeems only a locked, verified, unexpired email intent. The SQL completion routine atomically creates a fresh Ed25519 device, authorizes it for at most 100 existing active memberships, writes per-company receipts, and stores only a session-secret hash. Replay and key conflicts fail closed.",
+      "evidence": [
+        "complete_device(pool(&st)?, body)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/human-access/email-signin/session",
+      "handler": "session",
+      "classification": "read_only_operation",
+      "reason": "The BFF presents a device ID and opaque cookie secret. The host hashes the secret, rechecks the live session, device, and verified identity, and returns only validated IDs; this route does not issue or change authority.",
+      "evidence": [
+        "validate_session(pool(&st)?, body.device_id, &body.session_secret)",
+        "device_session_invalid"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/human-access/email-signin/revoke",
+      "handler": "revoke",
+      "classification": "specialized_auth",
+      "reason": "The caller presents the same high-entropy device session secret that the host stored only as a hash. The SQL routine atomically revokes a live matching session and writes a human-access logout receipt. Unknown, expired, or repeated secrets get no successful logout response.",
+      "evidence": [
+        "revoke_session(pool(&st)?, body.device_id, &body.session_secret)",
+        "device_session_invalid"
       ]
     },
     {

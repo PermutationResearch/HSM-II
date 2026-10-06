@@ -1,5 +1,4 @@
 import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
-import { exchangeBrowserCode, exchangeDeviceCode } from "@/app/lib/cli-auth-broker";
 import { readJsonObjectBody } from "@/app/lib/cli-auth-contracts";
 import { isStringValue } from "@/app/lib/json-value";
 
@@ -13,18 +12,11 @@ export async function POST(req: Request) {
   if (!body || body.client_id !== "companyos-cli") return Response.json({ error: "invalid_client" }, { status: 400 });
   if (body.grant_type === "authorization_code") {
     if (!isStringValue(body.code) || !isStringValue(body.code_verifier)) return Response.json({ error: "invalid_request" }, { status: 400 });
-    const grant = exchangeBrowserCode("companyos-cli", body.code, body.code_verifier);
-    return grant
-      ? Response.json({ token_type: "Bearer", expires_in: 3600, ...grant }, { headers: { "cache-control": "no-store" } })
-      : Response.json({ error: "invalid_grant" }, { status: 400 });
+    return redeem({ client_id: "companyos-cli", grant_type: body.grant_type, code: body.code, code_verifier: body.code_verifier });
   }
   if (body.grant_type === "urn:ietf:params:oauth:grant-type:device_code") {
     if (!isStringValue(body.device_code)) return Response.json({ error: "invalid_request" }, { status: 400 });
-    const grant = exchangeDeviceCode("companyos-cli", body.device_code);
-    if (grant === "pending") return Response.json({ error: "authorization_pending" }, { status: 428 });
-    return grant
-      ? Response.json({ token_type: "Bearer", expires_in: 3600, ...grant }, { headers: { "cache-control": "no-store" } })
-      : Response.json({ error: "invalid_grant" }, { status: 400 });
+    return redeem({ client_id: "companyos-cli", grant_type: body.grant_type, device_code: body.device_code });
   }
   if (body.grant_type === "refresh_token") {
     if (!isStringValue(body.refresh_token) || !isStringValue(body.company_id)) return Response.json({ error: "invalid_request" }, { status: 400 });
@@ -38,4 +30,16 @@ export async function POST(req: Request) {
     return new Response(upstream.body, { status: upstream.status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
   }
   return Response.json({ error: "unsupported_grant_type" }, { status: 400 });
+}
+
+async function redeem(body: Record<string, string>): Promise<Response> {
+  try {
+    const upstream = await companyOsServerFetch(`${UPSTREAM}/api/company/cli-auth/token`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+      cache: "no-store", signal: AbortSignal.timeout(15_000),
+    });
+    return new Response(upstream.body, { status: upstream.status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+  } catch {
+    return Response.json({ error: "host_unreachable" }, { status: 504, headers: { "cache-control": "no-store" } });
+  }
 }

@@ -25,6 +25,7 @@ const requiredCredentials = [
   "COMPANY_OS_EXECUTOR_PASSWORD",
   "COMPANY_OS_RECONCILER_PASSWORD",
   "COMPANY_OS_READONLY_PASSWORD",
+  "COMPANY_OS_HUMAN_EXCHANGE_PASSWORD",
   "COMPANY_OS_VCS_BROKER_PASSWORD",
   "COMPANY_OS_API_TOKEN",
 ];
@@ -32,9 +33,10 @@ const requiredCredentials = [
 const fixtureImage =
   "ghcr.io/permutationresearch/company-os@sha256:" + "a".repeat(64);
 
-function runInstall(dir) {
+function runInstall(dir, extraArgs = []) {
   return spawnSync("bash", [
     install,
+    ...extraArgs,
     "--dir",
     dir,
     "--image",
@@ -63,6 +65,48 @@ test("installer creates and reuses only a complete owner-only credential file", 
   const permissive = runInstall(dir);
   assert.notEqual(permissive.status, 0);
   assert.match(permissive.stderr, /mode 0600/);
+});
+
+test("installer adds one human exchange credential to an older private install", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hsm-install-human-exchange-"));
+  const first = runInstall(dir);
+  assert.equal(first.status, 0, first.stderr);
+  const envFile = join(dir, ".env");
+  const original = readFileSync(envFile, "utf8");
+  const missingCredential = original.replace(/^COMPANY_OS_HUMAN_EXCHANGE_PASSWORD=.*\n/m, "");
+  assert.notEqual(missingCredential, original, "fresh install must generate a human exchange password");
+  writeFileSync(envFile, missingCredential, { mode: 0o600 });
+
+  const upgrade = runInstall(dir, ["--upgrade"]);
+  assert.equal(upgrade.status, 0, upgrade.stderr);
+  const upgraded = readFileSync(envFile, "utf8");
+  assert.equal(lstatSync(envFile).mode & 0o777, 0o600);
+  assert.match(upgraded, /^COMPANY_OS_HUMAN_EXCHANGE_PASSWORD=.+$/m);
+  assert.equal((upgraded.match(/^COMPANY_OS_HUMAN_EXCHANGE_PASSWORD=/gm) ?? []).length, 1);
+  const newPassword = upgraded.match(/^COMPANY_OS_HUMAN_EXCHANGE_PASSWORD=(.+)$/m)?.[1];
+  const rollback = readFileSync(join(dir, ".env.rollback"), "utf8");
+  assert.equal(rollback.match(/^COMPANY_OS_HUMAN_EXCHANGE_PASSWORD=(.+)$/m)?.[1], newPassword,
+    "rollback configuration must retain the same newly provisioned password");
+  for (const line of missingCredential.split("\n").filter((line) => line.includes("_PASSWORD=") || line.startsWith("COMPANY_OS_API_TOKEN="))) {
+    assert.ok(upgraded.split("\n").includes(line), `upgrade must preserve ${line.split("=")[0]}`);
+  }
+  const rerun = runInstall(dir);
+  assert.equal(rerun.status, 0, rerun.stderr);
+  assert.equal(readFileSync(envFile, "utf8"), upgraded, "rerun must not rotate the new credential");
+
+  const emptyCredential = upgraded.replace(/^COMPANY_OS_HUMAN_EXCHANGE_PASSWORD=.+$/m, "COMPANY_OS_HUMAN_EXCHANGE_PASSWORD=");
+  writeFileSync(envFile, emptyCredential, { mode: 0o600 });
+  const invalid = runInstall(dir);
+  assert.notEqual(invalid.status, 0, "empty existing credential must be refused");
+  assert.match(invalid.stderr, /missing non-empty COMPANY_OS_HUMAN_EXCHANGE_PASSWORD/);
+  assert.equal(readFileSync(envFile, "utf8"), emptyCredential, "invalid credential must not be repaired silently");
+
+  const duplicateCredential = `${upgraded}COMPANY_OS_HUMAN_EXCHANGE_PASSWORD=duplicate\n`;
+  writeFileSync(envFile, duplicateCredential, { mode: 0o600 });
+  const duplicate = runInstall(dir);
+  assert.notEqual(duplicate.status, 0, "duplicate credential must be refused");
+  assert.match(duplicate.stderr, /duplicate COMPANY_OS_HUMAN_EXCHANGE_PASSWORD/);
+  assert.equal(readFileSync(envFile, "utf8"), duplicateCredential, "duplicate credential must not be rewritten");
 });
 
 test("installer rejects symlink and incomplete credential reuse", () => {

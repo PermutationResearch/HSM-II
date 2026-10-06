@@ -8,7 +8,7 @@ Until that inventory and exact-candidate proof exist, TM-03 in the
 [Company OS system threat and abuse model](company-os-threat-model.md) is the
 release posture: shared multi-tenant serving remains closed.
 
-## Current inventory (2026-09-24, migration head `20260924020000`)
+## Current inventory (2026-10-01, migration head `20261001060000`)
 
 The statements below come from a generated inventory, not from this plan.
 `scripts/company-os-tenant-isolation-inventory.mjs` reads the live catalog
@@ -16,7 +16,7 @@ The statements below come from a generated inventory, not from this plan.
 [`config/company-os-tenant-isolation-inventory.v1.json`](../../config/company-os-tenant-isolation-inventory.v1.json):
 every public table with a `company_id` column or a row-level-security policy,
 its RLS state, its policies with their predicates, its owner, and the grants
-held by the five database authority lanes. The generator refuses to run when
+held by the six database authority roles. The generator refuses to run when
 the database migration head differs from the repository head, and
 `scripts/company-os-tenant-isolation-inventory.test.mjs` fails whenever a new
 migration lands without a regenerated inventory, so this section cannot
@@ -24,13 +24,13 @@ silently go stale the way the 2026-05 table below did.
 
 | Coverage class | Tables | Meaning today |
 |---|---:|---|
-| `enforced` | 189 | RLS enabled with a policy; 58 of them are also `FORCE` |
-| `structural_only` | 261 | `company_id` exists, PostgreSQL enforces nothing |
+| `enforced` | 193 | RLS enabled with a policy; 62 of them are also `FORCE` |
+| `structural_only` | 262 | `company_id` exists, PostgreSQL enforces nothing |
 | `derived_scope` | 3 | no `company_id`; scoped through a join to a company-scoped parent (bead outbox children) |
 | `rls_without_policy` | 0 | would be an accidental deny-all |
 | `policy_without_rls` | 0 | would be an inert policy |
 
-Total: 453 scoped tables of 476 public tables.
+Total: 458 scoped tables of 481 public tables.
 
 What `enforced` means now, and how it differs from the plan below:
 
@@ -46,8 +46,8 @@ What `enforced` means now, and how it differs from the plan below:
 - **`NO FORCE` is not a gap for the lanes.** `FORCE ROW LEVEL SECURITY` only
   affects the table owner, which is `hsm_company_migration_owner` for every
   scoped table. The runtime, executor, reconciler, and read-only lanes are not
-  owners, and none of the five lanes has `BYPASSRLS` or superuser. The only
-  bypass roles are the bootstrap superuser `hsm` and `hsm_admin`.
+  owners, and none of the serving lanes has `BYPASSRLS` or superuser. The
+  inventory reports `hsm_admin` as its only bypass role.
 - **One declared cross-tenant read.** `spend_events` carries a permissive
   `spend_events_global_read` policy (`USING (true)`) so analytics and
   reconciliation can read across companies; table grants decide which lanes
@@ -58,21 +58,21 @@ What `enforced` means now, and how it differs from the plan below:
 - **The historical exceptions list is wrong now.** `agent_bindings` has a
   `NOT NULL company_id` and is `structural_only`, not operator-scoped.
 
-The gap this inventory makes explicit: the 261 `structural_only` tables
+The gap this inventory makes explicit: the 262 `structural_only` tables
 (the 2026-05 baseline plus the tables added since) are isolated only by each
-handler's `WHERE` clause. 213 of them accept `INSERT`, `UPDATE`, or `DELETE`
-from at least one runtime lane, and 7 have a nullable `company_id`
-(`company_command_execution_claims`, `company_command_execution_receipts`, `company_extension_kill_switches`, `company_mcp_connectors`, `company_passport_sessions`, `company_reputation_events`, `human_access_events`). That, plus everything the inventory does not see, is
+handler's `WHERE` clause. 211 of them accept `INSERT`, `UPDATE`, or `DELETE`
+from at least one serving lane, and 8 have a nullable `company_id`
+(`company_cli_authorization_intents`, `company_command_execution_claims`, `company_command_execution_receipts`, `company_extension_kill_switches`, `company_mcp_connectors`, `company_passport_sessions`, `company_reputation_events`, `human_access_events`). The CLI intent table is global while pending and writable only by the dedicated human exchange lane; the read-only lane has no grant on its code hashes. That, plus everything the inventory does not see, is
 what TM-03 calls unproven.
 
 ### Adversarial database-layer probes
 
-The latest isolated-schema probe at migration head `20260924020000` is recorded
-in [`2026-09-24T20-02-41Z-database-layer-probe.json`](../company-os/evidence/tenant-isolation/2026-09-24T20-02-41Z-database-layer-probe.json).
-It covered all 453 scoped tables in a freshly migrated database seeded with
-one synthetic company, membership, and preference event. All four serving
-lanes passed: zero absent-context or forged-context leaks and zero signed
-count mismatches. The runtime lane read seven enforced tables with signed
+The latest isolated-schema probe at migration head `20261001060000` is recorded
+in [`2026-10-01T17-15-24Z-database-layer-probe.json`](../company-os/evidence/tenant-isolation/2026-10-01T17-15-24Z-database-layer-probe.json).
+It covered all 458 scoped tables in a freshly migrated database seeded with
+one synthetic company. All five serving lanes passed: zero absent-context or
+forged-context leaks and zero signed count mismatches. The runtime lane read
+one enforced table with signed
 context, so the positive check was not vacuous. Because the database held
 only synthetic probe rows, this result does not measure the breadth of
 structural-only exposure in a populated installation.
@@ -103,7 +103,7 @@ HTTP handlers, so it does not close TM-03 for the structural-only tables.
 What this inventory does **not** establish, and what a shared-hosted release
 still needs from the exact candidate:
 
-- handler predicates on the 261 `structural_only` tables, and the adversarial
+- handler predicates on the 262 `structural_only` tables, and the adversarial
   forged-tenant, absent-context, wrong-role tests against every enforced table
   through the HTTP layer rather than through `psql`;
 - read paths that open a transaction without installing signed context: on an

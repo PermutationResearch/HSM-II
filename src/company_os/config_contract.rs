@@ -55,6 +55,11 @@ pub const DECLARED: &[DeclaredVar] = &[
         purpose: "Company OS runtime Postgres lane",
     },
     DeclaredVar {
+        name: "HSM_COMPANY_OS_HUMAN_EXCHANGE_DATABASE_URL",
+        requirement: Requirement::Required,
+        purpose: "device-signed principal-token exchange lane",
+    },
+    DeclaredVar {
         name: "HSM_COMPANY_OS_MIGRATION_DATABASE_URL",
         requirement: Requirement::Optional,
         purpose: "separate migration-owner lane; required for production auto-migration",

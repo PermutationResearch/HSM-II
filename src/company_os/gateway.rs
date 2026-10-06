@@ -457,15 +457,15 @@ async fn post_inbound(
         let display_number = super::next_task_display_number_tx(&mut tx, company_id)
             .await
             .map_err(gateway_db_error)?;
-        let title = body
-            .subject
-            .as_deref()
-            .map(redact_secret_text)
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(|value| value.chars().take(180).collect::<String>())
-            .unwrap_or_else(|| format!("{} conversation", platform.display_name()));
+        // The remote subject is data, so it belongs in the same untrusted
+        // fence as the message instead of the prompt's authoritative title.
+        let title = format!("{} conversation", platform.display_name());
+        let subject = body.subject.as_deref().map(redact_secret_text);
+        let specification = super::task_note_fence::render_untrusted_gateway_message(
+            platform.as_str(),
+            subject.as_deref(),
+            &text,
+        );
         let task_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO tasks (
                    company_id, primary_goal_id, project_id, goal_ancestry, title,
@@ -479,11 +479,7 @@ async fn post_inbound(
         )
         .bind(company_id)
         .bind(&title)
-        .bind(format!(
-            "Company OS gateway thread from {}.\n\nInitial message:\n{}",
-            platform.display_name(),
-            text
-        ))
+        .bind(specification)
         .bind(&owner_persona)
         .bind(display_number)
         .fetch_one(&mut *tx)

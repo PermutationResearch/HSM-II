@@ -2069,10 +2069,7 @@ async fn run_execute_worker_vendor_cli_with_workspace(
     }
 
     let mut scratch_cleanup = VendorScratchCleanup::new(scratch_root.clone());
-    let executor_run_token = match executor
-        .register_run(company_id, run_id, &clone_root)
-        .await
-    {
+    let executor_run_token = match executor.register_run(company_id, run_id, &clone_root).await {
         Ok(token) => token,
         Err(error) => {
             return error_run(
@@ -2099,7 +2096,11 @@ async fn run_execute_worker_vendor_cli_with_workspace(
             scratch_root,
             [exec_paths, vec![executor.command.clone()]].concat(),
             vec![executor.script_root.clone()],
-            [injected_credentials, executor.injected_env(&executor_run_token)].concat(),
+            [
+                injected_credentials,
+                executor.injected_env(&executor_run_token),
+            ]
+            .concat(),
             codex_auth_file,
         ),
     )

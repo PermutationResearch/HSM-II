@@ -354,6 +354,10 @@ pub fn router() -> Router<ConsoleState> {
             post(resume_agent_run),
         )
         .route(
+            "/api/company/companies/:company_id/agent-runs/:run_id/approval-decision",
+            post(decide_run_approval),
+        )
+        .route(
             "/api/company/companies/:company_id/agent-runs/:run_id/verify",
             get(verify_agent_run),
         )
@@ -365,6 +369,162 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/companies/:company_id/agent-runs/:run_id/feedback/:event_id/promote-task",
             post(post_promote_feedback_to_task),
         )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunApprovalDecisionBody {
+    resume_token: String,
+    action: String,
+}
+
+/// Resolve a run checkpoint and its exact-call approval in one Company
+/// transaction. The pending UI metadata is only a pointer: the approval ledger
+/// must also contain a live request for this key, and its own separation rule
+/// decides who may approve it.
+async fn decide_run_approval(
+    State(st): State<ConsoleState>,
+    Path((company_id, run_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<RunApprovalDecisionBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let token = body.resume_token.trim();
+    if token.is_empty()
+        || token.len() > 128
+        || token.chars().any(char::is_control)
+        || !matches!(body.action.as_str(), "approve" | "reject")
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "code":"run_interaction_invalid", "error":"a bounded resume_token and approve or reject action are required"
+            })),
+        ));
+    }
+    admission.require_company(company_id)?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| super::db_err("run approval begin", error))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let current: Option<(Option<Uuid>, SqlxJson<Value>)> = sqlx::query_as(
+        "SELECT task_id,meta FROM agent_runs WHERE company_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(company_id)
+    .bind(run_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("run approval lookup", error))?;
+    let Some((task_id, current_meta)) = current else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "code":"run_not_found", "error":"run not found"
+            })),
+        ));
+    };
+    let mut meta = current_meta.0.as_object().cloned().ok_or_else(|| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({"code":"run_metadata_invalid","error":"run metadata is not an object"})),
+        )
+    })?;
+    let mut pending = meta
+        .get("pending_interactions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let position = pending.iter().position(|item| {
+        item.get("kind").and_then(Value::as_str) == Some("approval")
+            && item.get("resume_token").and_then(Value::as_str) == Some(token)
+    }).ok_or_else(|| (
+        StatusCode::CONFLICT,
+        Json(json!({"code":"run_interaction_not_pending","error":"approval is not pending for this run"})),
+    ))?;
+    let approval_key = meta.get("pending_approval_checkpoint")
+        .and_then(|checkpoint| checkpoint.get("approval_key"))
+        .and_then(Value::as_str)
+        .filter(|key| key.starts_with("approval:v1:") && key.len() <= 128)
+        .ok_or_else(|| (
+            StatusCode::CONFLICT,
+            Json(json!({"code":"run_approval_key_missing","error":"the run has no governed exact-call approval key"})),
+        ))?
+        .to_string();
+    let approval = super::tool_call_approvals::decide_tool_call_approval_tx(
+        &mut tx,
+        company_id,
+        &approval_key,
+        &actor,
+        &body.action,
+        None,
+        &governance,
+    )
+    .await?;
+    pending.remove(position);
+    let loop_state = meta
+        .get("loop_state")
+        .and_then(Value::as_str)
+        .unwrap_or("running");
+    let next_loop = if pending.is_empty()
+        && matches!(
+            loop_state,
+            "waiting_approval" | "waiting_elicitation" | "checkpointed"
+        ) {
+        "resuming"
+    } else {
+        loop_state
+    }
+    .to_string();
+    meta.insert("loop_state".into(), json!(next_loop));
+    meta.insert("needs_human".into(), json!(!pending.is_empty()));
+    meta.insert("pending_interactions".into(), json!(pending));
+    meta.insert("pending_approval_checkpoint".into(), Value::Null);
+    sqlx::query("UPDATE agent_runs SET meta=$3,summary=$4 WHERE company_id=$1 AND id=$2")
+        .bind(company_id)
+        .bind(run_id)
+        .bind(SqlxJson(Value::Object(meta)))
+        .bind(if body.action == "reject" {
+            "Run approval rejected"
+        } else {
+            "Run approval granted"
+        })
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| super::db_err("run approval state", error))?;
+    let receipt_id = super::tool_catalog::record_governed_receipt_returning_id_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "run_approval_decided",
+        "agent_run",
+        &run_id.to_string(),
+        json!({"approval_key":approval_key,"approval_request_id":approval.get("approval_request_id"),
+            "action":body.action,"resume_token":token,"task_id":task_id,"loop_state":next_loop}),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| super::db_err("run approval commit", error))?;
+    Ok(Json(
+        json!({"ok":true,"kind":"approval","action":body.action,"run_id":run_id,
+        "loop_state":next_loop,"pending_interactions":pending,"receipt_event_id":receipt_id}),
+    ))
 }
 
 #[derive(FromRow, Serialize, Clone)]
@@ -462,6 +622,11 @@ fn sanitize_agent_run_meta_patch(meta: &Value) -> SqlxJson<Value> {
         object.remove("policy_version");
         object.remove("request_allow_subagents");
         object.remove("request_desktop_control");
+        // Recursive documents are a projection of the admitted run. A later
+        // PATCH cannot rewrite their source or point the UI at another file.
+        object.remove("recursive_request");
+        object.remove("recursive_run_path");
+        object.remove("recursive_requirements_path");
     }
     SqlxJson(value)
 }
@@ -1312,6 +1477,19 @@ async fn post_agent_run(
                     })),
                 ));
             }
+            if let Some(incoming_recursive) =
+                incoming_meta.and_then(|meta| meta.get("recursive_request"))
+            {
+                if r.meta.0.get("recursive_request") != Some(incoming_recursive) {
+                    return Err((
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "code":"recursive_request_immutable_conflict",
+                            "error":"the idempotent run already has different recursive input",
+                        })),
+                    ));
+                }
+            }
             let run_capability_grant = if run_requires_desktop_capability(&r) {
                 if r.status != "running" {
                     return Err((
@@ -1675,11 +1853,60 @@ async fn post_agent_run(
             json!(&guardrail_contract.digest),
         );
     }
+    let run_id = Uuid::new_v4();
+    let recursive_request = meta_v.as_object_mut().and_then(|meta| {
+        meta.remove("recursive_run_path");
+        meta.remove("recursive_requirements_path");
+        meta.remove("recursive_request")
+    });
+    if let Some(request) = recursive_request {
+        let field = |name: &str, max: usize| -> Option<&str> {
+            request.get(name).and_then(Value::as_str).filter(|value| {
+                value.len() <= max
+                    && !value.chars().any(|ch| {
+                        ch.is_control()
+                            && (name != "user_prompt" || !matches!(ch, '\n' | '\r' | '\t'))
+                    })
+            })
+        };
+        let (Some(persona), Some(skill), Some(user_prompt)) = (
+            field("persona", 128),
+            field("skill", 256),
+            field("user_prompt", 12_000),
+        ) else {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"code":"recursive_request_invalid"})),
+            ));
+        };
+        if effective_task_id.is_none()
+            || !(ext_sys.starts_with("worker-dispatch") || ext_sys == "skill-run-api")
+        {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"code":"recursive_request_requires_worker_run"})),
+            ));
+        }
+        let run_path = format!(".recursive/run/{run_id}");
+        if let Some(meta) = meta_v.as_object_mut() {
+            meta.insert(
+                "recursive_request".into(),
+                json!({
+                    "persona": persona, "skill": skill, "user_prompt": user_prompt,
+                }),
+            );
+            meta.insert("recursive_run_path".into(), json!(&run_path));
+            meta.insert(
+                "recursive_requirements_path".into(),
+                json!(format!("{run_path}/00-requirements.md")),
+            );
+        }
+    }
     let meta = SqlxJson(meta_v);
     let row = sqlx::query_as::<_, AgentRunRow>(
         r#"INSERT INTO agent_runs
-           (company_id, task_id, company_agent_id, external_run_id, external_system, status, summary, meta)
-           VALUES ($1, $2, $3, $4, $5, 'running', $6, $7)
+           (id, company_id, task_id, company_agent_id, external_run_id, external_system, status, summary, meta)
+           VALUES ($8, $1, $2, $3, $4, $5, 'running', $6, $7)
            RETURNING id, company_id, task_id, company_agent_id, external_run_id, external_system, status,
                      started_at::text, finished_at::text, summary, meta"#,
     )
@@ -1690,6 +1917,7 @@ async fn post_agent_run(
     .bind(&ext_sys)
     .bind(summary)
     .bind(meta)
+    .bind(run_id)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
@@ -2869,6 +3097,94 @@ mod tests {
                 platform_authority: false,
             },
         )
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn run_approval_decision_commits_the_grant_and_run_projection_once(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(format!("run-approval-{}", Uuid::new_v4().simple()))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let (headers, admission) = seed_admission(&pool, company_id, "operator").await;
+        let operator_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_agents WHERE company_id=$1 AND name='operator'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let root_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_agents WHERE company_id=$1 AND name='delegation-root'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_delegations(company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id) VALUES($1,'delegation-root','operator','company_os:tools',now()+interval '1 hour','company_agent',$2,'company_agent',$3)",
+        ).bind(company_id).bind(root_id).bind(operator_id).execute(&pool).await.unwrap();
+        let key = format!("approval:v1:{}", "a".repeat(64));
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,status,external_system,meta) VALUES($1,'waiting','operator-chat',$2) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(SqlxJson(json!({"loop_state":"waiting_approval","needs_human":true,
+            "pending_interactions":[{"kind":"approval","resume_token":key}],
+            "pending_approval_checkpoint":{"approval_key":key}})))
+        .fetch_one(&pool).await.unwrap();
+        super::super::tool_call_approvals::admit_tool_call(
+            &pool,
+            company_id,
+            run_id,
+            None,
+            &key,
+            "bash",
+            "tool=bash",
+        )
+        .await
+        .unwrap();
+        let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+        let decided = decide_run_approval(
+            State(state.clone()),
+            Path((company_id, run_id)),
+            headers.clone(),
+            Extension(admission.clone()),
+            Json(RunApprovalDecisionBody {
+                resume_token: key.clone(),
+                action: "approve".into(),
+            }),
+        )
+        .await
+        .expect("host commits approval and run state")
+        .0;
+        assert_eq!(decided["loop_state"], "resuming");
+        assert_eq!(decided["pending_interactions"], json!([]));
+        let saved: SqlxJson<Value> = sqlx::query_scalar("SELECT meta FROM agent_runs WHERE id=$1")
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(saved.0["loop_state"], "resuming");
+        let duplicate = decide_run_approval(
+            State(state),
+            Path((company_id, run_id)),
+            headers,
+            Extension(admission),
+            Json(RunApprovalDecisionBody {
+                resume_token: key,
+                action: "approve".into(),
+            }),
+        )
+        .await
+        .expect_err("a decision cannot clear a second checkpoint");
+        assert_eq!(duplicate.0, StatusCode::CONFLICT);
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='run_approval_decided' AND subject_id=$2",
+        ).bind(company_id).bind(run_id.to_string()).fetch_one(&pool).await.unwrap();
+        assert_eq!(receipts, 1);
     }
 
     mod canonical_running_reconciliation_tests;

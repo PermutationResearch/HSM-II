@@ -28,6 +28,7 @@ test("CLI client resolution honors the same auth files the MCP server honors", a
   assert.equal(client.principalToken, "hsmp_binding_secret");
   assert.equal(client.defaultCompanyId, "33333333-3333-4333-8333-333333333333");
   assert.equal(client.principalCompanyId, "33333333-3333-4333-8333-333333333333");
+  assert.equal(env.HSM_COMPANY_PRINCIPAL_TOKEN, undefined, "auth-file hydration must not turn into an environment override");
 });
 
 test("CLI client resolution falls back to keychain access when no auth files exist", async () => {

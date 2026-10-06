@@ -633,6 +633,22 @@ async fn admit_next(
             .and_then(|budgets| budgets.max_spend_micros()),
     )
     .await?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "workflow_frame_admission_evaluated",
+        "workflow_frame",
+        &frame_id.to_string(),
+        json!({
+            "workflow_run_id": run_id,
+            "definition_version_id": binding.definition_version_id,
+            "decision": decision_name,
+            "retry": retry,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(internal)?;
     Ok(Json(json!({
         "schema": FRAME_SCHEMA,
@@ -920,6 +936,23 @@ async fn decide_approval(
             "could not wake wait poller after workflow approval decision: {error}"
         );
     }
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "workflow_approval_decided",
+        "workflow_approval",
+        &approval_id.to_string(),
+        json!({
+            "workflow_run_id": row.workflow_run_id,
+            "workflow_frame_id": row.frame_id,
+            "run_event_id": event.id,
+            "decision": decision,
+            "idempotency_key": body.idempotency_key,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(internal)?;
     Ok(Json(json!({
         "schema": FRAME_SCHEMA,

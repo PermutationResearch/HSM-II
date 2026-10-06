@@ -926,6 +926,10 @@ fn mutation_scope(path: &str) -> &'static str {
 /// DML or durable external-effect claim in that same transaction. Anything not listed keeps the
 /// guard and its existing behaviour.
 const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
+    // Run interactions claim/settle with the Company authority lock and a
+    // committed receipt. The executor request occurs only after claim commit.
+    MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/interactions/*/respond"),
+    MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/approval-decision"),
     // Enterprise-context writes own one SCOPE_VALIDATION transaction from the canonical lock
     // through principal revalidation, append-only receipt, and commit.
     MutationRoutePattern::template(
@@ -1058,6 +1062,12 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // These route families reach reviewed shared helpers that take the
     // canonical lock in their own transaction. Keeping the middleware guard
     // across the handler would self-deadlock on the bounded pool.
+    // Source-watch mutations take the SCOPE_MEMORY authority lock and revalidate
+    // the principal inside their own transaction before DML and receipt.
+    // Keeping the middleware connection would self-deadlock on the same lock.
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/memory/source-watches"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/memory/source-watches/*/refresh"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/memory/source-watches/*/disable"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channel-messages/*/ack"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/members"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/messages"),
@@ -1948,7 +1958,6 @@ pub(crate) fn handler_owns_admission(method: &str, path: &str) -> bool {
 /// A route that starts writing therefore breaks the gate before it can silently lose
 /// serialization.
 const NON_MUTATING_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
-    MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/interactions/*/respond"),
     MutationRoutePattern::exact("/api/company/connectors/openapi/import"),
     MutationRoutePattern::exact("/api/company/external-adapter/diagnose"),
     MutationRoutePattern::template("/api/company/companies/*/admission-control/policy/preview"),

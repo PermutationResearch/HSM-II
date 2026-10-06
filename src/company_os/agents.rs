@@ -1489,14 +1489,14 @@ async fn patch_agent(
         sqlx::query_scalar::<_, String>(
             "SELECT company_agent_role_set_authenticated($1,$2,$3,$4,$5)",
         )
-            .bind(company_id)
-            .bind(actor_id)
-            .bind(agent_id)
-            .bind(&role)
-            .bind(actor_token_hash)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|error| db_err("patch company agent authority", error))?;
+        .bind(company_id)
+        .bind(actor_id)
+        .bind(agent_id)
+        .bind(&role)
+        .bind(actor_token_hash)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| db_err("patch company agent authority", error))?;
     }
 
     let row = sqlx::query_as::<_, CompanyAgentRow>(
@@ -3974,7 +3974,11 @@ mod authority_lifecycle_tests {
         (token, admission)
     }
 
-    async fn update_refusal_reasons(pool: &PgPool, company_id: Uuid, agent_id: Uuid) -> Vec<String> {
+    async fn update_refusal_reasons(
+        pool: &PgPool,
+        company_id: Uuid,
+        agent_id: Uuid,
+    ) -> Vec<String> {
         sqlx::query_scalar(
             "SELECT payload->>'reason_code' FROM governance_events WHERE company_id=$1 AND action='company_agent_update_refused' AND subject_id=$2 ORDER BY created_at",
         )
@@ -3999,7 +4003,10 @@ mod authority_lifecycle_tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let patch = |token: String, admission: super::super::http_api::VerifiedMutationAdmission, agent_id: Uuid, body: PatchAgentBody| {
+        let patch = |token: String,
+                     admission: super::super::http_api::VerifiedMutationAdmission,
+                     agent_id: Uuid,
+                     body: PatchAgentBody| {
             patch_agent(
                 State(state.clone()),
                 principal_headers(&token, company_id),
@@ -4049,13 +4056,12 @@ mod authority_lifecycle_tests {
             update_refusal_reasons(&pool, company_id, owner_id).await,
             vec![super::super::agent_oversight::REASON_OWNER_REQUIRED]
         );
-        let (adapter_type, adapter_config): (Option<String>, SqlxJson<Value>) = sqlx::query_as(
-            "SELECT adapter_type,adapter_config FROM company_agents WHERE id=$1",
-        )
-        .bind(worker_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let (adapter_type, adapter_config): (Option<String>, SqlxJson<Value>) =
+            sqlx::query_as("SELECT adapter_type,adapter_config FROM company_agents WHERE id=$1")
+                .bind(worker_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(adapter_type.as_deref(), Some("claude_code"));
         assert_eq!(adapter_config.0, json!({"model": "a"}));
 
@@ -4095,7 +4101,10 @@ mod authority_lifecycle_tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(delete_receipt, super::super::agent_oversight::REASON_OWNER_REQUIRED);
+        assert_eq!(
+            delete_receipt,
+            super::super::agent_oversight::REASON_OWNER_REQUIRED
+        );
 
         // Positive controls: skill curation stays an admin action, and the
         // owner takes the reserved one.
@@ -4127,12 +4136,13 @@ mod authority_lifecycle_tests {
     /// agent as owner and nothing else.
     #[sqlx::test(migrations = "./migrations")]
     async fn an_admin_installs_an_owner_only_during_a_vacancy(pool: PgPool) {
-        let company_id: Uuid =
-            sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id")
-                .bind(format!("succession-{}", Uuid::new_v4()))
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(format!("succession-{}", Uuid::new_v4()))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         let (admin_token, admin_admission) = seed_admin(&pool, company_id).await;
         let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
         let human_id: Uuid = sqlx::query_scalar(

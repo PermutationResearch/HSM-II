@@ -1,6 +1,8 @@
 import type { NextRequest } from "next/server";
+import { declaredBodyTooLarge, readBoundedBody } from "@/app/lib/integration-import";
 
 const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/+$/, "");
+const MAX_CLI_PROXY_BODY_BYTES = 8 * 1024 * 1024;
 const COMPANY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CLI_RESOURCES = new Set([
   "agent-runs", "beads", "commands", "customer-requests", "customers",
@@ -54,6 +56,17 @@ export async function proxy(req: NextRequest, context: { params: Promise<{ path?
   if (queryCompanyIds.some((value) => value.toLowerCase() !== companyId)) {
     return Response.json({ code: "cli_route_refused", error: "CLI route is outside the company session" }, { status: 403 });
   }
+  let forwardedBody: Uint8Array | undefined;
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    if (declaredBodyTooLarge(req.headers, MAX_CLI_PROXY_BODY_BYTES)) {
+      return Response.json({ code: "cli_body_too_large", error: "CLI request body is too large" }, { status: 413 });
+    }
+    const bounded = await readBoundedBody(req.body, MAX_CLI_PROXY_BODY_BYTES);
+    if (!bounded.ok) {
+      return Response.json({ code: "cli_body_too_large", error: "CLI request body is too large" }, { status: 413 });
+    }
+    forwardedBody = bounded.bytes;
+  }
   const upstreamUrl = new URL(`${UPSTREAM}/${segments.map(encodeURIComponent).join("/")}`);
   upstreamUrl.search = req.nextUrl.search;
   const serviceBearer = (process.env.HSM_COMPANY_API_BEARER_TOKEN ?? process.env.HSM_COMPANY_API_TOKEN ?? "").trim();
@@ -78,7 +91,7 @@ export async function proxy(req: NextRequest, context: { params: Promise<{ path?
   const upstream = await fetch(upstreamUrl, {
     method: req.method,
     headers,
-    body: req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer(),
+    body: forwardedBody,
     redirect: "error",
     cache: "no-store",
     signal: AbortSignal.timeout(120_000),

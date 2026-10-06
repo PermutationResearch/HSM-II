@@ -236,6 +236,7 @@ compose() {
       COMPANY_OS_IMAGE COMPANY_OS_POSTGRES_IMAGE COMPANY_OS_SUPERUSER COMPANY_OS_DATABASE \
       COMPANY_OS_SUPERUSER_PASSWORD COMPANY_OS_MIGRATION_PASSWORD COMPANY_OS_RUNTIME_PASSWORD \
       COMPANY_OS_EXECUTOR_PASSWORD COMPANY_OS_RECONCILER_PASSWORD COMPANY_OS_READONLY_PASSWORD \
+      COMPANY_OS_HUMAN_EXCHANGE_PASSWORD \
       COMPANY_OS_VCS_BROKER_PASSWORD COMPANY_OS_API_TOKEN COMPANY_OS_PROFILE \
       COMPANY_OS_API_PORT COMPANY_OS_CONSOLE_PORT COMPANY_OS_POSTGRES_PORT RUST_LOG \
       HSM_COMPANY_OS_COMPANION HSM_OPTIONAL_BACKGROUND_WORKERS HSM_MEMORY_EMBED_ENABLED \
@@ -465,6 +466,7 @@ COMPANY_OS_RUNTIME_PASSWORD=$(secret)
 COMPANY_OS_EXECUTOR_PASSWORD=$(secret)
 COMPANY_OS_RECONCILER_PASSWORD=$(secret)
 COMPANY_OS_READONLY_PASSWORD=$(secret)
+COMPANY_OS_HUMAN_EXCHANGE_PASSWORD=$(secret)
 COMPANY_OS_VCS_BROKER_PASSWORD=$(secret)
 COMPANY_OS_API_TOKEN=$(secret)
 COMPANY_OS_API_PORT=$API_PORT
@@ -505,9 +507,50 @@ EOF
   mv "$env_tmp" "$env_file"
 }
 
-# Credentials are generated once. Regenerating them on a second run would leave
-# the database holding the old passwords and every lane failing to authenticate,
-# so an existing .env is preserved as-is.
+# The newly introduced human-exchange lane needs one credential on older
+# installs. Keep existing credentials byte-for-byte and atomically append only
+# this missing key; the rollback configuration must carry the same value.
+append_human_exchange_credential() {
+  local env_file="$1" value="$2" env_tmp
+  env_tmp="$(mktemp "$INSTALL_DIR/.env.human-exchange.XXXXXX")"
+  chmod 600 "$env_tmp"
+  cat "$env_file" >"$env_tmp"
+  printf '\nCOMPANY_OS_HUMAN_EXCHANGE_PASSWORD=%s\n' "$value" >>"$env_tmp"
+  mv "$env_tmp" "$env_file"
+}
+
+ensure_human_exchange_credential() {
+  local env_file="$1" rollback_file="$INSTALL_DIR/.env.rollback"
+  local count rollback_count value rollback_value
+  count="$(grep -c '^COMPANY_OS_HUMAN_EXCHANGE_PASSWORD=' "$env_file" || true)"
+  case "$count" in
+    0)
+      value="$(secret)"
+      append_human_exchange_credential "$env_file" "$value"
+      log "Added the human-exchange credential to the existing private install"
+      ;;
+    1)
+      value="$(grep '^COMPANY_OS_HUMAN_EXCHANGE_PASSWORD=' "$env_file" | cut -d= -f2-)"
+      [[ -n "$value" ]] || die "existing credential file is missing non-empty COMPANY_OS_HUMAN_EXCHANGE_PASSWORD: $env_file"
+      ;;
+    *) die "existing credential file has duplicate COMPANY_OS_HUMAN_EXCHANGE_PASSWORD: $env_file" ;;
+  esac
+
+  if [[ "$UPGRADE" == "1" && -f "$rollback_file" ]]; then
+    rollback_count="$(grep -c '^COMPANY_OS_HUMAN_EXCHANGE_PASSWORD=' "$rollback_file" || true)"
+    case "$rollback_count" in
+      0) append_human_exchange_credential "$rollback_file" "$value" ;;
+      1)
+        rollback_value="$(grep '^COMPANY_OS_HUMAN_EXCHANGE_PASSWORD=' "$rollback_file" | cut -d= -f2-)"
+        [[ "$rollback_value" == "$value" ]] || die "rollback credential file has a different COMPANY_OS_HUMAN_EXCHANGE_PASSWORD: $rollback_file"
+        ;;
+      *) die "rollback credential file has duplicate COMPANY_OS_HUMAN_EXCHANGE_PASSWORD: $rollback_file" ;;
+    esac
+  fi
+}
+
+# Existing credentials are preserved. A new authority lane gets one new secret
+# on an older install; every rerun retains that exact value.
 write_env() {
   local env_file="$INSTALL_DIR/.env"
   local credential mode owner key env_tmp existing_profile existing_image
@@ -552,6 +595,7 @@ write_env() {
       credential="$(grep -E "^${key}=.+$" "$env_file" || true)"
       [[ -n "$credential" ]] || die "existing credential file is missing non-empty $key: $env_file"
     done
+    ensure_human_exchange_credential "$env_file"
     existing_profile="$(grep -E '^COMPANY_OS_PROFILE=(companion|full|dev)$' "$env_file" | tail -n 1 | cut -d= -f2- || true)"
     # Installs created before profiles existed ran the full stack. Preserve that
     # behavior rather than silently turning off their workers on upgrade.
@@ -594,6 +638,7 @@ COMPANY_OS_RUNTIME_PASSWORD=$(secret)
 COMPANY_OS_EXECUTOR_PASSWORD=$(secret)
 COMPANY_OS_RECONCILER_PASSWORD=$(secret)
 COMPANY_OS_READONLY_PASSWORD=$(secret)
+COMPANY_OS_HUMAN_EXCHANGE_PASSWORD=$(secret)
 COMPANY_OS_VCS_BROKER_PASSWORD=$(secret)
 
 # Bearer for the Company OS HTTP API.
@@ -1065,6 +1110,7 @@ main() {
     telemetry_prompt
   fi
   if [[ "$UPGRADE" == "1" && -f "$INSTALL_DIR/.env" ]]; then
+    [[ ! -L "$INSTALL_DIR/.env.rollback" ]] || die "rollback credential path must not be a symlink"
     cp -p "$INSTALL_DIR/.env" "$INSTALL_DIR/.env.rollback"
     chmod 600 "$INSTALL_DIR/.env.rollback"
   fi

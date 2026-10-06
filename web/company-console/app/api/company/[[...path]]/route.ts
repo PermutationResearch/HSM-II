@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import {
   buildScopedUpstreamUrl,
+  humanSessionProxyReadAllowed,
   normalizeCompanyId,
   resolveProxyPrincipalCompany,
   sanitizeProxyRequestHeaders,
@@ -19,6 +20,7 @@ import {
   recordProxyRefusal,
   type ProxyRefusalCode,
 } from "@/app/lib/company-access-broker";
+import type { DeviceIdentity } from "@/app/lib/device-key-store";
 import { HUMAN_COMPANY_COOKIE, requireHumanDeviceSession } from "@/app/lib/human-session";
 
 export const runtime = "nodejs";
@@ -42,6 +44,7 @@ const BROKER_ONLY_PATHS = new Set([
 function isBrokerOnlyPath(pathSegments: string[]): boolean {
   const joined = pathSegments.join("/");
   return BROKER_ONLY_PATHS.has(joined)
+    || joined.startsWith("human-access/email-signin/")
     || joined.endsWith("/human-access/principal-exchange")
     || joined.endsWith("/human-access/adopt-owner-device")
     || joined.endsWith("/human-access/cli-grants")
@@ -119,12 +122,15 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
   // report it into the selected company's ledger so denials never read as
   // silent zeros. Fire-and-forget — the receipt is evidence, never control
   // flow, and must not delay or change the 403.
+  let receiptIdentity: DeviceIdentity | null = null;
   const ledgerProxyRefusal = (
     companyId: string,
     code: ProxyRefusalCode,
     requestedCompanyId: string | null,
   ) => {
+    if (!receiptIdentity) return;
     void recordProxyRefusal({
+      identity: receiptIdentity,
       companyId,
       code,
       requestedPath: `/${pathSegments.join("/")}`,
@@ -137,6 +143,13 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
     });
   };
   const humanCompanyId = normalizeCompanyId(req.cookies.get(HUMAN_COMPANY_COOKIE)?.value);
+  if (humanCompanyId) {
+    try {
+      receiptIdentity = await requireHumanDeviceSession(req);
+    } catch {
+      return Response.json({ code: "human_session_invalid", error: "This device needs to sign in" }, { status: 401 });
+    }
+  }
   const humanPathCompanyId = humanCompanyId
     ? await resolveProxyPrincipalCompany(pathSegments, humanCompanyId, resolveTaskCompanyId)
     : null;
@@ -150,8 +163,7 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
       );
     }
     try {
-      const identity = await requireHumanDeviceSession(req);
-      const authorization = await companyCredential(identity, humanCompanyId);
+      const authorization = await companyCredential(receiptIdentity!, humanCompanyId);
       safeHeaders.set("x-hsm-principal-token", authorization.credential);
     } catch (error) {
       ledgerProxyRefusal(humanCompanyId, "company_credential_refused", requestCompanyId);
@@ -253,10 +265,14 @@ async function resolveTaskCompanyId(taskId: string): Promise<string | null> {
 type Ctx = { params: Promise<{ path?: string[] }> };
 
 async function handle(req: NextRequest, ctx: Ctx) {
-  if (!verifyOperatorToken(req)) {
-    return unauthorizedResponse("json");
-  }
   const { path } = await ctx.params;
+  if (!verifyOperatorToken(req)) {
+    const selected = normalizeCompanyId(req.cookies.get(HUMAN_COMPANY_COOKIE)?.value);
+    if (!humanSessionProxyReadAllowed(req.method, path ?? [], selected)) {
+      return Response.json({ code: "human_proxy_path_refused", error: "This path requires operator access" }, { status: 403 });
+    }
+    try { await requireHumanDeviceSession(req); } catch { return unauthorizedResponse("json"); }
+  }
   return proxyToRust(req, path ?? []);
 }
 

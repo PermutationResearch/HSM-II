@@ -7,6 +7,7 @@
 mod http;
 pub(crate) use http::router;
 
+use axum::{http::StatusCode, Json};
 use company_os_core::execution_state::{
     ExecutionContextMode, ExecutionContextPolicy, ExecutionStateEngine, StateFirstFallbackPolicy,
     StateTransitionRefusal, StateTurnProposal, EXECUTION_STATE_SCHEMA_V1,
@@ -14,7 +15,7 @@ use company_os_core::execution_state::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{types::Json as SqlxJson, PgPool, Row};
+use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 const MAX_SCHEMA_REF_BYTES: usize = 128;
@@ -39,9 +40,33 @@ impl StateFirstRuntime {
         &self,
         request: PrepareTurnRequest,
     ) -> Result<PreparedTurn, StateFirstRuntimeError> {
+        self.prepare_turn_inner(request, None).await
+    }
+
+    async fn prepare_turn_authorized(
+        &self,
+        request: PrepareTurnRequest,
+        authority: &http::HttpMutationAuthority<'_>,
+    ) -> Result<PreparedTurn, StateFirstRuntimeError> {
+        self.prepare_turn_inner(request, Some(authority)).await
+    }
+
+    async fn prepare_turn_inner(
+        &self,
+        request: PrepareTurnRequest,
+        authority: Option<&http::HttpMutationAuthority<'_>>,
+    ) -> Result<PreparedTurn, StateFirstRuntimeError> {
         let policy = ExecutionContextPolicy::from_runtime_policy(&request.runtime_policy)
             .map_err(StateFirstRuntimeError::InvalidPolicy)?;
         if policy.mode == ExecutionContextMode::Current {
+            if let Some(authority) = authority {
+                let mut transaction = self.pool.begin().await?;
+                authority
+                    .revalidate_tx(&mut transaction, request.company_id)
+                    .await
+                    .map_err(StateFirstRuntimeError::Admission)?;
+                transaction.rollback().await?;
+            }
             return Ok(PreparedTurn {
                 turn_id: None,
                 mode: ExecutionContextMode::Current,
@@ -98,6 +123,9 @@ impl StateFirstRuntime {
             "observation": request.observation,
         }));
         let mut transaction = self.pool.begin().await?;
+        let (actor, governance) =
+            revalidate_runtime_authority_tx(&mut transaction, request.company_id, authority)
+                .await?;
         let run_exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM agent_runs WHERE company_id=$1 AND id=$2)",
         )
@@ -180,6 +208,7 @@ impl StateFirstRuntime {
         .bind(&input_digest)
         .fetch_optional(&mut *transaction)
         .await?;
+        let created = inserted_turn.is_some();
         let (turn_id, replay_working, replay_version, replay_digest) =
             if let Some(turn_id) = inserted_turn {
                 (turn_id, working_state.0, state_version, state_digest)
@@ -210,6 +239,18 @@ impl StateFirstRuntime {
                     existing.try_get("prepared_state_digest")?,
                 )
             };
+        if created {
+            record_runtime_receipt_tx(
+                &mut transaction,
+                request.company_id,
+                &actor,
+                &governance,
+                "execution_state_turn_prepared",
+                request.run_id,
+                json!({"turn_id": turn_id, "turn_key": request.turn_key, "mode": mode}),
+            )
+            .await?;
+        }
         transaction.commit().await?;
         let state_version =
             u64::try_from(replay_version).map_err(|_| StateFirstRuntimeError::Refused {
@@ -246,6 +287,22 @@ impl StateFirstRuntime {
         &self,
         request: SettleTurnRequest,
     ) -> Result<SettleTurnOutcome, StateFirstRuntimeError> {
+        self.settle_turn_inner(request, None).await
+    }
+
+    async fn settle_turn_authorized(
+        &self,
+        request: SettleTurnRequest,
+        authority: &http::HttpMutationAuthority<'_>,
+    ) -> Result<SettleTurnOutcome, StateFirstRuntimeError> {
+        self.settle_turn_inner(request, Some(authority)).await
+    }
+
+    async fn settle_turn_inner(
+        &self,
+        request: SettleTurnRequest,
+        authority: Option<&http::HttpMutationAuthority<'_>>,
+    ) -> Result<SettleTurnOutcome, StateFirstRuntimeError> {
         validate_turn_key(&request.turn_key)?;
         let (proposal, current_runtime_action, fallback_reason, settlement_payload) =
             match request.settlement {
@@ -276,6 +333,9 @@ impl StateFirstRuntime {
             .cloned()
             .unwrap_or(Value::Null);
         let mut transaction = self.pool.begin().await?;
+        let (actor, governance) =
+            revalidate_runtime_authority_tx(&mut transaction, request.company_id, authority)
+                .await?;
         let turn = sqlx::query(
             r#"SELECT id,mode,prepared_state_version,prepared_state_digest,
                       prepared_working_state,fallback_policy
@@ -313,6 +373,7 @@ impl StateFirstRuntime {
                 transaction.rollback().await?;
                 record_refusal(
                     &self.pool,
+                    authority,
                     request.company_id,
                     request.run_id,
                     None,
@@ -364,6 +425,7 @@ impl StateFirstRuntime {
                 transaction.rollback().await?;
                 record_refusal(
                     &self.pool,
+                    authority,
                     request.company_id,
                     request.run_id,
                     Some(turn_id),
@@ -408,6 +470,7 @@ impl StateFirstRuntime {
                 transaction.rollback().await?;
                 record_refusal(
                     &self.pool,
+                    authority,
                     request.company_id,
                     request.run_id,
                     Some(turn_id),
@@ -436,20 +499,20 @@ impl StateFirstRuntime {
             .bind(SqlxJson(json!({"fallback_index": fallback_index})))
             .execute(&mut *transaction)
             .await?;
-            sqlx::query(
-                r#"INSERT INTO governance_events
-                   (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
-                   VALUES($1,'state-first-runtime','state_first_transcript_fallback','agent_run',$2,$3,'warning','system')"#,
+            record_runtime_receipt_tx(
+                &mut transaction,
+                request.company_id,
+                &actor,
+                &governance,
+                "state_first_transcript_fallback",
+                request.run_id,
+                json!({
+                    "code": reason_code,
+                    "turn_id": turn_id,
+                    "fallback_index": fallback_index,
+                    "max_per_run": fallback_policy.max_per_run
+                }),
             )
-            .bind(request.company_id)
-            .bind(request.run_id.to_string())
-            .bind(SqlxJson(json!({
-                "code": reason_code,
-                "turn_id": turn_id,
-                "fallback_index": fallback_index,
-                "max_per_run": fallback_policy.max_per_run
-            })))
-            .execute(&mut *transaction)
             .await?;
             transaction.commit().await?;
             return Ok(SettleTurnOutcome::TranscriptFallback(FallbackReceipt {
@@ -477,6 +540,7 @@ impl StateFirstRuntime {
                 transaction.rollback().await?;
                 record_refusal(
                     &self.pool,
+                    authority,
                     request.company_id,
                     request.run_id,
                     Some(turn_id),
@@ -528,6 +592,7 @@ impl StateFirstRuntime {
             transaction.rollback().await?;
             record_refusal(
                 &self.pool,
+                authority,
                 request.company_id,
                 request.run_id,
                 Some(turn_id),
@@ -554,6 +619,7 @@ impl StateFirstRuntime {
                 transaction.rollback().await?;
                 record_refusal(
                     &self.pool,
+                    authority,
                     request.company_id,
                     request.run_id,
                     Some(turn_id),
@@ -642,6 +708,22 @@ impl StateFirstRuntime {
         .bind(transition_id)
         .bind(&settlement_digest)
         .execute(&mut *transaction)
+        .await?;
+        record_runtime_receipt_tx(
+            &mut transaction,
+            request.company_id,
+            &actor,
+            &governance,
+            "execution_state_turn_settled",
+            request.run_id,
+            json!({
+                "turn_id": turn_id,
+                "transition_id": transition_id,
+                "from_version": transition.from_version,
+                "to_version": transition.to_version,
+                "action_drifted": action_drifted,
+            }),
+        )
         .await?;
         transaction.commit().await?;
         Ok(SettleTurnOutcome::Transition(SettledTurn {
@@ -744,8 +826,52 @@ fn transition_refusal_code(error: &StateTransitionRefusal) -> &'static str {
     }
 }
 
+async fn revalidate_runtime_authority_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    authority: Option<&http::HttpMutationAuthority<'_>>,
+) -> Result<(String, Value), StateFirstRuntimeError> {
+    match authority {
+        Some(authority) => authority
+            .revalidate_tx(tx, company_id)
+            .await
+            .map_err(StateFirstRuntimeError::Admission),
+        None => Ok((
+            "state-first-runtime".to_owned(),
+            json!({"identity": {"kind": "internal_runtime", "actor": "state-first-runtime"}}),
+        )),
+    }
+}
+
+async fn record_runtime_receipt_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    governance: &Value,
+    action: &str,
+    run_id: Uuid,
+    payload: Value,
+) -> Result<(), StateFirstRuntimeError> {
+    sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id,actor,action,subject_type,subject_id,payload,origin)
+           VALUES($1,$2,$3,'agent_run',$4,$5,'system')"#,
+    )
+    .bind(company_id)
+    .bind(actor)
+    .bind(action)
+    .bind(run_id.to_string())
+    .bind(SqlxJson(
+        crate::company_os::work_package_governance::with_governance(payload, governance),
+    ))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 async fn record_refusal(
     pool: &PgPool,
+    authority: Option<&http::HttpMutationAuthority<'_>>,
     company_id: Uuid,
     run_id: Uuid,
     turn_id: Option<Uuid>,
@@ -753,41 +879,46 @@ async fn record_refusal(
     code: &'static str,
     reason: &str,
 ) {
-    if let Some(turn_id) = turn_id {
-        let settlement = sqlx::query(
-            r#"INSERT INTO company_execution_state_settlements
+    let result: Result<(), StateFirstRuntimeError> = async {
+        let mut tx = pool.begin().await?;
+        let (actor, governance) =
+            revalidate_runtime_authority_tx(&mut tx, company_id, authority).await?;
+        if let Some(turn_id) = turn_id {
+            sqlx::query(
+                r#"INSERT INTO company_execution_state_settlements
                (company_id,run_id,turn_id,status,reason_code,request_digest,detail)
                VALUES($1,$2,$3,'refused',$4,$5,$6)
                ON CONFLICT(company_id,run_id,turn_id) DO NOTHING"#,
-        )
-        .bind(company_id)
-        .bind(run_id)
-        .bind(turn_id)
-        .bind(code)
-        .bind(
-            request_digest
-                .map(str::to_owned)
-                .unwrap_or_else(|| json_digest(&json!({"code": code, "reason": reason}))),
-        )
-        .bind(SqlxJson(json!({"reason": reason})))
-        .execute(pool)
-        .await;
-        if let Err(error) = settlement {
-            tracing::warn!(%company_id, %run_id, %turn_id, %code, %error, "state-first refusal settlement append failed");
+            )
+            .bind(company_id)
+            .bind(run_id)
+            .bind(turn_id)
+            .bind(code)
+            .bind(
+                request_digest
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| json_digest(&json!({"code": code, "reason": reason}))),
+            )
+            .bind(SqlxJson(json!({"reason": reason})))
+            .execute(&mut *tx)
+            .await?;
         }
+        record_runtime_receipt_tx(
+            &mut tx,
+            company_id,
+            &actor,
+            &governance,
+            "state_transition_refused",
+            run_id,
+            json!({"code": code, "reason": reason, "turn_id": turn_id}),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
-    let receipt = sqlx::query(
-        r#"INSERT INTO governance_events
-           (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
-           VALUES($1,'state-first-runtime','state_transition_refused','agent_run',$2,$3,'warning','system')"#,
-    )
-    .bind(company_id)
-    .bind(run_id.to_string())
-    .bind(SqlxJson(json!({"code": code, "reason": reason, "turn_id": turn_id})))
-    .execute(pool)
     .await;
-    if let Err(error) = receipt {
-        tracing::warn!(%company_id, %run_id, %code, %error, "state-first refusal receipt append failed");
+    if let Err(error) = result {
+        tracing::warn!(%company_id, %run_id, %code, %error, "state-first refusal evidence append failed");
     }
 }
 
@@ -867,6 +998,7 @@ pub struct SettledTurn {
 
 #[derive(Debug)]
 pub enum StateFirstRuntimeError {
+    Admission((StatusCode, Json<Value>)),
     InvalidPolicy(String),
     Refused { code: &'static str, reason: String },
     Transition(StateTransitionRefusal),
@@ -876,6 +1008,9 @@ pub enum StateFirstRuntimeError {
 impl std::fmt::Display for StateFirstRuntimeError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Admission((status, _)) => {
+                write!(formatter, "state-first admission refused ({status})")
+            }
             Self::InvalidPolicy(reason) => write!(formatter, "invalid RuntimePolicy: {reason}"),
             Self::Refused { code, reason } => {
                 write!(formatter, "state-first refused ({code}): {reason}")

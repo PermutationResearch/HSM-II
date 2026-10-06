@@ -11,7 +11,14 @@ import {
 } from "./client.js";
 import { bootstrapCompanion } from "./bootstrap.js";
 import { COMPANY_OS_HOSTS, connectCompanyOsHost, isCompanyOsHost, type CompanyOsHost } from "./integration.js";
-import { defaultCliAuth, resolveCliClient, type CliAuthService } from "./cli-client.js";
+import {
+  cliAuthLogout,
+  cliAuthStatus,
+  defaultCliAuth,
+  describeCliLogin,
+  resolveCliClient,
+  type CliAuthService,
+} from "./cli-client.js";
 import { runCliDoctor } from "./cli-doctor.js";
 import { zshCompletionScript } from "./cli-completions.js";
 import { extractOutputMode, renderQuiet, renderTable } from "./cli-render.js";
@@ -910,16 +917,18 @@ export async function executeCli(
   command: CompanyOsCliCommand,
   client?: CompanyOsMcpClient,
   auth?: CliAuthService,
+  env: Record<string, string | undefined> = process.env,
 ): Promise<unknown> {
   if (command.kind === "help") return helpText();
   if (command.kind === "completions") return zshCompletionScript();
   const authService = auth ?? defaultCliAuth(command.kind === "login" ? command.openBrowser : true);
   if (command.kind === "login") {
     const input = { consoleUrl: command.consoleUrl, company: command.company, force: command.force };
-    return command.device ? authService.loginDevice(input) : authService.login(input);
+    const result = command.device ? await authService.loginDevice(input) : await authService.login(input);
+    return describeCliLogin(result, env);
   }
-  if (command.kind === "auth_status") return authService.status();
-  if (command.kind === "logout") return authService.logout();
+  if (command.kind === "auth_status") return cliAuthStatus(authService, env);
+  if (command.kind === "logout") return cliAuthLogout(authService, env);
   if (command.kind === "company_use") return authService.login({ company: command.company });
   if (command.kind === "connect") {
     if (command.start) {
@@ -937,7 +946,7 @@ export async function executeCli(
       authHome: command.installDir ?? process.env.HSMII_HOME ?? process.env.COMPANY_OS_INSTALL_DIR,
     });
   }
-  const resolvedClient = client ?? (await resolveCliClient(authService));
+  const resolvedClient = client ?? (await resolveCliClient(authService, env));
   const tools = createCompanyOsToolHandlers(resolvedClient) as CompanyOsTools;
   if (
     command.kind === "document_profile_set" &&

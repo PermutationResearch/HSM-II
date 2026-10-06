@@ -10,9 +10,10 @@
 //!
 //! 2. **The add-server flow** — either a streamable-HTTP endpoint or a `stdio`
 //!    command to spawn, plus a credential *reference* and the scopes the
-//!    operator is willing to grant. stdio is what a local MCP server should
-//!    normally be: a child process over pipes, with no listening port to start,
-//!    supervise, or leave running. No secret value crosses this boundary:
+//!    operator is willing to grant. Registered stdio runs only a root-owned
+//!    native executable whose bytes and argv were trusted, inside an enforced
+//!    macOS sandbox. Dynamic `npx`/`uvx` package strings remain directory
+//!    descriptors, not runnable artifacts. No secret value crosses the catalog:
 //!    `credential_ref` and `env_refs` name environment variables, resolved at
 //!    connect time by the same explicit step the MCP transport already
 //!    requires.
@@ -51,7 +52,9 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::mcp_discovery::McpToolCaller;
-use super::mcp_transport::{connect_http_resolved, connect_stdio};
+use super::mcp_transport::{
+    connect_http_resolved, connect_registered_stdio, registered_stdio_artifact,
+};
 use super::no_db;
 use super::{db_err, verify_company};
 
@@ -505,8 +508,12 @@ fn connector_config(connector: &McpConnectorRow) -> Result<McpServer, (StatusCod
             .startup_timeout(Duration::from_secs(DISCOVERY_TIMEOUT_SECS))
             .tool_timeout(Duration::from_secs(DISCOVERY_TIMEOUT_SECS));
         for reference in &connector.env_refs {
-            validate_env_ref_name(reference, connector.company_id).map_err(|error| bad_request(&error))?;
-            config = config.env(reference.clone(), resolve_credential_reference(reference, connector.company_id)?);
+            validate_env_ref_name(reference, connector.company_id)
+                .map_err(|error| bad_request(&error))?;
+            config = config.env(
+                reference.clone(),
+                resolve_credential_reference(reference, connector.company_id)?,
+            );
         }
         if let Some(reference) = connector.credential_ref.as_deref() {
             config = config.env(
@@ -533,13 +540,19 @@ fn connector_config(connector: &McpConnectorRow) -> Result<McpServer, (StatusCod
                 .as_deref()
                 .ok_or_else(|| bad_request("api_key connector has no credential reference"))?;
             let header = connector.auth_header.as_deref().unwrap_or("X-API-Key");
-            config = config.header(header.to_owned(), resolve_credential_reference(reference, connector.company_id)?);
+            config = config.header(
+                header.to_owned(),
+                resolve_credential_reference(reference, connector.company_id)?,
+            );
         }
         "bearer" | "oauth2" => {
             let reference = connector.credential_ref.as_deref().ok_or_else(|| {
                 bad_request("authenticated connector has no credential reference")
             })?;
-            config = config.bearer_token(resolve_credential_reference(reference, connector.company_id)?);
+            config = config.bearer_token(resolve_credential_reference(
+                reference,
+                connector.company_id,
+            )?);
         }
         _ => return Err(bad_request("unsupported connector authentication mode")),
     }
@@ -554,6 +567,19 @@ async fn open_registry_session(
         .map_err(|error| bad_request(&error))?
         .to_owned();
     let key = (company_id, connector.id);
+    // Validate even for a cached session. A running child keeps its loaded
+    // image; a changed on-disk artifact must never authorize another launch.
+    if connector.transport == "stdio" {
+        let command = connector
+            .command
+            .as_deref()
+            .ok_or_else(|| bad_request("stdio connector has no command"))?;
+        let (_, actual_digest) = registered_stdio_artifact(command, &connector.args)
+            .map_err(|error| bad_request(&error))?;
+        if actual_digest != source_digest {
+            return Err(conflict("registered stdio executable changed since trust; re-register and trust the current artifact"));
+        }
+    }
     if let Some(session) = cached_registry_session(key, &source_digest).await {
         return Ok(session);
     }
@@ -569,7 +595,7 @@ async fn open_registry_session(
     let mut failures = Vec::new();
     for version in protocol_candidates(connector.protocol_version.as_deref()) {
         let connected = if connector.transport == "stdio" {
-            connect_stdio(&connector.connector_key, &config, &version)
+            connect_registered_stdio(&connector.connector_key, &config, &version, &source_digest)
                 .await
                 .map(|(tools, caller)| (tools, caller as Arc<dyn McpToolCaller>))
         } else {
@@ -623,10 +649,7 @@ fn resolve_credential_reference(
     // Rows registered before the reserved-name rule existed are refused here,
     // at the only point a reference turns into a value.
     if let Err(reason) = validate_env_ref_name(reference, company_id) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({ "error": reason })),
-        ));
+        return Err((StatusCode::FORBIDDEN, Json(json!({ "error": reason }))));
     }
     let value = std::env::var(reference).map_err(|_| {
         (
@@ -1173,14 +1196,6 @@ async fn add_registry_connector(
     } else {
         "mcp"
     };
-    let source_digest = source_descriptor_digest(
-        None,
-        None,
-        &transport,
-        endpoint_url.as_deref(),
-        command.as_deref(),
-        &args,
-    );
     let auth_state = if auth_mode == "none" {
         "not_required"
     } else if executor_namespace.is_some() {
@@ -1203,6 +1218,14 @@ async fn add_registry_connector(
         "company_os:connectors",
     )
     .await?;
+    let source_digest = if transport == "stdio" {
+        let command = command.as_deref().expect("stdio command validated above");
+        registered_stdio_artifact(command, &args)
+            .map_err(|error| bad_request(&error))?
+            .1
+    } else {
+        source_descriptor_digest(None, None, &transport, endpoint_url.as_deref(), None, &args)
+    };
 
     let row = sqlx::query_as::<_, McpConnectorRow>(&format!(
         "INSERT INTO company_mcp_connectors
@@ -1291,7 +1314,8 @@ async fn patch_registry_connector(
         validate_registry_endpoint(endpoint.trim()).map_err(|error| bad_request(&error))?;
     }
     if let Some(ref credential_ref) = body.credential_ref {
-        validate_env_ref_name(credential_ref.trim(), Some(company_id)).map_err(|error| bad_request(&error))?;
+        validate_env_ref_name(credential_ref.trim(), Some(company_id))
+            .map_err(|error| bad_request(&error))?;
     }
     if let Some(ref status) = body.status {
         if !matches!(status.trim(), "available" | "disabled") {
@@ -1469,6 +1493,28 @@ async fn trust_registry_connector(
         "company_os:connectors",
     )
     .await?;
+    // A directory descriptor describes a package string, not executable
+    // bytes. Revalidate after admission while the connector row is locked.
+    let current = sqlx::query_as::<_, McpConnectorRow>(&format!(
+        "SELECT {CONNECTOR_COLUMNS} FROM company_mcp_connectors WHERE company_id=$1 AND connector_key=$2 FOR UPDATE"
+    ))
+    .bind(company_id)
+    .bind(&connector_key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| db_err("mcp trust", error))?
+    .ok_or_else(|| not_found("connector not found"))?;
+    if current.transport == "stdio" {
+        let command = current
+            .command
+            .as_deref()
+            .ok_or_else(|| bad_request("stdio connector has no command"))?;
+        let (_, actual_digest) = registered_stdio_artifact(command, &current.args)
+            .map_err(|error| bad_request(&error))?;
+        if actual_digest != expected_digest {
+            return Err(conflict("stdio source_digest is not the current executable artifact digest; re-register the connector"));
+        }
+    }
     let row = sqlx::query_as::<_, McpConnectorRow>(&format!(
         "UPDATE company_mcp_connectors
             SET trust_state='trusted', trusted_by=$4, trusted_at=now(),
@@ -2771,6 +2817,11 @@ async fn install_from_directory(
             "that server is not in the directory, or publishes no connectable transport",
         ));
     };
+    if entry.transport == "stdio" {
+        return Err(bad_request(
+            "directory npx/uvx launch descriptors do not attest executable bytes; install a root-owned native executable through the stdio registry path",
+        ));
+    }
 
     let connector_key = body
         .connector_key
@@ -2990,7 +3041,11 @@ mod tests {
     #[test]
     fn credential_references_are_environment_names_only() {
         let company = Some(Uuid::nil());
-        assert!(validate_env_ref_name("COMPANY_00000000000000000000000000000000_MCP_GITHUB_TOKEN", company).is_ok());
+        assert!(validate_env_ref_name(
+            "COMPANY_00000000000000000000000000000000_MCP_GITHUB_TOKEN",
+            company
+        )
+        .is_ok());
         assert!(validate_env_ref_name("1PASSWORD", company).is_err());
         assert!(validate_env_ref_name("sk-live-secret-value", company).is_err());
         assert!(validate_env_ref_name("TOKEN; echo leaked", company).is_err());
@@ -3150,7 +3205,11 @@ mod tests {
     #[test]
     fn env_refs_carry_names_never_values() {
         let company = Some(Uuid::nil());
-        assert!(validate_env_ref_name("COMPANY_00000000000000000000000000000000_MCP_ACME_TOKEN", company).is_ok());
+        assert!(validate_env_ref_name(
+            "COMPANY_00000000000000000000000000000000_MCP_ACME_TOKEN",
+            company
+        )
+        .is_ok());
         assert!(validate_env_ref_name("_private", company).is_err());
         assert!(validate_env_ref_name("sk-live-abc123", company).is_err());
         assert!(validate_env_ref_name("2FOO", company).is_err());
@@ -3176,7 +3235,10 @@ mod tests {
             "FOO_SECRET",
             "GITHUB_TOKEN",
         ] {
-            assert!(validate_env_ref_name(reserved, company).is_err(), "{reserved}");
+            assert!(
+                validate_env_ref_name(reserved, company).is_err(),
+                "{reserved}"
+            );
             assert_eq!(
                 resolve_credential_reference(reserved, company)
                     .expect_err("a reserved name is never resolved")

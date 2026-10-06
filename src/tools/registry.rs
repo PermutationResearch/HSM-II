@@ -2181,7 +2181,8 @@ impl ToolRegistry {
                 .get(&call.name)
                 .map(|tool| tool.annotations_for_call(&call.parameters))
                 .unwrap_or_else(|| super::ToolAnnotations::for_tool(&call.name, &call.parameters));
-        } else if call_sensitive_external_tool(&call.name) || call.name.eq_ignore_ascii_case("env") {
+        } else if call_sensitive_external_tool(&call.name) || call.name.eq_ignore_ascii_case("env")
+        {
             annotations = merge_call_sensitive_annotations(
                 annotations,
                 super::ToolAnnotations::for_tool(&call.name, &call.parameters),
@@ -2725,9 +2726,15 @@ impl ToolRegistry {
                 timestamp,
             };
         }
+        // Freeze scope-injected defaults before the approval key is formed.
+        // The approved parameters must be the parameters handed to the tool.
+        let prepared_parameters = super::company_os_tools::prepare_company_tool_params(
+            &call.name,
+            call.parameters.clone(),
+        );
         if let Err(error) = super::company_os_tools::validate_company_tool_params_before_checkpoint(
             &call.name,
-            &call.parameters,
+            &prepared_parameters,
         ) {
             return ToolCallResult {
                 call,
@@ -2787,7 +2794,7 @@ impl ToolRegistry {
             self.timeout
         };
         let deadline = start + effective_timeout;
-        let telemetry_parameters = redacted_tool_parameters(&call.name, &call.parameters);
+        let telemetry_parameters = redacted_tool_parameters(&call.name, &prepared_parameters);
 
         let env_merged: Option<crate::harness::HarnessRunEnvelope> = call
             .harness_run
@@ -2847,6 +2854,9 @@ impl ToolRegistry {
             };
         }
         let resolved_tool_policy;
+        // The inspected Company grant remains approved through every later
+        // pre-execution refusal. Claim it only at the Tool trait dispatch edge.
+        let mut approved_company_call = None;
         crate::harness::record_policy_result(&span, true, None);
 
         if self.principal_scope_enforcement {
@@ -3161,14 +3171,25 @@ impl ToolRegistry {
                         "agent_id": state.agent_id,
                     })
                 });
+            let company_run = crate::company_os::model_gateway::peek_active().map(|gateway| {
+                json!({
+                    "company_id": gateway.company_id,
+                    "run_id": gateway.run_id,
+                    "task_id": gateway.task_id,
+                })
+            });
             let approval_scope = json!({
                 "harness": envelope,
                 "task": task_scope,
+                "company_run": company_run,
+                "principal": principal.as_ref(),
                 "derived_high_stakes_effect_gate": approval_required_by_effect,
                 "effect": runtime_preflight.effect.as_str(),
             });
+            let mut prepared_call = call.clone();
+            prepared_call.parameters = prepared_parameters.clone();
             let key = approval_identity(
-                &call,
+                &prepared_call,
                 Some(&approval_scope),
                 Some(&runtime_preflight.descriptor_hash),
             );
@@ -3228,7 +3249,7 @@ impl ToolRegistry {
                     use crate::company_os::tool_call_approvals::ToolCallApproval;
                     let admitted = tokio::time::timeout_at(
                         deadline,
-                        crate::company_os::tool_call_approvals::admit_tool_call(
+                        crate::company_os::tool_call_approvals::inspect_tool_call(
                             &gateway.pool,
                             gateway.company_id,
                             gateway.run_id,
@@ -3240,7 +3261,18 @@ impl ToolRegistry {
                     )
                     .await;
                     match admitted {
-                        Ok(Ok(ToolCallApproval::Allowed { .. })) => {
+                        Ok(Ok(ToolCallApproval::Allowed {
+                            approval_request_id,
+                            ..
+                        })) => {
+                            approved_company_call = Some((
+                                gateway.pool.clone(),
+                                gateway.company_id,
+                                gateway.run_id,
+                                gateway.task_id,
+                                approval_request_id,
+                                key.clone(),
+                            ));
                             resolved_tool_policy =
                                 approval_decision.clone().resolve_prompt_with_approval(
                                     "tool_registry.human_approval",
@@ -3537,11 +3569,13 @@ impl ToolRegistry {
         // checkpoints, budget reservations, destructive claims, or mutation.
         if let Err(error) = crate::company_os::pre_write_guardrails::validate_active_tool_pre_write(
             &call.name,
-            &call.parameters,
+            &prepared_parameters,
         ) {
             crate::company_os::pre_write_guardrails::record_active_revision_refusal(
-                "pre_write_guard_refused", &error,
-            ).await;
+                "pre_write_guard_refused",
+                &error,
+            )
+            .await;
             return ToolCallResult {
                 call,
                 output: ToolOutput::error(format!(
@@ -3814,25 +3848,77 @@ impl ToolRegistry {
                 "Executing tool"
             );
 
-            let max_retry = self
-                .config_value("HSM_TOOL_RETRY_MAX")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0)
-                .min(8);
+            // A one-shot approval authorizes one opaque dispatch. Even a
+            // nominally read-only tool may be mislabeled by its adapter.
+            let max_retry = if approved_company_call.is_some() {
+                0
+            } else {
+                self.config_value("HSM_TOOL_RETRY_MAX")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0)
+                    .min(8)
+            };
             let backoff_ms = self
                 .config_value("HSM_TOOL_RETRY_MS")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(400)
                 .min(30_000);
 
-            let exec_params = super::company_os_tools::prepare_company_tool_params(
-                &call.name,
-                call.parameters.clone(),
-            );
+            let exec_params = prepared_parameters.clone();
             let execution_context = private_tool_cycle
                 .clone()
                 .map(|scope| super::ToolExecutionContext::for_company_call(scope, &call.call_id))
                 .unwrap_or_default();
+            let claimed_approval_attempt = if let Some((
+                pool,
+                company_id,
+                run_id,
+                task_id,
+                approval_request_id,
+                approval_key,
+            )) = approved_company_call.as_ref()
+            {
+                let claimed = tokio::time::timeout_at(
+                    deadline,
+                    crate::company_os::tool_call_approvals::claim_tool_call(
+                        pool,
+                        *company_id,
+                        *run_id,
+                        *task_id,
+                        *approval_request_id,
+                        approval_key,
+                        &call.name,
+                        &call.call_id,
+                        idempotency_digest(call.idempotency_key.as_deref()).as_deref(),
+                    ),
+                )
+                .await;
+                match claimed {
+                    Ok(Ok(attempt_id)) => Some((pool.clone(), *company_id, attempt_id)),
+                    Ok(Err(error)) => {
+                        return ToolCallResult {
+                            call,
+                            output: ToolOutput::error(format!(
+                                "Tool not run: the approved call could not be claimed ({error})"
+                            )),
+                            duration_ms: start.elapsed().as_millis() as u64,
+                            timestamp,
+                        };
+                    }
+                    Err(_) => {
+                        return ToolCallResult {
+                            call,
+                            output: ToolOutput::error(
+                                "Tool not run: approval claim timed out; reconcile the ledger before retrying",
+                            ),
+                            duration_ms: start.elapsed().as_millis() as u64,
+                            timestamp,
+                        };
+                    }
+                }
+            } else {
+                None
+            };
             let timeout_output = || {
                 ToolOutput::error(format!(
                     "Tool '{}' timed out after {} ms after execution started; outcome is unknown and cancellation is cooperative, so it must not be replayed implicitly",
@@ -3910,6 +3996,44 @@ impl ToolRegistry {
             } else {
                 result.success
             };
+
+            if let Some((pool, company_id, attempt_id)) = claimed_approval_attempt {
+                let settlement = if raw_execution_succeeded {
+                    "succeeded"
+                } else if runtime_preflight.effect.is_mutating() {
+                    "requires_reconciliation"
+                } else {
+                    "failed_read_only"
+                };
+                // Do not apply the whole-call deadline here: the effect has
+                // already returned, and its terminal receipt is required.
+                let settled = tokio::time::timeout(
+                    Duration::from_secs(15),
+                    crate::company_os::tool_call_approvals::settle_tool_call(
+                        &pool, company_id, attempt_id, settlement,
+                    ),
+                )
+                .await;
+                match settled {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        result = receipt_failure_after_execution(
+                            &result,
+                            &format!(
+                                "approved tool attempt settlement failed after execution; reconcile attempt {attempt_id}: {error}"
+                            ),
+                        );
+                    }
+                    Err(_) => {
+                        result = receipt_failure_after_execution(
+                            &result,
+                            &format!(
+                                "approved tool attempt settlement timed out after execution; reconcile attempt {attempt_id}"
+                            ),
+                        );
+                    }
+                }
+            }
 
             if let Some(scope) = private_tool_cycle.as_ref() {
                 let status = if raw_execution_succeeded && result.success {
@@ -5508,6 +5632,37 @@ mod tests {
         }
     }
 
+    struct CompanyScopedApprovalProbe;
+
+    #[async_trait::async_trait]
+    impl Tool for CompanyScopedApprovalProbe {
+        fn name(&self) -> &str {
+            "company_approval_probe"
+        }
+
+        fn description(&self) -> &str {
+            "Reports the effective parameters of an approval-gated call"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+
+        fn annotations(&self) -> super::super::ToolAnnotations {
+            super::super::ToolAnnotations {
+                safety: Some("mutating".into()),
+                effect: Some("database_mutation".into()),
+                permissions: vec!["database:write".into()],
+                approval: Some("required".into()),
+                compaction: None,
+            }
+        }
+
+        async fn execute(&self, params: Value) -> ToolOutput {
+            ToolOutput::success(params.to_string())
+        }
+    }
+
     #[async_trait::async_trait]
     impl Tool for BudgetedWriteTool {
         fn name(&self) -> &str {
@@ -6528,6 +6683,80 @@ mod tests {
         assert_ne!(
             approval_identity(&base, Some(&task_a), Some("descriptor-a")),
             approval_identity(&base, Some(&task_a), Some("descriptor-b"))
+        );
+    }
+
+    #[tokio::test]
+    async fn company_approval_identity_binds_the_parameters_passed_to_execution() {
+        let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
+        let _evidence = configure_mutation_evidence(&mut registry);
+        registry.register(Arc::new(CompanyScopedApprovalProbe));
+        registry.set_test_config("HSM_TEST_APPROVAL_OUTCOME", "pending");
+        registry.set_test_config("HSM_TOOL_APPROVAL_WAIT_MS", "0");
+        let call = ToolCall {
+            name: "company_approval_probe".into(),
+            parameters: json!({"action": "write"}),
+            call_id: "prepared-approval".into(),
+            harness_run: None,
+            idempotency_key: None,
+        };
+        let expected_parameters = json!({
+            "action": "write",
+            "company_id": "company-a",
+            "task_id": "task-a",
+        });
+        let mut prepared_call = call.clone();
+        prepared_call.parameters = expected_parameters.clone();
+        let descriptor_hash = registry
+            .tools
+            .get(&call.name)
+            .expect("probe registered")
+            .descriptor()
+            .descriptor_hash();
+        let approval_scope = json!({
+            "harness": null,
+            "task": null,
+            "company_run": null,
+            "principal": null,
+            "derived_high_stakes_effect_gate": false,
+            "effect": "database_mutation",
+        });
+        let expected_key = approval_identity(
+            &prepared_call,
+            Some(&approval_scope),
+            Some(&descriptor_hash),
+        );
+
+        let pending = super::super::company_os_tools::with_company_tool_scope(
+            "company-a",
+            "task-a",
+            registry.execute(call.clone()),
+        )
+        .await;
+        assert!(!pending.output.success);
+        assert!(
+            pending
+                .output
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains(&expected_key),
+            "the pending request must name the digest of the effective parameters: {:?}",
+            pending.output
+        );
+
+        registry.set_test_config("HSM_TEST_APPROVAL_OUTCOME", "allow");
+        let allowed = super::super::company_os_tools::with_company_tool_scope(
+            "company-a",
+            "task-a",
+            registry.execute(call),
+        )
+        .await;
+        assert!(allowed.output.success, "{:?}", allowed.output);
+        assert_eq!(
+            serde_json::from_str::<Value>(&allowed.output.result).expect("probe JSON"),
+            expected_parameters,
+            "execution must receive exactly the approved parameter set"
         );
     }
 
@@ -9951,7 +10180,10 @@ mod tests {
         let company_id: uuid::Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,'Oversight registry') RETURNING id",
         )
-        .bind(format!("oversight-registry-{}", uuid::Uuid::new_v4().simple()))
+        .bind(format!(
+            "oversight-registry-{}",
+            uuid::Uuid::new_v4().simple()
+        ))
         .fetch_one(&pool)
         .await
         .expect("seed company");
@@ -10001,8 +10233,8 @@ mod tests {
         )
         .await;
         assert!(!refused.output.success, "{:?}", refused.output);
-        let evidence = &refused.output.metadata.as_ref().expect("policy metadata")["tool_policy"]
-            ["evidence"];
+        let evidence =
+            &refused.output.metadata.as_ref().expect("policy metadata")["tool_policy"]["evidence"];
         assert!(
             evidence.as_array().expect("evidence").iter().any(|item| {
                 item["source"] == "company_os.agent_oversight"
@@ -10017,7 +10249,9 @@ mod tests {
                 let row: Value = serde_json::from_str(line).expect("trail row");
                 row["kind"] == "tool_denied"
                     && row["tool"] == "test_tool"
-                    && row["reason"].as_str().is_some_and(|reason| reason.contains("no active human owner"))
+                    && row["reason"]
+                        .as_str()
+                        .is_some_and(|reason| reason.contains("no active human owner"))
             }),
             "{trail}"
         );

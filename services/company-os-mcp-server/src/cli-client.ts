@@ -44,6 +44,61 @@ export function cliCredentialSource(env: Record<string, string | undefined> = pr
   return null;
 }
 
+function sourceLabel(source: Exclude<CliCredentialSource, null>): string {
+  return source === "environment" ? "environment credentials" : "Company OS auth files";
+}
+
+export function describeCliLogin(
+  result: Record<string, unknown>,
+  env: Record<string, string | undefined> = process.env,
+): Record<string, unknown> {
+  const source = cliCredentialSource(env);
+  return source
+    ? {
+        ...result,
+        effective_credential_source: source,
+        effective_source_note: `CLI commands currently use ${sourceLabel(source)} before the OS keychain session`,
+      }
+    : { ...result, effective_credential_source: "os_keychain" };
+}
+
+export async function cliAuthStatus(
+  authService: CliAuthService,
+  env: Record<string, string | undefined> = process.env,
+): Promise<Record<string, unknown>> {
+  const source = cliCredentialSource(env);
+  if (source) {
+    return {
+      authenticated: null,
+      credential_configured: true,
+      credential_validated: false,
+      effective_credential_source: source,
+      message: `${sourceLabel(source)} are configured for CLI commands; status has not verified them against the host`,
+    };
+  }
+  const status = await authService.status();
+  return {
+    ...status,
+    effective_credential_source: status.authenticated === true ? "os_keychain" : null,
+  };
+}
+
+export async function cliAuthLogout(
+  authService: CliAuthService,
+  env: Record<string, string | undefined> = process.env,
+): Promise<Record<string, unknown>> {
+  const result = await authService.logout();
+  const source = cliCredentialSource(env);
+  if (!source) return { ...result, effective_credential_source: null };
+  return {
+    ...result,
+    authenticated: null,
+    credential_configured: true,
+    effective_credential_source: source,
+    message: `Logout applies to the OS keychain session; CLI commands still use ${sourceLabel(source)} until that source is removed`,
+  };
+}
+
 export async function resolveCliClient(
   authService: CliAuthService,
   env: Record<string, string | undefined> = process.env,
@@ -53,8 +108,9 @@ export async function resolveCliClient(
     // Honor the same private auth files the MCP server hydrates at startup
     // (install .env service bearer, active-company binding, host binding)
     // before falling back to an interactive keychain session.
-    loadCompanyOsAuthFiles(env);
-    configured = resolveConfig(env);
+    const hydrated = { ...env };
+    loadCompanyOsAuthFiles(hydrated);
+    configured = resolveConfig(hydrated);
   }
   if (configured.bearerToken || configured.principalToken) {
     return new CompanyOsMcpClient({

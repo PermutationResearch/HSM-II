@@ -28,7 +28,7 @@ import { fileURLToPath } from "node:url";
 export const SCHEMA = "hsm.company_os.tenant_isolation_probe.v1";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const INVENTORY = "config/company-os-tenant-isolation-inventory.v1.json";
-export const LANE_ROLES = ["hsm_company_runtime", "hsm_company_executor", "hsm_company_reconciler", "hsm_company_readonly"];
+export const LANE_ROLES = ["hsm_company_runtime", "hsm_company_executor", "hsm_company_reconciler", "hsm_company_readonly", "hsm_company_human_exchange"];
 export const OWNER_ROLE = "hsm_company_migration_owner";
 export const CASES = ["absent", "forged", "signed"];
 

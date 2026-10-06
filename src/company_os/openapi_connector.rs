@@ -713,7 +713,9 @@ pub(super) async fn execute_prepared_governed_http_tool(
     let cassette_url = url.clone();
     let cassette_body = body_obj.clone();
 
-    let executing_agent_id = match verified_company_agent_id(pool, company_id, &prepared.actor).await {
+    let executing_agent_id = match verified_company_agent_id(pool, company_id, &prepared.actor)
+        .await
+    {
         Ok(id) => id,
         Err(error) => {
             super::integration_executor::reject_prepared_openapi_effect(
@@ -785,30 +787,19 @@ pub(super) async fn execute_prepared_governed_http_tool(
     let mut native_account_version = None;
     let mut native_stripe_account = None;
     let credential = match native_account.as_ref() {
-        Some(account) => resolve_native_oauth_credential(
-            pool,
-            company_id,
-            account,
-            &url,
-            executing_agent_id,
-        )
-            .await
-            .map(|credential| {
-                credential.map(|credential| {
-                    native_account_version = Some(credential.observed_updated_at);
-                    native_stripe_account = credential.stripe_account;
-                    credential.access_token
+        Some(account) => {
+            resolve_native_oauth_credential(pool, company_id, account, &url, executing_agent_id)
+                .await
+                .map(|credential| {
+                    credential.map(|credential| {
+                        native_account_version = Some(credential.observed_updated_at);
+                        native_stripe_account = credential.stripe_account;
+                        credential.access_token
+                    })
                 })
-            }),
+        }
         None => {
-            resolve_credential(
-                pool,
-                company_id,
-                &credential_key,
-                &url,
-                executing_agent_id,
-            )
-            .await
+            resolve_credential(pool, company_id, &credential_key, &url, executing_agent_id).await
         }
     };
     let secret = match credential {
@@ -1303,10 +1294,9 @@ async fn verified_company_agent_id(
         .bind(company_id)
         .execute(&mut *tx)
         .await?;
-    let identity = super::work_package_governance::principal_identity_ref_tx(
-        &mut tx, company_id, actor,
-    )
-    .await?;
+    let identity =
+        super::work_package_governance::principal_identity_ref_tx(&mut tx, company_id, actor)
+            .await?;
     tx.commit().await?;
     Ok(identity
         .filter(|(kind, _)| *kind == "company_agent")
@@ -2116,10 +2106,15 @@ mod security_tests {
         .execute(&pool)
         .await
         .unwrap();
-        let resolved =
-            resolve_credential(&pool, company_id, "billing", "https://api.example.com/v1", None)
-                .await
-                .unwrap();
+        let resolved = resolve_credential(
+            &pool,
+            company_id,
+            "billing",
+            "https://api.example.com/v1",
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(resolved, None);
     }
 
@@ -2140,9 +2135,15 @@ mod security_tests {
         .await
         .expect("break only the credential account lookup");
 
-        let error = resolve_credential(&pool, company_id, "billing", "https://api.example.com/v1", None)
-            .await
-            .expect_err("credential database failure must not become missing authentication");
+        let error = resolve_credential(
+            &pool,
+            company_id,
+            "billing",
+            "https://api.example.com/v1",
+            None,
+        )
+        .await
+        .expect_err("credential database failure must not become missing authentication");
 
         assert!(error.to_string().contains("credential_provider_key"));
     }

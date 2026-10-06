@@ -483,50 +483,36 @@ pub async fn evaluate_policy(
         "low"
     };
 
-    let row: Option<(Uuid, String)> = sqlx::query_as(
-        r#"SELECT id, decision_mode
-           FROM policy_rules
-           WHERE company_id = $1
-             AND action_type = $2
-             AND risk_level = $3
-           ORDER BY
-             CASE decision_mode
-               WHEN 'blocked' THEN 0
-               WHEN 'admin_required' THEN 1
-               ELSE 2
-             END
-           LIMIT 1"#,
-    )
-    .bind(company_id)
-    .bind(action_type)
-    .bind(risk_level)
-    .fetch_optional(pool)
-    .await?;
-
-    Ok(match row {
-        Some((rule_id, ref mode)) if mode == "blocked" => PolicyDecision {
+    let evaluation =
+        super::policy_rules::evaluate(pool, company_id, action_type, risk_level, None).await?;
+    let rule_id = evaluation.matched_rule.as_ref().map(|rule| rule.id);
+    Ok(match evaluation.decision_mode.as_str() {
+        "blocked" => PolicyDecision {
             allowed: false,
             requires_human: false,
             decision_mode: "blocked".into(),
-            rule_id: Some(rule_id),
-            reason: format!("Policy rule {rule_id} blocks {action_type} at {risk_level} risk"),
+            rule_id,
+            reason: format!("Policy rule {rule_id:?} blocks {action_type} at {risk_level} risk"),
         },
-        Some((rule_id, ref mode)) if mode == "admin_required" => PolicyDecision {
+        "admin_required" => PolicyDecision {
             allowed: true,
             requires_human: true,
             decision_mode: "admin_required".into(),
-            rule_id: Some(rule_id),
-            reason: format!(
-                "Policy rule {rule_id} requires human approval for {action_type} at {risk_level} risk"
-            ),
+            rule_id,
+            reason: if rule_id.is_some() {
+                format!("Policy rule {rule_id:?} requires human approval for {action_type} at {risk_level} risk")
+            } else {
+                format!("No policy rule matches {action_type} at {risk_level} risk; administrator approval required")
+            },
         },
-        _ => PolicyDecision {
+        "auto" => PolicyDecision {
             allowed: true,
             requires_human: false,
             decision_mode: "auto".into(),
-            rule_id: None,
-            reason: "No restrictive policy matched".into(),
+            rule_id,
+            reason: "Matching company policy allows automatic execution".into(),
         },
+        _ => unreachable!("policy_rules decision_mode CHECK limits persisted values"),
     })
 }
 

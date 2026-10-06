@@ -290,6 +290,9 @@ pub struct ConsoleState {
     pub home: PathBuf,
     /// When set (`HSM_COMPANY_OS_DATABASE_URL`), Company OS CRUD is available under `/api/company/*`.
     pub company_db: Option<PgPool>,
+    /// Device-proof exchange lane. Live startup uses a separate credential;
+    /// ordinary runtime SQL cannot mint a human principal token.
+    pub(crate) company_db_human_exchange: Option<PgPool>,
     /// Trusted external-executor lane. In local single-user development this
     /// is a clone of `company_db`; production startup requires distinct
     /// credentials.
@@ -323,12 +326,14 @@ impl ConsoleState {
     }
 
     pub fn new(home: PathBuf, company_db: Option<PgPool>) -> Self {
+        let company_db_human_exchange = company_db.clone();
         let company_db_executor = company_db.clone();
         let company_db_reconciliation = company_db.clone();
         let company_db_read_only = company_db.clone();
         Self {
             home,
             company_db,
+            company_db_human_exchange,
             company_db_executor,
             company_db_reconciliation,
             company_db_read_only,
@@ -347,12 +352,14 @@ impl ConsoleState {
         company_db: Option<PgPool>,
         layer: Arc<Mutex<crate::paperclip::IntelligenceLayer>>,
     ) -> Self {
+        let company_db_human_exchange = company_db.clone();
         let company_db_executor = company_db.clone();
         let company_db_reconciliation = company_db.clone();
         let company_db_read_only = company_db.clone();
         Self {
             home,
             company_db,
+            company_db_human_exchange,
             company_db_executor,
             company_db_reconciliation,
             company_db_read_only,
@@ -373,19 +380,26 @@ impl ConsoleState {
         home: PathBuf,
         pools: Option<crate::company_os::CompanyDatabasePools>,
     ) -> Self {
-        let (company_db, company_db_executor, company_db_reconciliation, company_db_read_only) =
-            match pools {
-                Some(pools) => (
-                    Some(pools.runtime),
-                    Some(pools.executor),
-                    Some(pools.reconciliation),
-                    Some(pools.read_only),
-                ),
-                None => (None, None, None, None),
-            };
+        let (
+            company_db,
+            company_db_human_exchange,
+            company_db_executor,
+            company_db_reconciliation,
+            company_db_read_only,
+        ) = match pools {
+            Some(pools) => (
+                Some(pools.runtime),
+                Some(pools.human_exchange),
+                Some(pools.executor),
+                Some(pools.reconciliation),
+                Some(pools.read_only),
+            ),
+            None => (None, None, None, None, None),
+        };
         Self {
             home,
             company_db,
+            company_db_human_exchange,
             company_db_executor,
             company_db_reconciliation,
             company_db_read_only,

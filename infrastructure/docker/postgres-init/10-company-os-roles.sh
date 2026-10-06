@@ -29,6 +29,7 @@ for var in \
   COMPANY_OS_EXECUTOR_PASSWORD \
   COMPANY_OS_RECONCILER_PASSWORD \
   COMPANY_OS_READONLY_PASSWORD \
+  COMPANY_OS_HUMAN_EXCHANGE_PASSWORD \
   COMPANY_OS_VCS_BROKER_PASSWORD; do
   if [[ -z "${!var:-}" ]]; then
     echo "company-os-roles: $var is required (install.sh generates one per install)" >&2
@@ -65,6 +66,7 @@ psql -v ON_ERROR_STOP=1 \
   -v executor_pw="$COMPANY_OS_EXECUTOR_PASSWORD" \
   -v reconciler_pw="$COMPANY_OS_RECONCILER_PASSWORD" \
   -v readonly_pw="$COMPANY_OS_READONLY_PASSWORD" \
+  -v human_exchange_pw="$COMPANY_OS_HUMAN_EXCHANGE_PASSWORD" \
   -v vcs_broker_pw="$COMPANY_OS_VCS_BROKER_PASSWORD" <<'SQL'
 
 -- SECURITY DEFINER functions must never resolve attacker-created objects from
@@ -83,7 +85,8 @@ BEGIN
     'hsm_company_runtime',
     'hsm_company_executor',
     'hsm_company_reconciler',
-    'hsm_company_readonly'
+    'hsm_company_readonly',
+    'hsm_company_human_exchange'
   ] LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = capability_role) THEN
       EXECUTE format(
@@ -127,12 +130,19 @@ SELECT format(
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'company_readonly_login')
 \gexec
 
+SELECT format(
+  'CREATE ROLE %I LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L',
+  'company_human_exchange_login', :'human_exchange_pw')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'company_human_exchange_login')
+\gexec
+
 -- One capability per LOGIN, non-delegable and non-inheriting.
 GRANT hsm_company_migration_owner TO company_migration_login WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_runtime         TO company_runtime_login    WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_executor        TO company_executor_login   WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_reconciler      TO company_reconciler_login WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_readonly        TO company_readonly_login   WITH INHERIT FALSE, SET TRUE;
+GRANT hsm_company_human_exchange TO company_human_exchange_login WITH INHERIT FALSE, SET TRUE;
 
 -- The migration owner is NOSUPERUSER, so it needs schema authority explicitly.
 GRANT USAGE, CREATE ON SCHEMA public TO hsm_company_migration_owner;
@@ -186,4 +196,4 @@ GRANT hsm_vcs_broker TO hsm_vcs_broker_login WITH INHERIT FALSE, SET TRUE;
 CREATE EXTENSION IF NOT EXISTS vector;
 SQL
 
-echo "company-os-roles: five Company OS lanes, VCS ledger roles, and pgvector provisioned"
+echo "company-os-roles: six Company OS lanes, VCS ledger roles, and pgvector provisioned"

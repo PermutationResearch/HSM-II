@@ -35,8 +35,10 @@ test('backup and restore scope canonical roles and propagate restore failures', 
   const restore = read('scripts/company_os_restore.sh');
   const backupImplementation = read('crates/company-os-db-cli/src/main.rs');
   const roleContract = read('crates/company-os-core/src/cluster_roles.rs');
-  for (const role of ['migration_owner', 'runtime', 'executor', 'reconciler', 'readonly']) {
-    assert.match(roleContract, new RegExp(`hsm_company_${role}`));
+  const canonicalRoles = roleContract.match(/pub const CANONICAL_ROLES: \[[^\]]+\] = \[([\s\S]*?)\];/);
+  assert.ok(canonicalRoles, 'canonical role array must exist');
+  for (const role of ['migration_owner', 'runtime', 'human_exchange', 'executor', 'reconciler', 'readonly']) {
+    assert.ok(canonicalRoles[1].includes(`role("hsm_company_${role}"`), `canonical role array must contain ${role}`);
   }
   for (const role of ['hsm_admin', 'hsm_vcs_ledger_owner', 'hsm_vcs_ledger_client',
     'hsm_vcs_broker', 'hsm_vcs_broker_login', 'hsm_review_ledger_owner']) {
@@ -135,10 +137,11 @@ test('should_verify_final_privileges_for_all_company_os_lanes_on_the_Fly_migrate
   const startupGate = read('scripts/check-committed-tree-starts.sh');
   const infrastructureGate = read('scripts/company-os-infra-contracts.sh');
   const dockerfile = read('infrastructure/docker/Dockerfile');
-  const lanes = ['migration_owner', 'runtime', 'executor', 'reconciler', 'readonly'];
+  const lanes = ['migration_owner', 'runtime', 'human_exchange', 'executor', 'reconciler', 'readonly'];
 
   assert.match(startupGate, /--migrate-only/);
   assert.match(startupGate, /HSM_COMPANY_OS_MIGRATION_DATABASE_URL/);
+  assert.match(startupGate, /HSM_COMPANY_OS_HUMAN_EXCHANGE_DATABASE_URL/);
   assert.match(startupGate, /HSM_COMPANY_OS_READ_ONLY_DATABASE_URL/);
   for (const lane of lanes) assert.match(startupGate, new RegExp(lane));
   assert.match(infrastructureGate, /company-os-migration-allowlist/);

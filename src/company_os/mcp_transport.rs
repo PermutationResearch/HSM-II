@@ -31,6 +31,10 @@
 //! - **Secrets by explicit reference only.** [`parse_mcp_servers_config`]
 //!   accepts `bearer_token_env` / `header_envs` indirections and has no
 //!   inline secret fields; resolution happens once at connect.
+//! - **Sandboxed stdio admission.** Both registered and explicitly configured
+//!   stdio launches require an attested, root-owned native executable and a
+//!   deny-default macOS Seatbelt profile. Unsupported platforms and package
+//!   manager launchers fail closed. Test fixtures alone use a direct child.
 //!
 //! **Accepted tradeoff:** after a mid-request transport error or timeout the
 //! protocol session stays in-flight and every later call on that connection
@@ -43,6 +47,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -54,6 +59,7 @@ use hsm_agent_tools::mcp_protocol::{
 };
 use hsm_agent_tools::tool_search::DeferredToolEntry;
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 
@@ -87,10 +93,157 @@ pub struct StdioMcpConnection {
 /// # Errors
 ///
 /// Launch, timeout, protocol, or bound violations as messages.
-pub async fn connect_stdio(
+#[cfg(test)]
+async fn connect_stdio(
     server_name: &str,
     config: &McpServer,
     protocol_version: &str,
+) -> Result<(Vec<DeferredToolEntry>, Arc<StdioMcpConnection>), String> {
+    connect_stdio_inner(server_name, config, protocol_version, None).await
+}
+
+/// Registered stdio is an untrusted executable. Its trust digest includes the
+/// executable bytes and argv, and it can run only under an OS sandbox.
+pub(crate) async fn connect_registered_stdio(
+    server_name: &str,
+    config: &McpServer,
+    protocol_version: &str,
+    expected_digest: &str,
+) -> Result<(Vec<DeferredToolEntry>, Arc<StdioMcpConnection>), String> {
+    connect_stdio_inner(server_name, config, protocol_version, Some(expected_digest)).await
+}
+
+/// Returns the canonical native executable and its content-bound launch digest.
+/// Package-manager launchers and scripts cannot attest the code they execute.
+pub(crate) fn registered_stdio_artifact(
+    command: &str,
+    args: &[String],
+) -> Result<(PathBuf, String), String> {
+    let path = Path::new(command);
+    if !path.is_absolute() {
+        return Err("registered stdio requires an absolute native executable path; npx/uvx package names are not artifact attestations".into());
+    }
+    if !cfg!(target_os = "macos") {
+        return Err(
+            "registered stdio requires an enforced OS sandbox; this platform is unsupported".into(),
+        );
+    }
+    let canonical = path
+        .canonicalize()
+        .map_err(|error| format!("registered stdio executable cannot be resolved: {error}"))?;
+    if canonical != path {
+        return Err("registered stdio executable must be a canonical path without symlinks".into());
+    }
+    let metadata = std::fs::metadata(&canonical)
+        .map_err(|error| format!("registered stdio executable cannot be inspected: {error}"))?;
+    if !metadata.is_file() || metadata.len() > 128 * 1024 * 1024 {
+        return Err("registered stdio executable must be a regular file at most 128 MiB".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        for component in canonical.ancestors() {
+            let part = std::fs::metadata(component)
+                .map_err(|error| format!("registered stdio path cannot be inspected: {error}"))?;
+            if part.uid() != 0 || part.mode() & 0o022 != 0 {
+                return Err(format!(
+                    "registered stdio requires a root-owned, non-writable executable path: {}",
+                    component.display()
+                ));
+            }
+        }
+        if metadata.mode() & 0o111 == 0 {
+            return Err("registered stdio executable is not executable".into());
+        }
+    }
+    let bytes = std::fs::read(&canonical)
+        .map_err(|error| format!("registered stdio executable cannot be read: {error}"))?;
+    if bytes.starts_with(b"#!") {
+        return Err("registered stdio scripts cannot attest their interpreter or imports".into());
+    }
+    #[cfg(target_os = "macos")]
+    if !matches!(
+        bytes.get(..4),
+        Some(
+            [0xfe, 0xed, 0xfa, 0xcf]
+                | [0xcf, 0xfa, 0xed, 0xfe]
+                | [0xca, 0xfe, 0xba, 0xbe]
+                | [0xbe, 0xba, 0xfe, 0xca]
+        )
+    ) {
+        return Err("registered stdio requires a native Mach-O executable".into());
+    }
+    let descriptor = serde_json::to_vec(&(
+        canonical.to_string_lossy(),
+        args,
+        format!("{:x}", Sha256::digest(&bytes)),
+    ))
+    .map_err(|error| format!("registered stdio descriptor cannot be encoded: {error}"))?;
+    Ok((
+        canonical,
+        format!("sha256:{:x}", Sha256::digest(descriptor)),
+    ))
+}
+
+fn registered_stdio_command(
+    executable: &Path,
+    args: &[String],
+) -> Result<tokio::process::Command, String> {
+    #[cfg(target_os = "macos")]
+    {
+        if !Path::new("/usr/bin/sandbox-exec").is_file() {
+            return Err("registered stdio requires macOS sandbox-exec".into());
+        }
+        let escaped = executable
+            .to_str()
+            .ok_or("registered stdio executable path must be UTF-8")?
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        let traversal = executable
+            .ancestors()
+            .skip(1)
+            .map(|path| {
+                let path = path
+                    .to_string_lossy()
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"");
+                format!("(allow file-read* (literal \"{path}\"))")
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let profile = format!(
+            "(version 1) (deny default) \
+             (allow process-info*) (allow sysctl-read) \
+             (allow file-read-metadata) \
+             (allow file-read* (subpath \"/System\") (subpath \"/usr/lib\") \
+               (subpath \"/Library/Apple/System\") (literal \"{escaped}\") \
+               (literal \"/dev/null\")) \
+             {traversal} \
+             (allow file-write* (literal \"/dev/null\")) \
+             (allow process-exec (literal \"{escaped}\")) \
+             (deny network*)"
+        );
+        let mut command = tokio::process::Command::new("/usr/bin/sandbox-exec");
+        command
+            .arg("-p")
+            .arg(profile)
+            .arg(executable)
+            .args(args)
+            .current_dir("/");
+        Ok(command)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (executable, args);
+        Err("registered stdio requires an enforced OS sandbox; this platform is unsupported".into())
+    }
+}
+
+async fn connect_stdio_inner(
+    server_name: &str,
+    config: &McpServer,
+    protocol_version: &str,
+    expected_digest: Option<&str>,
 ) -> Result<(Vec<DeferredToolEntry>, Arc<StdioMcpConnection>), String> {
     let McpTransport::Stdio {
         command,
@@ -101,9 +254,25 @@ pub async fn connect_stdio(
     else {
         return Err(format!("MCP server `{server_name}` is not a stdio server"));
     };
-    let mut child_command = tokio::process::Command::new(command);
+    let mut child_command = if let Some(expected_digest) = expected_digest {
+        let (executable, actual_digest) = registered_stdio_artifact(command, args)?;
+        if actual_digest != expected_digest {
+            return Err(
+                "registered stdio executable bytes or launch arguments changed since trust".into(),
+            );
+        }
+        registered_stdio_command(&executable, args)?
+    } else {
+        #[cfg(not(test))]
+        return Err("stdio MCP launch requires an attested sandboxed executable".into());
+        #[cfg(test)]
+        {
+            let mut command_line = tokio::process::Command::new(command);
+            command_line.args(args);
+            command_line
+        }
+    };
     child_command
-        .args(args)
         .env_clear()
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -956,12 +1125,20 @@ impl ConfiguredMcpStarter {
             let protocol_version = self.protocol_version.clone();
             async move {
                 let connected = match server_config.transport() {
-                    McpTransport::Stdio { .. } => {
-                        connect_stdio(&name, &server_config, &protocol_version)
+                    McpTransport::Stdio { command, args, .. } => {
+                        match registered_stdio_artifact(command, args) {
+                            Ok((_, digest)) => connect_registered_stdio(
+                                &name,
+                                &server_config,
+                                &protocol_version,
+                                &digest,
+                            )
                             .await
                             .map(|(entries, connection)| {
                                 (entries, connection as Arc<dyn McpToolCaller>)
-                            })
+                            }),
+                            Err(error) => Err(error),
+                        }
                     }
                     McpTransport::StreamableHttp { .. } => {
                         connect_http(&name, &server_config, &protocol_version)
@@ -1060,6 +1237,102 @@ mod tests {
             .arg(fixture_path().to_string_lossy())
             .startup_timeout(Duration::from_secs(20))
             .tool_timeout(Duration::from_secs(20))
+    }
+
+    #[test]
+    fn registered_stdio_requires_content_bound_native_artifact() {
+        let error = registered_stdio_artifact("npx", &["-y".into(), "example@1.0.0".into()])
+            .expect_err("package strings do not attest downloaded code");
+        assert!(error.contains("absolute native executable"), "{error}");
+
+        if !cfg!(target_os = "macos") {
+            let error = registered_stdio_artifact("/usr/bin/true", &[])
+                .expect_err("unsupported platforms cannot register stdio");
+            assert!(error.contains("unsupported"), "{error}");
+            return;
+        }
+
+        let (path, first) = registered_stdio_artifact("/usr/bin/true", &[])
+            .expect("system native executable is eligible");
+        assert_eq!(path, PathBuf::from("/usr/bin/true"));
+        let (_, changed_args) = registered_stdio_artifact("/usr/bin/true", &["--changed".into()])
+            .expect("same executable with different arguments");
+        assert_ne!(
+            first, changed_args,
+            "the trusted digest binds launch arguments"
+        );
+    }
+
+    #[tokio::test]
+    async fn registered_stdio_rejects_mismatched_digest_before_spawn() {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let config = McpServer::stdio("/usr/bin/true");
+        let error = match connect_registered_stdio(
+            "fixture",
+            &config,
+            VERSION,
+            &format!("sha256:{}", "0".repeat(64)),
+        )
+        .await
+        {
+            Ok(_) => panic!("mismatched artifact digest reached spawn"),
+            Err(error) => error,
+        };
+        assert!(error.contains("changed since trust"), "{error}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn registered_stdio_sandbox_denies_unrelated_read_and_write() {
+        let mut allowed =
+            registered_stdio_command(Path::new("/usr/bin/printf"), &["sandbox-ok".into()])
+                .expect("sandbox command");
+        let output = allowed.output().await.expect("sandbox positive probe");
+        assert!(
+            output.status.success(),
+            "sandbox positive probe: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"sandbox-ok");
+
+        let mut readable_system = registered_stdio_command(
+            Path::new("/bin/cat"),
+            &["/System/Library/CoreServices/SystemVersion.plist".into()],
+        )
+        .expect("system read probe");
+        let output = readable_system.output().await.expect("system read probe");
+        assert!(
+            output.status.success(),
+            "native cat must run inside the sandbox"
+        );
+
+        let mut denied_read =
+            registered_stdio_command(Path::new("/bin/cat"), &["/etc/passwd".into()])
+                .expect("sandbox read probe");
+        let output = denied_read.output().await.expect("sandbox read probe");
+        assert!(
+            !output.status.success(),
+            "sandbox read of /etc/passwd unexpectedly succeeded"
+        );
+        assert!(output.stdout.is_empty(), "sandbox leaked /etc/passwd bytes");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Operation not permitted"));
+
+        let scratch = tempfile::tempdir().expect("scratch");
+        let target = scratch.path().join("forbidden");
+        let mut denied_write = registered_stdio_command(
+            Path::new("/usr/bin/touch"),
+            &[target.to_string_lossy().into_owned()],
+        )
+        .expect("sandbox write probe");
+        let output = denied_write.output().await.expect("sandbox write probe");
+        assert!(
+            !output.status.success(),
+            "sandbox write unexpectedly succeeded"
+        );
+        assert!(!target.exists(), "sandbox wrote outside /dev/null");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Operation not permitted"));
     }
 
     #[tokio::test]

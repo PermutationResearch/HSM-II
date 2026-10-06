@@ -6,20 +6,52 @@ import { Button } from "@/app/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app/components/ui/card";
 import { Input } from "@/app/components/ui/input";
 import { Label } from "@/app/components/ui/label";
+import { checkEmailHref, signInDestination } from "@/app/lib/sign-in-navigation";
+
+declare global {
+  interface Window {
+    hsmDesktop?: { openSignInBrowser: () => Promise<boolean> };
+  }
+}
 
 export default function OperatorLoginPage() {
+  const [email, setEmail] = useState("");
   const [token, setToken] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   function destinationAfterSignIn(): string {
-    const candidate = new URLSearchParams(window.location.search).get("next") ?? "";
-    const allowed = candidate.startsWith("/workspace/")
-      || /^\/cli\/(authorize|device)(\?|$)/.test(candidate);
-    return allowed && !candidate.startsWith("//")
-      ? candidate
-      : "/workspace/start";
+    return signInDestination(window.location.search);
+  }
+
+  async function requestEmailSignIn(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch("/api/human-email-signin/start", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email }),
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        setError(response.status === 503
+          ? "Email sign-in is unavailable on this Company OS server. Ask your administrator to configure delivery."
+          : "Email sign-in could not start. Please try again.");
+        return;
+      }
+      if (window.hsmDesktop) {
+        try { await window.hsmDesktop.openSignInBrowser(); } catch { /* The desktop window can still wait for verification. */ }
+      }
+      window.location.assign(checkEmailHref(window.location.search));
+    } catch {
+      setError("The Console could not be reached. Check that it is running and try again.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function establishHumanSession() {
@@ -88,22 +120,32 @@ export default function OperatorLoginPage() {
           <div className="mb-2 flex size-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
             <ShieldCheck className="size-5" aria-hidden />
           </div>
-          <CardTitle className="font-serif text-3xl font-normal text-balance">Operator sign-in</CardTitle>
+          <CardTitle className="font-serif text-3xl font-normal text-balance">Sign in to Company OS</CardTitle>
           <CardDescription className="text-pretty">
-            Open the Company OS workspace on this device.
+            Use your email to connect this device to your Company OS account.
           </CardDescription>
         </CardHeader>
         <CardContent>
           <div className="space-y-4">
-            <div className="rounded-xl border border-primary/25 bg-primary/5 p-4">
-              <p className="text-sm font-medium text-foreground">This device is running Company OS locally.</p>
-              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                Continue without copying a key. Your sign-in stays on this device.
-              </p>
-              <Button className="mt-4 w-full" type="button" onClick={() => void continueOnDevice()} disabled={busy}>
-                {busy ? "Opening Company OS…" : "Continue on this device"}
+            <form className="space-y-3" onSubmit={requestEmailSignIn}>
+              <Label htmlFor="sign-in-email">Work email</Label>
+              <Input
+                id="sign-in-email"
+                type="email"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                autoComplete="email"
+                required
+                aria-invalid={Boolean(error)}
+                aria-describedby={error ? "operator-login-error" : undefined}
+              />
+              <Button className="w-full" type="submit" disabled={busy || !email.trim()}>
+                {busy ? "Requesting sign-in link…" : "Email me a sign-in link"}
               </Button>
-            </div>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                We’ll send a one-time link to sign in or create an account. Company access still follows its invitation and approval rules.
+              </p>
+            </form>
 
             <button
               type="button"
@@ -111,11 +153,21 @@ export default function OperatorLoginPage() {
               onClick={() => setShowAdvanced((value) => !value)}
               aria-expanded={showAdvanced}
             >
-              {showAdvanced ? "Hide advanced sign-in" : "Use an operator key instead"}
+              {showAdvanced ? "Hide advanced sign-in" : "Use local or operator sign-in"}
             </button>
 
             {showAdvanced ? (
-              <form className="space-y-4" onSubmit={signIn}>
+              <div className="space-y-4 border-t pt-4">
+                <div className="rounded-xl border border-primary/25 bg-primary/5 p-4">
+                  <p className="text-sm font-medium text-foreground">Local operator</p>
+                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                    Continue with this server’s configured local operator access.
+                  </p>
+                  <Button className="mt-4 w-full" type="button" onClick={() => void continueOnDevice()} disabled={busy}>
+                    {busy ? "Opening Company OS…" : "Continue on this device"}
+                  </Button>
+                </div>
+                <form className="space-y-4" onSubmit={signIn}>
                 <div className="space-y-2">
                   <Label htmlFor="operator-key">Operator key</Label>
                   <Input
@@ -136,7 +188,8 @@ export default function OperatorLoginPage() {
                 <p className="text-xs text-muted-foreground text-pretty">
                   The key is stored in an HttpOnly session cookie and is not exposed to workspace scripts.
                 </p>
-              </form>
+                </form>
+              </div>
             ) : null}
             {error ? (
               <p id="operator-login-error" role="alert" className="text-sm text-destructive text-pretty">

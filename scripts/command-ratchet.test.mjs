@@ -166,6 +166,20 @@ test("database usage telemetry is aggregate-only and uses the explicit ledger", 
     configuredLedgerDatabaseUrl({ HSM_COMPANY_OS_DATABASE_URL: "operand" }),
     null,
   );
+  const currentLanes = {
+    HSM_COMPANY_OS_DATABASE_URL: "runtime-ledger",
+    HSM_COMPANY_OS_EXECUTOR_DATABASE_URL: "executor-ledger",
+    HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL: "reconciliation-ledger",
+    HSM_COMPANY_OS_READ_ONLY_DATABASE_URL: "read-only-ledger",
+  };
+  assert.equal(configuredLedgerDatabaseUrl(currentLanes), null, "human exchange lane is required");
+  assert.equal(
+    configuredLedgerDatabaseUrl({
+      ...currentLanes,
+      HSM_COMPANY_OS_HUMAN_EXCHANGE_DATABASE_URL: "human-exchange-ledger",
+    }),
+    "runtime-ledger",
+  );
   assert.equal(
     configuredLedgerDatabaseUrl({
       HSM_COMMAND_LEDGER_DATABASE_URL: "explicit-ledger",

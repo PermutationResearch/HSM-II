@@ -32,6 +32,13 @@ async function credentialsCheck(
   auth: CliAuthService,
   credentialSource: () => CliCredentialSource,
 ): Promise<CliDoctorCheck> {
+  const source = credentialSource();
+  if (source === "environment") {
+    return { id: "credentials", ok: true, reason: "effective credential source: environment (host validity checked below)" };
+  }
+  if (source === "auth_files") {
+    return { id: "credentials", ok: true, reason: "effective credential source: Company OS auth files (host validity checked below)" };
+  }
   let keychainFailure: string | undefined;
   try {
     const status = await auth.status();
@@ -42,13 +49,6 @@ async function credentialsCheck(
     }
   } catch (error) {
     keychainFailure = failureMessage(error);
-  }
-  const source = credentialSource();
-  if (source === "environment") {
-    return { id: "credentials", ok: true, reason: "server credentials provided by the environment" };
-  }
-  if (source === "auth_files") {
-    return { id: "credentials", ok: true, reason: "server credentials provided by Company OS auth files" };
   }
   if (keychainFailure !== undefined) {
     return { id: "credentials", ok: false, reason: `credential check failed: ${keychainFailure}` };

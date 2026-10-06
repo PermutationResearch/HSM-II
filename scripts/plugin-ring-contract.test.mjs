@@ -33,6 +33,7 @@ for (const family of families) {
 // Features that legitimately gate code in the composition files without being
 // product families: legacy, research and optional-integration toggles.
 const nonFamilyFeatures = new Set([
+  "agent-substrate",
   "legacy-roodb",
   "legacy-binaries",
   "s3-object-storage",

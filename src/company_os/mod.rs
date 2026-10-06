@@ -14,9 +14,9 @@ pub mod adapter_protocol;
 mod admission_control;
 pub mod adoption_packets;
 pub mod agent_channel;
-pub mod agent_chat_queue;
-mod agent_chat_continuation;
 pub mod agent_chat_completion;
+mod agent_chat_continuation;
+pub mod agent_chat_queue;
 mod agent_chat_skill_routing;
 pub mod agent_definitions;
 pub mod agent_file_leases;
@@ -24,14 +24,15 @@ mod agent_hooks;
 mod agent_oversight;
 mod agent_runs;
 mod agent_runtime;
-pub mod agent_transport_adapter;
 #[cfg(feature = "agent-substrate")]
 pub(crate) mod agent_substrate_state;
+pub mod agent_transport_adapter;
 mod agents;
-mod human_preferences;
 pub mod asupersync_region;
 #[cfg(unix)]
 pub mod attended_session;
+mod human_preferences;
+mod recursive_run_projection;
 mod run_capability_actions;
 mod run_capability_grant;
 #[cfg(feature = "asupersync-runtime")]
@@ -236,10 +237,10 @@ pub(crate) mod memory_admission;
 pub mod memory_arbitrator;
 pub(crate) mod memory_communities;
 pub(crate) mod memory_engine;
-pub mod memory_source_watch;
 pub mod memory_jsonld;
 pub(crate) mod memory_ppr;
 pub mod memory_retrieval; // pub: used by src/bin/hsm_memory_embed_backfill.rs
+pub mod memory_source_watch;
 pub(crate) mod memory_summaries;
 pub mod model_escalation;
 pub mod model_escalation_http;
@@ -255,6 +256,7 @@ pub(crate) mod observed_si_cycle;
 pub mod onboarding_contracts;
 mod outcome_quality;
 pub(crate) mod pack_registry;
+mod policy_rules;
 pub mod workspace_effect;
 /// Provider-neutral pack discovery and governed context compilation.
 pub use company_os_core::pack;

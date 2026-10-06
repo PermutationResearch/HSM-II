@@ -41,9 +41,9 @@ test("members and viewers never reach the grant state", () => {
   assert.equal(stateForRow(null, [], null), "S-NO-COMPANIES");
 });
 
-test("only a granted response with a receipt is success", () => {
-  assert.equal(stateForGrantResponse(200, { state: "granted", receipt_id: "r" }), "S-GRANTED");
-  assert.equal(stateForGrantResponse(200, { state: "granted" }), "S-UNKNOWN");
+test("only a host authorization with a receipt is success", () => {
+  assert.equal(stateForGrantResponse(200, { state: "authorized", receipt_id: "r" }), "S-AUTHORIZED");
+  assert.equal(stateForGrantResponse(200, { state: "authorized" }), "S-UNKNOWN");
   assert.equal(stateForGrantResponse(403, { state: "S-DENIED-ROLE", code: "not_owner_admin" }), "S-DENIED-ROLE");
   assert.equal(stateForGrantResponse(403, { state: "whatever" }), "S-DENIED");
   assert.equal(stateForGrantResponse(502, null), "S-FAILED");

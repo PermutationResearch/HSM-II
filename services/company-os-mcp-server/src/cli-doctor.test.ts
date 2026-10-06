@@ -185,6 +185,23 @@ test("doctor accepts auth-file credentials when the keychain has no session", as
   assert.match(credentials.reason, /auth files/);
 });
 
+test("doctor reports auth files as effective even when a keychain session is live", async () => {
+  const { fetchImpl } = routedFetch({
+    "/api/company/health": { status: "ok" },
+    "/api/company/companies/company-1/operator/doctor": { checks: [] },
+  });
+  const report = await runCliDoctor(
+    { companyId: undefined, limit: undefined },
+    {
+      client: new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1", fetchImpl }),
+      auth: stubAuth({ authenticated: true, principal: "keychain-user", credential_store: "os_keychain" }),
+      readBinding: () => ({ companyId: "company-1", principalToken: "principal-token" }),
+      credentialSource: () => "auth_files",
+    },
+  );
+  assert.match(checkById(report, "credentials").reason, /effective credential source: Company OS auth files/);
+});
+
 test("doctor honors an explicit --company-id for the authoritative checks", async () => {
   const { fetchImpl, requests } = routedFetch({
     "/api/company/health": { status: "ok" },

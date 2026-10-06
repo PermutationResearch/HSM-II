@@ -59,11 +59,10 @@ impl RegisteredPlanTool {
         let mut request =
             runtime::ExecutablePlanRunRequest::new(self.task_id, gateway.run_id, "rlm_repl");
         request.workspace_root = Some(self.capability.workspace_root.clone());
-        let checkpoint = runtime::replay_executable_plan(
-            &self.pool, &plan, self.task_id, gateway.run_id,
-        )
-        .await
-        .map_err(|error| error.to_string())?;
+        let checkpoint =
+            runtime::replay_executable_plan(&self.pool, &plan, self.task_id, gateway.run_id)
+                .await
+                .map_err(|error| error.to_string())?;
         let result = match checkpoint {
             None => runtime::execute_executable_plan(&self.pool, &plan, &request, self).await,
             Some(checkpoint) if checkpoint.status == "running" =>

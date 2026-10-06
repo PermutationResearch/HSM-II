@@ -1816,135 +1816,6 @@ export async function fetchWorkspaceFile(companyId: string, path: string): Promi
   return isStringValue(content) ? content : null;
 }
 
-async function writeWorkspaceFile(companyId: string, path: string, content: string): Promise<boolean> {
-  try {
-    const res = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/workspace/file`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path, content }),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
-function sanitizeRunSlug(text: string): string {
-  const s = text
-    .toLowerCase()
-    .replace(/[^a-z0-9-_]+/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return s || "run";
-}
-
-async function ensureRecursiveDocsForRun(params: {
-  companyId: string;
-  runId: string;
-  persona: string;
-  skillSlug: string;
-  taskId: string;
-  userPrompt: string;
-}): Promise<{ recursiveRunPath: string; recursiveReqPath: string } | null> {
-  const { companyId, runId, persona, skillSlug, taskId, userPrompt } = params;
-  const day = new Date().toISOString().slice(0, 10);
-  const slug = sanitizeRunSlug(`${day}-${persona}-${skillSlug}-${runId.slice(0, 8)}`);
-  const runPath = `.recursive/run/${slug}`;
-  const reqPath = `${runPath}/00-requirements.md`;
-  const asIsPath = `${runPath}/01-as-is.md`;
-  const toBePath = `${runPath}/02-to-be.md`;
-  const implPath = `${runPath}/03-implementation-summary.md`;
-  const testPath = `${runPath}/04-test-summary.md`;
-  const qaPath = `${runPath}/05-manual-qa.md`;
-
-  const recursiveSpec = `# RECURSIVE (HSM adaptation)
-
-This repository uses a file-backed run protocol for long-horizon agent work.
-
-## Required phases per run
-1. requirements (\`00-requirements.md\`)
-2. as-is (\`01-as-is.md\`)
-3. to-be (\`02-to-be.md\`)
-4. implementation summary (\`03-implementation-summary.md\`)
-5. test summary (\`04-test-summary.md\`)
-6. manual QA (\`05-manual-qa.md\`)
-
-## Exit criteria
-- No run may be marked complete without execution evidence (\`execution_verified=true\`).
-- Tool traces, touched files, and run artifacts must be persisted.
-- Manual QA checklist must be present for user-facing changes.
-`;
-
-  const stateLine = `- ${new Date().toISOString()} run=${runId} task=${taskId} persona=${persona} skill=${skillSlug} path=${runPath}`;
-  const existingState = (await fetchWorkspaceFile(companyId, ".recursive/STATE.md")) ?? "# STATE\n\n## Active runs\n";
-  const stateContent = existingState.includes(stateLine) ? existingState : `${existingState.trimEnd()}\n${stateLine}\n`;
-
-  const decisionLine = `- ${new Date().toISOString()}: run ${runId} uses recursive artifacts in \`${runPath}\` and requires worker evidence for completion.`;
-  const existingDecisions =
-    (await fetchWorkspaceFile(companyId, ".recursive/DECISIONS.md")) ?? "# DECISIONS\n\n## Ledger\n";
-  const decisionsContent = existingDecisions.includes(decisionLine)
-    ? existingDecisions
-    : `${existingDecisions.trimEnd()}\n${decisionLine}\n`;
-
-  const reqContent = `# Requirements
-
-- run_id: ${runId}
-- task_id: ${taskId}
-- persona: ${persona}
-- skill: ${skillSlug}
-
-## Operator request
-${userPrompt.trim() || "(empty prompt)"}
-`;
-  const asIsContent = `# As-Is
-
-- run_id: ${runId}
-- current execution mode: worker-dispatch
-- source task: ${taskId}
-
-## Current known constraints
-- Worker run must emit tool evidence.
-- Completion requires \`execution_verified=true\`.
-`;
-  const toBeContent = `# To-Be
-
-## Planned implementation path
-1. gather context
-2. emit tool calls and execute
-3. persist artifacts + touched files
-4. validate outputs and tests
-`;
-  const implContent = `# Implementation Summary
-
-_Populate during/after execution with concrete files and tool outputs._
-`;
-  const testContent = `# Test Summary
-
-_Record automated checks and outcomes._
-`;
-  const qaContent = `# Manual QA
-
-- [ ] Behavior verified by operator
-- [ ] Artifacts visible in run panel
-- [ ] Touched files open correctly
-`;
-
-  const writes = await Promise.all([
-    writeWorkspaceFile(companyId, ".recursive/RECURSIVE.md", recursiveSpec),
-    writeWorkspaceFile(companyId, ".recursive/memory/README.md", "# Recursive Memory\n\nDurable operational notes.\n"),
-    writeWorkspaceFile(companyId, ".recursive/STATE.md", stateContent),
-    writeWorkspaceFile(companyId, ".recursive/DECISIONS.md", decisionsContent),
-    writeWorkspaceFile(companyId, reqPath, reqContent),
-    writeWorkspaceFile(companyId, asIsPath, asIsContent),
-    writeWorkspaceFile(companyId, toBePath, toBeContent),
-    writeWorkspaceFile(companyId, implPath, implContent),
-    writeWorkspaceFile(companyId, testPath, testContent),
-    writeWorkspaceFile(companyId, qaPath, qaContent),
-  ]);
-  if (writes.some((ok) => !ok)) return null;
-  return { recursiveRunPath: runPath, recursiveReqPath: reqPath };
-}
-
 /** Normalize skill hints and slug segments for dash/underscore/space equivalence. */
 function normalizeSkillToken(s: string): string {
   return s
@@ -2031,6 +1902,8 @@ export type CreateAgentRunOptions = {
   summary?: string;
   executionMode?: ExecutionMode;
   hostModelBinding?: HostModelBinding;
+  initialMeta?: RuntimeMetadata;
+  recursiveRequest?: { persona: string; userPrompt: string };
   signal?: AbortSignal;
 };
 
@@ -2087,7 +1960,15 @@ export async function createAgentRun(
       company_agent_id: agentId ?? null,
       external_system: identity.externalSystem,
       summary: opts?.summary ?? `Skill dispatched: ${skillSlug}`,
-      meta: agentRunInitialMeta(skillSlug, identity.externalSystem, identity.executionMode, opts?.hostModelBinding),
+      meta: {
+        ...opts?.initialMeta,
+        ...agentRunInitialMeta(skillSlug, identity.externalSystem, identity.executionMode, opts?.hostModelBinding),
+        ...(opts?.recursiveRequest ? { recursive_request: {
+          persona: opts.recursiveRequest.persona,
+          skill: skillSlug,
+          user_prompt: opts.recursiveRequest.userPrompt,
+        } } : {}),
+      },
     };
     if (identity.externalRunId) body.external_run_id = identity.externalRunId;
     const res = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs`, {
@@ -3445,90 +3326,6 @@ async function resolveWorkerCheckout(params: {
     : { ok: false, error: checkout.error ?? "checkout failed", status: checkout.status || 502 };
 }
 
-async function patchInitialWorkerRunMetadata(params: {
-  companyId: string;
-  runId: string;
-  skillSlug: string;
-  externalSystem: string;
-  activeTaskId: string;
-  sourceTaskId: string;
-  fallbackUsed: boolean;
-  extraMeta: RuntimeMetadata | null;
-  hostModelBinding?: HostModelBinding;
-}): Promise<void> {
-  if (!params.extraMeta || Object.keys(params.extraMeta).length === 0) return;
-  const meta: RuntimeMetadata = {
-    skill: params.skillSlug,
-    triggered_by: params.externalSystem,
-    execution_mode: "pending",
-    checkout_fallback_task: params.fallbackUsed ? params.activeTaskId : null,
-    checkout_source_task: params.fallbackUsed ? params.sourceTaskId : null,
-    ...params.extraMeta,
-  };
-  const binding = params.hostModelBinding;
-  if (binding) {
-    meta.host_model_binding = binding;
-    meta.provider = binding.provider;
-    meta.requested_model = binding.requested_model ?? null;
-    meta.effective_model = binding.effective_model;
-    meta.model = binding.effective_model;
-    meta.model_source = binding.source;
-    meta.fallback_reason = binding.fallback_reason ?? null;
-  }
-  await fetch(
-    `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.runId)}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ meta }),
-    },
-  ).catch((error) => logBestEffortFailure("initial agent-run metadata patch", error));
-}
-
-async function attachRecursiveWorkerScaffold(params: {
-  companyId: string;
-  runId: string;
-  persona: string;
-  skillSlug: string;
-  activeTaskId: string;
-  userPrompt: string;
-}): Promise<void> {
-  const scaffold = await ensureRecursiveDocsForRun({
-    companyId: params.companyId,
-    runId: params.runId,
-    persona: params.persona,
-    skillSlug: params.skillSlug,
-    taskId: params.activeTaskId,
-    userPrompt: params.userPrompt,
-  });
-  if (!scaffold) return;
-  let currentMeta: RuntimeMetadata = {};
-  try {
-    const response = await fetch(
-      `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.runId)}`,
-    );
-    const payload = await readResponseObject(response);
-    const run = toObject(payload.run);
-    currentMeta = isRecordValue(run?.meta) ? run.meta : {};
-  } catch {
-    currentMeta = {};
-  }
-  await fetch(
-    `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.runId)}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        meta: {
-          ...currentMeta,
-          recursive_run_path: scaffold.recursiveRunPath,
-          recursive_requirements_path: scaffold.recursiveReqPath,
-        },
-      }),
-    },
-  ).catch((error) => logBestEffortFailure("recursive scaffold metadata patch", error));
-}
-
 async function emitWorkerDispatchSignals(params: {
   companyId: string;
   activeTaskId: string;
@@ -4545,6 +4342,7 @@ export async function dispatchSkillToWorker(params: WorkerDispatchParams): Promi
   if (!checkout.ok) return { ok: false, error: checkout.error, httpStatus: checkout.status };
   const activeTaskId = checkout.activeTaskId;
   const checkoutFallbackUsed = checkout.fallbackUsed;
+  const extraMetaObject = toObject(extraMeta);
 
   const runId = await createAgentRun(companyId, agentRegistryId, activeTaskId, skillSlug, {
     externalSystem,
@@ -4552,34 +4350,23 @@ export async function dispatchSkillToWorker(params: WorkerDispatchParams): Promi
     summary: runSummary ?? `Skill dispatched to worker (${externalSystem}): ${skillSlug}`,
     executionMode: "pending",
     hostModelBinding,
+    initialMeta: {
+      ...extraMetaObject,
+      checkout_fallback_task: checkoutFallbackUsed ? activeTaskId : null,
+      checkout_source_task: checkoutFallbackUsed ? taskId : null,
+    },
+    recursiveRequest: {
+      persona,
+      userPrompt: (isStringValue(extraMetaObject?.operator_message)
+        ? extraMetaObject.operator_message
+        : runSummary) ?? "",
+    },
     signal,
   });
   if (!runId) {
     return { ok: false, error: "Failed to create agent run", httpStatus: 502 };
   }
 
-  const extraMetaObject = toObject(extraMeta);
-  await patchInitialWorkerRunMetadata({
-    companyId,
-    runId,
-    skillSlug,
-    externalSystem,
-    activeTaskId,
-    sourceTaskId: taskId,
-    fallbackUsed: checkoutFallbackUsed,
-    extraMeta: extraMetaObject,
-    hostModelBinding,
-  });
-  await attachRecursiveWorkerScaffold({
-    companyId,
-    runId,
-    persona,
-    skillSlug,
-    activeTaskId,
-    userPrompt: (isStringValue(extraMetaObject?.operator_message)
-      ? extraMetaObject.operator_message
-      : runSummary) ?? "",
-  });
   await emitWorkerDispatchSignals({
     companyId,
     activeTaskId,
@@ -4986,4 +4773,3 @@ export async function saveCompactionToMemory(
     }),
   });
 }
-

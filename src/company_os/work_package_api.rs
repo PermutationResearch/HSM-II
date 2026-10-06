@@ -1935,8 +1935,7 @@ async fn create_delegation(
                     .await
                     .map_err(|e| db_err("work_package_api.delegation.owner", e))?;
             if !grantor_owner {
-                let refusal =
-                    super::agent_oversight::owner_required("granting a root delegation");
+                let refusal = super::agent_oversight::owner_required("granting a root delegation");
                 drop(tx);
                 super::http_worker::record_governance_refusal(
                     &st,

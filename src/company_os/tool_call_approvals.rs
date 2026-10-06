@@ -37,7 +37,8 @@ const SUMMARY_MAX_CHARS: usize = 2_048;
 /// Outcome of asking the Company ledger whether a tool call may run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolCallApproval {
-    /// A separate human approved this exact call; the grant is now consumed.
+    /// A separate human approved this exact call. Inspection leaves the grant
+    /// approved; transactional admission or a generic claim consumes it.
     Allowed {
         approval_request_id: Uuid,
         decided_by: String,
@@ -121,6 +122,35 @@ pub async fn admit_tool_call(
     Ok(outcome)
 }
 
+/// Inspect a Company tool grant without consuming it. The generic Tool trait
+/// can still be refused by later authority, checkpoint, or budget checks.
+/// The registry claims the exact returned request immediately before dispatch.
+pub async fn inspect_tool_call(
+    pool: &PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+    task_id: Option<Uuid>,
+    approval_key: &str,
+    tool_name: &str,
+    summary: &str,
+) -> Result<ToolCallApproval, sqlx::Error> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+    let outcome = approval_state_tx(
+        &mut tx,
+        company_id,
+        &run_requester(run_id),
+        Some(run_id),
+        task_id,
+        approval_key,
+        tool_name,
+        summary,
+        false,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(outcome)
+}
+
 /// Transaction core of [`admit_tool_call`] for callers that must consume the
 /// grant atomically with the effect it authorizes (the effect's rows are
 /// written in the same transaction). `requester` is the principal asking; a
@@ -135,6 +165,32 @@ pub(crate) async fn admit_approval_tx(
     approval_key: &str,
     tool_name: &str,
     summary: &str,
+) -> Result<ToolCallApproval, sqlx::Error> {
+    approval_state_tx(
+        tx,
+        company_id,
+        requester,
+        run_id,
+        task_id,
+        approval_key,
+        tool_name,
+        summary,
+        true,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn approval_state_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    requester: &str,
+    run_id: Option<Uuid>,
+    task_id: Option<Uuid>,
+    approval_key: &str,
+    tool_name: &str,
+    summary: &str,
+    consume_grant: bool,
 ) -> Result<ToolCallApproval, sqlx::Error> {
     lock_subject(tx, company_id, approval_key).await?;
     expire_lapsed(tx, company_id, approval_key).await?;
@@ -156,6 +212,12 @@ pub(crate) async fn admit_approval_tx(
     if let Some(grant) = grant {
         let approval_request_id: Uuid = grant.get("id");
         let decided_by: String = grant.get("decided_by");
+        if !consume_grant {
+            return Ok(ToolCallApproval::Allowed {
+                approval_request_id,
+                decided_by,
+            });
+        }
         let receipt_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO governance_events
                  (company_id, actor, action, subject_type, subject_id, payload, severity)
@@ -258,6 +320,152 @@ pub(crate) async fn admit_approval_tx(
     Ok(ToolCallApproval::Pending {
         approval_request_id,
     })
+}
+
+/// Claim an inspected grant and record the one allowed generic execution
+/// attempt in the same tenant transaction. A repeated or raced claim fails;
+/// neither a process crash nor an async error can put the grant back.
+#[allow(clippy::too_many_arguments)]
+pub async fn claim_tool_call(
+    pool: &PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+    task_id: Option<Uuid>,
+    approval_request_id: Uuid,
+    approval_key: &str,
+    tool_name: &str,
+    call_id: &str,
+    idempotency_digest: Option<&str>,
+) -> Result<Uuid, sqlx::Error> {
+    let requester = run_requester(run_id);
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+    let grant = admit_approval_tx(
+        &mut tx,
+        company_id,
+        &requester,
+        Some(run_id),
+        task_id,
+        approval_key,
+        tool_name,
+        "claim inspected tool call",
+    )
+    .await?;
+    if !matches!(grant, ToolCallApproval::Allowed { approval_request_id: id, .. } if id == approval_request_id)
+    {
+        return Err(sqlx::Error::Protocol(
+            "the inspected tool-call approval is no longer claimable".into(),
+        ));
+    }
+    let row = sqlx::query(
+        r#"SELECT requested_by, request_payload, consumed_receipt_id
+           FROM company_approval_requests WHERE company_id=$1 AND id=$2
+           AND action_type='tool_call' AND subject_id=$3 FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(approval_request_id)
+    .bind(approval_key)
+    .fetch_one(&mut *tx)
+    .await?;
+    let payload: SqlxJson<Value> = row.get("request_payload");
+    if row.get::<Option<String>, _>("requested_by").as_deref() != Some(requester.as_str())
+        || payload.0.get("run_id") != Some(&json!(run_id))
+        || payload.0.get("task_id") != Some(&json!(task_id))
+        || payload.0.get("tool_name") != Some(&json!(tool_name))
+    {
+        return Err(sqlx::Error::Protocol(
+            "tool-call approval identity changed before claim".into(),
+        ));
+    }
+    let receipt_id: Uuid = row.try_get("consumed_receipt_id")?;
+    let attempt_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_tool_call_approval_attempts
+           (company_id,approval_request_id,run_id,task_id,call_id,approval_key,
+            tool_name,idempotency_digest,claim_receipt_id)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(approval_request_id)
+    .bind(run_id)
+    .bind(task_id)
+    .bind(call_id)
+    .bind(approval_key)
+    .bind(tool_name)
+    .bind(idempotency_digest)
+    .bind(receipt_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(attempt_id)
+}
+
+/// Settle a claimed generic attempt. A failed mutating call must use
+/// `requires_reconciliation` because Tool::execute can have opaque effects.
+/// Retrying the same terminal settlement is idempotent; no grant is restored.
+pub async fn settle_tool_call(
+    pool: &PgPool,
+    company_id: Uuid,
+    attempt_id: Uuid,
+    status: &str,
+) -> Result<(), sqlx::Error> {
+    if !matches!(
+        status,
+        "succeeded" | "failed_read_only" | "requires_reconciliation"
+    ) {
+        return Err(sqlx::Error::Protocol(
+            "invalid tool-call attempt settlement".into(),
+        ));
+    }
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+    let row = sqlx::query(
+        r#"SELECT approval_request_id, run_id, call_id, approval_key, status
+           FROM company_tool_call_approval_attempts
+           WHERE company_id=$1 AND id=$2 FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(attempt_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let current: String = row.get("status");
+    if current == status {
+        return Ok(());
+    }
+    if current != "claimed" {
+        return Err(sqlx::Error::Protocol(
+            "tool-call attempt already settled with a different outcome".into(),
+        ));
+    }
+    let receipt_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO governance_events
+           (company_id,actor,action,subject_type,subject_id,payload,severity)
+           VALUES ($1,$2,'tool_call_approval_attempt_settled',
+                   'tool_call_approval_attempt',$3,$4,'info') RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(run_requester(row.get("run_id")))
+    .bind(attempt_id.to_string())
+    .bind(SqlxJson(json!({
+        "schema": "hsm.company_os.tool_call_approval_attempt.v1",
+        "attempt_id": attempt_id,
+        "approval_request_id": row.get::<Uuid, _>("approval_request_id"),
+        "approval_key": row.get::<String, _>("approval_key"),
+        "call_id": row.get::<String, _>("call_id"),
+        "status": status,
+    })))
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(
+        r#"UPDATE company_tool_call_approval_attempts
+           SET status=$3,settled_at=clock_timestamp(),settlement_receipt_id=$4
+           WHERE company_id=$1 AND id=$2"#,
+    )
+    .bind(company_id)
+    .bind(attempt_id)
+    .bind(status)
+    .bind(receipt_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 fn error(status: StatusCode, code: &str, message: impl Into<String>) -> (StatusCode, Json<Value>) {
@@ -582,6 +790,140 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn generic_approval_is_not_consumed_until_the_exact_attempt_is_claimed(pool: PgPool) {
+        let company_id = seed_company(&pool, "tool-approval-attempt").await;
+        let run_id = Uuid::new_v4();
+        let task_id = Some(Uuid::new_v4());
+        let first = inspect_tool_call(&pool, company_id, run_id, task_id, KEY, "bash", "tool=bash")
+            .await
+            .expect("request approval");
+        assert!(matches!(first, ToolCallApproval::Pending { .. }));
+        decide(&pool, company_id, "operator:alice", "approve")
+            .await
+            .expect("approve");
+
+        let approved =
+            inspect_tool_call(&pool, company_id, run_id, task_id, KEY, "bash", "tool=bash")
+                .await
+                .expect("inspect before later guards");
+        let ToolCallApproval::Allowed {
+            approval_request_id,
+            ..
+        } = approved
+        else {
+            panic!("approval must be visible without consumption: {approved:?}");
+        };
+        let still_approved: String = sqlx::query_scalar(
+            "SELECT status FROM company_approval_requests WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(approval_request_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            still_approved, "approved",
+            "a pre-effect refusal keeps the grant"
+        );
+        assert!(matches!(
+            inspect_tool_call(&pool, company_id, run_id, task_id, KEY, "bash", "tool=bash")
+                .await
+                .unwrap(),
+            ToolCallApproval::Allowed { .. }
+        ));
+
+        let wrong_run = claim_tool_call(
+            &pool,
+            company_id,
+            Uuid::new_v4(),
+            task_id,
+            approval_request_id,
+            KEY,
+            "bash",
+            "call-1",
+            None,
+        )
+        .await;
+        assert!(wrong_run.is_err(), "a different run cannot claim the grant");
+        let attempt_id = claim_tool_call(
+            &pool,
+            company_id,
+            run_id,
+            task_id,
+            approval_request_id,
+            KEY,
+            "bash",
+            "call-1",
+            None,
+        )
+        .await
+        .expect("claim after all pre-effect checks");
+        assert!(
+            claim_tool_call(
+                &pool,
+                company_id,
+                run_id,
+                task_id,
+                approval_request_id,
+                KEY,
+                "bash",
+                "call-1",
+                None
+            )
+            .await
+            .is_err(),
+            "a concurrent or repeated dispatch cannot claim one grant twice"
+        );
+        let claim_state: (String, String) = sqlx::query_as(
+            "SELECT a.status,r.status FROM company_tool_call_approval_attempts a \
+             JOIN company_approval_requests r ON r.id=a.approval_request_id \
+             WHERE a.company_id=$1 AND a.id=$2",
+        )
+        .bind(company_id)
+        .bind(attempt_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(claim_state, ("claimed".into(), "consumed".into()));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM governance_events WHERE company_id=$1 \
+                 AND action='tool_call_approval_consumed' AND subject_id=$2",
+            )
+            .bind(company_id)
+            .bind(approval_request_id.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            1,
+            "the claim and consumption receipt commit together"
+        );
+
+        // A crash or ambiguous timeout leaves this row claimed. A later
+        // retry must reconcile instead of silently restoring the grant.
+        let unfinished: String = sqlx::query_scalar(
+            "SELECT status FROM company_tool_call_approval_attempts WHERE id=$1",
+        )
+        .bind(attempt_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(unfinished, "claimed");
+        settle_tool_call(&pool, company_id, attempt_id, "requires_reconciliation")
+            .await
+            .expect("record opaque failure");
+        settle_tool_call(&pool, company_id, attempt_id, "requires_reconciliation")
+            .await
+            .expect("same settlement is idempotent");
+        assert!(
+            settle_tool_call(&pool, company_id, attempt_id, "succeeded")
+                .await
+                .is_err(),
+            "terminal settlement cannot be rewritten"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn a_rejected_call_is_refused(pool: PgPool) {
         let company_id = seed_company(&pool, "tool-approval-reject").await;
         let run_id = Uuid::new_v4();
@@ -675,7 +1017,10 @@ mod tests {
         .fetch_one(&pool)
         .await
         .expect("refusal receipt");
-        assert_eq!(receipt, super::super::agent_oversight::REASON_OWNER_REQUIRED);
+        assert_eq!(
+            receipt,
+            super::super::agent_oversight::REASON_OWNER_REQUIRED
+        );
         let pending: String = sqlx::query_scalar(
             "SELECT status FROM company_approval_requests WHERE company_id=$1 AND subject_id=$2",
         )

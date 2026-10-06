@@ -14,6 +14,7 @@ const laneVariables = [
   "HSM_COMPANY_OS_EXECUTOR_DATABASE_URL",
   "HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL",
   "HSM_COMPANY_OS_READ_ONLY_DATABASE_URL",
+  "HSM_COMPANY_OS_HUMAN_EXCHANGE_DATABASE_URL",
 ];
 const fixtureInputs = {
   HSM_RELEASE_LANE_RUNTIME_PASSWORD_URLENCODED: "fixture-runtime-secret",
@@ -21,6 +22,7 @@ const fixtureInputs = {
   HSM_RELEASE_LANE_EXECUTOR_PASSWORD_URLENCODED: "fixture-executor-secret",
   HSM_RELEASE_LANE_RECONCILIATION_PASSWORD_URLENCODED: "fixture-reconciliation-secret",
   HSM_RELEASE_LANE_READ_ONLY_PASSWORD_URLENCODED: "fixture-readonly-secret",
+  HSM_RELEASE_LANE_HUMAN_EXCHANGE_PASSWORD_URLENCODED: "fixture-human-exchange-secret",
 };
 
 function sourceRecipe(path, overrides = {}) {
@@ -32,6 +34,7 @@ printf '%s\0' "$HSM_COMPANY_OS_MIGRATION_DATABASE_URL"
 printf '%s\0' "$HSM_COMPANY_OS_EXECUTOR_DATABASE_URL"
 printf '%s\0' "$HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL"
 printf '%s\0' "$HSM_COMPANY_OS_READ_ONLY_DATABASE_URL"
+printf '%s\0' "$HSM_COMPANY_OS_HUMAN_EXCHANGE_DATABASE_URL"
 `;
   return spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script, "contract", path], {
     cwd: scratch,
@@ -75,7 +78,7 @@ try {
 
   const values = valid.stdout.toString("utf8").split("\0");
   values.pop();
-  assert.equal(values.length, laneVariables.length + 1, "recipe must emit isolation flag plus five lanes");
+  assert.equal(values.length, laneVariables.length + 1, "recipe must emit isolation flag plus six lanes");
   assert.equal(values[0], "1", "repository env files must be ignored");
 
   const urls = values.slice(1).map((value, index) => {
@@ -83,16 +86,18 @@ try {
     assert.doesNotThrow(() => new URL(value), `${laneVariables[index]} must be a well-formed URL`);
     return new URL(value);
   });
-  assert.equal(new Set(urls.map((url) => url.username)).size, 5, "all five login principals must be distinct");
+  assert.equal(new Set(urls.map((url) => url.username)).size, 6, "all six login principals must be distinct");
+  assert.equal(urls[5].username, "company_release_human_exchange_login");
   assert.equal(
     new Set(urls.map((url) => `${url.hostname}:${url.port}/${url.pathname.slice(1)}`)).size,
     1,
-    "all five lanes must share one explicit host, port, and database target",
+    "all six lanes must share one explicit host, port, and database target",
   );
   assert.equal(urls[0].hostname, "127.0.0.1");
   assert.equal(urls[0].port, "55432");
   assert.equal(urls[0].pathname, "/hsm_company_os_release_lane");
   assert.notEqual(urls[0].pathname, "/hsm_company_os");
+  assert.notEqual(urls[5].password, urls[0].password, "human exchange must use its own password");
 
   assertRefused(
     "missing lane",
@@ -143,6 +148,16 @@ try {
     ),
   );
   assertRefused("operating database", recipePath, { HSM_RELEASE_LANE_DATABASE: "hsm_company_os" });
+
+  const missingHumanExchange = { ...fixtureInputs };
+  delete missingHumanExchange.HSM_RELEASE_LANE_HUMAN_EXCHANGE_PASSWORD_URLENCODED;
+  const missingHumanExchangeResult = spawnSync(
+    "/bin/bash",
+    ["--noprofile", "--norc", "-c", 'set -euo pipefail; source "$1"', "contract", recipePath],
+    { cwd: scratch, env: { PATH: "/nonexistent", HOME: scratch, TMPDIR: scratch, ...missingHumanExchange }, encoding: "buffer" },
+  );
+  assert.notEqual(missingHumanExchangeResult.status, 0, "missing human exchange password must be refused");
+  assert.equal(missingHumanExchangeResult.stdout.length, 0, "missing human exchange password must not emit lane values");
 
   const partialInputs = { ...fixtureInputs };
   delete partialInputs.HSM_RELEASE_LANE_EXECUTOR_PASSWORD_URLENCODED;

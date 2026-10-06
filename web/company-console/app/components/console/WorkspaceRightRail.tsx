@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { WorkspaceConversationDeleteButton } from "@/app/components/console/WorkspaceConversationDeleteButton";
+import { approvalCheckpointFromMessage } from "@/app/lib/approval-checkpoint";
 
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
@@ -2032,10 +2033,9 @@ export function WorkspaceRightRail() {
             /blocked|approval|paused_approval|paused_auth|denied by approval|auth required|unauthorized|missing key|credentials/i.test(parsed.message ?? "");
           if (blocked && liveRun.taskId) {
             setRunNeedsApproval(true);
-            const approvalKeyMatch = /approval required for [`'"]([^`'"]+)[`'"]/i.exec(parsed.message ?? "");
-            const approvalKey = approvalKeyMatch?.[1] ?? null;
-            const executionIdMatch = /execution[_\s-]?id[:=\s]+([0-9a-f-]{36})/i.exec(parsed.message ?? "");
-            const executionId = parsed.resume_token ?? executionIdMatch?.[1] ?? null;
+            const checkpoint = approvalCheckpointFromMessage(parsed.message ?? "", parsed.resume_token);
+            const approvalKey = checkpoint.approvalKey;
+            const executionId = checkpoint.resumeToken;
             const pausedAuth = /paused_auth|auth required|unauthorized|missing key|credentials/i.test(parsed.message ?? "");
             const currentLoop = parseRunLoopState(liveRun?.status === "running" ? "running" : null) ?? "running";
             const nextLoop = explicitElicitationWait

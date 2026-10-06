@@ -1173,7 +1173,7 @@ tool(
 
 tool(
   "company_os_call_tool",
-  "Call a Company OS catalog tool. Defaults to dry_run=true. Non-dry-run calls require confirm=true in strict approval mode.",
+  "Call a Company OS catalog tool. Defaults to dry_run=true. Mutating non-dry-run calls require a stable idempotency_key; strict approval mode also requires confirm=true.",
   {
     company_id: companyId,
     tool_key: z.string(),
@@ -1181,6 +1181,7 @@ tool(
     discovered_tool_keys: z.array(z.string()),
     described_tool_key: z.string(),
     dry_run: z.boolean().optional(),
+    idempotency_key: z.string().min(1).max(256).optional(),
     simulate_pause: z.enum(["auth", "approval"]).optional(),
     confirm,
   },

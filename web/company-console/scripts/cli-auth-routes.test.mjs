@@ -8,6 +8,7 @@ process.env.HSM_COMPANY_API_BEARER_TOKEN = "cli-route-internal-transport";
 
 const { GET: reviewDeviceAuthorization, POST: authorize } = await import("../app/api/cli-auth/authorize/route.ts");
 const { POST: startDeviceAuthorization } = await import("../app/api/cli-auth/device/route.ts");
+const { POST: redeemAuthorization } = await import("../app/api/cli-auth/token/route.ts");
 const cliProxyRoute = await import("../app/api/cli-proxy/[[...path]]/route.ts");
 const { proxy } = await import("../app/lib/cli-proxy-server.ts");
 
@@ -61,19 +62,82 @@ test("CLI approval keeps the Console operator gate and refuses malformed or cros
 });
 
 test("device authorization carries the requested company into browser selection", async () => {
-  const response = await startDeviceAuthorization(new Request("http://console.test/api/cli-auth/device", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ client_id: "companyos-cli", company: "acme", scopes: ["company_os:tasks"] }),
-  }));
-  assert.equal(response.status, 200);
-  const body = await response.json();
-  assert.equal(new URL(body.verification_uri).searchParams.get("company"), "acme");
-  const review = await reviewDeviceAuthorization(new NextRequest(`http://console.test/api/cli-auth/authorize?user_code=${body.user_code}`, {
-    headers: { cookie: "op_token=cli-route-test-secret" },
-  }));
-  assert.equal(review.status, 200);
-  assert.deepEqual((await review.json()).scopes, ["company_os:tasks"]);
+  const originalFetch = globalThis.fetch;
+  const scopes = ["company_os:tasks", "company_os:memory", "company_os:customers", "company_os:connectors", "company_os:tools", "company_os:workspace_files", "company_os:validation"];
+  const calls = [];
+  globalThis.fetch = async (input, init = {}) => {
+    calls.push({ input: String(input), init });
+    return String(input).includes("user_code=")
+      ? Response.json({ scopes })
+      : Response.json({ device_code: "d".repeat(43), user_code: "ABCD-EFGH", expires_in: 600, interval: 5 });
+  };
+  try {
+    const response = await startDeviceAuthorization(new Request("http://console.test/api/cli-auth/device", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "companyos-cli", company: "acme", scopes }),
+    }));
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(new URL(body.verification_uri).searchParams.get("company"), "acme");
+    const review = await reviewDeviceAuthorization(new NextRequest(`http://console.test/api/cli-auth/authorize?user_code=${body.user_code}`, {
+      headers: { cookie: "op_token=cli-route-test-secret" },
+    }));
+    assert.equal(review.status, 200);
+    assert.deepEqual((await review.json()).scopes, scopes);
+    assert.equal(calls.length, 2);
+    assert.equal(new URL(calls[0].input).pathname, "/api/company/cli-auth/device");
+    assert.equal(new URL(calls[1].input).searchParams.get("user_code"), "ABCD-EFGH");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("CLI token redemption forwards PKCE to host and cannot redeem from Console memory", async () => {
+  const originalFetch = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (input, init) => {
+    seen.push({ input: String(input), body: JSON.parse(init.body) });
+    return Response.json({ error: "invalid_grant" }, { status: 400 });
+  };
+  try {
+    const request = () => new Request("http://console.test/api/cli-auth/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "companyos-cli", grant_type: "authorization_code", code: "c".repeat(43), code_verifier: "v".repeat(43) }),
+    });
+    assert.equal((await redeemAuthorization(request())).status, 400);
+    assert.equal((await redeemAuthorization(request())).status, 400);
+    assert.equal(seen.length, 2, "each redemption asks the host; no process-local grant exists");
+    assert.equal(new URL(seen[0].input).pathname, "/api/company/cli-auth/token");
+    assert.equal(seen[0].body.code_verifier, "v".repeat(43));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("device polling preserves host pending and slow-down codes", async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return calls === 1
+      ? Response.json({ error: "authorization_pending" }, { status: 428 })
+      : Response.json({ error: "slow_down" }, { status: 429 });
+  };
+  try {
+    const request = () => new Request("http://console.test/api/cli-auth/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "companyos-cli", grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: "d".repeat(43) }),
+    });
+    const pending = await redeemAuthorization(request());
+    assert.equal(pending.status, 428);
+    assert.equal((await pending.json()).error, "authorization_pending");
+    const slow = await redeemAuthorization(request());
+    assert.equal(slow.status, 429);
+    assert.equal((await slow.json()).error, "slow_down");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("CLI proxy checks the session before lending transport and strips unrelated headers", async () => {
@@ -170,6 +234,37 @@ test("CLI proxy refuses a token-shaped string, global broker routes and another 
     });
     assert.equal(duplicateQueryCompany.status, 403);
     assert.equal(calls.length, 1, "refused paths never receive the service bearer");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("CLI proxy rejects an undeclared oversized streamed body before transport", async () => {
+  const originalFetch = globalThis.fetch;
+  const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const token = "a".repeat(48);
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return Response.json({ authenticated: true, company_id: companyId, scopes: ["company_os:tasks"] });
+  };
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(4 * 1024 * 1024));
+      controller.enqueue(new Uint8Array(4 * 1024 * 1024 + 1));
+      controller.close();
+    },
+  });
+  try {
+    const response = await proxy(new NextRequest(`http://console.test/api/cli-proxy/api/company/companies/${companyId}/tasks`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "x-hsm-principal-company-id": companyId },
+      body,
+      duplex: "half",
+    }), { params: Promise.resolve({ path: ["api", "company", "companies", companyId, "tasks"] }) });
+    assert.equal(response.status, 413);
+    assert.equal((await response.json()).code, "cli_body_too_large");
+    assert.equal(calls, 0, "an oversized body never receives the service bearer");
   } finally {
     globalThis.fetch = originalFetch;
   }

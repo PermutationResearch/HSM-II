@@ -16,6 +16,7 @@ use super::{db_err, no_db};
 const ACCESS_HOURS: i64 = 1;
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RefreshBody {
     company_id: Uuid,
     refresh_token: String,
@@ -29,7 +30,10 @@ pub(super) fn router() -> Router<ConsoleState> {
 }
 
 fn bad_request(message: &str) -> (StatusCode, Json<Value>) {
-    (StatusCode::BAD_REQUEST, Json(json!({ "error": message })))
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({ "code":"cli_refresh_invalid", "error": message })),
+    )
 }
 
 async fn resolve_cli_principal(
@@ -51,12 +55,17 @@ async fn resolve_cli_principal(
     else {
         return Err((
             StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "invalid, expired, or revoked CLI refresh credential" })),
+            Json(
+                json!({ "code":"cli_refresh_unauthorized", "error": "invalid, expired, or revoked CLI refresh credential" }),
+            ),
         ));
     };
     let identity = sqlx::query(
         r#"SELECT agent.id, company.slug
              FROM company_principal_tokens token
+             JOIN company_cli_refresh_credentials refresh
+               ON refresh.company_id=token.company_id AND refresh.token_id=token.id
+              AND refresh.agent_id=token.principal_id
              JOIN company_agents agent
                ON agent.company_id=token.company_id
               AND agent.id=token.principal_id
@@ -77,28 +86,35 @@ async fn resolve_cli_principal(
     .ok_or_else(|| {
         (
             StatusCode::FORBIDDEN,
-            Json(json!({ "error": "credential is not an isolated Company OS CLI session" })),
+            Json(json!({ "code":"cli_refresh_wrong_type", "error": "credential is not a CLI refresh credential for an isolated Company OS session" })),
         )
     })?;
     let agent_id = identity.get::<Uuid, _>("id");
     let company_slug = identity.get::<String, _>("slug");
     let scopes = sqlx::query_scalar::<_, String>(
-        r#"SELECT action_scope FROM company_delegations
-            WHERE company_id=$1 AND grantee_kind='company_agent' AND grantee_id=$2
-              AND status='active' AND expires_at>now()
-              AND (grantor_kind<>'human_membership'
-                   OR company_human_cli_delegation_root_is_live(company_id, id))
-            ORDER BY action_scope"#,
+        r#"SELECT DISTINCT delegation.action_scope
+             FROM company_delegations delegation
+             JOIN LATERAL company_active_delegation_read(
+                 $1,$3,delegation.action_scope
+             ) effective ON effective.id=delegation.id
+            WHERE delegation.company_id=$1
+              AND delegation.grantee_kind='company_agent'
+              AND delegation.grantee_id=$2
+              AND delegation.status='active'
+            ORDER BY delegation.action_scope"#,
     )
     .bind(company_id)
     .bind(agent_id)
+    .bind(&principal)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| db_err("cli auth scopes", error))?;
     if scopes.is_empty() {
         return Err((
             StatusCode::FORBIDDEN,
-            Json(json!({ "error": "CLI session has no active delegated scopes" })),
+            Json(
+                json!({ "code":"cli_refresh_no_effective_scope", "error": "CLI session has no active delegated scopes" }),
+            ),
         ));
     }
     Ok((token_id, agent_id, principal, company_slug, scopes))
@@ -206,6 +222,13 @@ async fn refresh(
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| db_err("cli auth refresh rotation", error))?;
+    sqlx::query("SELECT company_cli_refresh_mark_rotated($1,$2,$3)")
+        .bind(body.company_id)
+        .bind(refresh_id)
+        .bind(rotated.get::<Uuid, _>("id"))
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| db_err("cli auth refresh classification", error))?;
     tx.commit()
         .await
         .map_err(|error| db_err("cli auth refresh commit", error))?;
@@ -286,6 +309,7 @@ mod tests {
         agent_id: Uuid,
         refresh_id: Uuid,
         refresh_token: String,
+        access_token: String,
         access_id: Uuid,
         owner_token_id: Uuid,
         state: ConsoleState,
@@ -353,6 +377,13 @@ mod tests {
         .fetch_one(pool)
         .await
         .expect("seed CLI refresh token");
+        sqlx::query("INSERT INTO company_cli_refresh_credentials(company_id,token_id,agent_id) VALUES($1,$2,$3)")
+            .bind(company_id)
+            .bind(refresh_id)
+            .bind(agent_id)
+            .execute(pool)
+            .await
+            .expect("classify seeded refresh token");
         let access_token = format!("hsmp_cli_access_{slug}_{}", "a".repeat(48));
         let access_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO company_principal_tokens
@@ -389,6 +420,7 @@ mod tests {
             agent_id,
             refresh_id,
             refresh_token,
+            access_token,
             access_id,
             owner_token_id,
             state: ConsoleState::new(
@@ -473,6 +505,47 @@ mod tests {
         .await
         .expect("read rotated token lineage");
         assert_eq!(rotated_from, Some(seeded.refresh_id));
+        let classified: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM company_cli_refresh_credentials WHERE company_id=$1 AND token_id=(SELECT id FROM company_principal_tokens WHERE token_hash=$2))",
+        )
+        .bind(seeded.company_id)
+        .bind(hash_principal_token(&rotated))
+        .fetch_one(&pool)
+        .await
+        .expect("read rotated refresh classification");
+        assert!(
+            classified,
+            "rotated credential must retain its refresh class"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn access_credential_cannot_status_refresh_or_revoke(pool: sqlx::PgPool) {
+        let seeded = seed_cli_session(&pool, "cli-access-not-refresh").await;
+        let request = || RefreshBody {
+            company_id: seeded.company_id,
+            refresh_token: seeded.access_token.clone(),
+        };
+        for denied in [
+            status(State(seeded.state.clone()), Json(request())).await,
+            refresh(State(seeded.state.clone()), Json(request())).await,
+            revoke(State(seeded.state.clone()), Json(request())).await,
+        ] {
+            assert_eq!(
+                denied.expect_err("access token cannot act as refresh").0,
+                StatusCode::FORBIDDEN
+            );
+        }
+        let active: String =
+            sqlx::query_scalar("SELECT status FROM company_principal_tokens WHERE id=$1")
+                .bind(seeded.refresh_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            active, "active",
+            "failed refresh attempts must not revoke the real session"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

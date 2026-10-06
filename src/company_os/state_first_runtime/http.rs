@@ -7,7 +7,7 @@ use axum::{
 use company_os_core::execution_state::StateTurnProposal;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::{types::Json as SqlxJson, PgPool};
+use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
@@ -66,7 +66,7 @@ async fn prepare_turn(
         .company_db
         .as_ref()
         .ok_or_else(crate::company_os::no_db)?;
-    authorize(pool, company_id, &headers, &admission).await?;
+    admission.require_company(company_id)?;
     let runtime_policy =
         runtime_policy_activation::active_runtime_policy_document(pool, company_id)
             .await
@@ -75,15 +75,21 @@ async fn prepare_turn(
             .unwrap_or_else(|| json!({}));
     let authoritative = authoritative_projection(pool, company_id, run_id).await?;
     let prepared = StateFirstRuntime::new(pool.clone())
-        .prepare_turn(PrepareTurnRequest {
-            company_id,
-            run_id,
-            turn_key: body.turn_key,
-            workflow_class: body.workflow_class,
-            runtime_policy,
-            authoritative,
-            observation: body.observation,
-        })
+        .prepare_turn_authorized(
+            PrepareTurnRequest {
+                company_id,
+                run_id,
+                turn_key: body.turn_key,
+                workflow_class: body.workflow_class,
+                runtime_policy,
+                authoritative,
+                observation: body.observation,
+            },
+            &HttpMutationAuthority {
+                headers: &headers,
+                admission: &admission,
+            },
+        )
         .await
         .map_err(runtime_error)?;
     Ok(Json(json!({
@@ -103,7 +109,7 @@ async fn settle_turn(
         .company_db
         .as_ref()
         .ok_or_else(crate::company_os::no_db)?;
-    authorize(pool, company_id, &headers, &admission).await?;
+    admission.require_company(company_id)?;
     let settlement = match (body.proposal, body.transcript_fallback_reason) {
         (Some(proposal), None) => TurnSettlement::Proposal {
             proposal,
@@ -123,12 +129,18 @@ async fn settle_turn(
         }
     };
     let outcome = StateFirstRuntime::new(pool.clone())
-        .settle_turn(SettleTurnRequest {
-            company_id,
-            run_id,
-            turn_key: body.turn_key,
-            settlement,
-        })
+        .settle_turn_authorized(
+            SettleTurnRequest {
+                company_id,
+                run_id,
+                turn_key: body.turn_key,
+                settlement,
+            },
+            &HttpMutationAuthority {
+                headers: &headers,
+                admission: &admission,
+            },
+        )
         .await
         .map_err(runtime_error)?;
     Ok(Json(json!({
@@ -137,34 +149,32 @@ async fn settle_turn(
     })))
 }
 
-async fn authorize(
-    pool: &PgPool,
-    company_id: Uuid,
-    headers: &HeaderMap,
-    admission: &VerifiedMutationAdmission,
-) -> Result<(), (StatusCode, Json<Value>)> {
-    admission.require_company(company_id)?;
-    let mut transaction = company_os_core::database::begin_tenant_transaction(pool, company_id)
+pub(super) struct HttpMutationAuthority<'a> {
+    headers: &'a HeaderMap,
+    admission: &'a VerifiedMutationAdmission,
+}
+
+impl HttpMutationAuthority<'_> {
+    pub(super) async fn revalidate_tx(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        company_id: Uuid,
+    ) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+        self.admission.require_company(company_id)?;
+        crate::company_os::http_api::lock_mutation_authority_tx(
+            transaction,
+            company_id,
+            SCOPE_TASKS,
+        )
+        .await?;
+        crate::company_os::http_api::revalidate_mutation_admission_tx(
+            transaction,
+            self.headers,
+            self.admission,
+            SCOPE_TASKS,
+        )
         .await
-        .map_err(|error| crate::company_os::db_err("begin execution-state admission", error))?;
-    crate::company_os::http_api::lock_mutation_authority_tx(
-        &mut transaction,
-        company_id,
-        SCOPE_TASKS,
-    )
-    .await?;
-    crate::company_os::http_api::revalidate_mutation_admission_tx(
-        &mut transaction,
-        headers,
-        admission,
-        SCOPE_TASKS,
-    )
-    .await?;
-    transaction
-        .commit()
-        .await
-        .map_err(|error| crate::company_os::db_err("commit execution-state admission", error))?;
-    Ok(())
+    }
 }
 
 async fn authoritative_projection(
@@ -237,7 +247,12 @@ async fn authoritative_projection(
 }
 
 fn runtime_error(error: StateFirstRuntimeError) -> (StatusCode, Json<Value>) {
+    let error = match error {
+        StateFirstRuntimeError::Admission(response) => return response,
+        other => other,
+    };
     let (status, code) = match &error {
+        StateFirstRuntimeError::Admission(_) => unreachable!("admission handled above"),
         StateFirstRuntimeError::InvalidPolicy(_) => {
             (StatusCode::CONFLICT, "invalid_execution_context_policy")
         }

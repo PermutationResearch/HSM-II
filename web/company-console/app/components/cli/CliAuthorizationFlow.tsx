@@ -30,11 +30,6 @@ async function timedFetch(input: string, init: RequestInit, timeoutMs: number): 
   return fetch(input, { ...init, cache: "no-store", signal: AbortSignal.timeout(timeoutMs) });
 }
 
-function localDate(iso: string | null): string {
-  const parsed = iso ? new Date(iso) : null;
-  return parsed && !Number.isNaN(parsed.getTime()) ? parsed.toLocaleDateString() : "its expiry date";
-}
-
 export default function CliAuthorizationFlow({ mode }: { mode: Mode }) {
   const query = useMemo(() => new URLSearchParams(globalThis.window?.location.search ?? ""), []);
   const [state, setState] = useState<CliStateId>("S-LOADING");
@@ -94,7 +89,7 @@ export default function CliAuthorizationFlow({ mode }: { mode: Mode }) {
     try {
       const response = await timedFetch(`/api/cli-auth/authorize?user_code=${encodeURIComponent(code)}`, {}, READ_TIMEOUT_MS);
       const body = await readJsonObjectBody(response);
-      if (!response.ok) { setState("S-REQ-INVALID"); return; }
+      if (!response.ok) { setState(response.status === 404 ? "S-REQ-INVALID" : "S-NET"); return; }
       if (body?.fixed_scope_set !== true) { setScopeMismatch(true); setState("S-REQ-INVALID"); return; }
       setState(stateForRow(selected, rows, missing));
     } catch {
@@ -112,8 +107,11 @@ export default function CliAuthorizationFlow({ mode }: { mode: Mode }) {
 
   async function authorize() {
     if (!selected) return;
-    const key = idempotencyKeys.current.get(selected.id) ?? crypto.randomUUID();
-    idempotencyKeys.current.set(selected.id, key);
+    // A lost loopback response loses its one-time code. A fresh approval intent
+    // is needed on retry; device code retries can recover the same approval.
+    const deviceAttempt = `${selected.id}:${userCode.trim().toUpperCase()}`;
+    const key = mode === "loopback" ? crypto.randomUUID() : idempotencyKeys.current.get(deviceAttempt) ?? crypto.randomUUID();
+    if (mode === "device") idempotencyKeys.current.set(deviceAttempt, key);
     setAttempts((count) => count + 1);
     setState("S-GRANTING");
     const payload = mode === "device"
@@ -142,7 +140,7 @@ export default function CliAuthorizationFlow({ mode }: { mode: Mode }) {
     const next = stateForGrantResponse(response.status, body);
     setRefusalCode(jsonString(body?.code) ?? "");
     setReference(jsonString(body?.receipt_id) ?? jsonString(body?.request_id) ?? "");
-    if (next === "S-GRANTED") {
+    if (next === "S-AUTHORIZED") {
       setGrant(body);
       setState(next);
       const redirectTo = jsonString(body?.redirect_to);
@@ -167,18 +165,18 @@ export default function CliAuthorizationFlow({ mode }: { mode: Mode }) {
   const here = `${globalThis.window?.location.pathname ?? `/cli/${mode === "device" ? "device" : "authorize"}`}${globalThis.window?.location.search ?? ""}`;
   const eligibleOthers = rows.filter((row) => row.status === "eligible" && row.id !== selected?.id);
   const copy = copyFor(state, { company, role: selected?.role ?? "", code: refusalCode, reference, lapsed, mode, attempts });
-  const showPicker = rows.length > 1 && !["S-GRANTING", "S-GRANTED", "S-LOADING"].includes(state);
-  const isError = !["S-LOADING", "S-READY", "S-GRANTING", "S-GRANTED", "S-CODE-ENTRY"].includes(state);
+  const showPicker = rows.length > 1 && !["S-GRANTING", "S-AUTHORIZED", "S-LOADING"].includes(state);
+  const isError = !["S-LOADING", "S-READY", "S-GRANTING", "S-AUTHORIZED", "S-CODE-ENTRY"].includes(state);
 
   return <main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-6 px-6 py-16">
     <p className="text-sm font-medium text-muted-foreground">Company OS CLI</p>
     <section aria-live="polite" aria-busy={state === "S-LOADING" || state === "S-GRANTING"} role={isError ? "alert" : undefined}>
       <h1 ref={headline} tabIndex={-1} className="text-3xl font-semibold outline-none">{copy.headline}</h1>
       {copy.body.map((line) => <p key={line} className="mt-3 text-muted-foreground">{line}</p>)}
-      {state === "S-READY" && displayName && <p className="mt-3 text-muted-foreground">It is recorded as granted by you ({displayName}).</p>}
+      {state === "S-READY" && displayName && <p className="mt-3 text-muted-foreground">You are signing as {displayName}.</p>}
       {state === "S-DEVICE-NOT-AUTHORIZED" && !missing && selected?.status === "pending" && <p className="mt-3 text-muted-foreground">Your access request is waiting for an owner or admin.</p>}
       {state === "S-REQ-INVALID" && scopeMismatch && <p className="mt-3 text-muted-foreground">This version of <code>companyos</code> asks for a different permission set. Update it and run <code>companyos login</code> again.</p>}
-      {state === "S-GRANTED" && <GrantedDetails grant={grant} company={company} mode={mode} />}
+      {state === "S-AUTHORIZED" && <AuthorizedDetails authorization={grant} mode={mode} />}
     </section>
 
     {showPicker && <label className="grid gap-2 text-sm font-medium">Company
@@ -214,13 +212,11 @@ export default function CliAuthorizationFlow({ mode }: { mode: Mode }) {
   </main>;
 }
 
-function GrantedDetails({ grant, company, mode }: { grant: JsonObject | null; company: string; mode: Mode }) {
-  const redirectTo = jsonString(grant?.redirect_to);
-  const replaced = grant?.replaced_previous_session === true;
+function AuthorizedDetails({ authorization, mode }: { authorization: JsonObject | null; mode: Mode }) {
+  const redirectTo = jsonString(authorization?.redirect_to);
   return <>
     <p className="mt-3 text-muted-foreground">{mode === "loopback" ? "Returning you to your terminal…" : "Go back to your terminal. It will finish signing in within a few seconds."}</p>
-    <p className="mt-3 text-muted-foreground">Session renews automatically until {localDate(jsonString(grant?.refresh_expires_at) ?? null)}. To end it, run <code>companyos logout</code>.</p>
-    {replaced && <p className="mt-3 text-muted-foreground">Your previous CLI session for {company} was signed out.</p>}
+    <p className="mt-3 text-muted-foreground">Your terminal will create its session when it redeems this authorization. To end that session, run <code>companyos logout</code>.</p>
     {mode === "loopback" && redirectTo && <a className="mt-4 inline-block rounded-lg border px-4 py-3 font-medium" href={redirectTo}>Return to terminal</a>}
   </>;
 }
@@ -242,9 +238,9 @@ function copyFor(state: CliStateId, context: CopyContext): StateCopy {
     case "S-DENIED-DEVICE": return { headline: `This device isn't authorized for ${company}`, body: ["CLI access can only be granted from a device an owner or admin has approved for this company."] };
     case "S-ROLE": return { headline: "Only owners and admins can authorize the CLI", body: [`You're a ${role || "member"} in ${company}. Ask an owner or admin to run \`companyos login\` from their own device, or to change your role.`] };
     case "S-NO-COMPANIES": return { headline: "No companies on this device yet", body: [`This device isn't authorized for any company. Accept an invitation or request access, then run \`${command}\` again.`] };
-    case "S-READY": return { headline: lapsed ? `Your CLI session ended. Authorize it again for ${company}.` : `Authorize the Company OS CLI for ${company}`, body: [`This creates a separate CLI session that acts for ${company}. It can't pass its access to anything else.`] };
-    case "S-GRANTING": return { headline: "Authorizing…", body: ["Recording the grant in Company OS."] };
-    case "S-GRANTED": return { headline: `CLI access granted for ${company}`, body: [] };
+    case "S-READY": return { headline: lapsed ? `Your CLI session ended. Authorize it again for ${company}.` : `Authorize the Company OS CLI for ${company}`, body: [`Your terminal creates a separate CLI session for ${company} when it redeems this authorization. That session cannot pass its access to anything else.`] };
+    case "S-GRANTING": return { headline: "Authorizing…", body: ["Recording this authorization in Company OS."] };
+    case "S-AUTHORIZED": return { headline: `CLI access authorized for ${company}`, body: [] };
     case "S-DENIED-ROLE": return { headline: "Your role changed. CLI access wasn't granted.", body: [`${company} no longer lists you as an owner or admin. Nothing was created.`] };
     case "S-DENIED-MEMBERSHIP": return { headline: `Your membership in ${company} isn't active`, body: ["Nothing was granted. An owner or admin can restore it."] };
     case "S-DENIED": return { headline: "Company OS didn't allow this grant", body: [`Nothing was created (code ${code || "unknown"}).`] };
@@ -256,8 +252,8 @@ function copyFor(state: CliStateId, context: CopyContext): StateCopy {
     case "S-IN-PROGRESS": return { headline: "Still finishing your earlier request", body: ["An earlier attempt from this page is still being recorded."] };
     case "S-UNKNOWN": return attempts >= 3
       ? { headline: "We couldn't confirm the result", body: [`Company OS is unreachable right now. Your terminal will time out; run \`${command}\` later.`] }
-      : { headline: "We couldn't confirm the result", body: ["Company OS didn't answer in time, so we can't tell yet whether the grant was recorded. Checking again is safe: the same request can't create a second live session."] };
+      : { headline: "We couldn't confirm the result", body: ["Company OS didn't answer in time. Try again to authorize your terminal. No CLI session is created until the terminal redeems a code."] };
     case "S-NET": return { headline: "Can't reach Company OS", body: ["Nothing has been changed. Check your connection or whether Company OS is running."] };
-    case "S-EXPIRED": return { headline: "This sign-in request timed out", body: [code === "device_code_expired" ? `A grant was recorded, but the terminal stopped waiting. Run \`${command}\` again. The unused session expires on its own.` : "Nothing was granted."] };
+    case "S-EXPIRED": return { headline: "This sign-in request timed out", body: [`The terminal did not redeem the authorization. Run \`${command}\` again.`] };
   }
 }

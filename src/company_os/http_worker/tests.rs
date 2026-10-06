@@ -3163,9 +3163,7 @@ async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corru
             "custom base task",
         )),
         memory_evidence: Some(
-            super::super::memory_arbitrator::WorkerMemoryInjectionEvidence::omitted(
-                "test_fixture",
-            ),
+            super::super::memory_arbitrator::WorkerMemoryInjectionEvidence::omitted("test_fixture"),
         ),
     };
     let expected_digest = envelope.digest().expect("digest custom envelope");

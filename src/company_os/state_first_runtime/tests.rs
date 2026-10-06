@@ -30,7 +30,7 @@ async fn company_and_run(pool: &PgPool) -> (Uuid, Uuid) {
 #[sqlx::test(migrations = "./migrations")]
 async fn prepare_turn_creates_a_replayable_shadow_head(pool: PgPool) {
     let (company_id, run_id) = company_and_run(&pool).await;
-    let prepared = StateFirstRuntime::new(pool)
+    let prepared = StateFirstRuntime::new(pool.clone())
         .prepare_turn(PrepareTurnRequest {
             company_id,
             run_id,
@@ -60,6 +60,15 @@ async fn prepare_turn_creates_a_replayable_shadow_head(pool: PgPool) {
         prepared.model_context.as_ref().unwrap()["authoritative"]["task"]["status"],
         "in_progress"
     );
+    let receipt_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='execution_state_turn_prepared' AND subject_id=$2",
+    )
+    .bind(company_id)
+    .bind(run_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("prepare receipt count");
+    assert_eq!(receipt_count, 1);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -151,6 +160,18 @@ async fn settle_turn_atomically_advances_the_head_and_replays_exactly(pool: PgPo
     .await
     .expect("transition count");
     assert_eq!(transition_count, 1);
+    let receipt_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='execution_state_turn_settled' AND subject_id=$2",
+    )
+    .bind(company_id)
+    .bind(run_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("settlement receipt count");
+    assert_eq!(
+        receipt_count, 1,
+        "exact replay must not append another receipt"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

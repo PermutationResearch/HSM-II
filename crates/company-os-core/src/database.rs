@@ -10,6 +10,7 @@ use uuid::Uuid;
 const RUNTIME_URL: &str = "HSM_COMPANY_OS_DATABASE_URL";
 const MIGRATION_URL: &str = "HSM_COMPANY_OS_MIGRATION_DATABASE_URL";
 const EXECUTOR_URL: &str = "HSM_COMPANY_OS_EXECUTOR_DATABASE_URL";
+const HUMAN_EXCHANGE_URL: &str = "HSM_COMPANY_OS_HUMAN_EXCHANGE_DATABASE_URL";
 const RECONCILIATION_URL: &str = "HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL";
 const READ_ONLY_URL: &str = "HSM_COMPANY_OS_READ_ONLY_DATABASE_URL";
 
@@ -23,6 +24,7 @@ const READ_ONLY_URL: &str = "HSM_COMPANY_OS_READ_ONLY_DATABASE_URL";
 pub struct CompanyDatabasePools {
     pub runtime: PgPool,
     pub executor: PgPool,
+    pub human_exchange: PgPool,
     pub reconciliation: PgPool,
     pub read_only: PgPool,
 }
@@ -34,9 +36,15 @@ pub struct CompanyDatabasePools {
 /// lane set is a configuration error for the runtime, but for a side process it
 /// simply means this environment is not a ledger.
 pub fn all_lane_urls_configured() -> bool {
-    [RUNTIME_URL, EXECUTOR_URL, RECONCILIATION_URL, READ_ONLY_URL]
-        .iter()
-        .all(|name| configured_url(name).is_some())
+    [
+        RUNTIME_URL,
+        EXECUTOR_URL,
+        HUMAN_EXCHANGE_URL,
+        RECONCILIATION_URL,
+        READ_ONLY_URL,
+    ]
+    .iter()
+    .all(|name| configured_url(name).is_some())
 }
 
 /// Connect the Company OS ledger and run migrations when configured.
@@ -150,6 +158,7 @@ async fn connect_optional_pools_with_migrations(
 
     let migration_url = configured_url(MIGRATION_URL);
     let executor_url = configured_url(EXECUTOR_URL);
+    let human_exchange_url = configured_url(HUMAN_EXCHANGE_URL);
     let reconciliation_url = configured_url(RECONCILIATION_URL);
     let read_only_url = configured_url(READ_ONLY_URL);
 
@@ -159,6 +168,7 @@ async fn connect_optional_pools_with_migrations(
     );
     for (name, value) in [
         (EXECUTOR_URL, executor_url.as_ref()),
+        (HUMAN_EXCHANGE_URL, human_exchange_url.as_ref()),
         (RECONCILIATION_URL, reconciliation_url.as_ref()),
         (READ_ONLY_URL, read_only_url.as_ref()),
     ] {
@@ -214,6 +224,16 @@ async fn connect_optional_pools_with_migrations(
         false,
     )
     .await?;
+    let human_exchange = connect_role_url(
+        HUMAN_EXCHANGE_URL,
+        human_exchange_url
+            .as_deref()
+            .expect("human exchange URL checked before connecting"),
+        max_connections("HSM_COMPANY_OS_HUMAN_EXCHANGE_DB_MAX_CONNECTIONS", 4),
+        "hsm_company_human_exchange",
+        false,
+    )
+    .await?;
     let reconciliation = connect_role_url(
         RECONCILIATION_URL,
         reconciliation_url
@@ -238,6 +258,7 @@ async fn connect_optional_pools_with_migrations(
     let principals = [
         connected_session_user(&runtime).await?,
         connected_session_user(&executor).await?,
+        connected_session_user(&human_exchange).await?,
         connected_session_user(&reconciliation).await?,
         connected_session_user(&read_only).await?,
     ];
@@ -254,6 +275,7 @@ async fn connect_optional_pools_with_migrations(
     Ok(Some(CompanyDatabasePools {
         runtime,
         executor,
+        human_exchange,
         reconciliation,
         read_only,
     }))
@@ -368,6 +390,7 @@ fn session_timeouts(capability_role: &str) -> (&'static str, &'static str) {
     match capability_role {
         "hsm_company_runtime" => ("60s", "60s"),
         "hsm_company_executor" => ("120s", "60s"),
+        "hsm_company_human_exchange" => ("60s", "60s"),
         "hsm_company_reconciler" => ("300s", "120s"),
         "hsm_company_readonly" => ("0", "120s"),
         _ => ("0", "0"),
@@ -605,6 +628,7 @@ async fn validate_and_assume_capability(
         "hsm_company_migration_owner" => "SET ROLE hsm_company_migration_owner",
         "hsm_company_runtime" => "SET ROLE hsm_company_runtime",
         "hsm_company_executor" => "SET ROLE hsm_company_executor",
+        "hsm_company_human_exchange" => "SET ROLE hsm_company_human_exchange",
         "hsm_company_reconciler" => "SET ROLE hsm_company_reconciler",
         "hsm_company_readonly" => "SET ROLE hsm_company_readonly",
         _ => {
@@ -788,6 +812,10 @@ mod session_timeout_tests {
     fn backstop_values_hold_their_constraints() {
         assert_eq!(session_timeouts("hsm_company_runtime"), ("60s", "60s"));
         assert_eq!(session_timeouts("hsm_company_executor"), ("120s", "60s"));
+        assert_eq!(
+            session_timeouts("hsm_company_human_exchange"),
+            ("60s", "60s")
+        );
         assert_eq!(session_timeouts("hsm_company_reconciler"), ("300s", "120s"));
         assert_eq!(session_timeouts("hsm_company_readonly"), ("0", "120s"));
         assert_eq!(
@@ -798,6 +826,7 @@ mod session_timeout_tests {
         for role in [
             "hsm_company_runtime",
             "hsm_company_executor",
+            "hsm_company_human_exchange",
             "hsm_company_reconciler",
             "hsm_company_readonly",
         ] {

@@ -4,7 +4,7 @@
 // Enumerates every table in the public schema that is company-scoped (has a
 // `company_id` column) or carries a row-level-security policy, and records the
 // exact database-enforced posture for each: RLS enabled, RLS forced, the
-// policies with their predicates, the owner, and the grants held by the five
+// policies with their predicates, the owner, and the grants held by the six
 // database authority lanes. The inventory is bound to the migration head it was
 // generated from and refuses to run when the database head and the repository
 // head disagree, so it can never describe a schema the tree does not contain.
@@ -32,6 +32,7 @@ export const INVENTORY_PATH = "config/company-os-tenant-isolation-inventory.v1.j
 export const TENANT_CONTEXT_FUNCTION = "public.app_current_company_id";
 export const LANE_ROLES = [
   "hsm_company_runtime",
+  "hsm_company_human_exchange",
   "hsm_company_executor",
   "hsm_company_reconciler",
   "hsm_company_readonly",

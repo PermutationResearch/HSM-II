@@ -1145,3 +1145,30 @@ the installed empty, typing and multiline states alongside the Home reference.
 - **Verification:** run `node scripts/agent-research-eval.mjs --root . --backend rg
   --gate` and review the saved ablation answers beside
   `reviewed-summary.json`; do not use raw regex passes as the final verdict.
+
+## 2026-10-01 — An auth code is an intent, not an issued session
+
+- **Evidence:** the Console CLI broker held live access and refresh credentials
+  in process-local Maps before the browser or device code was redeemed. The
+  dedicated database role migration also inherited a default read-only grant
+  on the new code table until the live schema inventory exposed it.
+- **Guardrail:** persist bounded, hashed authorization intents in the host;
+  mint credentials only while consuming an approved intent under a row lock.
+  After every new authority table, inspect actual role grants from a fresh
+  migrated database and state separately which runtime tests were run.
+- **Verification:** run the CLI authorization integration tests against a
+  disposable migrated Postgres, then regenerate and check the tenant inventory
+  and adversarial probe at that migration head.
+
+## 2026-10-01 — Email proof must bind the device, and delivery must be explicit
+
+- **Evidence:** a new email session needed host validation before the Console
+  could lend its transport credential. The original Console key store had one
+  `primary` slot, so a second account would replace the first account's device
+  key. The proposed third-party email sender was not authorized.
+- **Guardrail:** keep delivery disabled until its destination is approved;
+  issue device grants only after a one-time host verification, for active
+  memberships, with receipts. Resolve local signing keys by device ID and
+  revoke the host session before reporting browser sign-out success.
+- **Verification:** run the focused email sign-in and device-key-store Console
+  tests, then the SQLx sign-in tests against a disposable migrated Postgres.

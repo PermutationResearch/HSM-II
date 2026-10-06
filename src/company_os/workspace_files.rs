@@ -37,6 +37,34 @@ const WORKSPACE_MUTATION_LEASE_TTL_SECONDS: i64 = 15 * 60;
 const WORKSPACE_MUTATION_SUBJECT: &str = "workspace_path";
 type WorkspaceApiError = (StatusCode, Json<Value>);
 
+fn is_recursive_projection_path(path: &str) -> bool {
+    if matches!(
+        path,
+        ".recursive/STATE.md"
+            | ".recursive/DECISIONS.md"
+            | ".recursive/RECURSIVE.md"
+            | ".recursive/memory/README.md"
+    ) {
+        return true;
+    }
+    let Some(tail) = path.strip_prefix(".recursive/run/") else {
+        return false;
+    };
+    let Some((id, file)) = tail.split_once('/') else {
+        return false;
+    };
+    Uuid::parse_str(id).is_ok()
+        && matches!(
+            file,
+            "00-requirements.md"
+                | "01-as-is.md"
+                | "02-to-be.md"
+                | "03-implementation-summary.md"
+                | "04-test-summary.md"
+                | "05-manual-qa.md"
+        )
+}
+
 async fn authorize_workspace_mutation_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -87,6 +115,16 @@ async fn start_workspace_mutation_tx(
     operation: &str,
     path_hint: &str,
 ) -> Result<WorkspaceMutationAuthority, (StatusCode, Json<Value>)> {
+    let normalized = path_hint.trim().replace('\\', "/");
+    if normalized == ".recursive" || normalized.starts_with(".recursive/") {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "code":"host_run_projection_read_only",
+                "error":"recursive run documents are projected by the Company host",
+            })),
+        ));
+    }
     let (actor, governance) = authorize_workspace_mutation_tx(tx, company_id, headers).await?;
     let subject_id = redact_secret_text(path_hint.trim());
     let origin = if governance.get("auth_mode").and_then(Value::as_str) == Some("principal_token") {
@@ -852,6 +890,29 @@ async fn get_workspace_file_raw(
             Json(json!({ "error": "query parameter path is required" })),
         ));
     }
+    if is_recursive_projection_path(&q.path) {
+        let content =
+            super::recursive_run_projection::recursive_file_projection(pool, company_id, &q.path)
+                .await
+                .map_err(workspace_db_err)?
+                .ok_or_else(|| {
+                    (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({"error":"recursive run document not found"})),
+                    )
+                })?;
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::from(content))
+            .map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":error.to_string()})),
+                )
+            });
+    }
     let home = resolve_company_home(pool, company_id).await?;
     let home_canon = canonical_home(&home).map_err(|e| {
         (
@@ -917,6 +978,21 @@ async fn get_workspace_file(
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "query parameter path is required" })),
+        ));
+    }
+    if is_recursive_projection_path(&q.path) {
+        let content =
+            super::recursive_run_projection::recursive_file_projection(pool, company_id, &q.path)
+                .await
+                .map_err(workspace_db_err)?
+                .ok_or_else(|| {
+                    (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({"error":"recursive run document not found"})),
+                    )
+                })?;
+        return Ok(Json(
+            json!({"path":q.path,"encoding":"utf-8","content":content}),
         ));
     }
     let home_cell = fetch_hsmii_home_cell(pool, company_id).await.map_err(|e| {
@@ -1959,6 +2035,84 @@ mod governance_tests {
         hash_principal_token, known_scopes, PRINCIPAL_TOKEN_HEADER,
     };
     use super::*;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn recursive_documents_follow_committed_run_and_ignore_workspace_files(pool: PgPool) {
+        let home = tempfile::tempdir().expect("workspace root");
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name,hsmii_home) VALUES($1,'Recursive projection',$2) RETURNING id",
+        )
+        .bind(format!("recursive-projection-{}", Uuid::new_v4()))
+        .bind(home.path().to_string_lossy().as_ref())
+        .fetch_one(&pool)
+        .await
+        .expect("company");
+        let run_id = Uuid::new_v4();
+        let path = format!(".recursive/run/{run_id}/00-requirements.md");
+        sqlx::query("INSERT INTO agent_runs(id,company_id,external_system,status,meta) VALUES($1,$2,'worker-dispatch','running',$3)")
+            .bind(run_id)
+            .bind(company_id)
+            .bind(SqlxJson(json!({
+                "recursive_run_path": format!(".recursive/run/{run_id}"),
+                "recursive_requirements_path": path,
+                "recursive_request": {"persona":"builder","skill":"ship","user_prompt":"committed instruction"}
+            })))
+            .execute(&pool)
+            .await
+            .expect("committed run");
+        let physical = home.path().join(&path);
+        std::fs::create_dir_all(physical.parent().expect("parent")).expect("parent dir");
+        std::fs::write(&physical, "stale console file").expect("stale legacy file");
+        let state = ConsoleState::new(home.path().to_path_buf(), Some(pool.clone()));
+        let document = get_workspace_file(
+            State(state.clone()),
+            PathParam(company_id),
+            Query(FileQuery { path: path.clone() }),
+        )
+        .await
+        .expect("projected requirements");
+        assert!(document.0["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("committed instruction"));
+        assert!(!document.0["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("stale console file"));
+        sqlx::query("UPDATE agent_runs SET status='success',summary='ledger result' WHERE id=$1")
+            .bind(run_id)
+            .execute(&pool)
+            .await
+            .expect("run settlement");
+        let summary = get_workspace_file(
+            State(state.clone()),
+            PathParam(company_id),
+            Query(FileQuery {
+                path: format!(".recursive/run/{run_id}/03-implementation-summary.md"),
+            }),
+        )
+        .await
+        .expect("projected settlement");
+        assert!(summary.0["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("ledger result"));
+        let other_company: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,'Other tenant') RETURNING id",
+        )
+        .bind(format!("recursive-other-{}", Uuid::new_v4()))
+        .fetch_one(&pool)
+        .await
+        .expect("other company");
+        let cross_tenant = get_workspace_file(
+            State(state),
+            PathParam(other_company),
+            Query(FileQuery { path }),
+        )
+        .await
+        .expect_err("another tenant cannot read the run document");
+        assert_eq!(cross_tenant.0, StatusCode::NOT_FOUND);
+    }
 
     #[test]
     fn active_workspace_documents_are_forced_to_download_as_inert_content() {

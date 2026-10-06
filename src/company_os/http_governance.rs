@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::no_db;
+use super::policy_rules::PolicyRuleRow;
 use super::work_package_governance::{
     governance_context_tx, redact_value, resolve_admin_principal_tx, with_governance, SCOPE_POLICY,
 };
@@ -46,19 +47,6 @@ pub(crate) struct GovRow {
     /// (caller-posted). Surfaced so operators can tell receipts from claims.
     origin: String,
     created_at: String,
-}
-
-#[derive(sqlx::FromRow, Serialize)]
-struct PolicyRuleRow {
-    id: Uuid,
-    company_id: Uuid,
-    action_type: String,
-    risk_level: String,
-    amount_min: Option<f64>,
-    amount_max: Option<f64>,
-    decision_mode: String,
-    created_at: String,
-    updated_at: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -467,51 +455,19 @@ async fn evaluate_policy(
         ));
     };
 
-    let matched = sqlx::query_as::<_, PolicyRuleRow>(
-        r#"SELECT id, company_id, action_type, risk_level,
-                  amount_min::float8 as amount_min, amount_max::float8 as amount_max,
-                  decision_mode, created_at::text, updated_at::text
-           FROM policy_rules
-           WHERE company_id = $1
-             AND action_type = $2
-             AND risk_level = $3
-             AND ($4::float8 IS NULL OR amount_min IS NULL OR amount_min <= $4::float8)
-             AND ($4::float8 IS NULL OR amount_max IS NULL OR amount_max >= $4::float8)
-           ORDER BY
-             CASE decision_mode
-               WHEN 'blocked' THEN 0
-               WHEN 'admin_required' THEN 1
-               ELSE 2
-             END,
-             amount_min DESC NULLS LAST,
-             created_at
-           LIMIT 1"#,
-    )
-    .bind(company_id)
-    .bind(action.clone())
-    .bind(risk)
-    .bind(body.amount)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-
-    if let Some(rule) = matched {
-        return Ok(Json(json!({
-            "decision_mode": rule.decision_mode,
-            "matched_rule": rule,
-            "reason": "matched_company_rule"
-        })));
-    }
+    let evaluation = super::policy_rules::evaluate(pool, company_id, &action, risk, body.amount)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
 
     Ok(Json(json!({
-        "decision_mode": "admin_required",
-        "matched_rule": Value::Null,
-        "reason": "no_matching_rule_default_admin_required",
+        "decision_mode": evaluation.decision_mode,
+        "matched_rule": evaluation.matched_rule,
+        "reason": evaluation.reason,
         "action_type": action,
         "risk_level": risk,
     })))

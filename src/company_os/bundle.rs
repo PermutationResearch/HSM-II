@@ -599,7 +599,8 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<(Uuid, V
                 // a genuine rejection still rolls back this whole transaction.
                 memory_candidate_ids.push(
                     super::memory_arbitrator::retain_memory_candidate_tx(&mut tx, &denial)
-                        .await.context("retain imported memory candidate")?,
+                        .await
+                        .context("retain imported memory candidate")?,
                 );
             }
         }

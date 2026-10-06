@@ -15,11 +15,12 @@ The runtime must never be a member of the migration-owner role.
 |---|---|---|---|
 | `hsm_company_migration_owner` | `HSM_COMPANY_OS_MIGRATION_DATABASE_URL` | Forward migrations, object ownership, audited restore/repair | Live request handling |
 | `hsm_company_runtime` | `HSM_COMPANY_OS_DATABASE_URL` | Ordinary Company OS CRUD, append-only governance/run writes, constrained task transitions/deletion, and constrained correlation/outbox preparation | Raw correlation, outbox, break-glass, or terminal-receipt DML; terminal task fabrication/deletion; governance/run mutation or deletion; trigger disable |
+| `hsm_company_human_exchange` | `HSM_COMPANY_OS_HUMAN_EXCHANGE_DATABASE_URL` | Device-signed principal exchange and CLI authorization: verify the device and membership, record a short-lived code intent, issue credentials only on locked one-time redemption, and append receipts | General human-access mutations, runtime CRUD, executor/reconciler operations, migration and DDL authority |
 | `hsm_company_executor` | `HSM_COMPANY_OS_EXECUTOR_DATABASE_URL` | Constrained begin/settle procedures over an existing prepared operation | Raw task, governance, outbox, run, correlation, break-glass, or receipt DML |
 | `hsm_company_reconciler` | `HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL` | Definitive ambiguous settlement and token-revalidated break-glass procedures | Raw task, governance, evidence, token, or receipt DML |
 | `hsm_company_readonly` | `HSM_COMPANY_OS_READ_ONLY_DATABASE_URL` | Company-scoped reads and receipt-chain verification | All DML and DDL |
 
-Startup rejects missing executor, reconciliation, or read-only URLs, shared
+Startup rejects missing human-exchange, executor, reconciliation, or read-only URLs, shared
 runtime credentials, and auto-migration without a separate migration URL in
 every environment. There is no single-URL compatibility mode: a runtime
 connection cannot execute executor/reconciler-only procedures, so cloning it
@@ -44,17 +45,20 @@ memberships instead of blindly recreating roles:
 ```sql
 CREATE ROLE hsm_company_migration_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_company_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE hsm_company_human_exchange NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_company_executor NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_company_reconciler NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_company_readonly NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 
 CREATE ROLE company_migration_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '<secret>';
 CREATE ROLE company_runtime_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '<secret>';
+CREATE ROLE company_human_exchange_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '<secret>';
 CREATE ROLE company_executor_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '<secret>';
 CREATE ROLE company_reconciler_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '<secret>';
 CREATE ROLE company_readonly_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '<secret>';
 GRANT hsm_company_migration_owner TO company_migration_login WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_runtime TO company_runtime_login WITH INHERIT FALSE, SET TRUE;
+GRANT hsm_company_human_exchange TO company_human_exchange_login WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_executor TO company_executor_login WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_reconciler TO company_reconciler_login WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_readonly TO company_readonly_login WITH INHERIT FALSE, SET TRUE;
@@ -85,7 +89,7 @@ CREATE EXTENSION IF NOT EXISTS vector;
 For an isolated proof or release lane on a cluster that already has the
 capability roles, `scripts/company-os-release-lane-provision.sh` applies this
 contract idempotently from the same inputs that
-`config/company-os-isolated-release-lane.env` consumes: it creates the five
+`config/company-os-isolated-release-lane.env` consumes: it creates the six
 `company_release_*_login` principals with exactly one capability each, creates
 the lane database owned by `hsm_company_migration_owner`, creates `pgcrypto`
 and `vector` as the administrator (the NOSUPERUSER migration lane cannot), and
@@ -105,12 +109,21 @@ public object. Dedicated `company_vcs_*` ownership remains with
 
 ## Tenant context and constrained APIs
 
-The four live database LOGINs are global service principals, not per-tenant
+The five live database LOGINs are global service principals, not per-tenant
 identities. HTTP principal-token authentication and explicit `company_id`
 checks authorize a request. The signed SQL context prevents accidental
 cross-tenant mixing after the application has selected a tenant; it is not a
 tenant-authorization mechanism and a global service principal can request a
 context for any existing tenant.
+
+CLI authorization uses `company_cli_authorization_intents` as its durable code
+state. The device-signed owner/admin approval records an intent and receipt;
+the code holder redeems it once under a row lock. Redemption rechecks the live
+device authorization inside `company_human_cli_session_issue`, creates the
+isolated worker and hashed tokens, writes the grant receipt, and consumes the
+intent in one transaction. The runtime role has no EXECUTE grant on that
+issuer, and the read-only role has no SELECT grant on code hashes. Raw access
+and refresh tokens exist only in the redemption response.
 
 RLS is enabled for the protected direct and indirect authority-evidence
 tables. Ordinary Company OS CRUD tables retain explicit `company_id`
@@ -277,7 +290,7 @@ repository test-suite claim.
 
 1. Take a logical backup with `scripts/company_os_backup.sh` using the existing
    migration credential and record its checksum outside the database.
-2. Provision and validate all five Company OS capability roles, the four live
+2. Provision and validate all six Company OS capability roles, the five live
    LOGIN principals, the distinct migration LOGIN, the required VCS roles and
    broker LOGIN, schema grants, and the `vector` extension. Do this before any
    migration is attempted.
@@ -286,10 +299,11 @@ repository test-suite claim.
    confirm that non-VCS public objects formerly owned by the migration LOGIN
    were transferred to `hsm_company_migration_owner` and that the LOGIN owns
    none afterward.
-4. Start the application with `HSM_COMPANY_OS_AUTO_MIGRATE=0` and all four live
+4. Start the application with `HSM_COMPANY_OS_AUTO_MIGRATE=0` and all five live
    lane URLs.
-5. Exercise one non-terminal write, one trusted settlement, one reconciliation,
-   and one read-only query. Verify the receipt chain and export its head.
+5. Exercise one non-terminal write, one device-signed principal exchange, one
+   trusted settlement, one reconciliation, and one read-only query. Verify the
+   receipt chain and export its head.
 6. Revoke the previous shared login and retain it only in the audited recovery
    vault if rollback policy requires it.
 
@@ -306,11 +320,11 @@ binary that produced that schema. Stop the new binary, restore the pre-rollout
 backup into the fresh cluster, verify that the new constrained procedures are
 absent, and boot the previous binary against its former shared database LOGIN.
 Do not point either binary at a partially migrated primary, and do not expect a
-pre-rollout schema to support the new four-lane procedures.
+pre-rollout schema to support the new role-separated procedures.
 
 Post-rollout disaster recovery is a separate proof. Restore a clean
 post-migration backup into another fresh cluster, boot the current binary with
-four distinct real LOGIN lane credentials, exercise authenticated read-only,
+five distinct real LOGIN lane credentials, exercise authenticated human exchange, read-only,
 executor settlement/replay, and reconciler break-glass/replay HTTP paths, and
 require every receipt chain plus the external head comparison to pass before
 promotion. A deliberately tampered copy is a negative test only: detection

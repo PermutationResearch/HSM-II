@@ -99,19 +99,19 @@ else
   fail "console did not answer on $CONSOLE"
 fi
 
-# 6 — Five distinct LOGIN principals. Startup validates this, but assert it here
+# 6 — Six distinct LOGIN principals. Startup validates this, but assert it here
 # too: a single shared credential is the failure this whole layout prevents.
 if command -v docker >/dev/null 2>&1; then
   lane_count="$(docker compose \
     --project-directory "$INSTALL_DIR" \
     -f "$INSTALL_DIR/docker-compose.company-os.yml" \
     exec -T postgres psql -U "$(env_value COMPANY_OS_SUPERUSER)" -d "$(env_value COMPANY_OS_DATABASE)" -tAc \
-    "SELECT count(*) FROM pg_roles WHERE rolcanlogin AND NOT rolinherit AND rolname IN ('company_migration_login','company_runtime_login','company_executor_login','company_reconciler_login','company_readonly_login')" \
+    "SELECT count(*) FROM pg_roles WHERE rolcanlogin AND NOT rolinherit AND rolname IN ('company_migration_login','company_runtime_login','company_executor_login','company_reconciler_login','company_readonly_login','company_human_exchange_login')" \
     2>/dev/null | tr -d '[:space:]')"
-  if [[ "$lane_count" == "5" ]]; then
-    pass "five NOINHERIT lane principals provisioned"
+  if [[ "$lane_count" == "6" ]]; then
+    pass "six NOINHERIT lane principals provisioned"
   else
-    fail "expected 5 NOINHERIT lane principals, found '${lane_count:-none}'"
+    fail "expected 6 NOINHERIT lane principals, found '${lane_count:-none}'"
   fi
 fi
 

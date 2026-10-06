@@ -22,6 +22,9 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+mod cli_authorization;
+mod email_signin;
+
 use super::work_package_governance::{
     hash_principal_token, mint_principal_token, verify_principal_token_tx,
 };
@@ -86,12 +89,6 @@ struct InvitationCreateBody {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct CliGrantBody {
-    idempotency_key: Uuid,
-}
-
-#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProxyRefusalBody {
     code: String,
@@ -138,7 +135,15 @@ pub(super) fn router() -> Router<ConsoleState> {
         )
         .route(
             "/api/company/companies/:company_id/human-access/cli-grants",
-            post(issue_cli_grant),
+            post(cli_authorization::approve_cli_grant),
+        )
+        .route(
+            "/api/company/cli-auth/device",
+            post(cli_authorization::create_device_code).get(cli_authorization::device_code_scopes),
+        )
+        .route(
+            "/api/company/cli-auth/token",
+            post(cli_authorization::redeem_cli_code),
         )
         .route(
             "/api/company/companies/:company_id/human-access/proxy-refusals",
@@ -156,6 +161,7 @@ pub(super) fn router() -> Router<ConsoleState> {
             "/api/company/companies/:company_id/human-access/requests/:request_id/decision",
             post(decide_access_request),
         )
+        .merge(email_signin::router())
 }
 
 fn error(
@@ -544,8 +550,15 @@ async fn exchange_principal(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    let Some(ref exchange_pool) = st.company_db_human_exchange else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "human_exchange_unavailable",
+            "Human device sign-in is not available on this Company OS host",
+        ));
+    };
     let path = format!("/api/company/companies/{company_id}/human-access/principal-exchange");
-    let mut tx = pool
+    let mut tx = exchange_pool
         .begin()
         .await
         .map_err(|db| db_err("human access exchange begin", db))?;
@@ -579,6 +592,11 @@ async fn exchange_principal(
             "Request access to use this company on this device",
         )
     })?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|db| db_err("human access exchange tenant context", db))?;
     let credential = mint_principal_token();
     let issued = sqlx::query(
         "SELECT id,expires_at,principal,role FROM company_human_principal_token_issue($1,$2,$3,$4)",
@@ -617,10 +635,6 @@ async fn exchange_principal(
         "expires_at": issued.get::<Option<String>,_>("expires_at"),
         "credential": credential,
     })))
-}
-
-fn cli_grant_proof_body(idempotency_key: &str) -> String {
-    canonical_proof_body("hsm.company_os.cli_grant.v2", &[idempotency_key])
 }
 
 /// Stable `grant_failed` refusal. The database error is logged under a request
@@ -666,205 +680,6 @@ fn cli_grant_issue_error(db: sqlx::Error) -> (StatusCode, Json<Value>) {
         ),
         _ => cli_grant_failed("issue", db),
     }
-}
-
-/// Issue an isolated Company OS CLI session for a device-authorized
-/// owner/admin human. The device signature is the credential. One database
-/// routine (`company_human_cli_session_issue`) revokes the membership's
-/// previous CLI session, creates the worker, grants the fixed CLI scopes, and
-/// issues access/refresh credentials; one receipt attributes it to the human
-/// membership. This is the only path by which a human becomes a root grantor,
-/// and only to the worker it creates here.
-async fn issue_cli_grant(
-    State(st): State<ConsoleState>,
-    Path(company_id): Path<Uuid>,
-    headers: HeaderMap,
-    raw_body: axum::body::Bytes,
-) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
-    let Some(ref pool) = st.company_db else {
-        return Err(error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "cli_grants_unavailable",
-            "CLI authorization is not available on this Company OS host",
-        ));
-    };
-    let parsed: Value = serde_json::from_slice(&raw_body).map_err(|_| {
-        error(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "A JSON body with idempotencyKey is required",
-        )
-    })?;
-    if parsed.get("scopes").is_some() {
-        return Err(error(
-            StatusCode::BAD_REQUEST,
-            "cli_scopes_not_accepted",
-            "Company OS CLI sessions always receive the fixed CLI scopes",
-        ));
-    }
-    let body: CliGrantBody = serde_json::from_value(parsed).map_err(|_| {
-        error(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "A JSON body with idempotencyKey is required",
-        )
-    })?;
-    verify_company(pool, company_id).await?;
-    let idempotency_key = body.idempotency_key.to_string();
-    let path = format!("/api/company/companies/{company_id}/human-access/cli-grants");
-    let proof_body = cli_grant_proof_body(&idempotency_key);
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|db| cli_grant_failed("begin", db))?;
-    let device = verify_device_request_tx(
-        &mut tx,
-        &headers,
-        "POST",
-        &path,
-        &body_digest(proof_body.as_bytes()),
-    )
-    .await?;
-    let authorization = sqlx::query(
-        r#"SELECT device_authorization.id, membership.role, membership.status AS membership_status,
-                  identity.status AS identity_status
-             FROM company_device_authorizations device_authorization
-             JOIN company_human_memberships membership
-               ON membership.id=device_authorization.membership_id
-              AND membership.company_id=device_authorization.company_id
-             JOIN human_identities identity ON identity.id=membership.human_identity_id
-            WHERE device_authorization.company_id=$1 AND device_authorization.device_id=$2
-              AND membership.human_identity_id=$3
-              AND device_authorization.status='active'
-              AND (device_authorization.expires_at IS NULL OR device_authorization.expires_at>clock_timestamp())
-            FOR UPDATE OF device_authorization,membership,identity"#,
-    )
-    .bind(company_id)
-    .bind(device.device_id)
-    .bind(device.human_identity_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|db| cli_grant_failed("authorization", db))?
-    .ok_or_else(|| {
-        error(
-            StatusCode::FORBIDDEN,
-            "device_not_authorized",
-            "Request access to use this company on this device",
-        )
-    })?;
-    let authorization_id = authorization.get::<Uuid, _>("id");
-    let role = authorization.get::<String, _>("role");
-    if authorization.get::<String, _>("membership_status") != "active"
-        || authorization.get::<String, _>("identity_status") != "active"
-    {
-        return Err(error(
-            StatusCode::FORBIDDEN,
-            "membership_inactive",
-            "Your membership in this company is not active",
-        ));
-    }
-    if !matches!(role.as_str(), "owner" | "admin") {
-        return Err(error(
-            StatusCode::FORBIDDEN,
-            "not_owner_admin",
-            "Only a company owner or administrator can authorize Company OS CLI access",
-        ));
-    }
-    sqlx::query("SELECT company_set_tenant_context($1)")
-        .bind(company_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|db| cli_grant_failed("tenant context", db))?;
-
-    let agent_name = format!(
-        "companyos-cli-{}",
-        &Uuid::new_v4().simple().to_string()[..20]
-    );
-    let access_token = mint_principal_token();
-    let refresh_token = mint_principal_token();
-    let issued = sqlx::query("SELECT * FROM company_human_cli_session_issue($1,$2,$3,$4,$5,$6)")
-        .bind(company_id)
-        .bind(authorization_id)
-        .bind(&agent_name)
-        .bind(body.idempotency_key)
-        .bind(hash_principal_token(&access_token))
-        .bind(hash_principal_token(&refresh_token))
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(cli_grant_issue_error)?;
-    let grantor = issued.get::<String, _>("grantor");
-    let agent_id = issued.get::<Uuid, _>("agent_id");
-    let scopes = issued.get::<Vec<String>, _>("scopes");
-    let delegation_ids = issued.get::<Vec<Uuid>, _>("delegation_ids");
-    let access_token_id = issued.get::<Uuid, _>("access_token_id");
-    let refresh_token_id = issued.get::<Uuid, _>("refresh_token_id");
-    let refresh_expires_at = issued.get::<Option<String>, _>("refresh_expires_at");
-    let company_slug = issued.get::<String, _>("company_slug");
-    let replaced_sessions = issued.get::<i32, _>("replaced_sessions");
-    let replayed = issued.get::<bool, _>("replayed");
-    let original_receipt_id: Option<Uuid> = if replayed {
-        sqlx::query_scalar(
-            r#"SELECT id FROM governance_events
-                WHERE company_id=$1 AND action='human_cli_session_granted' AND actor=$2
-                  AND payload->>'idempotency_key'=$3
-                ORDER BY created_at, id LIMIT 1"#,
-        )
-        .bind(company_id)
-        .bind(&grantor)
-        .bind(&idempotency_key)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|db| cli_grant_failed("original receipt", db))?
-    } else {
-        None
-    };
-    let receipt_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin) VALUES($1,$2,'human_cli_session_granted','company_agent',$3,$4,'system') RETURNING id",
-    )
-    .bind(company_id)
-    .bind(&grantor)
-    .bind(agent_id.to_string())
-    .bind(sqlx::types::Json(json!({
-        "device_id": device.device_id,
-        "human_identity_id": device.human_identity_id,
-        "device_authorization_id": authorization_id,
-        "membership_role": role,
-        "principal": agent_name,
-        "scopes": scopes,
-        "delegation_ids": delegation_ids,
-        "access_token_id": access_token_id,
-        "refresh_token_id": refresh_token_id,
-        "refresh_expires_at": refresh_expires_at,
-        "idempotency_key": idempotency_key,
-        "replayed": replayed,
-        "replay_of": original_receipt_id,
-        "replaced_sessions": replaced_sessions,
-    })))
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|db| cli_grant_failed("receipt", db))?;
-    tx.commit()
-        .await
-        .map_err(|db| cli_grant_failed("commit", db))?;
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({
-            "ok": true,
-            "company_id": company_id,
-            "company_slug": company_slug,
-            "principal": agent_name,
-            "session_id": agent_id,
-            "granted_by": grantor,
-            "scopes": scopes,
-            "access_token": access_token,
-            "refresh_token": refresh_token,
-            "refresh_expires_at": refresh_expires_at,
-            "receipt_id": receipt_id,
-            "original_receipt_id": original_receipt_id,
-            "replaced_sessions": replaced_sessions,
-            "replayed": replayed,
-        })),
-    ))
 }
 
 /// Reason codes the Console proxy may ledger for a refused forward. A closed
@@ -1140,21 +955,29 @@ async fn accept_invitation(
         &body_digest(proof_body.as_bytes()),
     )
     .await?;
-    let row = sqlx::query(
-        "SELECT company_id,accepted FROM company_human_invitation_accept($1,$2,$3)",
-    )
-    .bind(code)
-    .bind(device.human_identity_id)
-    .bind(device.device_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|db| {
-        if db.as_database_error().and_then(|error| error.code()).as_deref() == Some("42501") {
-            error(StatusCode::BAD_REQUEST, "invite_invalid_or_expired", "This invitation cannot be used")
-        } else {
-            db_err("human access invitation accept", db)
-        }
-    })?;
+    let row =
+        sqlx::query("SELECT company_id,accepted FROM company_human_invitation_accept($1,$2,$3)")
+            .bind(code)
+            .bind(device.human_identity_id)
+            .bind(device.device_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|db| {
+                if db
+                    .as_database_error()
+                    .and_then(|error| error.code())
+                    .as_deref()
+                    == Some("42501")
+                {
+                    error(
+                        StatusCode::BAD_REQUEST,
+                        "invite_invalid_or_expired",
+                        "This invitation cannot be used",
+                    )
+                } else {
+                    db_err("human access invitation accept", db)
+                }
+            })?;
     let company_id: Uuid = row.get("company_id");
     let accepted: bool = row.get("accepted");
     tx.commit()
@@ -1368,20 +1191,16 @@ async fn create_invitation(
             .await)
         }
     };
-    if role == "admin"
-        && !authenticated_human_owner(&mut tx, company_id, &kind, actor_id).await?
-    {
-        return Err(
-            record_admin_refusal(
-                &st,
-                tx,
-                company_id,
-                "membership_invitation",
-                company_id.to_string(),
-                member_reserved_refusal(&actor),
-            )
-            .await,
-        );
+    if role == "admin" && !authenticated_human_owner(&mut tx, company_id, &kind, actor_id).await? {
+        return Err(record_admin_refusal(
+            &st,
+            tx,
+            company_id,
+            "membership_invitation",
+            company_id.to_string(),
+            member_reserved_refusal(&actor),
+        )
+        .await);
     }
     let code = mint_principal_token().replacen("hsmp_", "hsmi_", 1);
     let invitation_id = sqlx::query_scalar::<_, Uuid>(
@@ -1393,23 +1212,24 @@ async fn create_invitation(
     .bind(email)
     .bind(role)
     .bind(hours)
-    .bind(hash_principal_token(header_text(&headers, PRINCIPAL_TOKEN_HEADER)?))
+    .bind(hash_principal_token(header_text(
+        &headers,
+        PRINCIPAL_TOKEN_HEADER,
+    )?))
     .fetch_one(&mut *tx)
     .await;
     let invitation_id = match invitation_id {
         Ok(id) => id,
         Err(db) if is_authority_refusal(&db) => {
-            return Err(
-                record_admin_refusal(
-                    &st,
-                    tx,
-                    company_id,
-                    "membership_invitation",
-                    company_id.to_string(),
-                    member_reserved_refusal(&actor),
-                )
-                .await,
+            return Err(record_admin_refusal(
+                &st,
+                tx,
+                company_id,
+                "membership_invitation",
+                company_id.to_string(),
+                member_reserved_refusal(&actor),
             )
+            .await)
         }
         Err(db) => return Err(db_err("human access invitation create", db)),
     };
@@ -1478,17 +1298,15 @@ async fn decide_access_request(
         && (role == "admin" || target_privileged)
         && !authenticated_human_owner(&mut tx, company_id, &kind, actor_id).await?
     {
-        return Err(
-            record_admin_refusal(
-                &st,
-                tx,
-                company_id,
-                "access_request",
-                request_id.to_string(),
-                member_reserved_refusal(&actor),
-            )
-            .await,
-        );
+        return Err(record_admin_refusal(
+            &st,
+            tx,
+            company_id,
+            "access_request",
+            request_id.to_string(),
+            member_reserved_refusal(&actor),
+        )
+        .await);
     }
     let authorization_id = sqlx::query_scalar::<_, Option<Uuid>>(
         "SELECT company_human_access_request_decide($1,$2,$3,$4,$5,$6)",
@@ -1498,23 +1316,24 @@ async fn decide_access_request(
     .bind(&body.decision)
     .bind(role)
     .bind(body.reason.as_deref().map(str::trim))
-    .bind(hash_principal_token(header_text(&headers, PRINCIPAL_TOKEN_HEADER)?))
+    .bind(hash_principal_token(header_text(
+        &headers,
+        PRINCIPAL_TOKEN_HEADER,
+    )?))
     .fetch_one(&mut *tx)
     .await;
     match authorization_id {
         Ok(_) => {}
         Err(db) if is_authority_refusal(&db) => {
-            return Err(
-                record_admin_refusal(
-                    &st,
-                    tx,
-                    company_id,
-                    "access_request",
-                    request_id.to_string(),
-                    member_reserved_refusal(&actor),
-                )
-                .await,
+            return Err(record_admin_refusal(
+                &st,
+                tx,
+                company_id,
+                "access_request",
+                request_id.to_string(),
+                member_reserved_refusal(&actor),
             )
+            .await)
         }
         Err(db) => return Err(db_err("human access request decision", db)),
     }
@@ -1531,6 +1350,7 @@ mod tests {
     use super::*;
     use axum::{body::Body, http::Request};
     use ed25519_dalek::{Signer, SigningKey};
+    use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt;
 
     struct TestDevice {
@@ -1639,6 +1459,141 @@ mod tests {
                 json!({"code":code,"idempotencyKey":idempotency_key}).to_string(),
             ))
             .unwrap()
+    }
+
+    async fn role_pool(pool: &sqlx::PgPool, role: &'static str) -> sqlx::PgPool {
+        PgPoolOptions::new()
+            .max_connections(1)
+            .after_connect(move |connection, _| {
+                Box::pin(async move {
+                    sqlx::query(match role {
+                        "runtime" => "SET ROLE hsm_company_runtime",
+                        "human_exchange" => "SET ROLE hsm_company_human_exchange",
+                        _ => unreachable!("test role"),
+                    })
+                    .execute(connection)
+                    .await?;
+                    Ok(())
+                })
+            })
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await
+            .expect("connect role pool")
+    }
+
+    fn principal_exchange_request(
+        device: &TestDevice,
+        company_id: Uuid,
+        nonce: Uuid,
+    ) -> Request<Body> {
+        let path = format!("/api/company/companies/{company_id}/human-access/principal-exchange");
+        let timestamp = Utc::now().timestamp();
+        let canonical = canonical_device_proof(
+            device.device_id,
+            timestamp,
+            nonce,
+            "POST",
+            &path,
+            &body_digest(b""),
+        );
+        let signature = device.signing_key.sign(canonical.as_bytes());
+        Request::builder()
+            .method("POST")
+            .uri(path)
+            .header(DEVICE_ID_HEADER, device.device_id.to_string())
+            .header(DEVICE_TIME_HEADER, timestamp.to_string())
+            .header(DEVICE_NONCE_HEADER, nonce.to_string())
+            .header(DEVICE_SIGNATURE_HEADER, BASE64.encode(signature.to_bytes()))
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn principal_exchange_uses_device_proof_and_the_issuer_lane(pool: sqlx::PgPool) {
+        let device = seed_test_device(&pool, None, false).await;
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(format!("human-exchange-{}", Uuid::new_v4()))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let membership_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_human_memberships(company_id,human_identity_id,role,approved_by_principal_kind,approved_by_principal_id) VALUES($1,$2,'member','company_agent',$3) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(device.human_identity_id)
+        .bind(Uuid::new_v4())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_device_authorizations(company_id,membership_id,device_id,approved_by_principal_kind,approved_by_principal_id,approval_source) VALUES($1,$2,$3,'company_agent',$4,'owner_approval')",
+        )
+        .bind(company_id)
+        .bind(membership_id)
+        .bind(device.device_id)
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut state = ConsoleState::new(
+            "/tmp/hsm-human-principal-exchange".into(),
+            Some(role_pool(&pool, "runtime").await),
+        );
+        state.company_db_human_exchange = Some(role_pool(&pool, "human_exchange").await);
+        let app = router().with_state(state);
+        let nonce = Uuid::new_v4();
+        let response = app
+            .clone()
+            .oneshot(principal_exchange_request(&device, company_id, nonce))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "signed device proof should issue"
+        );
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        let credential = body["credential"].as_str().expect("issued credential");
+        let token_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_principal_tokens WHERE company_id=$1 AND token_hash=$2 AND principal_kind='human_membership'",
+        )
+        .bind(company_id)
+        .bind(hash_principal_token(credential))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(token_count, 1);
+        let receipt_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='human_device_principal_exchanged'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(receipt_count, 1);
+
+        let replay = app
+            .oneshot(principal_exchange_request(&device, company_id, nonce))
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), StatusCode::CONFLICT);
+        let issued_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_principal_tokens WHERE company_id=$1 AND principal_kind='human_membership'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            issued_count, 1,
+            "replayed proof must not issue another token"
+        );
     }
 
     #[test]
@@ -1884,10 +1839,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(refused_body["code"], "owner_approval_required");
-        assert_eq!(
-            refused_body["error"],
-            "An owner must approve this device"
-        );
+        assert_eq!(refused_body["error"], "An owner must approve this device");
 
         let membership_count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM company_human_memberships WHERE company_id=$1 AND human_identity_id=$2",

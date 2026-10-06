@@ -22,7 +22,7 @@ export type CliCompanyRow = {
 
 export type CliStateId =
   | "S-LOADING" | "S-REQ-INVALID" | "S-SIGNIN" | "S-DEVICE-PROOF" | "S-DEVICE-NOT-AUTHORIZED"
-  | "S-ROLE" | "S-NO-COMPANIES" | "S-READY" | "S-GRANTING" | "S-GRANTED" | "S-DENIED-ROLE"
+  | "S-ROLE" | "S-NO-COMPANIES" | "S-READY" | "S-GRANTING" | "S-AUTHORIZED" | "S-DENIED-ROLE"
   | "S-DENIED-MEMBERSHIP" | "S-DENIED-DEVICE" | "S-DENIED" | "S-UNAVAILABLE" | "S-INVARIANT"
   | "S-FAILED" | "S-IN-PROGRESS" | "S-UNKNOWN" | "S-NET" | "S-EXPIRED" | "S-CODE-ENTRY";
 
@@ -85,9 +85,9 @@ export function stateForRow(row: CliCompanyRow | null, rows: CliCompanyRow[], mi
   return "S-DEVICE-NOT-AUTHORIZED";
 }
 
-/** Outcome state from the Next route's response; only `granted` with a receipt is success. */
+/** Outcome state from the Next route's response; only an authorized intent with a receipt is success. */
 export function stateForGrantResponse(status: number, body: JsonObject | null): CliStateId {
-  if (body?.state === "granted" && isStringValue(body.receipt_id) && status >= 200 && status < 300) return "S-GRANTED";
+  if (body?.state === "authorized" && isStringValue(body.receipt_id) && status >= 200 && status < 300) return "S-AUTHORIZED";
   const known = STATE_IDS.get(isStringValue(body?.state) ? body.state : "");
   if (known) return known;
   if (status === 401) return "S-DEVICE-PROOF";

@@ -1074,44 +1074,101 @@ pub fn router() -> Router<ConsoleState> {
 async fn post_executor_elicitation_response(
     State(st): State<ConsoleState>,
     Path((company_id, run_id, resume_token)): Path<(Uuid, Uuid, String)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<company_os_api::ExecutorElicitationResponseRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let meta = sqlx::query_scalar::<_, Value>(
-        "SELECT meta FROM agent_runs WHERE id = $1 AND company_id = $2",
+    if resume_token.is_empty()
+        || resume_token.len() > 128
+        || resume_token.chars().any(char::is_control)
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"code":"run_interaction_invalid","error":"invalid resume token"})),
+        ));
+    }
+    admission.require_company(company_id)?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| super::db_err("elicitation prepare", error))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let current: Option<(Option<Uuid>, sqlx::types::Json<Value>)> = sqlx::query_as(
+        "SELECT task_id,meta FROM agent_runs WHERE id=$1 AND company_id=$2 FOR UPDATE",
     )
     .bind(run_id)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("agent run lookup failed: {error}") })),
-        )
-    })?
-    .ok_or_else(|| {
-        (
+    .map_err(|error| super::db_err("elicitation lookup", error))?;
+    let Some((task_id, current_meta)) = current else {
+        return Err((
             StatusCode::NOT_FOUND,
-            Json(json!({ "error": "agent run not found" })),
+            Json(json!({"code":"run_not_found","error":"agent run not found"})),
+        ));
+    };
+    let mut meta = current_meta.0.as_object().cloned().ok_or_else(|| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({"code":"run_metadata_invalid","error":"run metadata is not an object"})),
         )
     })?;
-    let token_is_pending = meta
+    let mut pending = meta
         .get("pending_interactions")
         .and_then(Value::as_array)
-        .is_some_and(|items| {
-            items.iter().any(|item| {
-                item.get("resume_token").and_then(Value::as_str) == Some(resume_token.as_str())
-            })
-        });
-    if !token_is_pending {
+        .cloned()
+        .unwrap_or_default();
+    let position = pending.iter().position(|item| {
+        item.get("kind").and_then(Value::as_str) == Some("elicitation")
+            && item.get("resume_token").and_then(Value::as_str) == Some(&resume_token)
+    }).ok_or_else(|| (
+        StatusCode::CONFLICT, Json(json!({"code":"run_interaction_not_pending","error":"elicitation is not pending for this company run"})),
+    ))?;
+    if pending[position].get("dispatch_state").is_some() {
         return Err((
             StatusCode::CONFLICT,
-            Json(json!({ "error": "elicitation is not pending for this company run" })),
+            Json(
+                json!({"code":"run_interaction_reconciliation_required","error":"the response was already dispatched or needs reconciliation"}),
+            ),
         ));
     }
+    pending[position]["dispatch_state"] = json!("dispatching");
+    meta.insert("pending_interactions".into(), json!(pending));
+    sqlx::query("UPDATE agent_runs SET meta=$3 WHERE company_id=$1 AND id=$2")
+        .bind(company_id)
+        .bind(run_id)
+        .bind(sqlx::types::Json(Value::Object(meta)))
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| super::db_err("elicitation claim", error))?;
+    super::tool_catalog::record_governed_receipt_returning_id_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "run_elicitation_dispatch_prepared",
+        "agent_run",
+        &run_id.to_string(),
+        json!({"resume_token":resume_token,"task_id":task_id}),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| super::db_err("elicitation prepare commit", error))?;
 
     let control_token = std::env::var("HSM_EXECUTOR_CONTROL_TOKEN")
         .ok()
@@ -1193,7 +1250,79 @@ async fn post_executor_elicitation_response(
             })),
         ));
     }
-    Ok(Json(json!({ "ok": true, "run_id": run_id })))
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| super::db_err("elicitation settlement", error))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let current: sqlx::types::Json<Value> =
+        sqlx::query_scalar("SELECT meta FROM agent_runs WHERE id=$1 AND company_id=$2 FOR UPDATE")
+            .bind(run_id)
+            .bind(company_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| super::db_err("elicitation settlement lookup", error))?;
+    let mut meta = current.0.as_object().cloned().ok_or_else(|| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({"code":"run_metadata_invalid","error":"run metadata is not an object"})),
+        )
+    })?;
+    let mut pending = meta
+        .get("pending_interactions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let position = pending.iter().position(|item| {
+        item.get("resume_token").and_then(Value::as_str) == Some(&resume_token)
+            && item.get("dispatch_state").and_then(Value::as_str) == Some("dispatching")
+    }).ok_or_else(|| (
+        StatusCode::CONFLICT, Json(json!({"code":"run_interaction_reconciliation_required","error":"dispatched interaction state changed before settlement"})),
+    ))?;
+    pending.remove(position);
+    let loop_state = meta
+        .get("loop_state")
+        .and_then(Value::as_str)
+        .unwrap_or("running");
+    let next_loop = if pending.is_empty()
+        && matches!(
+            loop_state,
+            "waiting_approval" | "waiting_elicitation" | "checkpointed"
+        ) {
+        "resuming"
+    } else {
+        loop_state
+    }
+    .to_string();
+    meta.insert("loop_state".into(), json!(next_loop));
+    meta.insert("needs_human".into(), json!(!pending.is_empty()));
+    meta.insert("pending_interactions".into(), json!(pending));
+    meta.insert("pending_elicitation_checkpoint".into(), Value::Null);
+    sqlx::query("UPDATE agent_runs SET meta=$3,summary='Elicitation response delivered' WHERE company_id=$1 AND id=$2")
+        .bind(company_id).bind(run_id).bind(sqlx::types::Json(Value::Object(meta)))
+        .execute(&mut *tx).await.map_err(|error| super::db_err("elicitation settlement state", error))?;
+    let receipt_id = super::tool_catalog::record_governed_receipt_returning_id_tx(
+        &mut tx, company_id, &actor, "run_elicitation_response_delivered", "agent_run", &run_id.to_string(),
+        json!({"resume_token":resume_token,"task_id":task_id,"action":action,"loop_state":next_loop}), &governance,
+    ).await?;
+    tx.commit()
+        .await
+        .map_err(|error| super::db_err("elicitation settlement commit", error))?;
+    Ok(Json(
+        json!({"ok":true,"kind":"elicitation","run_id":run_id,"loop_state":next_loop,
+        "pending_interactions":pending,"receipt_event_id":receipt_id}),
+    ))
 }
 
 async fn get_execution_registry(

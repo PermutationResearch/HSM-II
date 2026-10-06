@@ -174,7 +174,7 @@ function receiptWritingSqlFunctions() {
 // --- Rust call-chain walk ---------------------------------------------------
 
 const RECEIPT_RUST =
-  /record_governed_receipt(?:_returning_id)?_tx\s*\(|INSERT\s+INTO\s+governance_events/i
+  /record_governed_receipt(?:_returning_id)?_tx\s*\(|system_receipts::insert_tx\s*\(|INSERT\s+INTO\s+governance_events/i
 const ADMISSION = /revalidate_mutation_admission_tx\s*\(/
 // A call is followed only when it plausibly stays inside the request's
 // transaction: it must be handed a transaction/executor argument.
@@ -202,6 +202,7 @@ function directCalls(body) {
     if (prefix >= 0 && body[prefix] === '.') continue
     calls.push({
       name: match[1],
+      qualified: body.slice(Math.max(0, prefix - 1), prefix + 1) === '::',
       argsStart: match.index + match[0].length - 1,
     })
   }
@@ -225,13 +226,57 @@ if (process.argv.includes('--self-test')) {
 const sqlReceiptFunctions = receiptWritingSqlFunctions()
 
 const allFunctions = new Map()
+const functionsByFile = new Map()
+const sourceByFile = new Map()
+const importedFunctionsByFile = new Map()
 const ambiguous = new Set()
 for (const file of rustFiles(sourceRoot)) {
   const source = productionSource(readFileSync(file, 'utf8'))
-  for (const [name, entry] of functions(source)) {
+  sourceByFile.set(file, source)
+  const local = functions(source)
+  functionsByFile.set(file, local)
+  for (const [name, entry] of local) {
     if (allFunctions.has(name)) ambiguous.add(name)
     else allFunctions.set(name, { ...entry, file })
   }
+}
+
+// Only source-declared sibling imports are eligible for cross-file resolution.
+// This covers shared receipt helpers without guessing from a global name match.
+for (const [file, source] of sourceByFile) {
+  const imports = new Map()
+  for (const match of source.matchAll(/use\s+super::([a-z_][A-Za-z0-9_]*)::\{([^}]+)\};/g)) {
+    const sibling = join(sourceRoot, `${match[1]}.rs`)
+    for (const item of match[2].split(',')) {
+      const name = item.trim()
+      if (/^[a-z_][A-Za-z0-9_]*$/.test(name) && functionsByFile.get(sibling)?.has(name)) {
+        if (imports.has(name)) imports.set(name, null)
+        else imports.set(name, sibling)
+      }
+    }
+  }
+  importedFunctionsByFile.set(file, imports)
+}
+
+// Resolve a handler from its inventoried file. Within a function, an
+// unqualified call can use a unique definition in the same file; globally
+// ambiguous names such as `receipt` must never resolve to another module's
+// writer. Qualified calls use the global table only when unambiguous.
+function resolveFunction(name, file, qualified = false) {
+  if (!qualified && file) {
+    const local = functionsByFile.get(file)?.get(name)
+    if (local) return local.ambiguous ? null : { ...local, file, name }
+  }
+  if (!qualified && file) {
+    const importedFile = importedFunctionsByFile.get(file)?.get(name)
+    if (importedFile) {
+      const imported = functionsByFile.get(importedFile)?.get(name)
+      if (imported && !imported.ambiguous) return { ...imported, file: importedFile, name }
+    }
+  }
+  if (ambiguous.has(name)) return null
+  const entry = allFunctions.get(name)
+  return entry ? { ...entry, name } : null
 }
 
 function bodyWritesReceipt(body) {
@@ -243,20 +288,50 @@ function bodyWritesReceipt(body) {
   return false
 }
 
-function walk(name, depth, seen, trail) {
-  if (depth > MAX_DEPTH) return null
-  if (seen.has(name)) return null
-  seen.add(name)
-  const entry = allFunctions.get(name)
-  if (!entry) return null
-  const here = [...trail, name]
+// These handlers delegate to StateFirstRuntime methods, whose HTTP-only
+// variants open the transaction, revalidate admission, write the state and
+// receipt, and commit. Follow only this named owner and call chain: following
+// arbitrary method calls would credit unrelated objects with a receipt.
+function stateFirstRuntimeAdmission(entry) {
+  const httpFile = join(sourceRoot, 'state_first_runtime/http.rs')
+  const runtimeFile = join(sourceRoot, 'state_first_runtime/mod.rs')
+  if (entry.file !== httpFile || !['prepare_turn', 'settle_turn'].includes(entry.name)) return null
+  const authorized = `${entry.name}_authorized`
+  const inner = `${entry.name}_inner`
+  const runtime = functionsByFile.get(runtimeFile)
+  const wrapperBody = runtime?.get(authorized)?.body ?? ''
+  const innerBody = runtime?.get(inner)?.body ?? ''
+  if (!entry.body.includes(`.${authorized}(`)
+    || !wrapperBody.includes(`.${inner}(`)
+    || !/revalidate_runtime_authority_tx\s*\(\s*&mut transaction/.test(innerBody)) return null
+  return [entry.name, authorized, inner]
+}
+
+function stateFirstRuntimeReceipt(entry) {
+  const admissionTrail = stateFirstRuntimeAdmission(entry)
+  if (!admissionTrail) return null
+  const runtimeFile = join(sourceRoot, 'state_first_runtime/mod.rs')
+  const runtime = functionsByFile.get(runtimeFile)
+  const innerBody = runtime?.get(`${entry.name}_inner`)?.body ?? ''
+  const writerBody = runtime?.get('record_runtime_receipt_tx')?.body ?? ''
+  if (!/record_runtime_receipt_tx\s*\(\s*&mut transaction/.test(innerBody)
+    || !/transaction\.commit\s*\(\s*\)/.test(innerBody)
+    || !bodyWritesReceipt(writerBody)) return null
+  return [...admissionTrail, 'record_runtime_receipt_tx']
+}
+
+function walk(entry, depth, seen, trail) {
+  if (!entry || depth > MAX_DEPTH) return null
+  const identity = `${entry.file}:${entry.name}`
+  if (seen.has(identity)) return null
+  seen.add(identity)
+  const here = [...trail, entry.name]
   if (bodyWritesReceipt(entry.body)) return here
+  const runtimeTrail = stateFirstRuntimeReceipt(entry)
+  if (runtimeTrail) return [...trail, ...runtimeTrail]
   for (const call of directCalls(entry.body)) {
-    const callee = call.name
-    if (callee === name || !allFunctions.has(callee)) continue
-    // Never follow a name with more than one definition: the walk cannot tell
-    // which one runs, and crediting the wrong one is the harmful direction.
-    if (ambiguous.has(callee)) continue
+    const callee = resolveFunction(call.name, entry.file, call.qualified)
+    if (!callee) continue
     const args = balancedSlice(entry.body, call.argsStart)
     if (!TX_ARG.test(args) && !reaches(callee, OWNS_TX, depth + 1)) continue
     const found = walk(callee, depth + 1, seen, here)
@@ -265,16 +340,15 @@ function walk(name, depth, seen, trail) {
   return null
 }
 
-function reaches(name, pattern, depth = 0, seen = new Set()) {
-  if (depth > MAX_DEPTH || seen.has(name)) return false
-  seen.add(name)
-  const entry = allFunctions.get(name)
-  if (!entry) return false
+function reaches(entry, pattern, depth = 0, seen = new Set()) {
+  if (!entry || depth > MAX_DEPTH) return false
+  const identity = `${entry.file}:${entry.name}`
+  if (seen.has(identity)) return false
+  seen.add(identity)
   if (pattern.test(entry.body)) return true
   for (const call of directCalls(entry.body)) {
-    const callee = call.name
-    if (callee === name || !allFunctions.has(callee) || ambiguous.has(callee)) continue
-    if (reaches(callee, pattern, depth + 1, seen)) return true
+    const callee = resolveFunction(call.name, entry.file, call.qualified)
+    if (callee && reaches(callee, pattern, depth + 1, seen)) return true
   }
   return false
 }
@@ -299,10 +373,12 @@ for (const row of inventory.routes ?? []) {
   // Classified exceptions are non-mutating or specially authorized by the
   // inventory's own evidence; they owe no DML receipt.
   if (classified.has(key)) continue
-  if (!row.handler || !allFunctions.has(row.handler)) continue
-  const handlerOwned = reaches(row.handler, ADMISSION)
+  const handlerFile = join(root, row.handler_file ?? row.file)
+  const handler = resolveFunction(row.handler, handlerFile)
+  if (!handler) continue
+  const handlerOwned = reaches(handler, ADMISSION) || Boolean(stateFirstRuntimeAdmission(handler))
   if (!handlerOwned) continue
-  const trail = walk(row.handler, 0, new Set(), [])
+  const trail = walk(handler, 0, new Set(), [])
   analysed.push({
     method: row.method,
     path: row.path,

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Deterministic, no-database contract for scripts/company-os-release-lane-provision.sh.
 // It proves the input gates refuse before any plan is printed, that the dry-run
-// plan names the recipe's five principals and never leaks a password, and that
+// plan names the recipe's six principals and never leaks a password, and that
 // each refusal is bound to its guard (an anchored mutant that removes the guard
 // must let the bad input through).
 
@@ -23,6 +23,7 @@ const fixtureInputs = {
   HSM_RELEASE_LANE_EXECUTOR_PASSWORD_URLENCODED: "fixture-executor-secret",
   HSM_RELEASE_LANE_RECONCILIATION_PASSWORD_URLENCODED: "fixture-reconciliation-secret",
   HSM_RELEASE_LANE_READ_ONLY_PASSWORD_URLENCODED: "fixture-readonly-secret",
+  HSM_RELEASE_LANE_HUMAN_EXCHANGE_PASSWORD_URLENCODED: "fixture-human-exchange-secret",
 };
 const secrets = [
   "fixture-admin-secret",
@@ -36,6 +37,7 @@ const expectedLogins = [
   "company_release_executor_login",
   "company_release_reconciliation_login",
   "company_release_readonly_login",
+  "company_release_human_exchange_login",
 ];
 
 const scratch = mkdtempSync(join(tmpdir(), "company-os-release-lane-provision-"));
@@ -86,6 +88,8 @@ try {
   }
   assert.match(valid.stdout, /OWNER hsm_company_migration_owner/);
   assert.match(valid.stdout, /pgcrypto, vector/);
+  assert.match(valid.stdout, /require capability roles: .*hsm_company_human_exchange/);
+  assert.match(valid.stdout, /GRANT hsm_company_human_exchange TO company_release_human_exchange_login WITH INHERIT FALSE, SET TRUE/);
   assert.match(valid.stdout, /dry run: no connection made/);
   const output = valid.stdout + valid.stderr;
   for (const secret of secrets) {
@@ -94,6 +98,7 @@ try {
 
   assertRefused("operating database", scriptPath, { HSM_RELEASE_LANE_DATABASE: "hsm_company_os" });
   assertRefused("missing password", scriptPath, {}, ["HSM_RELEASE_LANE_EXECUTOR_PASSWORD_URLENCODED"]);
+  assertRefused("missing human exchange password", scriptPath, {}, ["HSM_RELEASE_LANE_HUMAN_EXCHANGE_PASSWORD_URLENCODED"]);
   assertRefused("raw delimiter in password", scriptPath, { HSM_RELEASE_LANE_RUNTIME_PASSWORD_URLENCODED: "bad@pass" });
   assertRefused("missing admin URL", scriptPath, {}, ["HSM_RELEASE_LANE_ADMIN_URL"]);
   assertRefused("admin URL without explicit port", scriptPath, {

@@ -95,6 +95,7 @@ CREATE ROLE hsm_company_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NORE
 CREATE ROLE hsm_company_executor NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_company_reconciler NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_company_readonly NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE hsm_company_human_exchange NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 -- The startup validator checks the complete migration-owner capability graph
 -- before it can apply migrations. Review delivery is a later schema migration,
 -- but its owner role is therefore a cluster-bootstrap prerequisite just like
@@ -105,6 +106,7 @@ CREATE ROLE hsm_runtime_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROL
 CREATE ROLE hsm_executor_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_reconciler_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_readonly_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE hsm_human_exchange_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 GRANT hsm_company_migration_owner TO hsm_migration_probe WITH INHERIT FALSE, SET TRUE;
 GRANT USAGE, CREATE ON SCHEMA public TO hsm_company_migration_owner;
 GRANT hsm_review_ledger_owner TO hsm_company_migration_owner WITH ADMIN OPTION;
@@ -113,6 +115,7 @@ GRANT hsm_company_runtime TO hsm_runtime_probe WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_executor TO hsm_executor_probe WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_reconciler TO hsm_reconciler_probe WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_readonly TO hsm_readonly_probe WITH INHERIT FALSE, SET TRUE;
+GRANT hsm_company_human_exchange TO hsm_human_exchange_probe WITH INHERIT FALSE, SET TRUE;
 -- Earlier VCS migrations predate the Company OS owner split. Preprovision
 -- their cluster roles so the safe migration LOGIN never needs CREATEROLE.
 CREATE ROLE hsm_admin NOLOGIN BYPASSRLS;
@@ -367,7 +370,8 @@ for lane_spec in \
   "hsm_runtime_probe:hsm_company_runtime" \
   "hsm_executor_probe:hsm_company_executor" \
   "hsm_reconciler_probe:hsm_company_reconciler" \
-  "hsm_readonly_probe:hsm_company_readonly"; do
+  "hsm_readonly_probe:hsm_company_readonly" \
+  "hsm_human_exchange_probe:hsm_company_human_exchange"; do
   lane_login="${lane_spec%%:*}"
   lane_role="${lane_spec##*:}"
   for evidence_probe in \
@@ -518,12 +522,14 @@ CREATE ROLE hsm_company_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NORE
 CREATE ROLE hsm_company_executor NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_company_reconciler NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_company_readonly NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE hsm_company_human_exchange NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_review_ledger_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_migration_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_runtime_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_executor_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_reconciler_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_readonly_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE hsm_human_exchange_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 GRANT hsm_company_migration_owner TO hsm_migration_probe WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_review_ledger_owner TO hsm_company_migration_owner WITH ADMIN OPTION;
 GRANT USAGE, CREATE ON SCHEMA public TO hsm_review_ledger_owner;
@@ -531,6 +537,7 @@ GRANT hsm_company_runtime TO hsm_runtime_probe WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_executor TO hsm_executor_probe WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_reconciler TO hsm_reconciler_probe WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_readonly TO hsm_readonly_probe WITH INHERIT FALSE, SET TRUE;
+GRANT hsm_company_human_exchange TO hsm_human_exchange_probe WITH INHERIT FALSE, SET TRUE;
 CREATE ROLE hsm_admin NOLOGIN BYPASSRLS;
 CREATE ROLE hsm_vcs_ledger_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
 CREATE ROLE hsm_vcs_ledger_client NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
@@ -620,22 +627,25 @@ CREATE ROLE hsm_company_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NORE
 CREATE ROLE hsm_company_executor NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_company_reconciler NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_company_readonly NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE hsm_company_human_exchange NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_review_ledger_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_migration_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_runtime_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_executor_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_reconciler_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_readonly_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE hsm_human_exchange_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 GRANT hsm_company_migration_owner TO hsm_migration_probe WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_review_ledger_owner TO hsm_company_migration_owner WITH ADMIN OPTION;
 GRANT USAGE, CREATE ON SCHEMA public TO hsm_review_ledger_owner;
 GRANT USAGE, CREATE ON SCHEMA public TO hsm_company_migration_owner;
 GRANT USAGE ON SCHEMA public TO
-  hsm_company_runtime,hsm_company_executor,hsm_company_reconciler,hsm_company_readonly;
+  hsm_company_runtime,hsm_company_executor,hsm_company_reconciler,hsm_company_readonly,hsm_company_human_exchange;
 GRANT hsm_company_runtime TO hsm_runtime_probe WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_executor TO hsm_executor_probe WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_reconciler TO hsm_reconciler_probe WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_readonly TO hsm_readonly_probe WITH INHERIT FALSE, SET TRUE;
+GRANT hsm_company_human_exchange TO hsm_human_exchange_probe WITH INHERIT FALSE, SET TRUE;
 CREATE ROLE hsm_admin NOLOGIN BYPASSRLS;
 CREATE ROLE hsm_vcs_ledger_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
 CREATE ROLE hsm_vcs_ledger_client NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
@@ -662,17 +672,19 @@ AUTHORITY_PROJECTION_DIAGNOSTIC="$(${PG_BIN}/psql -h "${RESTORE_SOCKET_DIR}" -d 
   -c "SELECT row_to_json(d) FROM company_principal_token_projection_drift('91000000-0000-0000-0000-000000000002','96000000-0000-0000-0000-000000000001') AS d")"
 echo "authority_projection=${AUTHORITY_PROJECTION_DIAGNOSTIC}" >&2
 
-# Boot the restored database through the real four-pool runtime and exercise
+# Boot the restored database through all dedicated runtime lanes and exercise
 # the read-only, executor, and reconciler HTTP consumers with real LOGINs.
 RUNTIME_URL="postgresql://hsm_runtime_probe@localhost/role_restore?host=${RESTORE_SOCKET_DIR}"
 EXECUTOR_URL="postgresql://hsm_executor_probe@localhost/role_restore?host=${RESTORE_SOCKET_DIR}"
 RECONCILIATION_URL="postgresql://hsm_reconciler_probe@localhost/role_restore?host=${RESTORE_SOCKET_DIR}"
 READ_ONLY_URL="postgresql://hsm_readonly_probe@localhost/role_restore?host=${RESTORE_SOCKET_DIR}"
+HUMAN_EXCHANGE_URL="postgresql://hsm_human_exchange_probe@localhost/role_restore?host=${RESTORE_SOCKET_DIR}"
 export HSM_COMPANY_OS_AUTO_MIGRATE=0
 export HSM_COMPANY_OS_DATABASE_URL="${RUNTIME_URL}"
 export HSM_COMPANY_OS_EXECUTOR_DATABASE_URL="${EXECUTOR_URL}"
 export HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL="${RECONCILIATION_URL}"
 export HSM_COMPANY_OS_READ_ONLY_DATABASE_URL="${READ_ONLY_URL}"
+export HSM_COMPANY_OS_HUMAN_EXCHANGE_DATABASE_URL="${HUMAN_EXCHANGE_URL}"
 export HSM_COMPANY_API_BEARER_TOKEN="${TRANSPORT_BEARER}"
 export HSM_BEADS_OUTBOX_EXECUTOR_TOKEN="role-proof-executor-token"
 export HSM_BEADS_OUTBOX_EXECUTOR_COMPANY_ID="91000000-0000-0000-0000-000000000002"

@@ -1,9 +1,9 @@
 import "server-only";
 
-import { approveDevice, CLI_SCOPES, createBrowserCode, requestedDeviceScopes, type CliGrant } from "@/app/lib/cli-auth-broker";
-import type { HostCliGrantResult } from "@/app/lib/company-access-broker";
+import { CLI_SCOPES } from "@/app/lib/cli-auth-broker";
+import type { CliAuthorizationTarget, HostCliGrantResult } from "@/app/lib/company-access-broker";
 import type { DeviceIdentity } from "@/app/lib/device-key-store";
-import { isNumberValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
+import { isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 
 /**
  * CLI authorization through the signed-in human device session.
@@ -11,16 +11,15 @@ import { isNumberValue, isStringValue, type JsonObject, type JsonValue } from "@
  * The browser makes one mutation, to this origin. This module calls only the
  * host `…/human-access/cli-grants` route through the device broker; it never
  * touches legacy principal cookies, the agent/delegation/principal-token
- * routes, or the legacy principal-session activation. Grant material stays in the
- * server-side CLI broker; the browser receives a state id, a stable code, and
- * at most a receipt id and a loopback redirect carrying a one-time PKCE code.
+ * routes, or the legacy principal-session activation. The host owns pending
+ * authorizations and mints token material only when the CLI redeems its code.
  */
 
 export type CliAuthorizeDependencies = {
   /** Resolve the signed-in device identity for this request, or throw. */
   resolveDevice(req: Request): Promise<DeviceIdentity>;
-  /** Issue the host grant. Throws only when the outcome is unknown. */
-  issueCliGrant(identity: DeviceIdentity, companyId: string, idempotencyKey: string): Promise<HostCliGrantResult>;
+  /** Record the host authorization. Throws only when the outcome is unknown. */
+  issueCliGrant(identity: DeviceIdentity, companyId: string, idempotencyKey: string, target: CliAuthorizationTarget): Promise<HostCliGrantResult>;
 };
 
 const COMPANY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -43,6 +42,9 @@ const STATE_BY_CODE = new Map([
   ["device_not_authorized", "S-DENIED-DEVICE"],
   ["owner_approval_required", "S-DENIED-DEVICE"],
   ["cli_grants_unavailable", "S-UNAVAILABLE"],
+  ["cli_auth_unavailable", "S-UNAVAILABLE"],
+  ["cli_auth_capacity", "S-UNAVAILABLE"],
+  ["device_code_expired", "S-EXPIRED"],
   ["grant_failed", "S-FAILED"],
   ["conflict_retry", "S-IN-PROGRESS"],
 ]);
@@ -84,42 +86,26 @@ function hostRefusal(result: HostCliGrantResult): Response {
   return refusal(result.status >= 400 ? result.status : 502, "S-INVARIANT", code || "unexpected_host_response");
 }
 
-type HostGrant = { grant: CliGrant; receiptId: string; replacedSessions: number; replayed: boolean };
+type HostAuthorization = { companySlug: string; receiptId: string; code?: string };
 
-/** A success exists only when the host committed a receipt and returned the full grant. */
-function hostGrant(result: HostCliGrantResult, companyId: string): HostGrant | null {
+/** A success exists only when the host committed an authorization receipt. */
+function hostAuthorization(result: HostCliGrantResult, companyId: string, kind: CliRequest["kind"]): HostAuthorization | null {
   const body = result.body;
   const text = (key: string) => (isStringValue(body[key]) && body[key].trim() ? body[key] : null);
   const scopes = Array.isArray(body.scopes) ? body.scopes.filter(isStringValue) : [];
-  const accessToken = text("access_token");
-  const refreshToken = text("refresh_token");
-  const refreshExpiresAt = text("refresh_expires_at");
-  const sessionId = text("session_id");
   const companySlug = text("company_slug");
-  const principal = text("principal");
   const receiptId = text("receipt_id");
+  const code = text("code");
   if (
-    result.status !== 201 || !receiptId || !accessToken || !refreshToken || !refreshExpiresAt
-    || !sessionId || !companySlug || !principal || !isFixedCliScopeSet(scopes)
+    result.status !== 201 || !receiptId || !companySlug || !isFixedCliScopeSet(scopes)
     || !isStringValue(body.company_id) || body.company_id.toLowerCase() !== companyId
+    || text("access_token") || text("refresh_token")
+    || (kind === "loopback" && (!code || !/^[A-Za-z0-9_-]{32,128}$/.test(code)))
+    || (kind === "device" && code)
   ) {
     return null;
   }
-  return {
-    receiptId,
-    replacedSessions: isNumberValue(body.replaced_sessions) ? body.replaced_sessions : 0,
-    replayed: body.replayed === true,
-    grant: {
-      access_token: accessToken,
-      refresh_token: refreshToken,
-      refresh_expires_at: refreshExpiresAt,
-      session_id: sessionId,
-      company_id: companyId,
-      company_slug: companySlug,
-      principal,
-      scopes: [...CLI_SCOPES],
-    },
-  };
+  return { receiptId, companySlug, ...(code ? { code } : {}) };
 }
 
 type CliRequest =
@@ -136,10 +122,9 @@ export async function authorizeCli(req: Request, body: JsonObject | null, deps: 
 
   let request: CliRequest;
   if (isStringValue(body.user_code)) {
-    const scopes = requestedDeviceScopes(body.user_code);
-    if (!scopes) return refusal(404, "S-REQ-INVALID", "device_code_invalid");
-    if (!isFixedCliScopeSet(scopes)) return refusal(400, "S-REQ-INVALID", "scope_set_mismatch");
-    request = { kind: "device", userCode: body.user_code };
+    const userCode = body.user_code.trim().toUpperCase();
+    if (!/^[A-Z0-9_-]{4}-[A-Z0-9_-]{4}$/.test(userCode)) return refusal(400, "S-REQ-INVALID", "device_code_invalid");
+    request = { kind: "device", userCode };
   } else {
     const redirect = loopbackRedirect(body.redirect_uri);
     const state = isStringValue(body.state) ? body.state : "";
@@ -160,32 +145,27 @@ export async function authorizeCli(req: Request, body: JsonObject | null, deps: 
 
   let result: HostCliGrantResult;
   try {
-    result = await deps.issueCliGrant(identity, companyId, idempotencyKey);
+    const target: CliAuthorizationTarget = request.kind === "device"
+      ? { kind: "device", userCode: request.userCode }
+      : { kind: "loopback", codeChallenge: request.challenge };
+    result = await deps.issueCliGrant(identity, companyId, idempotencyKey, target);
   } catch {
     return refusal(504, "S-UNKNOWN", "host_unreachable");
   }
   if (result.status < 200 || result.status >= 300) return hostRefusal(result);
-  const issued = hostGrant(result, companyId);
-  if (!issued) return refusal(502, "S-UNKNOWN", "grant_unconfirmed");
+  const issued = hostAuthorization(result, companyId, request.kind);
+  if (!issued) return refusal(502, "S-UNKNOWN", "authorization_unconfirmed");
 
-  const granted = {
-    state: "granted",
-    company: { id: companyId, slug: issued.grant.company_slug },
-    scopes: issued.grant.scopes,
-    refresh_expires_at: issued.grant.refresh_expires_at,
+  const authorized = {
+    state: "authorized",
+    company: { id: companyId, slug: issued.companySlug },
+    scopes: [...CLI_SCOPES],
     receipt_id: issued.receiptId,
-    // A replay counts its own earlier attempt as replaced; only a genuine
-    // replacement signs out a different session.
-    replaced_previous_session: !issued.replayed && issued.replacedSessions > 0,
   };
   if (request.kind === "device") {
-    if (!approveDevice(request.userCode, issued.grant)) {
-      return refusal(410, "S-EXPIRED", "device_code_expired", { receipt_id: issued.receiptId, grant_committed: true });
-    }
-    return Response.json(granted, { headers: { "cache-control": "no-store" } });
+    return Response.json(authorized, { headers: { "cache-control": "no-store" } });
   }
-  const code = createBrowserCode("companyos-cli", request.challenge, issued.grant);
-  request.redirect.searchParams.set("code", code);
+  request.redirect.searchParams.set("code", issued.code!);
   request.redirect.searchParams.set("state", request.state);
-  return Response.json({ ...granted, redirect_to: request.redirect.toString() }, { headers: { "cache-control": "no-store" } });
+  return Response.json({ ...authorized, redirect_to: request.redirect.toString() }, { headers: { "cache-control": "no-store" } });
 }

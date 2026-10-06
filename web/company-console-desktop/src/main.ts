@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, shell } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, shell } from "electron";
 import { spawn, spawnSync, type ChildProcess } from "child_process";
 import * as fs from "fs";
 import * as net from "net";
@@ -452,6 +452,22 @@ async function createWindow(): Promise<void> {
       nodeIntegration: false,
     },
   });
+
+  // The local Console owns the pending sign-in. Opening this fixed, public
+  // waiting page in the system browser transfers no token or device secret.
+  // The desktop window keeps its own HttpOnly pending cookie and polls the host.
+  const signInChannel = "hsm:open-sign-in-browser";
+  ipcMain.removeHandler(signInChannel);
+  ipcMain.handle(signInChannel, async (event) => {
+    if (event.sender !== win.webContents) return false;
+    const current = new URL(win.webContents.getURL());
+    const local = new URL(uiUrl);
+    if (current.origin !== local.origin) return false;
+    assertLocalHttpUrl(local.origin);
+    await shell.openExternal(new URL("/operator-login/check-email?desktop=1", local).toString());
+    return true;
+  });
+  win.on("closed", () => ipcMain.removeHandler(signInChannel));
 
   win.once("ready-to-show", () => {
     win.show();

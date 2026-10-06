@@ -411,7 +411,10 @@ pub(super) async fn prepare_from_db(
         .await?;
     let model = shadow_model();
     let minimum_delta = configured_minimum_delta();
-    if !matches!(row.status.as_str(), "proposed" | "replay_failed" | "replay_passed") {
+    if !matches!(
+        row.status.as_str(),
+        "proposed" | "replay_failed" | "replay_passed"
+    ) {
         return Ok(Some(PreparedCandidateEffect::Unavailable(
             unavailable_report(
                 &binding,

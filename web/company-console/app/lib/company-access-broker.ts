@@ -89,7 +89,7 @@ export async function ensureDeviceIdentity(displayName?: string): Promise<Device
 }
 
 export async function requireDeviceIdentity(expectedDeviceId?: string | null): Promise<DeviceIdentity> {
-  const identity = await readDeviceIdentity();
+  const identity = await readDeviceIdentity(expectedDeviceId);
   if (!identity || (expectedDeviceId && identity.deviceId !== expectedDeviceId)) {
     throw new Error("This device needs authorization");
   }
@@ -193,6 +193,7 @@ export type ProxyRefusalCode = "cross_company_scope_refused" | "company_credenti
  * signer to attribute the report to.
  */
 export async function recordProxyRefusal(input: {
+  identity: DeviceIdentity;
   companyId: string;
   code: ProxyRefusalCode;
   requestedPath: string;
@@ -200,8 +201,6 @@ export async function recordProxyRefusal(input: {
 }): Promise<void> {
   const companyId = input.companyId.trim().toLowerCase();
   if (!COMPANY_ID.test(companyId)) return;
-  const identity = await readDeviceIdentity();
-  if (!identity) return;
   const requestedPath = input.requestedPath.slice(0, 512);
   const requestedCompanyId = input.requestedCompanyId ?? null;
   const path = `/api/company/companies/${companyId}/human-access/proxy-refusals`;
@@ -215,7 +214,7 @@ export async function recordProxyRefusal(input: {
     requestedPath,
     requestedCompanyId ?? "",
   ]);
-  const response = await signedFetch(identity, "POST", path, bodyText, undefined, { proofBodyText });
+  const response = await signedFetch(input.identity, "POST", path, bodyText, undefined, { proofBodyText });
   if (!response.ok) {
     const body = await readJson(response).catch((): JsonObject => ({}));
     throw new Error(
@@ -272,11 +271,13 @@ export async function adoptLegacyOwnerBinding(identity: DeviceIdentity, companyI
 }
 
 export type HostCliGrantResult = { status: number; body: JsonObject };
+export type CliAuthorizationTarget = { kind: "device"; userCode: string } | { kind: "loopback"; codeChallenge: string };
 
 /**
- * Ask the host to issue a human-owned Company OS CLI session for this device.
- * The request is device-signed over the idempotency key only; the host always
- * grants the fixed CLI scopes. The host's status and body are returned as-is
+ * Ask the host to record a short-lived, human-approved CLI authorization.
+ * The signed proof binds the target terminal code or PKCE challenge. The host
+ * mints credentials only when that terminal redeems the authorization.
+ * The host's status and body are returned as-is
  * so the caller can map stable refusal codes. A network failure or timeout
  * throws: the outcome is then unknown, not refused.
  */
@@ -284,13 +285,53 @@ export async function issueCliGrant(
   identity: DeviceIdentity,
   companyIdInput: string,
   idempotencyKey: string,
+  target: CliAuthorizationTarget,
 ): Promise<HostCliGrantResult> {
   const companyId = companyIdInput.trim().toLowerCase();
   if (!COMPANY_ID.test(companyId)) throw new Error("Company selection is invalid");
   const path = `/api/company/companies/${companyId}/human-access/cli-grants`;
-  const bodyText = JSON.stringify({ idempotencyKey });
-  const proofBodyText = canonicalProofBody("hsm.company_os.cli_grant.v2", [idempotencyKey]);
+  const bodyText = JSON.stringify(target.kind === "device"
+    ? { idempotencyKey, userCode: target.userCode }
+    : { idempotencyKey, codeChallenge: target.codeChallenge });
+  const proofBodyText = canonicalProofBody("hsm.company_os.cli_grant.v3", [
+    idempotencyKey, target.kind, target.kind === "device" ? target.userCode : target.codeChallenge,
+  ]);
   const response = await signedFetch(identity, "POST", path, bodyText, undefined, { proofBodyText });
   const body = await readJson(response).catch((): JsonObject => ({}));
   return { status: response.status, body };
+}
+
+/** Validate an email sign-in cookie with the host before using a local device key. */
+export async function validateEmailDeviceSession(
+  deviceId: string,
+  sessionSecret: string,
+): Promise<{ identityId: string; deviceId: string }> {
+  if (!COMPANY_ID.test(deviceId) || !/^[A-Za-z0-9_-]{32,256}$/.test(sessionSecret)) {
+    throw new Error("Email device session is invalid");
+  }
+  const response = await directFetch("/api/company/human-access/email-signin/session", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ device_id: deviceId, session_secret: sessionSecret }),
+  });
+  const body = await readJson(response);
+  if (!response.ok || body.ok !== true || !isStringValue(body.identity_id)
+    || !COMPANY_ID.test(body.identity_id) || body.device_id !== deviceId) {
+    throw new Error("Email device session is not authorized");
+  }
+  return { identityId: body.identity_id, deviceId };
+}
+
+/** A browser sign-out is complete only after the host revokes its live session. */
+export async function revokeEmailDeviceSession(deviceId: string, sessionSecret: string): Promise<void> {
+  if (!COMPANY_ID.test(deviceId) || !/^[A-Za-z0-9_-]{43}$/.test(sessionSecret)) {
+    throw new Error("Email device session is invalid");
+  }
+  const response = await directFetch("/api/company/human-access/email-signin/revoke", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ device_id: deviceId, session_secret: sessionSecret }),
+  });
+  const body = await readJson(response);
+  if (!response.ok || body.ok !== true) throw new Error("Email device session could not be revoked");
 }

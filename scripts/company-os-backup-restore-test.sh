@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SOURCE_ADMIN="${HSM_BACKUP_TEST_SOURCE_ADMIN_URL:-postgres://hsm:hsm@127.0.0.1:55432/postgres}"
 TARGET_ADMIN="${HSM_BACKUP_TEST_TARGET_ADMIN_URL:-postgres://hsm:hsm@127.0.0.1:55433/postgres}"
 STAMP="$(date +%s)_${RANDOM}"; DB="hsm_backup_proof_${STAMP}"; TMP_DIR="$(mktemp -d)"; DUMP="$TMP_DIR/company_os.sql"
-ROLES=(hsm_admin hsm_company_migration_owner hsm_company_runtime hsm_company_executor hsm_company_reconciler hsm_company_readonly hsm_vcs_ledger_owner hsm_vcs_ledger_client hsm_vcs_broker hsm_vcs_broker_login hsm_review_ledger_owner)
+ROLES=(hsm_admin hsm_company_migration_owner hsm_company_runtime hsm_company_executor hsm_company_reconciler hsm_company_readonly hsm_company_human_exchange hsm_vcs_ledger_owner hsm_vcs_ledger_client hsm_vcs_broker hsm_vcs_broker_login hsm_review_ledger_owner)
 for tool in psql createdb dropdb pg_isready pg_dump; do command -v "$tool" >/dev/null || { echo "$tool is required" >&2; exit 1; }; done
 pg_isready -d "$SOURCE_ADMIN" >/dev/null; pg_isready -d "$TARGET_ADMIN" >/dev/null
 source_system=$(psql "$SOURCE_ADMIN" -Atc "SELECT system_identifier FROM pg_control_system()")
@@ -43,6 +43,7 @@ CREATE ROLE hsm_company_runtime NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATER
 CREATE ROLE hsm_company_executor NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT -1;
 CREATE ROLE hsm_company_reconciler NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT -1;
 CREATE ROLE hsm_company_readonly NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT -1;
+CREATE ROLE hsm_company_human_exchange NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT -1;
 CREATE ROLE hsm_vcs_ledger_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT -1;
 CREATE ROLE hsm_vcs_ledger_client NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT -1;
 CREATE ROLE hsm_vcs_broker NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT -1;
@@ -79,7 +80,7 @@ bash "$ROOT/scripts/company_os_restore.sh" --input "$DUMP" --target "$TARGET_URL
 [[ $(psql "$TARGET_URL" -Atc "SELECT backup_restore_vcs_probe()") == vcs-ledger-proof ]] || { echo "restored VCS routine mismatch" >&2; exit 1; }
 [[ $(psql "$TARGET_URL" -Atc "SELECT rolcanlogin AND NOT rolinherit AND rolconnlimit=4 FROM pg_roles WHERE rolname='hsm_vcs_broker_login'") == t ]] || { echo "broker login attributes drifted" >&2; exit 1; }
 [[ $(psql "$TARGET_URL" -Atc "SELECT NOT admin_option AND NOT inherit_option AND set_option FROM pg_auth_members am JOIN pg_roles g ON g.oid=am.roleid JOIN pg_roles m ON m.oid=am.member WHERE g.rolname='hsm_vcs_broker' AND m.rolname='hsm_vcs_broker_login'") == t ]] || { echo "broker login membership options drifted" >&2; exit 1; }
-for role in hsm_company_readonly hsm_company_executor hsm_company_reconciler; do
+for role in hsm_company_readonly hsm_company_executor hsm_company_reconciler hsm_company_human_exchange; do
   [[ $(psql "$TARGET_URL" -Atc "SELECT has_table_privilege('$role','backup_restore_proof','INSERT')") == f ]] || { echo "$role restored with forbidden INSERT" >&2; exit 1; }
 done
 echo "PASS: separate-cluster canonical roles, membership options, representative objects, ACLs, and sentinel data verified"

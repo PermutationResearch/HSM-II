@@ -441,7 +441,6 @@ impl MemoryWriteRequest {
             ingest: None,
         }
     }
-
 }
 
 #[derive(Clone, Debug)]
@@ -1277,8 +1276,14 @@ async fn admit_and_insert_memory_tx(
     let compared_ids = parse_memory_ids(&receipt.evaluated_candidate_ids)?;
     let touches_committed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM memory_revs WHERE company_id=$1 AND memory_id=ANY($2))",
-    ).bind(req.company_id).bind(&compared_ids).fetch_one(&mut **tx).await?;
-    if (requires_evidence_review(req) || touches_committed) && receipt.action != AdmissionAction::Reject {
+    )
+    .bind(req.company_id)
+    .bind(&compared_ids)
+    .fetch_one(&mut **tx)
+    .await?;
+    if (requires_evidence_review(req) || touches_committed)
+        && receipt.action != AdmissionAction::Reject
+    {
         receipt.action = AdmissionAction::Quarantine;
         receipt.reason_code = "evidence_review_required".into();
         receipt.requires_human_review = true;
@@ -1286,7 +1291,10 @@ async fn admit_and_insert_memory_tx(
 
     if matches!(
         receipt.action,
-        AdmissionAction::Admit | AdmissionAction::Supersede | AdmissionAction::Contradict | AdmissionAction::Quarantine
+        AdmissionAction::Admit
+            | AdmissionAction::Supersede
+            | AdmissionAction::Contradict
+            | AdmissionAction::Quarantine
     ) && !memory_storage_budget_allows(tx, req).await?
     {
         receipt.action = AdmissionAction::Reject;
@@ -1423,7 +1431,11 @@ async fn admit_and_insert_memory_tx(
 
 fn requires_evidence_review(req: &MemoryWriteRequest) -> bool {
     req.admission == MemoryWriteAdmission::RequireReview
-        || super::memory_admission::requires_evidence_review(req.source_type.as_deref(),&req.source,req.source_uri.as_deref())
+        || super::memory_admission::requires_evidence_review(
+            req.source_type.as_deref(),
+            &req.source,
+            req.source_uri.as_deref(),
+        )
 }
 
 /// Convert a rejected or quarantined admission receipt into the stable SQLx
@@ -1470,9 +1482,11 @@ async fn persist_quarantine_payload_tx(
 ) -> Result<(), sqlx::Error> {
     let req = &held.request;
     let writer_principal_id = match req.provenance.written_by.as_deref() {
-        Some(actor) => super::work_package_governance::principal_identity_ref_tx(
-            tx, req.company_id, actor,
-        ).await?.map(|(_, id)| id),
+        Some(actor) => {
+            super::work_package_governance::principal_identity_ref_tx(tx, req.company_id, actor)
+                .await?
+                .map(|(_, id)| id)
+        }
         None => None,
     };
     sqlx::query(
@@ -1535,13 +1549,13 @@ pub async fn persist_memory_denial_receipt(
     if let Some(held) = &denial.quarantined {
         // The caller's rollback released its budget lock; reacquire and check
         // capacity before independently retaining the claim.
-        if !memory_storage_budget_allows(&mut receipt_tx,&held.request).await? {
-            let mut receipt=denial.receipt.clone();
-            receipt.action=AdmissionAction::Reject;
-            receipt.reason_code="company_storage_budget_exceeded".into();
+        if !memory_storage_budget_allows(&mut receipt_tx, &held.request).await? {
+            let mut receipt = denial.receipt.clone();
+            receipt.action = AdmissionAction::Reject;
+            receipt.reason_code = "company_storage_budget_exceeded".into();
             receipt.target_memory_ids.clear();
-            receipt.requires_human_review=false;
-            persist_admission_receipt_tx(&mut receipt_tx,&receipt).await?;
+            receipt.requires_human_review = false;
+            persist_admission_receipt_tx(&mut receipt_tx, &receipt).await?;
             receipt_tx.commit().await?;
             return Err(memory_denial_error(&receipt));
         }
@@ -1606,8 +1620,13 @@ fn minimize_memory_request(req: &mut MemoryWriteRequest) {
 /// failure; genuine rejections still surface as errors.
 #[derive(Clone, Debug)]
 pub enum MemoryWriteDisposition {
-    Stored { memory_id: Uuid },
-    Candidate { candidate_id: Uuid, receipt: AdmissionReceipt },
+    Stored {
+        memory_id: Uuid,
+    },
+    Candidate {
+        candidate_id: Uuid,
+        receipt: AdmissionReceipt,
+    },
 }
 
 pub async fn write_memory_disposition(
@@ -1701,8 +1720,8 @@ pub async fn retain_memory_candidate_tx(
     let held = denial.quarantined.as_ref().ok_or_else(|| denial.error())?;
     let candidate_id = Uuid::parse_str(&denial.receipt.candidate_id)
         .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
-    persist_admission_receipt_tx(tx,&denial.receipt).await?;
-    persist_quarantine_payload_tx(tx,candidate_id,held).await?;
+    persist_admission_receipt_tx(tx, &denial.receipt).await?;
+    persist_quarantine_payload_tx(tx, candidate_id, held).await?;
     Ok(candidate_id)
 }
 
@@ -2945,22 +2964,39 @@ mod tests {
         let task_id = Uuid::new_v4();
         for body in ["Shipped v1", "Shipped v1 plus hotfix"] {
             let request = MemoryWriteRequest::shared_task_completion(
-                company_id, task_id, "Task completed", body, "native-worker",
+                company_id,
+                task_id,
+                "Task completed",
+                body,
+                "native-worker",
             );
-            let error = write_memory(&pool,request).await.expect_err("final replies cannot self-commit");
+            let error = write_memory(&pool, request)
+                .await
+                .expect_err("final replies cannot self-commit");
             assert!(error.to_string().contains("evidence_review_required"));
         }
-        let live:i64 = sqlx::query_scalar("SELECT count(*) FROM company_memory_entries WHERE company_id=$1")
-            .bind(company_id).fetch_one(&pool).await.unwrap();
-        assert_eq!(live,0,"unreviewed completions must not enter retrieval");
+        let live: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM company_memory_entries WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(live, 0, "unreviewed completions must not enter retrieval");
         let held:Vec<(String,String)> = sqlx::query_as(
             "SELECT body,review_state FROM company_memory_quarantine WHERE company_id=$1 ORDER BY created_at,candidate_id",
         ).bind(company_id).fetch_all(&pool).await.unwrap();
-        assert_eq!(held.len(),2,"both original claims must survive for review");
-        assert!(held.iter().all(|(_,state)|state=="pending"));
+        assert_eq!(
+            held.len(),
+            2,
+            "both original claims must survive for review"
+        );
+        assert!(held.iter().all(|(_, state)| state == "pending"));
         let receipts:i64 = sqlx::query_scalar(
             "SELECT count(*) FROM company_memory_admission_receipts WHERE company_id=$1 AND decision='quarantine' AND requires_human_review",
         ).bind(company_id).fetch_one(&pool).await.unwrap();
-        assert_eq!(receipts,2,"each refusal must retain its admission receipt");
+        assert_eq!(
+            receipts, 2,
+            "each refusal must retain its admission receipt"
+        );
     }
 }

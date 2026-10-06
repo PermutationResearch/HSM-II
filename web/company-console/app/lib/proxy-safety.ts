@@ -23,6 +23,21 @@ export function normalizeCompanyId(value: string | null | undefined): string | n
   return COMPANY_ID.test(trimmed) ? trimmed.toLowerCase() : null;
 }
 
+/** Email sessions see only the workspace reads the human Console needs at entry. */
+export function humanSessionProxyReadAllowed(
+  method: string,
+  segments: string[],
+  selectedCompanyId: string | null,
+): boolean {
+  if (method !== "GET" && method !== "HEAD") return false;
+  if (segments.length === 1 && segments[0] === "health") return true;
+  if (segments.length !== 3 || segments[0] !== "companies") return false;
+  const selected = normalizeCompanyId(selectedCompanyId);
+  return selected !== null
+    && normalizeCompanyId(segments[1]) === selected
+    && new Set(["agents", "setup-readiness", "tasks"]).has(segments[2]);
+}
+
 export function upstreamSharesOrigin(upstream: string, requestOrigin: string): boolean {
   try {
     return new URL(upstream).origin === new URL(requestOrigin).origin;

@@ -293,8 +293,8 @@ function RunDetail({
   const recursiveRunPath =
     isStringValue(liveRun.meta?.recursive_run_path) ? liveRun.meta.recursive_run_path : null;
   const recursiveHref =
-    recursiveReqPath && liveRun.company_agent_id && companySlug
-      ? companyScopedAgentHref(companySlug, liveRun.company_agent_id, `tab=workspace&path=${encodeURIComponent(recursiveReqPath)}`)
+    recursiveReqPath
+      ? `${apiBase}/api/company/companies/${encodeURIComponent(companyId)}/workspace/file/raw?path=${encodeURIComponent(recursiveReqPath)}`
       : null;
 
   return (
@@ -315,12 +315,14 @@ function RunDetail({
       </div>
       {recursiveHref ? (
         <div>
-          <Link
+          <a
             href={recursiveHref}
+            target="_blank"
+            rel="noopener noreferrer"
             className="rounded border border-admin-border px-2 py-0.5 font-mono text-[9px] text-muted-foreground hover:bg-white/5 hover:text-foreground"
           >
             Open recursive requirements
-          </Link>
+          </a>
         </div>
       ) : null}
 

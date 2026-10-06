@@ -165,10 +165,11 @@ const fn role(
 ///
 /// `hsm_admin` is intentionally NOLOGIN + BYPASSRLS; the broker login is
 /// intentionally the only LOGIN and ships with a NULL password.
-pub const CANONICAL_ROLES: [CanonicalRole; 11] = [
+pub const CANONICAL_ROLES: [CanonicalRole; 12] = [
     role("hsm_admin", false, true, true, -1),
     role("hsm_company_migration_owner", false, true, false, -1),
     role("hsm_company_runtime", false, true, false, -1),
+    role("hsm_company_human_exchange", false, true, false, -1),
     role("hsm_company_executor", false, true, false, -1),
     role("hsm_company_reconciler", false, true, false, -1),
     role("hsm_company_readonly", false, true, false, -1),
@@ -377,6 +378,7 @@ mod tests {
         "CREATE ROLE hsm_admin NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS CONNECTION LIMIT -1;\n",
         "CREATE ROLE hsm_company_migration_owner NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT -1;\n",
         "CREATE ROLE hsm_company_runtime NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT -1;\n",
+        "CREATE ROLE hsm_company_human_exchange NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT -1;\n",
         "CREATE ROLE hsm_company_executor NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT -1;\n",
         "CREATE ROLE hsm_company_reconciler NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT -1;\n",
         "CREATE ROLE hsm_company_readonly NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT -1;\n",
@@ -410,6 +412,7 @@ mod tests {
         for name in [
             "hsm_company_migration_owner",
             "hsm_company_runtime",
+            "hsm_company_human_exchange",
             "hsm_company_executor",
             "hsm_company_reconciler",
             "hsm_company_readonly",

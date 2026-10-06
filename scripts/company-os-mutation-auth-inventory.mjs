@@ -162,6 +162,7 @@ const directGuardPatterns = [
 
 const allowedClassifications = new Set([
   'global_control_plane',
+  'handler_owned_authority',
   'read_only_operation',
   // A temporarily exposed command whose only admitted outcome is a typed
   // refusal. It may use a transaction for authority/idempotency checks, but
@@ -480,6 +481,9 @@ for (const row of rows) {
     classificationErrors.push(
       `global control-plane handler lacks transaction-owned principal revalidation: ${key}`,
     )
+  }
+  if (classification.classification === 'handler_owned_authority' && !row.principal_guard) {
+    classificationErrors.push(`handler-owned authority lacks principal revalidation: ${key}`)
   }
   if (classification.classification === 'global_control_plane' && row.route_scope !== '*') {
     classificationErrors.push(`global control-plane route does not use wildcard authority: ${key}`)
@@ -1042,13 +1046,15 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   // they take the lock instead of counting them as guard-held by accident.
   ['admit_tx', ['src/company_os/company_navigator/lifecycle.rs']],
   ['apply_proposal_core', ['src/company_os/self_improvement.rs']],
-  // The execution-state prepare/settle admission: opens its own tenant
-  // transaction, takes the SCOPE_TASKS lock, revalidates, commits. Same
-  // registration caveat as `admit_tx`.
-  ['authorize', ['src/company_os/state_first_runtime/http.rs']],
+  // The HTTP execution-state authority guard runs on the runtime's write
+  // transaction, before state DML. The named method chain is checked below.
   ['authorize_agent_lifecycle_tx', ['src/company_os/agents.rs']],
   // Starts a tenant transaction, locks connector authority and revalidates
   // the caller before returning that same transaction to the OAuth handler.
+  // Source-watch create, refresh, and disable share one SCOPE_MEMORY lock and
+  // principal revalidation on each handler's transaction. All three routes
+  // must remain in HANDLER_OWNED_ADMISSION_ROUTES.
+  ['authorize_mutation_tx', ['src/company_os/memory_source_watch.rs']],
   ['authorize_oauth_mutation', ['src/company_os/connector_oauth.rs']],
   // Public account edits and verified OAuth callbacks share the same locked
   // connector-authority transaction; bundled tool installation commits in it.
@@ -1090,7 +1096,10 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   ['trace_rerun_admission_tx', ['src/company_os/trace_skill_promotion.rs']],
   // Continuation revalidates the sealed original principal/delegation under
   // the tools authority lock; it grants no new scope to a queued input.
-  ['revalidate_tx', ['src/company_os/agent_chat_continuation.rs']],
+  ['revalidate_tx', [
+    'src/company_os/agent_chat_continuation.rs',
+    'src/company_os/state_first_runtime/http.rs',
+  ]],
 ])
 for (const [name, expectedSites] of REVIEWED_LOCKING_HELPER_SITES) {
   const actualSites = [...(discoveredLockingHelperSites.get(name) ?? [])].sort()
@@ -1170,17 +1179,6 @@ const POOL_OWNED_REVALIDATION_HELPERS = new Map([
   ['admitted_task_company_context_inner', {
     site: 'src/company_os/http_worker.rs',
     params: [/&\s*ConsoleState/],
-    body: [
-      /begin_tenant_transaction\s*\(/,
-      /lock_mutation_authority_tx\s*\(/,
-      /revalidate_mutation_admission_tx\s*\(/,
-    ],
-  }],
-  // The execution-state admission for prepare/settle turns. Same sequence on
-  // a pool-owned tenant transaction, committed before the turn transition.
-  ['authorize', {
-    site: 'src/company_os/state_first_runtime/http.rs',
-    params: [/&\s*PgPool/],
     body: [
       /begin_tenant_transaction\s*\(/,
       /lock_mutation_authority_tx\s*\(/,
@@ -1339,6 +1337,34 @@ const inlineRevalidationReviewed = (row) => {
   const fn = defs.get(row.handler)
   return Boolean(fn) && expected.body.every((pattern) => pattern.test(fn.body))
 }
+// The two execution-state handlers delegate to named runtime methods. The
+// runtime owns the DML transaction; its HTTP variant passes Some(authority)
+// into that transaction, and the authority helper takes the canonical lock
+// before revalidating. Pin every hop rather than crediting arbitrary methods.
+const stateFirstRuntimeAuthorityReviewed = (row) => {
+  const site = 'src/company_os/state_first_runtime/http.rs'
+  if ((row.handler_file ?? row.file) !== site
+    || !['prepare_turn', 'settle_turn'].includes(row.handler)) return false
+  const httpDefs = functions(productionSource(readFileSync(join(root, site), 'utf8')))
+  const runtimeDefs = functions(productionSource(readFileSync(
+    join(root, 'src/company_os/state_first_runtime/mod.rs'), 'utf8')))
+  const handler = httpDefs.get(row.handler)?.body ?? ''
+  const guard = httpDefs.get('revalidate_tx')?.body ?? ''
+  const wrapper = runtimeDefs.get(`${row.handler}_authorized`)?.body ?? ''
+  const inner = runtimeDefs.get(`${row.handler}_inner`)?.body ?? ''
+  const dispatch = runtimeDefs.get('revalidate_runtime_authority_tx')?.body ?? ''
+  const checks = [
+    handler.includes(`.${row.handler}_authorized(`),
+    wrapper.includes(`.${row.handler}_inner(request, Some(authority))`),
+    /let\s+mut\s+transaction\s*=\s*self\.pool\.begin\s*\(/.test(inner),
+    /revalidate_runtime_authority_tx\s*\(\s*&mut transaction/.test(inner),
+    /transaction\.commit\s*\(/.test(inner),
+    /authority\s*\.\s*revalidate_tx\s*\(\s*tx\s*,\s*company_id\s*\)/.test(dispatch),
+    /lock_mutation_authority_tx\s*\(\s*transaction/.test(guard),
+    /revalidate_mutation_admission_tx\s*\(\s*transaction/.test(guard),
+  ]
+  return checks.every(Boolean)
+}
 {
   const tupleForm = [...functionEntries.values()].find((entry) =>
     entry.name === 'revalidate_mutation_admission_tx'
@@ -1378,6 +1404,7 @@ for (const row of handlerOwnedRoutes) {
   const takesLock = provides('lock_mutation_authority_tx')
     || callsLockingHelper(fn?.body ?? '')
     || delegates.some(([, candidate]) => callsLockingHelper(candidate.body))
+    || stateFirstRuntimeAuthorityReviewed(row)
     || (isSafeModeTransition && provides('lock_mutation_authority_unchecked_tx'))
   if (!takesLock) {
     classificationErrors.push(
@@ -1388,6 +1415,7 @@ for (const row of handlerOwnedRoutes) {
   const revalidatesInTransaction = CANONICAL_REVALIDATION_HELPERS.some((helper) => provides(`${helper}(`))
     || [...revalidationHelpers].some((helper) => provides(`${helper}(`))
     || inlineRevalidationReviewed(row)
+    || stateFirstRuntimeAuthorityReviewed(row)
   if (!revalidatesInTransaction) {
     classificationErrors.push(
       'handler-owned admission route does not revalidate in its own transaction: '

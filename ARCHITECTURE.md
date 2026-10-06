@@ -1,6 +1,6 @@
 # HSM-II architecture (unified blueprint)
 
-The **machine source of truth** is [`architecture/hsm-ii-blueprint.ron`](architecture/hsm-ii-blueprint.ron): layers, data flows, entry points, and shared abstractions. It is embedded in the Rust crate and served at runtime.
+The **machine-readable architecture blueprint** is [`architecture/hsm-ii-blueprint.ron`](architecture/hsm-ii-blueprint.ron): a versioned description of layers, data flows, entry points, and shared abstractions. It is embedded in the Rust crate and served at runtime. It does not own Company OS operating state; that authority lives in the Postgres schema and committed ledgers under `migrations/`.
 
 The **full generated Markdown** (exactly what `blueprint_markdown()` emits—tables, data flows, dual company section, Mermaid) is checked in as [`ARCHITECTURE.generated.md`](ARCHITECTURE.generated.md). It must stay in sync with the RON: `cargo test --lib` compares this file to live output. After editing the blueprint, run `./scripts/generate-architecture-md.sh` from the repo root and commit the updated file.
 

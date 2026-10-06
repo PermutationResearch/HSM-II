@@ -6,8 +6,9 @@ import {
   ensureDeviceIdentity,
   membershipProjection,
   requireDeviceIdentity,
+  revokeEmailDeviceSession,
 } from "@/app/lib/company-access-broker";
-import { HUMAN_DEVICE_COOKIE } from "@/app/lib/human-session";
+import { HUMAN_COMPANY_COOKIE, HUMAN_DEVICE_COOKIE, hasHumanOrOperatorSession, humanDeviceId, requireHumanDeviceSession } from "@/app/lib/human-session";
 import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 
 export const runtime = "nodejs";
@@ -45,9 +46,9 @@ function safeProjection(identity: Awaited<ReturnType<typeof requireDeviceIdentit
 }
 
 export async function GET(req: NextRequest) {
-  if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
+  if (!await hasHumanOrOperatorSession(req)) return unauthorizedResponse("json");
   try {
-    const identity = await requireDeviceIdentity(req.cookies.get(HUMAN_DEVICE_COOKIE)?.value ?? null);
+    const identity = await requireHumanDeviceSession(req);
     return NextResponse.json(safeProjection(identity));
   } catch {
     return NextResponse.json({ ok: true, authenticated: false }, { status: 401 });
@@ -95,8 +96,17 @@ export async function POST(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-  if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
+  if (!await hasHumanOrOperatorSession(req)) return unauthorizedResponse("json");
   if (!sameOrigin(req)) return NextResponse.json({ error: "Cross-origin sign-out refused" }, { status: 403 });
+  const cookie = humanDeviceId(req);
+  const separator = cookie?.indexOf(".") ?? -1;
+  if (cookie && separator >= 0) {
+    try {
+      await revokeEmailDeviceSession(cookie.slice(0, separator), cookie.slice(separator + 1));
+    } catch {
+      return NextResponse.json({ error: "sign_out_unavailable" }, { status: 503, headers: { "cache-control": "no-store" } });
+    }
+  }
   const response = NextResponse.json({ ok: true, authenticated: false });
   response.cookies.set({
     name: HUMAN_DEVICE_COOKIE,
@@ -107,5 +117,6 @@ export async function DELETE(req: NextRequest) {
     path: "/",
     maxAge: 0,
   });
+  response.cookies.set({ name: HUMAN_COMPANY_COOKIE, value: "", path: "/", maxAge: 0 });
   return response;
 }

@@ -6,7 +6,7 @@ This document labels the **supported product spine** vs legacy/research surfaces
 
 | Layer | Path |
 |-------|------|
-| Customer desktop | `external/company-os-desktop/apps/zeron/` → `company-os-desktop` binary (Zeron-based native GPUI shell, [ADR 0004](../adr/0004-zeron-desktop-is-canonical.md); packaged release still gated) |
+| Customer desktop (external project) | ADR 0004 names `external/company-os-desktop/apps/zeron/` as the Zeron-based native shell, but that path has no tracked files in this repository; verify the external release manifest before claiming a packaged desktop. |
 | HTTP API | `src/bin/hsm_console.rs` → `src/company_os/` |
 | Database | `migrations/` (Postgres via `HSM_COMPANY_OS_DATABASE_URL`) |
 | Internal/admin web UI | `web/company-console/` |
@@ -15,6 +15,23 @@ This document labels the **supported product spine** vs legacy/research surfaces
 | Eval → runtime promotion | `scripts/meta-harness/company_os_promote_runtime_policy.py` |
 
 ## Product spine (mechanical contract)
+
+### Human account sign-in status
+
+The host owns email sign-in intents, one-time verification, device grants for
+existing active memberships, session validation, and logout revocation in
+`src/company_os/human_access/email_signin.rs` and migration
+`20261001080000__host_email_signin_intents.sql`. The Console exposes a browser
+handoff for CLI authorization and the non-canonical Electron development shell.
+Email delivery is currently disabled: the host `start` route returns 503, so
+the browser flow cannot complete in a deployment until a reviewed sender is
+installed. The external canonical desktop has no tracked implementation here.
+
+Generic Company tool approvals record a one-shot attempt in
+`20261001090000__tool_call_approval_attempts.sql`: the registry inspects the
+grant before later checks, claims it immediately before dispatch, and records
+the result afterward. An interrupted or uncertain effect requires
+reconciliation; the grant is not reopened automatically.
 
 The narrowly scoped native task/memory deployment with an isolated provider
 credential gateway is documented in
@@ -30,7 +47,7 @@ The supported product is one line:
 |-------|------------|-------------|
 | Authored company/agent surface | A company and its agents are authored once — a Passport industry pack (`starter_roster` + `first_task`) or an on-disk pack (`agents/*/AGENTS.md`, `skills/**/SKILL.md`) — and land as rows in Postgres | `config/company-passport-industry-packs.v1.json`, `src/company_os/http_company_passport.rs`, `hire-pack` in `src/company_os/agents.rs`, `src/company_os/paperclip_import.rs` |
 | One turn runtime | One dependency-light kernel owns the agent turn; Company OS drives it through one runtime session from the execute-worker path | `Turn` / `TurnExecutor` in `crates/hsm-agent-core`, `RuntimeSession` in `crates/hsm-agent-runtime`, `src/company_os/http_worker.rs` |
-| Postgres Company OS ledger | The only world model: tasks, runs, agents, memory, governance receipts; every mutation takes the company authority lock in its own transaction and commits with its receipt or not at all | `migrations/`, `connect_optional_pools`, `lock_mutation_authority_tx`, `record_governed_receipt_tx` |
+| Postgres Company OS ledger | Authoritative operating state for tasks, runs, agents, memory, and governance receipts. Same-transaction authority and receipt coverage is the contract; the execution-state prepare/settle HTTP routes still need to satisfy it. | `migrations/`, `connect_optional_pools`, `lock_mutation_authority_tx`, `record_governed_receipt_tx`, `scripts/company-os-mutation-receipt-coverage.mjs` |
 | Console | `hsm_console` serves the ledger over HTTP; the Company Console reads and acts through that API only | `src/bin/hsm_console.rs`, `console_router`, `web/company-console/app`, `./company-os` |
 
 Cross-cutting authority is recorded in

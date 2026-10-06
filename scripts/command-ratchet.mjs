@@ -107,6 +107,7 @@ export function configuredLedgerDatabaseUrl(environment = process.env) {
 
   const laneNames = [
     "HSM_COMPANY_OS_DATABASE_URL",
+    "HSM_COMPANY_OS_HUMAN_EXCHANGE_DATABASE_URL",
     "HSM_COMPANY_OS_EXECUTOR_DATABASE_URL",
     "HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL",
     "HSM_COMPANY_OS_READ_ONLY_DATABASE_URL",

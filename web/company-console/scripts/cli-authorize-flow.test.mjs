@@ -20,37 +20,26 @@ process.env.HSM_CONSOLE_URL = "http://host.test";
 const { authorizeCli } = await import("../app/lib/cli-authorize-flow.ts");
 const { issueCliGrant } = await import("../app/lib/company-access-broker.ts");
 const { createDeviceKeyMaterial } = await import("../app/lib/device-key-store.ts");
-const { CLI_SCOPES, createDeviceAuthorization, exchangeBrowserCode, exchangeDeviceCode } = await import("../app/lib/cli-auth-broker.ts");
+const { CLI_SCOPES } = await import("../app/lib/cli-auth-broker.ts");
 const { POST: authorizeRoute } = await import("../app/api/cli-auth/authorize/route.ts");
 
 const root = resolve(import.meta.dirname, "..");
 const COMPANY_ID = "083b7e62-ff0b-47aa-9c89-bf9e09ffd883";
 const SENTINELS = {
-  access: `hsmp_SENTINELaccess${"a".repeat(40)}`,
-  refresh: `hsmp_SENTINELrefresh${"b".repeat(40)}`,
-  principal: "companyos-cli-SENTINEL",
-  grantor: "human-membership:SENTINEL",
+  code: "c".repeat(43),
 };
 const identity = { ...createDeviceKeyMaterial("Test Owner"), deviceId: randomUUID(), humanIdentityId: randomUUID() };
 const deps = { resolveDevice: async () => identity, issueCliGrant };
 
-/** 201 body exactly as the Rust handler emits it. */
-function hostGranted(overrides = {}) {
+/** Authorization receipt shape emitted by the host; no credentials exist yet. */
+function hostAuthorized(overrides = {}) {
   return {
     ok: true,
     company_id: COMPANY_ID,
     company_slug: "gestion-velora",
-    principal: SENTINELS.principal,
-    session_id: randomUUID(),
-    granted_by: SENTINELS.grantor,
     scopes: [...CLI_SCOPES].sort(),
-    access_token: SENTINELS.access,
-    refresh_token: SENTINELS.refresh,
-    refresh_expires_at: "2026-12-29 12:00:00+00",
     receipt_id: randomUUID(),
-    original_receipt_id: null,
-    replaced_sessions: 0,
-    replayed: false,
+    code: SENTINELS.code,
     ...overrides,
   };
 }
@@ -97,8 +86,8 @@ function consoleRequest(cookie) {
   });
 }
 
-test("lapsed legacy binding + signed-in owner device → grant provisioned through cli-grants alone", async () => {
-  const host = fakeHost(() => Response.json(hostGranted(), { status: 201 }));
+test("signed-in owner device records a host authorization with PKCE bound to its proof", async () => {
+  const host = fakeHost(() => Response.json(hostAuthorized(), { status: 201 }));
   try {
     const { verifier, body } = loopbackBody();
     // Stale legacy cookies ride along, exactly like the lapsed PC binding.
@@ -107,19 +96,19 @@ test("lapsed legacy binding + signed-in owner device → grant provisioned throu
     const text = await response.text();
     assert.equal(response.status, 200, text);
     const result = JSON.parse(text);
-    assert.equal(result.state, "granted");
+    assert.equal(result.state, "authorized");
     assert.match(result.receipt_id, /^[0-9a-f-]{36}$/);
 
     assert.equal(host.calls.length, 1, "exactly one upstream call");
     const [call] = host.calls;
     assert.equal(call.url, `http://host.test/api/company/companies/${COMPANY_ID}/human-access/cli-grants`);
     assert.equal(call.method, "POST");
-    assert.deepEqual(JSON.parse(call.body), { idempotencyKey: body.idempotency_key }, "no scope list goes upstream");
+    assert.deepEqual(JSON.parse(call.body), { idempotencyKey: body.idempotency_key, codeChallenge: body.code_challenge }, "PKCE challenge is bound by the host");
     assert.equal(call.headers.has("x-hsm-principal-token"), false, "the lapsed legacy credential is never used");
     assert.equal(call.headers.get("authorization"), "Bearer cli-authorize-flow-transport");
 
-    // The device proof is a real Ed25519 signature over the v2 proof body.
-    const proofBody = `hsm.company_os.cli_grant.v2\n36:${body.idempotency_key}`;
+    // The device proof is a real Ed25519 signature over the v3 target-bound proof body.
+    const proofBody = `hsm.company_os.cli_grant.v3\n36:${body.idempotency_key}\n8:loopback\n43:${body.code_challenge}`;
     const canonical = [
       "hsm.company_os.device_request.v1", identity.deviceId, call.headers.get("x-hsm-device-timestamp"),
       call.headers.get("x-hsm-device-nonce"), "POST", new URL(call.url).pathname,
@@ -128,14 +117,10 @@ test("lapsed legacy binding + signed-in owner device → grant provisioned throu
     const publicKey = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(identity.publicKeyBase64, "base64").toString("base64url") }, format: "jwk" });
     assert.equal(verify(null, Buffer.from(canonical), publicKey, Buffer.from(call.headers.get("x-hsm-device-signature"), "base64")), true);
 
-    // Grant material stays server-side: the browser sees none of it, and the
-    // CLI redeems it with its PKCE verifier.
-    for (const sentinel of Object.values(SENTINELS)) assert.equal(text.includes(sentinel), false, `${sentinel} leaked to the browser`);
+    assert.equal(text.includes("hsmp_"), false, "authorization returns no token material");
     const redirect = new URL(result.redirect_to);
     assert.equal(redirect.searchParams.get("state"), body.state);
-    const grant = exchangeBrowserCode("companyos-cli", redirect.searchParams.get("code"), verifier);
-    assert.equal(grant?.access_token, SENTINELS.access);
-    assert.deepEqual([...grant.scopes].sort(), [...CLI_SCOPES].sort());
+    assert.equal(redirect.searchParams.get("code"), SENTINELS.code);
   } finally {
     host.restore();
   }
@@ -200,7 +185,7 @@ test("a scope list other than the fixed seven is refused before any upstream cal
 });
 
 test("a 2xx without a committed receipt is not reported as success", async () => {
-  const host = fakeHost(() => Response.json(hostGranted({ receipt_id: undefined }), { status: 201 }));
+  const host = fakeHost(() => Response.json(hostAuthorized({ receipt_id: undefined }), { status: 201 }));
   try {
     const response = await authorizeCli(consoleRequest(""), loopbackBody().body, deps);
     const result = await response.json();
@@ -225,15 +210,15 @@ test("an unanswered grant is unknown, and a retry forwards the same idempotency 
   }
 });
 
-test("device flow approves the waiting terminal and a replay does not claim a replaced session", async () => {
-  const host = fakeHost(() => Response.json(hostGranted({ replayed: true, replaced_sessions: 1 }), { status: 201 }));
+test("device flow records an authorization without exposing a token or browser code", async () => {
+  const host = fakeHost(() => Response.json(hostAuthorized({ code: undefined }), { status: 201 }));
   try {
-    const device = createDeviceAuthorization("companyos-cli", [...CLI_SCOPES]);
-    const response = await authorizeCli(consoleRequest(""), { company_id: COMPANY_ID, idempotency_key: randomUUID(), user_code: device.user_code }, deps);
+    const response = await authorizeCli(consoleRequest(""), { company_id: COMPANY_ID, idempotency_key: randomUUID(), user_code: "ABCD-EFGH" }, deps);
     const result = await response.json();
-    assert.equal(result.state, "granted");
-    assert.equal(result.replaced_previous_session, false);
-    assert.equal(exchangeDeviceCode("companyos-cli", device.device_code)?.refresh_token, SENTINELS.refresh);
+    assert.equal(result.state, "authorized");
+    assert.equal(result.redirect_to, undefined);
+    assert.equal(result.refresh_token, undefined);
+    assert.equal(JSON.parse(host.calls[0].body).userCode, "ABCD-EFGH");
   } finally {
     host.restore();
   }

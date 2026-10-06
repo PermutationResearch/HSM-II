@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
+import { humanSessionProxyReadAllowed } from "../app/lib/proxy-safety.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const read = (path) => readFileSync(resolve(root, path), "utf8");
@@ -50,8 +51,22 @@ test("device identity and membership projections are server-owned", () => {
   assert.match(deviceStore, /server-only/);
   assert.match(deviceStore, /device/i);
   assert.match(broker, /server-only/);
-  assert.match(memberships, /verifyOperatorToken/);
+  assert.match(memberships, /requireHumanDeviceSession/);
+  assert.match(read("app/lib/human-session.ts"), /validateEmailDeviceSession/);
   assert.doesNotMatch(deviceStore + broker + memberships, /localStorage|sessionStorage/);
+});
+
+test("email sessions get only explicit workspace reads through the Company proxy", () => {
+  const company = "f18a8e36-c763-4889-8e5b-35ef606b0983";
+  const other = "9797664c-3548-4c55-af53-bfac0c8aa080";
+  assert.equal(humanSessionProxyReadAllowed("GET", ["health"], null), true);
+  for (const leaf of ["agents", "setup-readiness", "tasks"]) {
+    assert.equal(humanSessionProxyReadAllowed("GET", ["companies", company, leaf], company), true);
+  }
+  assert.equal(humanSessionProxyReadAllowed("GET", ["companies", other, "tasks"], company), false);
+  assert.equal(humanSessionProxyReadAllowed("GET", ["companies", company, "credentials"], company), false);
+  assert.equal(humanSessionProxyReadAllowed("POST", ["companies", company, "tasks"], company), false);
+  assert.equal(humanSessionProxyReadAllowed("GET", ["companies"], company), false);
 });
 
 test("operator sign-in establishes the device identity without exposing credentials", () => {

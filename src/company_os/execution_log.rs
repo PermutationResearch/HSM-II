@@ -130,7 +130,11 @@ impl ExecutablePlanCheckpointV1 {
                 "checkpoint completed node outputs must exactly match completed node ids".into(),
             );
         }
-        if self.next_invocation_key.as_deref().is_some_and(|key| key.trim().is_empty()) {
+        if self
+            .next_invocation_key
+            .as_deref()
+            .is_some_and(|key| key.trim().is_empty())
+        {
             return Err("checkpoint suspension occurrence must be non-empty when present".into());
         }
         let has_suspension_data = self.next_node_id.is_some()

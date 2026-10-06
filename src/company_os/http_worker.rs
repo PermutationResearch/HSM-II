@@ -24,9 +24,9 @@ mod telemetry_snapshot;
 mod worker_skill_prompt;
 
 use worker_skill_prompt::{
-    WorkerSkillPromptRow, build_worker_skill_instruction_block,
-    company_worker_exec_identity_markdown_with_risk, ensure_worker_skill_eligible,
-    validate_worker_skill_required_tools_contract, validate_worker_skill_required_tools_registered,
+    build_worker_skill_instruction_block, company_worker_exec_identity_markdown_with_risk,
+    ensure_worker_skill_eligible, validate_worker_skill_required_tools_contract,
+    validate_worker_skill_required_tools_registered, WorkerSkillPromptRow,
     WORKER_SKILL_ADMISSION_REFUSAL_PREFIX,
 };
 pub(crate) use worker_skill_prompt::{
@@ -1828,7 +1828,9 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
         }
     }
     if let Some(candidate) = candidate_envelope.trace_skill_candidate.as_ref() {
-        candidate.validate().map_err(|_| worker_skill_admission_protocol("trace_skill_candidate_invalid"))?;
+        candidate
+            .validate()
+            .map_err(|_| worker_skill_admission_protocol("trace_skill_candidate_invalid"))?;
         let bound: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM trace_skill_promotions promotion
              JOIN agent_run_traces trace ON trace.id=promotion.trace_id AND trace.company_id=promotion.company_id
@@ -1842,7 +1844,9 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
         .bind(&candidate.slug).bind(&candidate.body).bind(&candidate.body_digest)
         .bind(candidate_identity.run_id).fetch_one(&mut *tx).await?;
         if !bound || candidate.company_id != company_id || candidate.task_id != task_id {
-            return Err(worker_skill_admission_protocol("trace_skill_candidate_binding_required"));
+            return Err(worker_skill_admission_protocol(
+                "trace_skill_candidate_binding_required",
+            ));
         }
     } else if !candidate_envelope
         .skill_slug
@@ -2183,10 +2187,11 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
         admitted_provider,
     )
     .await?;
-    if candidate_envelope.trace_skill_candidate.is_none() && !candidate_envelope
-        .skill_slug
-        .trim()
-        .eq_ignore_ascii_case("operator-chat")
+    if candidate_envelope.trace_skill_candidate.is_none()
+        && !candidate_envelope
+            .skill_slug
+            .trim()
+            .eq_ignore_ascii_case("operator-chat")
     {
         let skill_row: Option<WorkerSkillPromptRow> = sqlx::query_as(
             r#"SELECT description,body,lifecycle,import_format,governance_class,
@@ -4342,7 +4347,8 @@ async fn execute_worker_inner_for_surface_timed(
     let trace_skill_candidate = effective_body.trace_skill_candidate.clone();
     if let Some(candidate) = trace_skill_candidate.as_ref() {
         candidate.validate().map_err(knowledge_dispatch_error)?;
-        if candidate.company_id != task.company_id || candidate.task_id != task_id
+        if candidate.company_id != task.company_id
+            || candidate.task_id != task_id
             || effective_body.backend.as_deref() != Some("coding_worker")
             || effective_body.ralph_iterations.unwrap_or(0) != 0
         {
@@ -4472,11 +4478,18 @@ async fn execute_worker_inner_for_surface_timed(
     // change between preflight and prompt assembly cannot silently yield an
     // empty or compatibility-only instruction block.
     if let Some(candidate) = trace_skill_candidate.as_ref() {
-        if candidate.slug != skill_slug || shared_package.is_some() || branch.is_some() || subagent.is_some() {
-            return Err(knowledge_dispatch_error("candidate evaluation cannot replace a package or delegated skill"));
+        if candidate.slug != skill_slug
+            || shared_package.is_some()
+            || branch.is_some()
+            || subagent.is_some()
+        {
+            return Err(knowledge_dispatch_error(
+                "candidate evaluation cannot replace a package or delegated skill",
+            ));
         }
     } else {
-        ensure_worker_skill_eligible(pool, task.company_id, &skill_slug, turn_context.as_ref()).await?;
+        ensure_worker_skill_eligible(pool, task.company_id, &skill_slug, turn_context.as_ref())
+            .await?;
     }
 
     // An expired native run must re-enter its persisted native backend/session;

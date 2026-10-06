@@ -1,8 +1,8 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
-import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
+import { unauthorizedResponse } from "@/app/lib/auth";
 import { clearCompanyCredential, companyCredential } from "@/app/lib/company-access-broker";
-import { HUMAN_COMPANY_COOKIE, requireHumanDeviceSession } from "@/app/lib/human-session";
+import { HUMAN_COMPANY_COOKIE, hasHumanOrOperatorSession, requireHumanDeviceSession } from "@/app/lib/human-session";
 import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 
 export const runtime = "nodejs";
@@ -41,7 +41,7 @@ function safeSession(companyId: string, authorization: Awaited<ReturnType<typeof
 }
 
 export async function GET(req: NextRequest) {
-  if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
+  if (!await hasHumanOrOperatorSession(req)) return unauthorizedResponse("json");
   const companyId = req.cookies.get(HUMAN_COMPANY_COOKIE)?.value?.trim().toLowerCase() ?? "";
   if (!COMPANY_ID.test(companyId)) return NextResponse.json({ ok: true, active: false, company_id: null });
   try {
@@ -56,7 +56,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
+  if (!await hasHumanOrOperatorSession(req)) return unauthorizedResponse("json");
   if (!sameOrigin(req)) return NextResponse.json({ error: "Cross-origin company selection refused" }, { status: 403 });
   const raw: unknown = await req.json().catch(() => null);
   const body = isRecordValue(raw) ? raw : {};
@@ -85,7 +85,7 @@ export async function POST(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-  if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
+  if (!await hasHumanOrOperatorSession(req)) return unauthorizedResponse("json");
   if (!sameOrigin(req)) return NextResponse.json({ error: "Cross-origin company sign-out refused" }, { status: 403 });
   try {
     const identity = await requireHumanDeviceSession(req);

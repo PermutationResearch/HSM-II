@@ -171,6 +171,8 @@ test("operator elicitation responses use Company OS while Rust owns executor con
   assert.match(route, /action === "reject" \? "decline" : "accept"/);
   assert.doesNotMatch(route, /\? "reject"\s*:\s*action === "respond" \? "respond"/);
   assert.match(route, /companyOsServerFetch/);
+  assert.match(route, /\/approval-decision/);
+  assert.doesNotMatch(route, /\/api\/approvals\/decide|method:\s*"PATCH"/);
   assert.doesNotMatch(route, /HSM_EXECUTOR_URL|HSM_EXECUTOR_CONTROL_TOKEN|Authorization:\s*`Bearer/);
   assert.match(controller, /HSM_EXECUTOR_CONTROL_TOKEN/);
   assert.match(controller, /bearer_auth\(control_token\)/);

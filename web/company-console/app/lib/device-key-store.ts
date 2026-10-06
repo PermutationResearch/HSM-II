@@ -40,8 +40,16 @@ function authHome(env: Environment = process.env): string {
   return resolve(env.HSM_COMPANY_OS_AUTH_HOME ?? join(homedir(), ".hsmii"));
 }
 
-function developmentPath(env: Environment = process.env): string {
-  return join(authHome(env), DEVELOPMENT_FILE);
+function storageAccount(deviceId?: string | null): string {
+  if (!deviceId) return KEYCHAIN_ACCOUNT;
+  if (!validUuid(deviceId)) throw new Error("device identity ID is invalid");
+  return `device:${deviceId.toLowerCase()}`;
+}
+
+function developmentPath(env: Environment, account: string): string {
+  return join(authHome(env), account === KEYCHAIN_ACCOUNT
+    ? DEVELOPMENT_FILE
+    : `company-os-device-identity-${account.slice("device:".length)}.json`);
 }
 
 function validUuid(value: string): boolean {
@@ -75,12 +83,12 @@ function parseIdentity(raw: string): DeviceIdentity {
   };
 }
 
-async function readKeychain(): Promise<string | null> {
+async function readKeychain(account: string): Promise<string | null> {
   if (process.platform !== "darwin") return null;
   try {
     const { stdout } = await execFileAsync(
       "/usr/bin/security",
-      ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w"],
+      ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"],
       { encoding: "utf8", maxBuffer: 128 * 1024 },
     );
     return stdout.trim() || null;
@@ -92,12 +100,12 @@ async function readKeychain(): Promise<string | null> {
   }
 }
 
-async function writeKeychain(contents: string): Promise<void> {
+async function writeKeychain(account: string, contents: string): Promise<void> {
   if (process.platform !== "darwin") throw new Error("macOS Keychain is unavailable");
   try {
     await execFileAsync(
       "/usr/bin/security",
-      ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w", contents],
+      ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", account, "-w", contents],
       { encoding: "utf8", maxBuffer: 128 * 1024 },
     );
   } catch {
@@ -114,8 +122,8 @@ async function assertPrivateFile(path: string): Promise<void> {
   if (uid !== undefined && stat.uid !== uid) throw new Error("development device identity has the wrong owner");
 }
 
-async function readDevelopmentFile(env: Environment): Promise<string | null> {
-  const path = developmentPath(env);
+async function readDevelopmentFile(env: Environment, account: string): Promise<string | null> {
+  const path = developmentPath(env, account);
   try {
     await assertPrivateFile(path);
     return await readFile(path, "utf8");
@@ -126,11 +134,11 @@ async function readDevelopmentFile(env: Environment): Promise<string | null> {
   }
 }
 
-async function writeDevelopmentFile(contents: string, env: Environment): Promise<void> {
+async function writeDevelopmentFile(contents: string, env: Environment, account: string): Promise<void> {
   const directory = authHome(env);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await chmod(directory, 0o700);
-  const path = developmentPath(env);
+  const path = developmentPath(env, account);
   const temporary = `${path}.tmp.${process.pid}.${randomUUID()}`;
   await writeFile(temporary, contents, { encoding: "utf8", flag: "wx", mode: 0o600 });
   await chmod(temporary, 0o600);
@@ -141,24 +149,50 @@ function developmentFallbackAllowed(env: Environment): boolean {
   return env.NODE_ENV !== "production" && env.HSM_DEVICE_KEYCHAIN_REQUIRED !== "1";
 }
 
-export async function readDeviceIdentity(env: Environment = process.env): Promise<DeviceIdentity | null> {
-  const keychain = await readKeychain();
-  if (keychain) return parseIdentity(keychain);
-  if (!developmentFallbackAllowed(env)) return null;
-  const file = await readDevelopmentFile(env);
-  return file ? parseIdentity(file) : null;
+function explicitDevelopmentStore(env: Environment): boolean {
+  return Boolean(env.HSM_COMPANY_OS_AUTH_HOME) && developmentFallbackAllowed(env);
 }
 
-export async function persistDeviceIdentity(identity: DeviceIdentity, env: Environment = process.env): Promise<void> {
+async function readStored(account: string, env: Environment): Promise<DeviceIdentity | null> {
+  if (process.platform === "darwin" && !explicitDevelopmentStore(env)) {
+    const raw = await readKeychain(account);
+    return raw ? parseIdentity(raw) : null;
+  }
+  if (!developmentFallbackAllowed(env)) return null;
+  const raw = await readDevelopmentFile(env, account);
+  return raw ? parseIdentity(raw) : null;
+}
+
+/** Resolve a browser's own key; the primary account is only a legacy fallback. */
+export async function readDeviceIdentity(
+  expectedDeviceId?: string | null,
+  env: Environment = process.env,
+): Promise<DeviceIdentity | null> {
+  const account = storageAccount(expectedDeviceId);
+  const stored = await readStored(account, env);
+  if (stored) return expectedDeviceId && stored.deviceId !== expectedDeviceId ? null : stored;
+  if (!expectedDeviceId) return null;
+  const legacy = await readStored(KEYCHAIN_ACCOUNT, env);
+  return legacy?.deviceId === expectedDeviceId ? legacy : null;
+}
+
+export async function persistDeviceIdentity(
+  identity: DeviceIdentity,
+  options: { primary?: boolean; env?: Environment } = {},
+): Promise<void> {
+  const env = options.env ?? process.env;
   const contents = JSON.stringify(identity);
-  if (process.platform === "darwin") {
-    await writeKeychain(contents);
+  const accounts = options.primary === false
+    ? [storageAccount(identity.deviceId)]
+    : [storageAccount(identity.deviceId), KEYCHAIN_ACCOUNT];
+  if (process.platform === "darwin" && !explicitDevelopmentStore(env)) {
+    for (const account of accounts) await writeKeychain(account, contents);
     return;
   }
   if (!developmentFallbackAllowed(env)) {
     throw new Error("This device needs secure Keychain authorization");
   }
-  await writeDevelopmentFile(contents, env);
+  for (const account of accounts) await writeDevelopmentFile(contents, env, account);
 }
 
 export function createDeviceKeyMaterial(displayName?: string): Omit<DeviceIdentity, "deviceId" | "humanIdentityId"> {

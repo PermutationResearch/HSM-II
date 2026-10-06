@@ -1273,6 +1273,30 @@ struct CallBody {
     simulate_pause: Option<String>,
 }
 
+fn native_effect_idempotency_key<'a>(
+    effect_class: &str,
+    requested: Option<&'a str>,
+) -> Result<Option<&'a str>, (StatusCode, Json<Value>)> {
+    let key = requested.map(str::trim).filter(|key| !key.is_empty());
+    if key.is_some_and(|key| key.len() > 256 || key.chars().any(char::is_control)) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(
+                json!({"error":"idempotency_key must be at most 256 printable characters","code":"invalid_idempotency_key"}),
+            ),
+        ));
+    }
+    if effect_class != "read_only" && key.is_none() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(
+                json!({"error":"idempotency_key is required for mutating native calls","code":"idempotency_key_required"}),
+            ),
+        ));
+    }
+    Ok(key)
+}
+
 fn native_tool_contract(tool_key: &str, args: &Value) -> Option<(String, String)> {
     let mut registry = crate::tools::ToolRegistry::new();
     crate::tools::register_all_tools(&mut registry);
@@ -1301,6 +1325,7 @@ async fn execute_registered_native_tool(
     tool_key: &str,
     args: Value,
     prepared: &super::governed_effect::PreparedGovernedEffect,
+    idempotency_key: Option<&str>,
 ) -> Option<crate::tools::ToolOutput> {
     if prepared
         .verify_dispatch(prepared.company_id, &args)
@@ -1338,13 +1363,13 @@ async fn execute_registered_native_tool(
             parameters: args,
             call_id: Uuid::new_v4().to_string(),
             harness_run: None,
-            idempotency_key: None,
+            idempotency_key: idempotency_key.map(str::to_string),
         })
         .await;
     Some(result.output)
 }
 
-/// A FORBIDDEN from the tool surface is a governance decision, not just an
+/// A client refusal from the tool surface is a governance decision, not just an
 /// HTTP response: receipt it into `governance_events` with the tool identity
 /// the generic scope guard cannot see (hsm-refusal-receipts-g3ki).
 /// Fire-and-forget — the receipt never blocks the refusal.
@@ -1415,8 +1440,8 @@ fn spawn_tool_admission_refusal(
     });
 }
 
-/// Refusal-receipt boundary for tool execution: every FORBIDDEN — the scope
-/// guard, the delegation recheck, or a deeper approval gate — lands one
+/// Refusal-receipt boundary for tool execution: every client refusal — the
+/// scope guard, idempotency check, or deeper approval gate — lands one
 /// reason-coded governance event carrying the tool key.
 async fn call_tool(
     State(st): State<ConsoleState>,
@@ -1436,7 +1461,7 @@ async fn call_tool(
     )
     .await;
     if let Err((status, Json(refusal))) = &result {
-        if *status == StatusCode::FORBIDDEN {
+        if status.is_client_error() {
             record_tool_admission_refusal(
                 &st, company_id, &actor, "tool", &subject, *status, refusal,
             )
@@ -1573,6 +1598,8 @@ async fn call_tool_inner(
     }
 
     // ── Native / local execution path ──────────────────────────────────────
+    let (effect_class, descriptor_digest) = native_tool_contract(&tk, &args)
+        .unwrap_or_else(|| ("unclassified_mutation".into(), "sha256:unregistered".into()));
     let pause_kind = body
         .simulate_pause
         .as_deref()
@@ -1592,6 +1619,11 @@ async fn call_tool_inner(
         Some(format!("resume_{}", Uuid::new_v4()))
     } else {
         None
+    };
+    let idempotency_key = if status == "cancelled" {
+        None
+    } else {
+        native_effect_idempotency_key(&effect_class, body.idempotency_key.as_deref())?
     };
     let pending_execution_id = Uuid::new_v4();
     let encrypted_args = if status.starts_with("paused_") {
@@ -1615,8 +1647,6 @@ async fn call_tool_inner(
         None
     };
     if status == "running" {
-        let (effect_class, descriptor_digest) = native_tool_contract(&tk, &args)
-            .unwrap_or_else(|| ("unclassified_mutation".into(), "sha256:unregistered".into()));
         let prepared = super::governed_effect::prepare_catalog_effect(
             pool,
             &headers,
@@ -1628,12 +1658,13 @@ async fn call_tool_inner(
             super::work_package_governance::SCOPE_TOOLS,
             &effect_class,
             &descriptor_digest,
-            None,
+            idempotency_key,
         )
         .await?;
         prepared.verify_dispatch(company_id, &args)?;
         let running_id = prepared.execution_id;
-        let output = execute_registered_native_tool(&tk, args.clone(), &prepared).await;
+        let output =
+            execute_registered_native_tool(&tk, args.clone(), &prepared, idempotency_key).await;
         let (terminal, result, error) = match output {
             Some(output) => (
                 if output.success { "success" } else { "error" },
@@ -1716,8 +1747,10 @@ async fn call_tool_inner(
     let mut tx = pool.begin().await.map_err(|e| db_err("tool pause", e))?;
     let exec = sqlx::query_as::<_, ToolExecRow>(
         r#"INSERT INTO company_tool_executions
-           (id, company_id, tool_key, status, args, flow, result, error, resume_token, resumed_from, encrypted_args)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, $10)
+           (id, company_id, tool_key, status, args, flow, result, error, resume_token, resumed_from, encrypted_args, idempotency_key)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, $10, $11)
+           ON CONFLICT (company_id,tool_key,idempotency_key)
+             WHERE idempotency_key IS NOT NULL DO NOTHING
            RETURNING id, company_id, tool_key, status, args, flow, result, error, resume_token, resumed_from,
                      created_at::text, updated_at::text"#,
     )
@@ -1735,14 +1768,14 @@ async fn call_tool_inner(
             .map(super::work_package_governance::hash_principal_token),
     )
     .bind(encrypted_args)
-    .fetch_one(&mut *tx)
+    .bind(idempotency_key)
+    .fetch_optional(&mut *tx)
     .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    .map_err(|e| db_err("tool pause", e))?
+    .ok_or_else(|| (
+        StatusCode::CONFLICT,
+        Json(json!({"error":"idempotency key already owns a governed effect; dispatch will not replay","code":"idempotency_key_conflict"})),
+    ))?;
 
     let mut execution = serde_json::to_value(exec)
         .map(public_tool_execution_projection)
@@ -1809,9 +1842,8 @@ struct ResumeBody {
     resume_token: String,
 }
 
-/// Refusal-receipt boundary, same discipline as [`call_tool`]: a FORBIDDEN
-/// from the resume gates (scope guard, actor mismatch, owner/admin approval
-/// gate) is receipted with the execution as subject.
+/// Refusal-receipt boundary, same discipline as [`call_tool`]: client refusals
+/// from the resume gates are receipted with the execution as subject.
 async fn resume_execution(
     State(st): State<ConsoleState>,
     Path((company_id, execution_id)): Path<(Uuid, Uuid)>,
@@ -1829,7 +1861,7 @@ async fn resume_execution(
     )
     .await;
     if let Err((status, Json(refusal))) = &result {
-        if *status == StatusCode::FORBIDDEN {
+        if status.is_client_error() {
             record_tool_admission_refusal(
                 &st,
                 company_id,
@@ -2058,6 +2090,17 @@ async fn resume_execution_inner(
     })?;
     let (effect_class, descriptor_digest) = native_tool_contract(&row.tool_key, &execution_args)
         .unwrap_or_else(|| ("unclassified_mutation".into(), "sha256:unregistered".into()));
+    // This row is locked above. Legacy paused mutations without a durable key
+    // cannot be safely replayed, so fail closed before claiming the resume token.
+    let stored_key: Option<String> = sqlx::query_scalar(
+        "SELECT idempotency_key FROM company_tool_executions WHERE id=$1 AND company_id=$2",
+    )
+    .bind(execution_id)
+    .bind(company_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| db_err("tool resume idempotency key", error))?;
+    let idempotency_key = native_effect_idempotency_key(&effect_class, stored_key.as_deref())?;
     let prepared = super::governed_effect::bind_existing_catalog_effect_tx(
         &mut tx,
         company_id,
@@ -2109,7 +2152,9 @@ async fn resume_execution_inner(
     })?;
 
     prepared.verify_dispatch(company_id, &execution_args)?;
-    let output = execute_registered_native_tool(&row.tool_key, execution_args, &prepared).await;
+    let output =
+        execute_registered_native_tool(&row.tool_key, execution_args, &prepared, idempotency_key)
+            .await;
     let (final_status, result, error) = match output {
         Some(output) => {
             let status = if output.success { "success" } else { "error" };
@@ -2356,6 +2401,29 @@ async fn seed_builtin_tools(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mutating_native_effects_require_a_bounded_idempotency_key() {
+        let missing = native_effect_idempotency_key("unclassified_mutation", None).unwrap_err();
+        assert_eq!(missing.0, StatusCode::BAD_REQUEST);
+        assert_eq!(missing.1 .0["code"], "idempotency_key_required");
+        assert_eq!(
+            native_effect_idempotency_key("read_only", None).unwrap(),
+            None
+        );
+        assert_eq!(
+            native_effect_idempotency_key("filesystem_write", Some(" stable-key ")).unwrap(),
+            Some("stable-key")
+        );
+        let oversized = "x".repeat(257);
+        assert_eq!(
+            native_effect_idempotency_key("filesystem_write", Some(&oversized))
+                .unwrap_err()
+                .1
+                 .0["code"],
+            "invalid_idempotency_key"
+        );
+    }
 
     #[test]
     fn natural_outlook_queries_discover_the_managed_mail_tools() {
@@ -2973,20 +3041,20 @@ mod tests {
         let headers = governed_headers(&pool, company_id).await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/no-fictitious-tool-success"),
-            Some(pool),
+            Some(pool.clone()),
         );
 
         let result = call_tool(
-            State(state),
+            State(state.clone()),
             Path((company_id, "unwired.invoke".into())),
-            headers,
+            headers.clone(),
             Extension(super::super::http_api::VerifiedMutationAdmission {
                 company_id,
                 actor: "tool-owner".to_string(),
                 platform_authority: false,
             }),
             Json(CallBody {
-                idempotency_key: None,
+                idempotency_key: Some("unwired-effect-1".into()),
                 task_id: None,
                 run_id: None,
                 args: Some(json!({})),
@@ -3001,6 +3069,36 @@ mod tests {
         .await;
 
         assert!(matches!(result, Err((StatusCode::NOT_IMPLEMENTED, _))));
+        let replay = call_tool(
+            State(state),
+            Path((company_id, "unwired.invoke".into())),
+            headers,
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "tool-owner".to_string(),
+                platform_authority: false,
+            }),
+            Json(CallBody {
+                idempotency_key: Some("unwired-effect-1".into()),
+                task_id: None,
+                run_id: None,
+                args: Some(json!({})),
+                flow: None,
+                dry_run: Some(false),
+                simulate_pause: None,
+            }),
+        )
+        .await
+        .expect_err("the same key cannot dispatch another native effect");
+        assert_eq!(replay.0, StatusCode::CONFLICT);
+        let intent_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_tool_executions WHERE company_id=$1 AND tool_key='unwired.invoke'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(intent_count, 1, "a retry must not create another intent");
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -3117,7 +3215,7 @@ mod tests {
                 platform_authority: false,
             }),
             Json(CallBody {
-                idempotency_key: None,
+                idempotency_key: Some("model-admin-paused-1".into()),
                 task_id: None,
                 run_id: None,
                 args: Some(json!({"note":"model-admin-paused-operand"})),
@@ -3234,7 +3332,7 @@ mod tests {
                 platform_authority: false,
             }),
             Json(CallBody {
-                idempotency_key: None,
+                idempotency_key: Some("one-shot-resume-1".into()),
                 task_id: None,
                 run_id: None,
                 args: Some(json!({"note":"sk_live_paused_operand_secret_123456789"})),

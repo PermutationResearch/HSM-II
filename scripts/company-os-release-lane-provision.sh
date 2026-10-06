@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Provision the five-role isolated Company OS release lane on an EXISTING
+# Provision the six-role isolated Company OS release lane on an EXISTING
 # PostgreSQL cluster, from the same operator inputs that
 # config/company-os-isolated-release-lane.env consumes.
 #
 # Why this exists: the 2026-08-30 proof-lane rebuild lost its role bootstrap
 # with a wiped scratchpad (hsm-6j5k), and the lane recipe (hsm-fzy0) declares
-# URLs for five LOGIN principals it does not create. This script is the durable,
+# URLs for six LOGIN principals it does not create. This script is the durable,
 # idempotent bootstrap for those principals and the lane database, applying the
 # contract in docs/company-os/DATABASE_ROLE_AND_TERMINAL_RECEIPTS.md.
 #
@@ -19,6 +19,7 @@
 #   HSM_RELEASE_LANE_EXECUTOR_PASSWORD_URLENCODED=... \
 #   HSM_RELEASE_LANE_RECONCILIATION_PASSWORD_URLENCODED=... \
 #   HSM_RELEASE_LANE_READ_ONLY_PASSWORD_URLENCODED=... \
+#   HSM_RELEASE_LANE_HUMAN_EXCHANGE_PASSWORD_URLENCODED=... \
 #   bash scripts/company-os-release-lane-provision.sh [--dry-run]
 #
 # The administrator connection needs CREATEROLE and CREATEDB (or superuser);
@@ -31,7 +32,7 @@
 #   - refuses an admin URL whose host:port differs from the lane host:port
 #   - requires the cluster-global capability roles to exist already and be safe;
 #     it never creates or alters them (an administrator provisions those once)
-#   - creates the five NOINHERIT LOGIN principals the recipe names, or resets
+#   - creates the six NOINHERIT LOGIN principals the recipe names, or resets
 #     their passwords, each with NOSUPERUSER NOCREATEDB NOCREATEROLE
 #     NOREPLICATION NOBYPASSRLS
 #   - grants exactly one capability role to each LOGIN WITH INHERIT FALSE, SET TRUE
@@ -108,7 +109,7 @@ urldecode() {
 # Lane -> capability role, LOGIN principal (names fixed by the recipe), and
 # password input. Case tables rather than associative arrays: macOS /bin/bash
 # is 3.2 and the contract test runs the script under it.
-LANES="runtime migration executor reconciliation read_only"
+LANES="runtime migration executor reconciliation read_only human_exchange"
 capability_for() {
   case "$1" in
     runtime) echo hsm_company_runtime ;;
@@ -116,6 +117,7 @@ capability_for() {
     executor) echo hsm_company_executor ;;
     reconciliation) echo hsm_company_reconciler ;;
     read_only) echo hsm_company_readonly ;;
+    human_exchange) echo hsm_company_human_exchange ;;
   esac
 }
 login_for() {
@@ -125,6 +127,7 @@ login_for() {
     executor) echo company_release_executor_login ;;
     reconciliation) echo company_release_reconciliation_login ;;
     read_only) echo company_release_readonly_login ;;
+    human_exchange) echo company_release_human_exchange_login ;;
   esac
 }
 password_var_for() {
@@ -134,6 +137,7 @@ password_var_for() {
     executor) echo HSM_RELEASE_LANE_EXECUTOR_PASSWORD_URLENCODED ;;
     reconciliation) echo HSM_RELEASE_LANE_RECONCILIATION_PASSWORD_URLENCODED ;;
     read_only) echo HSM_RELEASE_LANE_READ_ONLY_PASSWORD_URLENCODED ;;
+    human_exchange) echo HSM_RELEASE_LANE_HUMAN_EXCHANGE_PASSWORD_URLENCODED ;;
   esac
 }
 encoded_password_for() {
@@ -145,7 +149,7 @@ encoded_password_for() {
 for lane in $LANES; do
   var="$(password_var_for "$lane")"
   value="$(encoded_password_for "$lane")"
-  [[ -n "$value" ]] || fail "all five URL-encoded password inputs are required; missing ${var}"
+  [[ -n "$value" ]] || fail "all six URL-encoded password inputs are required; missing ${var}"
   [[ "$value" =~ $encoded_password_pattern ]] \
     || fail "${var} must be URL-encoded and contain no raw URL delimiters"
 done
@@ -155,7 +159,7 @@ NOAUTH="NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
 # ── Plan ─────────────────────────────────────────────────────────────────────
 echo "release lane target: ${HSM_RELEASE_LANE_HOST}:${HSM_RELEASE_LANE_PORT}/${HSM_RELEASE_LANE_DATABASE}"
 echo "plan:"
-echo "  require capability roles: hsm_company_migration_owner hsm_company_runtime hsm_company_executor hsm_company_reconciler hsm_company_readonly (safe, NOLOGIN)"
+echo "  require capability roles: hsm_company_migration_owner hsm_company_runtime hsm_company_executor hsm_company_reconciler hsm_company_readonly hsm_company_human_exchange (safe, NOLOGIN)"
 for lane in $LANES; do
   echo "  CREATE/ALTER ROLE $(login_for "$lane") LOGIN NOINHERIT ${NOAUTH} PASSWORD <redacted>"
   echo "  GRANT $(capability_for "$lane") TO $(login_for "$lane") WITH INHERIT FALSE, SET TRUE"
@@ -189,7 +193,7 @@ admdb() { "$PSQL" "$lane_admin_url" -X -q -v ON_ERROR_STOP=1 "$@"; }
 missing="$(adm -At <<'SQL'
 SELECT string_agg(expected.rolname, ' ')
   FROM unnest(ARRAY['hsm_company_migration_owner','hsm_company_runtime','hsm_company_executor',
-                    'hsm_company_reconciler','hsm_company_readonly',
+                    'hsm_company_reconciler','hsm_company_readonly','hsm_company_human_exchange',
                     'hsm_vcs_ledger_owner','hsm_vcs_ledger_client','hsm_vcs_broker','hsm_review_ledger_owner']) AS expected(rolname)
   LEFT JOIN pg_roles r ON r.rolname = expected.rolname
  WHERE r.oid IS NULL
@@ -261,7 +265,7 @@ done
 
 cat <<EOF
 release lane provisioned on ${HSM_RELEASE_LANE_HOST}:${HSM_RELEASE_LANE_PORT}/${HSM_RELEASE_LANE_DATABASE}
-next: export HSM_RELEASE_LANE_HOST, HSM_RELEASE_LANE_PORT, HSM_RELEASE_LANE_DATABASE and the five
+next: export HSM_RELEASE_LANE_HOST, HSM_RELEASE_LANE_PORT, HSM_RELEASE_LANE_DATABASE and the six
       *_PASSWORD_URLENCODED inputs, then 'source config/company-os-isolated-release-lane.env'
-      to obtain the five HSM_COMPANY_OS_*DATABASE_URL lane variables.
+      to obtain the six HSM_COMPANY_OS_*DATABASE_URL lane variables.
 EOF

@@ -1380,12 +1380,14 @@ test("tool catalog call preserves discover-describe flow and dry-run defaults", 
     args: { command: "pwd" },
     discovered_tool_keys: ["bash"],
     described_tool_key: "bash",
+    idempotency_key: "catalog-call-1",
   });
 
   assert.equal(requests[0].method, "POST");
   assert.equal(requests[0].url, "http://company.test/api/company/companies/company-1/tools/bash/call");
   assert.deepEqual(requests[0].body, {
     args: { command: "pwd" },
+    idempotency_key: "catalog-call-1",
     flow: {
       discovered_tool_keys: ["bash"],
       described_tool_key: "bash",
