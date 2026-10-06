@@ -116,6 +116,7 @@ export const COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES = new Set<string>([
   "company_os_mcp_resources",
   "company_os_mcp_prompts",
   "company_os_list_task_events",
+  "company_os_chat_history_zoom",
   "company_os_list_receipts",
   "company_os_show_receipt",
   "company_os_verify_receipt",
@@ -703,6 +704,21 @@ tool(
     receipt_id: z.string().min(1).max(200),
   },
   (input) => tools.company_os_verify_receipt(input),
+);
+
+tool(
+  "company_os_chat_history_zoom",
+  "Read-only, principal-scoped companion chat history. Omit thread_id to list readable threads; thread_id alone returns the coarse overview; add node_id or start_turn_seq+end_turn_seq to expand a summary into its finer children or, at a leaf, the exact original turns; add query (one word is enough) for full-text search. An agent principal reads only threads it is the companion in; a person reads only their own.",
+  {
+    company_id: companyId,
+    thread_id: z.string().uuid().optional().describe("Companion thread UUID."),
+    node_id: z.string().uuid().optional().describe("Summary node UUID from a previous zoom."),
+    start_turn_seq: z.number().int().min(1).optional(),
+    end_turn_seq: z.number().int().min(1).optional(),
+    query: z.string().min(1).max(1000).optional(),
+    limit: z.number().int().min(1).max(20).optional(),
+  },
+  (input) => tools.company_os_chat_history_zoom(input),
 );
 
 tool(

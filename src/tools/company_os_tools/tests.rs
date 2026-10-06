@@ -416,6 +416,7 @@ fn agent_mail_schemas_never_accept_identity_claims() {
         Box::new(CompanyAgentMailSendTool::new()),
         Box::new(CompanyAgentMailAckTool::new()),
         Box::new(CompanyAgentMailOverdueTool::new()),
+        Box::new(CompanyChatHistoryZoomTool::new()),
     ];
     for tool in tools {
         let schema = tool.parameters_schema();

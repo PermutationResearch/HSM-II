@@ -1459,3 +1459,48 @@ test("tool catalog call preserves discover-describe flow and dry-run defaults", 
     dry_run: true,
   });
 });
+
+test("chat history zoom is a principal-scoped read of the companion-history zoom route", async () => {
+  const { fetchImpl, requests } = mockFetch({ zoom: { children: [] } });
+  const tools = createCompanyOsToolHandlers(
+    new CompanyOsMcpClient({
+      apiBase: "http://company.test",
+      bearerToken: "service-token",
+      defaultCompanyId: "company-1",
+      principalToken: "principal-secret",
+      principalCompanyId: "company-1",
+      fetchImpl,
+    }),
+  );
+
+  await tools.company_os_chat_history_zoom({
+    thread_id: "22222222-2222-2222-2222-222222222222",
+    start_turn_seq: 1,
+    end_turn_seq: 64,
+  });
+  await tools.company_os_chat_history_zoom({
+    thread_id: "22222222-2222-2222-2222-222222222222",
+    query: "Dupont",
+    limit: 5,
+  });
+  await tools.company_os_chat_history_zoom({});
+
+  assert.equal(requests.length, 3);
+  for (const request of requests) {
+    assert.equal(request.method, "GET");
+    assert.equal(request.headers["x-hsm-principal-token"], "principal-secret");
+    assert.equal(request.headers["x-hsm-principal-company-id"], "company-1");
+  }
+  assert.equal(
+    requests[0].url,
+    "http://company.test/api/company/companies/company-1/companion-history/zoom?thread_id=22222222-2222-2222-2222-222222222222&start_turn_seq=1&end_turn_seq=64",
+  );
+  assert.equal(
+    requests[1].url,
+    "http://company.test/api/company/companies/company-1/companion-history/zoom?thread_id=22222222-2222-2222-2222-222222222222&query=Dupont&limit=5",
+  );
+  assert.equal(
+    requests[2].url,
+    "http://company.test/api/company/companies/company-1/companion-history/zoom",
+  );
+});
