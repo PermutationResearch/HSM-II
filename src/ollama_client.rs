@@ -1001,6 +1001,10 @@ pub struct OllamaClient {
     usage_calls: Arc<AtomicU64>,
     /// Cumulative completion tokens across real LLM round-trips.
     usage_tokens: Arc<AtomicU64>,
+    /// Cumulative provider-reported prompt tokens across calls that report them.
+    usage_prompt_tokens: Arc<AtomicU64>,
+    /// Calls without provider-reported prompt usage; makes aggregate completeness explicit.
+    usage_prompt_unknown_calls: Arc<AtomicU64>,
 }
 
 /// Request for batching
@@ -1029,6 +1033,8 @@ impl OllamaClient {
             latency_history: Arc::new(RwLock::new(Vec::new())),
             usage_calls: Arc::new(AtomicU64::new(0)),
             usage_tokens: Arc::new(AtomicU64::new(0)),
+            usage_prompt_tokens: Arc::new(AtomicU64::new(0)),
+            usage_prompt_unknown_calls: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -1191,7 +1197,8 @@ impl OllamaClient {
             .await
             {
                 Ok(r) => {
-                    self.record_call(r.latency_ms, r.tokens_generated).await;
+                    self.record_call(r.latency_ms, r.prompt_tokens, r.tokens_generated)
+                        .await;
                     return persist_provider_spend(
                         &cloud.model_id,
                         r,
@@ -1227,19 +1234,27 @@ impl OllamaClient {
                         return self.fallback_result(&error);
                     }
                     let latency = start.elapsed().as_millis() as u64;
-                    self.record_call(latency, response.eval_count.unwrap_or(0) as usize)
-                        .await;
+                    self.record_call(
+                        latency,
+                        response.prompt_eval_count.map(|value| value as usize),
+                        response.eval_count.unwrap_or(0) as usize,
+                    )
+                    .await;
                     let result = LlmResult {
                         text: response.response,
                         latency_ms: latency,
                         tokens_generated: response.eval_count.unwrap_or(0) as usize,
-                        prompt_tokens: None,
+                        prompt_tokens: response.prompt_eval_count.map(|value| value as usize),
                         completion_tokens: response.eval_count.map(|value| value as usize),
                         total_tokens: response.eval_count.map(|value| value as usize),
                         cost_usd: None,
                         cached: false,
                         timed_out: false,
-                        provider_finished: true,
+                        // Mirror chat()'s reliance on the provider's own
+                        // terminal marker rather than assuming success: only
+                        // `done == true` means Ollama reported this response
+                        // as complete, not truncated.
+                        provider_finished: response.done,
                         reasoning_details: None,
                     };
                     persist_provider_spend(
@@ -1263,7 +1278,8 @@ impl OllamaClient {
                         )
                         .await
                         {
-                            self.record_call(r.latency_ms, r.tokens_generated).await;
+                            self.record_call(r.latency_ms, r.prompt_tokens, r.tokens_generated)
+                                .await;
                             return persist_provider_spend(
                                 &cloud.model_id,
                                 r,
@@ -1339,7 +1355,8 @@ impl OllamaClient {
             .await
             {
                 Ok(r) => {
-                    self.record_call(r.latency_ms, r.tokens_generated).await;
+                    self.record_call(r.latency_ms, r.prompt_tokens, r.tokens_generated)
+                        .await;
                     return persist_provider_spend(
                         &cloud.model_id,
                         r,
@@ -1404,6 +1421,10 @@ impl OllamaClient {
                         response
                             .final_data
                             .as_ref()
+                            .and_then(|d| d.prompt_eval_count.map(|value| value as usize)),
+                        response
+                            .final_data
+                            .as_ref()
                             .map(|d| d.eval_count as usize)
                             .unwrap_or(0),
                     )
@@ -1417,7 +1438,10 @@ impl OllamaClient {
                             .as_ref()
                             .map(|d| d.eval_count as usize)
                             .unwrap_or(0),
-                        prompt_tokens: None,
+                        prompt_tokens: response
+                            .final_data
+                            .as_ref()
+                            .and_then(|d| d.prompt_eval_count.map(|value| value as usize)),
                         completion_tokens: response
                             .final_data
                             .as_ref()
@@ -1457,7 +1481,8 @@ impl OllamaClient {
                         )
                         .await
                         {
-                            self.record_call(r.latency_ms, r.tokens_generated).await;
+                            self.record_call(r.latency_ms, r.prompt_tokens, r.tokens_generated)
+                                .await;
                             return persist_provider_spend(
                                 &cloud.model_id,
                                 r,
@@ -1572,12 +1597,19 @@ impl OllamaClient {
         self.config.latency_budget_ms = (new_budget as f64 * 1.2) as u64;
     }
 
-    /// Record one real LLM round-trip: its latency and completion tokens.
+    /// Record one real LLM round-trip and provider-reported usage.
     /// Called exactly once per successful call (never on degraded fallbacks).
-    async fn record_call(&self, latency: u64, tokens: usize) {
+    async fn record_call(&self, latency: u64, prompt_tokens: Option<usize>, tokens: usize) {
         self.usage_calls.fetch_add(1, Ordering::Relaxed);
         self.usage_tokens
             .fetch_add(tokens as u64, Ordering::Relaxed);
+        if let Some(prompt_tokens) = prompt_tokens {
+            self.usage_prompt_tokens
+                .fetch_add(prompt_tokens as u64, Ordering::Relaxed);
+        } else {
+            self.usage_prompt_unknown_calls
+                .fetch_add(1, Ordering::Relaxed);
+        }
         let mut history = self.latency_history.write().await;
         history.push(latency);
         // Keep last 100 measurements
@@ -1593,6 +1625,17 @@ impl OllamaClient {
             self.usage_calls.load(Ordering::Relaxed),
             self.usage_tokens.load(Ordering::Relaxed),
         )
+    }
+
+    /// Detailed cumulative usage since construction. Prompt-token totals are
+    /// marked incomplete if any successful provider call omitted that metric.
+    pub fn detailed_usage_snapshot(&self) -> OllamaUsageSnapshot {
+        OllamaUsageSnapshot {
+            calls: self.usage_calls.load(Ordering::Relaxed),
+            completion_tokens: self.usage_tokens.load(Ordering::Relaxed),
+            prompt_tokens: self.usage_prompt_tokens.load(Ordering::Relaxed),
+            prompt_unknown_calls: self.usage_prompt_unknown_calls.load(Ordering::Relaxed),
+        }
     }
 
     fn fallback_result(&self, message: &str) -> LlmResult {
@@ -1621,6 +1664,14 @@ impl OllamaClient {
             reasoning_details: None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OllamaUsageSnapshot {
+    pub calls: u64,
+    pub completion_tokens: u64,
+    pub prompt_tokens: u64,
+    pub prompt_unknown_calls: u64,
 }
 
 fn host_bound_reported_model_matches(

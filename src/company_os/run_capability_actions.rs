@@ -1427,6 +1427,76 @@ async fn authorize_action(
                 baseline: BaselineDecision::Ask,
             };
             let digest = action_digest(company_id, run_id, &claims, &body, &fallback);
+            // The denied action's own receipt is immutable: a retry that reuses
+            // the same action_id (e.g. after a client-side timeout) must replay
+            // the original decision instead of minting a fresh audit row.
+            let existing_denial = sqlx::query(
+                r#"SELECT id,payload
+                   FROM governance_events
+                   WHERE company_id=$1 AND subject_type=$2 AND subject_id=$3
+                     AND action='run_capability_action_denied'
+                   ORDER BY created_at,id LIMIT 1"#,
+            )
+            .bind(company_id)
+            .bind(RECEIPT_SUBJECT)
+            .bind(body.action_id.to_string())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error_value| {
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "run_capability_receipt_lookup_failed",
+                    error_value.to_string(),
+                )
+            })?;
+            if let Some(row) = existing_denial {
+                let existing_payload: SqlxJson<Value> = row.get("payload");
+                if existing_payload.0.get("binding_digest").and_then(Value::as_str)
+                    != Some(digest.as_str())
+                {
+                    return Err(error(
+                        StatusCode::CONFLICT,
+                        "run_capability_action_replay_conflict",
+                        "action id was already bound to a different native action",
+                    ));
+                }
+                tx.commit().await.map_err(|error_value| {
+                    error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "run_capability_commit_failed",
+                        error_value.to_string(),
+                    )
+                })?;
+                let receipt_id: Uuid = row.get("id");
+                let existing_reason = existing_payload
+                    .0
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| reason.clone());
+                let mut response = json!({
+                    "action_id": body.action_id,
+                    "decision": "deny",
+                    "binding_digest": digest,
+                    "reason": existing_reason,
+                    "receipt_event_id": receipt_id,
+                    "idempotent": true,
+                });
+                if let Some(approval_request_id) = existing_payload
+                    .0
+                    .get("approval_request_id")
+                    .and_then(Value::as_str)
+                {
+                    response["approval_request_id"] = json!(approval_request_id);
+                    response["approval"] = json!({
+                        "decide_path": format!(
+                            "/api/company/companies/{company_id}/native-action-approvals/{approval_request_id}/decision"
+                        ),
+                        "retry": "after a separate human approves this exact denied action, re-run the same tool call once",
+                    });
+                }
+                return Ok((StatusCode::OK, Json(response)));
+            }
             // Ceiling denials of the bounded action kinds arm the one-shot
             // doorbell: a separate human can approve this exact action once,
             // and the identical retry (a fresh action_id) consumes the grant.

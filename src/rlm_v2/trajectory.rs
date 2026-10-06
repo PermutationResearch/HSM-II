@@ -326,7 +326,16 @@ async fn read_trajectory_file(path: &Path) -> Result<String, super::RlmError> {
         )));
     }
 
-    let file = tokio::fs::File::open(path)
+    // symlink_metadata above is check-then-open: a symlink swapped in at
+    // `path` after that check and before the open below would defeat the
+    // symlink refusal, so also refuse to follow a symlink at the open
+    // syscall itself rather than relying solely on the earlier stat.
+    let mut open_options = tokio::fs::OpenOptions::new();
+    open_options.read(true);
+    #[cfg(unix)]
+    open_options.custom_flags(libc::O_NOFOLLOW);
+    let file = open_options
+        .open(path)
         .await
         .map_err(|e| super::RlmError::StorageError(format!("Failed to read trajectory: {e}")))?;
     let mut limited = file.take(MAX_TRAJECTORY_FILE_BYTES + 1);

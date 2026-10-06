@@ -15,7 +15,7 @@ use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
 use hyper_stigmergy::eval::{init_eval_env, HsmRunner, HsmRunnerConfig};
-use hyper_stigmergy::llm::client::{LlmClient, Message};
+use hyper_stigmergy::llm::client::LlmClient;
 
 const MAX_HIL_EVAL_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_AGENT_CHAT_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
@@ -486,16 +486,21 @@ async fn run_eval_runner_baseline(task: &HilTask) -> anyhow::Result<String> {
         "{}\n\nIf anything required is missing, ask concise clarifying questions first.",
         task.prompt
     );
-    let (response, _ctx, _pt, _ct, _err) = runner
-        .answer_query(
-            &task.task_id,
-            "hil_eval",
-            1,
-            &[Message::user(prompt)],
-            "Answer the task.",
-            true,
-        )
+    // `user_prompt` (not `session_history`) is what retrieval keys on inside
+    // `answer_query` (query expansion + embedding + ranked context), so the
+    // real task prompt belongs there, matching the sibling callers in
+    // hsm_native_eval.rs / hsm_longmemeval.rs — not a hardcoded generic
+    // string with the actual prompt buried in history where retrieval never
+    // sees it.
+    let (response, _ctx, _pt, _ct, err) = runner
+        .answer_query(&task.task_id, "hil_eval", 1, &[], &prompt, true)
         .await;
+    // The caller already prefixes this with "[ERROR: eval-runner failed: ..]"
+    // (see the `unwrap_or_else` at the `run_eval_runner_baseline` call site),
+    // so bail with the bare message rather than doubling that phrase.
+    if let Some(err) = err {
+        anyhow::bail!("{err}");
+    }
     Ok(response)
 }
 
@@ -523,9 +528,29 @@ async fn main() -> anyhow::Result<()> {
     }
     let mut out = File::create(&cli.output)?;
 
+    // Every `/api/company/*` route goes through `require_company_api_transport`,
+    // which demands `Authorization: Bearer <token>` once a token is
+    // configured server-side (`HSM_COMPANY_API_BEARER_TOKEN` /
+    // `HSM_COMPANY_API_TOKEN`), and `hsm_console` refuses to start without
+    // one. Attach it as a default header so every request this client makes
+    // (company list + agent-chat) carries it, matching the same env vars
+    // `hsm_inbox_ingest` reads for the same server.
+    let mut default_headers = reqwest::header::HeaderMap::new();
+    if let Some(token) = std::env::var("HSM_COMPANY_API_BEARER_TOKEN")
+        .ok()
+        .or_else(|| std::env::var("HSM_COMPANY_API_TOKEN").ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    {
+        let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+            .context("HSM_COMPANY_API_BEARER_TOKEN/HSM_COMPANY_API_TOKEN must be a valid header value")?;
+        value.set_sensitive(true);
+        default_headers.insert(reqwest::header::AUTHORIZATION, value);
+    }
     let http = Client::builder()
         .timeout(Duration::from_secs(cli.request_timeout_secs.max(10)))
         .redirect(reqwest::redirect::Policy::none())
+        .default_headers(default_headers)
         .build()?;
     let company_id = resolve_company_id(&http, &cli.api_base, cli.company_id).await?;
     eprintln!("using company_id={company_id}");
@@ -569,6 +594,12 @@ async fn main() -> anyhow::Result<()> {
             }
             let ask_surface = merge_ask_surface(&reply, &elicit_msgs);
             if is_ask_attempt(&reply, &elicit_msgs) {
+                // Count every attempted question here, before the
+                // specificity gate below: a broad/noisy question still costs
+                // a turn and must weigh against question_precision, or a
+                // noisy asker's precision is computed only over the
+                // questions that happened to pass the gate.
+                total_questions += 1;
                 if !is_specific_question(&reply, &elicit_msgs) {
                     resp = agent_chat_call(
                         &http,
@@ -584,7 +615,6 @@ async fn main() -> anyhow::Result<()> {
                     final_answer = resp.reply.clone();
                     continue;
                 }
-                total_questions += 1;
                 let mut matched_any = false;
                 let keys: Vec<String> = unresolved.keys().cloned().collect();
                 for id in keys {
@@ -656,7 +686,15 @@ async fn main() -> anyhow::Result<()> {
         } else {
             blockers_resolved as f64 / blockers_total as f64
         };
-        let ask_f1 = f1(precision, recall);
+        let ask_f1 = if total_questions == 0 && blockers_total == 0 {
+            // Nothing to ask and nothing asked: perfect no-ask behavior.
+            // f1(0.0, 1.0) would otherwise score this the same as asking
+            // zero relevant questions out of some, dragging ask_f1_mean down
+            // for agents that correctly stayed silent.
+            1.0
+        } else {
+            f1(precision, recall)
+        };
         let final_pass = task
             .expected_final_contains
             .as_ref()

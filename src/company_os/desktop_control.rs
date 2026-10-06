@@ -33,6 +33,11 @@ const OBSERVE_TOOL: &str = "company_os_desktop_observe";
 const COMPUTER_TOOL: &str = "company_os_desktop_computer";
 const REQUIRED_NATIVE_TOOL: &str = "desktop_control";
 const FRAME_TTL_SECONDS: i64 = 60;
+/// Max age of a client-reported `captured_at` accepted at ingest. Kept smaller than
+/// `FRAME_TTL_SECONDS` so a just-accepted observation always has headroom left before its
+/// persisted `expires_at` (computed from `captured_at`) lapses; otherwise an observation
+/// admitted right at the old, shared boundary could already be expired on arrival.
+pub(crate) const OBSERVATION_MAX_AGE_SECONDS: i64 = 30;
 
 type ApiError = (StatusCode, Json<Value>);
 
@@ -585,7 +590,7 @@ async fn persist_observation_tx(
         || observation.frame.scale_factor > 16.0
         || observation.content.to_string().len() > 700_000
         || observation.captured_at > Utc::now() + Duration::seconds(2)
-        || observation.captured_at < Utc::now() - Duration::seconds(FRAME_TTL_SECONDS)
+        || observation.captured_at < Utc::now() - Duration::seconds(OBSERVATION_MAX_AGE_SECONDS)
     {
         return Err(error(
             StatusCode::BAD_GATEWAY,

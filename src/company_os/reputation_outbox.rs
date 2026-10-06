@@ -37,11 +37,25 @@ async fn dispatch_tick(pool: &PgPool) -> Result<(), sqlx::Error> {
         .trim_end_matches('/')
         .to_string();
     let api_key = std::env::var("HSM_REPUTATION_API_KEY").unwrap_or_default();
-    let client = Client::builder()
+    let client = match Client::builder()
         .timeout(Duration::from_secs(5))
         .redirect(RedirectPolicy::none())
         .build()
-        .unwrap_or_default();
+    {
+        Ok(client) => client,
+        Err(error) => {
+            // A default-constructed fallback client would follow redirects,
+            // carrying the x-api-key header to an attacker-controlled host.
+            // Fail closed: skip this tick rather than dispatch with a client
+            // that lacks the redirect hardening.
+            tracing::error!(
+                target: "hsm_reputation",
+                %error,
+                "failed to build reputation outbox HTTP client with redirect hardening; skipping dispatch tick"
+            );
+            return Ok(());
+        }
+    };
     for row in rows {
         let response = client
             .post(format!("{base}/v1/verified-outcomes"))
@@ -52,11 +66,24 @@ async fn dispatch_tick(pool: &PgPool) -> Result<(), sqlx::Error> {
             .await;
         match response {
             Ok(response) if response.status().is_success() => {
-                let receipt_id = response.json::<Value>().await.ok().and_then(|body| {
-                    body.get("receiptId")
+                let receipt_id = match response.json::<Value>().await {
+                    Ok(body) => body
+                        .get("receiptId")
                         .and_then(Value::as_str)
-                        .map(str::to_owned)
-                });
+                        .map(str::to_owned),
+                    Err(error) => {
+                        // The HTTP call succeeded, so this row is still
+                        // delivered; but a malformed body must not silently
+                        // drop the receipt evidence without a trace.
+                        tracing::warn!(
+                            target: "hsm_reputation",
+                            %error,
+                            outcome_id = %row.id,
+                            "reputation outbox delivery succeeded but the receipt response body failed to parse; recording delivery without a receipt id"
+                        );
+                        None
+                    }
+                };
                 sqlx::query(
                     "UPDATE company_reputation_outbox SET delivered_at=NOW(),delivery_receipt_id=$2,last_error=NULL WHERE id=$1",
                 )

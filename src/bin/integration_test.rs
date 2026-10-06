@@ -72,6 +72,10 @@ async fn main() -> anyhow::Result<()> {
         "llama3.2",        // common default
     ];
 
+    // Tracks whether step 2 actually confirmed a responding model, independent
+    // of the `passed` counter (which the calculator step below always bumps
+    // regardless of model availability).
+    let mut model_found = false;
     let working_model = if passed > 0 {
         println!("\n[2/6] Testing model response...");
         let mut last_error = String::new();
@@ -145,7 +149,10 @@ async fn main() -> anyhow::Result<()> {
         }
 
         match found {
-            Some(m) => m,
+            Some(m) => {
+                model_found = true;
+                m
+            }
             None => {
                 eprintln!("  ✗ No working model found.");
                 if last_error.contains("[FALLBACK") {
@@ -179,7 +186,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // 4. Prediction tool (uses scenario simulator + Ollama)
-    if passed >= 2 {
+    if model_found {
         println!("\n[4/6] Testing prediction tool (scenario simulator)...");
         let pred = PredictionTool::new();
         let output = pred
@@ -236,18 +243,18 @@ async fn main() -> anyhow::Result<()> {
     let resp = agent.handle_message(msg).await;
     match resp {
         Ok(r) => {
-            if r.contains("hello_from_tool") || r.contains("hello") {
+            if r.contains("hello_from_tool") {
                 println!(
                     "  ✓ /tool bash returned: {}...",
                     r.chars().take(80).collect::<String>()
                 );
                 passed += 1;
             } else {
-                println!(
-                    "  ? Agent responded: {}...",
+                eprintln!(
+                    "  ✗ /tool bash did not return expected output: {}...",
                     r.chars().take(80).collect::<String>()
                 );
-                passed += 1; // Still counts as agent working
+                failed += 1; // Tool output missing from the response
             }
         }
         Err(e) => {
@@ -283,12 +290,12 @@ async fn main() -> anyhow::Result<()> {
             );
             passed += 1;
         } else {
-            println!("  ? LLM may not have output JSON tool call (model-dependent)");
-            println!(
+            eprintln!("  ✗ LLM did not output a JSON tool call (model-dependent)");
+            eprintln!(
                 "    Response: {}...",
                 resp.chars().take(100).collect::<String>()
             );
-            passed += 1; // Agent responded
+            failed += 1; // No tool call detected in the response
         }
     } else {
         println!("\n[6/6] Skipping (prerequisites not met)");
@@ -322,9 +329,29 @@ async fn main() -> anyhow::Result<()> {
     // 8. Telegram gateway config
     println!("\n[8] Telegram gateway config...");
     let telegram_cfg = TelegramConfig::default();
-    let _bot = RealTelegramBot::new(telegram_cfg);
-    println!("  ✓ Telegram config and bot struct OK");
-    passed += 1;
+    let _bot = RealTelegramBot::new(telegram_cfg.clone());
+    // Exercise real behavior (message chunking) instead of just constructing
+    // structs: build content well over the Telegram limit and verify the
+    // splitter respects max_message_length and drops nothing.
+    let long_msg = "x".repeat(telegram_cfg.max_message_length * 2 + 10);
+    let chunks = RealTelegramBot::split_message(&long_msg, telegram_cfg.max_message_length);
+    let reassembled: String = chunks.concat();
+    if !chunks.is_empty()
+        && chunks
+            .iter()
+            .all(|c| c.len() <= telegram_cfg.max_message_length)
+        && reassembled == long_msg
+    {
+        println!(
+            "  ✓ Telegram config OK; split_message chunked {} chars into {} pieces",
+            long_msg.len(),
+            chunks.len()
+        );
+        passed += 1;
+    } else {
+        eprintln!("  ✗ Telegram split_message violated max_message_length or dropped content");
+        failed += 1;
+    }
 
     // 9. Simple council
     println!("\n[9] Simple council...");
@@ -412,8 +439,11 @@ async fn main() -> anyhow::Result<()> {
         println!("  ✓ Email classified as Newsletter");
         passed += 1;
     } else {
-        println!("  ? Classifier returned: {:?}", classification.category);
-        passed += 1; // Rule-based, still counts
+        eprintln!(
+            "  ✗ Classifier returned: {:?} (expected Newsletter)",
+            classification.category
+        );
+        failed += 1; // Misclassified an unambiguous newsletter
     }
 
     // 12. Ladybug email storage

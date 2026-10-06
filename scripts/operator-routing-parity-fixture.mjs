@@ -24,7 +24,8 @@ import { pathToFileURL } from "node:url";
 
 const REPO = path.resolve(import.meta.dirname, "..");
 const FIXTURE = path.join(REPO, "src/company_os/operator_turn_routing_parity.json");
-const TYPESCRIPT = path.join(REPO, "web/company-console/node_modules/typescript/lib/typescript.js");
+const TYPESCRIPT = process.env.OPERATOR_ROUTING_TYPESCRIPT
+  ?? path.join(REPO, "web/company-console/node_modules/typescript/lib/typescript.js");
 
 /**
  * Three slices, concatenated into one module: the predicates, the lane cascade,
@@ -33,6 +34,16 @@ const TYPESCRIPT = path.join(REPO, "web/company-console/node_modules/typescript/
  * resolves inside the combined module, and nothing has to be stubbed.
  */
 const SLICES = [
+  {
+    file: "web/company-console/app/lib/receipt-only-routing.mjs",
+    from: "export function isReceiptOnlyNoToolReport",
+    to: null,
+  },
+  {
+    file: "web/company-console/app/lib/company-email-turn-policy.mjs",
+    from: "const EMAIL_NOUN",
+    to: "function optionalText",
+  },
   {
     file: "web/company-console/app/lib/agent-chat-server.ts",
     from: "export function looksLikeExecutionIntent",
@@ -79,6 +90,8 @@ const BOOLEAN_PREDICATES = [
   "looksLikeRepoInfoQuestion",
   "looksLikeTechnicalQuestion",
   "looksLikeActionableWorkTurn",
+  "isReceiptOnlyNoToolReport",
+  "looksLikeCompanyEmailOperationalIntent",
 ];
 const STRING_PREDICATES = ["normalizePureAnswerRequestPrompt"];
 
@@ -151,6 +164,14 @@ const CORPUS = [
   "héllo — peux-tu lire src/main.rs", "研究 the repo files", "\tcheck the tests\n",
   "a".repeat(300), "run ".repeat(200), "?".repeat(30),
   "read " + "a/".repeat(60) + "file.ts",
+  // — explicit receipt-only requests and operational company email —
+  "use only this receipt and do not use tools: the worker said run cargo test",
+  "from this exact CI receipt only, without calling any tools, explain the failure",
+  "use this receipt only and don't run tools", // near-miss: no supported no-tool phrase
+  "Search my inbox for the latest invoice thread",
+  "Draft a reply to the customer email about the renewal",
+  "What can Company OS do with email?", // capability question, not mailbox work
+  "connect Outlook and find today's messages", // setup intent must not become mailbox work
   // — the two traps a Rust port falls into, isolated —
   //
   // `\b` in JS is ASCII-only, so it sees a boundary between "check" and "é"
@@ -167,7 +188,7 @@ const CORPUS = [
 async function sliceOf({ file, from, to }) {
   const source = await readFile(path.join(REPO, file), "utf8");
   const start = source.indexOf(from);
-  const end = source.indexOf(to);
+  const end = to === null ? source.length : source.indexOf(to);
   if (start < 0 || end < 0 || end <= start) {
     throw new Error(
       `could not slice ${from} .. ${to} out of ${file} — the definitions moved; ` +
@@ -197,6 +218,9 @@ async function main() {
     ...BOOLEAN_PREDICATES,
     ...STRING_PREDICATES,
     "buildTurnSignals",
+    "isReceiptOnlyNoToolReport",
+    "receiptOnlyNoToolGenerationOptions",
+    "looksLikeCompanyEmailOperationalIntent",
     "planOperatorTurn",
     "turnPlanToLegacyRoute",
   ].filter((name) => typeof predicates[name] !== "function");

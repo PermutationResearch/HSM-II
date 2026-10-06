@@ -550,6 +550,26 @@ impl BackgroundJobTool {
             Ok(id) => id,
             Err(output) => return output,
         };
+        // Verify the job belongs to this run BEFORE mutating it.
+        // `background_jobs::transition` scopes its UPDATE only by
+        // (company_id, job_id), not run_id, so without this guard a job_id
+        // belonging to a different run in the same company would be
+        // cancelled (with a receipt attributed to this run's actor) before
+        // the post-hoc `row.run_id` check below rejects the response.
+        // `run_id` is set once at job creation and never reassigned, so this
+        // ownership check has no TOCTOU window against the transition call.
+        match background_jobs::get_for_run(
+            &self.pool,
+            self.scope.company_id,
+            self.scope.run_id,
+            job_id,
+        )
+        .await
+        {
+            Ok(Some(_)) => {}
+            Ok(None) => return ToolOutput::error("no such background job in this run"),
+            Err(error) => return ToolOutput::error(error.to_string()),
+        }
         let call_id = call_id_for(job_id);
         let aborted = self.host.cancel_call(&self.scope.session_id, &call_id);
         let row = match background_jobs::transition(

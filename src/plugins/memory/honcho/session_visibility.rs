@@ -110,20 +110,25 @@ impl SessionVisibility {
 
     /// Convenience: only `observer` and `allowed_senders` can communicate privately.
     ///
-    /// Adds a bilateral restriction: observer sees only allowed_senders, and each
-    /// allowed_sender sees only observer + each other.
+    /// Adds a bilateral restriction: observer sees allowed_senders plus their own
+    /// messages, and each allowed_sender sees observer, each other, and their own
+    /// messages. Every restricted participant must be able to see messages it
+    /// sent itself, so each participant's allowed set always includes its own id.
     pub fn add_private_channel(&mut self, observer: &str, allowed_senders: &[&str]) {
-        // observer sees only allowed_senders
-        self.matrix
-            .restrict(observer, allowed_senders.iter().copied());
-        // each allowed_sender also sees observer
-        for &sender in allowed_senders {
-            let mut visible: HashSet<String> = allowed_senders
+        // observer sees allowed_senders and its own messages
+        self.matrix.restrict(
+            observer,
+            allowed_senders
                 .iter()
-                .filter(|&&s| s != sender)
-                .map(|&s| s.to_string())
-                .collect();
+                .copied()
+                .chain(std::iter::once(observer)),
+        );
+        // each allowed_sender also sees observer and its own messages
+        for &sender in allowed_senders {
+            let mut visible: HashSet<String> =
+                allowed_senders.iter().map(|&s| s.to_string()).collect();
             visible.insert(observer.to_string());
+            visible.insert(sender.to_string());
             self.matrix.0.insert(sender.to_string(), visible);
         }
     }

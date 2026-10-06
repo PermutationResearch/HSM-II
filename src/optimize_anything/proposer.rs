@@ -2,7 +2,10 @@
 
 use super::{Artifact, Candidate};
 use ollama_rs::{
-    generation::chat::{ChatMessage, ChatMessageRequest, MessageRole},
+    generation::{
+        chat::{ChatMessage, ChatMessageRequest, MessageRole},
+        options::GenerationOptions,
+    },
     Ollama,
 };
 
@@ -15,10 +18,12 @@ pub struct LLMProposer {
 
 impl LLMProposer {
     pub fn new(model: impl Into<String>) -> Self {
+        // Honor OLLAMA_HOST/OLLAMA_PORT instead of assuming localhost.
+        let ollama_config = crate::ollama_client::OllamaConfig::default();
         Self {
             model: model.into(),
             temperature: 0.7,
-            ollama: Ollama::new("http://localhost".to_string(), 11434),
+            ollama: Ollama::new(ollama_config.host, ollama_config.port),
         }
     }
 
@@ -60,7 +65,8 @@ impl LLMProposer {
             ChatMessage::new(MessageRole::User, user_prompt),
         ];
 
-        let request = ChatMessageRequest::new(self.model.clone(), messages);
+        let request = ChatMessageRequest::new(self.model.clone(), messages)
+            .options(GenerationOptions::default().temperature(self.temperature));
 
         match self.ollama.send_chat_messages(request).await {
             Ok(response) => {
@@ -95,7 +101,8 @@ impl LLMProposer {
             ChatMessage::new(MessageRole::User, user_prompt),
         ];
 
-        let request = ChatMessageRequest::new(self.model.clone(), messages);
+        let request = ChatMessageRequest::new(self.model.clone(), messages)
+            .options(GenerationOptions::default().temperature(self.temperature));
 
         match self.ollama.send_chat_messages(request).await {
             Ok(response) => {
@@ -145,7 +152,8 @@ impl LLMProposer {
             ChatMessage::new(MessageRole::User, user_prompt),
         ];
 
-        let request = ChatMessageRequest::new(self.model.clone(), messages);
+        let request = ChatMessageRequest::new(self.model.clone(), messages)
+            .options(GenerationOptions::default().temperature(self.temperature));
 
         match self.ollama.send_chat_messages(request).await {
             Ok(response) => {

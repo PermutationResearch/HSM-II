@@ -555,7 +555,13 @@ impl TurnExecutor for NewsDigestRuntimeExecutor {
                         provider_cached: result.cached,
                         provider_finished: result.provider_finished,
                     };
-                    if let Ok(mut slot) = self.receipt.lock() { *slot = Some(receipt); }
+                    match self.receipt.lock() {
+                        Ok(mut slot) => *slot = Some(receipt),
+                        Err(_) => tracing::warn!(
+                            "news digest generation receipt mutex poisoned by a prior panic; \
+                             dropping this turn's latency/token telemetry instead of surfacing it"
+                        ),
+                    }
                     if result.timed_out || !result.provider_finished || result.text.trim().is_empty() {
                         Err(AgentError::Turn("news digest provider did not return a complete bounded response".into()))
                     } else {

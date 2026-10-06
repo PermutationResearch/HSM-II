@@ -224,9 +224,18 @@ impl EmbeddingEngine {
             word.hash(&mut hasher);
             let hash = hasher.finish();
 
-            // Distribute hash values across dimensions
+            // Distribute hash values across dimensions. `d % 64` alone would
+            // repeat the same 64 bits every 64 dimensions (dims 64..383 would
+            // be copies of dims 0..63); mixing `d` itself into a per-dimension
+            // hash gives each of the 384 dimensions an independent bit.
+            // Using a signed +-1 contribution (instead of 0/1) keeps
+            // components from being uniformly non-negative, which otherwise
+            // inflates cosine similarity between unrelated texts.
             for (d, em) in embedding.iter_mut().enumerate() {
-                let bit = ((hash >> (d % 64)) & 1) as f32;
+                let mut dim_hasher = DefaultHasher::new();
+                hash.hash(&mut dim_hasher);
+                d.hash(&mut dim_hasher);
+                let bit = if dim_hasher.finish() & 1 == 1 { 1.0f32 } else { -1.0f32 };
                 *em += bit * (1.0 / (i + 1) as f32);
             }
         }

@@ -1124,11 +1124,13 @@ impl BipartiteMemoryGraph {
     /// This is the primitive for agents that watch long-running processes:
     /// "what changed about this entity since I last looked?"
     ///
-    /// A fact is **added** if its `tx_time_unix > since_unix`.
+    /// A fact is **added** if its `tx_time_unix > since_unix` and it does not
+    ///   supersede another fact.
     /// A fact is **expired** if its `valid.to_unix` was set and is > `since_unix`
     ///   (i.e. the closure happened after the checkpoint).
-    /// A fact is **superseded** if it has a `supersedes_fact_id` and
-    ///   `tx_time_unix > since_unix`.
+    /// A fact is **superseded** if some newer fact with `tx_time_unix > since_unix`
+    ///   points back at it via `supersedes_fact_id` — the *older*, replaced fact is
+    ///   what appears in `superseded_facts`, not the newer replacing one.
     pub fn entity_diff_since(&self, entity_id: &str, since_unix: u64) -> MemoryDiff {
         let fact_ids_for_entity: std::collections::HashSet<&str> = self
             .incidence
@@ -1143,17 +1145,29 @@ impl BipartiteMemoryGraph {
             .filter(|f| fact_ids_for_entity.contains(f.id.as_str()))
             .collect();
 
+        // For resolving `supersedes_fact_id` (which lives on the newer fact and
+        // points at the ID of the fact it replaces) back to the actual older,
+        // superseded fact object.
+        let by_id: std::collections::HashMap<&str, &ReifiedFact> =
+            self.facts.iter().map(|f| (f.id.as_str(), f)).collect();
+
         let mut added = Vec::new();
         let mut expired = Vec::new();
         let mut superseded = Vec::new();
 
         for fact in relevant {
-            // Added: newly recorded after checkpoint
+            // Added / superseded: newly recorded after checkpoint
             if fact.tx_time_unix > since_unix {
-                if fact.supersedes_fact_id.is_some() {
-                    superseded.push(fact.clone());
-                } else {
-                    added.push(fact.clone());
+                match fact
+                    .supersedes_fact_id
+                    .as_deref()
+                    .and_then(|old_id| by_id.get(old_id))
+                {
+                    // Report the older fact that got replaced, not the newer
+                    // replacing one — `superseded_facts` documents "facts that
+                    // were superseded", i.e. the thing replaced.
+                    Some(old_fact) => superseded.push((*old_fact).clone()),
+                    None => added.push(fact.clone()),
                 }
             }
             // Expired: valid window closed after checkpoint

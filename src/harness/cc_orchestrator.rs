@@ -268,7 +268,14 @@ impl CcOrchestrator {
                 .into_iter()
                 .filter_map(|(ri, si)| {
                     let reviewer = cfg.agents.get(ri)?.clone();
-                    let subject = drafts.get(si)?;
+                    // `si` is an index into `cfg.agents` (review_pairs sizes
+                    // pairs against cfg.agents.len()), not into `drafts`,
+                    // which is compacted and omits any agent whose draft
+                    // errored. Look the subject up by agent id instead of
+                    // by position so a failed draft elsewhere doesn't
+                    // misalign reviewer/subject pairs.
+                    let subject_slot = cfg.agents.get(si)?;
+                    let subject = drafts.iter().find(|d| d.agent_id == subject_slot.id)?;
                     let peer_text = subject.text.clone();
                     let subject_id = subject.agent_id.clone();
                     let task = task.clone();

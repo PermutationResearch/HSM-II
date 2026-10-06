@@ -192,13 +192,24 @@ impl GoogleDocsManager {
         document_id: &str,
         blocks: &[DocumentBlock],
     ) -> DocumentResult {
-        let requests = blocks_to_requests(blocks);
+        let (requests, unsupported, unstyled) = blocks_to_requests(blocks);
         if requests.is_empty() {
+            let (success, message) = if unsupported.is_empty() {
+                (true, "No content to append".to_string())
+            } else {
+                (
+                    false,
+                    format!(
+                        "No content appended: block type(s) not supported by this converter: {}",
+                        unsupported.join(", ")
+                    ),
+                )
+            };
             return DocumentResult {
-                success: true,
+                success,
                 document_id: Some(document_id.to_string()),
                 url: None,
-                message: "No content to append".into(),
+                message,
             };
         }
 
@@ -219,15 +230,29 @@ impl GoogleDocsManager {
             .await;
 
         match resp {
-            Ok(r) if r.status().is_success() => DocumentResult {
-                success: true,
-                document_id: Some(document_id.to_string()),
-                url: Some(format!(
-                    "https://docs.google.com/document/d/{}",
-                    document_id
-                )),
-                message: format!("{} blocks appended", blocks.len()),
-            },
+            Ok(r) if r.status().is_success() => {
+                let mut message = "Document content appended".to_string();
+                if unstyled {
+                    message.push_str(
+                        "; heading/bullet/numbered/quote formatting was not applied (inserted as plain text)",
+                    );
+                }
+                if !unsupported.is_empty() {
+                    message.push_str(&format!(
+                        "; skipped unsupported block type(s): {}",
+                        unsupported.join(", ")
+                    ));
+                }
+                DocumentResult {
+                    success: true,
+                    document_id: Some(document_id.to_string()),
+                    url: Some(format!(
+                        "https://docs.google.com/document/d/{}",
+                        document_id
+                    )),
+                    message,
+                }
+            }
             Ok(r) => {
                 let body = r.text().await.unwrap_or_default();
                 DocumentResult {
@@ -355,18 +380,30 @@ pub fn generate_report_presentation(
 // ── Document Block Helpers ────────────────────────────────────────────
 
 /// Convert DocumentBlocks to Google Docs API batchUpdate requests.
-fn blocks_to_requests(blocks: &[DocumentBlock]) -> Vec<serde_json::Value> {
+///
+/// Returns the requests, the labels of any block kinds that have no
+/// batchUpdate translation yet (so callers can report their omission instead
+/// of claiming a silent success), and whether any emitted request represents
+/// a block whose Google Docs paragraph style (heading/bullet/numbered/quote)
+/// is not actually applied — this function only ever emits plain-text
+/// `insertText` requests, so styled blocks land as unstyled text.
+fn blocks_to_requests(blocks: &[DocumentBlock]) -> (Vec<serde_json::Value>, Vec<&'static str>, bool) {
     let mut requests = Vec::new();
+    let mut unsupported = Vec::new();
+    let mut unstyled = false;
     for block in blocks {
         match block {
             DocumentBlock::Heading1(text) => {
                 requests.push(insert_text_request(text, "HEADING_1"));
+                unstyled = true;
             }
             DocumentBlock::Heading2(text) => {
                 requests.push(insert_text_request(text, "HEADING_2"));
+                unstyled = true;
             }
             DocumentBlock::Heading3(text) => {
                 requests.push(insert_text_request(text, "HEADING_3"));
+                unstyled = true;
             }
             DocumentBlock::Paragraph(text) => {
                 requests.push(insert_text_request(text, "NORMAL_TEXT"));
@@ -375,14 +412,17 @@ fn blocks_to_requests(blocks: &[DocumentBlock]) -> Vec<serde_json::Value> {
                 for item in items {
                     requests.push(insert_text_request(item, "BULLET"));
                 }
+                unstyled = true;
             }
             DocumentBlock::NumberedList(items) => {
                 for item in items {
                     requests.push(insert_text_request(item, "NUMBERED"));
                 }
+                unstyled = true;
             }
             DocumentBlock::Quote(text) => {
                 requests.push(insert_text_request(text, "NORMAL_TEXT"));
+                unstyled = true;
             }
             DocumentBlock::HorizontalRule => {
                 requests.push(serde_json::json!({
@@ -392,17 +432,30 @@ fn blocks_to_requests(blocks: &[DocumentBlock]) -> Vec<serde_json::Value> {
                     }
                 }));
             }
-            _ => {}
+            DocumentBlock::Table { .. } => {
+                unsupported.push("table");
+            }
+            DocumentBlock::CodeBlock { .. } => {
+                unsupported.push("code block");
+            }
         }
     }
-    requests
+    (requests, unsupported, unstyled)
 }
 
+/// `_style` (HEADING_1/BULLET/NUMBERED/etc.) is accepted for callers'
+/// documentation purposes but is not applied: doing so correctly requires a
+/// Docs API `updateParagraphStyle`/`createParagraphBullets` request against
+/// the exact index range of the inserted text, which this endOfSegmentLocation
+/// insertion strategy does not track. See `blocks_to_requests`'s `unstyled`
+/// flag, which callers use to disclose this instead of claiming full styling.
+/// A trailing newline is appended so consecutive blocks land in separate
+/// paragraphs instead of running together.
 fn insert_text_request(text: &str, _style: &str) -> serde_json::Value {
     serde_json::json!({
         "insertText": {
             "location": { "endOfSegmentLocation": {} },
-            "text": text
+            "text": format!("{text}\n")
         }
     })
 }
@@ -490,7 +543,9 @@ mod tests {
             DocumentBlock::Paragraph("Body text".into()),
             DocumentBlock::BulletList(vec!["A".into(), "B".into()]),
         ];
-        let requests = blocks_to_requests(&blocks);
+        let (requests, unsupported, unstyled) = blocks_to_requests(&blocks);
         assert!(requests.len() >= 3);
+        assert!(unsupported.is_empty());
+        assert!(unstyled);
     }
 }

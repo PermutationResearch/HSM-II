@@ -53,11 +53,6 @@
       "notes": "Audited owner backfill for workflow-economics lighthouse baselines."
     },
     {
-      "file": "hsm_a2a_adapter.rs",
-      "target": "daemon",
-      "notes": "Adapter sidecar; candidate hsm_daemon subcommand."
-    },
-    {
       "file": "hsm_agent.rs",
       "target": "api",
       "role": "canonical-minimal",

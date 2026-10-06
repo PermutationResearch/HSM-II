@@ -12,10 +12,13 @@ struct PublishedFeedbackContext {
     feedback_body: String,
 }
 
-/// Consume the earliest persisted blocker only after the authoritative run is
-/// public. The task/run lock ordering in the feedback route and terminal
-/// settlement makes the pending embargo race-free; failure-event idempotency
-/// makes exact settlement replay harmless.
+/// Read (without consuming or marking) the earliest persisted blocker once the
+/// authoritative run is public, and use it only as the failure-summary
+/// fallback when the run itself has no summary; the run's own summary is
+/// preferred when present. The task/run lock ordering in the feedback route
+/// and terminal settlement makes the pending embargo race-free; failure-event
+/// idempotency makes exact settlement replay harmless even though this query
+/// re-reads the same blocker on every call.
 pub(crate) async fn derive_for_published_run_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,

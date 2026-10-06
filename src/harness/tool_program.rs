@@ -59,6 +59,24 @@ pub enum EffectType {
     Notification,
 }
 
+/// Precedence rank used to compute a program's `total_effect`: the
+/// highest-ranked (most impactful/irreversible) effect seen across all
+/// steps, so a later step's effect is never masked by an earlier, less
+/// severe one. `CodeExecution` and `DatabaseMutation` rank above
+/// `FileModification` to match `rollback_available` treating them as
+/// irreversible; `NetworkRequest`/`Notification` rank lowest above
+/// `ReadOnly` since they don't gate rollback availability.
+fn effect_rank(effect: &EffectType) -> u8 {
+    match effect {
+        EffectType::ReadOnly => 0,
+        EffectType::Notification => 1,
+        EffectType::NetworkRequest => 2,
+        EffectType::FileModification => 3,
+        EffectType::DatabaseMutation => 4,
+        EffectType::CodeExecution => 5,
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StepCondition {
     /// Key to check in program state.
@@ -288,12 +306,12 @@ impl ProgramExecutor {
 
             // Track effects
             if result.effect != EffectType::ReadOnly {
-                total_effect = match (&total_effect, &result.effect) {
-                    (EffectType::ReadOnly, other) => *other,
-                    (_, EffectType::CodeExecution) => EffectType::CodeExecution,
-                    (EffectType::FileModification, _) => EffectType::FileModification,
-                    _ => total_effect,
-                };
+                // Escalate to whichever effect ranks higher, so an earlier
+                // less-impactful effect (e.g. FileModification) never masks a
+                // later more-impactful/irreversible one (e.g. DatabaseMutation).
+                if effect_rank(&result.effect) > effect_rank(&total_effect) {
+                    total_effect = result.effect;
+                }
                 if result.effect == EffectType::CodeExecution
                     || result.effect == EffectType::DatabaseMutation
                 {

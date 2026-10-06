@@ -236,9 +236,18 @@ impl TopicModel {
             })
             .collect();
 
-        if self.num_topics == 0 || embeddings.len() < self.num_topics {
+        if self.num_topics == 0 || embeddings.is_empty() {
             return;
         }
+
+        // When there are fewer usable embeddings than the requested topic
+        // count, k-means can't form that many clusters. Clamp down to one
+        // topic per embedding instead of bailing out with empty centroids:
+        // otherwise `find_closest_centroid`'s default (index 0) would label
+        // every unit as belonging to topic 0 in `assign_topic`/`build_topics`
+        // even though `topics()`/`topic_count()` report zero topics because
+        // `self.centroids` was never populated.
+        self.num_topics = self.num_topics.min(embeddings.len());
 
         // Initialize centroids randomly
         self.centroids = embeddings.iter().take(self.num_topics).cloned().collect();
@@ -291,11 +300,6 @@ impl TopicModel {
         }
 
         best_idx
-    }
-
-    #[allow(dead_code)]
-    fn compute_centroid(&self, points: &[Vec<f32>]) -> Vec<f32> {
-        compute_centroid(points)
     }
 }
 
@@ -416,8 +420,12 @@ fn text_to_embedding(text: &str) -> Vec<f32> {
 }
 
 fn extract_keywords_from_centroid(_centroid: &[f32]) -> Vec<String> {
-    // In production, would extract meaningful keywords from centroid
-    vec!["topic".to_string()]
+    // Not implemented: real keyword extraction from a centroid embedding
+    // would need a vocabulary/token mapping this module doesn't have.
+    // Returning the same fabricated label for every topic would make
+    // `get_topic_keywords()` claim a distinguishing keyword that doesn't
+    // exist, so report "no keywords available" (empty) instead of a fake one.
+    Vec::new()
 }
 
 #[cfg(test)]

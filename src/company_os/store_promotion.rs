@@ -187,7 +187,7 @@ async fn promote_roodb_skills(
         .bind(&skill.skill_id)
         .fetch_one(&mut *tx)
         .await
-        .unwrap_or(false);
+        .map_err(db_err)?;
 
         if already {
             skipped += 1;
@@ -385,7 +385,7 @@ async fn import_ladybug_bundle(
         .bind(&source_id)
         .fetch_one(&mut *tx)
         .await
-        .unwrap_or(false);
+        .map_err(db_err)?;
 
         if already {
             skipped += 1;

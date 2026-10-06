@@ -334,29 +334,18 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
         tool_policy: &hsm_agent_tools::ToolPolicyDecision,
         decision: DispatchDecision,
     ) -> Result<(), String> {
-        let (execution_outcome, cleanup) = match &decision {
-            DispatchDecision::Executed { success } => (
-                Some(if *success {
-                    hsm_agent_tools::ToolOutcome::Succeeded
-                } else {
-                    hsm_agent_tools::ToolOutcome::Failed
-                }),
-                Some(hsm_agent_tools::CleanupStatus::Unspecified),
-            ),
-            DispatchDecision::TransportFailed => (
-                Some(hsm_agent_tools::ToolOutcome::Unknown),
-                Some(hsm_agent_tools::CleanupStatus::Unspecified),
-            ),
-            _ => (None, None),
-        };
+        // `Executed`/`TransportFailed` never reach this method: both real
+        // completion sites call `receipt_with_evidence` directly with their
+        // own execution outcome and cleanup status. Every decision that is
+        // actually passed here carries no completion outcome yet.
         self.receipt_with_evidence(
             cell_id,
             call_id,
             tool_name,
             tool_policy,
             decision,
-            execution_outcome,
-            cleanup,
+            None,
+            None,
         )
         .await
     }
@@ -430,6 +419,12 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
         if yield_after > MAX_OBSERVATION_YIELD {
             return failed(started_at, "yield_time_ms exceeds the 60000 ms host limit");
         }
+        if parsed.max_output_tokens.is_some() {
+            return failed(
+                started_at,
+                "max_output_tokens is not supported; the configured output budget is applied",
+            );
+        }
         if self.checkpoint.active_cell.is_some() {
             return failed(
                 started_at,
@@ -473,21 +468,32 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
         }
         if let Err(error) = self.transport.send_line(line).await {
             // The checkpoint was just durably marked active for this
-            // cell_id, but the executor never actually received the execute
+            // cell_id, but the executor usually never received the execute
             // line (the transport's session can be stale after a prior
             // terminate — e.g. HttpCodeModeTransport::terminate deletes its
             // remote session and nothing reopens it). Roll the checkpoint
             // back so this dispatch failure surfaces as an ordinary failed
             // `exec` instead of permanently requiring reconciliation.
+            // The execute line may still have reached the executor (a send
+            // error after delivery), so terminate defensively first. An
+            // unconfirmed termination is logged by `fail_host` and reported
+            // in the error, but it does not keep the checkpoint wedged: the
+            // common cause of this failure is a remote session that is
+            // already gone, where termination cannot be confirmed either.
+            let termination_note = if self.fail_host().await {
+                ""
+            } else {
+                "; executor termination could not be confirmed"
+            };
             return match self.persist_cell(None, self.stored.clone()).await {
                 Ok(()) => failed(
                     started_at,
-                    &format!("failed to start code-mode cell: {error}"),
+                    &format!("failed to start code-mode cell: {error}{termination_note}"),
                 ),
                 Err(rollback_error) => failed(
                     started_at,
                     &format!(
-                        "failed to start code-mode cell: {error}; checkpoint rollback also \
+                        "failed to start code-mode cell: {error}{termination_note}; checkpoint rollback also \
                          failed ({rollback_error}), reconciliation is required"
                     ),
                 ),
@@ -507,6 +513,12 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             Ok(arguments) => arguments,
             Err(message) => return failed(started_at, &message),
         };
+        if arguments.max_tokens.is_some() {
+            return failed(
+                started_at,
+                "max_tokens is not supported by wait; the configured output budget is applied",
+            );
+        }
         let cell_id = match arguments.numeric_cell_id() {
             Ok(cell_id) => cell_id,
             Err(message) => return failed(started_at, &message),
@@ -1050,9 +1062,23 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
 
     /// Host-level failure: terminate the transport and drop the live cell so
     /// a poisoned host is never reused (upstream discards an unhealthy host).
-    async fn fail_host(&mut self) {
-        drop(self.transport.terminate().await);
+    async fn fail_host(&mut self) -> bool {
+        // Best-effort cleanup: a failed/unconfirmed termination here must not
+        // be silent, because unlike `wait`'s terminate branch (which keeps
+        // the cell live when confirmation fails) this always clears `live`,
+        // so an unconfirmed termination is the only surviving evidence that
+        // a sandboxed cell may still be running.
+        if let Err(error) = self.transport.terminate().await {
+            tracing::warn!(
+                target: "hsm.code_mode",
+                session_id = %self.session_id,
+                %error,
+                "code-mode host termination could not be confirmed while failing the host; a sandboxed cell may be orphaned"
+            );
+            return false;
+        }
         self.live = None;
+        true
     }
 }
 
@@ -1080,7 +1106,7 @@ fn exec_definition() -> ToolDefinition {
     ToolDefinition::function(
         "exec",
         "Runs JavaScript in the governed code-mode host. Provide raw JS source, \
-         optionally led by `// @exec: {\"yield_time_ms\": …, \"max_output_tokens\": …}`. \
+         optionally led by `// @exec: {\"yield_time_ms\": …}`. \
          Call registered tools as `tools[name](arguments)`.",
         serde_json::json!({
             "type": "object",
@@ -1103,7 +1129,6 @@ fn wait_definition() -> ToolDefinition {
             "properties": {
                 "cell_id": { "type": "string", "description": "Identifier of the running exec cell." },
                 "yield_time_ms": { "type": "number" },
-                "max_tokens": { "type": "number" },
                 "terminate": { "type": "boolean" }
             },
             "required": ["cell_id"],

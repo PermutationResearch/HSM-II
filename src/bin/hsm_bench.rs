@@ -5,7 +5,7 @@
 //! Usage:
 //!   cargo run --bin hsm-bench
 //!   cargo run --bin hsm-bench -- --json          # Output as JSON
-//!   cargo run --bin hsm-bench -- --filter memory  # Run only matching benchmarks
+//!   cargo run --bin hsm-bench -- --filter memory  # Run full suite, print only matching results
 
 use clap::Parser;
 

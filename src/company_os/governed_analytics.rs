@@ -404,6 +404,9 @@ async fn validate_result(
                 }
             }
         }
+        (Some(_), Some(max_age)) => failures.push(format!(
+            "validation policy freshness.max_age_seconds is negative ({max_age}); it must be >= 0"
+        )),
         _ => failures
             .push("validation policy lacks freshness.as_of_column/max_age_seconds".to_string()),
     }

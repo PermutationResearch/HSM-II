@@ -237,10 +237,12 @@ pub fn router() -> Router<ConsoleState> {
 async fn list_conditions(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
     let rows: Vec<(String, String, Option<String>, Option<i64>, String, bool)> = sqlx::query_as(
         r#"SELECT condition_key, reason, source, min_streak, action, armed
              FROM company_ccir_conditions

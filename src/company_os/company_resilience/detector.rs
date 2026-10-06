@@ -64,7 +64,7 @@ pub(super) fn canonical_metric_source(metric: &str) -> Option<&'static str> {
         "provider.health_score" => Some("company_provider_observation_snapshots"),
         "quality.minimum_threshold_distance" => Some("company_threshold_registry"),
         "review.backlog_count" | "review.oldest_age_hours" => Some("company_tasks"),
-        "run.failed_24h_count" | "run.terminal_7d_count" => Some("company_run_lifecycle_events"),
+        "run.failed_24h_count" | "run.terminal_7d_count" => Some("agent_runs"),
         "skill.active_agent_count" | "skill.declared_agent_count" => Some("company_agents"),
         "task.blocked_count"
         | "task.dependency_blocked_count"
@@ -268,8 +268,7 @@ async fn reconcile_policy(
         .is_none_or(|opened| as_of - opened >= Duration::seconds(policy.cooldown_seconds));
     let should_open = persisted
         && cooldown_clear
-        && open_count < i64::from(policy.max_open_episodes)
-        && policy.missing_evidence_behavior == "do_not_open";
+        && open_count < i64::from(policy.max_open_episodes);
 
     let mut episode_id = state.as_ref().and_then(|prior| prior.last_episode_id);
     let mut episode_opened_at = state
@@ -382,16 +381,22 @@ async fn reconcile_company(pool: &PgPool, company_id: Uuid) -> Result<u64, sqlx:
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx)
         .await?;
+    // Acquire without waiting before the first tenant read fixes the REPEATABLE
+    // READ snapshot. A contended company can be retried on the next tick.
+    let locked: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock(hashtext('hsm.company-overshoot-detector.v1'),hashtext($1::text))",
+    )
+    .bind(company_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !locked {
+        tx.rollback().await?;
+        return Ok(0);
+    }
     sqlx::query("SELECT company_set_tenant_context($1)")
         .bind(company_id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtext('hsm.company-overshoot-detector.v1'),hashtext($1::text))",
-    )
-    .bind(company_id)
-    .execute(&mut *tx)
-    .await?;
     let policies = load_active_policies(&mut tx, company_id).await?;
     if policies.is_empty() {
         tx.commit().await?;
@@ -445,7 +450,18 @@ pub(crate) async fn reconcile_overshoot_observations(
             .await?;
     let mut appended = 0;
     for company_id in company_ids {
-        appended += reconcile_company(pool, company_id).await?;
+        // A single company's error must not abort overshoot detection for
+        // every company ordered after it on this tick; log with the company
+        // id and keep reconciling the rest of the batch.
+        match reconcile_company(pool, company_id).await {
+            Ok(count) => appended += count,
+            Err(error) => tracing::warn!(
+                target: "hsm.company_resilience",
+                %company_id,
+                %error,
+                "overshoot detector reconciliation failed for company"
+            ),
+        }
     }
     Ok(appended)
 }

@@ -169,6 +169,17 @@ pub struct BayesianConfidence {
     pub alpha: f64,
     /// Beta parameter (failures + prior)
     pub beta: f64,
+    /// Sum of the original prior_alpha + prior_beta this tracker was seeded
+    /// with (`new`'s arguments, clamped the same way as alpha/beta). Lets
+    /// `total_observations` subtract the actual prior instead of assuming
+    /// the Default prior. State persisted before this field existed
+    /// deserializes with the old hardcoded prior (1.0 + 1.0 = 2.0).
+    #[serde(default = "default_prior_total")]
+    prior_total: f64,
+}
+
+fn default_prior_total() -> f64 {
+    2.0
 }
 
 impl Default for BayesianConfidence {
@@ -177,15 +188,19 @@ impl Default for BayesianConfidence {
         Self {
             alpha: 1.0,
             beta: 1.0,
+            prior_total: default_prior_total(),
         }
     }
 }
 
 impl BayesianConfidence {
     pub fn new(prior_alpha: f64, prior_beta: f64) -> Self {
+        let alpha = finite_positive_or(prior_alpha, 1.0).max(f64::EPSILON);
+        let beta = finite_positive_or(prior_beta, 1.0).max(f64::EPSILON);
         Self {
-            alpha: finite_positive_or(prior_alpha, 1.0).max(f64::EPSILON),
-            beta: finite_positive_or(prior_beta, 1.0).max(f64::EPSILON),
+            alpha,
+            beta,
+            prior_total: alpha + beta,
         }
     }
 
@@ -213,19 +228,20 @@ impl BayesianConfidence {
         finite_positive_or((alpha * beta) / (total * total * (total + 1.0)), 0.0)
     }
 
-    /// 95% credible interval lower bound (conservative estimate)
-    /// Uses normal approximation for large α+β, else falls back to mean - 2*std
+    /// 95% credible interval lower bound (conservative estimate).
+    /// Unconditionally uses the normal approximation: mean - 1.96*std.
     pub fn lower_bound_95(&self) -> f64 {
         let mean = self.mean();
         let std = self.variance().sqrt();
         (mean - 1.96 * std).max(0.0)
     }
 
-    /// Total observations
+    /// Total observations, i.e. updates since the tracker was seeded, not
+    /// counting the seeded prior itself (`prior_total`).
     pub fn total_observations(&self) -> f64 {
         let alpha = finite_positive_or(self.alpha, 1.0);
         let beta = finite_positive_or(self.beta, 1.0);
-        (alpha + beta - 2.0).max(0.0) // subtract priors
+        (alpha + beta - self.prior_total).max(0.0)
     }
 
     /// Whether we have enough data for a confident assessment

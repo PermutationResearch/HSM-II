@@ -346,7 +346,7 @@ pub async fn run_signature_traced(
         Ok(msg) => {
             let mut content = strip_think_tags(&msg.message.content);
             if resolved.max_output_chars > 0 && content.len() > resolved.max_output_chars {
-                content.truncate(resolved.max_output_chars);
+                crate::text_boundary::truncate(&mut content, resolved.max_output_chars);
                 content.push_str("\n[truncated]");
             }
 
@@ -444,8 +444,6 @@ pub fn infer_failure_metadata(
     )
 }
 
-/// Persist a trace result to RooDB (fire-and-forget from caller).
-
 // ─── Stage 2: Bootstrap Demonstration Selection ───
 
 /// Word overlap ratio between two strings (for diversity filtering).
@@ -465,9 +463,6 @@ fn word_overlap(a: &str, b: &str) -> f64 {
         intersection as f64 / union as f64
     }
 }
-
-/// Bootstrap demonstrations from high-scoring traces.
-/// Selects diverse, high-quality examples for each signature.
 
 // ─── Stage 3: Signature Optimizer ───
 

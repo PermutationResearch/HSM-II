@@ -79,6 +79,8 @@ pub struct ReviewContext<'a> {
     pub worker_reply: &'a str,
     /// Home directory for `EnhancedPersonalAgent::initialize`.
     pub home: &'a std::path::Path,
+    /// Workspace where the reviewed worker turn ran, when one was selected.
+    pub workspace_root: Option<&'a str>,
     /// Semaphore that serialises cold agent inits (same one the worker uses).
     pub worker_init_sem: &'a tokio::sync::Semaphore,
 }
@@ -151,9 +153,7 @@ pub async fn review_worker_output(ctx: ReviewContext<'_>) -> CompanyRalphVerdict
         timestamp: Utc::now(),
         attachments: Vec::new(),
         reply_to: None,
-        thread_workspace_root: std::env::current_dir()
-            .ok()
-            .map(|p| p.to_string_lossy().to_string()),
+        thread_workspace_root: ctx.workspace_root.map(str::to_owned),
     };
 
     // Reviewer gets a shorter timeout — it should only be verifying, not executing.
@@ -289,7 +289,13 @@ fn parse_verdict(response: &str) -> CompanyRalphVerdict {
             return CompanyRalphVerdict::Ship;
         }
 
-        if upper.starts_with("BLOCKED") {
+        // Case-sensitive on purpose: the prompt requires the bare verdict
+        // token in ALL CAPS ("BLOCKED", optionally "BLOCKED REASON: ..." or
+        // followed by a REASON: line). Matching on `upper` here would also
+        // catch an ordinary-case wrapped continuation line of REVISE feedback
+        // that happens to start with "blocked"/"Blocked" as an English word,
+        // reporting a terminal Blocked verdict instead of Revise.
+        if trimmed.starts_with("BLOCKED") {
             // Look for REASON: on the next line or inline
             let reason = lines
                 .get(i + 1)
@@ -304,7 +310,10 @@ fn parse_verdict(response: &str) -> CompanyRalphVerdict {
             return CompanyRalphVerdict::Blocked { reason };
         }
 
-        if upper.starts_with("REVISE") {
+        // Same reasoning as BLOCKED above: case-sensitive so a BLOCKED
+        // REASON line that happens to start with "revise"/"Revise" in
+        // ordinary prose cannot be mistaken for the REVISE verdict token.
+        if trimmed.starts_with("REVISE") {
             // Look for FEEDBACK: on the next line or inline
             let feedback = lines
                 .get(i + 1)

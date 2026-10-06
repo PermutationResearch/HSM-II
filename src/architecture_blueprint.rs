@@ -48,10 +48,6 @@ pub struct WorldArchitectureRuntime {
     pub skill_bank_roots: usize,
 }
 
-pub fn default_blueprint_path() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("architecture/hsm-ii-blueprint.ron")
-}
-
 /// Load blueprint from a `.ron` file.
 pub fn load_blueprint_from_path(path: &Path) -> anyhow::Result<ArchitectureBlueprint> {
     let raw = std::fs::read_to_string(path)?;

@@ -559,7 +559,14 @@ pub fn deny_sensitive_tool_path(p: &Path) -> Result<(), String> {
     let Some(home) = dirs::home_dir() else {
         return Ok(());
     };
-    let canon = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    // `canonicalize()` requires the path to exist; a not-yet-created target (e.g. a new
+    // file under `.ssh/`) would otherwise fall through as a raw, possibly-relative path
+    // that can never match the absolute `home` prefix below. Fall back to a lexical,
+    // filesystem-independent absolute resolution (relative to cwd) before giving up.
+    let canon = p
+        .canonicalize()
+        .or_else(|_| std::path::absolute(p))
+        .unwrap_or_else(|_| p.to_path_buf());
     let Ok(rel) = canon.strip_prefix(&home) else {
         return Ok(());
     };

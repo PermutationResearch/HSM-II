@@ -132,12 +132,7 @@ async fn fetch_correlation_tx(
     .await
 }
 
-/// Link a bead to a Company OS task. Exact-request idempotent: an existing link
-/// is returned only when its provenance and resolved creator also match; a
-/// tuple replay with changed evidence is refused. A new link mints an
-/// `authored_bead_link` receipt in the same transaction and binds it to the
-/// row, so even the link itself is receipt-backed.
-/// The link itself, on a caller-owned transaction. hsm-i8b4: `post_link` has to
+/// Link a bead to a Company OS task on a caller-owned transaction. `post_link` has to
 /// perform this write inside the same transaction that took the canonical
 /// authority lock, or the lock is released before the DML it is meant to
 /// serialize. Callers that own no transaction keep using [`link_bead_to_task`].
@@ -185,15 +180,9 @@ pub async fn link_bead_to_task(
     Ok(outcome)
 }
 
-/// Stamp a bead completion from a finished run. Atomic and idempotent: the
-/// `authored_bead_completion` receipt and the completion row commit together
-/// or not at all; a duplicate stamp returns the existing completion and mints
-/// no second receipt. Refused when the run is not finished, has no task, or
-/// its task was never linked to the bead — a completion that does not trace
-/// back to a link is not evidence.
-/// Transaction-bound core of `stamp_completion`, so an admitted route can stamp inside the same
-/// transaction that took the authority lock and revalidated its admission. The caller is
-/// responsible for having set the tenant context, which `begin_correlation_transaction` does.
+/// Transaction-bound core of `stamp_completion`. An admitted route can stamp
+/// inside the same transaction that took the authority lock and revalidated
+/// its admission. The caller is responsible for having set the tenant context.
 async fn stamp_completion_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -399,17 +388,9 @@ struct PendingStamp {
     run_id: Uuid,
 }
 
-/// Stamp every finished-but-unstamped run on a linked task, across all
-/// companies. Run completion happens on several execution paths (worker,
-/// RLM, external adapter, HTTP); rather than hooking each call site, this
-/// sweep converges the ledger after the fact — the same idempotent
-/// `stamp_completion` used by the API, so duplicate sweeps are harmless.
-/// Per-row failures are logged and skipped (fail-soft, daemon-scheduler
-/// mold). Returns how many completions were stamped.
-/// Selects linked correlations whose run has finished but which carry no completion stamp yet.
-/// `company_id` is `None` only for the background sweep, which is a platform-wide job; a
-/// company-scoped HTTP caller must pass its own company so it cannot drive another tenant's
-/// reconciliation.
+/// Select linked correlations whose run has an eligible terminal status and
+/// no completion stamp yet. `company_id` is `None` only for the platform-wide
+/// background sweep; an HTTP caller must pass its own company.
 async fn pending_completion_stamps(
     pool: &PgPool,
     company_id: Option<Uuid>,
@@ -421,6 +402,7 @@ async fn pending_completion_stamps(
              ON run.company_id = link.company_id AND run.task_id = link.task_id
            WHERE link.phase = 'linked'
              AND run.finished_at IS NOT NULL
+             AND run.status IN ('success','error','cancelled')
              AND ($1::uuid IS NULL OR link.company_id = $1)
              AND NOT EXISTS (
                  SELECT 1 FROM bead_task_correlations done
@@ -552,14 +534,9 @@ pub fn router() -> Router<ConsoleState> {
         )
 }
 
-/// On-demand sweep (the background reconciler covers steady state). The
-/// sweep is global and idempotent; tenant isolation is enforced per-row by
-/// the correlation constraints, so exposing it per-company is safe.
-/// Reconciles only the company named in the path. This route previously discarded its path
-/// company and swept every tenant, so one company's caller drove reconciliation for all of them;
-/// the platform-wide sweep remains the background job's responsibility. Each candidate is stamped
-/// in its own transaction, which is where the authority lock and the revalidated admission live —
-/// one transaction spanning the whole batch would hold the company lock across an unbounded loop.
+/// Reconcile only the company named in the path. The platform-wide sweep is
+/// the background job's responsibility. Each candidate is stamped in its own
+/// transaction, which holds the authority lock only for that candidate.
 async fn post_reconcile(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,

@@ -158,6 +158,15 @@ fn main() -> anyhow::Result<()> {
         } => {
             let contracts = load_contracts_hot()?;
             let selected = find_contract(&contracts, &contract, "");
+            let requested_id = contract.trim().to_ascii_lowercase();
+            if selected.id.to_ascii_lowercase() != requested_id {
+                let available: Vec<&str> = contracts.iter().map(|c| c.id.as_str()).collect();
+                anyhow::bail!(
+                    "unknown contract id {:?}; available: {}",
+                    contract,
+                    available.join(", ")
+                );
+            }
             let kpi = evaluate_gate_results(&transcript, &selected.kpi_gates);
             let risk = evaluate_gate_results(&transcript, &selected.risk_gates);
             let mut missing = Vec::new();

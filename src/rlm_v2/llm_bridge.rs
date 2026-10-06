@@ -6,7 +6,7 @@
 use super::{RlmError, SubQuery, SubQueryResponse};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 const MAX_LLM_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -81,6 +81,10 @@ Answer:"#,
 #[derive(Clone, Debug)]
 pub struct QueryCache {
     entries: HashMap<String, SubQueryResponse>,
+    /// Insertion order of keys currently in `entries`, used to evict the
+    /// actual oldest entry. `HashMap` iteration order is unrelated to
+    /// insertion order, so eviction must track order separately.
+    order: VecDeque<String>,
     max_size: usize,
 }
 
@@ -88,6 +92,7 @@ impl QueryCache {
     pub fn new(max_size: usize) -> Self {
         Self {
             entries: HashMap::new(),
+            order: VecDeque::new(),
             max_size,
         }
     }
@@ -108,13 +113,16 @@ impl QueryCache {
     }
 
     pub fn insert(&mut self, query: &LlmQuery, response: SubQueryResponse) {
-        if self.entries.len() >= self.max_size {
-            // Remove oldest entry (simple FIFO)
-            if let Some(first_key) = self.entries.keys().next().cloned() {
-                self.entries.remove(&first_key);
-            }
-        }
         let key = Self::compute_key(query);
+        if !self.entries.contains_key(&key) {
+            if self.entries.len() >= self.max_size {
+                // Evict the actual oldest entry (true FIFO via `order`).
+                if let Some(oldest_key) = self.order.pop_front() {
+                    self.entries.remove(&oldest_key);
+                }
+            }
+            self.order.push_back(key.clone());
+        }
         self.entries.insert(key, response);
     }
 
@@ -128,6 +136,7 @@ impl QueryCache {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.order.clear();
     }
 }
 
@@ -305,9 +314,9 @@ impl LlmBridge {
         }
     }
 
-    /// Get cache stats
+    /// Get cache stats as (entries used, configured max size)
     pub fn cache_stats(&self) -> (usize, usize) {
-        (self.cache.len(), self.cache.entries.capacity())
+        (self.cache.len(), self.cache.max_size)
     }
 
     /// Clear cache

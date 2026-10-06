@@ -18,11 +18,14 @@
 //!    internal retry chain would nest retries and erase the boundary
 //!    classification the capability gate depends on.)
 //! 3. Honest classification: connect failures are `NotDispatched`; a
-//!    received provider error status is `ProviderRejected` (permanent for
-//!    4xx, transient for 408/429/5xx, honouring `Retry-After`); everything
-//!    after the request may have left — timeouts, broken streams, unreadable
-//!    200 bodies — is `Ambiguous`, which a `ReconcileOnly` capability
-//!    surfaces as `ReconciliationRequired` rather than retrying.
+//!    received provider error status is `ProviderRejected` — transient for
+//!    429, permanent for other 4xx — since only a 429 unambiguously proves
+//!    the provider itself rejected the request. 408 and 5xx may instead have
+//!    been emitted by a proxy after the provider already accepted the turn,
+//!    so — like timeouts, broken streams, and unreadable 200 bodies — they
+//!    classify as `Ambiguous` (honouring `Retry-After` in every case), which
+//!    a `ReconcileOnly` capability surfaces as `ReconciliationRequired`
+//!    rather than retrying.
 
 use std::{
     future::Future,
@@ -53,8 +56,8 @@ const MAX_PROVIDER_RESPONSE_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PROVIDER_ERROR_PREVIEW_BYTES: usize = 2 * 1024;
 
 /// Company OS adapter for the transport crate's oversized tool-result spill
-/// seam. It uploads the complete result to the configured object store, then
-/// records the tenant-scoped pointer and governance receipt in one Postgres
+/// seam. It uploads each attempt to a unique object key, then records the
+/// tenant-scoped pointer and governance receipt in one short Postgres
 /// transaction. A failed index/receipt never returns a locator to the model.
 pub struct CompanyOsSpillStore {
     pool: sqlx::PgPool,
@@ -137,18 +140,17 @@ impl SpillStore for CompanyOsSpillStore {
     ) -> Result<(), String> {
         let bytes = content.as_bytes();
         let content_digest = format!("sha256:{:x}", Sha256::digest(bytes));
-        let mut tx =
+        let lock_key = format!("agent-tool-result-spill:{}:{}", self.company_id, locator);
+
+        // Fast idempotency check under the locator lock, then release the
+        // transaction before any object-store request.
+        let mut check_tx =
             company_os_core::database::begin_tenant_transaction(&self.pool, self.company_id)
                 .await
                 .map_err(|error| format!("begin governed spill transaction: {error}"))?;
-        // Serialize retries and concurrent workers for the deterministic
-        // locator. This makes a repeated put idempotent before touching the
-        // object store, and prevents a changed result from overwriting an
-        // already-governed artifact under the same session/call identity.
-        let lock_key = format!("agent-tool-result-spill:{}:{}", self.company_id, locator);
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
             .bind(&lock_key)
-            .execute(&mut *tx)
+            .execute(&mut *check_tx)
             .await
             .map_err(|error| format!("lock governed spill locator: {error}"))?;
         let existing: Option<(Uuid, Option<String>, i32)> = sqlx::query_as(
@@ -161,16 +163,19 @@ impl SpillStore for CompanyOsSpillStore {
         )
         .bind(self.company_id)
         .bind(locator)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *check_tx)
         .await
         .map_err(|error| format!("check governed spill idempotency: {error}"))?;
-        if let Some((artifact_id, Some(existing_digest), existing_size)) = existing {
-            if existing_digest != content_digest || existing_size != bytes.len() as i32 {
+        if let Some((artifact_id, existing_digest, existing_size)) = existing {
+            if existing_digest.as_deref() != Some(content_digest.as_str())
+                || existing_size != bytes.len() as i32
+            {
                 return Err(format!(
                     "governed spill locator already owns different content: {locator}"
                 ));
             }
-            tx.commit()
+            check_tx
+                .commit()
                 .await
                 .map_err(|error| format!("commit governed spill idempotency check: {error}"))?;
             tracing::debug!(
@@ -180,16 +185,91 @@ impl SpillStore for CompanyOsSpillStore {
             );
             return Ok(());
         }
+        check_tx
+            .commit()
+            .await
+            .map_err(|error| format!("commit governed spill preflight: {error}"))?;
 
-        let object =
-            match crate::object_storage::put_spill_blob(self.company_id, locator, bytes).await {
-                Ok(object) => object,
-                Err(error) => {
-                    // No object was accepted, so the open transaction can simply
-                    // roll back without a compensating delete.
-                    return Err(format!("governed spill object upload failed: {error}"));
-                }
-            };
+        // Give each attempt a distinct object key. That lets concurrent
+        // attempts upload without holding a DB lock across network I/O, and
+        // lets a losing attempt safely clean up only its own unindexed object.
+        let object = crate::object_storage::put_company_blob(
+            self.company_id,
+            "agent_tool_result_spill",
+            Some(session_id),
+            Some(locator),
+            bytes,
+        )
+        .await
+        .map_err(|error| format!("governed spill object upload failed: {error}"))?;
+        let object_location = format!("{}/{}", object.bucket, object.key);
+
+        // Recheck under the transaction-scoped locator lock after upload. A
+        // concurrent attempt may already have won the index race; its object
+        // is independent, so this attempt can discard its own object safely.
+        let mut tx = company_os_core::database::begin_tenant_transaction(
+            &self.pool,
+            self.company_id,
+        )
+        .await
+        .map_err(|error| {
+            tracing::warn!(%locator, %object_location, %error, "could not begin spill index transaction; retaining unique object for reconciliation");
+            format!(
+                "begin governed spill index transaction; object retained at {object_location}: {error}"
+            )
+        })?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(&lock_key)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%locator, %object_location, %error, "could not lock spill index transaction; retaining unique object for reconciliation");
+                format!(
+                    "lock governed spill index transaction; object retained at {object_location}: {error}"
+                )
+            })?;
+        let existing: Option<(Uuid, Option<String>, i32)> = sqlx::query_as(
+            r#"SELECT id, metadata->>'content_digest', byte_size
+                 FROM company_blob_artifacts
+                WHERE company_id=$1
+                  AND artifact_type='agent_tool_result_spill'
+                  AND metadata->>'locator'=$2
+                LIMIT 1"#,
+        )
+        .bind(self.company_id)
+        .bind(locator)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%locator, %object_location, %error, "could not recheck spill index; retaining unique object for reconciliation");
+            format!("recheck governed spill index; object retained at {object_location}: {error}")
+        })?;
+        if let Some((artifact_id, existing_digest, existing_size)) = existing {
+            tx.commit().await.map_err(|error| {
+                format!("commit governed spill idempotency check is ambiguous; object retained at {object_location}: {error}")
+            })?;
+            if existing_digest.as_deref() != Some(content_digest.as_str())
+                || existing_size != bytes.len() as i32
+            {
+                let cleanup = delete_unindexed_spill_object(&object.bucket, &object.key).await;
+                return Err(match cleanup {
+                    Ok(()) => {
+                        format!("governed spill locator already owns different content: {locator}")
+                    }
+                    Err(error) => format!(
+                        "governed spill locator already owns different content: {locator}; {error}"
+                    ),
+                });
+            }
+            delete_unindexed_spill_object(&object.bucket, &object.key).await?;
+            tracing::debug!(
+                %artifact_id,
+                %locator,
+                "reused concurrently indexed governed tool-result spill"
+            );
+            return Ok(());
+        }
+
         let metadata = json!({
             "schema": "company_os.agent_tool_result_spill.v1",
             "locator": locator,
@@ -217,11 +297,15 @@ impl SpillStore for CompanyOsSpillStore {
         {
             Ok(artifact_id) => artifact_id,
             Err(error) => {
-                let cleanup =
-                    crate::object_storage::delete_object(&object.bucket, &object.key).await;
+                if let Err(rollback) = tx.rollback().await {
+                    return Err(format!(
+                        "index governed spill artifact: {error}; rollback failed, object retained at {object_location}: {rollback}"
+                    ));
+                }
+                let cleanup = delete_unindexed_spill_object(&object.bucket, &object.key).await;
                 return Err(format!(
-                    "index governed spill artifact: {error}; uploaded object cleanup: {}",
-                    cleanup.err().unwrap_or_else(|| "ok".to_string())
+                    "index governed spill artifact: {error}; object cleanup: {}",
+                    cleanup.err().unwrap_or_else(|| "ok".to_string()),
                 ));
             }
         };
@@ -237,10 +321,15 @@ impl SpillStore for CompanyOsSpillStore {
         )
         .await
         {
-            let cleanup = crate::object_storage::delete_object(&object.bucket, &object.key).await;
+            if let Err(rollback) = tx.rollback().await {
+                return Err(format!(
+                    "record governed spill receipt: {body:?}; rollback failed, object retained at {object_location}: {rollback}"
+                ));
+            }
+            let cleanup = delete_unindexed_spill_object(&object.bucket, &object.key).await;
             return Err(format!(
-                "record governed spill receipt: {body:?}; uploaded object cleanup: {}",
-                cleanup.err().unwrap_or_else(|| "ok".to_string())
+                "record governed spill receipt: {body:?}; object cleanup: {}",
+                cleanup.err().unwrap_or_else(|| "ok".to_string()),
             ));
         }
         if let Err(error) = tx.commit().await {
@@ -256,6 +345,12 @@ impl SpillStore for CompanyOsSpillStore {
         }
         Ok(())
     }
+}
+
+async fn delete_unindexed_spill_object(bucket: &str, key: &str) -> Result<(), String> {
+    crate::object_storage::delete_object(bucket, key)
+        .await
+        .map_err(|error| format!("delete unindexed spill object {bucket}/{key}: {error}"))
 }
 
 /// Maps the transport crate's capability to the journal contract's. The two
@@ -698,7 +793,7 @@ impl ToolExecutionJournal for RunScopeToolExecutionJournal {
 }
 
 /// Run-execution event type for a detached tool call's landed result.
-pub const DETACHED_TOOL_LANDING_EVENT_TYPE: &str = "tool_result_landed";
+pub const DETACHED_TOOL_LANDING_EVENT_TYPE: &str = super::detached_work::LANDING_EVENT;
 
 /// Configuration for one chat transport target.
 #[derive(Clone, Debug)]
@@ -743,13 +838,21 @@ impl ChatTransportConfig {
             return Ok(config);
         }
         if let Ok(url) = std::env::var("OLLAMA_URL") {
-            return Ok(Self {
+            let config = Self {
                 base_url: format!("{}/v1", url.trim_end_matches('/')),
                 api_key: None,
                 provider: "ollama".to_owned(),
                 model,
                 request_timeout: Duration::from_secs(120),
-            });
+            };
+            credential_boundary
+                .validate_provider(
+                    &config.provider,
+                    &config.base_url,
+                    config.api_key.as_deref(),
+                )
+                .map_err(anyhow::Error::msg)?;
+            return Ok(config);
         }
         anyhow::bail!("no chat transport configured: set OPENROUTER_API_KEY or OLLAMA_URL")
     }
@@ -829,8 +932,8 @@ pub struct HttpChatService {
 }
 
 impl HttpChatService {
-    /// `journal: None` is for tests and non-governed development only;
-    /// production construction goes through [`Self::with_journal`].
+    /// Test-only constructor without durable journaling or gateway accounting.
+    /// Production construction uses [`Self::with_company_gateway`].
     #[cfg(test)]
     pub fn new(config: ChatTransportConfig) -> Self {
         Self {
@@ -1139,25 +1242,26 @@ async fn dispatch(
         let bytes = match read_response_limited(response, MAX_PROVIDER_RESPONSE_BODY_BYTES).await {
             Ok(bytes) => bytes,
             Err(error) => {
-                if let Some(lease) = capacity.as_ref() {
-                    let _ = lease.release().await;
-                }
+                let detail = release_after_unusable_response(capacity.as_ref()).await;
                 return Err(TransportError::ambiguous(format!(
-                    "provider accepted the request but the response was unreadable: {error}"
+                    "provider accepted the request but the response was unreadable: {error}{detail}"
                 )));
             }
         };
         let parsed: serde_json::Value = match serde_json::from_slice(&bytes) {
             Ok(parsed) => parsed,
             Err(error) => {
-                if let Some(lease) = capacity.as_ref() {
-                    let _ = lease.release().await;
-                }
+                let detail = release_after_unusable_response(capacity.as_ref()).await;
                 return Err(TransportError::ambiguous(format!(
-                    "provider accepted the request but the response was unreadable: {error}"
+                    "provider accepted the request but the response was unreadable: {error}{detail}"
                 )));
             }
         };
+        // Read once, immediately after a successful parse, so every rejection
+        // branch below (including ones that reject the parsed content itself)
+        // can still charge what the provider already billed — see
+        // `charge_and_release_after_parsed_response`.
+        let (charge_tokens, charge_cost) = parsed_response_charge(&parsed);
         let reported_model = parsed["model"].as_str().unwrap_or_default().trim();
         let exact_model = reported_model == inner.config.model;
         let openrouter_wrapper_equivalent = inner.config.provider == "openrouter"
@@ -1167,20 +1271,29 @@ async fn dispatch(
                 .strip_prefix("openrouter/")
                 .is_some_and(|model| model == reported_model);
         if reported_model.is_empty() || (!exact_model && !openrouter_wrapper_equivalent) {
-            if let Some(lease) = capacity.as_ref() {
-                let _ = lease.release().await;
-            }
+            let detail = charge_and_release_after_parsed_response(
+                capacity.as_ref(),
+                charge_tokens,
+                started.elapsed().as_millis() as u64,
+                charge_cost,
+            )
+            .await;
             return Err(TransportError::ambiguous(format!(
-                "provider response model identity contradicts the admitted binding (reported={reported_model:?}, effective={:?})",
+                "provider response model identity contradicts the admitted binding (reported={reported_model:?}, effective={:?}){detail}",
                 inner.config.model
             )));
         }
         let completion = match parse_chat_completion_body(&parsed) {
             Ok(completion) => completion,
-            Err(error) => {
-                if let Some(lease) = capacity.as_ref() {
-                    let _ = lease.release().await;
-                }
+            Err(mut error) => {
+                let detail = charge_and_release_after_parsed_response(
+                    capacity.as_ref(),
+                    charge_tokens,
+                    started.elapsed().as_millis() as u64,
+                    charge_cost,
+                )
+                .await;
+                error.message.push_str(&detail);
                 return Err(error);
             }
         };
@@ -1226,14 +1339,6 @@ async fn dispatch(
             &usage,
             cost,
         );
-        if let Some(metrics) = crate::control_loop_metrics::global() {
-            metrics.observe_llm_request(
-                true,
-                prompt_tokens,
-                completion_tokens,
-                started.elapsed().as_secs_f64(),
-            );
-        }
         if let Some(journal) = &inner.journal {
             let (session_id, turn) = cycle;
             let response_payload = String::from_utf8_lossy(&bytes);
@@ -1253,6 +1358,17 @@ async fn dispatch(
                         "provider response was accepted but durable finish evidence failed: {error:#}"
                     ))
                 })?;
+        }
+        // Counted only after the durable response/finish evidence lands: a
+        // journal failure above returns Err and is counted once as a failure
+        // by `HttpChatService::call`, never as both a success and a failure.
+        if let Some(metrics) = crate::control_loop_metrics::global() {
+            metrics.observe_llm_request(
+                true,
+                prompt_tokens,
+                completion_tokens,
+                started.elapsed().as_secs_f64(),
+            );
         }
         return Ok(response);
     }
@@ -1288,6 +1404,86 @@ async fn dispatch(
         error = error.with_server_delay(delay);
     }
     Err(error)
+}
+
+/// Best-effort release for a 200 response this transport never managed to
+/// read or parse: there is no `usage`/`cost` payload to charge. Mirrors the
+/// connect-error path above — the caller's own message stays primary, this
+/// only appends a release failure for visibility.
+async fn release_after_unusable_response(
+    capacity: Option<&super::model_gateway::ActiveProviderCapacityLease>,
+) -> String {
+    let Some(lease) = capacity else {
+        return String::new();
+    };
+    match lease.release().await {
+        Ok(()) => String::new(),
+        Err(error) => format!("; capacity release failed: {error}"),
+    }
+}
+
+/// Charges the provider's reported usage to the run budget and releases the
+/// capacity lease. Every call site below has already read a fully parsed 200
+/// response body — including its `usage`/`cost` fields — so even when this
+/// transport goes on to reject the parsed content (model-identity mismatch,
+/// a malformed tool call, empty content) the provider already billed for it;
+/// charge it before returning, per the gateway's "accounting never
+/// understates spend" contract
+/// (`model_gateway::charge_active_provider_response_budget`). The caller's
+/// own classification of *why* the response was rejected always wins — this
+/// only appends charge/release failures to that message for visibility.
+async fn charge_and_release_after_parsed_response(
+    capacity: Option<&super::model_gateway::ActiveProviderCapacityLease>,
+    total_tokens: u64,
+    elapsed_ms: u64,
+    cost: Option<f64>,
+) -> String {
+    let Some(lease) = capacity else {
+        return String::new();
+    };
+    let mut detail = String::new();
+    if let Err(error) = super::model_gateway::charge_active_provider_response_budget(
+        &lease.response_budget_key(),
+        usize::try_from(total_tokens).unwrap_or(usize::MAX),
+        elapsed_ms,
+        cost,
+    )
+    .await
+    {
+        detail.push_str(&format!(
+            "; provider response could not be charged to the admitted run budget: {error}"
+        ));
+    }
+    if let Err(error) = lease.release().await {
+        detail.push_str(&format!("; capacity release failed: {error}"));
+    }
+    detail
+}
+
+/// The token total and cost a parsed 200 body reports, read exactly as
+/// [`parse_chat_completion_body`] reads them. Used to charge a response this
+/// transport rejects before (model identity) or during (malformed tool call,
+/// empty content) that parse: the provider billed it either way.
+fn parsed_response_charge(parsed: &Value) -> (u64, Option<f64>) {
+    let usage = parsed.get("usage").cloned().unwrap_or_else(|| json!({}));
+    let prompt_tokens = usage
+        .get("prompt_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    let completion_tokens = usage
+        .get("completion_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    let total_tokens = usage
+        .get("total_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(prompt_tokens.saturating_add(completion_tokens));
+    let cost = parsed
+        .get("cost")
+        .and_then(Value::as_f64)
+        .or_else(|| usage.get("cost").and_then(Value::as_f64))
+        .or_else(|| usage.get("total_cost").and_then(Value::as_f64));
+    (total_tokens, cost)
 }
 
 async fn read_response_limited(
@@ -2263,11 +2459,25 @@ mod tests {
 
     #[test]
     fn from_env_fails_closed_without_provider_config() {
-        // Scope guard: this test must not race others via setenv, so it only
-        // asserts the error path with both variables absent from a scratch
-        // check of the error message construction.
-        if std::env::var("OPENROUTER_API_KEY").is_err() && std::env::var("OLLAMA_URL").is_err() {
-            assert!(ChatTransportConfig::from_env("m").is_err());
+        let has_provider_config =
+            std::env::var("OPENROUTER_API_KEY").is_ok() || std::env::var("OLLAMA_URL").is_ok();
+        let result = ChatTransportConfig::from_env("m");
+        if has_provider_config {
+            match result {
+                Ok(config) => {
+                    assert!(matches!(config.provider.as_str(), "openrouter" | "ollama"));
+                }
+                Err(error) => {
+                    // An enforced credential boundary may reject ambient config;
+                    // that is a meaningful fail-closed outcome, not a skipped test.
+                    assert!(!error.to_string().contains("no chat transport configured"));
+                }
+            }
+        } else {
+            assert!(result
+                .expect_err("missing providers must fail closed")
+                .to_string()
+                .contains("no chat transport configured"));
         }
     }
 }

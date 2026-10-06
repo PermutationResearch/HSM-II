@@ -82,7 +82,10 @@ enum Command {
         action: BrokerAction,
     },
 
-    /// Verify credential validity before recommending re-auth.
+    /// Verify credential validity before recommending re-auth. Without
+    /// `--adapter` this only confirms the broker-injected env var is
+    /// present — it does not contact the credential's provider; pass
+    /// `--adapter` for an actual validity check.
     Verify(VerifyArgs),
 
     /// Generate a SKILL.md contract from a spec.
@@ -251,6 +254,9 @@ async fn run_vault(action: VaultAction, vault_path: &std::path::Path) -> Result<
         VaultAction::Init => {
             let pass = read_passphrase("New vault passphrase: ")?;
             let confirm = read_passphrase("Confirm passphrase: ")?;
+            if pass.is_empty() {
+                bail!("passphrase must not be empty");
+            }
             if pass != confirm {
                 bail!("passphrases do not match");
             }
@@ -596,18 +602,89 @@ fn run_skill_gen(args: SkillGenArgs) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 fn open_vault(path: &std::path::Path) -> Result<Vault> {
-    let pass = std::env::var("HSM_VAULT_PASS")
-        .unwrap_or_else(|_| read_passphrase("Vault passphrase: ").unwrap_or_default());
+    let pass = match std::env::var("HSM_VAULT_PASS") {
+        Ok(p) => p,
+        Err(_) => {
+            read_passphrase("Vault passphrase: ").context("read vault passphrase from stdin")?
+        }
+    };
     Vault::open(path, &pass).with_context(|| format!("open vault at {}", path.display()))
 }
 
+/// RAII guard that disables local echo on stdin's controlling terminal while
+/// held, so a passphrase typed at the prompt is not shown on screen or left
+/// in the scrollback. Fully inert — no syscalls beyond the `isatty` probe —
+/// when stdin is not a TTY (piped input, `vault init </dev/null`, CI).
+#[cfg(unix)]
+struct EchoGuard {
+    original: libc::termios,
+    active: bool,
+}
+
+#[cfg(unix)]
+impl EchoGuard {
+    fn disable() -> Self {
+        let fd = libc::STDIN_FILENO;
+        let mut term: libc::termios = unsafe { std::mem::zeroed() };
+        // SAFETY: `term` is only read once tcgetattr has populated it, and
+        // the untouched copy captured here is what Drop restores.
+        let active = unsafe {
+            if libc::isatty(fd) == 0 || libc::tcgetattr(fd, &mut term) != 0 {
+                false
+            } else {
+                let mut no_echo = term;
+                no_echo.c_lflag &= !libc::ECHO;
+                libc::tcsetattr(fd, libc::TCSANOW, &no_echo) == 0
+            }
+        };
+        Self {
+            original: term,
+            active,
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for EchoGuard {
+    fn drop(&mut self) {
+        if self.active {
+            // SAFETY: restores the exact settings this guard read via
+            // tcgetattr in `disable`.
+            unsafe {
+                libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.original);
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+struct EchoGuard {
+    active: bool,
+}
+
+#[cfg(not(unix))]
+impl EchoGuard {
+    fn disable() -> Self {
+        Self { active: false }
+    }
+}
+
 fn read_passphrase(prompt: &str) -> Result<String> {
-    // Try to use the terminal directly; fall back to plain stdin.
     eprint!("{prompt}");
     io::stderr().flush().ok();
+    // Disable local echo on a real terminal so the passphrase is not shown;
+    // falls back to plain (echoed) stdin when input is piped, redirected, or
+    // not a TTY at all.
+    let guard = EchoGuard::disable();
+    let echoed_off = guard.active;
     let stdin = io::stdin();
     let mut line = String::new();
-    stdin.lock().read_line(&mut line)?;
+    let read_result = stdin.lock().read_line(&mut line);
+    drop(guard);
+    if echoed_off {
+        eprintln!();
+    }
+    read_result?;
     Ok(line.trim_end_matches(['\n', '\r']).to_string())
 }
 
@@ -663,7 +740,11 @@ fn parse_import_file(path: &std::path::Path) -> Result<Vec<ImportEntry>> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
+        // Shell scripts often source their env files, so a line may be
+        // prefixed with `export `; strip it so the name doesn't include it.
+        let line = line.strip_prefix("export ").unwrap_or(line);
         if let Some((key, val)) = line.split_once('=') {
+            let val = strip_inline_comment(val.trim());
             entries.push(ImportEntry {
                 name: key.trim().to_string(),
                 secret: val.trim().trim_matches('"').trim_matches('\'').to_string(),
@@ -674,6 +755,27 @@ fn parse_import_file(path: &std::path::Path) -> Result<Vec<ImportEntry>> {
         }
     }
     Ok(entries)
+}
+
+/// Strip a trailing shell-style ` # comment` from a `.env` value, unless the
+/// value is quoted (in which case a `#` inside the quotes is kept verbatim).
+fn strip_inline_comment(val: &str) -> &str {
+    let bytes = val.as_bytes();
+    if matches!(bytes.first(), Some(b'"') | Some(b'\'')) {
+        let quote = bytes[0] as char;
+        return match val[1..].find(quote) {
+            Some(rel) => &val[..rel + 2],
+            None => val,
+        };
+    }
+    let mut prev_was_space = true;
+    for (i, c) in val.char_indices() {
+        if c == '#' && prev_was_space {
+            return val[..i].trim_end();
+        }
+        prev_was_space = c.is_whitespace();
+    }
+    val
 }
 
 /// Overwrite the plaintext secret in `file` with `[REDACTED]`. Mirrors the
@@ -742,17 +844,22 @@ fn shell_quote(s: &str) -> String {
 }
 
 fn print_banner(title: &str) {
-    let line = "─".repeat(title.len() + 4);
+    // Char count, not byte length — a multi-byte title (e.g. an em dash)
+    // must not make the border wider than the rendered text.
+    let line = "─".repeat(title.chars().count() + 4);
     println!("┌{line}┐");
     println!("│  {title}  │");
     println!("└{line}┘");
 }
 
 fn crate_env_var_name(name: &str) -> String {
+    // Mirrors broker::to_env_var_name exactly (including its Unicode
+    // `to_uppercase`, not `to_ascii_uppercase`) so the env var this checks
+    // is always the one the broker actually injects for non-ASCII names too.
     name.chars()
         .map(|c| {
             if c.is_alphanumeric() {
-                c.to_ascii_uppercase()
+                c.to_uppercase().next().unwrap()
             } else {
                 '_'
             }

@@ -31,17 +31,6 @@ enum SearchBackend {
     Serper,
 }
 
-impl Default for SearchBackend {
-    fn default() -> Self {
-        // Prefer Cloudflare if credentials available
-        if std::env::var("CF_ACCOUNT_ID").is_ok() && std::env::var("CF_API_TOKEN").is_ok() {
-            SearchBackend::CloudflareCrawl
-        } else {
-            SearchBackend::DuckDuckGo
-        }
-    }
-}
-
 impl WebSearchTool {
     pub fn new() -> Self {
         let client = Client::builder()
@@ -368,7 +357,12 @@ impl Tool for WebSearchTool {
             SearchBackend::CloudflareCrawl => {
                 // For Cloudflare, query should be a URL to crawl
                 let url = if query.starts_with("http") {
-                    query.to_string()
+                    match crate::tools::security::validate_outbound_url(query) {
+                        Ok(u) => u.to_string(),
+                        Err(e) => {
+                            return ToolOutput::error(format!("Blocked by SSRF guard: {e}"));
+                        }
+                    }
                 } else {
                     // Try to search first with DuckDuckGo, then crawl top result
                     match self.search_duckduckgo(query, 1).await {
@@ -473,21 +467,10 @@ fn parse_duckduckgo_html(html: &str, max_results: usize) -> Result<Vec<SearchRes
     }
 
     if results.is_empty() {
-        warn!("Regex parsing failed, trying fallback extraction");
-        results.push(SearchResult {
-            title: "Search results available".to_string(),
-            url: "https://duckduckgo.com".to_string(),
-            snippet: format!(
-                "Please visit DuckDuckGo directly to search for: {}",
-                html.split("q=")
-                    .nth(1)
-                    .unwrap_or("")
-                    .split('&')
-                    .next()
-                    .unwrap_or("")
-            )
-            .replace("+", " "),
-        });
+        return Err(anyhow!(
+            "DuckDuckGo returned no parseable results (the response page had no matching \
+             result markup, or the query genuinely had no matches)"
+        ));
     }
 
     Ok(results)

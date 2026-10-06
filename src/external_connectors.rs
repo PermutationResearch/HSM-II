@@ -184,21 +184,85 @@ fn table_from_json_array(text: &str, table_name: &str) -> anyhow::Result<Externa
     })
 }
 
+/// Parse RFC4180-style CSV records, including escaped quotes and newlines
+/// inside quoted fields. `psql ... COPY (...) TO STDOUT WITH CSV HEADER`
+/// uses these rules for text columns containing commas, quotes, or newlines.
+fn parse_csv_records(text: &str) -> anyhow::Result<Vec<Vec<String>>> {
+    let mut records = Vec::new();
+    let mut fields = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut after_quote = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    field.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                    after_quote = true;
+                }
+            } else {
+                field.push(c);
+            }
+            continue;
+        }
+
+        match c {
+            ',' => {
+                fields.push(std::mem::take(&mut field));
+                after_quote = false;
+            }
+            '\n' | '\r' => {
+                if c == '\r' && chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                fields.push(std::mem::take(&mut field));
+                records.push(std::mem::take(&mut fields));
+                after_quote = false;
+            }
+            '"' if field.is_empty() && !after_quote => in_quotes = true,
+            '"' => anyhow::bail!("unexpected quote in unquoted CSV field"),
+            _ if after_quote => {
+                anyhow::bail!("unexpected character after closing CSV quote")
+            }
+            _ => field.push(c),
+        }
+    }
+    if in_quotes {
+        anyhow::bail!("unterminated quoted CSV field");
+    }
+    if !field.is_empty() || !fields.is_empty() || after_quote {
+        fields.push(field);
+        records.push(fields);
+    }
+    Ok(records)
+}
+
 fn table_from_csv(text: &str, table_name: &str) -> anyhow::Result<ExternalTable> {
-    let mut lines = text.lines();
-    let headers: Vec<String> = lines
+    let mut records = parse_csv_records(text)?.into_iter();
+    let headers: Vec<String> = records
         .next()
         .unwrap_or_default()
-        .split(',')
+        .into_iter()
         .map(|s| s.trim().to_string())
         .collect();
     let mut rows = Vec::new();
-    for line in lines {
-        if line.trim().is_empty() {
+    for fields in records {
+        if fields.len() == 1 && fields[0].trim().is_empty() {
             continue;
         }
+        if fields.len() != headers.len() {
+            anyhow::bail!(
+                "CSV row has {} fields but header has {}",
+                fields.len(),
+                headers.len()
+            );
+        }
         let mut values = HashMap::new();
-        for (header, value) in headers.iter().zip(line.split(',')) {
+        for (header, value) in headers.iter().zip(fields) {
             values.insert(header.clone(), value.trim().to_string());
         }
         rows.push(ExternalRow { values });

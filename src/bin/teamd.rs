@@ -7,8 +7,11 @@
 //!     cargo run --bin teamd -- --bind 127.0.0.1:8788
 //!
 //! Environment:
-//!     HSM_ROODB_URL — Optional MySQL connection for persistent storage
 //!     HSM_DATA_DIR  — Base directory for file storage (default: ~/.hsmii)
+//!
+//! Tenant and auth state are stored as JSON files under HSM_DATA_DIR only.
+//! HSM_ROODB_URL is not read on this path — TenantRegistry has no RooDB
+//! backend — unlike main.rs/hypergraphd.rs, which do use that variable.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -48,9 +51,26 @@ struct Args {
     #[arg(long)]
     data_dir: Option<String>,
 
-    /// Usage flush interval in seconds.
-    #[arg(long, default_value_t = 300)]
+    /// Usage flush interval in seconds. Must be greater than 0: tokio's
+    /// interval timer panics on a zero duration, and that panic would
+    /// otherwise surface only as a silently-dead flush loop.
+    #[arg(long, default_value_t = 300, value_parser = parse_nonzero_seconds)]
     flush_interval: u64,
+}
+
+/// Clap value parser rejecting a zero flush interval before it can reach
+/// `tokio::time::interval`, which panics on a zero `Duration`.
+fn parse_nonzero_seconds(s: &str) -> Result<u64, String> {
+    let value: u64 = s
+        .parse()
+        .map_err(|_| format!("`{s}` is not a valid number of seconds"))?;
+    if value == 0 {
+        return Err(
+            "flush interval must be greater than 0 (tokio::time::interval panics on 0)"
+                .to_string(),
+        );
+    }
+    Ok(value)
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -128,13 +148,32 @@ async fn main() -> anyhow::Result<()> {
             for outcome in outcomes {
                 // Weight the outcome by inference confidence.
                 let quality = outcome.outcome.quality * outcome.outcome.confidence;
-                if let Ok(orch) = reg.get_orchestrator(&outcome.tenant_id).await {
-                    let mut orch = orch.write().await;
-                    if let Some(member) = orch.member_mut(outcome.assigned_role) {
-                        member.record_outcome(&outcome.domain, outcome.outcome.success, quality);
+                match reg.get_orchestrator(&outcome.tenant_id).await {
+                    Ok(orch) => {
+                        let mut orch = orch.write().await;
+                        if let Some(member) = orch.member_mut(outcome.assigned_role) {
+                            member.record_outcome(
+                                &outcome.domain,
+                                outcome.outcome.success,
+                                quality,
+                            );
+                        }
+                        orch.refresh_dream_advisor();
+                        if let Err(e) = orch.save() {
+                            tracing::warn!(
+                                tenant_id = %outcome.tenant_id,
+                                error = %e,
+                                "Failed to persist orchestrator after inferred outcome"
+                            );
+                        }
                     }
-                    orch.refresh_dream_advisor();
-                    let _ = orch.save();
+                    Err(e) => {
+                        tracing::warn!(
+                            tenant_id = %outcome.tenant_id,
+                            error = %e,
+                            "Failed to load orchestrator for inferred outcome"
+                        );
+                    }
                 }
             }
         });
@@ -192,6 +231,7 @@ async fn main() -> anyhow::Result<()> {
         )
         // Usage / billing
         .route("/api/v1/usage", get(team_api::get_usage))
+        .route("/api/v1/plan", put(team_api::update_tenant_plan))
         // Apply auth middleware to all protected routes
         .route_layer(middleware::from_fn_with_state(
             tenant_auth_state,
@@ -224,7 +264,52 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app.into_make_service()).await?;
+    axum::serve(listener, app.into_make_service())
+        .with_graceful_shutdown(async move {
+            let signal = shutdown_signal().await;
+            info!(signal, "teamd shutdown signal received; draining active requests");
+        })
+        .await?;
+
+    // Flush after Axum has drained active requests; flushing in the shutdown
+    // callback would snapshot usage before in-flight handlers finish and let
+    // their final increments disappear when the process exits.
+    if let Err(e) = usage.flush().await {
+        tracing::error!(error = %e, "Failed to flush usage data during shutdown");
+    }
 
     Ok(())
+}
+
+/// Wait for Ctrl+C (SIGINT) or, on Unix, SIGTERM, and report which one fired.
+#[cfg(unix)]
+async fn shutdown_signal() -> &'static str {
+    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(mut terminate) => {
+            tokio::select! {
+                result = tokio::signal::ctrl_c() => {
+                    if let Err(error) = result {
+                        tracing::error!(%error, "failed to receive teamd SIGINT");
+                    }
+                    "SIGINT"
+                }
+                _ = terminate.recv() => "SIGTERM"
+            }
+        }
+        Err(error) => {
+            tracing::error!(%error, "failed to install teamd SIGTERM handler");
+            if let Err(error) = tokio::signal::ctrl_c().await {
+                tracing::error!(%error, "failed to receive teamd SIGINT");
+            }
+            "SIGINT"
+        }
+    }
+}
+
+#[cfg(not(unix))]
+async fn shutdown_signal() -> &'static str {
+    if let Err(error) = tokio::signal::ctrl_c().await {
+        tracing::error!(%error, "failed to receive teamd shutdown signal");
+    }
+    "shutdown signal"
 }

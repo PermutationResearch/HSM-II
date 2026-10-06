@@ -259,15 +259,25 @@ async fn issue_claim_offer_tx(
     })
 }
 
-fn eligibility_internal(error: ClaimPreparationError) -> Result<Option<String>, ApiError> {
+fn eligibility_internal(
+    error: ClaimPreparationError,
+) -> Result<Option<(OmissionReason, String)>, ApiError> {
     match error {
         ClaimPreparationError::Internal(message) => Err(internal(message)),
-        ClaimPreparationError::BadRequest(message)
-        | ClaimPreparationError::NotFound(message)
-        | ClaimPreparationError::Forbidden(message) => Ok(Some(message.into())),
-        ClaimPreparationError::Conflict { message, reason } => {
-            Ok(Some(reason.unwrap_or_else(|| message.into())))
+        // Forbidden is a genuine authority denial; BadRequest/NotFound/Conflict mean the
+        // work simply isn't claimable right now (bad input, missing dependency, state
+        // mismatch), which is the same Unavailable reason used just above in this
+        // function for "work changed while claim legality was evaluated".
+        ClaimPreparationError::Forbidden(message) => {
+            Ok(Some((OmissionReason::NotAuthorized, message.into())))
         }
+        ClaimPreparationError::BadRequest(message) | ClaimPreparationError::NotFound(message) => {
+            Ok(Some((OmissionReason::Unavailable, message.into())))
+        }
+        ClaimPreparationError::Conflict { message, reason } => Ok(Some((
+            OmissionReason::Unavailable,
+            reason.unwrap_or_else(|| message.into()),
+        ))),
     }
 }
 
@@ -397,10 +407,10 @@ async fn post_query(
                 detail: Some("work changed while claim legality was evaluated".into()),
             }),
             Err(error) => {
-                if let Some(detail) = eligibility_internal(error)? {
+                if let Some((reason, detail)) = eligibility_internal(error)? {
                     omissions.push(ResultOmission {
                         section: "allowed_action_offers.claim_work".into(),
-                        reason: OmissionReason::NotAuthorized,
+                        reason,
                         detail: Some(detail),
                     });
                 }

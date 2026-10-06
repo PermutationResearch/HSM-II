@@ -788,7 +788,7 @@ async fn de_trust_registry_connector_tx(
     .execute(&mut **tx)
     .await
     .map_err(|e| db_err("mcp connector failure", e))?;
-    if let Err(receipt_error) = super::tool_catalog::record_governed_receipt_tx(
+    super::tool_catalog::record_governed_receipt_tx(
         tx,
         company_id,
         actor,
@@ -804,15 +804,7 @@ async fn de_trust_registry_connector_tx(
         }),
         governance,
     )
-    .await
-    {
-        tracing::warn!(
-            company_id = %company_id,
-            connector_id = %connector_id,
-            error = ?receipt_error,
-            "MCP de-trust receipt could not be recorded"
-        );
-    }
+    .await?;
     Ok(())
 }
 
@@ -1473,6 +1465,55 @@ async fn patch_registry_connector(
 
     // A built-in is platform state; a company edit must not reshape what every
     // other company sees, so the update is company-scoped by construction.
+    //
+    // The digest must stay the exact same formula `add_registry_connector`,
+    // `install_from_directory`, and `directory_entry_from` use
+    // (`source_descriptor_digest`), not a parallel ad hoc SQL hash: both
+    // values gate the same `trust_registry_connector` optimistic fence, and a
+    // second formula under the same column name would only stay in sync with
+    // the first by accident. Recompute in Rust from the row's own descriptor
+    // fields (locked `FOR UPDATE` so the read is consistent with the write
+    // below) so only a real formula change can ever affect it.
+    let Some((registry_name, source_version, transport, command, args, env_refs)) =
+        sqlx::query_as::<
+            _,
+            (
+                Option<String>,
+                Option<String>,
+                String,
+                Option<String>,
+                Vec<String>,
+                Vec<String>,
+            ),
+        >(
+            "SELECT registry_name, source_version, transport, command, args, env_refs
+               FROM company_mcp_connectors
+              WHERE company_id = $1 AND connector_key = $2
+              FOR UPDATE",
+        )
+        .bind(company_id)
+        .bind(&connector_key)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| db_err("mcp registry", e))?
+    else {
+        return Err(not_found(
+            "no company-registered connector with that key; built-ins are platform rows",
+        ));
+    };
+    let new_endpoint_url = body.endpoint_url.as_deref().map(str::trim);
+    let new_source_digest = new_endpoint_url.map(|endpoint| {
+        source_descriptor_digest(
+            registry_name.as_deref(),
+            source_version.as_deref(),
+            &transport,
+            Some(endpoint),
+            command.as_deref(),
+            &args,
+            &env_refs,
+        )
+    });
+
     let row = sqlx::query_as::<_, McpConnectorRow>(&format!(
         "UPDATE company_mcp_connectors
             SET label          = COALESCE($3, label),
@@ -1481,11 +1522,7 @@ async fn patch_registry_connector(
                 scopes         = COALESCE($6, scopes),
                 notes          = COALESCE($7, notes),
                 status         = COALESCE($8, status),
-                source_digest  = CASE WHEN $4 IS NULL THEN source_digest ELSE
-                    'sha256:' || encode(digest(
-                        concat_ws(E'\\n', connector_key, transport, $4,
-                                  COALESCE(command, ''), array_to_string(args, E'\\n')),
-                        'sha256'), 'hex') END,
+                source_digest  = COALESCE($9, source_digest),
                 trust_state    = CASE WHEN $4 IS NULL AND $5 IS NULL THEN trust_state ELSE 'untrusted' END,
                 trusted_by     = CASE WHEN $4 IS NULL AND $5 IS NULL THEN trusted_by ELSE NULL END,
                 trusted_at     = CASE WHEN $4 IS NULL AND $5 IS NULL THEN trusted_at ELSE NULL END,
@@ -1499,11 +1536,12 @@ async fn patch_registry_connector(
     .bind(company_id)
     .bind(&connector_key)
     .bind(body.label.as_deref().map(str::trim))
-    .bind(body.endpoint_url.as_deref().map(str::trim))
+    .bind(new_endpoint_url)
     .bind(body.credential_ref.as_deref().map(str::trim))
     .bind(body.scopes.as_ref())
     .bind(body.notes.as_deref())
     .bind(body.status.as_deref().map(str::trim))
+    .bind(new_source_digest.as_deref())
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| db_err("mcp registry", e))?;

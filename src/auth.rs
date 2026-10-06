@@ -12,12 +12,10 @@ use axum::{
     http::{header, StatusCode},
     middleware::Next,
     response::Response,
-    Json,
 };
 use chrono::{DateTime, Duration, Utc};
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -136,13 +134,21 @@ pub struct AuthManager {
 
 impl AuthManager {
     pub fn new() -> Self {
-        let jwt_secret = std::env::var("JWT_SECRET").unwrap_or_else(|_| {
-            let random = Uuid::new_v4().to_string();
-            warn!(
-                "JWT_SECRET not set, using random value. Sessions won't persist across restarts!"
-            );
-            random
-        });
+        // `env::var` only falls back on an *unset* variable; JWT_SECRET="" (or
+        // whitespace-only) would otherwise come back as `Ok("")` and be used
+        // verbatim as the HMAC key, letting anyone forge tokens. Treat a
+        // blank value the same as unset.
+        let jwt_secret = std::env::var("JWT_SECRET")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                let random = Uuid::new_v4().to_string();
+                warn!(
+                    "JWT_SECRET not set (or empty), using random value. Sessions won't persist across restarts!"
+                );
+                random
+            });
 
         Self {
             keys: Arc::new(RwLock::new(HashMap::new())),
@@ -151,7 +157,8 @@ impl AuthManager {
         }
     }
 
-    /// Create a new API key
+    /// Create a new API key. Returns `(key_plain, key_id)` so the caller can
+    /// hand the ID back to the client for later reference/revocation.
     pub async fn create_key(
         &self,
         name: String,
@@ -159,7 +166,7 @@ impl AuthManager {
         permissions: Vec<Permission>,
         rate_limit: Option<RateLimitConfig>,
         expires_days: Option<i64>,
-    ) -> Result<String> {
+    ) -> Result<(String, String)> {
         let key_id = Uuid::new_v4().to_string();
         let key_plain = format!("hsk_{}", Uuid::new_v4().to_string().replace("-", ""));
 
@@ -187,53 +194,74 @@ impl AuthManager {
         };
 
         let key_id_log = key_id.clone();
-        self.keys.write().await.insert(key_id, api_key);
+        self.keys.write().await.insert(key_id.clone(), api_key);
 
         info!(key_id = %key_id_log, "Created new API key");
 
-        // Return the plain key (only time it's visible)
-        Ok(key_plain)
+        // Return the plain key (only time it's visible) and its real ID.
+        Ok((key_plain, key_id))
     }
 
-    /// Validate an API key and return JWT token
+    /// Validate an API key and return JWT token.
+    ///
+    /// The stored key plaintext carries no key-ID prefix, so this cannot look
+    /// up a single candidate by ID: it snapshots every active, unexpired key
+    /// while briefly holding the read lock, then drops the lock and runs the
+    /// CPU-heavy Argon2 verification against each candidate on a blocking
+    /// thread. This keeps the read lock from being held across sync hashing
+    /// work, so it never blocks the async executor or writers such as
+    /// `create_key`/`revoke_key` (which need the write lock).
     pub async fn validate_key(&self, key_plain: &str) -> Result<String> {
-        // Extract key ID from prefix if present
-        let keys = self.keys.read().await;
+        let now = Utc::now();
+        let candidates: Vec<(String, String, Vec<Permission>, Option<String>)> = {
+            let keys = self.keys.read().await;
+            keys.iter()
+                .filter(|(_, api_key)| {
+                    api_key.is_active && api_key.expires_at.map(|exp| now <= exp).unwrap_or(true)
+                })
+                .map(|(key_id, api_key)| {
+                    (
+                        key_id.clone(),
+                        api_key.key_hash.clone(),
+                        api_key.permissions.clone(),
+                        api_key.tenant_id.clone(),
+                    )
+                })
+                .collect()
+        };
 
-        for (key_id, api_key) in keys.iter() {
-            if !api_key.is_active {
-                continue;
-            }
+        let key_plain = key_plain.to_string();
+        let matched = tokio::task::spawn_blocking(move || {
+            for (key_id, key_hash, permissions, tenant_id) in candidates {
+                // A single malformed stored hash must not abort validation
+                // for every other key that would iterate after it: skip and
+                // keep checking the rest.
+                let parsed_hash = match PasswordHash::new(&key_hash) {
+                    Ok(h) => h,
+                    Err(e) => {
+                        error!(key_id = %key_id, error = %e, "Corrupted API key hash; skipping");
+                        continue;
+                    }
+                };
 
-            // Check expiration
-            if let Some(expires) = api_key.expires_at {
-                if Utc::now() > expires {
-                    continue;
+                if Argon2::default()
+                    .verify_password(key_plain.as_bytes(), &parsed_hash)
+                    .is_ok()
+                {
+                    return Some((key_id, permissions, tenant_id));
                 }
             }
+            None
+        })
+        .await
+        .map_err(|e| anyhow!("Key verification task failed: {}", e))?;
 
-            // Verify hash
-            let parsed_hash =
-                PasswordHash::new(&api_key.key_hash).map_err(|e| anyhow!("Invalid hash: {}", e))?;
-
-            if Argon2::default()
-                .verify_password(key_plain.as_bytes(), &parsed_hash)
-                .is_ok()
-            {
-                // Clone what we need before releasing lock
-                let key_id_clone = key_id.clone();
-                let permissions_clone = api_key.permissions.clone();
-                let tenant_id_clone = api_key.tenant_id.clone();
-                drop(keys); // Release read lock
-                return self.generate_jwt(
-                    &key_id_clone,
-                    &permissions_clone,
-                    tenant_id_clone.as_deref(),
-                );
+        match matched {
+            Some((key_id, permissions, tenant_id)) => {
+                self.generate_jwt(&key_id, &permissions, tenant_id.as_deref())
             }
+            None => Err(anyhow!("Invalid API key")),
         }
-
-        Err(anyhow!("Invalid API key"))
     }
 
     /// Generate JWT token
@@ -263,7 +291,15 @@ impl AuthManager {
         .map_err(|e| anyhow!("Failed to encode JWT: {}", e))
     }
 
-    /// Validate JWT token
+    /// Validate JWT token.
+    ///
+    /// This only checks the token's own signature and expiry; it does not
+    /// look up the backing `ApiKey`, so it cannot see a revocation that
+    /// happened after the token was issued. Callers on the authenticated
+    /// request path must additionally call `ensure_key_active` (as
+    /// `require_tenant_auth` does) so a revoked or expired key
+    /// stops working immediately instead of for the rest of its already
+    /// issued token's 24h lifetime.
     pub fn validate_jwt(&self, token: &str) -> Result<Claims> {
         decode::<Claims>(
             token,
@@ -272,6 +308,24 @@ impl AuthManager {
         )
         .map(|data| data.claims)
         .map_err(|e| anyhow!("Invalid token: {}", e))
+    }
+
+    /// Re-check that a key backing an already-issued JWT is still active and
+    /// unexpired. See `validate_jwt` for why this exists as a separate call.
+    pub async fn ensure_key_active(&self, key_id: &str) -> Result<()> {
+        let keys = self.keys.read().await;
+        let key = keys.get(key_id).ok_or_else(|| anyhow!("Key not found"))?;
+
+        if !key.is_active {
+            return Err(anyhow!("API key has been revoked"));
+        }
+        if let Some(expires) = key.expires_at {
+            if Utc::now() > expires {
+                return Err(anyhow!("API key has expired"));
+            }
+        }
+
+        Ok(())
     }
 
     /// Check rate limit
@@ -321,157 +375,12 @@ impl Default for AuthManager {
     }
 }
 
-/// Authentication state for Axum
-#[derive(Clone)]
-pub struct AuthState {
-    pub auth: Arc<AuthManager>,
-}
-
-/// Extractor for authenticated requests
-#[derive(Clone, Debug)]
-pub struct AuthenticatedUser {
-    pub key_id: String,
-    pub permissions: Vec<Permission>,
-    /// Tenant ID if this is a multi-tenant key.
-    pub tenant_id: Option<String>,
-}
-
 /// Tenant context extracted from JWT for multi-tenant API routes.
 /// Only present when the token was issued with a tenant_id.
 #[derive(Clone, Debug)]
 pub struct TenantContext {
     pub tenant_id: String,
     pub permissions: Vec<Permission>,
-}
-
-/// Axum middleware: Require authentication
-pub async fn require_auth(
-    State(state): State<AuthState>,
-    mut request: Request,
-    next: Next,
-) -> Result<Response, StatusCode> {
-    // Extract token from header
-    let token = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "));
-
-    let token = match token {
-        Some(t) => t,
-        None => {
-            warn!("Missing authorization header");
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-    };
-
-    // Validate JWT
-    let claims = match state.auth.validate_jwt(token) {
-        Ok(c) => c,
-        Err(e) => {
-            warn!(error = %e, "Invalid JWT");
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-    };
-
-    // Check rate limit
-    if let Err(e) = state.auth.check_rate_limit(&claims.key_id).await {
-        warn!(error = %e, key_id = %claims.key_id, "Rate limit exceeded");
-        return Err(StatusCode::TOO_MANY_REQUESTS);
-    }
-
-    // Add user to request extensions
-    let user = AuthenticatedUser {
-        key_id: claims.key_id,
-        permissions: claims.permissions,
-        tenant_id: claims.tenant_id,
-    };
-    request.extensions_mut().insert(user);
-
-    Ok(next.run(request).await)
-}
-
-/// Check if user has required permission
-pub fn has_permission(user: &AuthenticatedUser, permission: Permission) -> bool {
-    user.permissions.contains(&Permission::Admin) || user.permissions.contains(&permission)
-}
-
-/// API Key creation request
-#[derive(Clone, Debug, Deserialize)]
-pub struct CreateKeyRequest {
-    pub name: String,
-    pub permissions: Vec<String>,
-    #[serde(default)]
-    pub expires_days: Option<i64>,
-}
-
-/// API Key creation response
-#[derive(Clone, Debug, Serialize)]
-pub struct CreateKeyResponse {
-    pub key: String,
-    pub key_id: String,
-    pub expires_at: Option<DateTime<Utc>>,
-}
-
-/// Handler: Create API key
-pub async fn create_api_key(
-    State(state): State<AuthState>,
-    Json(req): Json<CreateKeyRequest>,
-) -> Result<Json<CreateKeyResponse>, StatusCode> {
-    let permissions: Vec<Permission> = req
-        .permissions
-        .iter()
-        .filter_map(|p| match p.as_str() {
-            "read" => Some(Permission::Read),
-            "write" => Some(Permission::Write),
-            "admin" => Some(Permission::Admin),
-            "chat" => Some(Permission::Chat),
-            "tool" => Some(Permission::ToolUse),
-            "workflow" => Some(Permission::WorkflowManage),
-            _ => None,
-        })
-        .collect();
-
-    let key = state
-        .auth
-        .create_key(
-            req.name,
-            "default_owner".to_string(), // TODO: Get from authenticated user
-            permissions,
-            None,
-            req.expires_days,
-        )
-        .await
-        .map_err(|e| {
-            error!(error = %e, "Failed to create API key");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-
-    Ok(Json(CreateKeyResponse {
-        key_id: Uuid::new_v4().to_string(),
-        key,
-        expires_at: None,
-    }))
-}
-
-/// Handler: Authenticate with API key (get JWT)
-pub async fn authenticate(
-    State(state): State<AuthState>,
-    axum::extract::Json(body): axum::extract::Json<HashMap<String, String>>,
-) -> Result<Json<serde_json::Value>, StatusCode> {
-    let api_key = body.get("api_key").ok_or(StatusCode::BAD_REQUEST)?;
-
-    match state.auth.validate_key(api_key).await {
-        Ok(token) => Ok(Json(json!({
-            "token": token,
-            "token_type": "Bearer",
-            "expires_in": 86400,
-        }))),
-        Err(e) => {
-            warn!(error = %e, "Authentication failed");
-            Err(StatusCode::UNAUTHORIZED)
-        }
-    }
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -536,7 +445,17 @@ impl PersistentAuthManager {
 
     /// Create a new persistent auth manager without loading from disk.
     pub fn new(storage_path: &std::path::Path) -> Self {
-        std::fs::create_dir_all(storage_path).ok();
+        // This is the fallback constructor used after a failed `load` (see
+        // teamd's `unwrap_or_else`), so it stays infallible; but a failure
+        // here must not be silent, since it otherwise only resurfaces later
+        // as a `persist()` error when the first key is created.
+        if let Err(e) = std::fs::create_dir_all(storage_path) {
+            warn!(
+                path = %storage_path.display(),
+                error = %e,
+                "Failed to create auth storage directory; keys will not persist until this is resolved"
+            );
+        }
         Self {
             inner: AuthManager::new(),
             storage_path: storage_path.to_path_buf(),
@@ -605,6 +524,12 @@ impl PersistentAuthManager {
         self.inner.check_rate_limit(key_id).await
     }
 
+    /// Re-check that a key is still active and unexpired. See
+    /// `AuthManager::ensure_key_active` for why this is needed.
+    pub async fn ensure_key_active(&self, key_id: &str) -> Result<()> {
+        self.inner.ensure_key_active(key_id).await
+    }
+
     /// Revoke a key and persist.
     pub async fn revoke_key(&self, key_id: &str) -> Result<()> {
         self.inner.revoke_key(key_id).await?;
@@ -622,11 +547,29 @@ impl PersistentAuthManager {
     }
 
     /// Persist all keys to disk.
+    ///
+    /// Writes to a temp file and renames it over the real path so a crash
+    /// mid-write leaves the previous `api_keys.json` intact instead of
+    /// corrupting it (a corrupted file makes `load` fall back to an empty
+    /// manager, silently losing every key). The write itself runs on a
+    /// blocking thread since this is an async fn and `std::fs` blocks.
     async fn persist(&self) -> Result<()> {
-        let keys = self.inner.keys.read().await;
-        let keys_vec: Vec<&ApiKey> = keys.values().collect();
-        let json = serde_json::to_string_pretty(&keys_vec)?;
-        std::fs::write(self.storage_path.join("api_keys.json"), json)?;
+        let json = {
+            let keys = self.inner.keys.read().await;
+            let keys_vec: Vec<&ApiKey> = keys.values().collect();
+            serde_json::to_string_pretty(&keys_vec)?
+        };
+
+        let path = self.storage_path.join("api_keys.json");
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let tmp_path = path.with_extension("json.tmp");
+            std::fs::write(&tmp_path, &json)?;
+            std::fs::rename(&tmp_path, &path)?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| anyhow!("Persist task failed: {}", e))??;
+
         Ok(())
     }
 }
@@ -676,6 +619,13 @@ pub async fn require_tenant_auth(
         }
     };
 
+    // Reject if the key has been revoked or expired since the JWT was
+    // issued (validate_jwt only checks the token's own signature/expiry).
+    if let Err(e) = state.auth.ensure_key_active(&claims.key_id).await {
+        warn!(error = %e, key_id = %claims.key_id, "API key no longer valid");
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+
     // Check rate limit
     if let Err(e) = state.auth.check_rate_limit(&claims.key_id).await {
         warn!(error = %e, key_id = %claims.key_id, "Rate limit exceeded");
@@ -701,7 +651,7 @@ mod tests {
         let auth = AuthManager::new();
 
         // Create key
-        let key = auth
+        let (key, key_id) = auth
             .create_key(
                 "Test Key".to_string(),
                 "user1".to_string(),
@@ -713,6 +663,7 @@ mod tests {
             .unwrap();
 
         assert!(key.starts_with("hsk_"));
+        assert!(!key_id.is_empty());
 
         // Validate key
         let jwt = auth.validate_key(&key).await.unwrap();
@@ -727,7 +678,7 @@ mod tests {
     async fn test_rate_limiting() {
         let auth = AuthManager::new();
 
-        let key = auth
+        let (key, _key_id) = auth
             .create_key(
                 "Rate Limit Test".to_string(),
                 "user1".to_string(),

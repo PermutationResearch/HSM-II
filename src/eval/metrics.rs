@@ -340,6 +340,14 @@ pub struct DomainComparison {
     pub token_reduction_pct: f64,
 }
 
+fn safe_pct(delta: f64, base: f64) -> f64 {
+    if base.abs() < 1e-9 {
+        0.0
+    } else {
+        (delta / base) * 100.0
+    }
+}
+
 /// Generate a full comparison report
 pub fn compare(
     baseline: &RunnerMetrics,
@@ -369,14 +377,6 @@ pub fn compare(
     let rubric_pass_delta = h.rubric_pass_rate - b.rubric_pass_rate;
     let http_delta = h.total_llm_http_requests as f64 - b.total_llm_http_requests as f64;
     let wall_delta = h.total_wall_clock_ms as f64 - b.total_wall_clock_ms as f64;
-
-    let safe_pct = |delta: f64, base: f64| {
-        if base.abs() < 1e-9 {
-            0.0
-        } else {
-            (delta / base) * 100.0
-        }
-    };
 
     let improvement = ImprovementMetrics {
         keyword_score_delta: keyword_delta,
@@ -580,9 +580,12 @@ pub fn print_report(report: &ComparisonReport) {
         report.improvement.rubric_pass_rate_delta
     );
     println!(
-        "{:<40} {:>+10.1} ({:>+.0} extra reqs)",
+        "{:<40} {:>+10.1}% ({:>+.0} extra reqs)",
         "LLM HTTP requests",
-        report.improvement.llm_http_requests_delta,
+        safe_pct(
+            report.improvement.llm_http_requests_delta,
+            report.baseline.total_llm_http_requests as f64,
+        ),
         report.improvement.llm_http_requests_delta
     );
     println!(

@@ -135,6 +135,20 @@ pub async fn snapshot_create_inner_tx(
         &metadata,
     );
 
+    // Serialize concurrent creates for the same (company, workflow, source_system):
+    // without this, two concurrent MAX(version)+1 reads can compute the same next
+    // version and the loser fails on the unique index with a raw 23505 instead of
+    // being serialized cleanly. The lock is transaction-scoped and released on
+    // commit/rollback, so the second caller simply waits, then sees the first
+    // caller's committed version and computes the next one correctly.
+    let version_lock_key = format!("{company_id}:{workflow}:{source_system}");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))")
+        .bind("snapshot_version")
+        .bind(&version_lock_key)
+        .execute(&mut **tx)
+        .await
+        .map_err(internal)?;
+
     let version: i32 = sqlx::query_scalar(
         r#"SELECT COALESCE(MAX(version), 0) + 1
            FROM company_snapshots

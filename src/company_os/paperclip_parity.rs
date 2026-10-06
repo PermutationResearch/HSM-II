@@ -514,7 +514,12 @@ async fn migrate_agent(
     .bind(company_id)
     .execute(&mut *tx)
     .await
-    .ok();
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
     let agent_id: Uuid = updated.get("id");
     emit_governance_receipt_tx(
         &mut tx,
@@ -604,7 +609,7 @@ async fn verify_adapter(
     let verification = json!({
         "diagnostics": diagnostics,
         "migrated_agent_id": migrated_agent_id,
-        "registered": true,
+        "registered": migrated_agent_id.is_some(),
         "verified": diagnostics.status != "fail",
         "receipt": RECEIPT_INSTALL_VERIFY
     });

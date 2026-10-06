@@ -220,8 +220,12 @@ fn patch_instructions_remain_inside_untrusted_input_and_bindings_fail_closed() {
         .contains("canonical"));
 }
 
+// Note: this only covers `ReadingPlanRuntimeExecutor::new`'s deadline/token
+// bounds. It does not exercise `generate_reading_with_runtime`'s
+// `executor.model != context.projection.model_id` guard — that path is not
+// called anywhere in this file.
 #[test]
-fn runtime_requires_bounded_deadline_and_exact_projection_model() {
+fn runtime_requires_bounded_deadline() {
     assert!(ReadingPlanRuntimeExecutor::new("model", 1024, Duration::from_secs(4)).is_err());
     assert!(ReadingPlanRuntimeExecutor::new("model", 128, Duration::from_secs(30)).is_err());
     let executor = ReadingPlanRuntimeExecutor::new("model", 1024, Duration::from_secs(30)).unwrap();
