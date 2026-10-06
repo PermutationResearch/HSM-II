@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SELECTORS, selector, decodeAbiString, decodeUint, wordToAddress, v4PoolId, redactUrl, normalizeAddress, EIP1967 } from "../scripts/lib/evm.mjs";
+import { SELECTORS, selector, decodeAbiString, decodeUint, wordToAddress, v4PoolId, redactUrl, normalizeAddress, EIP1967, PROXY_SLOTS, eip1167Implementation, hasDelegatecall } from "../scripts/lib/evm.mjs";
 
 test("ERC-20 selectors match the canonical 4-byte ids", () => {
   assert.equal(SELECTORS.name, "0x06fdde03");
@@ -14,6 +14,29 @@ test("ERC-20 selectors match the canonical 4-byte ids", () => {
 test("EIP-1967 slots are the published constants", () => {
   assert.equal(EIP1967.implementation, "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc");
   assert.equal(EIP1967.admin, "0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103");
+});
+
+test("pre-1967 proxy slots are the published constants", () => {
+  assert.equal(PROXY_SLOTS.eip1822, "0xc5f16f0fcc639fa48a6947836d9850f504798523bf8c9a3a87d5876cf622bcf7");
+  assert.equal(PROXY_SLOTS.zeppelinos, "0x7050c9e0f4ca769c69bd3a8ef740bc37934f8e2c036e5a723fd8ee048ed3f8c3");
+});
+
+test("EIP-1167 clone detection reads the embedded implementation and nothing else", () => {
+  const impl = "0xbebebebebebebebebebebebebebebebebebebebe";
+  assert.equal(eip1167Implementation("0x363d3d373d3d3d363d73" + impl.slice(2) + "5af43d82803e903d91602b57fd5bf3"), impl);
+  assert.equal(eip1167Implementation("0x363D3D373D3D3D363D73" + impl.slice(2).toUpperCase() + "5AF43D82803E903D91602B57FD5BF3"), impl);
+  assert.equal(eip1167Implementation("0x363d3d373d3d3d363d73" + impl.slice(2) + "5af43d82803e903d91602b57fd5bf300"), null, "trailing bytes are not a clone");
+  assert.equal(eip1167Implementation("0x"), null);
+  assert.equal(eip1167Implementation(null), null);
+});
+
+test("DELEGATECALL scan walks opcodes and skips PUSH immediates", () => {
+  assert.equal(hasDelegatecall("0x5af4"), true);
+  assert.equal(hasDelegatecall("0x60f4"), false, "PUSH1 0xf4 is data");
+  assert.equal(hasDelegatecall("0x7f" + "f4".repeat(32) + "00"), false, "PUSH32 of 0xf4 bytes is data");
+  assert.equal(hasDelegatecall("0x7f" + "00".repeat(32) + "f4"), true, "opcode after a PUSH32 is scanned");
+  assert.equal(hasDelegatecall("0x"), false);
+  assert.equal(hasDelegatecall(null), false);
 });
 
 test("ABI string decode: dynamic string, bytes32 fallback, garbage -> null", () => {

@@ -9,7 +9,7 @@
 //
 import { writeFileSync } from "node:fs";
 import {
-  SELECTORS, EIP1967, normalizeAddress, decodeAbiString, decodeUint, wordToAddress,
+  SELECTORS, EIP1967, PROXY_SLOTS, eip1167Implementation, hasDelegatecall, normalizeAddress, decodeAbiString, decodeUint, wordToAddress,
   hexToNumber, toHex, redactUrl, codeHash,
 } from "./lib/evm.mjs";
 
@@ -79,6 +79,8 @@ export async function buildTargetPacket({ rpcUrl, address, chainId = null, block
     { key: "slot_implementation", method: "eth_getStorageAt", params: [target, EIP1967.implementation, blockTag] },
     { key: "slot_admin", method: "eth_getStorageAt", params: [target, EIP1967.admin, blockTag] },
     { key: "slot_beacon", method: "eth_getStorageAt", params: [target, EIP1967.beacon, blockTag] },
+    { key: "slot_eip1822", method: "eth_getStorageAt", params: [target, PROXY_SLOTS.eip1822, blockTag] },
+    { key: "slot_zeppelinos", method: "eth_getStorageAt", params: [target, PROXY_SLOTS.zeppelinos, blockTag] },
   ];
   const replies = await rpc.batch(reads);
   const got = {};
@@ -95,13 +97,54 @@ export async function buildTargetPacket({ rpcUrl, address, chainId = null, block
     admin: null,
     beacon: null,
   };
-  const impl = wordToAddress(got.slot_implementation ?? "");
+  const runtimeOf = async (address, what) => {
+    let addressCode = null;
+    try { addressCode = await rpc.call("eth_getCode", [address, blockTag]); } catch (error) { limit(`eth_getCode:${what}`, error); }
+    return { runtime_status: addressCode === null ? "unknown" : addressCode === "0x" ? "eoa" : "has-code", code_hash: codeHash(addressCode) };
+  };
+
+  // Most specific evidence first. A slot or clone pattern names the
+  // implementation; a bare DELEGATECALL only says the code can run elsewhere.
   const beacon = wordToAddress(got.slot_beacon ?? "");
   const admin = wordToAddress(got.slot_admin ?? "");
-  if (impl) { runtime.is_proxy = true; runtime.proxy_kind = "eip1967"; runtime.implementation = impl; }
-  else if (beacon) { runtime.is_proxy = true; runtime.proxy_kind = "beacon"; runtime.beacon = beacon; }
-  if (admin) runtime.admin = admin;
-  if (!("slot_implementation" in got) && !("slot_beacon" in got)) runtime.proxy_kind = "unknown";
+  const slotHits = [
+    ["eip1967", wordToAddress(got.slot_implementation ?? ""), "eip1967-slot"],
+    ["eip1822", wordToAddress(got.slot_eip1822 ?? ""), "rpc-storage"],
+    ["zeppelinos", wordToAddress(got.slot_zeppelinos ?? ""), "rpc-storage"],
+  ];
+  let impl = null;
+  let implProvenance = null;
+  const slotHit = slotHits.find(([, address]) => address);
+  if (slotHit) {
+    [runtime.proxy_kind, impl, implProvenance] = slotHit;
+    runtime.is_proxy = true;
+  } else if (beacon) {
+    runtime.is_proxy = true;
+    runtime.proxy_kind = "beacon";
+    try {
+      impl = wordToAddress(await rpc.call("eth_call", [{ to: beacon, data: SELECTORS.implementation }, blockTag]));
+      if (impl) implProvenance = "rpc-call";
+      else limit("eth_call:beacon.implementation", "beacon returned no address");
+    } catch (error) { limit("eth_call:beacon.implementation", error); }
+  } else if (eip1167Implementation(code)) {
+    runtime.is_proxy = true;
+    runtime.proxy_kind = "eip1167";
+    impl = eip1167Implementation(code);
+    implProvenance = "derived";
+  } else if (hasDelegatecall(code)) {
+    runtime.is_proxy = null;
+    runtime.proxy_kind = "unknown";
+    limit("runtime:DELEGATECALL", "target code contains DELEGATECALL but no known proxy slot or clone pattern; implementation and upgrade authority unresolved");
+  }
+  // "none" is a claim that every detection read succeeded and found nothing.
+  const proxyReadFailed = code === null || ["slot_implementation", "slot_beacon", "slot_eip1822", "slot_zeppelinos"].some((key) => !(key in got));
+  if (runtime.proxy_kind === "none" && proxyReadFailed) {
+    runtime.is_proxy = null;
+    runtime.proxy_kind = "unknown";
+  }
+  runtime.implementation = impl;
+  runtime.beacon = beacon;
+  runtime.admin = admin;
 
   const scope = [{
     address: target,
@@ -111,13 +154,10 @@ export async function buildTargetPacket({ rpcUrl, address, chainId = null, block
     runtime_status: runtime.status,
     code_hash: runtime.code_hash,
   }];
-  if (impl) {
-    let implCode = null;
-    try { implCode = await rpc.call("eth_getCode", [impl, blockTag]); } catch (error) { limit("eth_getCode:implementation", error); }
-    scope.push({ address: impl, chain_id: requestedChainId, role: "implementation", provenance: "eip1967-slot", runtime_status: implCode === null ? "unknown" : implCode === "0x" ? "eoa" : "has-code", code_hash: codeHash(implCode) });
-  }
-  if (admin) scope.push({ address: admin, chain_id: requestedChainId, role: "admin", provenance: "eip1967-slot", runtime_status: "unknown", code_hash: null });
-  if (beacon) scope.push({ address: beacon, chain_id: requestedChainId, role: "beacon", provenance: "eip1967-slot", runtime_status: "unknown", code_hash: null });
+  if (impl) scope.push({ address: impl, chain_id: requestedChainId, role: "implementation", provenance: implProvenance, ...(await runtimeOf(impl, "implementation")) });
+  // Whether the upgrade key is an EOA, a multisig, or a timelock is the material fact.
+  if (admin) scope.push({ address: admin, chain_id: requestedChainId, role: "admin", provenance: "eip1967-slot", ...(await runtimeOf(admin, "admin")) });
+  if (beacon) scope.push({ address: beacon, chain_id: requestedChainId, role: "beacon", provenance: "eip1967-slot", ...(await runtimeOf(beacon, "beacon")) });
 
   const text = (key) => {
     if (!(key in got)) return meta(null, "unresolved", "call failed; see coverage_limitations");
