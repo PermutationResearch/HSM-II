@@ -6,6 +6,8 @@
 // token with `company_os:tasks`, read from HSM_CRM_CAPTURE_TOKEN or --token-file.
 
 import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 
 import { captureDeals } from "../src/capture.mjs";
@@ -22,6 +24,7 @@ const { values } = parseArgs({
     api: { type: "string", default: "http://127.0.0.1:3847" },
     "company-id": { type: "string" },
     "token-file": { type: "string" },
+    "api-bearer-file": { type: "string" },
     "tenant-env": { type: "string" },
     "expect-company": { type: "string" },
     "allow-remote": { type: "boolean", default: false },
@@ -38,7 +41,8 @@ function usage(message) {
                           [--api http://127.0.0.1:3847]]
 
 --tenant-env reads HSM_COMPANY_ID and HSM_PRINCIPAL_TOKEN from a Company OS tenant file
-(~/.hsmii/company-os-tenants/<id>.env). --apply refuses to write unless the company's
+(~/.hsmii/company-os-tenants/<id>.env). The API bearer comes from --api-bearer-file,
+HSM_COMPANY_API_BEARER_TOKEN, or ~/.hsmii/company-os-api.bearer. --apply refuses to write unless the company's
 slug or name contains --expect-company.`);
   process.exit(message ? 2 : 0);
 }
@@ -75,13 +79,23 @@ const tenant = values["tenant-env"] ? parseEnvFile(readFileSync(values["tenant-e
 const companyId = values["company-id"] ?? tenant.HSM_COMPANY_ID ?? "";
 if (!companyId) usage("--apply needs --company-id or --tenant-env");
 if (!values["allow-remote"]) assertLoopbackApi(values.api);
-const token = (
+const principalToken = (
   values["token-file"] ? readFileSync(values["token-file"], "utf8") : (tenant.HSM_PRINCIPAL_TOKEN ?? process.env.HSM_CRM_CAPTURE_TOKEN ?? "")
 ).trim();
-if (!token) usage("--apply needs a token: --tenant-env, --token-file, or HSM_CRM_CAPTURE_TOKEN");
+if (!principalToken) usage("--apply needs a principal token: --tenant-env, --token-file, or HSM_CRM_CAPTURE_TOKEN");
+const defaultBearerFile = join(homedir(), ".hsmii", "company-os-api.bearer");
+const bearerFile = values["api-bearer-file"] ?? (existsSync(defaultBearerFile) ? defaultBearerFile : null);
+const apiBearer = (process.env.HSM_COMPANY_API_BEARER_TOKEN ?? (bearerFile ? readFileSync(bearerFile, "utf8") : "")).trim();
 
-const client = createCompanyOsClient({ apiUrl: values.api, token, companyId });
-const identity = await client.companyIdentity();
+const client = createCompanyOsClient({ apiUrl: values.api, apiBearer, principalToken, companyId });
+let identity;
+try {
+  identity = await client.companyIdentity();
+} catch (error) {
+  console.error(`${error instanceof Error ? error.message : error}. Nothing was written.`);
+  console.error("401 means the API bearer or principal token was not accepted; 403 means the principal lacks access to this company.");
+  process.exit(1);
+}
 if (!companyMatches(identity, values["expect-company"])) {
   console.error(`Refusing to write: company ${identity.displayName || identity.slug} (${identity.id}) does not match "${values["expect-company"]}".`);
   process.exit(3);

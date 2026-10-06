@@ -67,7 +67,10 @@ That is a dry run. To write captures, add `--apply`, `--expect-company <part
 of the company name>`, and either `--tenant-env
 ~/.hsmii/company-os-tenants/<company-id>.env` (company id and principal token
 from the local tenant file) or `--company-id <uuid>` with `--token-file` or
-`HSM_CRM_CAPTURE_TOKEN`. The token needs `company_os:tasks`. Before writing, the
+`HSM_CRM_CAPTURE_TOKEN`. That principal token is sent as
+`x-hsm-principal-token` and needs `company_os:tasks`. The API bearer is sent as
+`Authorization: Bearer`, from `--api-bearer-file`,
+`HSM_COMPANY_API_BEARER_TOKEN`, or `~/.hsmii/company-os-api.bearer`. Before writing, the
 CLI looks the company up and refuses unless its slug or name contains
 `--expect-company`. The API URL must be loopback unless `--allow-remote` is
 passed. Re-running is safe: versions already in Company OS are skipped.

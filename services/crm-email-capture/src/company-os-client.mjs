@@ -17,9 +17,19 @@ export function assertLoopbackApi(apiUrl) {
   }
 }
 
-export function createCompanyOsClient({ apiUrl, token, companyId, fetchImpl = fetch }) {
+/**
+ * Company OS authenticates two things, like its own in-repo tools: the API
+ * bearer (`Authorization`) admits the caller to the API, and the principal
+ * token (`x-hsm-principal-token`) says which company agent is acting.
+ */
+export function createCompanyOsClient({ apiUrl, apiBearer, principalToken, companyId, fetchImpl = fetch }) {
   const base = apiUrl.replace(/\/+$/, "");
-  const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+  const headers = {
+    "Content-Type": "application/json",
+    "x-hsm-principal-token": principalToken,
+    "x-hsm-principal-company-id": companyId,
+  };
+  if (apiBearer) headers.Authorization = `Bearer ${apiBearer}`;
   const recordsPath = `/api/company/companies/${encodeURIComponent(companyId)}/external-records`;
 
   async function request(method, path, body) {
