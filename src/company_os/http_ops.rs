@@ -1024,6 +1024,10 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // for the controls it exercised, which is the policy lane too.
     MutationScopeRule::contains("/gateway/inbound", SCOPE_TASKS),
     MutationScopeRule::contains("/gateway/outbox", SCOPE_TOOLS),
+    // Operator notice targets register gateway threads for automated notices;
+    // the handlers lock and revalidate SCOPE_CONNECTORS and require a human
+    // owner/admin.
+    MutationScopeRule::contains("/operator-notice-targets", SCOPE_CONNECTORS),
     MutationScopeRule::contains("/native-action-approvals", SCOPE_TASKS),
     MutationScopeRule::contains("/tool-call-approvals", SCOPE_TOOLS),
     MutationScopeRule::contains("/external-effect-approvals", SCOPE_TOOLS),
@@ -1845,6 +1849,9 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // commit. Creation (`/memory/source-watches`) is already covered by `/memory/*`.
     MutationRoutePattern::template("/api/company/companies/*/memory/source-watches/*/refresh"),
     MutationRoutePattern::template("/api/company/companies/*/memory/source-watches/*/disable"),
+    // Consolidation drafts run `memory_mutation_guard_tx` on the handler's
+    // transaction, like every other /memory mutation above.
+    MutationRoutePattern::template("/api/company/companies/*/memory-consolidation/*/draft"),
     // hsm-self-resolving-principal-admission-zwzy, validation-claim family
     // (claude-fable batch). Serialization argument: each handler opens ONE
     // transaction; `authorize_validation_tx` takes it BY VALUE, locks the
@@ -1952,6 +1959,11 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/gateway/outbox"),
     MutationRoutePattern::template("/api/company/companies/*/gateway/outbox/*/claim"),
     MutationRoutePattern::template("/api/company/companies/*/gateway/outbox/*/complete"),
+    // Operator notice targets: each handler locks and revalidates
+    // SCOPE_CONNECTORS, checks a human owner/admin, and writes the row and its
+    // receipt on that one transaction.
+    MutationRoutePattern::template("/api/company/companies/*/operator-notice-targets"),
+    MutationRoutePattern::template("/api/company/companies/*/operator-notice-targets/*/revoke"),
     // Host model handoff binds a run to a host-provided model under the canonical
     // SCOPE_TASKS lock and revalidation before recording the binding.
     MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/host-model-binding"),

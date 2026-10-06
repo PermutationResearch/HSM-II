@@ -383,6 +383,9 @@ async fn run() -> anyhow::Result<()> {
         tracing::info!(
             "Company OS memory source watcher evaluated (HSM_MEMORY_SOURCE_WATCHER=0 disables)"
         );
+        unattended_workers.retain(hyper_stigmergy::company_os::memory_consolidation::start(
+            pool.clone(),
+        ));
         unattended_workers.retain(
             hyper_stigmergy::company_os::control_liveness::start_canary_daemon(pool.clone()),
         );

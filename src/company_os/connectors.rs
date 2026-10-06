@@ -2363,6 +2363,10 @@ async fn create_trigger_subscription(
             ));
         }
     }
+    if let Some(filter_spec) = body.filter_spec.as_ref() {
+        super::operator_notice::validate_subscription_check_tx(&mut tx, company_id, filter_spec)
+            .await?;
+    }
     let row = sqlx::query_as::<_, TriggerSubscriptionRow>(
         r#"INSERT INTO company_trigger_subscriptions
               (company_id, connector_key, provider_key, account_ref, event_type, trigger_kind,

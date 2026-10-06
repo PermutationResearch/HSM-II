@@ -426,6 +426,16 @@ async fn review_candidate_tx(
                 "candidate content changed under current write policy; submit a new candidate",
             ));
         }
+        // A quarantined consolidation keeps its parents only on the admission
+        // receipt; approval must restore the lineage edges.
+        crate::company_os::memory_arbitrator::restore_consolidation_lineage_tx(
+            &mut tx,
+            company_id,
+            candidate_id,
+            memory_id,
+        )
+        .await
+        .map_err(db_err_json)?;
         if let Some((parent_id, _)) = parent {
             sqlx::query("UPDATE company_memory_entries SET is_latest=false,updated_at=now() WHERE id=$1 AND company_id=$2")
                 .bind(parent_id).bind(company_id).execute(&mut *tx).await.map_err(db_err_json)?;

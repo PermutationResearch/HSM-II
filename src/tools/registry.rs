@@ -287,7 +287,10 @@ fn required_principal_scope_for_tool(tool_name: &str, params: &Value) -> Option<
 
     let memory = matches!(
         name.as_str(),
-        "company_memory_append" | "company_memory_ingest_file" | "company_memory_ingest_web"
+        "company_memory_append"
+            | "company_memory_consolidate"
+            | "company_memory_ingest_file"
+            | "company_memory_ingest_web"
     );
     if memory {
         return Some("company_os:memory");

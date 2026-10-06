@@ -36,6 +36,8 @@ const MEMORY_GOVERNANCE_SCOPE: &str = "company_os:memory";
 
 #[path = "memory_review.rs"]
 mod memory_review;
+#[path = "memory_consolidation_routes.rs"]
+mod memory_consolidation_routes;
 
 fn db_err_json(e: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
     (
@@ -72,6 +74,7 @@ async fn enforce_memory_delegation_tx(
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .merge(memory_review::router())
+        .merge(memory_consolidation_routes::router())
         .route(
             "/api/company/companies/:company_id/memory",
             get(list_memory).post(create_memory),

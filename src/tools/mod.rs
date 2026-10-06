@@ -211,6 +211,7 @@ pub use company_os_tools::{
     CompanyAgentRunFeedbackTool, CompanyBeadsInsightTool, CompanyBrowserSnapshotCaptureTool,
     CompanyCreateTaskTool, CompanyDynamicWorkflowRunTool, CompanyIntegrationDiscoverTool,
     CompanyIntegrationImportTool, CompanyListTasksTool, CompanyMemoryAppendTool,
+    CompanyMemoryConsolidateTool,
     CompanyMemoryIngestFileTool, CompanyMemoryIngestWebTool, CompanyMemoryListArtifactsTool,
     CompanyMemorySearchTool, CompanyOcrExtractTool, CompanyOperatingContextTool,
     CompanyPersonaSidecarStatusTool, CompanyPromoteFeedbackToTaskTool,
@@ -606,6 +607,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_delegate_subagent"
         | "company_update_task"
         | "company_memory_append"
+        | "company_memory_consolidate"
         | "company_papercut"
         | "company_run_feedback_append"
         | "company_promote_feedback_to_task"
@@ -1154,6 +1156,7 @@ mod descriptor_tests {
             "company_delegate_subagent",
             "company_update_task",
             "company_memory_append",
+            "company_memory_consolidate",
             "company_papercut",
             "company_run_feedback_append",
             "company_promote_feedback_to_task",
@@ -1476,6 +1479,7 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     ));
     registry.register(Arc::new(CompanyMemorySearchTool::new()));
     registry.register(Arc::new(CompanyMemoryAppendTool::new()));
+    registry.register(Arc::new(CompanyMemoryConsolidateTool::new()));
     registry.register(Arc::new(CompanyMemoryIngestFileTool::new()));
     registry.register(Arc::new(CompanyMemoryIngestWebTool::new()));
     registry.register(Arc::new(CompanyMemoryListArtifactsTool::new()));

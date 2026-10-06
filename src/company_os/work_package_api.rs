@@ -741,6 +741,17 @@ async fn replace_daemon_trigger_subscriptions_tx(
     let mut persisted = Vec::new();
     for trigger in value_array(plan, "trigger_subscriptions") {
         let raw_kind = value_str(trigger, "trigger_kind").unwrap_or("manual");
+        let mut filter_spec = json!({
+            "daemon_id": daemon_id,
+            "source": plan.get("source"),
+            "trigger": trigger,
+            "daemon_content": content,
+        });
+        if let Some(check) = trigger.get("check").filter(|check| !check.is_null()) {
+            filter_spec["check"] = check.clone();
+            super::operator_notice::validate_subscription_check_tx(&mut *tx, company_id, &filter_spec)
+                .await?;
+        }
         let row = sqlx::query(
             r#"INSERT INTO company_trigger_subscriptions
                (company_id, connector_key, provider_key, account_ref, event_type, trigger_kind,
@@ -756,12 +767,7 @@ async fn replace_daemon_trigger_subscriptions_tx(
         // `daemon_content` is the (already redacted) DAEMON.md this subscription
         // was installed from. The daemon scheduler needs it to rebuild the wake
         // receipt when a schedule-kind subscription comes due.
-        .bind(SqlxJson(json!({
-            "daemon_id": daemon_id,
-            "source": plan.get("source"),
-            "trigger": trigger,
-            "daemon_content": content,
-        })))
+        .bind(SqlxJson(filter_spec))
         .bind(SqlxJson(json!({ "daemon_id": daemon_id, "source": plan.get("source"), "receipt": RECEIPT_DAEMON_WAKE })))
         .bind(actor)
         .fetch_one(&mut **tx)
