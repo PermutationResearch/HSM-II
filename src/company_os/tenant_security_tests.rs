@@ -530,3 +530,235 @@ async fn external_effect_approval_reads_taint_from_the_authenticated_run(pool: P
     .unwrap();
     assert_eq!(stale_receipts, 1, "the stale grant is expired with a receipt naming the run");
 }
+
+async fn seed_workbench_helper(pool: &PgPool, company_id: Uuid) {
+    let event_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity) VALUES($1,'owner','executable_plan_registered','executable_plan','plan','{}'::jsonb,'info') RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .expect("registration event");
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let input = format!("sha256:{}", "b".repeat(64));
+    let content = format!("sha256:{}", "c".repeat(64));
+    let plan = json!({
+        "schema": "hsm.company_os.executable_plan.v1",
+        "planDigest": digest,
+        "inputDigest": input,
+        "companyId": company_id,
+    });
+    sqlx::query(
+        r#"INSERT INTO company_executable_plans
+               (company_id,plan_digest,input_digest,plan_content_digest,plan,registration_event_id,registered_by)
+           VALUES($1,$2,$3,$4,$5,$6,'owner')"#,
+    )
+    .bind(company_id)
+    .bind(&digest)
+    .bind(&input)
+    .bind(&content)
+    .bind(sqlx::types::Json(plan))
+    .bind(event_id)
+    .execute(pool)
+    .await
+    .expect("executable plan");
+    sqlx::query(
+        r#"INSERT INTO company_workbench_helper_versions
+               (company_id,helper_name,version,description,plan_digest,registered_by,registration_event_id)
+           VALUES($1,'triage',1,'triage helper',$2,'owner',$3)"#,
+    )
+    .bind(company_id)
+    .bind(&digest)
+    .bind(event_id)
+    .execute(pool)
+    .await
+    .expect("workbench helper");
+}
+
+async fn seed_blob(pool: &PgPool, company_id: Uuid, key: &str) {
+    sqlx::query(
+        "INSERT INTO company_blob_artifacts(company_id,artifact_type,fil_one_bucket,fil_one_key) VALUES($1,'trace','erasure-bucket',$2)",
+    )
+    .bind(company_id)
+    .bind(key)
+    .execute(pool)
+    .await
+    .expect("blob artifact");
+}
+
+/// Review R2 and audit F#11: deleting a company left its object-store keys
+/// orphaned (the cascade removed their only pointers), and a company with an
+/// executable plan or workbench helper could not be deleted at all.
+#[sqlx::test(migrations = "./migrations")]
+async fn company_deletion_queues_erasure_and_is_reserved_to_human_owners(pool: PgPool) {
+    let _env = TransportEnv::pin().await;
+    let company = company_with_owner(&pool, "r2-delete").await;
+    let bystander = company_with_owner(&pool, "r2-bystander").await;
+    let own_key = format!("dev/company/{}/tasks/t/blob.json", company.id);
+    seed_blob(&pool, company.id, &own_key).await;
+    seed_blob(
+        &pool,
+        bystander.id,
+        &format!("dev/company/{}/tasks/t/blob.json", bystander.id),
+    )
+    .await;
+    seed_workbench_helper(&pool, company.id).await;
+    let (_, agent_token) = tool_agent(&pool, company.id, "delete-agent").await;
+    let uri = format!(
+        "/api/company/companies/{}?confirm_slug={}",
+        company.id, company.slug
+    );
+
+    // A company agent that is not a human owner/admin cannot delete the company.
+    let (status, body) = send(
+        &pool,
+        request(Method::DELETE, &uri, Some(&agent_token), Some(company.id), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let still_there: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companies WHERE id=$1)")
+        .bind(company.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(still_there);
+
+    // The human owner can, even with a workbench helper and executable plan.
+    let (status, body) = send(
+        &pool,
+        request(Method::DELETE, &uri, Some(&company.owner_token), Some(company.id), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["erasure"]["queued_objects"], 1, "{body}");
+    // Object storage is not configured in tests: the object stays queued.
+    assert_eq!(body["erasure"]["pending"], 1, "{body}");
+    let gone: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT 1 FROM companies WHERE id=$1)
+            AND NOT EXISTS(SELECT 1 FROM company_workbench_helper_versions WHERE company_id=$1)
+            AND NOT EXISTS(SELECT 1 FROM company_executable_plans WHERE company_id=$1)",
+    )
+    .bind(company.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(gone, "the company and its append-only plan ledgers are erased");
+    let queued: Vec<(String, String, Uuid)> = sqlx::query_as(
+        "SELECT state, object_key, deletion_receipt_id FROM company_erasure_outbox WHERE company_id=$1",
+    )
+    .bind(company.id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!((queued[0].0.as_str(), queued[0].1.as_str()), ("pending", own_key.as_str()));
+    assert_eq!(body["receipt_id"], json!(queued[0].2));
+    let bystander_queued: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM company_erasure_outbox WHERE company_id=$1")
+            .bind(bystander.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(bystander_queued, 0);
+
+    // A later drain with the object store available erases it, once.
+    let deleted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let recorder = deleted.clone();
+    let report = super::company_erasure::drain_erasure_outbox(&pool, None, &[], true, move |_, key| {
+        let recorder = recorder.clone();
+        async move {
+            recorder.lock().unwrap().push(key);
+            Ok(())
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(report.erased, 1);
+    assert_eq!(deleted.lock().unwrap().as_slice(), [own_key.clone()]);
+    let state: String =
+        sqlx::query_scalar("SELECT state FROM company_erasure_outbox WHERE company_id=$1")
+            .bind(company.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(state, "erased");
+}
+
+/// Managed directories are erased only inside their configured root, only
+/// when the entry names the deleted company, and never through a symlink.
+#[sqlx::test(migrations = "./migrations")]
+async fn company_erasure_is_confined_to_the_companys_managed_directories(pool: PgPool) {
+    use super::company_erasure::{ManagedRoot, ROOT_APPLIANCE_WORKSPACES, ROOT_TRACE_EXPORTS};
+    let company = company_with_owner(&pool, "r2-dirs").await;
+    let other = Uuid::new_v4();
+    let scratch = std::env::temp_dir().join(format!("hsm-erasure-{}", Uuid::new_v4().simple()));
+    let workspaces = scratch.join("workspaces");
+    let exports = scratch.join("exports");
+    let outside = scratch.join("outside");
+    for dir in [
+        workspaces.join(format!("agent-chat-{}-thread-0123456789", company.id)).join("uploads"),
+        workspaces.join(format!("worker-{}-agent-0123456789", company.id.simple())),
+        workspaces.join(format!("agent-chat-{other}-thread-0123456789")),
+        exports.join(company.id.to_string()),
+        outside.clone(),
+    ] {
+        std::fs::create_dir_all(&dir).unwrap();
+    }
+    std::fs::write(outside.join("keep.txt"), "not the company's").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        &outside,
+        workspaces.join(format!("agent-chat-{}-escape-0123456789", company.id)),
+    )
+    .unwrap();
+    let roots = vec![
+        ManagedRoot { kind: ROOT_APPLIANCE_WORKSPACES, path: workspaces.clone() },
+        ManagedRoot { kind: ROOT_TRACE_EXPORTS, path: exports.clone() },
+    ];
+
+    let receipt_id = Uuid::new_v4();
+    let mut tx = company_os_core::database::begin_tenant_transaction(&pool, company.id)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO company_deletion_receipts(id,company_id,actor,action,subject_id,payload) VALUES($1,$2,'owner','company_deleted',$2,'{}'::jsonb)",
+    )
+    .bind(receipt_id)
+    .bind(company.id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let plan = super::company_erasure::enqueue_company_erasure_tx(&mut tx, company.id, receipt_id, &roots)
+        .await
+        .unwrap();
+    assert_eq!(plan.queued_directories, 3, "chat, worker and trace dirs; never the symlink");
+    // A forged row naming another company's directory under this company.
+    sqlx::query(
+        "INSERT INTO company_erasure_outbox(company_id,deletion_receipt_id,target_kind,root_kind,entry) VALUES($1,$2,'managed_directory','appliance_workspaces',$3)",
+    )
+    .bind(company.id)
+    .bind(receipt_id)
+    .bind(format!("agent-chat-{other}-thread-0123456789"))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let report = super::company_erasure::drain_erasure_outbox(
+        &pool,
+        Some(company.id),
+        &roots,
+        false,
+        |_, _| async { Err("object store unused".to_owned()) },
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.erased, 3, "{report:?}");
+    assert_eq!(report.still_pending, 1, "the forged row is refused: {report:?}");
+    assert!(!workspaces.join(format!("agent-chat-{}-thread-0123456789", company.id)).exists());
+    assert!(!workspaces.join(format!("worker-{}-agent-0123456789", company.id.simple())).exists());
+    assert!(!exports.join(company.id.to_string()).exists());
+    assert!(workspaces.join(format!("agent-chat-{other}-thread-0123456789")).exists());
+    assert!(outside.join("keep.txt").exists(), "a symlink never leads erasure outside the root");
+    let _ = std::fs::remove_dir_all(&scratch);
+}
