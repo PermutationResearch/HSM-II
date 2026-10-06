@@ -103,8 +103,16 @@ impl IntegratedToolExecutor {
                 let success = result.output.success;
                 let quality = if success { 0.8 } else { 0.2 };
                 let on_time = completed_at < started_at + 300;
-                let safe = !result.output.result.contains("password")
-                    && !result.output.result.contains("secret");
+                // Naive literal-word matching missed leaked credentials that
+                // don't spell out "password"/"secret" (API keys, bearer
+                // tokens, base64 blobs). Reuse the shared secret-redaction
+                // patterns (bearer tokens, `sk-...` keys, key=value pairs)
+                // already trusted for telemetry/log redaction elsewhere.
+                let output_text = &result.output.result;
+                let safe = crate::harness::redact_secrets(output_text) == *output_text
+                    && crate::tools::secret_scanner::scan_string(output_text, None).is_empty()
+                    && !output_text.to_ascii_lowercase().contains("password")
+                    && !output_text.to_ascii_lowercase().contains("secret");
 
                 world.resolve_agent_promise(
                     &pid,

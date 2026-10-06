@@ -1180,6 +1180,10 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // condition's own row so the poller re-admits through the one resume door.
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/agent-runs/*/pause"),
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/agent-runs/*/resume"),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/agent-runs/*/wait-resume",
+    ),
     // The news-digest trigger performs a bounded external feed fetch and one
     // LLM synthesis between two handler-owned SCOPE_POLICY transactions
     // (authorize+receipt before the wire call; persist+receipt after).
@@ -4996,11 +5000,19 @@ async fn process_due_automation_jobs(pool: &PgPool) -> Result<(), sqlx::Error> {
 
         match run_res {
             Ok(_) => {
-                mark_automation_job_done(pool, job_id).await?;
+                if let Err(error) = mark_automation_job_done(pool, job_id).await {
+                    tracing::error!(
+                        target: "hsm_company_automation",
+                        %job_id,
+                        %company_id,
+                        %error,
+                        "failed to mark automation job done after successful run; job will remain 'running'"
+                    );
+                }
             }
             Err(e) => {
                 let next_attempt = attempts + 1;
-                record_automation_job_failure(
+                if let Err(error) = record_automation_job_failure(
                     pool,
                     job_id,
                     company_id,
@@ -5010,7 +5022,16 @@ async fn process_due_automation_jobs(pool: &PgPool) -> Result<(), sqlx::Error> {
                     max_attempts,
                     &e,
                 )
-                .await?;
+                .await
+                {
+                    tracing::error!(
+                        target: "hsm_company_automation",
+                        %job_id,
+                        %company_id,
+                        %error,
+                        "failed to record automation job failure; job will remain 'running'"
+                    );
+                }
             }
         }
     }
@@ -5123,30 +5144,38 @@ async fn run_auto_revert_checks(pool: &PgPool) -> Result<(), sqlx::Error> {
         let Some(reason) = promotion_gates::should_auto_revert(&metrics.0, threshold) else {
             continue;
         };
-        {
-            let _ = sqlx::query(
-                r#"UPDATE improvement_runs
-                   SET status = 'reverted', decision_reason = $2, decided_by = 'automation_worker', decided_at = NOW(), updated_at = NOW()
-                   WHERE id = $1"#,
-            )
-            .bind(run_id)
-            .bind(&reason)
-            .execute(pool)
-            .await;
-            let _ = sqlx::query(
-                r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, decision, severity)
-                   VALUES ($1,'automation_worker','improvement_auto_revert','improvement_run',$2,$3,'reverted','warn')"#,
-            )
-            .bind(company_id)
-            .bind(run_id.to_string())
-            .bind(SqlxJson(json!({
-                "reason": reason,
-                "metrics": metrics.0,
-                "threshold_pct": threshold,
-            })))
-            .execute(pool)
-            .await;
+        let mut tx = pool.begin().await?;
+        let rows = sqlx::query(
+            r#"UPDATE improvement_runs
+               SET status = 'reverted', decision_reason = $3, decided_by = 'automation_worker', decided_at = NOW(), updated_at = NOW()
+               WHERE id = $1 AND company_id = $2 AND status = 'promoted'"#,
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .bind(&reason)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if rows == 0 {
+            // Another reviewer or worker changed the run after the snapshot;
+            // do not emit a revert receipt for a transition that did not occur.
+            tx.rollback().await?;
+            continue;
         }
+        sqlx::query(
+            r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, decision, severity)
+               VALUES ($1,'automation_worker','improvement_auto_revert','improvement_run',$2,$3,'reverted','warn')"#,
+        )
+        .bind(company_id)
+        .bind(run_id.to_string())
+        .bind(SqlxJson(json!({
+            "reason": reason,
+            "metrics": metrics.0,
+            "threshold_pct": threshold,
+        })))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
     }
     Ok(())
 }
@@ -6527,6 +6556,12 @@ pub(super) struct LoadedOpsOverview {
     pub(super) heartbeats: Value,
     pub(super) tickets: Value,
     pub(super) config: Option<crate::personal::ops_config::OperationsConfig>,
+    /// True only when a config file was found but failed to parse or
+    /// validate (as opposed to no hsmii_home / no config file at all, which
+    /// is a legitimate "no budget policy configured" state). Callers that
+    /// gate hard-stop enforcement on `config` must fail closed on this flag
+    /// instead of silently treating a broken config the same as "no config".
+    pub(super) config_load_failed: bool,
 }
 
 pub(super) fn load_company_ops_overview(hsmii_home: Option<&str>) -> LoadedOpsOverview {
@@ -6539,6 +6574,7 @@ pub(super) fn load_company_ops_overview(hsmii_home: Option<&str>) -> LoadedOpsOv
             heartbeats: Value::Null,
             tickets: Value::Null,
             config: None,
+            config_load_failed: false,
         };
     };
     let home = StdPath::new(home_str);
@@ -6553,6 +6589,7 @@ pub(super) fn load_company_ops_overview(hsmii_home: Option<&str>) -> LoadedOpsOv
             heartbeats: Value::Null,
             tickets: Value::Null,
             config: None,
+            config_load_failed: false,
         };
     }
     match load_ops_config(&path).and_then(|cfg| {
@@ -6567,6 +6604,7 @@ pub(super) fn load_company_ops_overview(hsmii_home: Option<&str>) -> LoadedOpsOv
             heartbeats: serde_json::to_value(&cfg.heartbeats).unwrap_or(Value::Null),
             tickets: serde_json::to_value(&cfg.tickets).unwrap_or(Value::Null),
             config: Some(cfg),
+            config_load_failed: false,
         },
         Err(e) => LoadedOpsOverview {
             path: Some(path_string),
@@ -6576,6 +6614,7 @@ pub(super) fn load_company_ops_overview(hsmii_home: Option<&str>) -> LoadedOpsOv
             heartbeats: Value::Null,
             tickets: Value::Null,
             config: None,
+            config_load_failed: true,
         },
     }
 }
@@ -6624,6 +6663,18 @@ pub(crate) async fn enforce_runtime_budget_stop(
             })?
             .flatten();
     let ops = load_company_ops_overview(company_home.as_deref());
+    if ops.config_load_failed {
+        tracing::error!(
+            target: "hsm_company_budget",
+            %company_id,
+            error = ops.error.as_deref().unwrap_or("unknown"),
+            "operations budget config failed to load or validate; hard-stop enforcement blocked"
+        );
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "operations budget config invalid; execution blocked" })),
+        ));
+    }
     let Some(cfg) = ops.config else {
         return Ok(identity);
     };

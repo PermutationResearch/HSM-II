@@ -390,9 +390,13 @@ impl RalphCouncil {
             Err(e) => return Err(anyhow::anyhow!("Worker LLM error: {}", e)),
         };
 
-        // Parse response for signals
-        let claimed_complete = response.contains("WORK_COMPLETE")
-            || response.contains("work-complete.txt")
+        // Parse response for signals. A worker only counts as claiming completion
+        // when it emits an explicit, line-anchored marker (not merely mentioning
+        // the filename somewhere in prose, e.g. "I did not create
+        // work-complete.txt yet") or the completion file actually exists on disk.
+        let claimed_complete = response
+            .lines()
+            .any(|line| line.trim().eq_ignore_ascii_case("WORK_COMPLETE"))
             || self.state_dir.join("work-complete.txt").exists();
 
         // Extract summary
@@ -431,10 +435,15 @@ impl RalphCouncil {
             Err(e) => return Err(anyhow::anyhow!("Reviewer LLM error: {}", e)),
         };
 
-        // Parse verdict
-        let verdict = if response.contains("SHIP") || response.contains("Ship") {
+        // Parse verdict from the leading keyword the reviewer prompt asks for
+        // (SHIP / REVISE / BLOCKED), anchored to the start of the response rather
+        // than matched as a substring anywhere in it -- an unanchored search would
+        // misclassify REVISE feedback that merely contains the word "Ship" (e.g.
+        // "this doesn't Ship yet") as an approval.
+        let leading_keyword = leading_verdict_keyword(&response);
+        let verdict = if leading_keyword == "SHIP" {
             RalphVerdict::Ship
-        } else if response.contains("BLOCKED") || response.contains("blocked") {
+        } else if leading_keyword == "BLOCKED" {
             let reason = response
                 .lines()
                 .find(|l| l.contains("REASON:"))
@@ -601,6 +610,11 @@ impl RalphCouncil {
         }
     }
 
+    /// Configured maximum number of iterations, for progress reporting.
+    pub fn max_iterations(&self) -> usize {
+        self.config.max_iterations
+    }
+
     /// Get iteration history
     pub fn history(&self) -> &[RalphIteration] {
         &self.history
@@ -714,6 +728,22 @@ fn current_timestamp() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+/// Extract the reviewer's leading verdict keyword (e.g. `SHIP`, `REVISE`,
+/// `BLOCKED`) from the start of its response, uppercased. This anchors verdict
+/// detection to the token the reviewer prompt actually asks for instead of an
+/// unanchored substring search, which would misfire on prose that happens to
+/// mention one of the keywords elsewhere (e.g. feedback text containing the
+/// word "Ship").
+fn leading_verdict_keyword(response: &str) -> String {
+    let first_line = response.trim().lines().next().unwrap_or("");
+    let after_punctuation = first_line.trim_start_matches(|c: char| !c.is_ascii_alphabetic());
+    after_punctuation
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect::<String>()
+        .to_ascii_uppercase()
 }
 
 fn read_prompt_state_file(path: &Path) -> std::io::Result<String> {

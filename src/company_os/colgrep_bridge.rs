@@ -54,6 +54,8 @@ pub fn configured_workspace_search_backend() -> Result<WorkspaceSearchBackend, S
     parse_workspace_search_backend(std::env::var(WORKSPACE_SEARCH_BACKEND_ENV).ok().as_deref())
 }
 
+/// Compatibility projection retained for external callers. Keep this public
+/// API until its consumers and deprecation policy have an owner decision.
 pub fn configured_workspace_search_backend_name() -> &'static str {
     configured_workspace_search_backend()
         .map(WorkspaceSearchBackend::as_str)
@@ -76,14 +78,40 @@ pub fn zvec_grep_bin() -> String {
 }
 
 pub fn zvec_grep_on_path() -> bool {
-    let bin = zvec_grep_bin();
-    std::process::Command::new(&bin)
+    binary_responds_to_version(&zvec_grep_bin())
+}
+
+/// Bound on the `--version` availability probe shared by both backends. Some
+/// callers of this probe run it directly on an async handler without
+/// `spawn_blocking`, so a hung binary must not be able to stall that worker
+/// thread indefinitely — a `Command::status()` call has no built-in timeout.
+const AVAILABILITY_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Runs `bin --version` and reports whether it succeeded, bounded by
+/// [`AVAILABILITY_PROBE_TIMEOUT`] instead of blocking on the child forever.
+fn binary_responds_to_version(bin: &str) -> bool {
+    let mut child = match std::process::Command::new(bin)
         .arg("--version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => return false,
+    };
+    let deadline = Instant::now() + AVAILABILITY_PROBE_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => return false,
+        }
+    }
 }
 
 pub fn zvec_grep_available() -> bool {
@@ -114,6 +142,16 @@ pub fn workspace_search_backend_name() -> &'static str {
         .unwrap_or("none")
 }
 
+pub fn workspace_search_available() -> bool {
+    match selected_workspace_search_backend() {
+        Ok(WorkspaceSearchBackend::Colgrep) => colgrep_available(),
+        Ok(WorkspaceSearchBackend::ZvecGrep) => zvec_grep_available(),
+        Ok(WorkspaceSearchBackend::Auto) | Err(_) => false,
+    }
+}
+
+/// Whether the configured backend is enabled by its operator flag.
+/// Retained as public API pending an owner decision about dead-code removal.
 pub fn workspace_search_enabled() -> bool {
     match configured_workspace_search_backend() {
         Ok(WorkspaceSearchBackend::Auto) => zvec_grep_enabled() || colgrep_enabled(),
@@ -123,14 +161,8 @@ pub fn workspace_search_enabled() -> bool {
     }
 }
 
-pub fn workspace_search_available() -> bool {
-    match selected_workspace_search_backend() {
-        Ok(WorkspaceSearchBackend::Colgrep) => colgrep_available(),
-        Ok(WorkspaceSearchBackend::ZvecGrep) => zvec_grep_available(),
-        Ok(WorkspaceSearchBackend::Auto) | Err(_) => false,
-    }
-}
-
+/// Binary selected by the configured backend. Retained as public API pending
+/// an owner decision about dead-code removal.
 pub fn workspace_search_bin() -> String {
     match selected_workspace_search_backend() {
         Ok(WorkspaceSearchBackend::ZvecGrep) => zvec_grep_bin(),
@@ -265,14 +297,7 @@ pub fn colgrep_available() -> bool {
 }
 
 pub fn colgrep_on_path() -> bool {
-    let bin = colgrep_bin();
-    std::process::Command::new(&bin)
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    binary_responds_to_version(&colgrep_bin())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -329,8 +354,8 @@ fn default_k() -> u32 {
     15
 }
 
-/// Compatibility entry point retained for callers that still use the historical
-/// ColGREP name. The selected workspace backend is used underneath.
+/// Compatibility entry point retained for historical ColGREP callers.
+/// Its apparent dead code requires an owner decision before removing public API.
 pub fn run_colgrep_for_home(home: &Path, req: &ColgrepRequest) -> Result<Value, String> {
     run_workspace_search_for_home(home, req)
 }
@@ -694,9 +719,11 @@ fn run_search(home: &Path, req: &ColgrepRequest) -> Result<Value, String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        cmd.arg("-e").arg(pat).arg(query);
+        // `--` stops option parsing so a caller-supplied query or scoped path
+        // starting with `-` cannot be misread as a colgrep flag.
+        cmd.arg("-e").arg(pat).arg("--").arg(query);
     } else {
-        cmd.arg(query);
+        cmd.arg("--").arg(query);
     }
 
     if let Some(sub) = scoped_path_arg(home, &req.path)? {
@@ -806,7 +833,10 @@ fn zvec_search_command(home: &Path, req: &ColgrepRequest) -> Result<std::process
     if req.semantic_only {
         cmd.arg("--vector");
     }
-    cmd.arg(query);
+    // `--` stops option parsing so a caller-supplied query starting with `-`
+    // cannot be misread as a zg flag (for example overriding the
+    // `--refresh off` the locking design above relies on).
+    cmd.arg("--").arg(query);
     Ok(cmd)
 }
 
@@ -961,11 +991,20 @@ fn run_command(
     timeout: Duration,
     label: &str,
 ) -> Result<(String, String, i32), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        cmd.process_group(0);
+    }
     let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("failed to run {label}: {e}"))?;
+    #[cfg(unix)]
+    let mut process_group = Some(crate::harness::ProcessGroupGuard::new(child.id()));
+    #[cfg(not(unix))]
+    let mut process_group: Option<crate::harness::ProcessGroupGuard> = None;
     let stdout = match child.stdout.take() {
         Some(stdout) => stdout,
         None => {
@@ -991,6 +1030,9 @@ fn run_command(
             Ok(Some(status)) => break status,
             Ok(None) if started.elapsed() >= timeout => {
                 timed_out = true;
+                if let Some(group) = process_group.as_mut() {
+                    let _ = group.terminate();
+                }
                 let _ = child.kill();
                 break child
                     .wait()
@@ -998,20 +1040,34 @@ fn run_command(
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             Err(e) => {
+                if let Some(group) = process_group.as_mut() {
+                    let _ = group.terminate();
+                }
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = stdout_reader.join();
-                let _ = stderr_reader.join();
+                // Only the direct child was killed; a grandchild that still
+                // holds the pipe's write end open must not block this
+                // request forever, so the drain threads are joined with a
+                // bound rather than indefinitely.
+                let _ = join_reader(label, "stdout", stdout_reader);
+                let _ = join_reader(label, "stderr", stderr_reader);
                 return Err(format!("{label} wait: {e}"));
             }
         }
     };
-    let stdout = stdout_reader
-        .join()
-        .map_err(|_| format!("{label} stdout reader panicked"))??;
-    let stderr = stderr_reader
-        .join()
-        .map_err(|_| format!("{label} stderr reader panicked"))??;
+    // A search command owns its whole process group. Reap stray descendants
+    // before joining readers so a helper process cannot keep either pipe open
+    // after the direct child has exited.
+    if let Some(group) = process_group.as_mut() {
+        group
+            .terminate()
+            .map_err(|error| format!("{label} process-group termination failed: {error}"))?;
+    }
+    // Same reasoning as above: killing the direct child does not guarantee a
+    // grandchild releases the pipe, so bound the join instead of blocking on
+    // it unconditionally.
+    let stdout = join_reader(label, "stdout", stdout_reader)?;
+    let stderr = join_reader(label, "stderr", stderr_reader)?;
     if timed_out {
         return Err(format!("{label} timed out after {}s", timeout.as_secs()));
     }
@@ -1043,6 +1099,38 @@ fn drain_output<R: Read>(mut reader: R) -> Result<(Vec<u8>, bool), String> {
         }
     }
     Ok((output, total > MAX_WORKSPACE_SEARCH_OUTPUT_BYTES))
+}
+
+/// Bound on joining an output-drain thread after its child has already been
+/// killed or reaped. A grandchild that escaped the direct child and kept its
+/// end of the pipe open would otherwise make an unconditional `.join()` block
+/// forever, defeating `run_command`'s advertised timeout.
+const READER_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Joins a `drain_output` thread with a bound instead of blocking forever.
+/// Panics from the reader thread are reported the same way a `?` on
+/// `JoinHandle::join()` would; a join that does not finish within the bound
+/// abandons the thread (it keeps running detached and is dropped once its
+/// read finally unblocks) rather than stalling the caller.
+fn join_reader(
+    label: &str,
+    stream_label: &str,
+    handle: std::thread::JoinHandle<Result<(Vec<u8>, bool), String>>,
+) -> Result<(Vec<u8>, bool), String> {
+    let deadline = Instant::now() + READER_JOIN_TIMEOUT;
+    loop {
+        if handle.is_finished() {
+            return handle
+                .join()
+                .map_err(|_| format!("{label} {stream_label} reader panicked"))?;
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "{label} {stream_label} reader did not finish after the child exited"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn colgrep_timeout() -> Duration {
@@ -1308,6 +1396,7 @@ mod tests {
                 "--limit",
                 "12",
                 "--vector",
+                "--",
                 "retry policy"
             ]
         );

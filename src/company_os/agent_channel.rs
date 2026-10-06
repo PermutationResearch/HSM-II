@@ -36,7 +36,8 @@ use super::summary_tree::{
     truncate_words, CoverLine, SUMMARY_ALGORITHM,
 };
 use super::work_package_governance::{
-    redact_text, resolve_admin_principal_tx, resolve_principal_tx, SCOPE_TASKS,
+    redact_text, resolve_admin_principal_tx, resolve_principal_read_only_tx, resolve_principal_tx,
+    SCOPE_TASKS,
 };
 
 pub const SEND_RECEIPT_ACTION: &str = "authored_channel_send";
@@ -207,8 +208,11 @@ pub struct ChannelMessage {
     pub reply_to_message_id: Option<Uuid>,
     pub receipt_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
-    /// When the message becomes visible to readers. Equal to `created_at`
-    /// for an immediate send; later for a delayed delivery. Never changes.
+    /// When the message becomes visible to readers. Approximately `created_at`
+    /// for an immediate send (each is stamped independently — `created_at` at
+    /// transaction start, `deliver_at` at insert — so lock waits or a
+    /// caller-owned transaction can make them differ slightly); later for a
+    /// delayed delivery. Never changes.
     pub deliver_at: DateTime<Utc>,
     /// `company_signing_keys.key_id` of the principal that signed this message.
     /// `None` means the message predates signing or the company has not enabled
@@ -232,9 +236,15 @@ pub struct ChannelMessageSignature<'a> {
 /// Deliberately only what the author can know at signing time. `sequence` and
 /// `created_at` are assigned by the database during the insert, so a signer
 /// cannot commit to them; they are also not the author's claim. The claim is
-/// "I wrote this text, in this channel, under this idempotency key". Ordering
-/// is the ledger's assertion and is protected by the append-only sequence and
-/// by signed checkpoints, not by this signature.
+/// "I wrote this text, in this channel, under this idempotency key, with these
+/// attachments, in this task/run/bead scope, for delivery at this time".
+/// Ordering is the ledger's assertion and is protected by the append-only
+/// sequence and by signed checkpoints, not by this signature.
+///
+/// `attachment_refs`, `scope` and `deliver_at` are exactly the caller-supplied
+/// arguments to the send call (not the row's resolved `deliver_at`, which the
+/// database may assign after signing), so a relay cannot swap them in transit
+/// without invalidating the signature.
 ///
 /// `company_id` is bound structurally by `signing_payload`, so a signature
 /// cannot be replayed into another tenant.
@@ -244,13 +254,22 @@ pub fn channel_message_signing_payload(
     body: &str,
     idempotency_key: &str,
     reply_to_message_id: Option<Uuid>,
+    attachment_refs: &Value,
+    scope: &EnvelopeScope,
+    deliver_at: Option<DateTime<Utc>>,
 ) -> Value {
     json!({
+        "attachment_refs": attachment_refs,
+        "attempt": scope.attempt,
+        "bead_id": scope.bead_id,
         "body": body,
         "channel_id": channel_id,
+        "deliver_at": deliver_at,
         "idempotency_key": idempotency_key,
         "reply_to_message_id": reply_to_message_id,
+        "run_id": scope.run_id,
         "sender": sender,
+        "task_id": scope.task_id,
     })
 }
 
@@ -680,9 +699,12 @@ async fn require_channel_access_tx(
     }
 }
 
-/// Add a member to a named channel. The lower-level contract permits only the
-/// durable creator; an HTTP/admin wrapper may add an explicit owner/admin path
-/// later without weakening this default.
+/// Add a member to a named channel. This contract permits only the durable
+/// creator. `post_member` is the HTTP owner/admin path this default does not
+/// weaken, but it does not call this function — it re-implements its own
+/// creator-or-owner/admin authorization, insert and receipt, which is why its
+/// receipt payload can drift from this one's (see `MEMBERSHIP_RECEIPT_ACTION`
+/// call sites).
 pub async fn add_named_channel_member(
     pool: &PgPool,
     company_id: Uuid,
@@ -806,10 +828,9 @@ async fn list_channels_for_principal_filtered(
     ).bind(company_id).bind(principal.trim()).bind(limit.clamp(1,MAX_CHANNEL_LIST_LIMIT)).bind(include_archived).fetch_all(pool).await?)
 }
 
-/// List only durable channels belonging to the requested tenant. This is a
-/// discovery projection for the Console; it does not create a channel or
-/// confer task/dialogue authority.
-pub async fn list_channels(
+/// Test-only tenant-scoped channel listing for bounded ordering checks.
+#[cfg(test)]
+async fn list_channels(
     pool: &PgPool,
     company_id: Uuid,
     limit: i64,
@@ -863,6 +884,10 @@ fn validate_attachments(refs: &Value) -> Result<(), ChannelError> {
             "too many attachment refs (max {MAX_ATTACHMENTS})"
         )));
     }
+    // Rejecting `bytes`/`data` keys only blocks two specific names; it bounds
+    // nothing about an overlong `ref` or a payload smuggled under any other
+    // key. Validate references first, then cap the full serialized array (not
+    // just the sum of its items) at the same byte limit as `body`.
     for item in array {
         // References only: an object with a `ref` string, never inline bytes.
         let has_ref = item.get("ref").and_then(Value::as_str).is_some();
@@ -872,6 +897,13 @@ fn validate_attachments(refs: &Value) -> Result<(), ChannelError> {
                 "each attachment must be a reference {ref: string}, never inline bytes".into(),
             ));
         }
+    }
+    let serialized_bytes = serde_json::to_vec(refs)
+        .map_err(|error| ChannelError::Invalid(format!("invalid attachment refs: {error}")))?;
+    if serialized_bytes.len() > MAX_BODY_CHARS {
+        return Err(ChannelError::Invalid(format!(
+            "attachment_refs total size exceeds {MAX_BODY_CHARS} bytes; put long content in dialogue/artifacts"
+        )));
     }
     Ok(())
 }
@@ -884,6 +916,7 @@ fn idempotent_request_matches(
     reply_to_message_id: Option<Uuid>,
     attachment_refs: &Value,
     scope: &EnvelopeScope,
+    deliver_at: Option<DateTime<Utc>>,
 ) -> bool {
     existing.channel_id == channel_id
         && existing.sender == sender.trim()
@@ -894,6 +927,12 @@ fn idempotent_request_matches(
         && existing.run_id == scope.run_id
         && existing.attempt == scope.attempt
         && existing.bead_id.as_deref() == scope.bead_id.as_deref()
+        // An explicit `deliver_at` is caller-controlled and must reproduce
+        // exactly, or a retry under the same key could silently accept a
+        // different schedule. `None` (deliver now) resolves to
+        // `clock_timestamp()` at insert time, which no retry can reproduce
+        // bit-for-bit, so it is deliberately not compared here.
+        && deliver_at.is_none_or(|requested| existing.deliver_at == requested)
 }
 
 /// Send a top-level message. Kept as the compatibility entry point for callers
@@ -1286,6 +1325,7 @@ async fn send_message_with_reply_tx(
             reply_to_message_id,
             &attachment_refs,
             scope,
+            deliver_at,
         ) {
             return Ok((existing, false));
         }
@@ -1307,8 +1347,12 @@ async fn send_message_with_reply_tx(
             "sender exceeded durable one-minute message rate".into(),
         ));
     }
-    // Allocate a monotonic sequence under the channel row lock; a rollback on
-    // idempotency conflict undoes this, keeping sequences gapless.
+    // Allocate a monotonic sequence under the channel row lock. The
+    // idempotency-conflict check above already returned before this point, so
+    // it never rolls this back; a rollback from the pending-cap check or the
+    // signature checks below can still undo it, which does leave sequence
+    // gaps — the row lock only serializes allocation, it does not guarantee
+    // gaplessness.
     let seq: Option<i64> = sqlx::query_scalar(
         r#"UPDATE agent_channels SET next_seq = next_seq + 1
            WHERE company_id = $1 AND id = $2
@@ -1332,6 +1376,7 @@ async fn send_message_with_reply_tx(
                   LIMIT 1
              ) moderation ON true
             WHERE m.company_id=$1 AND m.channel_id=$2
+              AND m.deliver_at <= clock_timestamp()
               AND COALESCE(moderation.action, 'restore') NOT IN ('hide','expire')
               AND NOT EXISTS (
                   SELECT 1
@@ -1406,6 +1451,9 @@ async fn send_message_with_reply_tx(
             &redacted_body,
             idempotency_key.trim(),
             reply_to_message_id,
+            &attachment_refs,
+            scope,
+            deliver_at,
         );
         let signer = super::event_signatures::verify_signed_event(
             &mut **tx,
@@ -2150,9 +2198,23 @@ async fn advance_cursor_tx(
         return Err(ChannelError::Invalid("principal is required".into()));
     }
     require_channel_access_tx(tx, company_id, channel_id, principal).await?;
+    // Bound the cursor by what has actually been sent: `next_seq - 1` is the
+    // highest sequence that exists. Without this, a caller-supplied
+    // `through_seq` (e.g. i64::MAX) would pin the cursor past every future
+    // message and admission_control's delivery-lag calculation would report
+    // zero lag for this principal forever.
+    let next_seq: i64 =
+        sqlx::query_scalar("SELECT next_seq FROM agent_channels WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(channel_id)
+            .fetch_optional(&mut **tx)
+            .await?
+            .ok_or_else(|| ChannelError::Refused("unknown channel".into()))?;
+    let max_existing_seq = (next_seq - 1).max(0);
+    let through_seq = through_seq.clamp(0, max_existing_seq);
     let cursor: i64 = sqlx::query_scalar(
         r#"INSERT INTO agent_channel_cursors (company_id, channel_id, principal, delivered_through)
-           VALUES ($1, $2, $3, GREATEST($4, 0))
+           VALUES ($1, $2, $3, $4)
            ON CONFLICT (company_id, channel_id, principal) DO UPDATE
                SET delivered_through = GREATEST(agent_channel_cursors.delivered_through, EXCLUDED.delivered_through),
                    updated_at = now()
@@ -2307,7 +2369,7 @@ pub async fn overdue_acks_page(
              WHERE e.company_id=m.company_id AND e.message_id=m.id
              ORDER BY e.sequence DESC LIMIT 1
            ) moderation ON true
-           WHERE m.company_id = $1 AND m.channel_id = $2 AND m.created_at < $3
+           WHERE m.company_id = $1 AND m.channel_id = $2 AND m.deliver_at < $3
              AND m.deliver_at <= clock_timestamp()
              AND m.sender <> $4
              AND ($5::bigint IS NULL OR m.sequence > $5)
@@ -2398,28 +2460,27 @@ pub async fn heartbeat(
     now: DateTime<Utc>,
 ) -> Result<DateTime<Utc>, ChannelError> {
     let mut tx = pool.begin().await?;
-    let expires_at =
-        heartbeat_tx(&mut tx, company_id, channel_id, principal, ttl_secs, now).await?;
+    let heartbeat =
+        heartbeat_tx_with_receipt(&mut tx, company_id, channel_id, principal, ttl_secs, now)
+            .await?;
+    if heartbeat.receipt_needed {
+        insert_receipt_tx(
+            &mut tx,
+            company_id,
+            principal,
+            PRESENCE_RECEIPT_ACTION,
+            &format!("{channel_id}:{}", principal.trim()),
+            json!({
+                "schema": "company_os.agent_channel_presence.v1",
+                "channel_id": channel_id,
+                "principal": principal.trim(),
+                "expires_at": heartbeat.expires_at,
+            }),
+        )
+        .await?;
+    }
     tx.commit().await?;
-    Ok(expires_at)
-}
-
-/// Transaction-composable presence heartbeat for handler-owned admission
-/// routes. Access check and upsert previously ran as two independent pool
-/// operations; on one transaction they are judged against one snapshot.
-async fn heartbeat_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    company_id: Uuid,
-    channel_id: Uuid,
-    principal: &str,
-    ttl_secs: i64,
-    now: DateTime<Utc>,
-) -> Result<DateTime<Utc>, ChannelError> {
-    Ok(
-        heartbeat_tx_with_receipt(tx, company_id, channel_id, principal, ttl_secs, now)
-            .await?
-            .expires_at,
-    )
+    Ok(heartbeat.expires_at)
 }
 
 struct HeartbeatMutation {
@@ -2621,6 +2682,29 @@ async fn resolve_actor(
     Ok(actor)
 }
 
+/// Read-only counterpart of [`resolve_actor`] for GET handlers that only need
+/// to know who is asking. Uses `resolve_principal_read_only_tx` so a poll
+/// never stamps `last_used_at` or appends an authority event the way a real
+/// mutation does.
+async fn resolve_actor_read_only(
+    pool: &PgPool,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    claimed: Option<&str>,
+) -> Result<String, ApiError> {
+    let mut tx = pool.begin().await.map_err(internal)?;
+    let (actor, _auth) = resolve_principal_read_only_tx(
+        &mut tx,
+        company_id,
+        headers,
+        claimed.unwrap_or(""),
+        "agent",
+    )
+    .await?;
+    tx.commit().await.map_err(internal)?;
+    Ok(actor)
+}
+
 async fn require_authenticated_moderator_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -2730,7 +2814,7 @@ async fn get_channels(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let actor = resolve_actor(pool, company_id, &headers, None).await?;
+    let actor = resolve_actor_read_only(pool, company_id, &headers, None).await?;
     let channels = list_channels_for_principal_filtered(
         pool,
         company_id,
@@ -3372,6 +3456,7 @@ async fn post_member(
                 "schema": "company_os.channel_membership.v1",
                 "channel_id": channel_id,
                 "member": member,
+                "principal_kind": principal_kind,
             }),
         )
         .await
@@ -3471,7 +3556,7 @@ async fn refuse_named_channel_authority(
         "agent_channel",
         channel_id.to_string(),
         refusal.0,
-        &refusal.1.0,
+        &refusal.1 .0,
     )
     .await;
     refusal
@@ -3811,7 +3896,7 @@ async fn get_messages(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let actor = resolve_actor(pool, company_id, &headers, None).await?;
+    let actor = resolve_actor_read_only(pool, company_id, &headers, None).await?;
     let messages = read_since_for_principal(
         pool,
         company_id,
@@ -3867,9 +3952,12 @@ async fn post_cursor(
 /// authority inside its own transaction — take the company authority lock, then
 /// revalidate identity, scope and delegation on that same transaction.
 ///
-/// The ack itself runs through [`acknowledge_tx`] so the whole route is one
-/// transaction on one connection, rather than the guard holding a connection
-/// while the handler acquires a second.
+/// The ack itself runs through [`acknowledge_tx`] on the authority-lock
+/// transaction, so admission revalidation and the ack write share one
+/// connection. `resolve_actor` above still opens and commits a separate
+/// transaction of its own first (like `post_message` and `post_cursor`), so
+/// the route as a whole is two transactions, not the one this comment used to
+/// claim.
 async fn post_ack(
     State(st): State<ConsoleState>,
     Path((company_id, message_id)): Path<(Uuid, Uuid)>,
@@ -4023,8 +4111,16 @@ async fn get_overdue(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let actor = resolve_actor(pool, company_id, &headers, None).await?;
-    let cutoff = Utc::now() - ChronoDuration::seconds(q.older_than_secs.unwrap_or(0).max(0));
+    let actor = resolve_actor_read_only(pool, company_id, &headers, None).await?;
+    // `older_than_secs` is caller-supplied and only floored at 0 below; an
+    // extreme value (e.g. i64::MAX) would panic `ChronoDuration::seconds` or
+    // overflow `DateTime` subtraction. Use the checked forms and fall back to
+    // the earliest representable instant, which degrades to "nothing is that
+    // old" instead of crashing the handler.
+    let older_than_secs = q.older_than_secs.unwrap_or(0).max(0);
+    let cutoff = ChronoDuration::try_seconds(older_than_secs)
+        .and_then(|delta| Utc::now().checked_sub_signed(delta))
+        .unwrap_or(DateTime::<Utc>::MIN_UTC);
     let page = overdue_acks_page(
         pool,
         company_id,
@@ -4062,7 +4158,6 @@ async fn post_heartbeat(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let _body_actor = resolve_actor(pool, company_id, &headers, body.actor.as_deref()).await?;
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|e| channel_api_error(ChannelError::Db(e)))?;
@@ -4075,6 +4170,32 @@ async fn post_heartbeat(
         SCOPE_TASKS,
     )
     .await?;
+    // `resolve_actor` used to be called here on `body.actor`, on a separate
+    // connection, purely to reject an impersonating claim: its resolved
+    // identity was then thrown away and the heartbeat attributed to `actor`
+    // above regardless. Do the same impersonation check against the one
+    // actor this route actually uses, instead of opening (and stamping) a
+    // second, unused principal resolution.
+    let has_principal_token = headers
+        .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .is_some_and(|token| !token.is_empty());
+    if has_principal_token {
+        if let Some(claimed) = body
+            .actor
+            .as_deref()
+            .map(str::trim)
+            .filter(|claimed| !claimed.is_empty())
+        {
+            if claimed != "agent" && claimed != actor {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "error": "actor does not match authenticated principal" })),
+                ));
+            }
+        }
+    }
     let heartbeat = heartbeat_tx_with_receipt(
         &mut tx,
         company_id,
@@ -4119,7 +4240,7 @@ async fn get_presence(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let actor = resolve_actor(pool, company_id, &headers, None).await?;
+    let actor = resolve_actor_read_only(pool, company_id, &headers, None).await?;
     let observed_at = Utc::now();
     let presence =
         live_presence_details_for_principal(pool, company_id, channel_id, &actor, observed_at)
@@ -5102,7 +5223,12 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
-    async fn queue_cap_refuses_before_receipt_or_sequence_promotion(pool: PgPool) {
+    // Only asserts the send is refused at the cap; it does not check
+    // receipt_count or next_seq. The code allocates `seq` before the
+    // pending-cap check and relies on the caller's transaction rollback to
+    // undo that allocation, so this test does not verify sequence gaplessness
+    // or that no receipt was minted — name it for what it actually checks.
+    async fn send_over_pending_cap_is_refused(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel = ensure_channel(
             &pool,
@@ -6474,8 +6600,16 @@ mod tests {
         idempotency_key: &str,
     ) -> String {
         use ed25519_dalek::Signer;
-        let payload =
-            channel_message_signing_payload(channel_id, sender, body, idempotency_key, None);
+        let payload = channel_message_signing_payload(
+            channel_id,
+            sender,
+            body,
+            idempotency_key,
+            None,
+            &json!([]),
+            &EnvelopeScope::default(),
+            None,
+        );
         base64::Engine::encode(
             &base64::engine::general_purpose::STANDARD,
             signing
@@ -6549,6 +6683,9 @@ mod tests {
                 &message.sender,
                 &message.body,
                 "k1",
+                None,
+                &json!([]),
+                &EnvelopeScope::default(),
                 None,
             ),
             super::super::event_signatures::SignedEnvelope {
@@ -6761,7 +6898,7 @@ mod tests {
         name: &str,
         role: &str,
     ) -> HeaderMap {
-        use super::super::work_package_governance::{PRINCIPAL_TOKEN_HEADER, hash_principal_token};
+        use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
         let agent_id: Uuid = sqlx::query_scalar(
             "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,$3,'active') RETURNING id",
         )
@@ -7008,11 +7145,9 @@ mod tests {
             Some(pool.clone()),
         );
         let group_id = group.id.to_string();
-        assert!(
-            listed_channel_ids(&state, company_id, &alice, None)
-                .await
-                .contains(&group_id)
-        );
+        assert!(listed_channel_ids(&state, company_id, &alice, None)
+            .await
+            .contains(&group_id));
 
         let archived = patch_as(
             &state,
@@ -7088,11 +7223,9 @@ mod tests {
         .await
         .expect("creator restores");
         assert_eq!(restored["channel"]["archived_at"], Value::Null);
-        assert!(
-            listed_channel_ids(&state, company_id, &alice, None)
-                .await
-                .contains(&group_id)
-        );
+        assert!(listed_channel_ids(&state, company_id, &alice, None)
+            .await
+            .contains(&group_id));
         let (sent, _) = post_message(
             State(state.clone()),
             Path((company_id, group.id)),

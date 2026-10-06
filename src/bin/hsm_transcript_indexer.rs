@@ -1,4 +1,4 @@
-//! Index `hsm_a2a_adapter` filesystem output into the bitemporal `BipartiteMemoryGraph` + SQLite.
+//! Index archived output from the retired A2A adapter into the bitemporal `BipartiteMemoryGraph` + SQLite.
 //!
 //! Reads from `{state_dir}/delegations/*.json` (DelegationRecord files),
 //! `{state_dir}/delegations/*_close.json` (close records),
@@ -6,8 +6,10 @@
 //! a temporal graph into the SQLite database at `--db`.
 //!
 //! # Incremental runs
-//! Pass `--since <unix_ts>` to skip delegation records whose `created_unix` is older.
-//! On first run, omit `--since` to index everything.
+//! Pass `--since <unix_ts>` to skip delegation records whose `created_unix` is
+//! older, unless the matching close record's `closed_unix` is at/after
+//! `since` — that case is still indexed so a fact opened by a prior run gets
+//! its `valid_to` corrected. On first run, omit `--since` to index everything.
 //!
 //! # Entity / fact schema
 //!
@@ -45,9 +47,9 @@ const MAX_TRANSCRIPT_INDEX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Parser, Debug)]
 #[command(name = "hsm-transcript-indexer")]
-#[command(about = "Index hsm_a2a_adapter filesystem output into the temporal memory graph")]
+#[command(about = "Index archived A2A adapter output into the temporal memory graph")]
 struct Cli {
-    /// Root directory written by hsm_a2a_adapter (--state-dir).
+    /// Root directory containing archived adapter output.
     #[arg(long, default_value = ".hsmii/a2a_adapter")]
     state_dir: PathBuf,
 
@@ -66,7 +68,7 @@ struct Cli {
 
 // ── Wire types for files on disk ─────────────────────────────────────────────
 
-/// Mirror of `DelegationRecord` written by `hsm_a2a_adapter::delegate_task`.
+/// Archived wire type for delegation records written by the retired adapter.
 #[derive(Debug, Deserialize, Serialize)]
 struct DelegationRecord {
     delegation_id: String,
@@ -82,7 +84,7 @@ struct DelegationRecord {
     created_unix: u64,
 }
 
-/// Mirror of the JSON written by `hsm_a2a_adapter::close_task`.
+/// Archived wire type for close records written by the retired adapter.
 #[derive(Debug, Deserialize, Serialize)]
 struct CloseRecord {
     task_id: String,
@@ -132,8 +134,6 @@ fn main() -> anyhow::Result<()> {
                         eprintln!("WARN: skipping malformed close record {}: {}", fname, e);
                     }
                 }
-            } else if fname.ends_with("_status.jsonl") {
-                // Skip status logs (append-only telemetry).
             } else {
                 // Main DelegationRecord
                 let text = read_text_file_limited(&path, MAX_TRANSCRIPT_INDEX_RECORD_BYTES)
@@ -149,8 +149,20 @@ fn main() -> anyhow::Result<()> {
     }
 
     // ── Apply --since filter ──────────────────────────────────────────────────
+    // Keep a delegation if it was created at/after `since`, OR if it closed
+    // at/after `since` even though it was created earlier. Without the
+    // second half, a delegation created before `since` and closed after a
+    // prior run would be dropped here, so its `task_delegated_to_agent`
+    // fact (written open-ended by that prior run) would never be revisited
+    // and would keep an open valid range forever across incremental runs.
     if let Some(since) = cli.since {
-        delegations.retain(|d| d.created_unix >= since);
+        delegations.retain(|d| {
+            d.created_unix >= since
+                || close_map
+                    .get(&d.delegation_id)
+                    .and_then(|c| c.closed_unix)
+                    .is_some_and(|closed| closed >= since)
+        });
     }
 
     // ── Load artifact records ─────────────────────────────────────────────────
@@ -368,10 +380,17 @@ fn main() -> anyhow::Result<()> {
     }
 
     // ── Summary ───────────────────────────────────────────────────────────────
+    // Count closures among the delegations actually indexed this run, not
+    // every close record on disk (which may include ones for delegations
+    // excluded by --since or missing entirely).
+    let indexed_closed_count = delegations
+        .iter()
+        .filter(|d| close_map.contains_key(&d.delegation_id))
+        .count();
     println!(
         "Indexed: {} delegations  ({} closed)  {} artifacts → {} entities, {} facts, {} incidence rows",
         delegations.len(),
-        close_map.len(),
+        indexed_closed_count,
         artifacts.len(),
         g.entities.len(),
         g.facts.len(),

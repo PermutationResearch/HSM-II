@@ -253,6 +253,17 @@ pub async fn collect_pilot_metrics(
                 t.latency_ms,
                 t.total_tool_calls,
                 t.outcome,
+                -- Neither company_approval_requests nor
+                -- company_recovery_execution_outbox carry a run_id, so both are
+                -- necessarily correlated on task_id below and resolve to one
+                -- task-level number, not a per-run one. When a task has more
+                -- than one run in the window (a retry or recovery), attribute
+                -- that number to only its most recent run here so AVG() over
+                -- the arm counts it once instead of once per sibling run,
+                -- which would over-weight tasks with more retries.
+                ROW_NUMBER() OVER (
+                    PARTITION BY t.task_id ORDER BY t.created_at DESC, t.id DESC
+                ) = 1 AS is_latest_task_run,
                 -- Absence of gateway rows is unknown cost, not zero cost, so
                 -- NULL is preserved here rather than collapsed with COALESCE.
                 (SELECT SUM(g.cost_usd)::float8
@@ -298,11 +309,14 @@ pub async fn collect_pilot_metrics(
             COUNT(latency_ms)::bigint AS runtime_observed_runs,
             AVG(total_tool_calls::float8) AS mean_tool_calls,
             COUNT(total_tool_calls)::bigint AS tool_calls_observed_runs,
-            AVG(human_interventions) AS mean_human_interventions,
+            AVG(CASE WHEN is_latest_task_run THEN human_interventions ELSE NULL END)
+                AS mean_human_interventions,
             AVG(CASE WHEN outcome <> 'success' THEN 1.0::float8 ELSE 0.0::float8 END)
                 AS mean_error_rate,
-            AVG(recovery_seconds) AS mean_recovery_seconds,
-            COUNT(recovery_seconds)::bigint AS recovery_observed_runs,
+            AVG(CASE WHEN is_latest_task_run THEN recovery_seconds ELSE NULL END)
+                AS mean_recovery_seconds,
+            COUNT(CASE WHEN is_latest_task_run THEN recovery_seconds ELSE NULL END)::bigint
+                AS recovery_observed_runs,
             AVG(cost_usd) AS mean_cost_usd,
             COUNT(cost_usd)::bigint AS cost_observed_runs
         FROM arm_runs

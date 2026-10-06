@@ -8,6 +8,7 @@ import {
   type JsonObject,
   type JsonValue,
 } from "@/app/lib/json-value";
+import { ownerDisplayName, type RosterAgentRef } from "@/app/lib/task-owner";
 import { Panel } from "./Panel";
 import { StatusChip } from "./StatusChip";
 
@@ -165,16 +166,21 @@ function parseGoLiveItem(value: JsonValue): GoLiveItem | null {
   };
 }
 
+const NO_AGENTS: readonly RosterAgentRef[] = [];
+
 export function OrchestrationPanels({
   api,
   companyId,
   tasks,
+  agents = NO_AGENTS,
   setCoErr,
   loadCompanyOs,
 }: {
   api: string;
   companyId: string;
   tasks: TaskRow[];
+  /** Company roster: resolves owners stored as an agent ID to the agent's name. */
+  agents?: readonly RosterAgentRef[];
   setCoErr: (v: string | null) => void;
   loadCompanyOs: () => Promise<void>;
 }) {
@@ -294,7 +300,7 @@ export function OrchestrationPanels({
       <div key={t.id} className="space-y-1" style={{ marginLeft: depth * 14 }}>
         <div className="flex items-center justify-between gap-2 rounded border border-line bg-ink/40 px-2 py-1 text-xs">
           <span>
-            {t.title} · <span className="text-gray-500">{t.owner_persona || "unassigned"}</span>
+            {t.title} · <span className="text-gray-500">{ownerDisplayName(t.owner_persona, agents) ?? "unassigned"}</span>
           </span>
           <span className="flex items-center gap-2">
             <StatusChip label={t.state.toUpperCase()} />
@@ -377,7 +383,7 @@ export function OrchestrationPanels({
             <div key={r.id} className="rounded border border-line bg-ink/40 px-2 py-1">
               {r.trigger_state} {"->"} {r.subagent_persona} x{r.max_subtasks}
               {r.title_pattern ? ` · title~${r.title_pattern}` : ""}
-              {r.owner_persona ? ` · owner=${r.owner_persona}` : ""}
+              {r.owner_persona ? ` · owner=${ownerDisplayName(r.owner_persona, agents)}` : ""}
             </div>
           ))}
           {!rules.length && <div className="text-gray-600">No spawn rules yet.</div>}

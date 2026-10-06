@@ -52,8 +52,15 @@ impl ThinkingBlock {
         self.end_time = Some(super::now());
     }
 
+    /// Duration of this thinking block in milliseconds. `start_time` /
+    /// `end_time` come from `super::now()`, which has whole-second
+    /// resolution, so this value is always a multiple of 1000 rather than
+    /// true millisecond precision. Uses a saturating subtraction so a
+    /// backwards wall-clock step (e.g. an NTP adjustment) yields 0 instead
+    /// of underflowing.
     pub fn duration_ms(&self) -> Option<u64> {
-        self.end_time.map(|end| (end - self.start_time) * 1000)
+        self.end_time
+            .map(|end| end.saturating_sub(self.start_time) * 1000)
     }
 }
 
@@ -69,17 +76,22 @@ pub struct StreamingHandler {
     in_thinking: bool,
     thinking_buffer: String,
     content_buffer: String,
-    strip_thinking: bool,
+    /// When true, content that follows a "</think>" close tag within the
+    /// same token is sent as its own `Content` event immediately; when
+    /// false it is appended to `content_buffer` and flushed with the next
+    /// token (or on `flush()`). This does not suppress the `Thinking`
+    /// event itself, which is always emitted when a thinking block closes.
+    flush_after_thinking: bool,
 }
 
 impl StreamingHandler {
-    pub fn new(tx: mpsc::Sender<StreamEvent>, strip_thinking: bool) -> Self {
+    pub fn new(tx: mpsc::Sender<StreamEvent>, flush_after_thinking: bool) -> Self {
         Self {
             tx,
             in_thinking: false,
             thinking_buffer: String::new(),
             content_buffer: String::new(),
-            strip_thinking,
+            flush_after_thinking,
         }
     }
 
@@ -88,9 +100,21 @@ impl StreamingHandler {
         &mut self,
         token: &str,
     ) -> Result<(), mpsc::error::SendError<StreamEvent>> {
-        // Check for think tag start/end
-        if token.contains("<think>") {
-            self.in_thinking = true;
+        // Check for think tag start/end. The open-tag branch only triggers
+        // when we are not already inside a thinking block, and it also
+        // checks for a close tag in the *same* token: a token delivered as
+        // a complete "<think>...</think>rest" chunk previously left
+        // in_thinking permanently true (the close tag was never tested)
+        // and dropped any text preceding "<think>" in that token.
+        if !self.in_thinking && token.contains("<think>") {
+            let mut split = token.splitn(2, "<think>");
+            let before = split.next().unwrap_or("");
+            let mut after = split.next().unwrap_or("");
+
+            // Preserve any regular content preceding the tag in this token.
+            if !before.is_empty() {
+                self.content_buffer.push_str(before);
+            }
             // Send any pending content before switching to thinking
             if !self.content_buffer.is_empty() {
                 self.tx
@@ -100,15 +124,41 @@ impl StreamingHandler {
                     .await?;
                 self.content_buffer.clear();
             }
-            // Extract content after <think>
-            let after = token.split("<think>").nth(1).unwrap_or("");
-            if !after.is_empty() {
+            self.in_thinking = true;
+
+            // The remainder may itself contain the closing tag, i.e. a
+            // full thinking block delivered in a single token.
+            if let Some(close_idx) = after.find("</think>") {
+                self.thinking_buffer.push_str(&after[..close_idx]);
+                if !self.thinking_buffer.is_empty() {
+                    self.tx
+                        .send(StreamEvent::Thinking {
+                            text: self.thinking_buffer.clone(),
+                        })
+                        .await?;
+                    self.thinking_buffer.clear();
+                }
+                self.in_thinking = false;
+                after = &after[close_idx + "</think>".len()..];
+
+                if !after.is_empty() {
+                    if self.flush_after_thinking {
+                        self.tx
+                            .send(StreamEvent::Content {
+                                text: after.to_string(),
+                            })
+                            .await?;
+                    } else {
+                        self.content_buffer.push_str(after);
+                    }
+                }
+            } else if !after.is_empty() {
                 self.thinking_buffer.push_str(after);
             }
             return Ok(());
         }
 
-        if token.contains("</think>") {
+        if self.in_thinking && token.contains("</think>") {
             self.in_thinking = false;
             // Extract content before </think>
             let before = token.split("</think>").next().unwrap_or("");
@@ -127,7 +177,7 @@ impl StreamingHandler {
             // Send any content after </think>
             let after = token.split("</think>").nth(1).unwrap_or("");
             if !after.is_empty() {
-                if self.strip_thinking {
+                if self.flush_after_thinking {
                     self.tx
                         .send(StreamEvent::Content {
                             text: after.to_string(),
@@ -253,16 +303,18 @@ impl StreamReceiver {
 /// Builder for streaming configuration
 pub struct StreamingConfig {
     pub buffer_size: usize,
-    pub strip_thinking: bool,
-    pub enable_tool_calls: bool,
+    /// See `StreamingHandler`'s field of the same name: this only controls
+    /// whether content immediately following a "</think>" tag in the same
+    /// token is flushed eagerly or buffered for the next token: it does
+    /// not suppress the `Thinking` event.
+    pub flush_after_thinking: bool,
 }
 
 impl Default for StreamingConfig {
     fn default() -> Self {
         Self {
             buffer_size: 1024,
-            strip_thinking: false,
-            enable_tool_calls: true,
+            flush_after_thinking: false,
         }
     }
 }
@@ -270,7 +322,7 @@ impl Default for StreamingConfig {
 /// Create a streaming channel pair
 pub fn create_streaming_channel(config: &StreamingConfig) -> (StreamingHandler, StreamReceiver) {
     let (tx, rx) = mpsc::channel(config.buffer_size);
-    let handler = StreamingHandler::new(tx, config.strip_thinking);
+    let handler = StreamingHandler::new(tx, config.flush_after_thinking);
     let receiver = StreamReceiver::new(rx);
     (handler, receiver)
 }

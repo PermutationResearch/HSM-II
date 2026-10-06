@@ -2,6 +2,8 @@
 //!
 //! Uses `LlmClient` from the environment unless `HSM_CC_AGENT_ENDPOINTS` lists one HTTP URL
 //! per configured agent (see `harness::cc_orchestrator`).
+//!
+//! Optional `HSM_HARNESS_LOG` receives turn events when set in the environment.
 
 use std::path::PathBuf;
 
@@ -40,7 +42,7 @@ struct Cli {
     #[arg(long, default_value_t = false)]
     no_synthesize: bool,
 
-    /// Optional `HSM_HARNESS_LOG` receives turn events when set in the environment.
+    /// Print the full run as JSON instead of human-readable text.
     #[arg(long, default_value_t = false)]
     json: bool,
 
@@ -79,8 +81,9 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let review_mode = match cli.review_mode.as_str() {
+        "round_robin" => CcCrossReviewMode::RoundRobin,
         "full_mesh" => CcCrossReviewMode::FullMesh,
-        _ => CcCrossReviewMode::RoundRobin,
+        other => anyhow::bail!("unknown --review-mode {other:?}; expected round_robin or full_mesh"),
     };
 
     let cfg = CcOrchestratorConfig {
@@ -140,8 +143,15 @@ async fn main() -> anyhow::Result<()> {
             .with_context(|| format!("write {}", p.display()))?;
     }
 
-    if run.drafts.is_empty() && run.errors.iter().any(|e| e.contains("draft")) {
-        anyhow::bail!("all draft workers failed");
+    if run.drafts.is_empty() {
+        anyhow::bail!(
+            "no drafts produced: {}",
+            if run.errors.is_empty() {
+                "unknown failure".to_string()
+            } else {
+                run.errors.join("; ")
+            }
+        );
     }
 
     Ok(())

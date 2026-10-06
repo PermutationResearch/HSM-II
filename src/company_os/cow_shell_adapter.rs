@@ -56,6 +56,7 @@ pub enum CowShellRefusalCode {
     BinaryFile,
     OutputLimit,
     Timeout,
+    ProcessSpawnFailed,
     NonZeroExit,
     Provisioning,
     SandboxUnavailable,
@@ -252,8 +253,14 @@ pub async fn run_staged_shell_with_limits(
     let output = match tokio::time::timeout(timeout, child.output()).await {
         Ok(Ok(output)) => output,
         Ok(Err(error)) => {
+            // child.output() itself returned an I/O error (spawn/wait failure), not a
+            // completed process with a non-zero exit status; keep that distinct from
+            // the real NonZeroExit case below.
             cleanup_staging(&staging_path);
-            return Err(refusal(CowShellRefusalCode::NonZeroExit, error.to_string()));
+            return Err(refusal(
+                CowShellRefusalCode::ProcessSpawnFailed,
+                error.to_string(),
+            ));
         }
         Err(_) => {
             cleanup_staging(&staging_path);

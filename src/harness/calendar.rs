@@ -86,8 +86,10 @@ impl GoogleCalendarConnector {
         self
     }
 
-    /// List upcoming events.
-    pub async fn list_events(&self, max_results: usize) -> Vec<CalendarEvent> {
+    /// List upcoming events. Returns `Err` on a transport or non-2xx API
+    /// failure so callers can tell that apart from a genuinely empty
+    /// calendar (`Ok(vec![])`).
+    pub async fn list_events(&self, max_results: usize) -> Result<Vec<CalendarEvent>, String> {
         let client = reqwest::Client::new();
         let now = chrono::Utc::now().to_rfc3339();
         let url = format!(
@@ -103,15 +105,18 @@ impl GoogleCalendarConnector {
             .await;
 
         match resp {
-            Ok(r) if r.status().is_success() => {
-                if let Ok(body) = r.json::<serde_json::Value>().await {
-                    if let Some(items) = body["items"].as_array() {
-                        return items.iter().map(parse_event).collect();
-                    }
+            Ok(r) if r.status().is_success() => match r.json::<serde_json::Value>().await {
+                Ok(body) => {
+                    let events: Vec<CalendarEvent> = body["items"]
+                        .as_array()
+                        .map(|items| items.iter().map(parse_event).collect())
+                        .unwrap_or_default();
+                    Ok(events)
                 }
-                vec![]
-            }
-            _ => vec![],
+                Err(e) => Err(format!("Failed to parse calendar response: {}", e)),
+            },
+            Ok(r) => Err(format!("Calendar API error: {}", r.status())),
+            Err(e) => Err(format!("Request failed: {}", e)),
         }
     }
 
@@ -250,8 +255,14 @@ impl GoogleCalendarConnector {
         }
     }
 
-    /// Search events by query string.
-    pub async fn search_events(&self, query: &str, max_results: usize) -> Vec<CalendarEvent> {
+    /// Search events by query string. Returns `Err` on a transport or
+    /// non-2xx API failure so callers can tell that apart from a genuinely
+    /// empty search result (`Ok(vec![])`).
+    pub async fn search_events(
+        &self,
+        query: &str,
+        max_results: usize,
+    ) -> Result<Vec<CalendarEvent>, String> {
         let client = reqwest::Client::new();
         let url = format!(
             "https://www.googleapis.com/calendar/v3/calendars/{}/events?q={}&maxResults={}&singleEvents=true",
@@ -266,15 +277,18 @@ impl GoogleCalendarConnector {
             .await;
 
         match resp {
-            Ok(r) if r.status().is_success() => {
-                if let Ok(body) = r.json::<serde_json::Value>().await {
-                    if let Some(items) = body["items"].as_array() {
-                        return items.iter().map(parse_event).collect();
-                    }
+            Ok(r) if r.status().is_success() => match r.json::<serde_json::Value>().await {
+                Ok(body) => {
+                    let events: Vec<CalendarEvent> = body["items"]
+                        .as_array()
+                        .map(|items| items.iter().map(parse_event).collect())
+                        .unwrap_or_default();
+                    Ok(events)
                 }
-                vec![]
-            }
-            _ => vec![],
+                Err(e) => Err(format!("Failed to parse calendar response: {}", e)),
+            },
+            Ok(r) => Err(format!("Calendar API error: {}", r.status())),
+            Err(e) => Err(format!("Request failed: {}", e)),
         }
     }
 
@@ -335,7 +349,22 @@ fn parse_event(item: &serde_json::Value) -> CalendarEvent {
             })
             .unwrap_or_default(),
         location: item["location"].as_str().map(String::from),
-        reminders: vec![],
+        reminders: item["reminders"]["overrides"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|r| {
+                        let method = match r["method"].as_str() {
+                            Some("email") => ReminderMethod::Email,
+                            Some("popup") => ReminderMethod::Popup,
+                            _ => return None,
+                        };
+                        let minutes = i32::try_from(r["minutes"].as_i64()?).ok()?;
+                        Some(Reminder { method, minutes })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
         status: match item["status"].as_str() {
             Some("cancelled") => EventStatus::Cancelled,
             Some("tentative") => EventStatus::Tentative,

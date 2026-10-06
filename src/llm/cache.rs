@@ -8,6 +8,9 @@ pub struct KvCache {
     v_cache: Vec<Vec<f32>>,
     max_seq_len: usize,
     current_len: usize,
+    /// Per-position width, needed to convert an appended slice's element
+    /// count back into a position count for `current_len` bookkeeping.
+    head_dim: usize,
 }
 
 impl KvCache {
@@ -20,15 +23,41 @@ impl KvCache {
             v_cache,
             max_seq_len,
             current_len: 0,
+            head_dim,
         }
     }
 
     /// Append new key-value pairs to cache
     pub fn append(&mut self, layer: usize, k: &[f32], v: &[f32]) {
-        if layer < self.k_cache.len() && self.current_len < self.max_seq_len {
-            self.k_cache[layer].extend_from_slice(k);
-            self.v_cache[layer].extend_from_slice(v);
+        if layer >= self.k_cache.len()
+            || self.head_dim == 0
+        {
+            return;
         }
+
+        // Keep key/value data aligned and prevent a multi-position append
+        // from crossing the configured sequence cap.
+        let layer_positions = self.k_cache[layer].len() / self.head_dim;
+        let remaining_positions = self.max_seq_len.saturating_sub(layer_positions);
+        let append_elements = k
+            .len()
+            .min(v.len())
+            .min(remaining_positions.saturating_mul(self.head_dim));
+        let append_elements = append_elements / self.head_dim * self.head_dim;
+        if append_elements == 0 {
+            return;
+        }
+
+        self.k_cache[layer].extend_from_slice(&k[..append_elements]);
+        self.v_cache[layer].extend_from_slice(&v[..append_elements]);
+        // Layers hold the same sequence positions, so derive the overall
+        // length from the longest layer instead of adding once per call.
+        self.current_len = self
+            .k_cache
+            .iter()
+            .map(|layer_cache| layer_cache.len() / self.head_dim)
+            .max()
+            .unwrap_or(0);
     }
 
     /// Get cached keys for a layer
@@ -60,11 +89,12 @@ impl KvCache {
     /// Trim to specific length
     pub fn trim(&mut self, len: usize) {
         let trim_len = len.min(self.max_seq_len);
+        let trim_elements = trim_len.saturating_mul(self.head_dim);
         for k in &mut self.k_cache {
-            k.truncate(trim_len);
+            k.truncate(trim_elements);
         }
         for v in &mut self.v_cache {
-            v.truncate(trim_len);
+            v.truncate(trim_elements);
         }
         self.current_len = trim_len;
     }
@@ -119,14 +149,21 @@ impl CacheManager {
         total
     }
 
-    /// Evict oldest caches if memory limit exceeded
+    /// Evict caches if the memory limit is exceeded.
+    ///
+    /// `caches` is a plain `HashMap` with no insertion- or access-order
+    /// tracking, so this removes an arbitrary entry (HashMap iteration
+    /// order) on each pass, not the least-recently-used or oldest one. An
+    /// actual LRU/oldest-first policy needs an ordered map or a separate
+    /// access-order index; that is a larger change, not made here.
     pub fn evict_if_needed(&mut self, max_memory_mb: usize) {
         let max_bytes = max_memory_mb * 1024 * 1024;
 
         while self.memory_usage() > max_bytes && !self.caches.is_empty() {
-            // Remove oldest (first) entry
-            let oldest = self.caches.keys().next().cloned();
-            if let Some(key) = oldest {
+            // Remove an arbitrary entry — HashMap has no ordering, so this
+            // is not necessarily the oldest or least-recently-used one.
+            let arbitrary = self.caches.keys().next().cloned();
+            if let Some(key) = arbitrary {
                 self.caches.remove(&key);
             }
         }

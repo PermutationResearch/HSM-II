@@ -2,6 +2,10 @@
 
 repository_root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 
+# Blocking: two migrations with one version break every sqlx test and every
+# migrated database. Reads only the index, so it costs milliseconds.
+node "$repository_root/scripts/migration-version-guard.mjs" --index || exit 1
+
 node "$repository_root/scripts/complexity-signal.mjs" || {
   printf '%s\n' '[complexity signal] Advisory hook failed unexpectedly; commit remains unblocked.' >&2
 }

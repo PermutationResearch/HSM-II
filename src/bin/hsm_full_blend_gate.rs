@@ -1,9 +1,11 @@
 //! Production Postgres retrieval gate over the pooled LongMemEval corpus.
 
 use std::collections::BTreeMap;
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::time::Instant;
 
+use futures::FutureExt;
 use hyper_stigmergy::company_os::RetrievalIntent;
 use hyper_stigmergy::eval::full_blend_bench::{
     auto_route_traces, dense_route_diagnostics, ingest_pooled_corpus, ingested_corpus_text_variant,
@@ -16,6 +18,15 @@ use serde::Deserialize;
 use serde_json::json;
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
+
+/// BM25 baseline recall@10 for the exact-lexical route, and its paired
+/// hit@10 — the two figures `full_blend_bench`'s own test compares against.
+/// Named so the three repeated literals below can't drift from each other by
+/// a typo; the value itself is a recorded historical baseline, not derived.
+const EXACT_RECALL_AT_10_BASELINE: f64 = 0.7315;
+const EXACT_HIT_AT_10_BASELINE: f64 = 0.8360;
+/// Keyword-dominant baseline recall@10 for the semantic route.
+const SEMANTIC_RECALL_AT_10_BASELINE: f64 = 0.7517;
 
 #[derive(Deserialize)]
 struct EmbeddingsFile {
@@ -70,7 +81,7 @@ async fn main() -> anyhow::Result<()> {
     .fetch_one(&pool)
     .await?;
 
-    let result = async {
+    let result = AssertUnwindSafe(async {
         let ingest_started = Instant::now();
         let memory_to_session =
             ingest_pooled_corpus(&pool, company_id, &corpus, &embeddings.sessions).await?;
@@ -108,14 +119,16 @@ async fn main() -> anyhow::Result<()> {
                 exact_metrics.recall_at_k[&10], exact_metrics.hit_at_k[&10], exact_wall
             );
             anyhow::ensure!(
-                meets_reported_threshold(exact_metrics.recall_at_k[&10], 0.7315),
-                "exact recall@10 {:.4} is below BM25 baseline 0.7315",
-                exact_metrics.recall_at_k[&10]
+                meets_reported_threshold(exact_metrics.recall_at_k[&10], EXACT_RECALL_AT_10_BASELINE),
+                "exact recall@10 {:.4} is below BM25 baseline {:.4}",
+                exact_metrics.recall_at_k[&10],
+                EXACT_RECALL_AT_10_BASELINE
             );
             anyhow::ensure!(
-                meets_reported_threshold(exact_metrics.hit_at_k[&10], 0.8360),
-                "exact hit@10 {:.4} is below BM25 baseline 0.8360",
-                exact_metrics.hit_at_k[&10]
+                meets_reported_threshold(exact_metrics.hit_at_k[&10], EXACT_HIT_AT_10_BASELINE),
+                "exact hit@10 {:.4} is below BM25 baseline {:.4}",
+                exact_metrics.hit_at_k[&10],
+                EXACT_HIT_AT_10_BASELINE
             );
             return anyhow::Ok(());
         }
@@ -253,19 +266,22 @@ async fn main() -> anyhow::Result<()> {
             );
         }
         anyhow::ensure!(
-            meets_reported_threshold(exact_metrics.recall_at_k[&10], 0.7315),
-            "exact recall@10 {:.4} is below BM25 baseline 0.7315",
-            exact_metrics.recall_at_k[&10]
+            meets_reported_threshold(exact_metrics.recall_at_k[&10], EXACT_RECALL_AT_10_BASELINE),
+            "exact recall@10 {:.4} is below BM25 baseline {:.4}",
+            exact_metrics.recall_at_k[&10],
+            EXACT_RECALL_AT_10_BASELINE
         );
         anyhow::ensure!(
-            meets_reported_threshold(exact_metrics.hit_at_k[&10], 0.8360),
-            "exact hit@10 {:.4} is below BM25 baseline 0.8360",
-            exact_metrics.hit_at_k[&10]
+            meets_reported_threshold(exact_metrics.hit_at_k[&10], EXACT_HIT_AT_10_BASELINE),
+            "exact hit@10 {:.4} is below BM25 baseline {:.4}",
+            exact_metrics.hit_at_k[&10],
+            EXACT_HIT_AT_10_BASELINE
         );
         anyhow::ensure!(
-            meets_reported_threshold(semantic_metrics.recall_at_k[&10], 0.7517),
-            "semantic recall@10 {:.4} is below keyword-dominant baseline 0.7517",
-            semantic_metrics.recall_at_k[&10]
+            meets_reported_threshold(semantic_metrics.recall_at_k[&10], SEMANTIC_RECALL_AT_10_BASELINE),
+            "semantic recall@10 {:.4} is below keyword-dominant baseline {:.4}",
+            semantic_metrics.recall_at_k[&10],
+            SEMANTIC_RECALL_AT_10_BASELINE
         );
         anyhow::ensure!(
             meets_reported_threshold(auto_metrics.recall_at_k[&10], AUTO_RECALL_AT_10_FLOOR),
@@ -280,12 +296,28 @@ async fn main() -> anyhow::Result<()> {
             AUTO_HIT_AT_10_FLOOR
         );
         anyhow::Ok(())
-    }
+    })
+    .catch_unwind()
     .await;
+    // Flatten the panic-catch layer: a panicking gate becomes an ordinary
+    // error result instead of unwinding straight through `main` and skipping
+    // the tenant cleanup below, which previously stranded the throwaway
+    // company row (and its ingested memories) in the real Company OS DB.
+    let result: anyhow::Result<()> = match result {
+        Ok(inner) => inner,
+        Err(_) => Err(anyhow::anyhow!("full-blend gate task panicked")),
+    };
 
-    sqlx::query("DELETE FROM companies WHERE id = $1")
+    // Best-effort cleanup of the throwaway eval tenant. A failed DELETE here
+    // must not replace the actual gate verdict (`result`, which CI keys on)
+    // with a cleanup error — log it instead. A stranded eval company row is
+    // an operational cost of this direct-DB tool, not the gate's outcome.
+    if let Err(cleanup_err) = sqlx::query("DELETE FROM companies WHERE id = $1")
         .bind(company_id)
         .execute(&pool)
-        .await?;
+        .await
+    {
+        eprintln!("warning: failed to delete throwaway eval company {company_id}: {cleanup_err}");
+    }
     result
 }

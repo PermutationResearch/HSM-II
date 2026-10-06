@@ -190,9 +190,11 @@ async fn run_offline_demos(complex: bool) -> anyhow::Result<()> {
         "Weigh operational cost vs read latency; security boundary for cross-region replication; rollback if split-brain",
         proposer,
     );
+    // Deliberately high complexity/urgency for this showcase; unlike the
+    // proposals above, this one is hand-set rather than derived from the
+    // description, so it must not be recomputed by estimate_complexity().
     debate_prop.complexity = 0.88;
     debate_prop.urgency = 0.55;
-    debate_prop.estimate_complexity();
     let mut debate_council = Council::new(CouncilMode::Debate, debate_prop, members);
     let d4 = debate_council.evaluate().await?;
     print_decision("Result:", &d4);
@@ -299,8 +301,8 @@ Produce a phased delivery plan: security, data model, infra, and observability m
         }
     }
     let fallbacks = [
-        "Data residency: schema split, replication, and legal/technical controls.",
         "AuthN/Z and audit trail design for admin + tenant APIs.",
+        "Data residency: schema split, replication, and legal/technical controls.",
         "Zero-downtime migration + feature-flag rollout strategy.",
         "SLOs, metrics, tracing, and alerting for webhooks and API paths.",
     ];

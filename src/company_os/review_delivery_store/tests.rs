@@ -1134,3 +1134,105 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     .await
     .is_err());
 }
+
+/// Two settlements can race on one batch: a holder passes the live-attempt
+/// guard just before its lease expires, a reclaim takes the next generation,
+/// and both connectors (idempotent on the batch key) report the same remote
+/// receipt. The second writer must return the durable receipt, not fail on
+/// uq_review_delivery_governance_batch and strand its attempt as `started`.
+#[sqlx::test(migrations = "./migrations")]
+async fn duplicate_receipt_settlement_returns_the_durable_receipt(pool: PgPool) {
+    let (artifact, _manifest, _map, preview, finding_outcome_id, owner_token) =
+        exact_fixture(&pool).await;
+    let owner_token_id = attest_human(&pool, artifact.company_id, "review-owner").await;
+    let batch = persist_delivery_preview(&pool, &artifact, &preview, "review-owner")
+        .await
+        .unwrap();
+    approve_delivery(
+        &pool,
+        artifact.company_id,
+        batch,
+        Uuid::new_v4(),
+        &preview.payload_digest,
+        owner_token_id,
+        &owner_token,
+        "review-owner",
+        "Exact outbound payload reviewed",
+    )
+    .await
+    .unwrap();
+    let mut claim = pool.begin().await.unwrap();
+    let (claimed_batch, attempt, durable) =
+        claim_delivery_tx(&mut claim, artifact.company_id, batch, Uuid::new_v4())
+            .await
+            .unwrap();
+    claim.commit().await.unwrap();
+    assert!(durable.is_none());
+    let attempt = attempt.unwrap();
+    let competing = ConnectorDeliveryReceipt {
+        provider: preview.connector.provider.clone(),
+        remote_id: "remote-42".into(),
+        acknowledged: false,
+        resolved: false,
+    };
+    sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id,actor,action,subject_type,subject_id,payload,origin,family)
+           VALUES($1,'review_delivery_connector','review_delivery_connector_receipt',
+                  'review_delivery_batch',$2,$3,'system','review_delivery')"#,
+    )
+    .bind(artifact.company_id)
+    .bind(batch.to_string())
+    .bind(SqlxJson(json!({
+        "schema": "company-os.review-delivery-receipt/v1",
+        "delivery_batch_id": batch,
+        "delivery_attempt_id": attempt.0,
+        "delivery_attempt_generation": attempt.1,
+        "connector_idempotency_key": format!("review-delivery:{}:{batch}", artifact.company_id),
+        "connector_id": preview.connector.connector_id,
+        "account_id": preview.connector.account_id,
+        "connector_config_digest": preview.connector.config_digest,
+        "provider": competing.provider,
+        "remote_id": competing.remote_id,
+        "acknowledged": competing.acknowledged,
+        "resolved": competing.resolved,
+        "receipt": competing,
+    })))
+    .execute(&pool)
+    .await
+    .expect("the competing settlement holds the live fenced attempt");
+
+    let mut connector = MockConnector {
+        deliveries: 0,
+        identity: preview.connector.clone(),
+        finding_ids: vec![finding_outcome_id],
+    };
+    let returned = deliver_claimed_batch(
+        &pool,
+        artifact.company_id,
+        batch,
+        claimed_batch,
+        attempt,
+        &mut connector,
+    )
+    .await
+    .expect("a duplicate settlement returns the durable receipt instead of failing");
+    assert_eq!(returned, competing);
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='review_delivery_connector_receipt'",
+    )
+    .bind(artifact.company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(receipts, 1, "exactly one durable receipt per batch");
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM company_review_delivery_attempts WHERE company_id=$1 AND id=$2",
+    )
+    .bind(artifact.company_id)
+    .bind(attempt.0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "delivered", "the settled attempt is not stranded as started");
+}

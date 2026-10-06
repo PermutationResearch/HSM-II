@@ -196,11 +196,14 @@ impl IntelligenceLayer {
         for failed in &snapshot.failed_task_refs {
             // Each capability_ref on the failed task is potentially degraded
             for cap_ref in &failed.capability_refs {
-                let cap_id = cap_ref
-                    .get("ref")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown")
-                    .to_string();
+                let Some(cap_id) = cap_ref.get("ref").and_then(|v| v.as_str()) else {
+                    warn!(
+                        task_id = %failed.task_id,
+                        "failed_task_refs entry has a missing/non-string capability_refs 'ref'; skipping degraded-capability signal"
+                    );
+                    continue;
+                };
+                let cap_id = cap_id.to_string();
                 let mut meta = HashMap::new();
                 meta.insert(
                     "task_id".to_string(),
@@ -634,6 +637,23 @@ impl IntelligenceLayer {
     }
 
     fn escalate_goal(&mut self, signal: &Signal, goal_id: &str) -> CompositionResult {
+        if !self.goals.contains_key(goal_id) {
+            // `goal_id` was never composed/inserted locally (e.g. an "unlinked
+            // goal" id surfaced by Company-OS) — there is nothing to escalate,
+            // so don't inflate stats.escalations or log a misleading
+            // "escalation chain exhausted" message for a goal that was never
+            // composed or escalated at all.
+            return CompositionResult {
+                signal_id: signal.id.clone(),
+                success: false,
+                goal_id: Some(goal_id.to_string()),
+                assigned_to: None,
+                capabilities_used: Vec::new(),
+                escalated_to: None,
+                message: format!("Goal {goal_id} not found locally — cannot escalate"),
+            };
+        }
+
         self.stats.escalations += 1;
 
         let escalation_level = if let Some(goal) = self.goals.get_mut(goal_id) {

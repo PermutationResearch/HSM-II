@@ -72,7 +72,7 @@ pub struct ModeSwitcher {
 }
 
 /// Per-mode score breakdown used for runtime visualization and debugging.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ModeScoreBreakdown {
     pub raw: f64,
     pub adjusted: f64,
@@ -91,6 +91,8 @@ pub struct ModeSelectionReport {
     pub orchestrate: ModeScoreBreakdown,
     pub simple: ModeScoreBreakdown,
     pub llm: ModeScoreBreakdown,
+    #[serde(default)]
+    pub ralph: ModeScoreBreakdown,
 }
 
 /// Record of a mode switch decision
@@ -141,13 +143,19 @@ impl ModeSwitcher {
             self.score_orchestrate_suitability(proposal, agent_count, diversity);
         let simple_score = self.score_simple_suitability(proposal, agent_count, diversity);
         let llm_score = self.score_llm_suitability(proposal, agent_count, diversity);
+        let ralph_score = self.score_ralph_suitability(proposal);
 
         // Apply historical effectiveness adjustments
+        // Debate and Orchestrate still have public mode variants, but their
+        // current implementations now fail honestly rather than returning
+        // heuristic approvals. Keep them visible in the raw report while
+        // excluding them from automatic selection until real evaluators exist.
         let adjusted_scores = [
-            debate_score * self.effectiveness_scores[0],
-            orchestrate_score * self.effectiveness_scores[1],
+            0.0,
+            0.0,
             simple_score * self.effectiveness_scores[2],
             llm_score * self.effectiveness_scores[3],
+            ralph_score * self.effectiveness_scores[4],
         ];
 
         // Select mode with highest adjusted score
@@ -156,13 +164,22 @@ impl ModeSwitcher {
             .enumerate()
             .max_by(|a, b| finite_f64(*a.1).total_cmp(&finite_f64(*b.1)))
             .map(|(i, s)| (i, *s))
-            .unwrap_or((2, adjusted_scores[2])); // Default to Simple
+            .unwrap_or((2, adjusted_scores[2]));
+        // When every mode has zero suitability, use the conservative Simple
+        // default instead of whichever zero-valued entry happens to be last in
+        // the score array.
+        let (max_idx, max_score) = if finite_f64(max_score) > 0.0 {
+            (max_idx, max_score)
+        } else {
+            (2, adjusted_scores[2])
+        };
 
         let selected_mode = match max_idx {
             0 => CouncilMode::Debate,
             1 => CouncilMode::Orchestrate,
             2 => CouncilMode::Simple,
             3 => CouncilMode::LLMDeliberation,
+            4 => CouncilMode::Ralph,
             _ => CouncilMode::Simple,
         };
 
@@ -173,7 +190,7 @@ impl ModeSwitcher {
         let confidence = if score_sum > 0.0 {
             (finite_f64(max_score) / score_sum).clamp(0.0, 1.0)
         } else {
-            0.25
+            0.2
         };
 
         ModeSelectionReport {
@@ -199,6 +216,28 @@ impl ModeSwitcher {
                 raw: llm_score,
                 adjusted: adjusted_scores[3],
             },
+            ralph: ModeScoreBreakdown {
+                raw: ralph_score,
+                adjusted: adjusted_scores[4],
+            },
+        }
+    }
+
+    /// Score Ralph Loop suitability for iterative implementation work.
+    fn score_ralph_suitability(&self, proposal: &Proposal) -> f64 {
+        let description = proposal.description.to_ascii_lowercase();
+        let task_keywords = [
+            "implement", "build", "code", "refactor", "debug", "fix", "ship",
+        ];
+        if task_keywords
+            .iter()
+            .any(|keyword| description.contains(keyword))
+        {
+            (0.35 + proposal.complexity.max(0.0) * 0.35
+                + (1.0 - proposal.urgency.clamp(0.0, 1.0)) * 0.1)
+                .clamp(0.0, 1.0)
+        } else {
+            0.0
         }
     }
 

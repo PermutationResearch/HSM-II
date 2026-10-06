@@ -77,3 +77,17 @@ Company OS from the published Protocol Buffers schema at the pinned protocol
 revision documented in that upstream project. It is not a vendored copy of the
 Pi extension. The published protocol is licensed under Apache-2.0; the source
 attribution and license notices are retained in the transport source.
+
+This product includes gss-lang (GSS, GPU Style Sheets), used by the Company
+Console Openvid Studio to compile and preview 3D scene stylesheets in the
+browser.
+
+  gss-lang 0.0.5
+  Licensed under the Apache License, Version 2.0
+  https://www.gss-lang.dev
+  https://www.npmjs.com/package/gss-lang
+
+It is consumed unmodified as an npm dependency
+(web/company-console/package.json); its LICENSE ships inside the installed
+package. GSS runs only in the user's browser; Company OS does not host or
+redistribute a modified copy.

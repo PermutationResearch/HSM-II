@@ -955,7 +955,19 @@ pub async fn revise_annotation(
         .map_or(PersistenceAuthority::LiveFileLease, |artifact_id| {
             PersistenceAuthority::ReviewArtifact { artifact_id }
         });
-    revalidate_persistence_authority_tx(&mut tx, authority, &stored.annotation).await?;
+    if let Err(error) =
+        revalidate_persistence_authority_tx(&mut tx, authority, &stored.annotation).await
+    {
+        tx.rollback().await?;
+        author_authority_reconciliation_receipt(
+            pool,
+            acting_principal,
+            &stored.annotation,
+            &error,
+        )
+        .await?;
+        return Err(error.into());
+    }
 
     let changed = sqlx::query(
         "UPDATE company_os_review_annotations

@@ -252,7 +252,7 @@ pub async fn record_reputation_event(
         .map(|o| o.source.clone())
         .unwrap_or_else(reputation_base_url);
 
-    let _ = sqlx::query(
+    if let Err(error) = sqlx::query(
         r#"INSERT INTO company_reputation_events
            (company_id, task_id, run_id, agent_ref, subject_type, subject_ref, event_kind, score, verdict, source, payload)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)"#,
@@ -269,7 +269,20 @@ pub async fn record_reputation_event(
     .bind(source)
     .bind(merged_payload)
     .execute(pool)
-    .await;
+    .await
+    {
+        // Best-effort telemetry: a failed insert must stay non-fatal for the
+        // caller, but it must not be invisible to operators.
+        tracing::warn!(
+            company_id = ?company_id,
+            task_id = ?task_id,
+            subject_type,
+            subject_ref,
+            event_kind,
+            error = %error,
+            "failed to persist reputation event"
+        );
+    }
 }
 
 #[cfg(test)]

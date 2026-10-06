@@ -62,9 +62,33 @@ fn validate_strict_quoted(s: &str) -> Result<(), String> {
             continue;
         }
         if in_double {
+            // POSIX/bash still perform command substitution and parameter
+            // expansion inside double quotes (unlike single quotes), so
+            // backtick and `$(`/`${` must be rejected here too, not just
+            // outside of quotes.
             match c {
                 '\\' => escaped = true,
                 '"' => in_double = false,
+                '`' => {
+                    return Err(
+                        "backtick command substitution is not allowed in strict bash policy"
+                            .into(),
+                    );
+                }
+                '$' if i + 1 < chars.len() => match chars[i + 1] {
+                    '(' => {
+                        return Err(
+                            "$(...) command substitution is not allowed in strict bash policy"
+                                .into(),
+                        );
+                    }
+                    '{' => {
+                        return Err(
+                            "${...} expansion is not allowed in strict bash policy".into()
+                        );
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
             i += 1;

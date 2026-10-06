@@ -64,8 +64,10 @@ const ELICITATION_IDEMPOTENCY_SCOPE: &str = "mcp_elicitation";
 const LIFECYCLE_RECEIPT_ACTION: &str = "mcp_connector_lifecycle";
 const ELICITATION_RECEIPT_ACTION: &str = "mcp_elicitation_response";
 
-/// Live connector operations are registered by the host that owns the MCP
-/// transport. Company OS never fabricates a transport from connector metadata:
+/// Live connector operations must be registered by the host that owns the MCP
+/// transport. No host registers one yet (`register_mcp_lifecycle_executor` is
+/// test-only), so shipped builds always take the refusal and metadata-fallback
+/// paths. Company OS never fabricates a transport from connector metadata:
 /// when no registration exists, effectful lifecycle requests remain typed
 /// refusals. Resource/prompt reads have bounded metadata fallbacks below.
 #[async_trait]

@@ -1230,8 +1230,13 @@ pub struct CalibrationStats {
 
 /// Compute calibration stats from prediction records
 pub fn compute_calibration(records: &[PredictionRecord]) -> CalibrationStats {
-    let evaluated: Vec<&PredictionRecord> =
-        records.iter().filter(|r| r.was_correct.is_some()).collect();
+    // Synthetic bootstrap records are explicitly tagged by their reserved id
+    // prefix. They may remain in the history for compatibility, but they are
+    // not real outcomes and must never influence calibration statistics.
+    let evaluated: Vec<&PredictionRecord> = records
+        .iter()
+        .filter(|r| !r.id.starts_with("synthetic_") && r.was_correct.is_some())
+        .collect();
 
     if evaluated.is_empty() {
         return CalibrationStats {
@@ -1531,7 +1536,9 @@ impl PredictionStore {
     /// Record a prediction for future backtesting
     pub fn record_prediction(&mut self, record: PredictionRecord) {
         self.records.push(record);
-        let _ = self.save();
+        if let Err(e) = self.save() {
+            tracing::warn!("Failed to persist prediction history: {}", e);
+        }
     }
 
     /// Store a full analysis
@@ -1549,7 +1556,9 @@ impl PredictionStore {
             notes: notes.to_string(),
             tags: tags.to_vec(),
         });
-        let _ = self.save();
+        if let Err(e) = self.save() {
+            tracing::warn!("Failed to persist stored analysis: {}", e);
+        }
     }
 
     /// Record actual outcome for a prediction
@@ -1559,7 +1568,9 @@ impl PredictionStore {
             record.was_correct = Some(was_correct);
             record.calibration_error =
                 Some((record.predicted_confidence - if was_correct { 1.0 } else { 0.0 }).abs());
-            let _ = self.save();
+            if let Err(e) = self.save() {
+                tracing::warn!("Failed to persist recorded outcome: {}", e);
+            }
         }
     }
 
@@ -1644,7 +1655,9 @@ impl PredictionStore {
             };
             self.records.push(record);
         }
-        let _ = self.save();
+        if let Err(e) = self.save() {
+            tracing::warn!("Failed to persist bootstrapped synthetic records: {}", e);
+        }
     }
 
     /// List all stored analyses, most recent first
@@ -1839,7 +1852,10 @@ impl MiroFishEngine {
             .as_secs();
 
         // 7. Auto-record this prediction for future calibration
-        let prediction_id = format!("pred_{}", now);
+        // A whole-second timestamp alone can collide when this is called more
+        // than once per second; append a UUID so `record_outcome`'s id lookup
+        // never attaches an outcome to the wrong prediction.
+        let prediction_id = format!("pred_{}_{}", now, uuid::Uuid::new_v4());
         self.store.record_prediction(PredictionRecord {
             id: prediction_id,
             predicted_at: now,
@@ -3103,14 +3119,13 @@ CONFIDENCE: 0.55";
         assert!((new_confidence - 0.55).abs() < 0.01);
     }
 
-    // ── Test LlmBackend trait object creation ────────────────────────────
-
-    #[test]
-    fn test_llm_backend_trait_object_size() {
-        // Verify that Box<dyn LlmBackend> can be stored (compile-time check)
-        fn _takes_backend(_b: Box<dyn LlmBackend>) {}
-        // This test just verifies the trait is object-safe
-    }
+    // ── Compile-time check: LlmBackend must be object-safe ────────────────
+    // Not a #[test]: the property it checks (Box<dyn LlmBackend> is
+    // constructible) is verified entirely at compile time by this function's
+    // signature, so a #[test] wrapper here would assert nothing at runtime
+    // and could never fail; a broken invariant instead fails the crate build.
+    #[allow(dead_code)]
+    fn _assert_llm_backend_is_object_safe(_b: Box<dyn LlmBackend>) {}
 
     // ── Test store filters ───────────────────────────────────────────────
 

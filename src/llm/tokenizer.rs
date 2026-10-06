@@ -37,7 +37,11 @@ impl TokenEncoder {
         tokens
     }
 
-    /// Decode token IDs to text
+    /// Render token IDs as a space-separated string.
+    ///
+    /// This placeholder encoder hashes words and stores no reverse
+    /// vocabulary, so this cannot reconstruct the original text. A reversible
+    /// decoder requires a real tokenizer vocabulary.
     pub fn decode(&self, tokens: &[usize]) -> String {
         // Placeholder: just join token IDs
         tokens

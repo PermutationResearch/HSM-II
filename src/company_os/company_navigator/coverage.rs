@@ -114,6 +114,7 @@ async fn connector_rows(pool: &PgPool, company_id: Uuid) -> Result<Vec<Value>, A
                 "last_failure_at": row.get::<Option<String>, _>("last_failure_at"),
                 "last_error": row.get::<Option<String>, _>("last_error"),
                 "freshness": freshness(last_success.is_some(), failing, age, FRESH_CONNECTOR_SECONDS),
+                "failed_after_success": failed_after_success,
             })
         })
         .collect())
@@ -254,6 +255,36 @@ pub(crate) async fn gap_rows(
         .collect())
 }
 
+/// True count of distinct open capability gaps, independent of the `LIMIT`
+/// applied by `gap_rows` for its top-N listing.
+async fn gap_count(pool: &PgPool, company_id: Uuid) -> Result<i64, ApiError> {
+    let row = sqlx::query(
+        r#"SELECT count(*)::bigint AS open_count FROM (
+             SELECT g.subject_id
+             FROM governance_events g
+             WHERE g.company_id=$1 AND g.action=$2 AND g.subject_type=$3
+               AND NOT EXISTS (
+                 SELECT 1 FROM governance_events d
+                 WHERE d.company_id=$1 AND d.action='outcome_radar_decision'
+                   AND d.subject_type='outcome_radar'
+                   AND d.subject_id = 'gap:' || (
+                     SELECT f.id::text FROM governance_events f
+                     WHERE f.company_id=$1 AND f.action=$2 AND f.subject_type=$3
+                       AND f.subject_id=g.subject_id
+                     ORDER BY f.created_at, f.id LIMIT 1)
+               )
+             GROUP BY g.subject_id
+           ) open_gaps"#,
+    )
+    .bind(company_id)
+    .bind(lifecycle::RECEIPT_GAP)
+    .bind(lifecycle::SUBJECT_GAP)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| db("navigator coverage gap count", error))?;
+    Ok(row.get::<i64, _>("open_count"))
+}
+
 pub(crate) async fn coverage_map(pool: &PgPool, company_id: Uuid) -> Result<Value, ApiError> {
     let safe_mode = super::safe_mode_enabled(pool, company_id).await?;
     let domains = domain_rows(pool, company_id).await?;
@@ -261,6 +292,7 @@ pub(crate) async fn coverage_map(pool: &PgPool, company_id: Uuid) -> Result<Valu
     let sources = source_rows(pool, company_id).await?;
     let mail = mail_summary(pool, company_id).await?;
     let gaps = gap_rows(pool, company_id, 10).await?;
+    let open_gap_count = gap_count(pool, company_id).await?;
 
     let mut cannot_perform = Vec::new();
     if safe_mode {
@@ -274,12 +306,20 @@ pub(crate) async fn coverage_map(pool: &PgPool, company_id: Uuid) -> Result<Valu
         .iter()
         .filter(|c| matches!(c["freshness"].as_str(), Some("failing") | Some("never")))
     {
+        let last_error = connector["last_error"].as_str().unwrap_or("no error recorded");
+        let why = match connector["freshness"].as_str() {
+            Some("never") => "the connector has never synchronized successfully".to_string(),
+            _ if connector["last_success_at"].is_null() => format!(
+                "the connector has never synchronized successfully; last error: {last_error}"
+            ),
+            _ if connector["failed_after_success"].as_bool().unwrap_or(false) => {
+                format!("last failure is newer than the last success: {last_error}")
+            }
+            _ => format!("the connector is reporting an error: {last_error}"),
+        };
         cannot_perform.push(json!({
             "what": format!("work depending on connector `{}`", connector["connector_key"].as_str().unwrap_or("?")),
-            "why": match connector["freshness"].as_str() {
-                Some("never") => "the connector has never synchronized successfully".to_string(),
-                _ => format!("last failure is newer than the last success: {}", connector["last_error"].as_str().unwrap_or("no error recorded")),
-            },
+            "why": why,
             "remedy": "repair the connector; Outcome Radar carries this as a proposal",
         }));
     }
@@ -322,7 +362,7 @@ pub(crate) async fn coverage_map(pool: &PgPool, company_id: Uuid) -> Result<Valu
         "business_sources": sources,
         "mail": mail,
         "capability_gaps": {
-            "open": gaps.len(),
+            "open": open_gap_count,
             "top": gaps,
         },
         "cannot_perform": cannot_perform,

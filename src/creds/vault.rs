@@ -233,16 +233,21 @@ impl Vault {
 
     /// Bulk import credentials.
     ///
-    /// - `is_backup`: always sets `created_at` to now and regenerates the ID.
-    /// - `redact_source`: callers should handle file redaction themselves after
-    ///   this returns — this flag is recorded in the stats for audit purposes.
+    /// - `is_backup`: for a name that already exists, regenerates the ID
+    ///   (to avoid colliding with the backup source's ID) but leaves the
+    ///   existing entry's `created_at` untouched; only a newly inserted
+    ///   entry gets `created_at` set to now.
+    /// - `redact_source`: not acted on here — this function only stores the
+    ///   credentials. The caller is solely responsible for redacting the
+    ///   source file after this returns; no record of that intent is kept
+    ///   in `ImportStats`.
     pub fn import(
         &self,
         entries: Vec<ImportEntry>,
         is_backup: bool,
         redact_source: bool,
     ) -> Result<ImportStats> {
-        let _ = redact_source; // callers act on this; we just track the intent
+        let _ = redact_source; // caller acts on this; not tracked here
         let mut stats = ImportStats::default();
         let now = Utc::now().to_rfc3339();
 

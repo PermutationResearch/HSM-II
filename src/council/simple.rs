@@ -189,16 +189,13 @@ impl SimpleCouncil {
 
     fn tally_votes(&self) -> (Decision, f64) {
         let mut approve_weight = 0.0;
-        let mut _reject_weight = 0.0;
         let mut total_weight = 0.0;
 
         for vote in &self.votes {
             let weight = finite_weight_or(vote.weight, 0.0);
             total_weight += weight;
-            match vote.value {
-                VoteValue::Approve => approve_weight += weight,
-                VoteValue::Reject => _reject_weight += weight,
-                VoteValue::Abstain => {}
+            if matches!(vote.value, VoteValue::Approve) {
+                approve_weight += weight;
             }
         }
 

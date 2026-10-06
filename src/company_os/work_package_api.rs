@@ -2836,10 +2836,19 @@ async fn register_signing_key_route(
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": format!("unusable key material: {what}") })),
         ),
-        super::event_signatures::SignatureError::Db(db) => (
-            StatusCode::CONFLICT,
-            Json(json!({ "error": format!("signing key rejected: {db}") })),
-        ),
+        super::event_signatures::SignatureError::Db(db) => {
+            if db
+                .as_database_error()
+                .is_some_and(|d| d.is_unique_violation())
+            {
+                (
+                    StatusCode::CONFLICT,
+                    Json(json!({ "error": "signing key rejected: already registered" })),
+                )
+            } else {
+                db_err("work_package_api.signing_key.register", db)
+            }
+        }
         other => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": other.to_string() })),
@@ -3045,7 +3054,10 @@ async fn revoke_principal_token(
         &mut tx,
         company_id,
         &actor,
-        "work_packages:principal_tokens",
+        // Match the scope actually enforced by lock_mutation_authority_tx
+        // above (SCOPE_POLICY): a scope outside known_scopes() can never have
+        // a real delegation, which permanently degenerates this field.
+        SCOPE_POLICY,
         auth_ref(&auth),
     )
     .await
@@ -3138,7 +3150,10 @@ async fn rotate_principal_token(
         &mut tx,
         company_id,
         &actor,
-        "work_packages:principal_tokens",
+        // Match the scope actually enforced by lock_mutation_authority_tx
+        // above (SCOPE_POLICY): a scope outside known_scopes() can never have
+        // a real delegation, which permanently degenerates this field.
+        SCOPE_POLICY,
         auth_ref(&auth),
     )
     .await
@@ -7710,6 +7725,7 @@ mod org_chart_authority_tests {
 
         let mut parent = d2;
         let mut below = builder;
+        let mut below_name = "builder".to_string();
         let mut depth: i16 = 3;
         let mut last_ok = None;
         while depth <= 5 {
@@ -7732,7 +7748,7 @@ mod org_chart_authority_tests {
             let issued = grant(
                 &pool,
                 company_id,
-                (if depth == 3 { "builder" } else { "deeper" }, below),
+                (below_name.as_str(), below),
                 (name.as_str(), id),
                 SCOPE_TASKS,
                 8 - i64::from(depth),
@@ -7747,6 +7763,7 @@ mod org_chart_authority_tests {
                 last_ok = Some(issued);
                 parent = issued;
                 below = id;
+                below_name = name;
             } else {
                 assert!(issued.is_err(), "depth 5 must be refused");
             }

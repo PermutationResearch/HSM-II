@@ -130,7 +130,13 @@ pub fn parse_expression_body(body: &str) -> Result<(ExpressionFrontMatter, Strin
         .find("\n---\n")
         .ok_or_else(|| fail("expression_pack_frontmatter_invalid"))?;
     let yaml = &rest[..end];
-    let markdown = &rest[end + 6..];
+    // `end` is the byte offset where the ASCII delimiter "\n---\n" (5 bytes)
+    // begins; the markdown body starts right after it, at `end + 5`. That
+    // offset always lands on a char boundary because the delimiter is pure
+    // ASCII, so this cannot panic even when the first markdown character is
+    // multi-byte UTF-8 (unlike `end + 6`, which used to both drop the
+    // markdown's first byte and land mid-character on such input).
+    let markdown = &rest[end + 5..];
     let parsed: ExpressionFrontMatter =
         serde_yaml::from_str(yaml).map_err(|_| fail("expression_pack_frontmatter_invalid"))?;
     if !valid_bounded_text(&parsed.name, 128) || !valid_bounded_text(&parsed.description, 512) {
@@ -380,7 +386,23 @@ async fn resolve_task_pack(
     .await
     .map_err(|error| db_err("load task expression binding", error))?
     .ok_or_else(|| error_response("expression_pack_not_found".into()))?;
-    http_ops::require_company_read_principal(pool, task.0, headers).await?;
+    // The task is looked up by bare id, across every company, before we know
+    // which company's read principal to require. If an authorization failure
+    // here were returned as-is (401/403), a caller with no valid token could
+    // tell a task id apart from one that doesn't exist anywhere by the status
+    // code alone — a company-boundary existence oracle. Fold that case into
+    // the same not-found response used above; let a genuine server error
+    // (never 401/403) surface unchanged.
+    if let Err((status, body)) =
+        http_ops::require_company_read_principal(pool, task.0, headers).await
+    {
+        return Err(match status {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                error_response("expression_pack_not_found".into())
+            }
+            _ => (status, body),
+        });
+    }
     let reference = select_expression_ref(task.1 .0.as_array().map(Vec::as_slice).unwrap_or(&[]))
         .map_err(error_response)?;
     let slug = reference.trim_start_matches("expression:");
@@ -546,10 +568,42 @@ mod tests {
         let body = body("private", "internal_approved", "reports");
         let (_, markdown) = parse_expression_body(&body).unwrap();
         assert_eq!(markdown, "hello\n");
+        // Hashing one literal against itself could not fail regardless of
+        // what `projection_digest` actually does. Check the two properties
+        // the test name promises instead: re-parsing the same body
+        // independently yields the same digest, and a different body does
+        // not collide onto it.
+        let (_, markdown_again) = parse_expression_body(&body).unwrap();
         assert_eq!(
             projection_digest(&json!({"body": markdown})),
-            projection_digest(&json!({"body": markdown}))
+            projection_digest(&json!({"body": markdown_again})),
+            "re-parsing the same body must project to the same digest"
         );
+        assert_ne!(
+            projection_digest(&json!({"body": markdown_again})),
+            projection_digest(&json!({"body": "a different body\n"})),
+            "a different body must not collide onto the same digest"
+        );
+    }
+
+    #[test]
+    fn markdown_starting_with_multibyte_utf8_is_not_truncated_or_panicking() {
+        // "世" is a 3-byte UTF-8 character: the buggy `end + 6` offset used
+        // to land one byte inside it (not a char boundary) and panic.
+        let body =
+            body("private", "internal_approved", "reports").replace("hello\n", "世界hello\n");
+        let (_, markdown) = parse_expression_body(&body).unwrap();
+        assert_eq!(markdown, "世界hello\n");
+    }
+
+    #[test]
+    fn markdown_immediately_following_the_delimiter_is_empty_not_panicking() {
+        // The buggy `end + 6` offset was one past the end of `rest` when the
+        // body ended right after the closing "---\n", which panics on an
+        // out-of-bounds slice.
+        let body = body("private", "internal_approved", "reports").replace("hello\n", "");
+        let (_, markdown) = parse_expression_body(&body).unwrap();
+        assert_eq!(markdown, "");
     }
 
     #[test]

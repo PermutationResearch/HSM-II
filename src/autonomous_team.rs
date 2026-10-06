@@ -45,6 +45,46 @@ fn finite_unit(value: f64, fallback: f64) -> f64 {
     }
 }
 
+/// True if `needle` appears in `haystack` bounded by non-alphanumeric
+/// characters (or string edges) on both sides.
+///
+/// Plain `str::contains` treats keywords/anti-context words as raw
+/// substrings, so a short token like "ui", "ip", "pr" or "api" spuriously
+/// matches inside unrelated words ("build", "ship", "process", "capital").
+/// This bounds the match to whole-word occurrences (multi-word phrases like
+/// "pull request" still match because the space around each word is itself
+/// a non-alphanumeric boundary).
+fn contains_word_boundary(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(needle) {
+        let match_start = start + pos;
+        let match_end = match_start + needle.len();
+        let before_ok = haystack[..match_start]
+            .chars()
+            .next_back()
+            .map(|c| !c.is_alphanumeric())
+            .unwrap_or(true);
+        let after_ok = haystack[match_end..]
+            .chars()
+            .next()
+            .map(|c| !c.is_alphanumeric())
+            .unwrap_or(true);
+        if before_ok && after_ok {
+            return true;
+        }
+        // needle is always ASCII (keywords/anti-context words), so stepping
+        // one byte past the match start stays on a char boundary.
+        start = match_start + 1;
+        if start >= haystack.len() {
+            break;
+        }
+    }
+    false
+}
+
 fn safe_file_segment(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(80));
     for ch in raw.chars().take(80) {
@@ -74,7 +114,31 @@ fn read_json_file_capped(path: &Path) -> anyhow::Result<String> {
             path.display()
         );
     }
-    Ok(std::fs::read_to_string(path)?)
+    // symlink_metadata above is check-then-open; a symlink or a larger file
+    // swapped in at `path` after that check and before the open below would
+    // defeat both the symlink refusal and the size cap, so also refuse to
+    // follow a symlink at the open syscall itself and bound the read off the
+    // already-open handle instead of trusting the stat above.
+    use std::io::Read;
+    let mut open_options = std::fs::OpenOptions::new();
+    open_options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = open_options.open(path)?;
+    let mut buf = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_AUTONOMOUS_TEAM_JSON_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if buf.len() as u64 > MAX_AUTONOMOUS_TEAM_JSON_BYTES {
+        anyhow::bail!(
+            "state file exceeds {} bytes: {}",
+            MAX_AUTONOMOUS_TEAM_JSON_BYTES,
+            path.display()
+        );
+    }
+    Ok(String::from_utf8(buf)?)
 }
 
 async fn read_json_file_capped_async(path: &Path) -> anyhow::Result<String> {
@@ -89,7 +153,29 @@ async fn read_json_file_capped_async(path: &Path) -> anyhow::Result<String> {
             path.display()
         );
     }
-    Ok(tokio::fs::read_to_string(path).await?)
+    // symlink_metadata above is check-then-open; a symlink or a larger file
+    // swapped in at `path` after that check and before the open below would
+    // defeat both the symlink refusal and the size cap, so also refuse to
+    // follow a symlink at the open syscall itself and bound the read off the
+    // already-open handle instead of trusting the stat above.
+    use tokio::io::AsyncReadExt;
+    let mut open_options = tokio::fs::OpenOptions::new();
+    open_options.read(true);
+    #[cfg(unix)]
+    open_options.custom_flags(libc::O_NOFOLLOW);
+    let file = open_options.open(path).await?;
+    let mut buf = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_AUTONOMOUS_TEAM_JSON_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)
+        .await?;
+    if buf.len() as u64 > MAX_AUTONOMOUS_TEAM_JSON_BYTES {
+        anyhow::bail!(
+            "state file exceeds {} bytes: {}",
+            MAX_AUTONOMOUS_TEAM_JSON_BYTES,
+            path.display()
+        );
+    }
+    Ok(String::from_utf8(buf)?)
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -526,9 +612,12 @@ impl TeamMember {
 
     /// Calculate bid score for a task description (backward-compatible).
     ///
-    /// Delegates to `bid_with_context(desc, None)` which produces identical
-    /// weights when no DreamAdvisor is present: the dream_signal and
-    /// intent_modifier slots are redistributed to keyword_score.
+    /// Delegates to `bid_with_context(desc, None)`. The weights are NOT
+    /// identical to the advisor-present case: the dream_signal and
+    /// intent_modifier slots are redistributed to keyword_score, but the
+    /// cold-start branch also raises proactivity and domain weights
+    /// (0.15→0.20 each) and the per-keyword-hit score (0.25→0.4), giving a
+    /// different bid spread. See the weight table on `bid_with_context`.
     pub fn bid(&self, task_description: &str) -> f64 {
         self.bid_with_context(task_description, None)
     }
@@ -559,12 +648,16 @@ impl TeamMember {
             .activation_keywords()
             .iter()
             .filter(|kw| {
-                if !lower.contains(**kw) {
+                if !contains_word_boundary(&lower, **kw) {
                     return false;
                 }
                 // Check if any exclusion rule cancels this keyword
                 for (excl_kw, anti_ctx) in exclusions {
-                    if *excl_kw == **kw && anti_ctx.iter().any(|ctx| lower.contains(ctx)) {
+                    if *excl_kw == **kw
+                        && anti_ctx
+                            .iter()
+                            .any(|ctx| contains_word_boundary(&lower, *ctx))
+                    {
                         return false; // Keyword suppressed by context
                     }
                 }
@@ -582,6 +675,10 @@ impl TeamMember {
         let proactivity = self.role.default_proactivity();
 
         // ── Domain history bonus ─────────────────────────────────────
+        // NOTE: this is the member's overall track record averaged across
+        // ALL recorded domains, not filtered to a domain matching this
+        // task's description. A single strong domain therefore contributes
+        // to the bid for every task, not just tasks in that domain.
         let domain_bonus = self
             .domain_history
             .values()
@@ -1052,7 +1149,19 @@ pub struct BrandContext {
     pub values: Vec<String>,
     /// Competitive differentiators.
     pub differentiators: Vec<String>,
+    /// Set when `load()` found an existing `brand_context.json` but could
+    /// not read or parse it (as opposed to no file being present at all).
+    /// Guards `save()` so a transient read/parse failure can never silently
+    /// overwrite the tenant's real brand file with placeholder defaults.
+    #[serde(skip)]
+    pub load_degraded: bool,
 }
+
+/// Placeholder positioning text used before a tenant configures their real
+/// brand context. `to_system_prompt_section()` checks for this literal so
+/// it never presents an unconfigured placeholder to agents as real brand
+/// data.
+const PLACEHOLDER_POSITIONING: &str = "AI-powered solution for [target market]";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AudienceSegment {
@@ -1081,7 +1190,7 @@ impl Default for BrandContext {
     fn default() -> Self {
         Self {
             name: "MyProduct".to_string(),
-            positioning: "AI-powered solution for [target market]".to_string(),
+            positioning: PLACEHOLDER_POSITIONING.to_string(),
             audiences: vec![AudienceSegment {
                 name: "Technical Founders".to_string(),
                 description: "Startup founders with engineering backgrounds".to_string(),
@@ -1127,26 +1236,52 @@ impl Default for BrandContext {
                 "Measure everything".to_string(),
             ],
             differentiators: vec![],
+            load_degraded: false,
         }
     }
 }
 
 impl BrandContext {
     /// Load from disk or return default.
+    ///
+    /// A read or parse failure on an *existing* file is treated differently
+    /// from "no file yet": the returned placeholder is marked
+    /// `load_degraded` so `save()` refuses to write it back over the real
+    /// (but currently unreadable) file.
     pub fn load(home: &Path) -> Self {
         let path = home.join("brand_context.json");
         if path.exists() {
-            if let Ok(data) = read_json_file_capped(&path) {
-                if let Ok(ctx) = serde_json::from_str(&data) {
-                    return ctx;
+            match read_json_file_capped(&path) {
+                Ok(data) => match serde_json::from_str::<Self>(&data) {
+                    Ok(ctx) => return ctx,
+                    Err(err) => {
+                        eprintln!(
+                            "warning: brand_context.json at {} is invalid JSON ({err}); using in-memory placeholder defaults without touching the file",
+                            path.display()
+                        );
+                    }
+                },
+                Err(err) => {
+                    eprintln!(
+                        "warning: failed to read brand_context.json at {} ({err}); using in-memory placeholder defaults without touching the file",
+                        path.display()
+                    );
                 }
             }
+            let mut fallback = Self::default();
+            fallback.load_degraded = true;
+            return fallback;
         }
         Self::default()
     }
 
     /// Persist to disk.
     pub fn save(&self, home: &Path) -> anyhow::Result<()> {
+        if self.load_degraded {
+            anyhow::bail!(
+                "refusing to save brand context: the on-disk brand_context.json failed to load, and saving now would overwrite it with placeholder defaults"
+            );
+        }
         let path = home.join("brand_context.json");
         let json = serde_json::to_string_pretty(self)?;
         std::fs::write(path, json)?;
@@ -1156,7 +1291,13 @@ impl BrandContext {
     /// Inject brand context into a system prompt.
     pub fn to_system_prompt_section(&self) -> String {
         let mut s = format!("## Brand: {}\n", self.name);
-        s.push_str(&format!("Positioning: {}\n\n", self.positioning));
+        if self.positioning == PLACEHOLDER_POSITIONING {
+            s.push_str(
+                "Positioning: (not yet configured — this is a placeholder, not the tenant's real brand)\n\n",
+            );
+        } else {
+            s.push_str(&format!("Positioning: {}\n\n", self.positioning));
+        }
 
         s.push_str(&format!("Voice: {}\n", self.voice.tone));
         for rule in &self.voice.writing_rules {
@@ -1320,22 +1461,23 @@ pub enum SignalType {
 /// Writes content to `~/.hsmii/channels/<name>/` and reads metrics from JSON.
 pub struct LocalFileConnector {
     channel_name: String,
-    /// Retained for connector identity / future API headers.
-    #[allow(dead_code)]
-    channel_type: ChannelType,
     base_dir: PathBuf,
 }
 
 impl LocalFileConnector {
-    pub fn new(channel_type: ChannelType, home: &Path) -> Self {
+    pub fn new(channel_type: ChannelType, home: &Path) -> anyhow::Result<Self> {
         let channel_name = format!("{}", channel_type).to_lowercase().replace('/', "_");
         let base_dir = home.join("channels").join(&channel_name);
-        std::fs::create_dir_all(&base_dir).ok();
-        Self {
+        std::fs::create_dir_all(&base_dir).map_err(|e| {
+            anyhow::anyhow!(
+                "failed to create channel directory {}: {e}",
+                base_dir.display()
+            )
+        })?;
+        Ok(Self {
             channel_name,
-            channel_type,
             base_dir,
-        }
+        })
     }
 }
 
@@ -1362,6 +1504,9 @@ impl ChannelConnector for LocalFileConnector {
         })
     }
 
+    /// Local dev/test connector: `lookback_hours` is accepted for trait
+    /// compatibility but ignored — this always returns the full contents of
+    /// `metrics.json` regardless of how much history is requested.
     async fn fetch_metrics(&self, _lookback_hours: u64) -> anyhow::Result<Vec<ContentMetric>> {
         let metrics_path = self.base_dir.join("metrics.json");
         if metrics_path.exists() {
@@ -1373,6 +1518,9 @@ impl ChannelConnector for LocalFileConnector {
         }
     }
 
+    /// Local dev/test connector: `lookback_hours` is accepted for trait
+    /// compatibility but ignored — this always returns the full contents of
+    /// `activity.json` regardless of how much history is requested.
     async fn read_activity(&self, _lookback_hours: u64) -> anyhow::Result<Vec<CommunitySignal>> {
         let activity_path = self.base_dir.join("activity.json");
         if activity_path.exists() {
@@ -1422,6 +1570,12 @@ pub struct CampaignSnapshot {
     pub total_engagements: u64,
     pub total_conversions: u64,
     pub avg_sentiment: f64,
+    /// Spend attributed to this campaign. No cost-ingestion path exists yet
+    /// in this codebase, so `campaign_snapshot()` always sets this to 0.0 —
+    /// `cac()` derived from it is NOT a real cost-per-acquisition number.
+    /// team_api.rs serves this field directly from a GET handler; wiring in
+    /// real spend (or marking it explicitly unavailable on the wire) needs
+    /// a schema/API decision made together with that caller.
     pub cost_usd: f64,
 }
 
@@ -1455,27 +1609,65 @@ pub struct CampaignStore {
     pub content_metrics: Vec<ContentMetric>,
     #[serde(skip)]
     pub path: Option<PathBuf>,
+    /// Set when `load()` found an existing `campaigns.json` but could not
+    /// read or parse it (as opposed to no file being present at all).
+    /// Guards `save()` so a transient read/parse failure can never silently
+    /// wipe the tenant's real campaign data with an empty store.
+    #[serde(skip)]
+    pub load_degraded: bool,
 }
 
 impl CampaignStore {
+    /// Load from disk or start a fresh store.
+    ///
+    /// A read or parse failure on an *existing* file is treated differently
+    /// from "no file yet": the returned empty store is marked
+    /// `load_degraded` so `save()` refuses to write it back over the real
+    /// (but currently unreadable) file.
     pub fn load(home: &Path) -> Self {
         let path = home.join("campaigns.json");
         if path.exists() {
-            if let Ok(data) = read_json_file_capped(&path) {
-                if let Ok(mut store) = serde_json::from_str::<CampaignStore>(&data) {
-                    store.path = Some(path);
-                    return store;
+            match read_json_file_capped(&path) {
+                Ok(data) => match serde_json::from_str::<CampaignStore>(&data) {
+                    Ok(mut store) => {
+                        store.path = Some(path);
+                        return store;
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "warning: campaigns.json at {} is invalid JSON ({err}); refusing to overwrite it until repaired",
+                            path.display()
+                        );
+                    }
+                },
+                Err(err) => {
+                    eprintln!(
+                        "warning: failed to read campaigns.json at {} ({err}); refusing to overwrite it until repaired",
+                        path.display()
+                    );
                 }
             }
+            return Self {
+                campaigns: Vec::new(),
+                content_metrics: Vec::new(),
+                path: Some(path),
+                load_degraded: true,
+            };
         }
         Self {
             campaigns: Vec::new(),
             content_metrics: Vec::new(),
             path: Some(path),
+            load_degraded: false,
         }
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
+        if self.load_degraded {
+            anyhow::bail!(
+                "refusing to save campaign store: campaigns.json failed to load on startup, and saving now would overwrite real data with an empty store"
+            );
+        }
         if let Some(path) = &self.path {
             let json = serde_json::to_string_pretty(self)?;
             std::fs::write(path, json)?;
@@ -1566,9 +1758,25 @@ impl CampaignStore {
                 continue;
             };
 
-            // CTR trend
+            // CTR trend. An unchanged CTR is neutral (valence 0.0), not a
+            // decline — routing an exact-zero delta into the negative
+            // branch would feed a false "this got worse" signal to the
+            // dream advisor for campaigns that simply had no new data.
             let ctr_delta = last.ctr() - first.ctr();
-            let valence = if ctr_delta > 0.0 { 1.0 } else { -1.0 };
+            let valence = if ctr_delta > 0.0 {
+                1.0
+            } else if ctr_delta < 0.0 {
+                -1.0
+            } else {
+                0.0
+            };
+            let trend_arrow = if ctr_delta > 0.0 {
+                "↑"
+            } else if ctr_delta < 0.0 {
+                "↓"
+            } else {
+                "→"
+            };
 
             let channel_str = campaign
                 .channels
@@ -1585,7 +1793,7 @@ impl CampaignStore {
                     channel_str,
                     first.ctr() * 100.0,
                     last.ctr() * 100.0,
-                    if ctr_delta > 0.0 { "↑" } else { "↓" },
+                    trend_arrow,
                     last.total_conversions,
                 ),
                 valence,
@@ -1616,8 +1824,12 @@ impl CampaignStore {
             ));
         }
 
-        // Worst-performing content — negative signal
-        for m in by_engagement.iter().rev().take(3) {
+        // Worst-performing content — negative signal. Skip whatever the
+        // top-5 loop above already emitted so a short list (< 8 items)
+        // never emits the same content as both a positive and a negative
+        // pattern.
+        let top_n = by_engagement.len().min(5);
+        for m in by_engagement.iter().skip(top_n).rev().take(3) {
             if m.engagement_rate() < 0.01 {
                 patterns.push((
                     format!("content:low_engagement:{}", m.channel),
@@ -1752,14 +1964,22 @@ impl TeamOrchestrator {
             Some(&self.dream_advisor)
         };
 
+        // Compute each candidate's bid exactly once up front. bid_with_context
+        // mixes in fresh random noise on every call, so recomputing it inside
+        // the max_by comparator (as before) makes the comparator
+        // inconsistent between calls and the "winner" is not the argmax of
+        // any single set of bids.
         self.members
             .iter()
             .filter(|m| m.status == MemberStatus::Active || m.status == MemberStatus::Idle)
-            .max_by(|a, b| {
-                finite_unit(a.bid_with_context(task_description, advisor), 0.0).total_cmp(
-                    &finite_unit(b.bid_with_context(task_description, advisor), 0.0),
+            .map(|m| {
+                (
+                    m,
+                    finite_unit(m.bid_with_context(task_description, advisor), 0.0),
                 )
             })
+            .max_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(m, _)| m)
     }
 
     /// Build a composite system prompt for a team member that includes
@@ -1877,7 +2097,7 @@ impl TeamOrchestrator {
     }
 
     /// Create a channel connector for development/testing.
-    pub fn local_connector(&self, channel: ChannelType) -> LocalFileConnector {
+    pub fn local_connector(&self, channel: ChannelType) -> anyhow::Result<LocalFileConnector> {
         LocalFileConnector::new(channel, &self.home)
     }
 }
@@ -2093,6 +2313,7 @@ mod tests {
             campaigns: Vec::new(),
             content_metrics: Vec::new(),
             path: None,
+            load_degraded: false,
         };
         let campaign = store.create_campaign(
             "Launch v2",
@@ -2110,6 +2331,7 @@ mod tests {
             campaigns: Vec::new(),
             content_metrics: Vec::new(),
             path: None,
+            load_degraded: false,
         };
         let campaign = store.create_campaign("Test", "Goal", vec![ChannelType::Blog]);
         let campaign_id = campaign.id.clone();
@@ -2152,6 +2374,7 @@ mod tests {
             campaigns: Vec::new(),
             content_metrics: Vec::new(),
             path: None,
+            load_degraded: false,
         };
 
         // Create campaign with snapshots showing improvement
@@ -2199,6 +2422,7 @@ mod tests {
             campaigns: Vec::new(),
             content_metrics: Vec::new(),
             path: None,
+            load_degraded: false,
         };
 
         store.record_metric(ContentMetric {
@@ -2331,7 +2555,7 @@ mod tests {
         let dir = std::env::temp_dir().join("hsmii_test_connector");
         std::fs::create_dir_all(&dir).ok();
 
-        let connector = LocalFileConnector::new(ChannelType::Reddit, &dir);
+        let connector = LocalFileConnector::new(ChannelType::Reddit, &dir).unwrap();
         assert_eq!(connector.name(), "reddit");
         assert!(connector.base_dir.exists());
 
@@ -2343,7 +2567,7 @@ mod tests {
         let dir = std::env::temp_dir().join("hsmii_test_publish");
         std::fs::create_dir_all(&dir).ok();
 
-        let connector = LocalFileConnector::new(ChannelType::Blog, &dir);
+        let connector = LocalFileConnector::new(ChannelType::Blog, &dir).unwrap();
         let content = ContentPiece {
             id: "test_post".to_string(),
             title: Some("Test Article".to_string()),
@@ -2500,6 +2724,7 @@ mod tests {
                 measured_at: 0,
             }],
             path: None,
+            load_degraded: false,
         };
 
         let snapshot = store.campaign_snapshot("c1").unwrap();
@@ -2521,7 +2746,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hsmii_test_publish_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).ok();
 
-        let connector = LocalFileConnector::new(ChannelType::Blog, &dir);
+        let connector = LocalFileConnector::new(ChannelType::Blog, &dir).unwrap();
         let content = ContentPiece {
             id: "../escape/post".to_string(),
             title: Some("Test Article".to_string()),
@@ -2543,7 +2768,7 @@ mod tests {
     #[tokio::test]
     async fn test_local_connector_rejects_oversized_metrics_file() {
         let dir = std::env::temp_dir().join(format!("hsmii_test_metrics_{}", uuid::Uuid::new_v4()));
-        let connector = LocalFileConnector::new(ChannelType::Blog, &dir);
+        let connector = LocalFileConnector::new(ChannelType::Blog, &dir).unwrap();
         let metrics_path = connector.base_dir.join("metrics.json");
         tokio::fs::write(
             &metrics_path,

@@ -62,8 +62,8 @@ impl Agent {
 
     /// Calculate Thermodynamic Wage Metric: JW = E × η × W
     ///
-    /// E = energy expenditure = growth × learning_rate × task_complexity
-    /// η = efficiency factor = harmony × coherence_alignment  
+    /// E = energy expenditure = growth × learning_rate
+    /// η = efficiency factor = harmony × coherence_alignment
     /// W = work output = curiosity × transcendence × network_amplification
     ///
     /// Returns JW score in range [0, 1] suitable for:
@@ -161,7 +161,9 @@ impl Agent {
     /// - Explorer: values vertex coverage, cross-domain diversity, novelty
     pub fn bid_association(&self, associations: &[EmergentAssociation]) -> f64 {
         if associations.is_empty() {
-            return 0.5 * self.bid_bias; // neutral bid for no associations
+            // Neutral bid for no associations; clamp like the non-empty path below
+            // (line ~330) since bid_bias can range up to 5.0.
+            return (0.5 * self.bid_bias).clamp(0.0, 1.0);
         }
 
         let score = match self.role {
@@ -291,7 +293,7 @@ impl Agent {
                     for a in associations {
                         types.insert(std::mem::discriminant(&a.association_type));
                     }
-                    types.len() as f64 / 6.0 // 6 possible AssociationType variants
+                    types.len() as f64 / 9.0 // 9 possible AssociationType variants (consensus.rs)
                 };
 
                 (novelty_avg * 0.3

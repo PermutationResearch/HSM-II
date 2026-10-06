@@ -9,18 +9,23 @@ import { ScrollArea } from "@/app/components/ui/scroll-area";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { taskToPcIssue } from "@/app/lib/hsm-api-adapter";
 import type { HsmTaskRow } from "@/app/lib/hsm-api-types";
-import { useCompanyTasks } from "@/app/lib/hsm-queries";
+import { useCompanyAgents, useCompanyTasks } from "@/app/lib/hsm-queries";
+import { ownerMatchesPersona, type RosterAgentRef } from "@/app/lib/task-owner";
 
-function personaMatches(a: string | null | undefined, b: string): boolean {
-  return (a ?? "").trim().toLowerCase() === b.trim().toLowerCase();
-}
-
-/** Tasks owned by this persona or currently checked out to them. */
-export function tasksForAgentPersona(tasks: HsmTaskRow[], agentPersona: string): HsmTaskRow[] {
-  const p = agentPersona.trim().toLowerCase();
-  if (!p) return [];
+/**
+ * Tasks owned by this persona or currently checked out to them. Owners stored
+ * as a roster agent ID (Zeron group tasks) match through `agents`.
+ */
+export function tasksForAgentPersona(
+  tasks: HsmTaskRow[],
+  agentPersona: string,
+  agents: readonly RosterAgentRef[] = [],
+): HsmTaskRow[] {
+  if (!agentPersona.trim()) return [];
   return tasks.filter(
-    (t) => personaMatches(t.owner_persona, p) || personaMatches(t.checked_out_by, p),
+    (t) =>
+      ownerMatchesPersona(t.owner_persona, agentPersona, agents) ||
+      ownerMatchesPersona(t.checked_out_by, agentPersona, agents),
   );
 }
 
@@ -42,11 +47,12 @@ type Props = {
 
 export function AgentWorkspaceTaskHistory({ apiBase, companyId, agentPersonaName, issueKeyPrefix }: Props) {
   const { data: tasks = [], isLoading, error } = useCompanyTasks(apiBase, companyId);
+  const { data: agents = [] } = useCompanyAgents(apiBase, companyId);
 
   const rows = useMemo(() => {
-    const filtered = tasksForAgentPersona(tasks, agentPersonaName);
+    const filtered = tasksForAgentPersona(tasks, agentPersonaName, agents);
     return [...filtered].sort(sortAgentTasks);
-  }, [tasks, agentPersonaName]);
+  }, [tasks, agentPersonaName, agents]);
 
   const prefix = issueKeyPrefix.toUpperCase();
 
@@ -101,8 +107,8 @@ export function AgentWorkspaceTaskHistory({ apiBase, companyId, agentPersonaName
               <tbody>
                 {rows.map((t) => {
                   const pc = taskToPcIssue(t, prefix);
-                  const owner = personaMatches(t.owner_persona, agentPersonaName);
-                  const checkout = personaMatches(t.checked_out_by, agentPersonaName);
+                  const owner = ownerMatchesPersona(t.owner_persona, agentPersonaName, agents);
+                  const checkout = ownerMatchesPersona(t.checked_out_by, agentPersonaName, agents);
                   const run = t.run;
                   return (
                     <tr key={t.id} className="border-b border-admin-border/60 hover:bg-muted/30">

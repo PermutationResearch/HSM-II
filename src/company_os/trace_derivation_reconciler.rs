@@ -347,7 +347,7 @@ async fn record_failure(
            SET attempt_count = attempt_count + 1,
                last_error = $3,
                available_at = now()
-                   + LEAST(300, (1 << LEAST(attempt_count, 8))) * interval '1 second'
+                   + LEAST(300, (1 << LEAST(attempt_count, 9))) * interval '1 second'
            WHERE company_id = $1
              AND trace_id = $2
              AND status = 'pending'"#,

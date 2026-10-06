@@ -19,6 +19,7 @@ use uuid::Uuid;
 use super::{
     register_desktop_adapter, DesktopActionResult, DesktopAdapterHealth,
     DesktopAdapterRegistration, DesktopComputerRequest, DesktopControlAdapter, DesktopObservation,
+    OBSERVATION_MAX_AGE_SECONDS,
 };
 
 const MAX_WIRE_BYTES: usize = 900_000;
@@ -186,7 +187,7 @@ impl LocalDesktopAdapter {
 
     fn validate_observation(&self, observation: &DesktopObservation) -> Result<(), String> {
         let age = Utc::now().signed_duration_since(observation.captured_at);
-        if age.num_seconds() < -2 || age.num_seconds() > 30 {
+        if age.num_seconds() < -2 || age.num_seconds() > OBSERVATION_MAX_AGE_SECONDS {
             return Err("desktop native observation is stale or future-dated".into());
         }
         if serde_json::to_vec(&observation.content)

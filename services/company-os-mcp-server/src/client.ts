@@ -194,10 +194,23 @@ export function resolveConfig(env: Env = process.env): CompanyOsMcpConfig {
   };
 }
 
+/** Credentials a client presents; a reauthorizer returns their replacement. */
+export type ClientCredentials = { bearerToken?: string; principalToken?: string };
+
+/**
+ * Called once when the host rejects the presented credentials with 401. It
+ * returns the session's current credentials (for a CLI session: re-read the
+ * shared credential store, refreshing only if no other process already did),
+ * or undefined when there is nothing newer to try.
+ */
+export type ClientReauthorizer = (rejected: ClientCredentials) => Promise<ClientCredentials | undefined>;
+
 export class CompanyOsMcpClient {
   readonly apiBase: string;
   bearerToken?: string;
   principalToken?: string;
+  reauthorize?: ClientReauthorizer;
+  private reauthorizing?: Promise<boolean>;
   principalCompanyId?: string;
   defaultCompanyId?: string;
   actor: string;
@@ -384,6 +397,34 @@ export class CompanyOsMcpClient {
     if (this.approvalMode === "bound" && method !== "GET") {
       await this.verifyBoundApproval(`${method} ${path}`);
     }
+    return await this.send<T>(method, path, options, false);
+  }
+
+  /** Replace rejected credentials once, shared by every request that saw the same rejection. */
+  private async refreshRejectedCredentials(rejected: ClientCredentials): Promise<boolean> {
+    if (this.bearerToken !== rejected.bearerToken || this.principalToken !== rejected.principalToken) {
+      return true;
+    }
+    if (!this.reauthorize) return false;
+    if (!this.reauthorizing) {
+      const reauthorize = this.reauthorize;
+      this.reauthorizing = (async () => {
+        const next = await reauthorize(rejected);
+        if (!next || (next.bearerToken === rejected.bearerToken && next.principalToken === rejected.principalToken)) {
+          return false;
+        }
+        this.bearerToken = next.bearerToken;
+        this.principalToken = next.principalToken;
+        return true;
+      })().finally(() => {
+        this.reauthorizing = undefined;
+      });
+    }
+    return await this.reauthorizing;
+  }
+
+  private async send<T>(method: string, path: string, options: RequestOptions, retried: boolean): Promise<T> {
+    const presented: ClientCredentials = { bearerToken: this.bearerToken, principalToken: this.principalToken };
     const url = this.url(path, options.query);
     const headers = new Headers({ Accept: "application/json", ...(options.headers ?? {}) });
     headers.delete("x-hsm-principal-token");
@@ -426,6 +467,13 @@ export class CompanyOsMcpClient {
     }
 
     const res = await this.fetchImpl(url, init);
+    if (res.status === 401 && !retried && (presented.bearerToken || presented.principalToken)
+        && await this.refreshRejectedCredentials(presented)) {
+      // The host refuses a revoked credential before acting on the request,
+      // so presenting the session's current credential once more is safe.
+      await res.body?.cancel();
+      return await this.send<T>(method, path, options, true);
+    }
     const contentType = res.headers.get("content-type") ?? "";
     const text = await responseTextLimited(res);
     const parsed = contentType.includes("application/json") ? parseJsonResponse(text) : text;

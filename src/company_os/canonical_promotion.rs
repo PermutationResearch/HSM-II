@@ -146,7 +146,7 @@ impl std::str::FromStr for DocKind {
             "process" | "process_change" | "process-change" => Ok(Self::ProcessChange),
             "ownership" | "ownership_change" | "ownership-change" => Ok(Self::OwnershipChange),
             "self_improvement" | "self-improvement" => Ok(Self::SelfImprovement),
-            _ => Ok(Self::Decision),
+            _ => Err(()),
         }
     }
 }
@@ -253,8 +253,14 @@ fn acquire_promotion_file_lock(repo_root: &StdPath) -> anyhow::Result<PromotionF
                     .and_then(|modified| modified.elapsed().ok())
                     .is_some_and(|age| age > Duration::from_secs(600));
                 if stale {
-                    let _ = std::fs::remove_file(&path);
-                    continue;
+                    // Age alone cannot prove the owner is dead (a git hook or
+                    // subprocess can run longer than this threshold), and a
+                    // check-then-remove/rename can delete a new owner's lock.
+                    // Fail closed and require operator cleanup after checking
+                    // that no promotion process still owns the index.
+                    return Err(anyhow::anyhow!(
+                        "stale canonical promotion git lock detected; verify no promotion is active before removing it"
+                    ));
                 }
                 if started.elapsed() > Duration::from_secs(30) {
                     return Err(anyhow::anyhow!(
@@ -271,8 +277,12 @@ fn acquire_promotion_file_lock(repo_root: &StdPath) -> anyhow::Result<PromotionF
 /// Write a decision doc to `docs/company-os/{kind.subdir()}/` and create a
 /// git commit. Returns the repo-relative path of the file written.
 ///
-/// Idempotent: if the file already exists at that path it is overwritten and
-/// a new commit is created, which preserves the audit trail in git log.
+/// The filename embeds `entry_id` and today's UTC date, so re-promoting the
+/// same entry on a later day writes a new file rather than overwriting the
+/// previous one. Re-promoting the same entry on the same day with identical
+/// content is a no-op commit-wise: the write and `git add` succeed but the
+/// resulting diff is empty, so no new commit is created ("nothing to
+/// commit" is treated as success, not a failure).
 pub fn write_and_commit_decision(
     repo_root: &StdPath,
     input: &WriteDecisionInput<'_>,
@@ -412,11 +422,16 @@ pub fn write_and_commit_decision(
             .output()
             .map_err(|e| anyhow::anyhow!("git commit: {e}"))?;
         if !commit.status.success() {
-            let stderr = String::from_utf8_lossy(&commit.stderr);
-            // "nothing to commit" is not an error for our purposes.
-            if !stderr.contains("nothing to commit") && !stderr.contains("nothing added") {
-                return Err(anyhow::anyhow!("git commit failed: {stderr}"));
-            }
+            // `staged_after` above already proved the index has a pending
+            // diff limited to exactly `rel`, so `git commit --only -- rel`
+            // always has something to commit at this point; there is no
+            // "nothing to commit" case to tolerate here. Treat any failure
+            // as a hard error instead of pattern-matching locale-dependent
+            // git stderr text.
+            return Err(anyhow::anyhow!(
+                "git commit failed: {}",
+                String::from_utf8_lossy(&commit.stderr)
+            ));
         }
 
         Ok(rel_path.clone())
@@ -708,19 +723,28 @@ async fn promote_memory_to_canonical(
 
     let (title, body_text) = canonical_memory_content(&title, &body_text);
     let slug = slugify(&title);
-    let input = WriteDecisionInput {
-        company_id,
-        entry_id,
-        slug: &slug,
-        title: &title,
-        body: &body_text,
-        kind,
-        promoted_by: &actor,
-    };
+    let promoted_by = actor.clone();
+    // write_and_commit_decision is synchronous I/O (file writes, git
+    // subprocesses, and a lock loop that can `thread::sleep` for up to 30s),
+    // so it must not run directly on this async handler's tokio worker
+    // thread.
+    let write_result = tokio::task::spawn_blocking(move || {
+        let input = WriteDecisionInput {
+            company_id,
+            entry_id,
+            slug: &slug,
+            title: &title,
+            body: &body_text,
+            kind,
+            promoted_by: &promoted_by,
+        };
+        write_and_commit_decision(&root, &input)
+    })
+    .await;
 
-    let rel_path = match write_and_commit_decision(&root, &input) {
-        Ok(path) => path,
-        Err(error) => {
+    let rel_path = match write_result {
+        Ok(Ok(path)) => path,
+        Ok(Err(error)) => {
             tracing::error!(
                 target: "hsm.canonical_promotion",
                 entry_id = %entry_id,
@@ -740,6 +764,28 @@ async fn promote_memory_to_canonical(
             return Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": format!("git write failed: {error}") })),
+            ));
+        }
+        Err(join_error) => {
+            tracing::error!(
+                target: "hsm.canonical_promotion",
+                entry_id = %entry_id,
+                error = %join_error,
+                "write_and_commit_decision blocking task panicked"
+            );
+            record_canonical_promotion_failure(
+                pool,
+                company_id,
+                entry_id,
+                promotion_claim,
+                &actor,
+                &governance,
+                &format!("git write task panicked: {join_error}"),
+            )
+            .await?;
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "git write task panicked" })),
             ));
         }
     };
@@ -768,9 +814,47 @@ async fn promote_memory_to_canonical(
     .await
     .map_err(db_err)?;
     if finished.rows_affected() != 1 {
+        // The git commit already landed at `doc_path` (see above), but this
+        // worker no longer owns the durable claim, so it must not stamp the
+        // row. That would otherwise leave a committed canonical document
+        // with no DB stamp and no governance event pointing at it. Record a
+        // high-severity receipt so the orphaned commit is reconcilable
+        // instead of silently disappearing behind a plain 409.
+        tracing::error!(
+            target: "hsm.canonical_promotion",
+            entry_id = %entry_id,
+            company_id = %company_id,
+            doc_path = %doc_path,
+            "canonical promotion claim was superseded after git commit succeeded; doc committed with no DB stamp"
+        );
+        sqlx::query(
+            r#"INSERT INTO governance_events
+               (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+               VALUES ($1, $2, 'canonical_promotion_orphaned_commit', 'company_memory_entry', $3, $4, 'high', 'system')"#,
+        )
+        .bind(company_id)
+        .bind(&actor)
+        .bind(entry_id.to_string())
+        .bind(sqlx::types::Json(with_governance(
+            json!({
+                "doc_path": &doc_path,
+                "kind": kind.label(),
+                "claim_id": promotion_claim,
+                "reason": "claim_superseded_after_git_commit",
+            }),
+            &governance,
+        )))
+        .execute(&mut *finish_tx)
+        .await
+        .map_err(db_err)?;
+        finish_tx.commit().await.map_err(db_err)?;
         return Err((
             StatusCode::CONFLICT,
-            Json(json!({"error":"canonical promotion claim was superseded before finalization"})),
+            Json(json!({
+                "error":"canonical promotion claim was superseded before finalization",
+                "doc_path": doc_path,
+                "hint": "the document was already committed to git but not stamped on the row; reconcile canonical_doc_path or re-run promotion",
+            })),
         ));
     }
 
@@ -871,10 +955,12 @@ async fn record_canonical_promotion_failure(
 async fn list_canonical_promotions(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
 
     let rows: Vec<(Uuid, String, String, Option<String>)> = sqlx::query_as(
         r#"SELECT id, title, canonical_at::text, canonical_doc_path
@@ -1438,12 +1524,16 @@ mod governance_tests {
             State(state),
             Path((company_id, entry_id)),
             headers,
-            // The actor must be the one the presented token resolves to.
-            // `revalidate_mutation_admission_tx` re-derives the principal from
-            // these same headers and refuses a mismatch with 403 — which is what
-            // the middleware guarantees in production, where both sides are built
-            // from one request. A made-up actor here would only be testing the
-            // refusal path, never reaching the git failure this case is about.
+            // The actor credited for this promotion comes from
+            // `resolve_principal_tx`, which derives it from the token in
+            // `headers` — the handler deliberately does not call
+            // `revalidate_mutation_admission_tx` (see the comment above the
+            // handler) and never compares this extension's `actor` field
+            // against the header-derived principal; `admission.require_company`
+            // only checks `company_id`. "owner" is used here because it is
+            // what the token in `headers` actually resolves to, so the test
+            // reaches the git failure below instead of an unrelated
+            // authentication refusal.
             Extension(crate::company_os::http_api::VerifiedMutationAdmission {
                 company_id,
                 actor: "owner".to_string(),
@@ -1518,23 +1608,37 @@ pub async fn try_compound_to_git(
         "si-{}",
         proposal_id.to_string().split('-').next().unwrap_or("fix")
     );
-    let title = format!("Self-improvement patch: {patch_kind}");
-    let body = format!(
-        "## Rationale\n\n{rationale}\n\n## Source\n\nproposal_id: `{proposal_id}`\npatch_kind: `{patch_kind}`\n"
+    // Redact before this rationale becomes a committed git document, exactly
+    // like the HTTP promotion path (`canonical_memory_content`): an
+    // LLM-produced self-improvement rationale can otherwise carry a secret
+    // straight into git history.
+    let (title, body) = canonical_memory_content(
+        &format!("Self-improvement patch: {patch_kind}"),
+        &format!(
+            "## Rationale\n\n{rationale}\n\n## Source\n\nproposal_id: `{proposal_id}`\npatch_kind: `{patch_kind}`\n"
+        ),
     );
 
-    let input = WriteDecisionInput {
-        company_id,
-        entry_id: proposal_id,
-        slug: &slug,
-        title: &title,
-        body: &body,
-        kind: DocKind::SelfImprovement,
-        promoted_by: "self_improvement",
-    };
+    // write_and_commit_decision is synchronous I/O (file writes, git
+    // subprocesses, and a lock loop that can `thread::sleep` for up to 30s);
+    // this async fn is called from async handlers, so it must not run
+    // directly on a tokio worker thread.
+    let write_result = tokio::task::spawn_blocking(move || {
+        let input = WriteDecisionInput {
+            company_id,
+            entry_id: proposal_id,
+            slug: &slug,
+            title: &title,
+            body: &body,
+            kind: DocKind::SelfImprovement,
+            promoted_by: "self_improvement",
+        };
+        write_and_commit_decision(&root, &input)
+    })
+    .await;
 
-    match write_and_commit_decision(&root, &input) {
-        Ok(path) => {
+    match write_result {
+        Ok(Ok(path)) => {
             tracing::info!(
                 target: "hsm.canonical_promotion",
                 proposal_id = %proposal_id,
@@ -1543,7 +1647,7 @@ pub async fn try_compound_to_git(
             );
             // Best-effort: stamp canonical_doc_path on the self_improvement_skills row.
             let doc_path = path.to_string_lossy().to_string();
-            let _ = sqlx::query(
+            if let Err(error) = sqlx::query(
                 r#"UPDATE self_improvement_skills
                    SET canonical_doc_path = $3, updated_at = now()
                    WHERE company_id = $1 AND proposal_id = $2"#,
@@ -1552,14 +1656,31 @@ pub async fn try_compound_to_git(
             .bind(proposal_id)
             .bind(&doc_path)
             .execute(pool)
-            .await;
+            .await
+            {
+                tracing::warn!(
+                    target: "hsm.canonical_promotion",
+                    proposal_id = %proposal_id,
+                    doc_path = %doc_path,
+                    error = %error,
+                    "compound phase: git commit succeeded but failed to stamp canonical_doc_path"
+                );
+            }
         }
-        Err(e) => {
+        Ok(Err(e)) => {
             tracing::warn!(
                 target: "hsm.canonical_promotion",
                 proposal_id = %proposal_id,
                 error = %e,
                 "compound phase: git write failed (Postgres record is still authoritative)"
+            );
+        }
+        Err(join_error) => {
+            tracing::warn!(
+                target: "hsm.canonical_promotion",
+                proposal_id = %proposal_id,
+                error = %join_error,
+                "compound phase: git write task panicked (Postgres record is still authoritative)"
             );
         }
     }

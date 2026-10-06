@@ -12,13 +12,13 @@ use serde_json::{json, Value};
 /// cloud first (cheap to skip if unconfigured), local last as the always-on
 /// fallback.
 const ALL_PROVIDERS: &[&str] = &[
-    "openrouter",
     "openai",
+    "openrouter",
     "sglang",
     "vllm",
-    "anthropic",
     "xai",
     "gemini",
+    "anthropic",
     "ollama",
 ];
 
@@ -40,9 +40,12 @@ pub fn agent_runtime_status_json() -> Value {
         });
     }
     let ollama_model = crate::model_config::resolve_model_from_env("llama3.2");
-    let ollama_host = std::env::var("OLLAMA_HOST")
-        .or_else(|_| std::env::var("OLLAMA_URL"))
-        .unwrap_or_else(|_| "http://127.0.0.1:11434".to_string());
+    // Mirrors `LlmProvider::ollama_endpoint` (src/llm/client.rs), which reads
+    // only `OLLAMA_URL`. `OLLAMA_HOST` is intentionally not consulted here:
+    // the client never reads it, so honoring it would report a host the
+    // runtime doesn't actually contact.
+    let ollama_host =
+        std::env::var("OLLAMA_URL").unwrap_or_else(|_| "http://localhost:11434".to_string());
 
     let resolved = resolve_provider_chain();
     let default_llm = std::env::var("DEFAULT_LLM_MODEL").unwrap_or_else(|_| ollama_model.clone());
@@ -129,9 +132,26 @@ fn resolve_provider_chain() -> ResolvedChain {
         .filter(|p| provider_available(p))
         .collect();
 
-    // If env_order filtered everything out (e.g. caller specified `openai`
-    // without OPENAI_API_KEY), fall back to ollama so primary_provider is
-    // never empty in the health response.
+    // If env_order named only providers that turned out to be unavailable,
+    // `LlmClient::slots_from_env` warns and falls through to the full default
+    // order rather than pinning to ollama alone — mirror that here so the
+    // reported chain matches what the next `chat` call will actually try.
+    let (chain, source): (Vec<&'static str>, &'static str) =
+        if chain.is_empty() && source == "env_override" {
+            (
+                default_order()
+                    .into_iter()
+                    .filter(|p| provider_available(p))
+                    .collect::<Vec<&'static str>>(),
+                "default",
+            )
+        } else {
+            (chain, source)
+        };
+
+    // Last-resort safety net: default_order() always appends "ollama" (always
+    // available), so this should be unreachable, but keep primary_provider
+    // from ever being empty in the health response.
     let chain = if chain.is_empty() {
         vec!["ollama"]
     } else {
@@ -148,11 +168,11 @@ fn resolve_provider_chain() -> ResolvedChain {
 
 fn default_order() -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
-    if env_nonempty("OPENROUTER_API_KEY") || env_nonempty("HSM_OPENROUTER_API_KEY") {
-        out.push("openrouter");
-    }
     if env_nonempty("OPENAI_API_KEY") {
         out.push("openai");
+    }
+    if env_nonempty("OPENROUTER_API_KEY") {
+        out.push("openrouter");
     }
     if env_nonempty("HSM_SGLANG_BASE_URL")
         || env_nonempty("HSM_NEMOTRON_SGLANG_BASE_URL")
@@ -163,14 +183,14 @@ fn default_order() -> Vec<&'static str> {
     if env_nonempty("HSM_VLLM_BASE_URL") || env_is("HSM_AGENT_CHAT_PROVIDER", &["vllm"]) {
         out.push("vllm");
     }
-    if env_nonempty("ANTHROPIC_API_KEY") {
-        out.push("anthropic");
-    }
     if env_nonempty("XAI_API_KEY") {
         out.push("xai");
     }
     if env_nonempty("GEMINI_API_KEY") || env_nonempty("GOOGLE_API_KEY") {
         out.push("gemini");
+    }
+    if env_nonempty("ANTHROPIC_API_KEY") {
+        out.push("anthropic");
     }
     out.push("ollama");
     out
@@ -178,9 +198,11 @@ fn default_order() -> Vec<&'static str> {
 
 fn provider_available(p: &str) -> bool {
     match p {
-        "openrouter" => {
-            env_nonempty("OPENROUTER_API_KEY") || env_nonempty("HSM_OPENROUTER_API_KEY")
-        }
+        // `LlmProvider::try_openrouter` (src/llm/client.rs) reads only
+        // `OPENROUTER_API_KEY`; `HSM_OPENROUTER_API_KEY` alone would make the
+        // health snapshot advertise openrouter as available when the runtime
+        // will never actually select it.
+        "openrouter" => env_nonempty("OPENROUTER_API_KEY"),
         "openai" => env_nonempty("OPENAI_API_KEY"),
         "sglang" => {
             env_nonempty("HSM_SGLANG_API_KEY")

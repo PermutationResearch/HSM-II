@@ -1460,6 +1460,72 @@ test("tool catalog call preserves discover-describe flow and dry-run defaults", 
   });
 });
 
+/** A host that accepts only the session's current access token. */
+function revokingHost(current: { token: string }) {
+  const presented: string[] = [];
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    const token = new Headers(init?.headers).get("x-hsm-principal-token") ?? "";
+    presented.push(token);
+    if (token !== current.token) {
+      return Response.json({ error: "invalid principal token" }, { status: 401 });
+    }
+    return Response.json({ ok: true });
+  };
+  return { fetchImpl, presented };
+}
+
+test("a revoked session token is replaced once and the request is retried", async () => {
+  const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const current = { token: "access-2" };
+  const { fetchImpl, presented } = revokingHost(current);
+  const client = new CompanyOsMcpClient({
+    apiBase: "https://console.example/api/cli-proxy",
+    bearerToken: "access-1",
+    principalToken: "access-1",
+    principalCompanyId: companyId,
+    defaultCompanyId: companyId,
+    fetchImpl,
+  });
+  const rejected: Array<string | undefined> = [];
+  client.reauthorize = async (credentials) => {
+    rejected.push(credentials.principalToken);
+    return { bearerToken: current.token, principalToken: current.token };
+  };
+
+  const [first, second] = await Promise.all([
+    client.post(`/api/company/companies/${companyId}/agent-runs`, { renew: true }),
+    client.get(`/api/company/companies/${companyId}`),
+  ]);
+  assert.deepEqual(first, { ok: true });
+  assert.deepEqual(second, { ok: true });
+  assert.deepEqual(rejected, ["access-1"], "concurrent rejections share one reauthorization");
+  assert.deepEqual(presented, ["access-1", "access-1", "access-2", "access-2"]);
+  assert.equal(client.principalToken, "access-2");
+});
+
+test("a 401 is surfaced when reauthorization has nothing newer", async () => {
+  const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const { fetchImpl, presented } = revokingHost({ token: "never-issued" });
+  const client = new CompanyOsMcpClient({
+    apiBase: "https://console.example/api/cli-proxy",
+    bearerToken: "access-1",
+    principalToken: "access-1",
+    principalCompanyId: companyId,
+    defaultCompanyId: companyId,
+    fetchImpl,
+  });
+  let calls = 0;
+  client.reauthorize = async (credentials) => {
+    calls += 1;
+    return { ...credentials };
+  };
+  await assert.rejects(
+    client.get(`/api/company/companies/${companyId}`),
+    (error) => error instanceof CompanyOsMcpApiError && error.status === 401,
+  );
+  assert.equal(calls, 1);
+  assert.deepEqual(presented, ["access-1"], "no retry with the same rejected credential");
+
 test("chat history zoom is a principal-scoped read of the companion-history zoom route", async () => {
   const { fetchImpl, requests } = mockFetch({ zoom: { children: [] } });
   const tools = createCompanyOsToolHandlers(
