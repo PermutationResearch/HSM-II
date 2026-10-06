@@ -16,6 +16,9 @@ printed for you to run deliberately.
 
 Run from the repo root.
 
+For "will closing these beads actually finish the epic?" use the reality check
+in the `flywheel-review` skill (`flywheel.py --epic <id>`), not this brief.
+
 ## Run: the brief (primary path)
 
 ```bash
