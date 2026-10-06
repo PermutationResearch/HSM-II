@@ -18,6 +18,7 @@
     "test:agent-chat": "node --test scripts/agent-chat-e2e.test.mjs",
     "test:workflow-economics": "node --test scripts/agent-chat-workflow-economics.test.mjs && node --disable-warning=ExperimentalWarning --experimental-strip-types --test scripts/scenario-economics-model.test.mjs && node --test scripts/scenario-economics-surface.test.mjs",
     "test:agent-chat-coordination": "node --test scripts/agent-chat-coordination-contract.test.mjs",
+    "test:delegated-child-log": "node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsconfig-paths.mjs --test scripts/delegated-child-log.test.mjs",
     "test:workspace-diff-review": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test scripts/workspace-diff-review-model.test.mjs && node --test scripts/workspace-diff-review-contract.test.mjs",
     "test:workspace-diff-review:bundle": "node --test scripts/workspace-diff-review-bundle-budget.test.mjs",
     "test:workspace-diff-review:browser": "node --test scripts/workspace-diff-review-browser.test.mjs",
