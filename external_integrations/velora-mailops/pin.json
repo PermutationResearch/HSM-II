@@ -8,9 +8,9 @@
   "repo": {
     "path": "~/Library/Application Support/GestionVeloraMailOps",
     "remote": null,
-    "commit": "be814987cf26727d2a42dce452bbf2884b544968",
+    "commit": "c952ba99514846d9d75462617762296898a3960b",
     "deployed": "2b3be00 2026-09-11T17:34:19Z",
-    "pinned_at": "2026-10-02T05:06:40Z"
+    "pinned_at": "2026-10-06T09:39:02Z"
   },
   "scope": "business-operations bundle: inbox cases, CRM, invoices, funding radar, obligations ledger, verification packs, field sales",
   "excluded_from_repo": [
