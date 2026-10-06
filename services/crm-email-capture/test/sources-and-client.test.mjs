@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
-import { assertLoopbackApi, companyMatches, createCompanyOsClient, parseEnvFile, syncCaptures } from "../src/company-os-client.mjs";
+import { assertLoopbackApi, companyMatches, createCompanyOsClient, credentialProblem, parseEnvFile, syncCaptures } from "../src/company-os-client.mjs";
 import { readMailOpsMessages } from "../src/mailops-source.mjs";
 
 test("MailOps rows map to capture messages with direction from the folder or sender", () => {
@@ -96,4 +96,15 @@ test("the target company must match the expected name before any write", async (
 
 test("tenant env files yield the company id and token without shell expansion", () => {
   assert.deepEqual(parseEnvFile('HSM_COMPANY_ID=abc\nexport HSM_PRINCIPAL_TOKEN="t$x"\n# comment\n'), { HSM_COMPANY_ID: "abc", HSM_PRINCIPAL_TOKEN: "t$x" });
+});
+
+test("credential checks explain the problem without echoing the value", () => {
+  const secretish = "Compile the branch.\nThen run tests";
+  const problem = credentialProblem(secretish);
+  assert.equal(problem, "it has 2 lines");
+  assert.ok(!problem.includes("Compile"), "the value never appears in the message");
+  assert.equal(credentialProblem("a b"), "it contains spaces");
+  assert.equal(credentialProblem("short"), "it is only 5 characters");
+  assert.equal(credentialProblem(""), "it is empty");
+  assert.equal(credentialProblem("hsm_pt_0123456789abcdefABCDEF.-_"), null);
 });

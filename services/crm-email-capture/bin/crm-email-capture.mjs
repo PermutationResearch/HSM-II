@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 
 import { captureDeals } from "../src/capture.mjs";
-import { assertLoopbackApi, companyMatches, createCompanyOsClient, parseEnvFile, syncCaptures } from "../src/company-os-client.mjs";
+import { assertLoopbackApi, companyMatches, createCompanyOsClient, credentialProblem, parseEnvFile, syncCaptures } from "../src/company-os-client.mjs";
 import { readMailOpsMessages } from "../src/mailops-source.mjs";
 
 const { values } = parseArgs({
@@ -45,6 +45,13 @@ function usage(message) {
 HSM_COMPANY_API_BEARER_TOKEN, or ~/.hsmii/company-os-api.bearer. --apply refuses to write unless the company's
 slug or name contains --expect-company.`);
   process.exit(message ? 2 : 0);
+}
+
+// Error text from fetch can echo header values; keep only the first sentence and cap it.
+function safeMessage(error) {
+  const raw = error instanceof Error ? error.message : String(error);
+  if (/Headers|header value/i.test(raw)) return "A credential could not be sent as an HTTP header";
+  return raw.split("\n")[0].slice(0, 300);
 }
 
 if (values.help) usage();
@@ -87,12 +94,20 @@ const defaultBearerFile = join(homedir(), ".hsmii", "company-os-api.bearer");
 const bearerFile = values["api-bearer-file"] ?? (existsSync(defaultBearerFile) ? defaultBearerFile : null);
 const apiBearer = (process.env.HSM_COMPANY_API_BEARER_TOKEN ?? (bearerFile ? readFileSync(bearerFile, "utf8") : "")).trim();
 
+// Never print a credential: report only what is wrong with its shape.
+const principalProblem = credentialProblem(principalToken);
+if (principalProblem) {
+  usage(`the principal token does not look like a token (${principalProblem}). Nothing was written. Re-copy only the one-time token value.`);
+}
+const bearerProblem = apiBearer ? credentialProblem(apiBearer) : null;
+if (bearerProblem) usage(`the API bearer does not look like a token (${bearerProblem}). Nothing was written.`);
+
 const client = createCompanyOsClient({ apiUrl: values.api, apiBearer, principalToken, companyId });
 let identity;
 try {
   identity = await client.companyIdentity();
 } catch (error) {
-  console.error(`${error instanceof Error ? error.message : error}. Nothing was written.`);
+  console.error(`${safeMessage(error)}. Nothing was written.`);
   console.error("401 means the API bearer or principal token was not accepted; 403 means the principal lacks access to this company.");
   process.exit(1);
 }
@@ -105,7 +120,7 @@ let results;
 try {
   results = await syncCaptures(client, records);
 } catch (error) {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = safeMessage(error);
   console.error(`${message}. Nothing was written.`);
   if (/company-agent principal/.test(message)) {
     console.error(

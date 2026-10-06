@@ -120,3 +120,17 @@ export function parseEnvFile(text) {
   }
   return values;
 }
+
+/**
+ * Describe why a credential cannot be a bearer/principal token, without ever
+ * including its value. Returns null when it looks usable.
+ */
+export function credentialProblem(value) {
+  if (!value) return "it is empty";
+  const lines = value.split(/\r?\n/).length;
+  if (lines > 1) return `it has ${lines} lines`;
+  if (/\s/.test(value)) return "it contains spaces";
+  if (!/^[\x21-\x7e]+$/.test(value)) return "it contains characters a token cannot have";
+  if (value.length < 16) return `it is only ${value.length} characters`;
+  return null;
+}
