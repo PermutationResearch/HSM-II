@@ -2270,6 +2270,7 @@ impl LlmClient {
             prompt_tokens,
             completion_tokens,
             total_tokens: prompt_tokens + completion_tokens,
+            prompt_tokens_details: PromptTokensDetails::default(),
         };
 
         Ok(LlmResponse {
