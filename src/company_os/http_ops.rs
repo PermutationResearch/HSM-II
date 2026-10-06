@@ -1341,6 +1341,15 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // Moderator/member authority checks remain the routes' own resolvers.
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/cursor"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/members"),
+    // Zeron group edits: rename/archive and member removal own one tenant
+    // transaction exactly like post_member — canonical SCOPE_TASKS lock,
+    // admission revalidation, principal-token creator/owner/admin check,
+    // channel-row lock, DML, and the authored_channel_* receipt.
+    MutationRoutePattern::method_template("PATCH", "/api/company/companies/*/agent-channels/*"),
+    MutationRoutePattern::method_template(
+        "DELETE",
+        "/api/company/companies/*/agent-channels/*/members/*",
+    ),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/messages"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/group-turns"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/presence"),
@@ -1676,6 +1685,10 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     ),
     MutationRoutePattern::template("/api/company/companies/*/skills-store/install"),
     MutationRoutePattern::template("/api/company/companies/*/squads/*/members"),
+    // Zeron team edits mirror add_squad_member: one transaction from the
+    // SCOPE_TASKS lock through revalidation, DML, and the governed receipt.
+    MutationRoutePattern::method_template("PATCH", "/api/company/companies/*/squads/*"),
+    MutationRoutePattern::method_template("DELETE", "/api/company/companies/*/squads/*/members/*"),
     MutationRoutePattern::template("/api/company/companies/*/sync/paperclip-goals"),
     MutationRoutePattern::template("/api/company/companies/*/workflows"),
     MutationRoutePattern::template("/api/company/companies/*/workflows/*/child"),

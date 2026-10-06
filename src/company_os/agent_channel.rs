@@ -18,7 +18,7 @@
 use axum::{
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
-    routing::{get, post},
+    routing::{get, patch, post},
     Json, Router,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -43,11 +43,16 @@ pub const DELIVERY_RECEIPT_ACTION: &str = "authored_channel_delivery";
 pub const ACK_RECEIPT_ACTION: &str = "authored_channel_ack";
 pub const MODERATION_RECEIPT_ACTION: &str = "authored_channel_moderation";
 pub const MEMBERSHIP_RECEIPT_ACTION: &str = "authored_channel_membership_add";
+pub const MEMBERSHIP_REMOVE_RECEIPT_ACTION: &str = "authored_channel_membership_remove";
+pub const UPDATE_RECEIPT_ACTION: &str = "authored_channel_update";
 pub const CREATE_RECEIPT_ACTION: &str = "authored_channel_create";
 pub const PRESENCE_RECEIPT_ACTION: &str = "authored_channel_presence";
 pub const REQUEST_TIMEOUT_RECEIPT_ACTION: &str = "authored_channel_request_timeout";
 
 const MAX_BODY_CHARS: usize = 16_384;
+const MAX_CHANNEL_NAME_CHARS: usize = 200;
+/// Name prefix of a Zeron desktop group: `zeron-group:<uuid>:<title>`.
+const ZERON_GROUP_PREFIX: &str = "zeron-group:";
 const MAX_ATTACHMENTS: usize = 32;
 const MAX_READ_LIMIT: i64 = 500;
 const DEFAULT_READ_LIMIT: i64 = 100;
@@ -103,6 +108,8 @@ pub enum ChannelError {
     Invalid(String),
     /// A truthfulness/authorization refusal (unknown channel, bad target…).
     Refused(String),
+    /// The channel is archived and accepts no new messages.
+    Archived,
     Db(sqlx::Error),
 }
 
@@ -117,6 +124,7 @@ impl std::fmt::Display for ChannelError {
         match self {
             Self::Invalid(m) => write!(f, "invalid channel request: {m}"),
             Self::Refused(m) => write!(f, "channel request refused: {m}"),
+            Self::Archived => write!(f, "channel_archived"),
             Self::Db(e) => write!(f, "channel storage error: {e}"),
         }
     }
@@ -172,6 +180,9 @@ pub struct Channel {
     pub bead_id: Option<String>,
     pub created_by: String,
     pub created_at: DateTime<Utc>,
+    /// Soft archive time; `None` means active. An archived channel keeps its
+    /// history but accepts no new messages.
+    pub archived_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Debug, Serialize, sqlx::FromRow)]
@@ -753,18 +764,40 @@ pub async fn add_named_channel_member_of_kind(
     }
 }
 
+/// Channels the principal can read, newest first. Archived channels are
+/// excluded; use [`list_channels_for_principal_including_archived`] to see them.
 pub async fn list_channels_for_principal(
     pool: &PgPool,
     company_id: Uuid,
     principal: &str,
     limit: i64,
 ) -> Result<Vec<Channel>, ChannelError> {
+    list_channels_for_principal_filtered(pool, company_id, principal, limit, false).await
+}
+
+/// [`list_channels_for_principal`] with archived channels included.
+pub async fn list_channels_for_principal_including_archived(
+    pool: &PgPool,
+    company_id: Uuid,
+    principal: &str,
+    limit: i64,
+) -> Result<Vec<Channel>, ChannelError> {
+    list_channels_for_principal_filtered(pool, company_id, principal, limit, true).await
+}
+
+async fn list_channels_for_principal_filtered(
+    pool: &PgPool,
+    company_id: Uuid,
+    principal: &str,
+    limit: i64,
+    include_archived: bool,
+) -> Result<Vec<Channel>, ChannelError> {
     Ok(sqlx::query_as::<_, Channel>(
-        r#"SELECT c.id,c.company_id,c.kind,c.name,c.direct_key,c.bead_id,c.created_by,c.created_at FROM agent_channels c
-           WHERE c.company_id=$1 AND (c.kind IN ('task_thread','broadcast') OR EXISTS(
+        r#"SELECT c.id,c.company_id,c.kind,c.name,c.direct_key,c.bead_id,c.created_by,c.created_at,c.archived_at FROM agent_channels c
+           WHERE c.company_id=$1 AND ($4 OR c.archived_at IS NULL) AND (c.kind IN ('task_thread','broadcast') OR EXISTS(
              SELECT 1 FROM agent_channel_members m WHERE m.company_id=c.company_id AND m.channel_id=c.id AND m.principal=$2))
            ORDER BY c.created_at DESC,c.id DESC LIMIT $3"#,
-    ).bind(company_id).bind(principal.trim()).bind(limit.clamp(1,MAX_CHANNEL_LIST_LIMIT)).fetch_all(pool).await?)
+    ).bind(company_id).bind(principal.trim()).bind(limit.clamp(1,MAX_CHANNEL_LIST_LIMIT)).bind(include_archived).fetch_all(pool).await?)
 }
 
 /// List only durable channels belonging to the requested tenant. This is a
@@ -776,7 +809,7 @@ pub async fn list_channels(
     limit: i64,
 ) -> Result<Vec<Channel>, ChannelError> {
     Ok(sqlx::query_as::<_, Channel>(
-        r#"SELECT id, company_id, kind, name, direct_key, bead_id, created_by, created_at
+        r#"SELECT id, company_id, kind, name, direct_key, bead_id, created_by, created_at, archived_at
            FROM agent_channels
            WHERE company_id = $1
            ORDER BY created_at DESC, id DESC
@@ -1179,8 +1212,8 @@ async fn send_message_with_reply_tx(
                 }
             }
         }
-        let channel_exists: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM agent_channels
+        let channel_archived: Option<bool> = sqlx::query_scalar(
+            "SELECT archived_at IS NOT NULL FROM agent_channels
              WHERE company_id=$1 AND id=$2
              FOR UPDATE",
         )
@@ -1188,8 +1221,24 @@ async fn send_message_with_reply_tx(
         .bind(channel_id)
         .fetch_optional(&mut **tx)
         .await?;
-        if channel_exists.is_none() {
-            return Err(ChannelError::Refused("unknown channel".into()));
+        match channel_archived {
+            None => return Err(ChannelError::Refused("unknown channel".into())),
+            Some(true) => return Err(ChannelError::Archived),
+            Some(false) => {}
+        }
+    } else {
+        // The caller already holds the channel row lock, so this read cannot
+        // race an archive.
+        let archived: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent_channels
+             WHERE company_id=$1 AND id=$2 AND archived_at IS NOT NULL)",
+        )
+        .bind(company_id)
+        .bind(channel_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if archived {
+            return Err(ChannelError::Archived);
         }
     }
 
@@ -2500,8 +2549,16 @@ pub fn router() -> Router<ConsoleState> {
             post(post_group_turn),
         )
         .route(
+            "/api/company/companies/:company_id/agent-channels/:channel_id",
+            patch(patch_channel),
+        )
+        .route(
             "/api/company/companies/:company_id/agent-channels/:channel_id/members",
             get(get_members).post(post_member),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-channels/:channel_id/members/:principal",
+            axum::routing::delete(delete_member),
         )
         .route(
             "/api/company/companies/:company_id/agent-channels/:channel_id/cursor",
@@ -2534,7 +2591,7 @@ type ApiError = (StatusCode, Json<Value>);
 fn channel_api_error(e: ChannelError) -> ApiError {
     let status = match &e {
         ChannelError::Invalid(_) => StatusCode::BAD_REQUEST,
-        ChannelError::Refused(_) => StatusCode::CONFLICT,
+        ChannelError::Refused(_) | ChannelError::Archived => StatusCode::CONFLICT,
         ChannelError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, Json(json!({ "error": e.to_string() })))
@@ -2655,6 +2712,9 @@ struct ChannelBody {
 struct ChannelsQuery {
     #[serde(default)]
     limit: Option<i64>,
+    /// Archived channels are hidden unless this is `true`.
+    #[serde(default)]
+    include_archived: Option<bool>,
 }
 
 async fn get_channels(
@@ -2667,11 +2727,12 @@ async fn get_channels(
         return Err(no_db());
     };
     let actor = resolve_actor(pool, company_id, &headers, None).await?;
-    let channels = list_channels_for_principal(
+    let channels = list_channels_for_principal_filtered(
         pool,
         company_id,
         &actor,
         q.limit.unwrap_or(DEFAULT_CHANNEL_LIST_LIMIT),
+        q.include_archived.unwrap_or(false),
     )
     .await
     .map_err(channel_api_error)?;
@@ -2967,22 +3028,25 @@ async fn post_group_turn(
     )
     .await?;
     // Serialize a room's submissions before the replay lookup and task writes.
-    let channel: Option<String> = sqlx::query_scalar(
-        "SELECT name FROM agent_channels WHERE company_id=$1 AND id=$2 AND kind='named' FOR UPDATE",
+    let channel: Option<(String, bool)> = sqlx::query_as(
+        "SELECT name, archived_at IS NOT NULL FROM agent_channels WHERE company_id=$1 AND id=$2 AND kind='named' FOR UPDATE",
     )
     .bind(company_id)
     .bind(channel_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(internal)?;
-    if !channel
-        .as_deref()
-        .is_some_and(|name| name.starts_with("zeron-group:"))
-    {
+    let Some((_, archived)) = channel
+        .as_ref()
+        .filter(|(name, _)| name.starts_with(ZERON_GROUP_PREFIX))
+    else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({"error":"group not found"})),
         ));
+    };
+    if *archived {
+        return Err(channel_api_error(ChannelError::Archived));
     }
     require_channel_access_tx(&mut tx, company_id, channel_id, &actor)
         .await
@@ -3250,59 +3314,23 @@ async fn post_member(
     super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TASKS).await?;
     super::http_api::revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS)
         .await?;
-    let (actor, auth) = resolve_principal_tx(&mut tx, company_id, &headers, "", "agent").await?;
-    if auth
-        .as_ref()
-        .and_then(|value| value.get("auth_mode"))
-        .and_then(Value::as_str)
-        != Some("principal_token")
-    {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(
-                json!({ "error": "adding a channel member requires an authenticated principal token" }),
-            ),
-        ));
-    }
-    let authorized: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(
-             SELECT 1 FROM agent_channels c
-             WHERE c.company_id=$1 AND c.id=$2 AND c.kind='named'
-               AND (c.created_by=$3 OR EXISTS(
-                 SELECT 1 FROM company_agents a
-                 WHERE a.company_id=$1 AND a.name=$3 AND a.status='active'
-                   AND lower(a.role) IN ('owner','admin') AND a.adapter_type IS NULL
-               )))"#,
+    let actor = authenticated_channel_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        "adding a channel member requires an authenticated principal token",
     )
-    .bind(company_id)
-    .bind(channel_id)
-    .bind(&actor)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(internal)?;
-    if !authorized {
-        let refusal = (
-            StatusCode::FORBIDDEN,
-            Json(json!({
-                "error": "named-channel creator or active owner/admin required",
-                "code": "channel_membership_authority_required",
-            })),
-        );
-        if let Err(error) = tx.rollback().await {
-            tracing::warn!(%company_id, %channel_id, %error, "channel member refusal rollback failed");
-        }
-        super::http_worker::record_governance_refusal(
+    .await?;
+    if !named_channel_authority_tx(&mut tx, company_id, channel_id, &actor).await? {
+        return Err(refuse_named_channel_authority(
             &st,
+            tx,
             company_id,
+            channel_id,
             &actor,
-            "channel_membership_refused",
-            "agent_channel",
-            channel_id.to_string(),
-            refusal.0,
-            &refusal.1 .0,
+            MEMBERSHIP_REFUSAL_ACTION,
         )
-        .await;
-        return Err(refusal);
+        .await);
     }
     let principal_kind = body
         .principal_kind
@@ -3356,6 +3384,349 @@ async fn post_member(
             Json(json!({ "added": false, "principal": member })),
         ))
     }
+}
+
+/// Governance refusal type for member add/remove authority failures.
+const MEMBERSHIP_REFUSAL_ACTION: &str = "channel_membership_refused";
+/// Governance refusal type for channel rename/archive authority failures.
+const UPDATE_REFUSAL_ACTION: &str = "channel_update_refused";
+
+/// Resolve the caller and require a principal token: a claimed actor name is
+/// never authority to change a room.
+async fn authenticated_channel_principal_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    unauthenticated_error: &str,
+) -> Result<String, ApiError> {
+    let (actor, auth) = resolve_principal_tx(tx, company_id, headers, "", "agent").await?;
+    if auth
+        .as_ref()
+        .and_then(|value| value.get("auth_mode"))
+        .and_then(Value::as_str)
+        != Some("principal_token")
+    {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": unauthenticated_error })),
+        ));
+    }
+    Ok(actor)
+}
+
+/// The named-channel creator, or an active owner/admin that is not wired to a
+/// model adapter (a model-backed agent's `role` is a job title, not authority).
+async fn named_channel_authority_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    channel_id: Uuid,
+    actor: &str,
+) -> Result<bool, ApiError> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS(
+             SELECT 1 FROM agent_channels c
+             WHERE c.company_id=$1 AND c.id=$2 AND c.kind='named'
+               AND (c.created_by=$3 OR EXISTS(
+                 SELECT 1 FROM company_agents a
+                 WHERE a.company_id=$1 AND a.name=$3 AND a.status='active'
+                   AND lower(a.role) IN ('owner','admin') AND a.adapter_type IS NULL
+               )))"#,
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(actor)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(internal)
+}
+
+/// Roll back, record the reason-coded governance refusal, and return the 403.
+async fn refuse_named_channel_authority(
+    st: &ConsoleState,
+    tx: Transaction<'_, Postgres>,
+    company_id: Uuid,
+    channel_id: Uuid,
+    actor: &str,
+    refusal_action: &str,
+) -> ApiError {
+    let refusal = (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "error": "named-channel creator or active owner/admin required",
+            "code": "channel_membership_authority_required",
+        })),
+    );
+    if let Err(error) = tx.rollback().await {
+        tracing::warn!(%company_id, %channel_id, %error, "named-channel refusal rollback failed");
+    }
+    super::http_worker::record_governance_refusal(
+        st,
+        company_id,
+        actor,
+        refusal_action,
+        "agent_channel",
+        channel_id.to_string(),
+        refusal.0,
+        &refusal.1.0,
+    )
+    .await;
+    refusal
+}
+
+/// Lock a named channel row in this transaction. Every channel write path
+/// takes the row lock after the authority lock, so this keeps one lock order.
+async fn lock_named_channel_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    channel_id: Uuid,
+) -> Result<Channel, ApiError> {
+    sqlx::query_as::<_, Channel>(
+        "SELECT * FROM agent_channels WHERE company_id=$1 AND id=$2 AND kind='named' FOR UPDATE",
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(internal)?
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "channel_not_found" })),
+        )
+    })
+}
+
+fn bad_request(code: &str) -> ApiError {
+    (StatusCode::BAD_REQUEST, Json(json!({ "error": code })))
+}
+
+/// Trimmed, 1–200 characters, no control characters.
+fn validate_channel_name(raw: &str) -> Result<String, ApiError> {
+    let name = raw.trim();
+    let chars = name.chars().count();
+    if chars == 0 || chars > MAX_CHANNEL_NAME_CHARS || name.chars().any(char::is_control) {
+        return Err(bad_request("channel_name_invalid"));
+    }
+    Ok(name.to_string())
+}
+
+/// The `zeron-group:<uuid>:` part of a group name, which a rename must keep:
+/// without it the room stops being a group and group turns return 404.
+fn zeron_group_name_prefix(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix(ZERON_GROUP_PREFIX)?;
+    Some(match rest.find(':') {
+        Some(end) => &name[..ZERON_GROUP_PREFIX.len() + end + 1],
+        None => ZERON_GROUP_PREFIX,
+    })
+}
+
+#[derive(Deserialize)]
+struct ChannelUpdateBody {
+    /// Full stored channel name (for a group: `zeron-group:<uuid>:<title>`).
+    #[serde(default)]
+    name: Option<String>,
+    /// `true` archives (sets `archived_at`), `false` restores (clears it).
+    #[serde(default)]
+    archived: Option<bool>,
+}
+
+/// Rename and/or archive a named channel. Same authority as adding a member:
+/// the channel creator or an active human owner/admin.
+async fn patch_channel(
+    State(st): State<ConsoleState>,
+    Path((company_id, channel_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<ChannelUpdateBody>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    if body.name.is_none() && body.archived.is_none() {
+        return Err(bad_request("channel_update_empty"));
+    }
+    let requested_name = body
+        .name
+        .as_deref()
+        .map(validate_channel_name)
+        .transpose()?;
+
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(internal)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TASKS).await?;
+    super::http_api::revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS)
+        .await?;
+    let actor = authenticated_channel_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        "updating a channel requires an authenticated principal token",
+    )
+    .await?;
+    let current = lock_named_channel_tx(&mut tx, company_id, channel_id).await?;
+    if !named_channel_authority_tx(&mut tx, company_id, channel_id, &actor).await? {
+        return Err(refuse_named_channel_authority(
+            &st,
+            tx,
+            company_id,
+            channel_id,
+            &actor,
+            UPDATE_REFUSAL_ACTION,
+        )
+        .await);
+    }
+    let current_name = current.name.clone().unwrap_or_default();
+    if let (Some(prefix), Some(name)) = (
+        zeron_group_name_prefix(&current_name),
+        requested_name.as_deref(),
+    ) {
+        if !name.starts_with(prefix) || name.len() == prefix.len() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "group_name_prefix_required", "required_prefix": prefix })),
+            ));
+        }
+    }
+    let name_change = requested_name.filter(|name| *name != current_name);
+    let archive_change = body
+        .archived
+        .filter(|archived| *archived != current.archived_at.is_some());
+    if name_change.is_none() && archive_change.is_none() {
+        tx.rollback().await.map_err(internal)?;
+        return Ok(Json(json!({ "channel": current, "changed": false })));
+    }
+    let updated: Channel = sqlx::query_as(
+        r#"UPDATE agent_channels
+              SET name = COALESCE($3, name),
+                  archived_at = CASE WHEN $4::boolean IS NULL THEN archived_at
+                                     WHEN $4::boolean THEN now()
+                                     ELSE NULL END
+            WHERE company_id=$1 AND id=$2 AND kind='named'
+        RETURNING *"#,
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(name_change.as_deref())
+    .bind(archive_change)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| match &error {
+        sqlx::Error::Database(db) if db.code().as_deref() == Some("23505") => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "channel_name_taken" })),
+        ),
+        _ => internal(error),
+    })?;
+    insert_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        UPDATE_RECEIPT_ACTION,
+        &channel_id.to_string(),
+        json!({
+            "schema": "company_os.channel_update.v1",
+            "channel_id": channel_id,
+            "name": name_change.as_ref().map(|to| json!({ "from": current_name, "to": to })),
+            "archived": archive_change,
+        }),
+    )
+    .await
+    .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    Ok(Json(json!({ "channel": updated, "changed": true })))
+}
+
+/// Remove a member from a named channel. Same authority as adding one; the
+/// channel creator cannot be removed, because creator authority is what keeps
+/// the room governable.
+async fn delete_member(
+    State(st): State<ConsoleState>,
+    Path((company_id, channel_id, principal)): Path<(Uuid, Uuid, String)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let member = principal.trim();
+    if member.is_empty() {
+        return Err(bad_request("member_principal_required"));
+    }
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(internal)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TASKS).await?;
+    super::http_api::revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS)
+        .await?;
+    let actor = authenticated_channel_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        "removing a channel member requires an authenticated principal token",
+    )
+    .await?;
+    let channel = lock_named_channel_tx(&mut tx, company_id, channel_id).await?;
+    if !named_channel_authority_tx(&mut tx, company_id, channel_id, &actor).await? {
+        return Err(refuse_named_channel_authority(
+            &st,
+            tx,
+            company_id,
+            channel_id,
+            &actor,
+            MEMBERSHIP_REFUSAL_ACTION,
+        )
+        .await);
+    }
+    if member == channel.created_by.trim() {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "channel_creator_membership_required" })),
+        ));
+    }
+    // Attribute the membership event the after-delete trigger appends.
+    sqlx::query(
+        "SELECT set_config('hsm.agent_channel_membership_event_actor',$1,true), \
+                set_config('hsm.agent_channel_membership_event_reason','channel member removed',true)",
+    )
+    .bind(&actor)
+    .execute(&mut *tx)
+    .await
+    .map_err(internal)?;
+    let removed_kind: Option<String> = sqlx::query_scalar(
+        "DELETE FROM agent_channel_members WHERE company_id=$1 AND channel_id=$2 AND principal=$3 RETURNING principal_kind",
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(member)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?;
+    let Some(principal_kind) = removed_kind else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "channel_member_not_found" })),
+        ));
+    };
+    insert_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        MEMBERSHIP_REMOVE_RECEIPT_ACTION,
+        &channel_id.to_string(),
+        json!({
+            "schema": "company_os.channel_membership_remove.v1",
+            "channel_id": channel_id,
+            "member": member,
+            "principal_kind": principal_kind,
+        }),
+    )
+    .await
+    .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    Ok(Json(json!({ "removed": true, "principal": member })))
 }
 
 async fn post_message(
@@ -6374,5 +6745,561 @@ mod tests {
         .await
         .expect_err("unknown kinds are refused");
         assert!(matches!(bad, ChannelError::Invalid(_)), "got {bad:?}");
+    }
+
+    // ---- Zeron group edits: rename, archive, member removal --------------
+
+    /// Seat a principal-token agent with `company_os:tasks` delegated, the
+    /// same authority shape the membership HTTP test uses.
+    async fn group_edit_principal(
+        pool: &PgPool,
+        company_id: Uuid,
+        name: &str,
+        role: &str,
+    ) -> HeaderMap {
+        use super::super::work_package_governance::{PRINCIPAL_TOKEN_HEADER, hash_principal_token};
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,$3,'active') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(role)
+        .fetch_one(pool)
+        .await
+        .expect("agent");
+        let token = format!("hsmp_group_edit_{name}");
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test','company_agent',$4)",
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(hash_principal_token(&token))
+        .bind(agent_id)
+        .execute(pool)
+        .await
+        .expect("token");
+        let grantor_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'delegation-root','owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active', role='owner' RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("grantor");
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'delegation-root',$2,$3,now()+interval '1 hour',
+                       'company_agent',$4,'company_agent',$5)
+               ON CONFLICT DO NOTHING"#,
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(SCOPE_TASKS)
+        .bind(grantor_id)
+        .bind(agent_id)
+        .execute(pool)
+        .await
+        .expect("delegation");
+        let mut headers = HeaderMap::new();
+        headers.insert(PRINCIPAL_TOKEN_HEADER, token.parse().expect("header"));
+        headers
+    }
+
+    fn group_edit_admission(
+        company_id: Uuid,
+        actor: &str,
+    ) -> Extension<crate::company_os::http_api::VerifiedMutationAdmission> {
+        Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: actor.into(),
+            platform_authority: false,
+        })
+    }
+
+    fn channel_update(value: Value) -> Json<ChannelUpdateBody> {
+        Json(serde_json::from_value(value).expect("channel update body"))
+    }
+
+    async fn patch_as(
+        state: &ConsoleState,
+        company_id: Uuid,
+        channel_id: Uuid,
+        headers: &HeaderMap,
+        actor: &str,
+        body: Value,
+    ) -> Result<Value, ApiError> {
+        patch_channel(
+            State(state.clone()),
+            Path((company_id, channel_id)),
+            headers.clone(),
+            group_edit_admission(company_id, actor),
+            channel_update(body),
+        )
+        .await
+        .map(|Json(value)| value)
+    }
+
+    async fn listed_channel_ids(
+        state: &ConsoleState,
+        company_id: Uuid,
+        headers: &HeaderMap,
+        include_archived: Option<bool>,
+    ) -> Vec<String> {
+        let Json(listed) = get_channels(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Query(ChannelsQuery {
+                limit: None,
+                include_archived,
+            }),
+        )
+        .await
+        .expect("list channels");
+        listed["channels"]
+            .as_array()
+            .expect("channels")
+            .iter()
+            .map(|channel| {
+                assert!(
+                    channel.get("archived_at").is_some(),
+                    "every listed channel carries archived_at: {channel}"
+                );
+                channel["id"].as_str().expect("id").to_string()
+            })
+            .collect()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn group_rename_is_receipted_and_name_collisions_conflict(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let alice = group_edit_principal(&pool, company_id, "alice", "worker").await;
+        let alpha_name = format!("zeron-group:{}:Alpha", Uuid::new_v4());
+        let beta_name = format!("zeron-group:{}:Beta", Uuid::new_v4());
+        let alpha = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named(alpha_name.clone()),
+            "alice",
+        )
+        .await
+        .expect("alpha");
+        ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named(beta_name.clone()),
+            "alice",
+        )
+        .await
+        .expect("beta");
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-channel-group-rename"),
+            Some(pool.clone()),
+        );
+        let prefix = &alpha_name[..alpha_name.len() - "Alpha".len()];
+
+        let renamed_to = format!("{prefix}Alpha squad");
+        let renamed = patch_as(
+            &state,
+            company_id,
+            alpha.id,
+            &alice,
+            "alice",
+            json!({ "name": format!("  {renamed_to}  ") }),
+        )
+        .await
+        .expect("creator renames");
+        assert_eq!(renamed["changed"], true);
+        assert_eq!(renamed["channel"]["name"], renamed_to.as_str());
+        assert_eq!(renamed["channel"]["archived_at"], Value::Null);
+        assert_eq!(
+            receipt_count(&pool, company_id, UPDATE_RECEIPT_ACTION).await,
+            1
+        );
+        let receipt: Value = sqlx::query_scalar(
+            "SELECT payload FROM governance_events WHERE company_id=$1 AND action=$2",
+        )
+        .bind(company_id)
+        .bind(UPDATE_RECEIPT_ACTION)
+        .fetch_one(&pool)
+        .await
+        .expect("update receipt");
+        assert_eq!(receipt["name"]["from"], alpha_name.as_str());
+        assert_eq!(receipt["name"]["to"], renamed_to.as_str());
+
+        let taken = patch_as(
+            &state,
+            company_id,
+            alpha.id,
+            &alice,
+            "alice",
+            json!({ "name": beta_name.clone() }),
+        )
+        .await
+        .expect_err("a taken name conflicts");
+        assert_eq!(taken.0, StatusCode::CONFLICT);
+        assert_eq!(taken.1["error"], "channel_name_taken");
+
+        let dropped_prefix = patch_as(
+            &state,
+            company_id,
+            alpha.id,
+            &alice,
+            "alice",
+            json!({ "name": "plain title" }),
+        )
+        .await
+        .expect_err("a group rename keeps its zeron-group:<uuid>: prefix");
+        assert_eq!(dropped_prefix.0, StatusCode::BAD_REQUEST);
+        assert_eq!(dropped_prefix.1["error"], "group_name_prefix_required");
+
+        for bad in [
+            json!({}),
+            json!({ "name": "   " }),
+            json!({ "name": format!("{prefix}a\u{7}b") }),
+        ] {
+            let refused = patch_as(&state, company_id, alpha.id, &alice, "alice", bad.clone())
+                .await
+                .expect_err("invalid update is refused");
+            assert_eq!(refused.0, StatusCode::BAD_REQUEST, "{bad}");
+        }
+        assert_eq!(
+            receipt_count(&pool, company_id, UPDATE_RECEIPT_ACTION).await,
+            1,
+            "refused updates leave no receipt"
+        );
+        let stored: String = sqlx::query_scalar("SELECT name FROM agent_channels WHERE id=$1")
+            .bind(alpha.id)
+            .fetch_one(&pool)
+            .await
+            .expect("stored name");
+        assert_eq!(stored, renamed_to);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn archived_group_is_hidden_by_default_and_refuses_new_turns(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let alice = group_edit_principal(&pool, company_id, "alice", "worker").await;
+        let group = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named(format!("zeron-group:{}:Archive me", Uuid::new_v4())),
+            "alice",
+        )
+        .await
+        .expect("group");
+        let bot_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'group-bot','worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("bot");
+        add_named_channel_member(&pool, company_id, group.id, &bot_id.to_string(), "alice")
+            .await
+            .expect("seat bot");
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-channel-group-archive"),
+            Some(pool.clone()),
+        );
+        let group_id = group.id.to_string();
+        assert!(
+            listed_channel_ids(&state, company_id, &alice, None)
+                .await
+                .contains(&group_id)
+        );
+
+        let archived = patch_as(
+            &state,
+            company_id,
+            group.id,
+            &alice,
+            "alice",
+            json!({ "archived": true }),
+        )
+        .await
+        .expect("creator archives");
+        assert_eq!(archived["changed"], true);
+        assert!(archived["channel"]["archived_at"].is_string(), "{archived}");
+
+        assert!(
+            !listed_channel_ids(&state, company_id, &alice, None)
+                .await
+                .contains(&group_id),
+            "archived groups are hidden by default"
+        );
+        assert!(
+            listed_channel_ids(&state, company_id, &alice, Some(true))
+                .await
+                .contains(&group_id),
+            "include_archived=true shows archived groups"
+        );
+
+        let turn = post_group_turn(
+            State(state.clone()),
+            Path((company_id, group.id)),
+            alice.clone(),
+            group_edit_admission(company_id, "alice"),
+            Json(GroupTurnBody {
+                idempotency_key: "archived-turn".into(),
+                body: "hello room".into(),
+            }),
+        )
+        .await
+        .expect_err("an archived group refuses a turn");
+        assert_eq!(turn.0, StatusCode::CONFLICT);
+        assert_eq!(turn.1["error"], "channel_archived");
+
+        let message = post_message(
+            State(state.clone()),
+            Path((company_id, group.id)),
+            alice.clone(),
+            group_edit_admission(company_id, "alice"),
+            Json(MessageBody {
+                idempotency_key: "archived-message".into(),
+                body: "still there?".into(),
+                reply_to_message_id: None,
+                attachment_refs: None,
+                scope: EnvelopeScope::default(),
+                deliver_at: None,
+                actor: None,
+                signing_key_id: None,
+                signature_base64: None,
+            }),
+        )
+        .await
+        .expect_err("an archived channel refuses a message");
+        assert_eq!(message.0, StatusCode::CONFLICT);
+        assert_eq!(message.1["error"], "channel_archived");
+
+        let restored = patch_as(
+            &state,
+            company_id,
+            group.id,
+            &alice,
+            "alice",
+            json!({ "archived": false }),
+        )
+        .await
+        .expect("creator restores");
+        assert_eq!(restored["channel"]["archived_at"], Value::Null);
+        assert!(
+            listed_channel_ids(&state, company_id, &alice, None)
+                .await
+                .contains(&group_id)
+        );
+        let (sent, _) = post_message(
+            State(state.clone()),
+            Path((company_id, group.id)),
+            alice.clone(),
+            group_edit_admission(company_id, "alice"),
+            Json(MessageBody {
+                idempotency_key: "restored-message".into(),
+                body: "back again".into(),
+                reply_to_message_id: None,
+                attachment_refs: None,
+                scope: EnvelopeScope::default(),
+                deliver_at: None,
+                actor: None,
+                signing_key_id: None,
+                signature_base64: None,
+            }),
+        )
+        .await
+        .expect("a restored channel accepts messages");
+        assert_eq!(sent, StatusCode::CREATED);
+        assert_eq!(
+            receipt_count(&pool, company_id, UPDATE_RECEIPT_ACTION).await,
+            2
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn group_edits_require_creator_or_human_admin_and_record_refusals(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let mallory = group_edit_principal(&pool, company_id, "mallory", "worker").await;
+        let owner = group_edit_principal(&pool, company_id, "owner", "owner").await;
+        let name = format!("zeron-group:{}:Guarded", Uuid::new_v4());
+        let group = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named(name.clone()),
+            "alice",
+        )
+        .await
+        .expect("group");
+        add_named_channel_member(&pool, company_id, group.id, "mallory", "alice")
+            .await
+            .expect("seat mallory");
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-channel-group-authority"),
+            Some(pool.clone()),
+        );
+
+        let unauthenticated = patch_channel(
+            State(state.clone()),
+            Path((company_id, group.id)),
+            HeaderMap::new(),
+            group_edit_admission(company_id, "mallory"),
+            channel_update(json!({ "archived": true })),
+        )
+        .await
+        .expect_err("an anonymous update is refused");
+        assert_eq!(unauthenticated.0, StatusCode::UNAUTHORIZED);
+
+        let rename = patch_as(
+            &state,
+            company_id,
+            group.id,
+            &mallory,
+            "mallory",
+            json!({ "name": format!("{name} (mine)"), "archived": true }),
+        )
+        .await
+        .expect_err("a plain member cannot rename or archive");
+        assert_eq!(rename.0, StatusCode::FORBIDDEN);
+        assert_eq!(rename.1["code"], "channel_membership_authority_required");
+        let reason: String = sqlx::query_scalar(
+            "SELECT payload->>'reason' FROM governance_events
+             WHERE company_id=$1 AND action='channel_update_refused' AND actor='mallory' AND subject_id=$2",
+        )
+        .bind(company_id)
+        .bind(group.id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("update refusal receipt");
+        assert_eq!(reason, "channel_membership_authority_required");
+
+        let remove = delete_member(
+            State(state.clone()),
+            Path((company_id, group.id, "alice".to_string())),
+            mallory.clone(),
+            group_edit_admission(company_id, "mallory"),
+        )
+        .await
+        .expect_err("a plain member cannot remove members");
+        assert_eq!(remove.0, StatusCode::FORBIDDEN);
+        assert_eq!(remove.1["code"], "channel_membership_authority_required");
+        let removal_refusals: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM governance_events
+             WHERE company_id=$1 AND action='channel_membership_refused' AND actor='mallory'
+               AND payload->>'reason'='channel_membership_authority_required'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("removal refusal receipt");
+        assert_eq!(removal_refusals, 1);
+
+        let (stored_name, archived): (String, bool) =
+            sqlx::query_as("SELECT name, archived_at IS NOT NULL FROM agent_channels WHERE id=$1")
+                .bind(group.id)
+                .fetch_one(&pool)
+                .await
+                .expect("channel");
+        assert_eq!((stored_name.as_str(), archived), (name.as_str(), false));
+        assert_eq!(
+            receipt_count(&pool, company_id, UPDATE_RECEIPT_ACTION).await,
+            0
+        );
+
+        // Positive control: a human owner who did not create the room may.
+        let archived = patch_as(
+            &state,
+            company_id,
+            group.id,
+            &owner,
+            "owner",
+            json!({ "archived": true }),
+        )
+        .await
+        .expect("a human owner archives");
+        assert!(archived["channel"]["archived_at"].is_string());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn member_removal_is_receipted_event_sourced_and_spares_the_creator(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let alice = group_edit_principal(&pool, company_id, "alice", "worker").await;
+        let owner = group_edit_principal(&pool, company_id, "owner", "owner").await;
+        let group = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named(format!("zeron-group:{}:Roster", Uuid::new_v4())),
+            "alice",
+        )
+        .await
+        .expect("group");
+        add_named_channel_member(&pool, company_id, group.id, "bob", "alice")
+            .await
+            .expect("seat bob");
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-channel-group-members"),
+            Some(pool.clone()),
+        );
+
+        let Json(removed) = delete_member(
+            State(state.clone()),
+            Path((company_id, group.id, "bob".to_string())),
+            alice.clone(),
+            group_edit_admission(company_id, "alice"),
+        )
+        .await
+        .expect("creator removes bob");
+        assert_eq!(removed, json!({ "removed": true, "principal": "bob" }));
+        let still_seated: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent_channel_members WHERE channel_id=$1 AND principal='bob')",
+        )
+        .bind(group.id)
+        .fetch_one(&pool)
+        .await
+        .expect("membership");
+        assert!(!still_seated);
+        assert_eq!(
+            receipt_count(&pool, company_id, MEMBERSHIP_REMOVE_RECEIPT_ACTION).await,
+            1
+        );
+        let (event_actor, event_reason): (String, Option<String>) = sqlx::query_as(
+            "SELECT actor, reason FROM company_agent_channel_membership_events
+              WHERE company_id=$1 AND channel_id=$2 ORDER BY aggregate_version DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .bind(group.id)
+        .fetch_one(&pool)
+        .await
+        .expect("membership event");
+        assert_eq!(
+            event_actor, "alice",
+            "the membership event names the remover"
+        );
+        assert_eq!(event_reason.as_deref(), Some("channel member removed"));
+
+        let again = delete_member(
+            State(state.clone()),
+            Path((company_id, group.id, "bob".to_string())),
+            alice.clone(),
+            group_edit_admission(company_id, "alice"),
+        )
+        .await
+        .expect_err("a non-member is 404");
+        assert_eq!(again.0, StatusCode::NOT_FOUND);
+        assert_eq!(again.1["error"], "channel_member_not_found");
+
+        let creator = delete_member(
+            State(state.clone()),
+            Path((company_id, group.id, "alice".to_string())),
+            owner.clone(),
+            group_edit_admission(company_id, "owner"),
+        )
+        .await
+        .expect_err("the creator cannot be removed");
+        assert_eq!(creator.0, StatusCode::CONFLICT);
+        assert_eq!(creator.1["error"], "channel_creator_membership_required");
+        assert_eq!(
+            receipt_count(&pool, company_id, MEMBERSHIP_REMOVE_RECEIPT_ACTION).await,
+            1,
+            "refused removals leave no receipt"
+        );
     }
 }
