@@ -42,6 +42,23 @@ pub(crate) const REASON_OWNER_REQUIRED: &str = "member_reserved_owner_required";
 pub(crate) const REASON_DECIDER_NOT_HUMAN: &str = "approval_decider_not_human";
 /// Approval request payload key a producer sets to reserve the decision.
 pub(crate) const REQUIRED_AUTHORITY_KEY: &str = "required_authority";
+/// Any human principal of the company other than the requester.
+pub(crate) const REQUIRED_AUTHORITY_HUMAN: &str = "human";
+/// An active human owner (owner agent row or owner membership).
+pub(crate) const REQUIRED_AUTHORITY_OWNER: &str = "owner";
+
+/// The decision authority an approval requires, derived server-side from the
+/// effect class of the call it authorizes (release gate P0-1). Classified
+/// effects need a human decider; an effect the server cannot classify is
+/// reserved to the owner, so an unknown tool can never fall to the weakest
+/// rule. Never read from a caller.
+pub(crate) fn required_authority_for_effect(effect_class: &str) -> &'static str {
+    match effect_class {
+        "read_only" | "network_request" | "file_modification" | "database_mutation"
+        | "code_execution" | "external_mutation" | "notification" => REQUIRED_AUTHORITY_HUMAN,
+        _ => REQUIRED_AUTHORITY_OWNER,
+    }
+}
 
 const REASON_MAX_CHARS: usize = 2_000;
 
@@ -289,8 +306,31 @@ pub(crate) async fn require_declared_approval_authority_tx(
         return Ok(());
     };
     match declared.as_str().map(str::trim) {
-        Some(authority) if authority.eq_ignore_ascii_case("owner") => {
+        Some(authority) if authority.eq_ignore_ascii_case(REQUIRED_AUTHORITY_HUMAN) => {
+            let model_driven = principal_is_model_driven_tx(tx, company_id, actor)
+                .await
+                .map_err(|error| db_err("approval authority", error))?;
+            if model_driven {
+                Err(decider_not_human())
+            } else {
+                Ok(())
+            }
+        }
+        Some(authority) if authority.eq_ignore_ascii_case(REQUIRED_AUTHORITY_OWNER) => {
+            // Owner agent rows, and owner human memberships deciding through
+            // their device-authorized session (`human-membership:<id>`).
             let owner = is_active_human_owner_tx(tx, company_id, actor)
+                .await
+                .map_err(|error| db_err("approval authority", error))?
+                || sqlx::query_scalar::<_, bool>(
+                    r#"SELECT EXISTS(SELECT 1 FROM company_human_memberships membership
+                         WHERE membership.company_id=$1
+                           AND 'human-membership:' || membership.id::text = $2
+                           AND membership.status='active' AND membership.role='owner')"#,
+                )
+                .bind(company_id)
+                .bind(actor)
+                .fetch_one(&mut **tx)
                 .await
                 .map_err(|error| db_err("approval authority", error))?;
             if owner {

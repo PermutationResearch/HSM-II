@@ -186,6 +186,19 @@ const DOORBELL_GRANT_TTL_SECONDS: i64 = 900;
 /// Once the run has read untrusted content (`run_untrusted_ingest`), these are
 /// never auto-allowed by a preference or the role/risk default.
 const TAINT_GATED_KINDS: [&str; 4] = ["file_write", "shell", "browser", "mcp"];
+
+/// The effect class of a native action kind, from which an approval's
+/// decision authority is derived. An unrecognised kind stays unclassified and
+/// is therefore reserved to the owner.
+fn native_action_effect_class(kind: &str) -> &'static str {
+    match kind {
+        "file_read" => "read_only",
+        "file_write" => "file_modification",
+        "shell" => "code_execution",
+        "browser" | "mcp" => "external_mutation",
+        _ => "unclassified_mutation",
+    }
+}
 const TAINTED_RUN_ASK_REASON: &str =
     "the run has read untrusted input; a human must approve its mutating actions";
 
@@ -726,6 +739,10 @@ async fn upsert_pending_doorbell(
         "risk_score": eligible.effective_risk,
         "risk_band": risk_band(eligible.effective_risk),
         "ask_reason": reason,
+        "effect_class": native_action_effect_class(&eligible.kind),
+        "required_authority": super::agent_oversight::required_authority_for_effect(
+            native_action_effect_class(&eligible.kind),
+        ),
     });
     // The person deciding sees whether the run has read untrusted content.
     // Derived from the server ledger only, never from the caller.

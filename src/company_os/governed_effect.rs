@@ -243,6 +243,7 @@ async fn admit_external_effect_tx(
         flow_uuid(caller_flow, "task_id"),
         &approval_key,
         tool_key,
+        EXTERNAL_MUTATION,
         &summary,
     )
     .await

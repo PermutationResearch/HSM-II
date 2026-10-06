@@ -105,6 +105,9 @@ pub async fn admit_tool_call(
     summary: &str,
 ) -> Result<ToolCallApproval, sqlx::Error> {
     let requester = run_requester(run_id);
+    let effect_class = crate::tools::ToolAnnotations::for_tool(tool_name, &json!({}))
+        .effect
+        .unwrap_or_else(|| "unclassified_mutation".to_owned());
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
     let outcome = admit_approval_tx(
         &mut tx,
@@ -114,6 +117,7 @@ pub async fn admit_tool_call(
         task_id,
         approval_key,
         tool_name,
+        &effect_class,
         summary,
     )
     .await?;
@@ -125,6 +129,9 @@ pub async fn admit_tool_call(
 /// grant atomically with the effect it authorizes (the effect's rows are
 /// written in the same transaction). `requester` is the principal asking; a
 /// grant decided by that same principal is never consumed. The caller commits.
+///
+/// `effect_class` is the server's classification of the call; a new request
+/// persists it with the decision authority derived from it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn admit_approval_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -134,6 +141,7 @@ pub(crate) async fn admit_approval_tx(
     task_id: Option<Uuid>,
     approval_key: &str,
     tool_name: &str,
+    effect_class: &str,
     summary: &str,
 ) -> Result<ToolCallApproval, sqlx::Error> {
     lock_subject(tx, company_id, approval_key).await?;
@@ -348,6 +356,9 @@ pub(crate) async fn admit_approval_tx(
                 "summary": bounded(&summary, SUMMARY_MAX_CHARS),
                 "run_id": run_id,
                 "task_id": task_id,
+                "effect_class": effect_class,
+                "required_authority":
+                    super::agent_oversight::required_authority_for_effect(effect_class),
             });
             if let Some(untrusted_sources) = untrusted_payload {
                 request_payload["untrusted_input"] = json!(true);
@@ -726,6 +737,11 @@ async fn request_external_effect_approval(
         super::work_package_governance::SCOPE_TOOLS,
     )
     .await?;
+    // External harnesses name their own tools; the server classifies the
+    // name itself and never takes an effect class from the request.
+    let effect_class = crate::tools::ToolAnnotations::for_tool(&tool_name, &json!({}))
+        .effect
+        .unwrap_or_else(|| "unclassified_mutation".to_owned());
     let outcome = admit_approval_tx(
         &mut tx,
         company_id,
@@ -734,6 +750,7 @@ async fn request_external_effect_approval(
         None,
         approval_key,
         &tool_name,
+        &effect_class,
         &summary,
     )
     .await
@@ -814,6 +831,78 @@ mod tests {
             .fetch_one(pool)
             .await
             .expect("seed company")
+    }
+
+    /// Release gate P0-1: `required_authority` had no production writer, so
+    /// the owner reservation was dead code and every request fell to the
+    /// weakest rule. It is now derived from the server's effect class when the
+    /// request is recorded: a classified effect needs a human decider, and an
+    /// effect the server cannot classify is reserved to the owner.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn decision_authority_is_derived_from_the_effect_class(pool: PgPool) {
+        let company_id = seed_company(&pool, "tool-approval-derived-authority").await;
+        sqlx::query(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'owner','owner','active'),($1,'ops','admin','active')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("seed owner and admin");
+        let payload = |key: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, SqlxJson<Value>>(
+                    "SELECT request_payload FROM company_approval_requests WHERE company_id=$1 AND subject_id=$2",
+                )
+                .bind(company_id)
+                .bind(key)
+                .fetch_one(&pool)
+                .await
+                .expect("request")
+                .0
+            }
+        };
+        let decide = |key: &'static str, actor: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let mut tx = pool.begin().await.unwrap();
+                let outcome = decide_tool_call_approval_tx(
+                    &mut tx, company_id, key, actor, "approve", None, &json!({}),
+                )
+                .await;
+                if outcome.is_ok() {
+                    tx.commit().await.unwrap();
+                }
+                outcome
+            }
+        };
+
+        const SHELL_KEY: &str = "approval:v1:derived-authority-shell";
+        const UNKNOWN_KEY: &str = "approval:v1:derived-authority-unknown";
+        admit_tool_call(&pool, company_id, Uuid::new_v4(), None, SHELL_KEY, "bash", "tool=bash")
+            .await
+            .expect("admit shell");
+        admit_tool_call(&pool, company_id, Uuid::new_v4(), None, UNKNOWN_KEY, "mystery_tool", "tool=?")
+            .await
+            .expect("admit unclassified");
+
+        let shell = payload(SHELL_KEY).await;
+        assert_eq!(shell["effect_class"], "code_execution");
+        assert_eq!(shell["required_authority"], "human");
+        let unknown = payload(UNKNOWN_KEY).await;
+        assert_eq!(unknown["effect_class"], "unclassified_mutation");
+        assert_eq!(unknown["required_authority"], "owner");
+
+        decide(SHELL_KEY, "ops").await.expect("a human admin decides a classified effect");
+        let refused = decide(UNKNOWN_KEY, "ops")
+            .await
+            .expect_err("an unclassified effect is reserved to the owner");
+        assert_eq!(refused.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            refused.1 .0["code"],
+            super::super::agent_oversight::REASON_OWNER_REQUIRED
+        );
+        decide(UNKNOWN_KEY, "owner").await.expect("the owner decides it");
     }
 
     async fn decide(

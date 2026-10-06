@@ -900,6 +900,7 @@ pub(crate) async fn queue_outbound_tx(
             Some(request.task_id),
             &approval_key,
             OUTBOUND_APPROVAL_TOOL,
+            "notification",
             &summary,
         )
         .await
