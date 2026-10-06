@@ -1000,3 +1000,133 @@ async fn human_owner_admin_manage_bots_groups_and_nothing_else(pool: PgPool) {
     .await;
     assert!(status.is_success(), "owner agent creates a channel: {status} {body}");
 }
+
+/// Review R2b: append-only ledgers whose BEFORE DELETE guard had no company
+/// erasure exception made `DELETE FROM companies` fail for any company that
+/// had used them. Migration 20261006020200 adds the shared cascade exception
+/// to every such guard found in the catalog. A company that touched many
+/// ledgers is deleted cleanly with no orphans, while a direct DELETE of a
+/// live company's ledger row is still refused.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_used_company_is_erased_from_its_append_only_ledgers(pool: PgPool) {
+    let _env = TransportEnv::pin().await;
+    let company = company_with_owner(&pool, "r2b-erase").await;
+    let bystander = company_with_owner(&pool, "r2b-bystander").await;
+    for target in [&company, &bystander] {
+        seed_workbench_helper(&pool, target.id).await;
+        let (agent_id, _) = tool_agent(&pool, target.id, "ledger-agent").await;
+        let run = live_run(&pool, target.id, agent_id).await;
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, target.id)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO company_run_untrusted_ingest(company_id,run_id,source_kind,source_ref,tool_name) VALUES($1,$2,'web_extract','https://example.test','web_fetch')",
+        )
+        .bind(target.id)
+        .bind(run)
+        .execute(&mut *tx)
+        .await
+        .expect("untrusted ingest");
+        tx.commit().await.unwrap();
+        super::tool_call_approvals::admit_tool_call(
+            &pool,
+            target.id,
+            run,
+            None,
+            "approval:v1:r2b",
+            "bash",
+            "tool=bash",
+        )
+        .await
+        .expect("approval request");
+        // Ordinary company activity through the public routes.
+        let owner = Some(target.owner_token.as_str());
+        for (uri, body) in [
+            (
+                format!("/api/company/companies/{}/tasks", target.id),
+                json!({"title":"ledger task"}),
+            ),
+            (
+                format!("/api/company/companies/{}/memory", target.id),
+                json!({"title":"ledger memory","body":"remember","scope":"shared"}),
+            ),
+            (
+                format!("/api/company/companies/{}/agent-channels", target.id),
+                json!({"kind":"named","name":"ledger-room"}),
+            ),
+        ] {
+            let (status, body) =
+                send(&pool, request(Method::POST, &uri, owner, Some(target.id), Some(body))).await;
+            assert!(status.is_success(), "{uri}: {status} {body}");
+        }
+    }
+
+    let (status, body) = send(
+        &pool,
+        request(
+            Method::DELETE,
+            &format!("/api/company/companies/{}?confirm_slug={}", company.id, company.slug),
+            Some(&company.owner_token),
+            Some(company.id),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "a used company can be deleted: {body}");
+
+    // No table that company deletion cascades into keeps a row of it.
+    let tables: Vec<String> = sqlx::query_scalar(
+        r#"WITH RECURSIVE cascaded(relid) AS (
+               SELECT conrelid FROM pg_constraint
+                WHERE contype='f' AND confrelid='public.companies'::regclass AND confdeltype='c'
+               UNION
+               SELECT con.conrelid FROM pg_constraint con
+                 JOIN cascaded parent ON con.confrelid=parent.relid
+                WHERE con.contype='f' AND con.confdeltype='c')
+           SELECT DISTINCT format('%I.%I', ns.nspname, cls.relname)
+             FROM cascaded
+             JOIN pg_class cls ON cls.oid=cascaded.relid
+             JOIN pg_namespace ns ON ns.oid=cls.relnamespace
+             JOIN pg_attribute col ON col.attrelid=cls.oid AND col.attname='company_id' AND NOT col.attisdropped
+            WHERE cls.relkind IN ('r','p')"#,
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(tables.len() > 20, "the catalog walk found the cascaded tables: {}", tables.len());
+    for table in &tables {
+        let left: i64 =
+            sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE company_id=$1"))
+                .bind(company.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(left, 0, "{table} kept rows of the deleted company");
+    }
+
+    // The bystander's ledgers are untouched and still append-only.
+    let plans: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM company_executable_plans WHERE company_id=$1")
+            .bind(bystander.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(plans, 1);
+    for ledger in [
+        "company_executable_plans",
+        "company_workbench_helper_versions",
+        "company_run_untrusted_ingest",
+    ] {
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, bystander.id)
+            .await
+            .unwrap();
+        let refused = sqlx::query(&format!("DELETE FROM {ledger} WHERE company_id=$1"))
+            .bind(bystander.id)
+            .execute(&mut *tx)
+            .await;
+        assert!(
+            refused.is_err(),
+            "a direct DELETE on a live company's {ledger} row must still raise"
+        );
+    }
+}
