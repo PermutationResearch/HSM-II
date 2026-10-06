@@ -703,3 +703,47 @@ test("launcher reclaims a stale lock when its dead owner PID is reused by itself
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.equal(existsSync(lockDir), false);
 });
+
+function sidecarFlagFunctions() {
+  const start = source.indexOf('CALLER_OWNED_SIDECAR_FLAGS="');
+  const end = source.indexOf("\ncapture_caller_sidecar_flags\n", start);
+  assert.notEqual(start, -1, "caller-owned sidecar flag list must exist");
+  assert.notEqual(end, -1, "sidecar flag functions must be independently extractable");
+  return source.slice(start, end);
+}
+
+function runSidecarFlags(callerEnv, envFileLines) {
+  const env = { ...process.env };
+  for (const name of ["HSM_EXTRACTED_HARNESSES", "HSM_CLAUDE_HARNESS", "HSM_AGENT_CHAT_HARNESS"]) {
+    delete env[name];
+  }
+  Object.assign(env, callerEnv);
+  return spawnSync(
+    "bash",
+    [
+      "-c",
+      `set -euo pipefail\n${sidecarFlagFunctions()}\ncapture_caller_sidecar_flags\nset -a\n${envFileLines}\nset +a\nrestore_caller_sidecar_flags\nprintf '%s %s %s' "$HSM_EXTRACTED_HARNESSES" "$HSM_CLAUDE_HARNESS" "$HSM_AGENT_CHAT_HARNESS"`,
+    ],
+    { cwd: repoRoot, env, encoding: "utf8" },
+  );
+}
+
+test("sidecar flags from env files do not boot eval harnesses", () => {
+  const result = runSidecarFlags(
+    {},
+    "HSM_EXTRACTED_HARNESSES=1\nHSM_CLAUDE_HARNESS=1\nHSM_AGENT_CHAT_HARNESS=1",
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "0 0 0", "env-file sidecar flags must be forced off");
+  assert.match(result.stderr, /ignoring HSM_EXTRACTED_HARNESSES=1 from env files/);
+});
+
+test("sidecar flags set by the launching shell win over env files", () => {
+  const result = runSidecarFlags(
+    { HSM_CLAUDE_HARNESS: "1" },
+    "HSM_EXTRACTED_HARNESSES=1\nHSM_CLAUDE_HARNESS=0",
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "0 1 0", "the caller's HSM_CLAUDE_HARNESS=1 must survive dotenv loading");
+  assert.doesNotMatch(result.stderr, /HSM_CLAUDE_HARNESS=/);
+});
