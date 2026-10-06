@@ -286,6 +286,20 @@ jobs:
       - name: Company Console production build
         working-directory: web/company-console
         run: npm run build
+      # The self-contained OSS browser package (docs/company-os/OSS_BROWSER_SURFACE.md):
+      # package from the build above, verify every manifest digest, and keep the
+      # result as a downloadable artifact.
+      - name: Company Console OSS package
+        working-directory: web/company-console
+        run: node scripts/package-oss-surface.mjs package
+      - name: Company Console OSS package verification
+        working-directory: web/company-console
+        run: npm run verify:oss
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: company-os-console-oss
+          path: web/company-console/dist/company-os-console-oss/
+          if-no-files-found: error
       - name: Company Console policy tests
         working-directory: web/company-console
         # Use the package-owned runner: several policy tests import TypeScript
