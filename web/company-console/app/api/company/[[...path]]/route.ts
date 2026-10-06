@@ -13,9 +13,15 @@ import { lookupTaskCompanyId } from "@/app/lib/task-company-lookup";
 import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 import {
   companyCredential,
+  CompanyCredentialExchangeError,
+  refreshCompanyCredentialAfterRejection,
   recordProxyRefusal,
   type ProxyRefusalCode,
 } from "@/app/lib/company-access-broker";
+import {
+  canRetryCompanyPrincipalRead,
+  retrySafeCompanyReadAfterUnauthorized,
+} from "@/app/lib/company-access-recovery";
 import { HUMAN_COMPANY_COOKIE, requireHumanDeviceSession } from "@/app/lib/human-session";
 
 export const runtime = "nodejs";
@@ -33,6 +39,21 @@ const BROKER_ONLY_PATHS = new Set([
   "human-access/access-requests",
   "human-access/invitations/accept",
 ]);
+
+function companySessionRecoveryResponse(status: number): Response {
+  const accessWasDenied = status === 401 || status === 403;
+  return Response.json({
+    error: accessWasDenied
+      ? "We couldn’t verify your access to this company. Reconnect your company session, or ask a company admin to confirm your membership."
+      : "Company OS couldn’t refresh your session just now. Try again when the service is available.",
+    code: accessWasDenied
+      ? "company_session_reauthorization_required"
+      : "company_session_refresh_unavailable",
+    recovery: accessWasDenied
+      ? "Use the company selector to reconnect. If access still fails, ask a company admin to confirm this device and membership."
+      : "Your current company selection is saved. Retry the read in a moment.",
+  }, { status: accessWasDenied ? 401 : 503 });
+}
 
 function isBrokerOnlyPath(pathSegments: string[]): boolean {
   const joined = pathSegments.join("/");
@@ -136,6 +157,8 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
     ? await resolveProxyPrincipalCompany(pathSegments, humanCompanyId, resolveTaskCompanyId)
     : null;
   const requestCompanyId = humanPathCompanyId ?? controlV2RequestCompany(pathSegments, forwardedBody);
+  const safeReadRetry = canRetryCompanyPrincipalRead(req.method, pathSegments);
+  let recoverHumanCredential: (() => Promise<void>) | null = null;
   const globalHealthRead = pathSegments.length === 1
     && pathSegments[0] === "health"
     && (req.method === "GET" || req.method === "HEAD");
@@ -152,12 +175,22 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
         const identity = await requireHumanDeviceSession(req);
         const authorization = await companyCredential(identity, humanCompanyId);
         safeHeaders.set("x-hsm-principal-token", authorization.credential);
+        let rejectedCredential = authorization.credential;
+        recoverHumanCredential = async () => {
+          const refreshed = await refreshCompanyCredentialAfterRejection(
+            identity,
+            humanCompanyId,
+            rejectedCredential,
+          );
+          rejectedCredential = refreshed.credential;
+          safeHeaders.set("x-hsm-principal-token", refreshed.credential);
+        };
       } catch (error) {
         ledgerProxyRefusal(humanCompanyId, "company_credential_refused", requestCompanyId);
-        return Response.json(
-          { error: error instanceof Error ? error.message : "This device is not authorized for the selected company" },
-          { status: 403 },
-        );
+        const status = error instanceof CompanyCredentialExchangeError
+          ? error.status
+          : error instanceof TypeError ? 503 : 401;
+        return companySessionRecoveryResponse(status);
       }
     }
   } else {
@@ -184,20 +217,55 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
       );
     }
   }
-  const init: RequestInit = {
-    method: req.method,
-    headers: safeHeaders,
-    redirect: "manual",
+  const makeAttemptInit = (): RequestInit => {
+    const init: RequestInit = {
+      method: req.method,
+      headers: new Headers(safeHeaders),
+      redirect: "manual",
+    };
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      init.body = forwardedBody ? Uint8Array.from(forwardedBody).buffer : null;
+    }
+    return init;
   };
-  if (req.method !== "GET" && req.method !== "HEAD") {
-    init.body = forwardedBody ? new Uint8Array(forwardedBody).buffer : null;
-  }
+  const fetchUpstream = async (): Promise<Response> => {
+    const abort = new AbortController();
+    const timeout = setTimeout(() => abort.abort(), UPSTREAM_TIMEOUT_MS);
+    try {
+      return await fetch(dest, { ...makeAttemptInit(), signal: abort.signal });
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
   let res: Response;
-  const abort = new AbortController();
-  const timeout = setTimeout(() => abort.abort(), UPSTREAM_TIMEOUT_MS);
-  init.signal = abort.signal;
   try {
-    res = await fetch(dest, init);
+    res = await fetchUpstream();
+    if (recoverHumanCredential) {
+      let recovered;
+      try {
+        recovered = await retrySafeCompanyReadAfterUnauthorized({
+          response: res,
+          safeRead: safeReadRetry,
+          refreshCredential: recoverHumanCredential,
+          retryRequest: fetchUpstream,
+        });
+      } catch (error) {
+        ledgerProxyRefusal(humanCompanyId!, "company_credential_refused", requestCompanyId);
+        return companySessionRecoveryResponse(
+          error instanceof CompanyCredentialExchangeError ? error.status : 503,
+        );
+      }
+      res = recovered.response;
+      if (recovered.retried && res.status === 401) {
+        await res.body?.cancel().catch(() => undefined);
+        ledgerProxyRefusal(humanCompanyId!, "company_credential_refused", requestCompanyId);
+        return Response.json({
+          error: "We couldn’t verify your access to this company after refreshing your session. Reconnect, or ask a company admin to confirm your membership.",
+          code: "company_session_reauthorization_required",
+          recovery: "Use the company selector to reconnect. If access still fails, ask a company admin to confirm this device and membership.",
+        }, { status: 401 });
+      }
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return Response.json(
@@ -208,8 +276,6 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
       },
       { status: 503 },
     );
-  } finally {
-    clearTimeout(timeout);
   }
   const out = sanitizeProxyResponseHeaders(res.headers);
   return new Response(res.body, {

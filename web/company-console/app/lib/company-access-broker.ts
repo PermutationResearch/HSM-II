@@ -20,6 +20,16 @@ type RegisteredIdentity = { deviceId: string; humanIdentityId: string; displayNa
 const credentials = new Map<string, CachedCredential>();
 const credentialRefreshes = new Map<string, Promise<CachedCredential>>();
 
+export class CompanyCredentialExchangeError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "CompanyCredentialExchangeError";
+    this.status = status;
+  }
+}
+
 function upstreamHeaders(init?: HeadersInit): Headers {
   const headers = new Headers(init);
   headers.delete("authorization");
@@ -144,7 +154,12 @@ export async function companyCredential(identity: DeviceIdentity, companyIdInput
     const path = `/api/company/companies/${companyId}/human-access/principal-exchange`;
     const response = await signedFetch(identity, "POST", path);
     const body = await readJson(response);
-    if (!response.ok) throw new Error(isStringValue(body.error) ? body.error : "This device is not authorized for that company");
+    if (!response.ok) {
+      throw new CompanyCredentialExchangeError(
+        isStringValue(body.error) ? body.error : "This device is not authorized for that company",
+        response.status,
+      );
+    }
     const credential = isStringValue(body.credential) ? body.credential.trim() : "";
     const principal = isStringValue(body.principal) ? body.principal.trim() : "";
     const expiresAt = isStringValue(body.expires_at) ? Date.parse(body.expires_at) : Number.NaN;
@@ -172,6 +187,25 @@ export async function companyCredential(identity: DeviceIdentity, companyIdInput
   } finally {
     if (credentialRefreshes.get(key) === pending) credentialRefreshes.delete(key);
   }
+}
+
+/**
+ * Evict a credential only when it is still the credential that the upstream
+ * rejected. Concurrent requests then share the normal single-flight exchange,
+ * and a late 401 cannot evict a newer credential already installed by another
+ * request.
+ */
+export async function refreshCompanyCredentialAfterRejection(
+  identity: DeviceIdentity,
+  companyIdInput: string,
+  rejectedCredential: string,
+): Promise<CachedCredential> {
+  const companyId = companyIdInput.trim().toLowerCase();
+  if (!COMPANY_ID.test(companyId)) throw new Error("Company selection is invalid");
+  const key = credentialKey(identity, companyId);
+  const cached = credentials.get(key);
+  if (cached?.credential === rejectedCredential) credentials.delete(key);
+  return companyCredential(identity, companyId);
 }
 
 export function clearCompanyCredential(identity: DeviceIdentity, companyId?: string | null): void {

@@ -3,14 +3,47 @@ import {
   isJsonObject,
   isJsonString,
   isJsonValue,
+  isRecordValue,
   type JsonObject,
   type JsonValue,
 } from "@/app/lib/json-value";
 import type { TraceQueryResult, TraceRow } from "@/app/lib/trace-investigation";
+import { TraceQueryError } from "@/app/lib/trace-investigation";
 
 export const TRACE_STREAM_SCHEMA = "hsm.company_os.trace_stream_event.v1";
 
-export type TraceStreamState = "connecting" | "live" | "reconnecting" | "paused" | "unavailable";
+export type TraceStreamState = "connecting" | "live" | "reconnecting" | "paused" | "unavailable" | "attention";
+
+export class TraceStreamError extends Error {
+  readonly status: number;
+  readonly code: string | null;
+
+  constructor(message: string, status: number, code: string | null = null) {
+    super(message);
+    this.name = "TraceStreamError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export function isCompanySessionAuthError(error: Error | null): boolean {
+  if (!error) return false;
+  if (!(error instanceof TraceStreamError) && !(error instanceof TraceQueryError)) return false;
+  return error.status === 401 || error.code === "company_session_reauthorization_required";
+}
+
+export type TraceStreamFailureAction =
+  | { kind: "attention" }
+  | { kind: "retry"; delayMs: number }
+  | { kind: "unavailable" };
+
+const MAX_STREAM_RETRIES = 6;
+
+export function traceStreamFailureAction(error: Error, retryCount: number): TraceStreamFailureAction {
+  if (isCompanySessionAuthError(error)) return { kind: "attention" };
+  if (retryCount >= MAX_STREAM_RETRIES) return { kind: "unavailable" };
+  return { kind: "retry", delayMs: Math.min(1_500 * (2 ** retryCount), 30_000) };
+}
 
 const TRACE_STREAM_KINDS = [
   "reset",
@@ -234,7 +267,15 @@ export async function consumeTraceStream(args: {
     headers: { Accept: "text/event-stream" },
     signal: args.signal,
   });
-  if (!response.ok || !response.body) throw new Error(`live trace stream refused (${response.status})`);
+  if (!response.ok || !response.body) {
+    const raw: unknown = await response.clone().json().catch(() => null);
+    const body = isRecordValue(raw) ? raw : {};
+    throw new TraceStreamError(
+      isJsonString(body.error) ? body.error : `Live trace stream refused (${response.status})`,
+      response.status,
+      isJsonString(body.code) ? body.code : null,
+    );
+  }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
