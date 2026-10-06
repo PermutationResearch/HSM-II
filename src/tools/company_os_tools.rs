@@ -8034,7 +8034,7 @@ impl Tool for CompanyChatHistoryZoomTool {
         "company_chat_history_zoom"
     }
     fn description(&self) -> &str {
-        "Zoom into companion chat history as the authenticated Company OS principal (read-only). Omit thread_id to list the threads you can read; give thread_id alone for the coarse overview; add node_id or start_turn_seq+end_turn_seq to expand a summary into its two finer children or, at a leaf, the exact original turns; add query (one word is enough) to full-text search the exact transcript. An agent reads only the threads it is the companion in."
+        Self::DESCRIPTION
     }
     fn parameters_schema(&self) -> Value {
         json!({
