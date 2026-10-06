@@ -17,6 +17,8 @@ test("lean operator policy keeps every harness and UI contract the model cannot 
     "assign this to <persona>",
     "Stripe key not configured",
     "leased worker",
+    "fenced ```viz block",
+    "```viz-html",
   ]) {
     assert.ok(lean.includes(contract), `lean policy lost ${contract}`);
     assert.ok(full.includes(contract), `full policy is the source of ${contract}`);

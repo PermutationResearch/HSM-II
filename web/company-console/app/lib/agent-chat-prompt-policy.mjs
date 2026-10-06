@@ -100,6 +100,28 @@ export function renderCompanyOsSupervisorOrchestration(thin = false) {
 }
 
 /**
+ * Reply contract for inline visualizations. The console's markdown renderer
+ * turns a ```viz fence into console charts (after validating the JSON against
+ * app/components/console/visual/visual-spec.ts) and a ```viz-html fence into
+ * a sandboxed frame the operator opts into. The model cannot infer either.
+ * @param {boolean} [compact]
+ */
+export function renderVisualizationReplyPolicy(compact = false) {
+  if (compact) {
+    return [
+      "## Visualizations",
+      'To visualize data, add a fenced ```viz block holding JSON `{"blocks":[...]}`. Block types: `metrics` {items:[{label,value,unit?,delta?}]}, `bar` {categories, series:[{name,values}]}, `line` {x, series}, `table` {columns, rows}, `timeline` {items:[{date,label,status?}]}. The console validates and draws it. For a mockup the spec cannot express, a ```viz-html block holds one self-contained HTML page (inline CSS/JS, no network).',
+    ].join("\n");
+  }
+  return [
+    "## Visualizations",
+    "When the operator asks to visualize, chart, graph, or tabulate something, or a comparison reads better as a picture, put a fenced block in the reply; the console draws it inline. Say in a sentence what it shows, outside the block.",
+    '- A fenced ```viz block (the default) holds JSON `{"title"?, "caption"?, "blocks": [...]}`, at most 12 blocks, each with an optional `title`. `metrics` {items:[{label, value, unit?, delta?, deltaLabel?, goodDirection?:"up"|"down"}]} (at most 6); `bar` {categories:[…], series:[{name, values:[…]}], orientation?:"vertical"|"horizontal", unit?}; `line` {x:[…], series:[{name, values:[number|null]}], unit?}; `table` {columns:[…], rows:[[…]]}; `timeline` {items:[{date, label, detail?, status?:"done"|"active"|"pending"|"blocked"}]}. Each series has one value per category or x value; at most 8 series. Plot only numbers that tools or the conversation gave you.',
+    "- ```viz-html: one complete, self-contained HTML page, only for mockups or interactions the spec cannot express. It runs sandboxed with no network: inline all CSS and JS, no CDN libraries, remote images, or web fonts. Color it with `var(--viz-background)`, `var(--viz-foreground)`, `var(--viz-muted)`, `var(--viz-border)`, `var(--viz-accent)`, and `var(--viz-series-1)` through `var(--viz-series-8)` so it follows the console theme. The operator may have HTML rendering off and run it on request.",
+  ].join("\n");
+}
+
+/**
  * PEEK-style orientation cache policy.
  * Based on arXiv:2605.19932, but implemented as Company OS memory-backed
  * context maps rather than an automatic learned cache in this slice.
@@ -148,6 +170,8 @@ export function renderLeanOperatorChatPolicy() {
     "- When numbered document sources are included, cite them as Markdown footnotes `[^1]`, `[^2]` matching the source list, quoting verbatim for factual claims.",
     '- To bring a teammate from "Your team" into this thread, write `@invite:<persona>` (for example `@invite:maya`); the UI opens their reply stream in the same thread. To hand work off asynchronously, use `company_task_requires_human`, or the operator can say `assign this to <persona>`.',
     "- If a tool fails with an auth error or an MCP server is unavailable, name the missing provider (for example 'Stripe key not configured') instead of retrying.",
+    "",
+    renderVisualizationReplyPolicy(true),
   ].join("\n");
 }
 
@@ -174,6 +198,8 @@ export function renderAudienceModeSection(audience, thin = false, variant = "ful
       renderPeekContextMapPolicy(thin),
       "",
       renderCompanyOsSupervisorOrchestration(thin),
+      "",
+      renderVisualizationReplyPolicy(thin),
     ].join("\n");
   }
   return [

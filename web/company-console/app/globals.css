@@ -1139,3 +1139,43 @@ main button:focus-visible {
     animation: none;
   }
 }
+
+/* Agent visualizations (```viz). Categorical order and steps are the
+ * validated reference palette: fixed order, never cycled, separately stepped
+ * for the dark surface. Text never uses these; only marks do. */
+.viz-root {
+  --viz-series-1: #2a78d6;
+  --viz-series-2: #eb6834;
+  --viz-series-3: #1baf7a;
+  --viz-series-4: #eda100;
+  --viz-series-5: #e87ba4;
+  --viz-series-6: #008300;
+  --viz-series-7: #4a3aa7;
+  --viz-series-8: #e34948;
+  --viz-grid: #ebe9e3;
+  --viz-good: #2f7d3f;
+  --viz-bad: #c4161d;
+  --viz-status-done: #2f7d3f;
+  --viz-status-active: var(--primary);
+  --viz-status-pending: var(--muted-foreground);
+  --viz-status-blocked: #c4161d;
+  font-family: var(--font-sans), Inter, system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  .viz-root {
+    --viz-series-1: #3987e5;
+    --viz-series-2: #d95926;
+    --viz-series-3: #199e70;
+    --viz-series-4: #c98500;
+    --viz-series-5: #d55181;
+    --viz-series-6: #008300;
+    --viz-series-7: #9085e9;
+    --viz-series-8: #e66767;
+    --viz-grid: #262626;
+    --viz-good: #5fb872;
+    --viz-bad: #ef5a5f;
+    --viz-status-done: #5fb872;
+    --viz-status-blocked: #ef5a5f;
+  }
+}
