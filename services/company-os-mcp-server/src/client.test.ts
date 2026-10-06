@@ -34,6 +34,21 @@ function mockFetch(responseBody: unknown, status = 200) {
   return { fetchImpl, requests };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function bodyRecord(request: RecordedRequest): Record<string, unknown> {
+  if (!isRecord(request.body)) throw new Error("recorded request body was not an object");
+  return request.body;
+}
+
+function nestedRecord(value: Record<string, unknown>, key: string): Record<string, unknown> {
+  const nested = value[key];
+  if (!isRecord(nested)) throw new Error(`recorded request field ${key} was not an object`);
+  return nested;
+}
+
 test("resolveConfig normalizes API base, token, default company, actor, and approval mode", () => {
   const config = resolveConfig({
     HSM_COMPANY_API_BASE: "http://127.0.0.1:3847/",
@@ -340,15 +355,15 @@ test("runtime control adapter preserves typed operation, capability, and idempot
     "http://company.test/api/company/companies/company-1/agent-runs/00000000-0000-0000-0000-000000000001/control",
   );
   assert.equal(requests[0].headers["x-hsm-principal-token"], "principal-secret");
-  const body = requests[0].body as Record<string, any>;
-  assert.deepEqual(body.operation, "interrupt");
-  assert.deepEqual(body.idempotency_key, "interrupt-1");
-  assert.deepEqual(body.principal, {
+  const body = bodyRecord(requests[0]);
+  assert.deepEqual(body["operation"], "interrupt");
+  assert.deepEqual(body["idempotency_key"], "interrupt-1");
+  assert.deepEqual(nestedRecord(body, "principal"), {
     subject: "operator-a",
     authority: "company_os_mcp",
     capability: "run:interrupt",
   });
-  assert.equal(body.authentication?.scheme, "verified_mutation_admission");
+  assert.equal(nestedRecord(body, "authentication")["scheme"], "verified_mutation_admission");
 });
 
 test("stream rule intervention is an explicitly confirmed typed runtime control", async () => {
@@ -387,10 +402,10 @@ test("stream rule intervention is an explicitly confirmed typed runtime control"
   assert.equal(requests.length, 0);
 
   await tools.company_os_runtime_control({ ...input, confirm: true });
-  const body = requests[0].body as Record<string, any>;
-  assert.equal(body.operation, "intervene_rules");
-  assert.equal(body.principal.capability, "run:rule_intervention");
-  assert.deepEqual(body.payload, input.payload);
+  const body = bodyRecord(requests[0]);
+  assert.equal(body["operation"], "intervene_rules");
+  assert.equal(nestedRecord(body, "principal")["capability"], "run:rule_intervention");
+  assert.deepEqual(body["payload"], input.payload);
 });
 
 test("runtime control adapter requires confirmation for effectful operations", async () => {
@@ -437,9 +452,9 @@ test("permission preview is read-only and maps to the permission-read capability
     payload: { tool_name: "company_os_health", input: {} },
   });
 
-  const body = requests[0].body as Record<string, any>;
-  assert.equal(body.operation, "permission_preview");
-  assert.equal(body.principal.capability, "run:permission_read");
+  const body = bodyRecord(requests[0]);
+  assert.equal(body["operation"], "permission_preview");
+  assert.equal(nestedRecord(body, "principal")["capability"], "run:permission_read");
 });
 
 test("tool detach controls carry the call id and map to the tool-detach capability", async () => {
@@ -478,10 +493,10 @@ test("tool detach controls carry the call id and map to the tool-detach capabili
     payload: { call_id: "call-1" },
     confirm: true,
   });
-  const body = requests[0].body as Record<string, any>;
-  assert.equal(body.operation, "undetach_tool_call");
-  assert.equal(body.principal.capability, "run:tool_detach");
-  assert.equal(body.payload.call_id, "call-1");
+  const body = bodyRecord(requests[0]);
+  assert.equal(body["operation"], "undetach_tool_call");
+  assert.equal(nestedRecord(body, "principal")["capability"], "run:tool_detach");
+  assert.equal(nestedRecord(body, "payload")["call_id"], "call-1");
 });
 
 test("MCP lifecycle adapters keep connector reads redacted and mutations explicitly confirmed", async () => {

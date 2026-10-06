@@ -18,17 +18,27 @@ import {
 import { COMPANY_OS_DESKTOP_MCP_OPERATING_CONTRACT } from "./operating-contract.js";
 
 export function desktopResult(value: unknown) {
-  const copy = structuredClone(value) as any;
-  const screenshot = copy?.display?.content?.screenshot;
+  const copy = structuredClone(value);
   const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [];
-  if (screenshot && ["image/jpeg", "image/png"].includes(screenshot.mime_type)
-      && typeof screenshot.base64 === "string" && screenshot.base64.length <= 560_000
-      && /^[A-Za-z0-9+/]*={0,2}$/.test(screenshot.base64)) {
-    content.push({ type: "image", data: screenshot.base64, mimeType: screenshot.mime_type });
-    copy.display.content.screenshot = { mime_type: screenshot.mime_type, delivered_as: "image" };
+  const display = isRecord(copy) ? copy["display"] : undefined;
+  const displayContent = isRecord(display) ? display["content"] : undefined;
+  const screenshot = isRecord(displayContent) ? displayContent["screenshot"] : undefined;
+  if (isRecord(displayContent) && isRecord(screenshot)) {
+    const mimeType = screenshot["mime_type"];
+    const base64 = screenshot["base64"];
+    if ((mimeType === "image/jpeg" || mimeType === "image/png")
+        && typeof base64 === "string" && base64.length <= 560_000
+        && /^[A-Za-z0-9+/]*={0,2}$/.test(base64)) {
+      content.push({ type: "image", data: base64, mimeType });
+      displayContent["screenshot"] = { mime_type: mimeType, delivered_as: "image" };
+    }
   }
   content.unshift({ type: "text", text: JSON.stringify(copy, null, 2) });
   return { content };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function errorResult(error: unknown) {

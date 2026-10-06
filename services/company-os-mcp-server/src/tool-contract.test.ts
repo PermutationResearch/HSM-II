@@ -19,17 +19,23 @@ import {
   createCompanyOsMcpServer,
 } from "./tool-definitions.js";
 
-type JsonSchema = Record<string, any>;
+type JsonSchema = Record<string, unknown>;
 
-function normalizeSchema(value: unknown, root: JsonSchema, keepDescriptions = false): unknown {
+function isRecord(value: unknown): value is JsonSchema {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function normalizeSchema(value: unknown, root: unknown, keepDescriptions = false): unknown {
   if (Array.isArray(value)) return value.map((item) => normalizeSchema(item, root, keepDescriptions));
-  if (value === null || typeof value !== "object") {
+  if (!isRecord(value)) {
     return typeof value === "string" ? value.replaceAll("\\/", "/") : value;
   }
-  const source = value as JsonSchema;
-  if (typeof source.$ref === "string" && source.$ref.startsWith("#/$defs/")) {
-    const target = root.$defs?.[source.$ref.slice("#/$defs/".length)];
-    assert.ok(target, `unresolved schema reference ${source.$ref}`);
+  const source = value;
+  const reference = source["$ref"];
+  if (typeof reference === "string" && reference.startsWith("#/$defs/")) {
+    const definitions = isRecord(root) && isRecord(root["$defs"]) ? root["$defs"] : undefined;
+    const target = definitions?.[reference.slice("#/$defs/".length)];
+    assert.ok(target, `unresolved schema reference ${reference}`);
     return normalizeSchema(target, root, keepDescriptions);
   }
 
@@ -38,21 +44,25 @@ function normalizeSchema(value: unknown, root: JsonSchema, keepDescriptions = fa
     if (["$schema", "$id", "$defs", "title"].includes(key) || (!keepDescriptions && key === "description")) continue;
     normalized[key] = normalizeSchema(child, root, keepDescriptions);
   }
-  if (Array.isArray(normalized.required)) normalized.required.sort();
-  if (Array.isArray(normalized.type)) normalized.type.sort();
-  if (normalized.const !== undefined && normalized.type === undefined) {
-    normalized.type = typeof normalized.const;
+  const required = normalized["required"];
+  if (Array.isArray(required)) normalized["required"] = [...required].sort();
+  const type = normalized["type"];
+  if (Array.isArray(type)) normalized["type"] = [...type].sort();
+  if (normalized["const"] !== undefined && type === undefined) {
+    normalized["type"] = typeof normalized["const"];
   }
-  if (Array.isArray(normalized.enum) && normalized.type === undefined) {
-    const types = [...new Set(normalized.enum.map((item: unknown) => typeof item))];
-    if (types.length === 1) normalized.type = types[0];
+  const enumValues = normalized["enum"];
+  if (Array.isArray(enumValues) && type === undefined) {
+    const types = [...new Set(enumValues.map((item: unknown) => typeof item))];
+    if (types.length === 1) normalized["type"] = types[0];
   }
-  if (Array.isArray(normalized.anyOf) && normalized.anyOf.length === 2) {
-    const nullSchema = normalized.anyOf.find((item: JsonSchema) => item.type === "null");
-    const valueSchema = normalized.anyOf.find((item: JsonSchema) => item.type !== "null");
-    if (nullSchema && valueSchema && typeof valueSchema.type === "string") {
-      delete normalized.anyOf;
-      Object.assign(normalized, valueSchema, { type: [valueSchema.type, "null"].sort() });
+  const variants = normalized["anyOf"];
+  if (Array.isArray(variants) && variants.length === 2) {
+    const nullSchema = variants.find((item: unknown) => isRecord(item) && item["type"] === "null");
+    const valueSchema = variants.find((item: unknown) => isRecord(item) && item["type"] !== "null");
+    if (isRecord(nullSchema) && isRecord(valueSchema) && typeof valueSchema["type"] === "string") {
+      delete normalized["anyOf"];
+      Object.assign(normalized, valueSchema, { type: [valueSchema["type"], "null"].sort() });
     }
   }
   return Object.fromEntries(Object.entries(normalized).sort(([left], [right]) => left.localeCompare(right)));
@@ -91,9 +101,9 @@ test("every executable tool definition is advertised with matching identity and 
       : zodToJsonSchema(z.object(definition.inputSchema), {
           strictUnions: true,
           pipeStrategy: "input",
-        }) as JsonSchema;
+        });
     assert.deepEqual(
-      normalizeSchema(tool.inputSchema, tool.inputSchema as JsonSchema, true),
+      normalizeSchema(tool.inputSchema, tool.inputSchema, true),
       normalizeSchema(executableInputSchema, executableInputSchema, true),
       `${tool.name} input schema drifted`,
     );
@@ -153,12 +163,12 @@ test("cross-language capability ceilings reference executable tool definitions",
 
 test("every advertised tool exposes the complete canonical result envelope schema", async () => {
   const schemaPath = resolve(process.cwd(), "../../schemas/company_os_result.v1.json");
-  const canonical = JSON.parse(readFileSync(schemaPath, "utf8")) as JsonSchema;
+  const canonical: unknown = JSON.parse(readFileSync(schemaPath, "utf8"));
   const expected = normalizeSchema(canonical, canonical);
   const advertised = await advertisedTools();
   for (const tool of advertised) {
     assert.deepEqual(
-      normalizeSchema(tool.outputSchema, tool.outputSchema as JsonSchema),
+      normalizeSchema(tool.outputSchema, tool.outputSchema),
       expected,
       `${tool.name} result schema drifted from ${schemaPath}`,
     );

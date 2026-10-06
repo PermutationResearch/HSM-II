@@ -50,6 +50,9 @@ on:
       - "src/rlm.rs"
       - "src/rlm_v2/**"
       - "src/tools/**"
+      - "services/**"
+      - "company-os-sdk"
+      - "scripts/company-os-typescript-safety.mjs"
       - "web/company-console/**"
       - "web/company-console-desktop/**"
       - "web_interface/**"
@@ -117,6 +120,9 @@ on:
       - "src/rlm.rs"
       - "src/rlm_v2/**"
       - "src/tools/**"
+      - "services/**"
+      - "company-os-sdk"
+      - "scripts/company-os-typescript-safety.mjs"
       - "web/company-console/**"
       - "web/company-console-desktop/**"
       - "web_interface/**"
@@ -154,6 +160,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -268,6 +276,10 @@ jobs:
       - name: Company Console dependencies
         working-directory: web/company-console
         run: npm ci
+      - name: Company OS TypeScript safety gate
+        run: node scripts/company-os-typescript-safety.mjs
+      - name: Company OS TypeScript SDK typecheck
+        run: node web/company-console/node_modules/typescript/bin/tsc -p company-os-sdk/typescript/tsconfig.json --noEmit
       - name: Company Console typecheck
         run: npx tsc -p web/company-console/tsconfig.json --noEmit
       - name: Company Console production build
@@ -286,6 +298,31 @@ jobs:
       - name: Company Console Desktop compile
         working-directory: web/company-console-desktop
         run: npm run compile
+
+  company-os-service-typechecks:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        package:
+          - services/agent-chat-harness
+          - services/claude-harness
+          - services/company-os-attune
+          - services/company-os-desktop-mcp-server
+          - services/company-os-mcp-server
+          - services/executor
+          - services/vendor-cli-shim
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ${{ matrix.package }}/package-lock.json
+      - name: Install package dependencies
+        run: npm ci --prefix "${{ matrix.package }}"
+      - name: Typecheck package
+        run: npm --prefix "${{ matrix.package }}" run typecheck
 
   # The core-only composition: hsm_console with no product family mounted
   # (docs/company-os/PLUGIN_RING.md). `full` is the default, so nothing else in

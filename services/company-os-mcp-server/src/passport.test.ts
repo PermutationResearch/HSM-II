@@ -9,7 +9,7 @@ import { commissionPassportForHost } from "./passport.js";
 
 test("Passport commissioning stores scoped host authority out of band", async () => {
   const authDir = mkdtempSync(join(tmpdir(), "companyos-passport-auth-"));
-  const requests: Array<{ url: string; body: any }> = [];
+  const requests: Array<{ url: string; body: unknown }> = [];
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = input.toString();
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;

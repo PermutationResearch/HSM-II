@@ -8,6 +8,24 @@ const COMPANY_ID = "00000000-0000-4000-8000-000000000001";
 const RUN_ID = "00000000-0000-4000-8000-000000000002";
 const ADAPTER_ID = "00000000-0000-4000-8000-000000000003";
 
+type JsonObject = Record<string, unknown>;
+
+function isRecord(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isRecordArray(value: unknown): value is JsonObject[] {
+  return Array.isArray(value) && value.every(isRecord);
+}
+
+function listedTools(message: JsonObject): JsonObject[] {
+  const result = message["result"];
+  if (!isRecord(result) || !isRecordArray(result["tools"])) {
+    throw new Error("tools/list response did not contain a tools array");
+  }
+  return result["tools"];
+}
+
 test("stdio discovery exposes exactly the isolated observe and computer tools", async () => {
   const child = spawn(process.execPath, [new URL("./mcp-server.js", import.meta.url).pathname], {
     env: {
@@ -28,8 +46,11 @@ test("stdio discovery exposes exactly the isolated observe and computer tools", 
   });
   const lines = createInterface({ input: child.stdout });
   try {
-    const messages: any[] = [];
-    lines.on("line", (line) => messages.push(JSON.parse(line)));
+    const messages: JsonObject[] = [];
+    lines.on("line", (line) => {
+      const parsed: unknown = JSON.parse(line);
+      if (isRecord(parsed)) messages.push(parsed);
+    });
     child.stdin.write(`${JSON.stringify({
       jsonrpc: "2.0",
       id: 1,
@@ -41,17 +62,26 @@ test("stdio discovery exposes exactly the isolated observe and computer tools", 
       },
     })}\n`);
 
-    while (!messages.some((message) => message.id === 1)) await once(lines, "line");
+    while (!messages.some((message) => message["id"] === 1)) await once(lines, "line");
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })}\n`);
-    while (!messages.some((message) => message.id === 2)) await once(lines, "line");
+    while (!messages.some((message) => message["id"] === 2)) await once(lines, "line");
 
-    const listed = messages.find((message) => message.id === 2);
+    const listed = messages.find((message) => message["id"] === 2);
+    if (!listed) throw new Error("tools/list response was not received");
+    const tools = listedTools(listed);
     assert.deepEqual(
-      listed.result.tools.map((tool: { name: string }) => tool.name).sort(),
+      tools.map((tool) => {
+        const name = tool["name"];
+        if (typeof name !== "string") throw new Error("listed tool has no name");
+        return name;
+      }).sort(),
       ["company_os_desktop_computer", "company_os_desktop_observe"],
     );
-    assert.equal(listed.result.tools.every((tool: any) => tool.inputSchema.additionalProperties === false), true);
+    assert.equal(tools.every((tool) => {
+      const inputSchema = tool["inputSchema"];
+      return isRecord(inputSchema) && inputSchema["additionalProperties"] === false;
+    }), true);
   } finally {
     if (child.exitCode === null) {
       child.kill();

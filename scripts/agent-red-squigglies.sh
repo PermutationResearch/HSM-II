@@ -48,6 +48,18 @@ is_changed() {
   return 1
 }
 
+# TypeScript escape hatches are a hard CI failure and a local post-edit warning.
+# The checker uses the Company Console's pinned TypeScript parser so its scan
+# does not depend on whichever package an agent happened to edit.
+TYPESCRIPT_CHANGED_PATTERN='^(services/.*\.(ts|tsx)|web/company-console/.*\.(ts|tsx)|web/company-console-desktop/.*\.(ts|tsx)|company-os-sdk/typescript/src/.*\.(ts|tsx)|.*/tsconfig(\.[^.]+)?\.json)$'
+if is_changed "$TYPESCRIPT_CHANGED_PATTERN"; then
+  if [[ -f "web/company-console/node_modules/typescript/package.json" ]]; then
+    node scripts/company-os-typescript-safety.mjs || warn "Company OS TypeScript safety gate failed; remove explicit any and unsafe compiler suppressions."
+  else
+    warn "Company OS TypeScript safety gate was skipped because web/company-console dependencies are not installed."
+  fi
+fi
+
 # --- NUL bytes in changed text files (bead hsm-invariant-grep-ratchets-sqeo) ---
 # Write/Edit tooling has intermittently emitted 0x00 where a space belongs. It
 # corrupted a SQL migration (Postgres 08P01), silently breaks content hashes,

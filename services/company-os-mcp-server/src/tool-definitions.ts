@@ -6,7 +6,7 @@ import { z } from "zod";
 import {
   CompanyOsMcpClient,
   createCompanyOsToolHandlers,
-  type JsonObject,
+  type JsonValue,
 } from "./client.js";
 import {
   COMPANY_OS_RESULT_SCHEMA,
@@ -63,13 +63,25 @@ export type CompanyOsMcpServer = {
 
 export type CompanyOsToolAuthority = "read_only" | "governed" | "contextual";
 
+const companyOsJsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
+  z.union([
+    z.string(),
+    z.number().finite(),
+    z.boolean(),
+    z.null(),
+    z.array(companyOsJsonValueSchema),
+    z.record(z.string(), companyOsJsonValueSchema),
+  ]),
+);
+const companyOsJsonObjectSchema = z.record(z.string(), companyOsJsonValueSchema);
+
 export type CompanyOsToolDefinition = {
   name: string;
   description: string;
   inputSchema: z.ZodRawShape;
   outputSchema: z.ZodRawShape;
   authority: CompanyOsToolAuthority;
-  handler: (input: any) => Promise<unknown> | unknown;
+  handler: (input: unknown) => Promise<unknown> | unknown;
 };
 
 /**
@@ -229,7 +241,7 @@ export function createCompanyOsMcpServer(
     name: string,
     description: string,
     schema: I,
-    handler: (input: any) => Promise<unknown> | unknown,
+    handler: (input: z.infer<z.ZodObject<I>>) => Promise<unknown> | unknown,
   ) {
     if (toolDefinitions.has(name)) throw new Error(`duplicate Company OS MCP tool definition: ${name}`);
     const inputSchema = {
@@ -240,18 +252,18 @@ export function createCompanyOsMcpServer(
         .describe(
           "When false, return a compact result (status line + canonical data only) instead of the full operator brief.",
         ),
-    } as I & { verbose: z.ZodOptional<z.ZodBoolean> };
+    };
     const definition: CompanyOsToolDefinition = {
       name,
       description,
       inputSchema,
       outputSchema: COMPANY_OS_RESULT_OUTPUT_SHAPE,
       authority: companyOsToolAuthority(name),
-      handler,
+      handler: (input) => handler(z.object(schema).parse(input)),
     };
     toolDefinitions.set(name, definition);
     if (toolScope !== null && !toolScope.has(name)) return;
-    const callback = (async (rawInput: unknown) => {
+    const callback = async (rawInput: unknown) => {
       const { verbose, input } = splitVerbose(rawInput);
       try {
         return await withFreshClientAuth(async () => {
@@ -286,7 +298,7 @@ export function createCompanyOsMcpServer(
       } catch (error) {
         return errorResult(name, input, error, { verbose });
       }
-    }) as never;
+    };
     server.registerTool(
       name,
       {
@@ -407,13 +419,13 @@ tool(
     proof: z.string().min(1).max(1024).optional(),
     issued_at_ms: z.number().int().optional(),
     expires_at_ms: z.number().int().optional(),
-    payload: z.record(z.unknown()).optional(),
+    payload: companyOsJsonObjectSchema.optional(),
     confirm,
   },
   (input) =>
     tools.company_os_runtime_control({
       ...input,
-      payload: (input.payload ?? {}) as JsonObject,
+      payload: input.payload ?? {},
     }),
 );
 
@@ -453,13 +465,13 @@ tool(
     connector_id: z.string().min(1).max(256),
     action: z.enum(["enable", "disable", "reconnect", "oauth_begin"]),
     idempotency_key: z.string().min(1).max(256).optional(),
-    response: z.record(z.unknown()).optional(),
+    response: companyOsJsonObjectSchema.optional(),
     confirm,
   },
   (input) =>
     tools.company_os_mcp_lifecycle({
       ...input,
-      response: input.response as JsonObject | undefined,
+      response: input.response,
     }),
 );
 
@@ -470,13 +482,13 @@ tool(
     company_id: companyId,
     connector_id: z.string().min(1).max(256),
     idempotency_key: z.string().min(1).max(256).optional(),
-    response: z.record(z.unknown()).optional(),
+    response: companyOsJsonObjectSchema.optional(),
     confirm,
   },
   (input) =>
     tools.company_os_mcp_elicitation({
       ...input,
-      response: input.response as JsonObject | undefined,
+      response: input.response,
     }),
 );
 
@@ -513,8 +525,8 @@ tool("company_os_list_companies", "List Company OS companies visible to this API
 tool(
   "company_passport_start",
   "Start a durable Company Passport session before a company exists. Conduct the interview conversationally, then save each reviewed answer with company_passport_answer.",
-  { session: z.record(z.unknown()).optional() },
-  (input) => startPassport(client, (input.session ?? {}) as JsonObject),
+  { session: companyOsJsonObjectSchema.optional() },
+  (input) => startPassport(client, input.session ?? {}),
 );
 
 tool(
@@ -537,13 +549,13 @@ tool(
   {
     session_id: z.string().uuid(),
     version: z.number().int().min(1),
-    session: z.record(z.unknown()),
+    session: companyOsJsonObjectSchema,
   },
   (input) =>
     answerPassport(client, {
       session_id: input.session_id,
       version: input.version,
-      session: input.session as JsonObject,
+      session: input.session,
     }),
 );
 
@@ -714,7 +726,7 @@ tool(
     summary: z.string().min(1).max(8_000).describe("Bounded outcome summary; secrets are redacted again by Company OS."),
     operation_id: z.string().min(1).max(500).describe("Stable correlation or idempotency identity for the operation being evidenced."),
     verification: z
-      .record(z.unknown())
+      .record(z.string(), companyOsJsonValueSchema)
       .refine((value) => JSON.stringify(value).length <= 16_000, "verification evidence must be at most 16,000 JSON characters")
       .describe(
         "Bounded post-action readback evidence, such as resulting state, event sequence, or immutable receipt IDs. " +
@@ -731,7 +743,7 @@ tool(
   (input) =>
     tools.company_os_append_task_evidence({
       ...input,
-      verification: input.verification as JsonObject,
+      verification: input.verification,
     }),
 );
 
@@ -744,7 +756,7 @@ tool(
     specification: z.string().max(32_000).optional(),
     owner_persona: z.string().max(240).optional(),
     priority: z.number().int().min(0).max(1000).optional(),
-    capability_refs: z.array(z.union([z.string(), z.record(z.unknown())])).max(64).optional(),
+    capability_refs: z.array(z.union([z.string(), companyOsJsonObjectSchema])).max(64).optional(),
     source: z.string().max(120).optional(),
     source_ref: z.string().max(500).optional(),
     dedupe_keys: z.array(z.string().min(1).max(500)).max(32).optional(),
@@ -765,7 +777,7 @@ tool(
     backend: z.string().min(1).max(160).optional(),
     worker_lane: z.string().min(1).max(160).optional(),
     resume_if_stale: z.boolean().optional(),
-    host_model_binding: z.record(z.unknown()).optional(),
+    host_model_binding: companyOsJsonObjectSchema.optional(),
     idempotency_key: z.string().min(1).max(256),
     confirm,
   },
@@ -850,7 +862,7 @@ tool(
     surface_id: z.string().uuid().optional(),
     expected_revision: z.number().int().positive().optional(),
     idempotency_key: z.string().min(1).max(128).optional(),
-    content: z.record(z.unknown()),
+    content: companyOsJsonObjectSchema,
     confirm,
     approval_id: z.string().uuid().optional(),
   },
@@ -1009,13 +1021,13 @@ tool(
     organization: z.string().max(240).optional(),
     segment: z.string().max(120).optional(),
     status: z.enum(["active", "prospect", "churned", "archived"]).optional(),
-    properties: z.record(z.unknown()).optional().describe("Approved bounded CRM metadata only; raw transcripts, audio, and secrets are rejected."),
+    properties: companyOsJsonObjectSchema.optional().describe("Approved bounded CRM metadata only; raw transcripts, audio, and secrets are rejected."),
     confirm,
   },
   (input) =>
     tools.company_os_upsert_customer({
       ...input,
-      properties: (input.properties ?? {}) as JsonObject,
+      properties: input.properties ?? {},
     }),
 );
 
@@ -1031,14 +1043,14 @@ tool(
     request_type: z.enum(["bug", "feature", "feedback", "support", "sales", "risk", "other"]).optional(),
     priority: z.number().int().min(0).max(100).optional(),
     evidence_refs: z.array(z.string().min(1).max(500)).min(1).max(100),
-    intake_meta: z.record(z.unknown()).optional().describe("Approved bounded intake metadata only; raw transcripts, audio, and secrets are rejected."),
+    intake_meta: companyOsJsonObjectSchema.optional().describe("Approved bounded intake metadata only; raw transcripts, audio, and secrets are rejected."),
     created_by: z.string().max(160).optional(),
     confirm,
   },
   (input) =>
     tools.company_os_create_customer_request({
       ...input,
-      intake_meta: (input.intake_meta ?? {}) as JsonObject,
+      intake_meta: input.intake_meta ?? {},
     }),
 );
 
@@ -1068,13 +1080,13 @@ tool(
     connector_key: z.string().max(160).optional(),
     thread_id: z.string().max(500).optional(),
     message_id: z.string().max(500).optional(),
-    metadata: z.record(z.unknown()).optional().describe("Approved bounded metadata only; raw transcripts, audio, and secrets are rejected."),
+    metadata: companyOsJsonObjectSchema.optional().describe("Approved bounded metadata only; raw transcripts, audio, and secrets are rejected."),
     confirm,
   },
   (input) =>
     tools.company_os_ingest_email_operator_item({
       ...input,
-      metadata: (input.metadata ?? {}) as JsonObject,
+      metadata: input.metadata ?? {},
     }),
 );
 
@@ -1173,7 +1185,7 @@ tool(
   {
     company_id: companyId,
     tool_key: z.string(),
-    args: z.record(z.unknown()).optional(),
+    args: companyOsJsonObjectSchema.optional(),
     discovered_tool_keys: z.array(z.string()),
     described_tool_key: z.string(),
     dry_run: z.boolean().optional(),
@@ -1183,7 +1195,7 @@ tool(
   (input) =>
     tools.company_os_call_tool({
       ...input,
-      args: (input.args ?? {}) as JsonObject,
+      args: input.args ?? {},
     }),
 );
 
@@ -1216,12 +1228,12 @@ tool(
       "workflow_transition",
     ]),
     risk_score: z.number().min(0).max(1).optional(),
-    context: z.record(z.unknown()).optional(),
+    context: companyOsJsonObjectSchema.optional(),
   },
   (input) =>
     tools.company_os_hitl_should_pause({
       ...input,
-      context: (input.context ?? {}) as JsonObject,
+      context: input.context ?? {},
     }),
 );
 
@@ -1243,14 +1255,14 @@ tool(
     ]),
     os_decision: z.enum(["proceed", "pause"]),
     human_override: z.enum(["confirmed", "blocked", "modified"]),
-    context: z.record(z.unknown()).optional(),
+    context: companyOsJsonObjectSchema.optional(),
     workflow_id: z.string().optional(),
     confirm,
   },
   (input) =>
     tools.company_os_hitl_record_override({
       ...input,
-      context: (input.context ?? {}) as JsonObject,
+      context: input.context ?? {},
     }),
 );
 
