@@ -42,17 +42,19 @@ export async function resolveSessionStorage(env = process.env, launchCwd = proce
     ? expandPath(env.COMPANYOS_STORAGE, home, launchCwd)
     : join(dataHome, "pi-durable", "sessions", sessionId, "companyos.sqlite");
   if (env.COMPANYOS_STORAGE === ":memory:") throw new Error("Durable chat requires file-backed storage.");
-  return { cwd, sessionId, storagePath, explicitStorage,
+  // The summary-tree memory sits beside the conversation and shares its ownership lock.
+  const memoryPath = storagePath.replace(/\.sqlite$/, "") + ".memory.sqlite";
+  return { cwd, sessionId, storagePath, memoryPath, explicitStorage,
     legacyPaths: [...new Set([join(launchCwd, "companyos.sqlite"), join(cwd, "companyos.sqlite")])]
       .filter(path => path !== storagePath) };
 }
 
 // A separate SQLite transaction provides process ownership. OS locks release
 // on crash, so recovery needs no stale PID file deletion or timeout guessing.
-export async function acquireStorageOwnership(storagePath) {
+export async function acquireStorageOwnership(storagePath, companions = []) {
   await mkdir(dirname(storagePath), { recursive: true, mode: 0o700 });
   const path = `${storagePath}.owner.sqlite`;
-  for (const file of [storagePath, path]) {
+  for (const file of [storagePath, path, ...companions]) {
     try {
       const info = await lstat(file);
       if (!info.isFile()) throw new Error(`Durable session storage must be a regular file, not a symlink: ${file}`);
@@ -77,7 +79,7 @@ export async function prepareSessionStorage(config, warn = console.error) {
     if (!await exists(config.storagePath)) throw new Error(guidance);
     warn(`companyos: ${guidance} Choose a separate COMPANYOS_SESSION if the destination already contains history.`);
   }
-  return acquireStorageOwnership(config.storagePath);
+  return acquireStorageOwnership(config.storagePath, config.memoryPath ? [config.memoryPath] : []);
 }
 
 // SQLite backup includes committed WAL contents. Publish without overwriting

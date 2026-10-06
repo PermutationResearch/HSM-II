@@ -7,6 +7,7 @@
 //
 //   COMPANYOS_PROVIDER  openrouter | deepseek | openai   (default: openrouter)
 //   COMPANYOS_MODEL     model id; falls back to DEFAULT_LLM_MODEL
+//   COMPANYOS_COMPACT_MODEL  memory compressor model id, same provider (default: COMPANYOS_MODEL)
 //   COMPANYOS_STORAGE   explicit sqlite path (default: per-user session store)
 //   COMPANYOS_SESSION   stable session name (default: repository identity)
 //   COMPANYOS_CWD       tool working directory             (default: $PWD)
@@ -25,12 +26,16 @@ import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { createInterface } from "node:readline/promises";
 import { importSessionStorage, resolveSessionStorage } from "./storage.mjs";
 import { openChatSession } from "./session.mjs";
+import { Memory } from "./memory.mjs";
+import { createMemoryLink, MEMORY_SETTINGS } from "./memory-extension.mjs";
 
 const ctx = BACKGROUND_CONTEXT;
 
 const providerName = process.env.COMPANYOS_PROVIDER ?? "openrouter";
 const model =
   process.env.COMPANYOS_MODEL ?? process.env.DEFAULT_LLM_MODEL ?? "openai/gpt-oss-120b:free";
+// The memory compressor: cheap but competent, on the same provider.
+const compactModel = process.env.COMPANYOS_COMPACT_MODEL ?? model;
 
 const providers = {
   openrouter: openrouterProvider,
@@ -47,13 +52,45 @@ async function runChat(config) {
   const registry = createRegistry();
   registry.install(CodingTools); // tool-specific replay policy belongs to Pi Durable
 
+  let compressor;
+  const summarize = async (request) => {
+    compressor ??= models.getModel(providerName, compactModel);
+    if (!compressor) {
+      await models.refresh({ providers: [providerName] });
+      compressor = models.getModel(providerName, compactModel);
+    }
+    if (!compressor) throw new Error(`Unknown compressor model ${providerName}/${compactModel} (COMPANYOS_COMPACT_MODEL)`);
+    const reply = await models.completeSimple(compressor, request);
+    if (reply.stopReason === "error" || reply.stopReason === "aborted") throw new Error(reply.errorMessage ?? reply.stopReason);
+    return reply;
+  };
+  const onEvent = (event) => {
+    if (event.type === "failure") {
+      console.error(`companyos: summary ${event.i * 2 ** event.l}+${2 ** event.l} failed, retrying: ${event.error.message}`);
+    } else if (event.type === "waiting") {
+      console.error(`companyos: summarizing ${event.pending} line(s) of memory before answering…`);
+    }
+  };
+
   const session = await openChatSession(config, {
     models, registry, agent: { model: { provider: providerName, modelId: model } },
+    settings: MEMORY_SETTINGS,
+    openMemory: (path) => Memory.open(path, { summarize, onEvent }),
   }, ctx);
-  const { harness, root } = session;
+  const { harness, root, memory } = session;
   try {
+    const link = createMemoryLink({ memory, harness, conversation: root });
+    registry.install(link.extension); // before resume(): interrupted runs also start from the view
+    if (!(await harness.inspect(ctx)).tasks.length) await link.catchUp(ctx);
+
+    const memoryStatus = () => {
+      const s = memory.status();
+      return `${s.messages} messages · ${s.viewLines} view lines (${s.viewBytes} B) · ${s.pending} pending · ${s.running} running · ${s.failing} failing`;
+    };
     console.log(`companyos · durable chat`);
     console.log(`  storage      ${storagePath}`);
+    console.log(`  memory       ${config.memoryPath}`);
+    console.log(`               ${memoryStatus()} · compressor ${providerName}/${compactModel}`);
     console.log(`  session      ${sessionId}  (COMPANYOS_SESSION to reopen elsewhere)`);
     const effectiveAgent = await root.agent(ctx);
     console.log(`  model        ${effectiveAgent.model.provider}/${effectiveAgent.model.modelId}`);
@@ -80,6 +117,8 @@ async function runChat(config) {
       text = "";
       const sub = await root.submit({ type: "input", content }, ctx);
       const settled = await sub.wait(ctx);
+      // Start summarizing the answer now, so the next turn waits less.
+      if (settled.status === "done") await link.catchUp(ctx, settled.answer);
       // Allow the final watched event to arrive before printing.
       await new Promise((r) => setTimeout(r, 50));
       return settled;
@@ -109,9 +148,11 @@ async function runChat(config) {
         if (t === "") continue;
         if (t === "/exit" || t === "/quit") break;
         if (t === "/help") {
-          console.log("/exit  quit · /help  this · anything else goes to the agent");
+          console.log("/exit  quit · /memory  memory status · /view  what the agent sees · /help  this · anything else goes to the agent");
           continue;
         }
+        if (t === "/memory") { console.log(memoryStatus()); continue; }
+        if (t === "/view") { console.log(memory.render()); continue; }
         const settled = await submit(t);
         if (settled.status === "done") process.stdout.write("\n" + (text.trim() || "(no text answer)") + "\n");
         else process.stdout.write("\n(unanswered: " + settled.reason + ")\n");

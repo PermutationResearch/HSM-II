@@ -48,6 +48,7 @@ recreate files that were never committed or otherwise preserved.
 | `COMPANYOS_DATA_HOME` | `~/.hsmii/company-os` | absolute persistent data root |
 | `COMPANYOS_STORAGE` | `$COMPANYOS_DATA_HOME/pi-durable/sessions/<session>/companyos.sqlite` | explicit file override; relative overrides resolve from startup cwd |
 | `COMPANYOS_CWD` | `$PWD` | tool working directory |
+| `COMPANYOS_COMPACT_MODEL` | `COMPANYOS_MODEL` | memory compressor model on the same provider; choose a cheap but competent one |
 
 Provider keys come from the standard environment variables (`OPENROUTER_API_KEY`,
 `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`); this launcher does not store them.
@@ -72,6 +73,44 @@ different `COMPANYOS_SESSION` to import another old conversation. Verify the
 imported history before removing the old checkout. `COMPANYOS_STORAGE` can also
 explicitly reopen the old file, but keeping it there retains the deletion risk.
 
+## Summary-tree memory
+
+The chat never ends, and the model never sees the raw transcript. This is a port of
+Victor Taelin's [OptChat specification](https://gist.github.com/VictorTaelin/91837951a5ce5b38f341ec1ba1df6449)
+(§2–§7) onto Pi Durable; [ericjuta/omp-optchat](https://github.com/ericjuta/omp-optchat)
+is the same idea as an OMP plugin.
+
+- **Log.** Every user message, reply (`talk`), tool call (`tool`) and tool result
+  (`echo`, head and tail capped at 30,000 characters) is appended to
+  `companyos.memory.sqlite` beside the conversation, under the same ownership lock.
+  Reasoning is not logged. The log is a projection of the Pi Durable transcript with a
+  cursor committed in the same transaction, so a crash is caught up on the next turn.
+- **Tree.** A background compressor builds a binary tree of ≤512-byte summaries:
+  each message, then each adjacent pair, and so on. Short messages and pairs that fit
+  are kept verbatim, without a model call. Messages are compressed one at a time, in
+  order, with the view so far as context. Failures retry every 10 seconds.
+- **View.** A 128,000-byte list of tree lines covering the whole chat: recent messages
+  one per line, older ones coarser. It only appends and merges the most due pair, so its
+  start stays stable between turns.
+- **Turns.** Each run's requests are `[system] [view + your message] [this run's steps]`.
+  A run waits until every view line is a summary (it prints a notice) instead of
+  showing unsummarized text, and the view is frozen per run, so a resumed run sends
+  the same bytes. Pi Durable's own compaction is turned off.
+- **Tools.** `zoom(id, n)` opens line `id+n` into its two halves; `zoom(id, 1)` returns
+  the message whole. `date(id)` gives its time.
+- **Commands.** `/memory` prints status; `/view` prints what the model sees.
+
+If memory cannot build a turn's context, the run is aborted and settles unanswered:
+Pi Durable would otherwise send the unmodified request with the raw transcript.
+
+The first start on an existing conversation projects its whole history, and the first
+turn waits for that history to be summarized (about two compressor calls per long
+message). `--import-storage` copies only the conversation; its memory is rebuilt the
+same way. The compressor sends historical text to the configured provider.
+
+Not ported: the spec's provider cache breakpoints inside the view (§8), subagents (§9),
+and HTML export (§10).
+
 ## Pi Durable primitives
 
 - Storage and checkpoints persist interrupted execution.
@@ -84,6 +123,7 @@ explicitly reopen the old file, but keeping it there retains the deletion risk.
 The SQLite node adapter needs `node:sqlite` (Node ≥ 22.19). Alternate SQLite or
 JSONL adapters must also place authoritative history outside worktrees.
 
-Run `bun run test` for local storage/recovery tests (the script invokes Node).
+Run `bun run test` for local storage/recovery and memory tests (the script invokes Node).
+The memory tests drive a real Harness with pi-ai's faux provider.
 No model credentials or live
 provider calls are required.
