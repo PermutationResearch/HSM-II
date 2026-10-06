@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+use super::run_status::RunStatus;
 use super::{no_db, verify_company};
 
 pub fn router() -> Router<ConsoleState> {
@@ -133,6 +134,20 @@ pub async fn snapshot_create_inner_tx(
         &golden_labels,
         &metadata,
     );
+
+    // Serialize concurrent creates for the same (company, workflow, source_system):
+    // without this, two concurrent MAX(version)+1 reads can compute the same next
+    // version and the loser fails on the unique index with a raw 23505 instead of
+    // being serialized cleanly. The lock is transaction-scoped and released on
+    // commit/rollback, so the second caller simply waits, then sees the first
+    // caller's committed version and computes the next one correctly.
+    let version_lock_key = format!("{company_id}:{workflow}:{source_system}");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))")
+        .bind("snapshot_version")
+        .bind(&version_lock_key)
+        .execute(&mut **tx)
+        .await
+        .map_err(internal)?;
 
     let version: i32 = sqlx::query_scalar(
         r#"SELECT COALESCE(MAX(version), 0) + 1
@@ -293,6 +308,8 @@ async fn list_snapshots(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    // Frozen state, DOM summaries, and golden labels are company data; the
+    // transport bearer alone does not bind this read to the company.
     super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
     snapshot_list_inner(pool, company_id, q).await.map(Json)
 }
@@ -333,6 +350,21 @@ pub async fn snapshot_replay_inner(
 ) -> Result<Value, (StatusCode, Json<Value>)> {
     verify_company(pool, company_id).await?;
     let snapshot = fetch_snapshot_json(pool, company_id, snapshot_id).await?;
+    let run_status: Option<String> = match snapshot
+        .get("run_id")
+        .and_then(Value::as_str)
+        .and_then(|run_id| Uuid::parse_str(run_id).ok())
+    {
+        Some(run_id) => {
+            sqlx::query_scalar("SELECT status FROM agent_runs WHERE company_id=$1 AND id=$2")
+                .bind(company_id)
+                .bind(run_id)
+                .fetch_optional(pool)
+                .await
+                .map_err(internal)?
+        }
+        None => None,
+    };
     Ok(json!({
         "schema": "hsm.company_os.snapshot_replay.v1",
         "snapshot_id": snapshot_id,
@@ -345,8 +377,22 @@ pub async fn snapshot_replay_inner(
         "dom_summary": snapshot.get("dom_summary").cloned().unwrap_or(Value::Null),
         "screenshot_ref": snapshot.get("screenshot_ref").cloned().unwrap_or(Value::Null),
         "golden_labels": snapshot.get("golden_labels").cloned().unwrap_or_else(|| json!({})),
-        "terminal_outcome": "success",
+        "terminal_outcome": replay_terminal_outcome(run_status.as_deref()),
     }))
+}
+
+/// The outcome a replay reports is the one its run actually reached.
+///
+/// A snapshot row records no outcome of its own, so the source is the linked
+/// `agent_runs.status`, and only once [`RunStatus::is_finished`] says that run
+/// is over. A snapshot with no run, or whose run is still live, reports `None`
+/// (JSON `null`, "unknown") — never an assumed success that an eval, GEPA, or
+/// promotion gate would score as a pass.
+fn replay_terminal_outcome(run_status: Option<&str>) -> Option<&'static str> {
+    run_status
+        .and_then(RunStatus::parse)
+        .filter(|status| status.is_finished())
+        .map(RunStatus::as_str)
 }
 
 async fn replay_snapshot(
@@ -420,5 +466,193 @@ mod tests {
         );
         assert_ne!(a, b);
         assert_eq!(a.len(), 64);
+    }
+
+    #[test]
+    fn replay_outcome_is_the_finished_run_status_or_unknown() {
+        assert_eq!(replay_terminal_outcome(Some("success")), Some("success"));
+        assert_eq!(replay_terminal_outcome(Some("error")), Some("error"));
+        assert_eq!(
+            replay_terminal_outcome(Some("cancelled")),
+            Some("cancelled")
+        );
+        assert_eq!(replay_terminal_outcome(Some("waiting")), Some("waiting"));
+        // A live, parked, or settling run has not reached an outcome yet.
+        assert_eq!(replay_terminal_outcome(Some("running")), None);
+        assert_eq!(replay_terminal_outcome(Some("deferred")), None);
+        assert_eq!(replay_terminal_outcome(Some("settlement_pending")), None);
+        // No linked run means the outcome is unknown, not assumed.
+        assert_eq!(replay_terminal_outcome(None), None);
+    }
+
+    /// Seeds an active company agent with a principal token and returns the
+    /// headers that authenticate as it.
+    async fn read_principal_headers(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        name: &str,
+    ) -> HeaderMap {
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .expect("seed principal");
+        let token = format!("hsmp_snapshot_read_{}", Uuid::new_v4().simple());
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test','company_agent',$4)",
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(super::super::work_package_governance::hash_principal_token(&token))
+        .bind(principal_id)
+        .execute(pool)
+        .await
+        .expect("seed principal token");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().expect("principal token header"),
+        );
+        headers
+    }
+
+    async fn seed_company(pool: &sqlx::PgPool, slug: &str) -> Uuid {
+        sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id")
+            .bind(slug)
+            .fetch_one(pool)
+            .await
+            .expect("seed company")
+    }
+
+    fn snapshot_body(workflow: &str, run_id: Option<Uuid>) -> CreateSnapshotBody {
+        CreateSnapshotBody {
+            task_id: None,
+            run_id,
+            workflow: Some(workflow.into()),
+            source_system: Some("browser".into()),
+            state: json!({"step": workflow}),
+            dom_summary: Some("frozen dom".into()),
+            screenshot_ref: None,
+            golden_labels: json!({}),
+            metadata: json!({}),
+        }
+    }
+
+    fn created_snapshot_id(created: &Value) -> Uuid {
+        Uuid::parse_str(created["snapshot"]["id"].as_str().expect("snapshot id"))
+            .expect("snapshot uuid")
+    }
+
+    /// Frozen state and golden labels are company data: the shared transport
+    /// bearer alone must not read them, only a principal of this company may.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn snapshot_reads_require_a_principal_of_this_company(pool: sqlx::PgPool) {
+        let company_id = seed_company(&pool, "snapshot-read").await;
+        let other_company_id = seed_company(&pool, "snapshot-read-other").await;
+        let created = snapshot_create_inner(&pool, company_id, snapshot_body("read", None))
+            .await
+            .expect("seed snapshot");
+        let snapshot_id = created_snapshot_id(&created);
+        let own = read_principal_headers(&pool, company_id, "snapshot-reader").await;
+        let foreign = read_principal_headers(&pool, other_company_id, "foreign-reader").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-snapshot-read"),
+            Some(pool.clone()),
+        );
+        let query = || ListSnapshotsQuery {
+            workflow: None,
+            source_system: None,
+            hash: None,
+            limit: None,
+        };
+
+        for headers in [HeaderMap::new(), foreign] {
+            let listed = list_snapshots(
+                State(state.clone()),
+                Path(company_id),
+                Query(query()),
+                headers.clone(),
+            )
+            .await
+            .expect_err("snapshot listing needs a principal of this company");
+            assert_eq!(listed.0, StatusCode::UNAUTHORIZED);
+            let fetched = get_snapshot(
+                State(state.clone()),
+                Path((company_id, snapshot_id)),
+                headers.clone(),
+            )
+            .await
+            .expect_err("snapshot read needs a principal of this company");
+            assert_eq!(fetched.0, StatusCode::UNAUTHORIZED);
+            let replayed = replay_snapshot(
+                State(state.clone()),
+                Path((company_id, snapshot_id)),
+                headers,
+            )
+            .await
+            .expect_err("snapshot replay needs a principal of this company");
+            assert_eq!(replayed.0, StatusCode::UNAUTHORIZED);
+        }
+
+        let Json(listing) = list_snapshots(
+            State(state.clone()),
+            Path(company_id),
+            Query(query()),
+            own.clone(),
+        )
+        .await
+        .expect("a principal of this company lists its snapshots");
+        assert_eq!(listing["count"], 1);
+        get_snapshot(
+            State(state.clone()),
+            Path((company_id, snapshot_id)),
+            own.clone(),
+        )
+        .await
+        .expect("a principal of this company reads its snapshot");
+        replay_snapshot(State(state), Path((company_id, snapshot_id)), own)
+            .await
+            .expect("a principal of this company replays its snapshot");
+    }
+
+    /// A replay of a snapshot whose run failed must say so; one with no run
+    /// has no known outcome. Neither may be reported as a success.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn replay_reports_the_outcome_its_run_reached(pool: sqlx::PgPool) {
+        let company_id = seed_company(&pool, "snapshot-replay-outcome").await;
+        let failed_run: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,status,started_at,finished_at) VALUES($1,'error',now()-interval '1 minute',now()) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed failed run");
+        let from_failed_run = snapshot_create_inner(
+            &pool,
+            company_id,
+            snapshot_body("failed-run", Some(failed_run)),
+        )
+        .await
+        .expect("snapshot of the failed run");
+        let unlinked = snapshot_create_inner(&pool, company_id, snapshot_body("no-run", None))
+            .await
+            .expect("snapshot without a run");
+
+        let replay =
+            snapshot_replay_inner(&pool, company_id, created_snapshot_id(&from_failed_run))
+                .await
+                .expect("replay the failed run's snapshot");
+        assert_eq!(replay["terminal_outcome"], "error");
+
+        let replay = snapshot_replay_inner(&pool, company_id, created_snapshot_id(&unlinked))
+            .await
+            .expect("replay the unlinked snapshot");
+        assert!(
+            replay["terminal_outcome"].is_null(),
+            "an unknown outcome is null, never an assumed success"
+        );
     }
 }

@@ -154,6 +154,88 @@ async fn settle_turn_atomically_advances_the_head_and_replays_exactly(pool: PgPo
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn conflicting_resettlement_is_refused_with_a_receipt_naming_the_turn(pool: PgPool) {
+    let (company_id, run_id) = company_and_run(&pool).await;
+    let runtime = StateFirstRuntime::new(pool.clone());
+    let prepared = runtime
+        .prepare_turn(PrepareTurnRequest {
+            company_id,
+            run_id,
+            turn_key: "turn-1".into(),
+            workflow_class: "engineering_verification".into(),
+            runtime_policy: json!({
+                "execution_context": {
+                    "mode": "shadow",
+                    "schema_ref": "engineering-verification.v1"
+                }
+            }),
+            authoritative: json!({"task": {"status": "in_progress"}}),
+            observation: json!({"kind": "tool_result", "exit_code": 0}),
+        })
+        .await
+        .expect("prepare");
+    let turn_id = prepared.turn_id.expect("shadow turn is persisted");
+    let proposal = |summary: &str| StateTurnProposal {
+        expected_state_version: 0,
+        state_patch: vec![company_os_core::execution_state::StatePatchOperation {
+            op: company_os_core::execution_state::PatchKind::Add,
+            path: "/working/checks".into(),
+            value: Some(json!({"focused": "passed"})),
+        }],
+        action: None,
+        preconditions: vec![],
+        evidence_refs: vec!["run-output:focused".into()],
+        operator_summary: summary.into(),
+    };
+    runtime
+        .settle_turn(SettleTurnRequest {
+            company_id,
+            run_id,
+            turn_key: "turn-1".into(),
+            settlement: TurnSettlement::Proposal {
+                proposal: proposal("Focused verification passed."),
+                current_runtime_action: Some(Value::Null),
+            },
+        })
+        .await
+        .expect("first settlement");
+
+    let conflicting = runtime
+        .settle_turn(SettleTurnRequest {
+            company_id,
+            run_id,
+            turn_key: "turn-1".into(),
+            settlement: TurnSettlement::Proposal {
+                proposal: proposal("A different account of the same turn."),
+                current_runtime_action: Some(Value::Null),
+            },
+        })
+        .await;
+    match conflicting {
+        Err(StateFirstRuntimeError::Refused { code, .. }) => {
+            assert_eq!(code, "settlement_idempotency_conflict")
+        }
+        Err(other) => panic!("expected an idempotency refusal, got {other}"),
+        Ok(_) => panic!("a different settlement of a settled turn must be refused"),
+    }
+
+    let receipt_turn_ids: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT payload->>'turn_id' FROM governance_events \
+         WHERE company_id=$1 AND action='state_transition_refused' \
+           AND payload->>'code'='settlement_idempotency_conflict'",
+    )
+    .bind(company_id)
+    .fetch_all(&pool)
+    .await
+    .expect("refusal receipts");
+    assert_eq!(
+        receipt_turn_ids,
+        vec![Some(turn_id.to_string())],
+        "the refusal receipt must exist and name the turn it refused"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn transcript_fallback_requires_a_recorded_allowlisted_reason_and_run_budget(pool: PgPool) {
     let (company_id, run_id) = company_and_run(&pool).await;
     let runtime = StateFirstRuntime::new(pool.clone());

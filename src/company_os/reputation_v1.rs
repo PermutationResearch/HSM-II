@@ -370,7 +370,7 @@ pub async fn record_event(
     context: Value,
 ) {
     let Some(pool) = pool else { return };
-    let _ = sqlx::query(
+    if let Err(error) = sqlx::query(
         r#"INSERT INTO company_reputation_events
            (company_id,task_id,run_id,agent_ref,subject_type,subject_ref,event_kind,
             score,verdict,source,payload,confidence,evidence_status,reason_codes,model_version,shadow_route)
@@ -393,7 +393,20 @@ pub async fn record_event(
     .bind(&decision.model_version)
     .bind(format!("{:?}", decision.would_route).to_ascii_lowercase())
     .execute(pool)
-    .await;
+    .await
+    {
+        // Best-effort telemetry: record_event's callers (agents.rs,
+        // http_tasks.rs) do not observe a Result, so a failed insert must
+        // stay non-fatal, but it must not be invisible to operators.
+        tracing::warn!(
+            company_id = ?company_id,
+            task_id = ?task_id,
+            subject = %decision.subject.value,
+            event_kind,
+            error = %error,
+            "failed to persist reputation decision event"
+        );
+    }
 }
 
 #[cfg(test)]

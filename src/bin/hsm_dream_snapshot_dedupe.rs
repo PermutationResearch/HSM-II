@@ -1,4 +1,6 @@
-//! Retire duplicate dream routing snapshots through the memory ledger.
+//! Retire duplicate `dream_engine`-sourced memory rows through the memory
+//! ledger, for any title sharing (company, title, body) — not only "Dream
+//! routing snapshot" rows.
 //!
 //! `intelligence_operator::dream_routing_tick` appended the same
 //! "Dream routing snapshot · <day>" memory row on every tick from 2026-05-24
@@ -27,7 +29,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 const ACTOR: &str = "dream_snapshot_dedupe";
-const REASON: &str = "hsm-pg2m: duplicate dream routing snapshot retired, newest row per (company, title, body) kept";
+const REASON: &str = "hsm-pg2m: duplicate dream_engine memory row retired, newest row per (company, title, body) kept";
 const RECEIPT_ACTION: &str = "memory_dedupe_reclaimed";
 
 fn arg_value(args: &[String], flag: &str) -> Option<String> {

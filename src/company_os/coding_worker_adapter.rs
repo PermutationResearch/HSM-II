@@ -23,13 +23,14 @@
 //! either refuses (a kill scope tripped, named) or is granted a one-time
 //! authority. Kill switches (bead item) are done; the switch check lives there.
 //!
-//! DEFERRED to later arcs of bead `hsm-typed-worker-external-lane-5dq`, NOT
-//! implemented here (tracked on the bead): the NDJSON worker-process spawn with
-//! executable/env allowlists; the `http_worker` backend branch that wires this
-//! session to a real `register_rlm_bridge_capability` re-entry and
-//! `agent_file_leases` / `agent_channel` receipts; and redacted tool-traffic
-//! receipts. The [`ToolReentry`] trait is the seam those arcs implement
-//! against.
+//! The NDJSON worker-process spawn with executable/env allowlists, the
+//! `http_worker` backend branch that wires a session to a real
+//! `register_rlm_bridge_capability` re-entry with `agent_file_leases` /
+//! `agent_channel` receipts, and redacted tool-traffic receipts are now
+//! implemented in [`super::coding_worker_runtime`] on top of this module's
+//! [`admit_run`] / [`AdapterSession`] seam (bead
+//! `hsm-typed-worker-external-lane-5dq`). The [`ToolReentry`] trait is the
+//! seam that implementation drives against.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -423,6 +424,12 @@ impl<R: ToolReentry> AdapterSession<R> {
             .map_err(AdapterError::Stream)?;
 
         if is_new {
+            // Advance the expected-sequence counter as soon as the orchestrator
+            // has consumed this frame, before any bound check can return early.
+            // Otherwise a Bounds error leaves `expected_new` behind the
+            // orchestrator's actual position, so the next frame no longer
+            // satisfies `is_new` and silently skips bound accounting entirely.
+            self.expected_new += 1;
             self.frames_seen += 1;
             self.bytes_seen = self.bytes_seen.saturating_add(frame_cost(&frame.frame));
             if self.frames_seen > self.bounds.max_frames {
@@ -437,7 +444,6 @@ impl<R: ToolReentry> AdapterSession<R> {
                     limit: self.bounds.max_total_bytes,
                 });
             }
-            self.expected_new += 1;
         }
 
         match &frame.frame {
@@ -1079,8 +1085,9 @@ mod tests {
             },
             bounds,
         );
-        // Each frame costs len(text)+32; a >8-byte text on frame 0 already
-        // exceeds 40, so the second new frame trips the byte bound.
+        // Each frame costs len(text)+32. Frame 0 ("hello", cost 37) fits under
+        // 40; frame 1 ("world!!!", cost 40) brings the cumulative total to 77,
+        // which trips the byte bound on the second new frame.
         session
             .ingest(
                 1,

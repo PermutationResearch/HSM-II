@@ -68,11 +68,11 @@ async fn main() -> anyhow::Result<()> {
         Some(LedgerSpanExporter::from_env().context("build OTLP exporter")?)
     };
 
-    let mut watermark = since;
+    let mut cursor = otel_projection::RunProjectionCursor::from_timestamp(since);
     let mut runs_total = 0usize;
     let mut spans_total = 0usize;
     loop {
-        let runs = otel_projection::list_finished_runs_since(&pool, watermark, 200).await?;
+        let runs = otel_projection::list_finished_runs_since(&pool, &cursor, 200).await?;
         if runs.is_empty() {
             break;
         }
@@ -91,17 +91,17 @@ async fn main() -> anyhow::Result<()> {
             if let Some(exporter) = exporter.as_ref() {
                 exporter.export(&plans);
             }
-            if run.projection_updated_at > watermark {
-                watermark = run.projection_updated_at;
-            }
         }
         runs_total += runs.len();
+        if let Some(last_run) = runs.last() {
+            cursor = otel_projection::RunProjectionCursor::after_run(last_run);
+        }
         if runs.len() < 200 {
             break;
         }
     }
     if let Some(exporter) = exporter.as_ref() {
-        exporter.flush();
+        exporter.flush().context("flush OTLP spans")?;
     }
     println!(
         "{} {} run(s), {} span(s), window since {}",

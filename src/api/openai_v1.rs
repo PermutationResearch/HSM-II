@@ -97,8 +97,9 @@ pub struct OpenAiChatRequest {
 #[derive(Deserialize, Debug)]
 pub struct OpenAiMessage {
     pub role: String,
-    /// Standard form: `{ "content": "hi" }`. Vision/multi-part content is not yet
-    /// supported and any non-string content collapses to an empty string.
+    /// Standard form: `{ "content": "hi" }`. Multi-part array content is
+    /// flattened by joining each part's `text` field; any other non-string,
+    /// non-array content collapses to an empty string.
     pub content: Option<Value>,
 }
 
@@ -124,16 +125,11 @@ fn epoch_secs() -> u64 {
 }
 
 fn new_completion_id() -> String {
-    format!("chatcmpl-{:016x}", rand_u64())
-}
-
-fn rand_u64() -> u64 {
-    use std::time::Instant;
-    // Combine system time + process address entropy so test runs don't collide
-    // without dragging in a heavy RNG dependency for this one purpose.
-    let t = Instant::now();
-    let ptr = &t as *const _ as usize as u64;
-    (epoch_secs().wrapping_mul(2_654_435_761)) ^ ptr ^ 0x9e3779b97f4a7c15
+    // `Uuid` is already a direct dependency of this module (see request-shape
+    // fields above), so generating a collision-resistant id costs nothing
+    // extra and avoids the previous scheme's same-second, same-stack-depth
+    // collisions under concurrent requests.
+    format!("chatcmpl-{}", Uuid::new_v4().simple())
 }
 
 fn err_json(status: StatusCode, message: &str, ty: &str) -> (StatusCode, Json<Value>) {
@@ -158,7 +154,8 @@ fn err_json(status: StatusCode, message: &str, ty: &str) -> (StatusCode, Json<Va
 ///    these. Constant-time compare per token to avoid timing oracles.
 ///
 /// 2. `HSM_OPENAI_PASSTHROUGH_OPEN=1` — explicit opt-in to **no auth**. Intended
-///    for trusted internal networks only; logged as a warning on startup.
+///    for trusted internal networks only. Not currently logged anywhere;
+///    operators enabling it must track its use themselves.
 ///
 /// 3. Default (no env set) — **deny all requests** with a 403 explaining how to
 ///    enable the endpoint. This prevents the "unintentionally public free LLM
@@ -606,11 +603,6 @@ pub(crate) fn resolve_request_host_model_binding(
     Ok(binding)
 }
 
-/// Execute a chat completion whose authority has already been established.
-///
-/// `company_scope` is the admitted Company gateway for a `runtime/v1` call; it
-/// travels inside the executor (see [`CompanyRuntimeChatScope`]) so every
-/// provider call the turn makes runs under the company's ceilings.
 /// One `LlmClient` per process for the OpenAI-compatible routes. The client's
 /// circuit breaker and per-provider concurrency permits live in `Arc`s that a
 /// clone shares, so constructing a fresh client per request (the previous
@@ -627,6 +619,11 @@ fn shared_llm_client() -> anyhow::Result<LlmClient> {
     Ok(SHARED.get_or_init(|| client).clone())
 }
 
+/// Execute a chat completion whose authority has already been established.
+///
+/// `company_scope` is the admitted Company gateway for a `runtime/v1` call; it
+/// travels inside the executor (see [`CompanyRuntimeChatScope`]) so every
+/// provider call the turn makes runs under the company's ceilings.
 pub(crate) async fn chat_completions_authorized_for_company(
     body: OpenAiChatRequest,
     surface: RuntimeSurface,
@@ -814,8 +811,13 @@ async fn stream_response(
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(async move {
         let event_sender = sender.clone();
+        // Cancel the turn once the SSE receiver is gone (client disconnected
+        // or dropped the stream) instead of letting a detached run continue
+        // to spend provider tokens with nowhere for the output to go.
+        let cancel_on_disconnect = sender.clone();
+        let cancel = async move { cancel_on_disconnect.closed().await };
         let observed = runtime
-            .run_turn(prompt, move |event| {
+            .run_turn_with_cancel(prompt, move |event| {
                 let payload: Value = event.decode_payload()?;
                 let emitted = match event.kind {
                     AgentEventKind::AssistantDelta => Some(json!({
@@ -892,7 +894,7 @@ async fn stream_response(
                     drop(event_sender.send(Ok::<_, Infallible>(Event::default().data(data))));
                 }
                 Ok(())
-            })
+            }, cancel)
             .await;
         if let Ok(RuntimeTerminal::Failed(_)) = observed {
             drop(sender.send(Ok(Event::default().data("[DONE]"))));

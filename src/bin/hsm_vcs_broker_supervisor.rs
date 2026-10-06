@@ -44,6 +44,32 @@ fn arguments() -> anyhow::Result<(PathBuf, u32, u32)> {
     Ok((socket, broker_uid, broker_gid))
 }
 
+/// Overwrites `bytes` with zeroes in a way the optimizer cannot elide.
+///
+/// A plain `bytes.fill(0)` right before the buffer is dropped can legally be
+/// removed by dead-store elimination, since nothing reads `bytes` again —
+/// which defeats the "never copies capability material" intent of the caller.
+/// Writing through a volatile pointer, followed by a compiler fence, cannot be
+/// reordered or optimized away.
+fn zeroize_in_place(bytes: &mut [u8]) {
+    for byte in bytes.iter_mut() {
+        // SAFETY: `byte` is a valid, aligned `&mut u8` for the duration of
+        // this write.
+        unsafe {
+            std::ptr::write_volatile(byte, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+struct ZeroizingRequestBuffer(Vec<u8>);
+
+impl Drop for ZeroizingRequestBuffer {
+    fn drop(&mut self) {
+        zeroize_in_place(&mut self.0);
+    }
+}
+
 fn connected_stdout() -> anyhow::Result<UnixStream> {
     let descriptor = unsafe { libc::dup(libc::STDOUT_FILENO as RawFd) };
     if descriptor < 0 {
@@ -57,18 +83,17 @@ fn connected_stdout() -> anyhow::Result<UnixStream> {
 
 fn main() -> anyhow::Result<()> {
     let (socket, broker_uid, broker_gid) = arguments()?;
-    let mut encoded = Vec::new();
+    let mut encoded = ZeroizingRequestBuffer(Vec::new());
     std::io::stdin()
         .take((MAX_REQUEST_BYTES + 1) as u64)
-        .read_to_end(&mut encoded)
+        .read_to_end(&mut encoded.0)
         .context("VCS supervisor request read failed")?;
-    if encoded.is_empty() || encoded.len() > MAX_REQUEST_BYTES {
+    if encoded.0.is_empty() || encoded.0.len() > MAX_REQUEST_BYTES {
         return Err(anyhow!("VCS supervisor request size is invalid"));
     }
     let value =
-        serde_json::from_slice(&encoded).context("VCS supervisor request is invalid JSON")?;
+        serde_json::from_slice(&encoded.0).context("VCS supervisor request is invalid JSON")?;
     let request = VcsBrokerRequest::from_json(value).map_err(|error| anyhow!(error))?;
-    encoded.fill(0);
 
     let response_stream = connected_stdout()?;
     let mut client = VcsBrokerClient::connect(&socket, broker_uid, broker_gid)

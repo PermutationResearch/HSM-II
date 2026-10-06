@@ -51,6 +51,28 @@ fn has_token(s: &str, prefix: &str, min_len: usize) -> bool {
         >= min_len
 }
 
+/// True if `l` (already lowercased) is a postgres/mysql/mongodb URL whose
+/// userinfo section carries a non-empty password, e.g. `user:pass@host`.
+/// `user@host` (no colon) and `user:@host` (empty password) are not flagged.
+fn has_db_credentials(l: &str) -> bool {
+    for scheme in ["postgres://", "mysql://", "mongodb://"] {
+        let Some(idx) = l.find(scheme) else {
+            continue;
+        };
+        let rest = &l[idx + scheme.len()..];
+        let Some(at_idx) = rest.find('@') else {
+            continue;
+        };
+        let userinfo = &rest[..at_idx];
+        if let Some(colon_idx) = userinfo.find(':') {
+            if !userinfo[colon_idx + 1..].is_empty() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 static PATTERNS: &[Pattern] = &[
     Pattern {
         name: "github_pat",
@@ -119,13 +141,7 @@ static PATTERNS: &[Pattern] = &[
     },
     Pattern {
         name: "database_url_with_credentials",
-        matcher: |s| {
-            let l = s.to_ascii_lowercase();
-            let is_db_url =
-                l.contains("postgres://") || l.contains("mysql://") || l.contains("mongodb://");
-            // Must have a non-empty password (user:pass@host vs user:@host)
-            is_db_url && l.contains('@') && !l.contains(":@")
-        },
+        matcher: |s| has_db_credentials(&s.to_ascii_lowercase()),
         severity: Severity::High,
     },
     Pattern {
@@ -205,11 +221,16 @@ pub fn scan_files(paths: &[&Path]) -> Vec<ScanFinding> {
         let findings = scan_file(path);
         for f in &findings {
             if let FindingKind::SecretPattern(pat_name) = &f.kind {
-                // Fingerprint: stable hash of (pattern + location-line portion)
-                // We use the location string as a proxy for the matched content.
+                // Fingerprint: stable hash of (pattern + normalized matched-line content),
+                // so the same secret appearing in two different files collides.
                 if let Some(loc) = &f.location {
-                    // Extract line content for hashing via re-read (avoid storing all lines)
-                    let fp = fingerprint(pat_name, loc);
+                    // Extract line content for hashing via re-read (avoid storing all lines).
+                    // If the line can no longer be read, skip dedup for this finding rather
+                    // than fingerprinting the (file-unique) location string.
+                    let Some(line_content) = read_location_line(loc) else {
+                        continue;
+                    };
+                    let fp = fingerprint(pat_name, &line_content);
                     if let Some(prev_loc) = seen.get(&(*pat_name, fp)) {
                         all.push(ScanFinding {
                             message: format!(
@@ -248,12 +269,23 @@ fn is_sensitive_name(name: &str) -> bool {
 }
 
 /// Stable 64-bit hash used only for duplicate detection (not crypto).
-fn fingerprint(pat: &str, loc: &str) -> u64 {
+/// `content` should be the matched line's (normalized) text, not its location,
+/// so identical secrets in different files collide.
+fn fingerprint(pat: &str, content: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     pat.hash(&mut h);
-    loc.hash(&mut h);
+    content.trim().hash(&mut h);
     Hasher::finish(&h)
+}
+
+/// Re-read the line referenced by a `"path:line_no"` location string
+/// (1-based `line_no`, as produced by [`scan_string`]).
+fn read_location_line(loc: &str) -> Option<String> {
+    let (path, line_no) = loc.rsplit_once(':')?;
+    let line_no: usize = line_no.parse().ok()?;
+    let content = std::fs::read_to_string(path).ok()?;
+    content.lines().nth(line_no.checked_sub(1)?).map(String::from)
 }
 
 impl ScanFinding {

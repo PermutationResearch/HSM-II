@@ -272,7 +272,7 @@ fn window_json(days: i32, rows: (DynamicsWindowRow, OutcomeRow, FlowStockRow)) -
         "windowDays":days,
         "decisionSlates":dynamics.decision_slates,
         "candidateExposures":dynamics.candidate_exposures,
-        "eligibleReturnedDenominator":dynamics.eligible_candidate_denominator,
+        "eligibleCandidateDenominator":dynamics.eligible_candidate_denominator,
         "eligibleDenominatorScope":"bounded_returned_slate_max_50",
         "exposureCoverage":{
             "candidateExposures":dynamics.candidate_exposures,

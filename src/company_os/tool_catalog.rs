@@ -2422,9 +2422,14 @@ async fn do_seed_builtin_tx(
                RETURNING id"#,
     )
     .bind(company_id)
-    .fetch_one(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| {
+        "a tool source named 'hsm_native' already exists for this company with a different \
+         kind or is not system-owned; rename or remove it before seeding built-in tools"
+            .to_string()
+    })?;
 
     let mut seeded = 0usize;
     for entry in &schemas {
@@ -2535,8 +2540,15 @@ async fn seed_builtin_tools(
     )
     .await?;
     let seeded = do_seed_builtin_tx(&mut tx, company_id)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":e}))))?;
+    .await
+    .map_err(|e| {
+        let status = if e.starts_with("a tool source named 'hsm_native' already exists") {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        (status, Json(json!({"error":e})))
+    })?;
     record_governed_receipt_tx(
         &mut tx,
         company_id,

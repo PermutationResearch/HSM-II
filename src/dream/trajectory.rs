@@ -137,6 +137,7 @@ mod tests {
             id: tick as usize,
             description: "test".into(),
             context: "ctx".into(),
+            skill_ids: vec![],
             abstract_l0: None,
             overview_l1: None,
             outcome,

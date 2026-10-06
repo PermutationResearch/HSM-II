@@ -9,10 +9,14 @@ mod tests {
         CollaborationStats, DataSensitivity, PromiseRecord, PromiseStatus, SocialMemory,
     };
 
-    /// Test 1: New agent cold start with JW
+    /// Walkthrough 1: illustrative new-agent cold start formula
     #[tokio::test]
     async fn demo_jw_cold_start() {
-        println!("\n=== TEST 1: JW Cold Start for New Agent ===\n");
+        println!("\n=== WALKTHROUGH 1: Illustrative JW Cold Start Formula ===\n");
+        // NOTE: this demo hand-computes the scoring formula inline below for
+        // illustration; it never calls SocialMemory::delegation_score or
+        // reputation_score, so it does not exercise (or regression-protect)
+        // the production implementation of either.
 
         let mut social_memory = SocialMemory::default();
 
@@ -70,6 +74,8 @@ mod tests {
         let nova_evidence_weight = (nova_evidence / 5.0).min(1.0);
         let similar_reliability = 0.85;
         let nova_prior = 0.65 * jw_nova + 0.25 * similar_reliability + 0.10 * 0.5;
+        // Illustrative only — mirrors, but does not call, the production
+        // weighting formula; see the NOTE at the top of this test.
         let nova_score = nova_evidence_weight * 0.5 + (1.0 - nova_evidence_weight) * nova_prior;
 
         println!(
@@ -372,11 +378,16 @@ mod tests {
         assert!(trend < -0.1, "Should detect declining trend");
     }
 
-    /// Test 5: Comparative delegation decision
+    /// Walkthrough 5: illustrative comparative delegation formula
     #[tokio::test]
     async fn demo_delegation_decision() {
-        println!("\n=== TEST 5: Real Delegation Scenario ===\n");
+        println!("\n=== TEST 5: Delegation Scoring Walkthrough (illustrative formula only) ===\n");
         println!("Scenario: Critical security patch needs deployment\n");
+        // NOTE: despite "Scenario", this never calls SocialMemory::recommend_delegate
+        // or delegation_score. It recomputes each agent's score below with an ad
+        // hoc local formula (including a name-string special case for "FastCoder"
+        // that only exists in this test) and asserts on that self-computed
+        // ranking, not on production delegation behavior.
 
         let mut social_memory = SocialMemory::default();
 
@@ -463,6 +474,9 @@ mod tests {
             } else {
                 let base_score = evidence_weight * agent.critical_success_rate;
 
+                // Test-only special case (not a production rule): this
+                // literal name check exists solely to illustrate a sensitivity
+                // penalty in this demo's ad hoc formula.
                 if agent.name == "FastCoder" && sensitivity == DataSensitivity::Secret {
                     base_score * 0.85
                 } else {

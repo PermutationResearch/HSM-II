@@ -231,12 +231,12 @@ The rule is simple: use external agent frameworks as references, not as the oper
 
 ## Native SDK + Runtime Contracts
 
-Company OS now has one native contract for the four OpenHands-parity gaps that matter without inheriting OpenHands as a dependency:
+Company OS has native paths for sessions and typed events. The SDK and markdown-agent loader remain proposals:
 
 | Surface | Native Company OS contract |
 | --- | --- |
-| SDK | `company-os-sdk/` exposes Python/TypeScript clients, OpenAPI, action-event methods, and markdown-agent helpers |
-| Markdown agents | `schemas/company_os_agent_definition.v1.json` and `src/company_os/agent_definitions.rs` parse frontmatter tool/MCP/runtime declarations |
+| SDK | No native `company-os-sdk/` package or OpenAPI file exists in this checkout |
+| Markdown agents | `schemas/company_os_agent_definition.v1.json` is a format proposal; no runtime loader consumes it |
 | Ephemeral sessions | `company_workspace_session_run` creates/gets/closes isolated session roots with uploads/artifacts metadata |
 | Typed events | `schemas/company_os_action_event.v1.json` plus `run_execution_events` with `schema: hsm.company_os.action_event.v1` |
 | Dynamic workflows | `company_dynamic_workflow_run` creates bounded workflow-plan artifacts for fan-out, verification, tournament, triage, loop, and eval patterns |

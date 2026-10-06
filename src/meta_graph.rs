@@ -186,6 +186,7 @@ impl MetaGraph {
                 .concat(),
             );
 
+            let mut edge_already_resolved = false;
             if !conflicts.is_empty() {
                 result.conflicts += conflicts.len();
                 // Resolve each conflict
@@ -212,7 +213,8 @@ impl MetaGraph {
                             }
                             ConflictResolution::PreferA { .. } => {
                                 result.rejected += 1;
-                                continue;
+                                edge_already_resolved = true;
+                                break;
                             }
                             ConflictResolution::Merge { merged_weight } => {
                                 self.shared_edges[*a_idx].weight = merged_weight;
@@ -230,11 +232,19 @@ impl MetaGraph {
                                     from_system,
                                     tick,
                                 );
-                                continue;
+                                edge_already_resolved = true;
+                                break;
                             }
                         }
                     }
                 }
+            }
+
+            // A PreferA rejection or a Merge resolution already decided this
+            // edge's fate (and already updated `result`); do not also fall
+            // through to the unconditional import below.
+            if edge_already_resolved {
+                continue;
             }
 
             // Index and add

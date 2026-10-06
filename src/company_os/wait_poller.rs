@@ -1061,15 +1061,17 @@ async fn post_park_run(
 pub fn router() -> axum::Router<crate::console::ConsoleState> {
     axum::Router::new()
         .route(
-            "/api/company/companies/{company_id}/agent-runs/{run_id}/park",
+            "/api/company/companies/:company_id/agent-runs/:run_id/park",
             axum::routing::post(post_park_run),
         )
         .route(
-            "/api/company/companies/{company_id}/agent-runs/{run_id}/pause",
+            "/api/company/companies/:company_id/agent-runs/:run_id/pause",
             axum::routing::post(post_pause_run),
         )
+        // Keep wait-predicate release distinct from the durable task-bound
+        // resume route in agent_runs::router().
         .route(
-            "/api/company/companies/{company_id}/agent-runs/{run_id}/resume",
+            "/api/company/companies/:company_id/agent-runs/:run_id/wait-resume",
             axum::routing::post(post_resume_run),
         )
 }

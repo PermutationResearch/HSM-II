@@ -71,15 +71,22 @@ fn scenario_views(evidence: &Value) -> Vec<ScenarioView> {
         .unwrap_or_default()
 }
 
-/// Peak resident memory across all scenarios, if recorded.
-fn max_resident_bytes(evidence: &Value) -> Option<u64> {
+/// Worst-case (p99) resident-memory GROWTH across all scenarios, if recorded.
+///
+/// Growth (each sample's after-minus-before delta, per
+/// `harness::runtime_baseline::MemoryStats`) isolates the runtime's own
+/// footprint under load. A raw peak-resident-bytes comparison instead mixes
+/// in whatever the candidate binary's unrelated baseline image size happens
+/// to be, so a candidate with a larger image but genuinely smaller runtime
+/// growth would be scored as a regression it did not make.
+fn worst_p99_growth_bytes(evidence: &Value) -> Option<u64> {
     evidence
         .get("scenario_memory")
         .and_then(Value::as_object)
         .map(|memory| {
             memory
                 .values()
-                .filter_map(|entry| entry.get("max_resident_bytes").and_then(Value::as_u64))
+                .filter_map(|entry| entry.get("p99_growth_bytes").and_then(Value::as_u64))
                 .max()
                 .unwrap_or(0)
         })
@@ -173,12 +180,13 @@ pub fn evaluate_promotion(baseline: &Value, candidate: &Value) -> PromotionVerdi
             ));
         }
     }
-    if let (Some(base_mem), Some(cand_mem)) =
-        (max_resident_bytes(baseline), max_resident_bytes(candidate))
-    {
+    if let (Some(base_mem), Some(cand_mem)) = (
+        worst_p99_growth_bytes(baseline),
+        worst_p99_growth_bytes(candidate),
+    ) {
         if improved_by(base_mem, cand_mem, MATERIAL_IMPROVEMENT_FRACTION) {
             material_improvements.push(format!(
-                "peak resident memory {base_mem}B -> {cand_mem}B ({}% better)",
+                "resident memory growth {base_mem}B -> {cand_mem}B ({}% better)",
                 percent_better(base_mem, cand_mem)
             ));
         }
@@ -217,12 +225,13 @@ pub fn evaluate_promotion(baseline: &Value, candidate: &Value) -> PromotionVerdi
             ));
         }
     }
-    if let (Some(base_mem), Some(cand_mem)) =
-        (max_resident_bytes(baseline), max_resident_bytes(candidate))
-    {
+    if let (Some(base_mem), Some(cand_mem)) = (
+        worst_p99_growth_bytes(baseline),
+        worst_p99_growth_bytes(candidate),
+    ) {
         if regressed_by(base_mem, cand_mem, MATERIAL_IMPROVEMENT_FRACTION) {
             metric_regressions.push(format!(
-                "peak resident memory regression: {base_mem}B -> {cand_mem}B ({}% worse)",
+                "resident memory growth regression: {base_mem}B -> {cand_mem}B ({}% worse)",
                 percent_worse(base_mem, cand_mem)
             ));
         }
@@ -529,19 +538,25 @@ mod tests {
 
     #[test]
     fn a_material_memory_win_also_qualifies() {
-        let baseline = evidence(
+        let mut baseline = evidence(
             "tokio-stable",
             vec![("backpressure", true, 1_000_000)],
             20_000_000,
         );
-        // Same pass + latency, but half the resident memory.
-        let candidate = evidence(
+        // Same pass + latency, but half the resident memory growth.
+        let mut candidate = evidence(
             "asupersync-candidate",
             vec![("backpressure", true, 1_000_000)],
             10_000_000,
         );
+        baseline["scenario_memory"]["backpressure"]["p99_growth_bytes"] = json!(20_000_000);
+        candidate["scenario_memory"]["backpressure"]["p99_growth_bytes"] = json!(10_000_000);
         let verdict = evaluate_promotion(&baseline, &candidate);
-        assert!(verdict.recommend_promotion);
+        assert!(
+            verdict.recommend_promotion,
+            "{:?}",
+            verdict.blocking_reasons
+        );
         assert!(verdict
             .material_improvements
             .iter()

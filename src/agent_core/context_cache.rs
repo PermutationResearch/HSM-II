@@ -1,7 +1,10 @@
 //! Stable-prefix context caching with TTL and content-hash invalidation.
 //!
-//! Marks a leading slice of the conversation with `cache_control: "ephemeral"` so that
-//! compatible backends (Anthropic prompt caching) can reuse the KV computation across turns.
+//! Marks a leading slice of the conversation with `cache_control: "ephemeral"` so that a
+//! `Transport` which forwards that field to a compatible backend (e.g. Anthropic prompt
+//! caching) can reuse the KV computation across turns. As of this writing, neither
+//! `DirectTransport` nor `ProxyTransport` reads `Message.cache_control`, so the marking
+//! computed here has no effect on outgoing requests until a transport forwards it.
 //! The cache is invalidated when the prefix content changes or the TTL expires.
 
 use std::collections::hash_map::DefaultHasher;

@@ -819,7 +819,7 @@ fn redact_text(column: &str, value: &str) -> String {
         out = "[redacted-email]".to_string();
     }
     if out.len() > MAX_TEXT_CHARS {
-        out.truncate(MAX_TEXT_CHARS);
+        crate::text_boundary::truncate(&mut out, MAX_TEXT_CHARS);
         out.push('…');
     }
     out

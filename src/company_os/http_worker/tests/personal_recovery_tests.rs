@@ -5,11 +5,11 @@ use super::*;
 #[sqlx::test(migrations = "./migrations")]
 async fn native_reclaim_replays_private_provider_response_through_fresh_agent_loop(pool: PgPool) {
     let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
-    std::env::set_var(
+    let _credentials = RestoredEnvVar::set(
         "HSM_COMPANY_CREDENTIALS_KEY",
         "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
     );
-    std::env::set_var(
+    let _credentials_id = RestoredEnvVar::set(
         "HSM_COMPANY_CREDENTIALS_KEY_ID",
         "native-reclaim-agent-loop-test",
     );
@@ -142,18 +142,15 @@ async fn native_reclaim_replays_private_provider_response_through_fresh_agent_lo
     assert!(public_text.contains("provider_resume_receipt"));
     assert!(!public_text.contains(final_message));
     assert!(!public_text.contains("native-provider-key"));
-
-    std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY_ID");
-    std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
 }
 
-struct RestoredEnvVar {
+pub(super) struct RestoredEnvVar {
     key: &'static str,
     previous: Option<OsString>,
 }
 
 impl RestoredEnvVar {
-    fn set(key: &'static str, value: &str) -> Self {
+    pub(super) fn set(key: &'static str, value: &str) -> Self {
         let previous = std::env::var_os(key);
         std::env::set_var(key, value);
         Self { key, previous }
@@ -173,11 +170,11 @@ impl Drop for RestoredEnvVar {
 async fn recovered_last_turn_tool_skips_unjournaled_finalize_fallback(pool: PgPool) {
     let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
     let _max_turns = RestoredEnvVar::set("HSM_HERMES_MAX_TURNS", "1");
-    std::env::set_var(
+    let _credentials = RestoredEnvVar::set(
         "HSM_COMPANY_CREDENTIALS_KEY",
         "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
     );
-    std::env::set_var(
+    let _credentials_id = RestoredEnvVar::set(
         "HSM_COMPANY_CREDENTIALS_KEY_ID",
         "native-reclaim-last-turn-tool-test",
     );
@@ -292,9 +289,6 @@ async fn recovered_last_turn_tool_skips_unjournaled_finalize_fallback(pool: PgPo
         usage_before,
         "private recovery must not call the unjournaled post-loop llm.chat fallback"
     );
-
-    std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY_ID");
-    std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
 }
 
 const PROCESS_RESTART_CHILD_MODE: &str = "HSM_QD7_PROCESS_RESTART_CHILD_MODE";

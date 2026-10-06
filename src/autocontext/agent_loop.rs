@@ -15,7 +15,6 @@ use tracing::{debug, info, warn};
 use crate::ollama_client::OllamaClient;
 use crate::tools::ToolRegistry;
 
-use super::distillation::DistillationRouter;
 use super::harness::PlaybookHarness;
 use super::storage::AutoContextStore;
 use super::validation::{ValidationPipeline, ValidationResult};
@@ -27,6 +26,29 @@ use super::{
 fn preview_chars(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
+
+/// Merge a freshly re-validated playbook `candidate` (a fresh `Playbook::new`: quality_score,
+/// steps, description, validation_stage and last_validated from THIS validation pass, but
+/// success_count 0, created_at now, and no tags/related_skill_ids) with the accumulated stats
+/// of the `existing` stored entry it is about to replace. `upsert_playbook` replaces the stored
+/// row wholesale, so without this every re-validation would reset success_count to 1 and lose
+/// created_at/tags/related_skill_ids (review finding).
+fn carry_forward_playbook_stats(mut candidate: Playbook, existing: &Playbook) -> Playbook {
+    candidate.id = existing.id.clone();
+    candidate.success_count = existing.success_count + 1;
+    candidate.failure_count = existing.failure_count;
+    candidate.created_at = existing.created_at;
+    candidate.tags = existing.tags.clone();
+    candidate.related_skill_ids = existing.related_skill_ids.clone();
+    candidate
+}
+
+/// `success_threshold` above which the (expensive, multi-scenario) Staged
+/// validation stage is enabled in `AutoContextLoop::new`. This piggybacks on
+/// the scoring threshold instead of adding a second config knob; with the
+/// shipped `LoopConfig` default (`success_threshold = 0.65`), Staged
+/// validation is off by default.
+const STAGED_VALIDATION_SUCCESS_THRESHOLD: f64 = 0.7;
 
 // ── Configuration ───────────────────────────────────────────────────────────
 
@@ -41,12 +63,15 @@ pub struct LoopConfig {
     pub top_k_for_coaching: usize,
     /// Enable LLM-powered strategy generation (vs template-only)
     pub llm_strategy_gen: bool,
-    /// Enable distillation routing (frontier for hard, local for easy)
-    pub enable_distillation: bool,
     /// Hint confidence threshold for promotion
     pub hint_confidence_threshold: f64,
     /// Max playbooks to keep per scenario pattern
     pub max_playbooks_per_scenario: usize,
+    /// Max hints to keep per trigger pattern (curator_phase prunes past this
+    /// on every tick; without a cap, hints.json grows every generation since
+    /// hints are never deduplicated, which eventually trips storage's
+    /// MAX_KB_JSON_BYTES and makes every subsequent save() fail).
+    pub max_hints_per_scenario: usize,
 }
 
 impl Default for LoopConfig {
@@ -56,9 +81,9 @@ impl Default for LoopConfig {
             success_threshold: 0.65,
             top_k_for_coaching: 2,
             llm_strategy_gen: true,
-            enable_distillation: false,
             hint_confidence_threshold: 0.5,
             max_playbooks_per_scenario: 5,
+            max_hints_per_scenario: 50,
         }
     }
 }
@@ -99,13 +124,15 @@ pub struct AutoContextLoop {
     pub store: AutoContextStore,
     pub harness: PlaybookHarness,
     pub validation: ValidationPipeline,
-    pub distillation: Option<DistillationRouter>,
     pub generation_counter: u64,
+    /// Best score of the most recently completed generation, used to decide
+    /// whether the next generation actually improved on it (see `tick`).
+    last_best_score: Option<f64>,
 }
 
 impl AutoContextLoop {
     pub fn new(store: AutoContextStore, config: LoopConfig) -> Self {
-        let validation = if config.success_threshold > 0.7 {
+        let validation = if config.success_threshold > STAGED_VALIDATION_SUCCESS_THRESHOLD {
             ValidationPipeline::full_pipeline()
         } else {
             ValidationPipeline::default_pipeline()
@@ -117,14 +144,9 @@ impl AutoContextLoop {
             store,
             harness: PlaybookHarness::new(),
             validation,
-            distillation: None,
             generation_counter: 0,
+            last_best_score: None,
         }
-    }
-
-    pub fn with_distillation(mut self, router: DistillationRouter) -> Self {
-        self.distillation = Some(router);
-        self
     }
 
     /// Load knowledge base from disk.
@@ -132,6 +154,7 @@ impl AutoContextLoop {
         self.knowledge_base = self.store.load().await?;
         let generations = self.store.load_generations().await?;
         self.generation_counter = generations.last().map(|g| g.id + 1).unwrap_or(0);
+        self.last_best_score = generations.last().map(|g| g.best_score);
         info!(
             "AutoContext loaded: {} playbooks, {} hints, gen #{}",
             self.knowledge_base.playbooks.len(),
@@ -248,7 +271,16 @@ impl AutoContextLoop {
         generation.playbooks_affected = playbooks_created + playbooks_updated;
         generation.hints_affected = hints_created;
         generation.completed_at = Some(current_timestamp());
-        generation.improved = best_score > self.config.success_threshold;
+        // `improved` means "improved on the previous generation": compare
+        // against the last generation's best score, not a static threshold.
+        // With no prior generation to compare against, fall back to the
+        // success threshold so the very first generation can still be
+        // marked improved.
+        generation.improved = match self.last_best_score {
+            Some(prev_best) => best_score > prev_best,
+            None => best_score > self.config.success_threshold,
+        };
+        self.last_best_score = Some(best_score);
 
         // Save generation record
         self.store.save_generation(&generation).await?;
@@ -307,11 +339,13 @@ impl AutoContextLoop {
         // Strategy 4: Fresh proposal (simple template)
         strategies.push(self.fresh_proposal(scenario));
 
-        // Ensure we have at least the configured count
-        while strategies.len() < self.config.strategies_per_gen {
-            strategies.push(self.fresh_proposal(scenario));
-        }
-
+        // `strategies_per_gen` is a ceiling (see LoopConfig doc comment), not
+        // a floor: fresh_proposal(scenario) is a pure function of `scenario`
+        // alone, so padding further with more copies here only produced
+        // byte-identical strategies (only the UUID id differed), each still
+        // independently executed and scored by the Analyst for no added
+        // diversity. It's fine to end a generation with fewer strategies
+        // than the configured maximum.
         strategies.truncate(self.config.strategies_per_gen);
         strategies
     }
@@ -404,9 +438,19 @@ impl AutoContextLoop {
 
             let steps = self.parse_steps_from_llm(&result.text);
             if !steps.is_empty() {
+                // Strip an existing "Coached: " prefix first so coaching the
+                // same lineage repeatedly doesn't nest ("Coached: Coached:
+                // ..."), for the same reason mutate_playbook strips
+                // "Mutated: " -- an unbounded prefix defeats the name-based
+                // upsert lookup in curator_phase.
+                let base_desc = run
+                    .strategy
+                    .description
+                    .strip_prefix("Coached: ")
+                    .unwrap_or(&run.strategy.description);
                 coached.push(
                     Strategy::new(
-                        format!("Coached: {}", run.strategy.description),
+                        format!("Coached: {}", base_desc),
                         steps,
                         StrategySource::Coached {
                             original_id: run.strategy.id.clone(),
@@ -466,17 +510,20 @@ impl AutoContextLoop {
                 pb.validation_stage = vr.stage_reached;
                 pb.last_validated = current_timestamp();
 
-                // Check if this updates an existing playbook or creates a new one
+                // Check if this updates an existing playbook or creates a new one. `pb` is a
+                // fresh Playbook::new (success_count 0, created_at now, no tags/related
+                // skills), and upsert_playbook replaces the stored row wholesale, so on an
+                // update we must carry the existing row's accumulated stats forward instead
+                // of wiping them on every re-validation.
                 let existing = self
                     .knowledge_base
                     .playbooks
                     .iter()
                     .find(|p| p.scenario_pattern == scenario && p.name == pb.name)
-                    .map(|p| p.id.clone());
+                    .cloned();
 
-                if let Some(existing_id) = existing {
-                    pb.id = existing_id;
-                    pb.success_count += 1;
+                if let Some(existing) = existing {
+                    pb = carry_forward_playbook_stats(pb, &existing);
                     self.knowledge_base.upsert_playbook(pb);
                     playbooks_updated += 1;
                 } else {
@@ -487,11 +534,12 @@ impl AutoContextLoop {
                 any_validated = true;
             } else if vr.rollback_needed {
                 warn!(
-                    "Playbook '{}' failed staged validation, rolling back",
+                    "Playbook '{}' failed staged validation; discarding the candidate",
                     winner.strategy.description
                 );
-                // Mark as failed in generation
-                // (nothing else needed — playbook was never persisted)
+                // The candidate playbook was never persisted to the
+                // knowledge base, so there is nothing to roll back -- just
+                // drop it here.
             }
         }
 
@@ -507,8 +555,13 @@ impl AutoContextLoop {
             }
         }
 
-        // Prune: keep only top N playbooks per scenario
+        // Prune: keep only top N playbooks / hints per scenario. Hints get a
+        // fresh UUID every generation and are never deduplicated, so without
+        // this the knowledge base grows every tick until hints.json exceeds
+        // storage's MAX_KB_JSON_BYTES and every subsequent save() starts
+        // failing.
         self.prune_playbooks(&scenario);
+        self.prune_hints(&scenario);
 
         // Update KB stats
         self.knowledge_base.total_generations = gen_id + 1;
@@ -531,14 +584,26 @@ impl AutoContextLoop {
     fn mutate_playbook(&self, playbook: &Playbook) -> Strategy {
         let mut steps = playbook.steps.clone();
 
-        // Simple mutations: swap two steps, or modify parameters
+        // Mutation: deterministically swap the first step with the middle
+        // step (no parameter mutation is implemented). Mutating the same
+        // playbook always produces this same swap.
         if steps.len() >= 2 {
             let i = steps.len() / 2;
             steps.swap(0, i);
         }
 
+        // Strip any existing "Mutated: " prefix before re-adding it so
+        // repeated mutation converges to a stable "Mutated: <base name>"
+        // instead of nesting ("Mutated: Mutated: ..."), which otherwise
+        // stops the name-based upsert lookup in curator_phase from ever
+        // matching this lineage back to itself.
+        let base_name = playbook
+            .name
+            .strip_prefix("Mutated: ")
+            .unwrap_or(&playbook.name);
+
         Strategy::new(
-            format!("Mutated: {}", playbook.name),
+            format!("Mutated: {}", base_name),
             steps,
             StrategySource::Mutated {
                 parent_playbook_id: playbook.id.clone(),
@@ -591,6 +656,13 @@ impl AutoContextLoop {
             .collect::<Vec<_>>()
             .join("\n");
 
+        // This is a fixed baseline list, not read from ToolRegistry (this fn
+        // has no registry handle), so it can drift from what is actually
+        // registered at runtime: a name it lists may not be registered
+        // (parse_steps_from_llm's tool step then simply fails at execution),
+        // and a registered tool it omits will never be suggested here. Keep
+        // it in sync by hand with the tool names parse_steps_from_llm knows
+        // how to build parameters for.
         let prompt = format!(
             "Generate a step-by-step strategy to accomplish this task.\n\n\
              Scenario: {}\n\
@@ -708,8 +780,20 @@ impl AutoContextLoop {
         let confidence = if composite_score > success_threshold {
             0.7 + (composite_score - success_threshold) * 0.5
         } else {
-            // Failure hints are less confident but still useful
-            0.3 + composite_score * 0.3
+            // Failure hints are less confident but still useful. Scale
+            // relative to success_threshold (rather than a fixed 0.3 + x*0.3,
+            // which topped out at 0.3 + success_threshold*0.3 -- below the
+            // 0.5 default hint_confidence_threshold under the shipped
+            // defaults, so a near-miss failure could never actually clear
+            // the gate applied in curator_phase) so a composite score right
+            // at the threshold can still reach hint_confidence_threshold.
+            let hint_gate = finite_unit_or(self.config.hint_confidence_threshold, 0.5);
+            let ratio = if success_threshold > 0.0 {
+                (composite_score / success_threshold).min(1.0)
+            } else {
+                1.0
+            };
+            hint_gate * ratio
         };
 
         Some(Hint::new(&run.feedback, scenario, confidence.min(1.0)))
@@ -746,11 +830,27 @@ impl AutoContextLoop {
 
             let idx = steps.len();
             if let Some(tool) = tool_name {
+                // Map the parsed description onto the parameter name each
+                // tool's schema actually reads (see src/tools/shell_tools.rs
+                // and src/tools/system_tools.rs), instead of always sending
+                // `{"query": desc}` -- which only web_search reads. grep
+                // reads `pattern` (with `path` defaulting to "."), bash
+                // reads `command`, and the path-taking file tools read
+                // `path`. Unknown tool names keep the previous `query`
+                // fallback.
+                let params = match tool.as_str() {
+                    "grep" => serde_json::json!({"pattern": desc.clone(), "path": "."}),
+                    "bash" => serde_json::json!({"command": desc.clone()}),
+                    "read_file" | "write_file" | "write" | "list_directory" | "file_info" => {
+                        serde_json::json!({"path": desc.clone()})
+                    }
+                    _ => serde_json::json!({"query": desc.clone()}),
+                };
                 steps.push(Step::tool_step(
                     idx,
                     &desc,
                     &tool,
-                    serde_json::json!({"query": desc}),
+                    params,
                     "output produced",
                 ));
             } else {
@@ -788,6 +888,33 @@ impl AutoContextLoop {
         // Recombine
         self.knowledge_base.playbooks = other;
         self.knowledge_base.playbooks.extend(matching);
+    }
+
+    /// Prune hints keeping only top N per trigger pattern. Mirrors
+    /// `prune_playbooks`: hints are never deduplicated (each extracted hint
+    /// gets a fresh UUID even when the content repeats), so without this cap
+    /// hints.json grows without bound.
+    fn prune_hints(&mut self, scenario: &str) {
+        let max = self.config.max_hints_per_scenario;
+
+        // Separate matching and non-matching
+        let (mut matching, other): (Vec<Hint>, Vec<Hint>) = self
+            .knowledge_base
+            .hints
+            .drain(..)
+            .partition(|h| h.trigger_pattern == *scenario);
+
+        // Sort matching by confidence (best first)
+        matching.sort_by(|a, b| {
+            finite_unit_or(b.confidence, 0.0).total_cmp(&finite_unit_or(a.confidence, 0.0))
+        });
+
+        // Keep top N
+        matching.truncate(max);
+
+        // Recombine
+        self.knowledge_base.hints = other;
+        self.knowledge_base.hints.extend(matching);
     }
 }
 
@@ -921,5 +1048,36 @@ mod tests {
         assert_eq!(matching.len(), 2);
         // Best two should remain
         assert!(matching[0].quality_score >= matching[1].quality_score);
+    }
+
+    #[test]
+    fn carry_forward_playbook_stats_preserves_accumulated_fields() {
+        let mut existing = Playbook::new("Search", "old desc", "web search");
+        existing.success_count = 7;
+        existing.failure_count = 2;
+        existing.tags = vec!["reviewed".to_string()];
+        existing.related_skill_ids = vec!["skill_42".to_string()];
+        let existing_created_at = existing.created_at;
+
+        // A fresh candidate from this validation pass: success_count 0, no tags, and
+        // (in real use) a later created_at than the row it is about to replace.
+        let mut candidate = Playbook::new("Search", "new desc", "web search");
+        candidate.quality_score = 0.91;
+        candidate.created_at = existing_created_at + 1;
+
+        let merged = carry_forward_playbook_stats(candidate, &existing);
+
+        assert_eq!(
+            merged.success_count, 8,
+            "re-validating a playbook must advance its accumulated success_count, not reset it"
+        );
+        assert_eq!(merged.failure_count, existing.failure_count);
+        assert_eq!(merged.created_at, existing_created_at);
+        assert_eq!(merged.tags, existing.tags);
+        assert_eq!(merged.related_skill_ids, existing.related_skill_ids);
+        assert_eq!(merged.id, existing.id);
+        // Fields that belong to THIS validation pass are not clobbered by the old row.
+        assert_eq!(merged.quality_score, 0.91);
+        assert_eq!(merged.description, "new desc");
     }
 }

@@ -83,7 +83,9 @@ fn contains_fact(text: &str, fact: &str) -> bool {
             tt == ft
                 || tt.starts_with(ft)
                 || ft.starts_with(tt)
-                || (tt.len() >= 4 && ft.len() >= 4 && tt[..4] == ft[..4])
+                || (tt.chars().count() >= 4
+                    && ft.chars().count() >= 4
+                    && tt.chars().take(4).eq(ft.chars().take(4)))
         })
     })
 }

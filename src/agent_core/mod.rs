@@ -22,7 +22,8 @@ pub use events::{AgentEvent, EventBus, EventHandler};
 pub use loop_core::{AgentError, AgentLoop};
 pub use queue::{MessageQueue, QueueMode};
 pub use transport::{
-    DirectTransport, ProxyTransport, Transport, TransportError, TransportResponse,
+    transport_for_model_config, DirectTransport, ProxyTransport, Transport, TransportError,
+    TransportResponse,
 };
 
 use serde::{Deserialize, Serialize};
@@ -33,7 +34,6 @@ use tokio::sync::{mpsc, RwLock};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AgentState {
     pub conversation: Vec<Message>,
-    pub pending_tool_calls: Vec<ToolCall>,
     pub is_processing: bool,
     pub turn_count: u32,
     pub metadata: std::collections::HashMap<String, serde_json::Value>,
@@ -52,7 +52,6 @@ impl AgentState {
     pub fn new() -> Self {
         Self {
             conversation: Vec::new(),
-            pending_tool_calls: Vec::new(),
             is_processing: false,
             turn_count: 0,
             metadata: std::collections::HashMap::new(),
@@ -78,8 +77,12 @@ impl AgentState {
             .cloned()
             .collect();
         self.conversation = system_msgs;
-        self.pending_tool_calls.clear();
         self.turn_count = 0;
+        // Drop the replay guard too: transport.rs's tool-call parser restarts its id
+        // counter at "tool_1" for every response, so without this a tool call in the
+        // post-clear conversation can collide with a pre-clear id and be silently
+        // replayed from the stale cached result instead of executed.
+        self.executed_tool_calls.clear();
     }
 }
 
@@ -230,8 +233,10 @@ impl std::error::Error for ToolError {}
 /// Model configuration
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ModelConfig {
+    /// `ollama` or `openai-compatible`; defaults from configured endpoint env vars.
     pub provider: String,
     pub model: String,
+    /// Ollama base URL or OpenAI-compatible `/chat/completions` endpoint.
     pub api_url: String,
     pub api_key: Option<String>,
     pub temperature: f32,
@@ -240,16 +245,53 @@ pub struct ModelConfig {
 
 impl Default for ModelConfig {
     fn default() -> Self {
+        let configured_endpoint = std::env::var("HSM_AGENT_API_URL")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| ("openai-compatible", value))
+            .or_else(|| {
+                std::env::var("OPENAI_BASE_URL")
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+                    .map(|base| ("openai-compatible", openai_chat_completions_url(&base)))
+            });
+        let provider_override = std::env::var("HSM_AGENT_PROVIDER")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let provider = provider_override
+            .as_deref()
+            .or_else(|| configured_endpoint.as_ref().map(|(provider, _)| *provider))
+            .unwrap_or("ollama")
+            .to_string();
+        let api_url = if provider == "ollama" {
+            "http://localhost:11434".to_string()
+        } else {
+            configured_endpoint
+                .map(|(_, endpoint)| endpoint)
+                .unwrap_or_else(|| "https://api.openai.com/v1/chat/completions".to_string())
+        };
         Self {
-            provider: "ollama".to_string(),
+            provider,
             model: crate::model_config::resolve_model_from_env(
                 "hf.co/DavidAU/OpenAi-GPT-oss-20b-HERETIC-uncensored-NEO-Imatrix-gguf:IQ4_NL",
             ),
-            api_url: "http://localhost:11434".to_string(),
-            api_key: None,
+            api_url,
+            api_key: std::env::var("HSM_AGENT_API_KEY")
+                .ok()
+                .or_else(|| std::env::var("OPENAI_API_KEY").ok()),
             temperature: 0.7,
             max_tokens: 4096,
         }
+    }
+}
+
+fn openai_chat_completions_url(base: &str) -> String {
+    let base = base.trim_end_matches('/');
+    if base.ends_with("/chat/completions") {
+        base.to_string()
+    } else {
+        format!("{base}/chat/completions")
     }
 }
 

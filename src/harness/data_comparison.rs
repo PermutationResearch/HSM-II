@@ -30,7 +30,9 @@ pub struct RowComparison {
     pub expected_rows: usize,
     pub actual_rows: usize,
     pub row_match: bool,
+    /// Count-based lower bound; exact missing row identities are unavailable.
     pub missing_rows: usize,
+    /// Count-based lower bound; exact extra row identities are unavailable.
     pub extra_rows: usize,
 }
 
@@ -137,8 +139,10 @@ fn compare_rows(
         expected_rows: expected.row_count,
         actual_rows: actual.row_count,
         row_match: expected.row_count == actual.row_count,
-        missing_rows: 0, // Would need set comparison for exact count
-        extra_rows: 0,
+        // Row-count-based approximation, not an exact set diff (QueryResult
+        // carries no row identity to match specific rows against).
+        missing_rows: expected.row_count.saturating_sub(actual.row_count),
+        extra_rows: actual.row_count.saturating_sub(expected.row_count),
     }
 }
 
@@ -194,8 +198,9 @@ fn compute_similarity(cols: &ColumnComparison, rows: &RowComparison, data: &Data
     let col_score = if cols.columns_match {
         1.0
     } else {
-        1.0 - (cols.missing_columns.len() + cols.extra_columns.len()) as f64
-            / (cols.expected_columns.len().max(1)) as f64
+        1.0 - ((cols.missing_columns.len() + cols.extra_columns.len()) as f64
+            / (cols.expected_columns.len().max(1)) as f64)
+            .min(1.0)
     };
 
     let row_score = if rows.row_match {

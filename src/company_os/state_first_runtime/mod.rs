@@ -389,8 +389,8 @@ impl StateFirstRuntime {
                             code: "settlement_idempotency_conflict",
                             reason: "turn was already settled with different input".into(),
                         },
-                        turn_id: None,
-                        request_digest: None,
+                        turn_id: Some(turn_id),
+                        request_digest: Some(settlement_digest),
                     },
                 ));
             }

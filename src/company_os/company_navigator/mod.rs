@@ -431,10 +431,16 @@ async fn explain_capability(
                 "kind": kind,
                 "store": store.map(|d| d.store),
                 "status": store.map(|d| d.status.as_str()).unwrap_or("unknown"),
-                "binding": if store.is_some_and(|d| d.status == context::StoreStatus::Unavailable) {
-                    "by_reference"
-                } else {
+                // Mirrors resolve_binding: only StoreStatus::Available ever
+                // resolves against a canonical row there (Unavailable and
+                // Computed both short-circuit to "by_reference", and an
+                // entity kind with no known domain at all -- `store: None`,
+                // e.g. native-tool schemas that hardcode "company" -- can
+                // never resolve either).
+                "binding": if store.is_some_and(|d| d.status == context::StoreStatus::Available) {
                     "resolved"
+                } else {
+                    "by_reference"
                 },
             })
         })

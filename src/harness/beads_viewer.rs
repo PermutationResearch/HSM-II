@@ -84,7 +84,7 @@ impl BeadsViewer {
         let queue = self.ledger.work_queue();
         let beads = self.ledger.all_beads();
 
-        queue
+        let mut recommendations: Vec<TriageRecommendation> = queue
             .iter()
             .map(|rw| {
                 let score = if rw.blocked_by.is_empty() {
@@ -108,7 +108,18 @@ impl BeadsViewer {
                     estimated_effort: effort,
                 }
             })
-            .collect()
+            .collect();
+
+        // Sort by score descending so the returned Vec actually matches the
+        // "sorted by priority" contract callers (and next_action()) rely on;
+        // score_bead()'s blocking_boost can otherwise reorder the ranking
+        // relative to work_queue()'s readiness-score order.
+        recommendations.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        recommendations
     }
 
     /// Get the top recommended next action.
@@ -177,11 +188,24 @@ impl BeadsViewer {
         let mut blocked_counts: std::collections::HashMap<String, Vec<String>> =
             std::collections::HashMap::new();
         for edge in &graph {
-            if edge.edge_type == "blocks" || edge.edge_type == "depends_on" {
-                blocked_counts
-                    .entry(edge.to.clone())
-                    .or_default()
-                    .push(edge.from.clone());
+            // `depends_on`: from depends_on to, so `to` is the blocker.
+            // `blocks`: from blocks to, so `from` is the blocker — crediting
+            // `to` here (as the old code did for both types) inverted the
+            // relationship for every `blocks` edge.
+            match edge.edge_type.as_str() {
+                "depends_on" => {
+                    blocked_counts
+                        .entry(edge.to.clone())
+                        .or_default()
+                        .push(edge.from.clone());
+                }
+                "blocks" => {
+                    blocked_counts
+                        .entry(edge.from.clone())
+                        .or_default()
+                        .push(edge.to.clone());
+                }
+                _ => {}
             }
         }
 
@@ -254,6 +278,8 @@ impl BeadsViewer {
         let mut by_priority = std::collections::HashMap::new();
         let mut by_project = std::collections::HashMap::new();
         let mut connected = std::collections::HashSet::new();
+        let bead_ids: std::collections::HashSet<&str> =
+            beads.iter().map(|b| b.id.as_str()).collect();
 
         for bead in &beads {
             *by_state.entry(bead.state.to_string()).or_insert(0) += 1;
@@ -262,8 +288,15 @@ impl BeadsViewer {
                 *by_project.entry(project.clone()).or_insert(0) += 1;
             }
             for edge in &bead.typed_edges {
+                // `bead` itself is real (it came from `beads`), so it always
+                // counts as connected. Only credit the *target* when it
+                // resolves to a real bead; a dangling/pseudo target (e.g. a
+                // not-yet-hydrated dependency) would otherwise inflate
+                // connected.len() and under-report orphan_count below.
                 connected.insert(bead.id.clone());
-                connected.insert(edge.target_id.clone());
+                if bead_ids.contains(edge.target_id.as_str()) {
+                    connected.insert(edge.target_id.clone());
+                }
             }
         }
 

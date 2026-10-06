@@ -257,7 +257,13 @@ fn validate_candidates(candidates: &[SkillCandidate]) -> Result<(), SkillSelecto
                 candidate.id
             )));
         }
-        if !slugs.insert(candidate.slug.to_ascii_lowercase()) {
+        // Exact match only: `validate_slug` permits mixed-case slugs and the
+        // DB uniqueness constraint on (company_id, slug) is case-sensitive,
+        // so two promoted skills differing only by case are legal, distinct
+        // rows. Lowercasing before the dedup check would treat that legal
+        // state as a caller error and fail every recommend call for the
+        // company. Only a literal duplicate slug value is rejected here.
+        if !slugs.insert(candidate.slug.clone()) {
             return Err(SkillSelectorError::InvalidInput(format!(
                 "duplicate candidate slug {}",
                 candidate.slug

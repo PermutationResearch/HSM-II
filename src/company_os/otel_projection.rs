@@ -26,7 +26,7 @@
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::Value;
 use sqlx::PgPool;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use uuid::Uuid;
 
 use super::run_execution_events::{self, RunExecutionEventRow};
@@ -129,6 +129,29 @@ pub struct ProjectedRun {
     pub quality_scorer_version: Option<String>,
     pub quality_evaluated_at: Option<DateTime<Utc>>,
     pub quality_expires_at: Option<DateTime<Utc>>,
+}
+
+/// Stable keyset cursor for runs sharing the same projection timestamp.
+#[derive(Debug, Clone)]
+pub struct RunProjectionCursor {
+    pub updated_at: DateTime<Utc>,
+    pub after_run_id: Option<Uuid>,
+}
+
+impl RunProjectionCursor {
+    pub fn from_timestamp(updated_at: DateTime<Utc>) -> Self {
+        Self {
+            updated_at,
+            after_run_id: None,
+        }
+    }
+
+    pub fn after_run(run: &ProjectedRun) -> Self {
+        Self {
+            updated_at: run.projection_updated_at.clone(),
+            after_run_id: Some(run.id),
+        }
+    }
 }
 
 // ── Deterministic ids ──────────────────────────────────────────────────
@@ -404,7 +427,12 @@ pub fn plan_run_spans(run: &ProjectedRun, events: &[RunExecutionEventRow]) -> Ve
     let trace_id = trace_id_for_run(run.id);
     let root_span_id = span_id_for(run.id, 0);
     let mut children: Vec<SpanPlan> = Vec::new();
-    let mut pending_tools: HashMap<String, PendingTool> = HashMap::new();
+    // Keyed by `tool_key` (call_id, falling back to tool_name). Concurrent
+    // tool_start events that share a key (no call_id on either) queue up
+    // FIFO instead of overwriting one another, so the completion that
+    // arrives first pairs with the start that arrived first rather than
+    // silently clobbering an earlier start's timing.
+    let mut pending_tools: HashMap<String, VecDeque<PendingTool>> = HashMap::new();
     let mut root_extra: Vec<(&'static str, AttrValue)> = Vec::new();
     let mut route_recorded = false;
     let mut terminal_recorded = false;
@@ -547,19 +575,19 @@ pub fn plan_run_spans(run: &ProjectedRun, events: &[RunExecutionEventRow]) -> Ve
                     .clone()
                     .or_else(|| payload_str(payload, "tool_name").map(str::to_string))
                     .unwrap_or_else(|| "unknown-tool".to_string());
-                pending_tools.insert(
-                    tool_key(row),
-                    PendingTool {
-                        seq: row.event_seq,
-                        start: row.ts,
-                        tool_name,
-                        call_id: payload_str(payload, "call_id").map(str::to_string),
-                    },
-                );
+                pending_tools.entry(tool_key(row)).or_default().push_back(PendingTool {
+                    seq: row.event_seq,
+                    start: row.ts,
+                    tool_name,
+                    call_id: payload_str(payload, "call_id").map(str::to_string),
+                });
             }
             "tool_complete" | "tool_error" => {
                 let key = tool_key(row);
-                let pending = pending_tools.remove(&key);
+                let pending = pending_tools.get_mut(&key).and_then(VecDeque::pop_front);
+                if pending_tools.get(&key).is_some_and(VecDeque::is_empty) {
+                    pending_tools.remove(&key);
+                }
                 let tool_name = row
                     .tool_name
                     .clone()
@@ -721,7 +749,7 @@ pub fn plan_run_spans(run: &ProjectedRun, events: &[RunExecutionEventRow]) -> Ve
     // A tool that started and never reported back is still a span: it ends
     // with the run and carries an explicit error, which is exactly the case
     // an operator wants to see.
-    let mut orphaned: Vec<PendingTool> = pending_tools.into_values().collect();
+    let mut orphaned: Vec<PendingTool> = pending_tools.into_values().flatten().collect();
     orphaned.sort_by_key(|p| p.seq);
     for pending in orphaned {
         let mut attrs = Vec::new();
@@ -864,7 +892,7 @@ pub fn plan_run_spans(run: &ProjectedRun, events: &[RunExecutionEventRow]) -> Ve
 /// new `eval.*` attributes instead of leaving the first export stale.
 pub async fn list_finished_runs_since(
     pool: &PgPool,
-    since: DateTime<Utc>,
+    cursor: &RunProjectionCursor,
     limit: i64,
 ) -> Result<Vec<ProjectedRun>, sqlx::Error> {
     sqlx::query_as::<_, ProjectedRun>(
@@ -896,11 +924,19 @@ pub async fn list_finished_runs_since(
                 LIMIT 1
            ) verdict ON TRUE
            WHERE r.finished_at IS NOT NULL
-             AND GREATEST(r.finished_at, COALESCE(verdict.recorded_at, r.finished_at)) > $1
+             AND (
+                 GREATEST(r.finished_at, COALESCE(verdict.recorded_at, r.finished_at)) > $1
+                 OR (
+                     $2::uuid IS NOT NULL
+                     AND GREATEST(r.finished_at, COALESCE(verdict.recorded_at, r.finished_at)) = $1
+                     AND r.id > $2
+                 )
+             )
            ORDER BY projection_updated_at ASC, r.id ASC
-           LIMIT $2"#,
+           LIMIT $3"#,
     )
-    .bind(since)
+    .bind(cursor.updated_at.clone())
+    .bind(cursor.after_run_id)
     .bind(limit.clamp(1, 1000))
     .fetch_all(pool)
     .await
@@ -1053,10 +1089,10 @@ pub mod export {
             }
         }
 
-        pub fn flush(&self) {
-            if let Err(error) = self.provider.force_flush() {
-                tracing::warn!(?error, "ledger span projection flush failed");
-            }
+        pub fn flush(&self) -> anyhow::Result<()> {
+            self.provider
+                .force_flush()
+                .map_err(|error| anyhow::anyhow!("ledger span projection flush failed: {error}"))
         }
     }
 
@@ -1088,19 +1124,20 @@ pub mod export {
         let interval =
             std::time::Duration::from_secs(env_u64(ENV_INTERVAL_SECS, DEFAULT_INTERVAL_SECS));
         let lookback = env_u64(ENV_LOOKBACK_SECS, DEFAULT_LOOKBACK_SECS as u64) as i64;
-        let mut watermark = Utc::now() - ChronoDuration::seconds(lookback);
+        let mut cursor =
+            RunProjectionCursor::from_timestamp(Utc::now() - ChronoDuration::seconds(lookback));
         tracing::info!(
             interval_secs = interval.as_secs(),
             lookback_secs = lookback,
             "ledger span projection loop started"
         );
         loop {
-            match project_once(&pool, &exporter, watermark).await {
+            match project_once(&pool, &exporter, cursor.clone()).await {
                 Ok((count, next)) => {
                     if count > 0 {
                         tracing::info!(runs = count, "ledger span projection exported runs");
                     }
-                    watermark = next;
+                    cursor = next;
                 }
                 Err(error) => {
                     tracing::warn!(%error, "ledger span projection poll failed; will retry");
@@ -1110,27 +1147,27 @@ pub mod export {
         }
     }
 
-    /// One poll. Returns (runs exported, new watermark).
+    /// One page. Returns the number exported and the last timestamp/id cursor.
     pub async fn project_once(
         pool: &PgPool,
         exporter: &LedgerSpanExporter,
-        since: DateTime<Utc>,
-    ) -> Result<(usize, DateTime<Utc>), sqlx::Error> {
-        let runs = list_finished_runs_since(pool, since, RUN_BATCH_LIMIT).await?;
-        let mut watermark = since;
+        cursor: RunProjectionCursor,
+    ) -> anyhow::Result<(usize, RunProjectionCursor)> {
+        let runs = list_finished_runs_since(pool, &cursor, RUN_BATCH_LIMIT).await?;
         let mut exported = 0usize;
         for run in &runs {
             let events = list_all_run_events(pool, run.id).await?;
             let plans = plan_run_spans(run, &events);
             exporter.export(&plans);
             exported += 1;
-            if run.projection_updated_at > watermark {
-                watermark = run.projection_updated_at;
-            }
         }
         if exported > 0 {
-            exporter.flush();
+            exporter.flush()?;
         }
-        Ok((exported, watermark))
+        let cursor = runs
+            .last()
+            .map(RunProjectionCursor::after_run)
+            .unwrap_or(cursor);
+        Ok((exported, cursor))
     }
 }

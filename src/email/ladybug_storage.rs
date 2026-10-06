@@ -11,8 +11,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::hyper_stigmergy::{Belief, BeliefSource};
-
 const MAX_EMAIL_JSON_BYTES: u64 = 2 * 1024 * 1024;
 
 fn safe_segment(value: &str, label: &str) -> Result<String> {
@@ -137,50 +135,12 @@ impl LadybugEmailStorage {
             .join(format!("{}.json", safe_segment(email_id, "id")?)))
     }
 
-    /// Store an email in LadybugDB
+    /// Store an email as JSON in the local email folder.
     pub async fn store_email(&self, email: &StoredEmail) -> Result<()> {
-        // Convert email to a belief for storage
-        let _belief_id = format!("email_{}", email.id);
-
-        let content = format!(
-            "Email from {} to {} on {}: {} - {}",
-            email.from,
-            email.to.join(", "),
-            chrono::DateTime::from_timestamp(email.timestamp as i64, 0)
-                .map(|d| d.to_rfc2822())
-                .unwrap_or_default(),
-            email.subject,
-            email.body_text.chars().take(200).collect::<String>()
-        );
-
-        // Create belief
-        let _belief = Belief {
-            id: 0, // Will be assigned by world
-            content: content.clone(),
-            confidence: email
-                .classification
-                .as_ref()
-                .map(|c| c.confidence as f64)
-                .unwrap_or(0.7),
-            source: BeliefSource::Observation,
-            supporting_evidence: vec![
-                format!("folder:{}", email.folder),
-                format!("from:{}", email.from),
-            ],
-            contradicting_evidence: vec![],
-            created_at: email.timestamp,
-            updated_at: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
-            update_count: 0,
-            abstract_l0: Some(crate::memory::derive_hierarchy(&content).0),
-            overview_l1: Some(crate::memory::derive_hierarchy(&content).1),
-            owner_namespace: Some("email".to_string()),
-            supersedes_belief_id: None,
-            evidence_belief_ids: Vec::new(),
-            human_committed: false,
-        };
+        // NOTE: this only persists the raw JSON below. Converting the email into a
+        // `Belief` and writing it into the world's belief store is not implemented;
+        // do not add unused belief-construction code back here without wiring it
+        // through to an actual belief store.
 
         // Store as serialized JSON in the email folder
         let email_path = self.email_path(&email.folder, &email.id)?;

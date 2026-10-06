@@ -90,11 +90,12 @@ impl CanaryDetector {
             self.recent_runs.remove(0);
         }
 
-        // Update baseline incrementally
-        self.update_baseline(&run);
-
-        // Check for regression
-        if let Some(baseline) = self.baselines.get(&run.task_id) {
+        // Check for regression against the *existing* baseline first — it
+        // must not include this run's own score, or the value under test
+        // would contaminate the mean/std_dev it's compared against (most
+        // damaging with a small sample_count, exactly when a canary should
+        // be most sensitive).
+        let regression = self.baselines.get(&run.task_id).and_then(|baseline| {
             let deviation = (run.score - baseline.mean_score) / baseline.std_dev.max(0.01);
 
             let severity = if deviation < -self.critical_threshold {
@@ -108,8 +109,8 @@ impl CanaryDetector {
             };
 
             Some(Regression {
-                run_id: run.run_id,
-                task_id: run.task_id,
+                run_id: run.run_id.clone(),
+                task_id: run.task_id.clone(),
                 expected_score: baseline.mean_score,
                 actual_score: run.score,
                 deviation,
@@ -119,22 +120,30 @@ impl CanaryDetector {
                     run.score, deviation, baseline.mean_score, baseline.std_dev
                 ),
             })
-        } else {
-            None
-        }
+        });
+
+        // Update baseline incrementally with this run, for future checks.
+        self.update_baseline(&run);
+
+        regression
     }
 
     /// Update baseline with new run (incremental mean/variance).
     fn update_baseline(&mut self, run: &EvalRun) {
+        // Seed a brand-new task's baseline at zero samples, not one seeded
+        // with this run's own score — the incremental formula below folds
+        // the run in exactly once either way. Seeding with sample_count: 1
+        // and then re-applying the formula double-counted every task's
+        // first observation and permanently inflated sample_count by one.
         let entry = self
             .baselines
             .entry(run.task_id.clone())
             .or_insert(Baseline {
-                mean_score: run.score,
+                mean_score: 0.0,
                 std_dev: 0.0,
-                min_score: run.score,
-                max_score: run.score,
-                sample_count: 1,
+                min_score: f64::INFINITY,
+                max_score: f64::NEG_INFINITY,
+                sample_count: 0,
             });
 
         let n = entry.sample_count as f64;

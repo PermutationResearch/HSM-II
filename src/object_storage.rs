@@ -339,9 +339,80 @@ pub async fn put_spill_blob(
     locator: &str,
     body: &[u8],
 ) -> Result<BlobPutResult, String> {
+    let (object, created) = put_spill_blob_if_absent(company_id, locator, body).await?;
+    if !created {
+        return Err(format!(
+            "governed spill object already exists; verify its content before reuse: {}",
+            object.key
+        ));
+    }
+    Ok(object)
+}
+
+/// Create a deterministic governed spill object without replacing an existing
+/// object. Returns whether this call created it; callers must verify bytes when
+/// `created` is false before indexing the returned locator.
+pub async fn put_spill_blob_if_absent(
+    company_id: Uuid,
+    locator: &str,
+    body: &[u8],
+) -> Result<(BlobPutResult, bool), String> {
     let cfg = load_s3_config()?;
     let key = spill_object_key(&cfg, company_id, locator);
-    put_bytes_at_key(&key, body).await
+    put_bytes_at_key_if_absent(&cfg, &key, body).await
+}
+
+#[cfg(feature = "s3-object-storage")]
+async fn put_bytes_at_key_if_absent(
+    cfg: &S3Config,
+    key: &str,
+    body: &[u8],
+) -> Result<(BlobPutResult, bool), String> {
+    let region = s3::Region::Custom {
+        region: cfg.region.clone(),
+        endpoint: cfg.endpoint.clone(),
+    };
+    let credentials = s3::creds::Credentials::new(
+        Some(&cfg.access_key),
+        Some(&cfg.secret_key),
+        None,
+        None,
+        None,
+    )
+    .map_err(|error| format!("s3 credentials: {error}"))?;
+    let mut bucket = s3::Bucket::new(&cfg.bucket, region, credentials)
+        .map_err(|error| format!("s3 bucket: {error}"))?;
+    if cfg.force_path_style {
+        bucket = bucket.with_path_style();
+    }
+
+    let request = bucket
+        .put_object_builder(key, body)
+        .with_header("if-none-match", "*")
+        .map_err(|error| format!("s3 conditional put header: {error}"))?;
+    let created = match request.execute().await {
+        Ok(_) => true,
+        Err(s3::error::S3Error::HttpFailWithBody(412, _)) => false,
+        Err(error) => return Err(format!("s3 conditional put_object: {error}")),
+    };
+
+    Ok((
+        BlobPutResult {
+            key: key.to_string(),
+            bucket: cfg.bucket.clone(),
+            bytes: body.len(),
+        },
+        created,
+    ))
+}
+
+#[cfg(not(feature = "s3-object-storage"))]
+async fn put_bytes_at_key_if_absent(
+    _cfg: &S3Config,
+    _key: &str,
+    _body: &[u8],
+) -> Result<(BlobPutResult, bool), String> {
+    Err("S3 object storage support is not compiled; enable s3-object-storage".to_string())
 }
 
 #[derive(Debug, Deserialize)]

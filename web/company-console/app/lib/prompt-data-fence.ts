@@ -60,9 +60,10 @@ function sanitizeFenceLabel(name: string): string {
 
 /**
  * Stored content must not be able to close its own fence and continue as if
- * it were the prompt. Any literal fence marker inside the body is de-fanged
- * by breaking the `<<<` run so it no longer matches the delimiter grammar.
+ * it were the prompt. Every pair of adjacent `<` is split with a zero-width
+ * space, so no `<<<` run of any length survives. (Replacing `<<<` alone left
+ * the fourth `<` of `<<<<` to rebuild a marker against the replacement.)
  */
 function neutralizeFenceMarkers(text: string): string {
-  return text.replaceAll("<<<", "<\u200b<<");
+  return text.replace(/<(?=<)/g, "<\u200b");
 }

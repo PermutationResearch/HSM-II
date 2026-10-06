@@ -335,7 +335,7 @@ async fn materialize_plan(
         let (task_id, _) = task_ids[atom.key.trim()];
         for dep in &atom.depends_on {
             let (dep_id, _) = task_ids[dep.trim()];
-            sqlx::query(
+            let edge_result = sqlx::query(
                 r#"INSERT INTO task_dependencies (company_id, task_id, depends_on_task_id, created_by)
                    VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING"#,
             )
@@ -346,7 +346,10 @@ async fn materialize_plan(
             .execute(&mut *tx)
             .await
             .map_err(|e| db_err("goal_graph.materialize.edge", e))?;
-            edge_count += 1;
+            // ON CONFLICT DO NOTHING silently drops a duplicate depends_on entry;
+            // count only rows actually persisted so the reported/receipted edge
+            // total matches task_dependencies, not the raw atom.depends_on entries.
+            edge_count += edge_result.rows_affected() as i64;
         }
     }
 

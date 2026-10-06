@@ -118,8 +118,13 @@ pub(crate) fn rng_draw_for_evidence(
 }
 
 pub(crate) fn score_components_digest(candidate: &FlywheelRecommendation) -> String {
-    let components =
-        serde_json::to_value(&candidate.score_components).unwrap_or_else(|_| serde_json::json!([]));
+    // score_components is plain &'static str/i64/i64/String fields, which serde_json
+    // can always serialize; a failure here would mean this digest silently degraded
+    // to the digest of an empty array, indistinguishable from a genuinely-empty
+    // candidate and corrupting the RNG-binding slate/canary identity digests that
+    // depend on it. Fail loudly instead of substituting a different value.
+    let components = serde_json::to_value(&candidate.score_components)
+        .expect("score_components fields are plain strings/integers and always serialize");
     sha256_hex(&components.to_string())
 }
 

@@ -1003,7 +1003,16 @@ async fn build_data_used(
                 snapshot
             }
             Err(err) => {
-                let _ = sp.rollback().await;
+                // The read failure is best-effort and recorded below, but a
+                // failed ROLLBACK TO SAVEPOINT leaves `tx` aborted; surface
+                // that distinctly instead of letting it resurface later as an
+                // unrelated Postgres error on the outer transaction.
+                sp.rollback().await.map_err(|rollback_err| {
+                    db_err(
+                        "scenario_lab.build_data_used.snapshot_rollback",
+                        rollback_err,
+                    )
+                })?;
                 json!({
                     "kind": "canonical_business_data_unavailable",
                     "source": "company_intelligence_data_layer",

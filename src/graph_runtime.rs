@@ -2,7 +2,6 @@ use crate::columnar_engine::ColumnarGraphStore;
 use crate::external_connectors::{
     DuckDbCliConnector, ExternalConnector, JsonArrayConnector, PostgresCliConnector,
 };
-use crate::hnsw_index::HnswLikeIndex;
 use crate::hyper_stigmergy::HyperStigmergicMorphogenesis;
 use serde::{Deserialize, Serialize};
 
@@ -125,22 +124,14 @@ impl GraphRuntime {
                 }
             }
             GraphToolKind::VectorAnn => {
-                let mut index = HnswLikeIndex::new_compat(3, 6);
-                for agent in &world.agents {
-                    index.insert(
-                        agent.id as usize,
-                        vec![
-                            agent.drives.curiosity as f32,
-                            agent.drives.harmony as f32,
-                            agent.jw as f32,
-                        ],
-                    );
-                }
-                let query = [1.0, 0.5, 1.0];
-                let hits = index.search(&query, 3);
+                // No embedding path exists to turn `plan.rewritten_query` (the
+                // user's actual input) into a point in the agent
+                // curiosity/harmony/jw space, so there is no way to run a
+                // query-driven similarity search here. Report that honestly
+                // instead of returning neighbors of an unrelated fixed point.
                 GraphActionResult {
                     tool: plan.tool.clone(),
-                    summary: format!("ANN search returned {} candidate(s)", hits.len()),
+                    summary: "VectorAnn search is not implemented: no embedding exists to map the query text into the agent vector space, so no query-driven search was run".into(),
                 }
             }
             GraphToolKind::ExternalScan => {

@@ -211,6 +211,9 @@ impl GmailManager {
 
     /// Create a draft.
     pub async fn create_draft(&self, draft: &EmailDraft) -> SendResult {
+        if let Some(result) = reject_unsupported_attachments(draft) {
+            return result;
+        }
         let raw = build_mime_raw(draft);
         let encoded = base64_encode_url_safe(raw.as_bytes());
 
@@ -272,6 +275,9 @@ impl GmailManager {
 
     /// Send an email immediately.
     pub async fn send_email(&self, draft: &EmailDraft) -> SendResult {
+        if let Some(result) = reject_unsupported_attachments(draft) {
+            return result;
+        }
         let raw = build_mime_raw(draft);
         let encoded = base64_encode_url_safe(raw.as_bytes());
 
@@ -471,16 +477,65 @@ fn classify_labels(labels: &[String]) -> EmailCategory {
     }
 }
 
+/// `build_mime_raw` never reads `EmailDraft.attachments`, so a draft carrying
+/// attachment bytes would otherwise be sent/created silently without them.
+/// Refuse honestly instead of claiming success while dropping the
+/// attachments, until MIME multipart/mixed attachment embedding is
+/// implemented.
+fn reject_unsupported_attachments(draft: &EmailDraft) -> Option<SendResult> {
+    if draft.attachments.is_empty() {
+        return None;
+    }
+    Some(SendResult {
+        success: false,
+        message_id: None,
+        thread_id: None,
+        message: format!(
+            "{} attachment(s) present but attachment embedding is not implemented; no draft/email was created",
+            draft.attachments.len()
+        ),
+    })
+}
+
+/// Strip CR/LF from a raw RFC 5322 header value before it is interpolated
+/// into the header block. Without this, a subject or address containing an
+/// embedded newline (plausible for LLM-generated or externally-derived text)
+/// could inject additional headers or split the message.
+fn sanitize_header_value(value: &str) -> String {
+    value.chars().filter(|c| *c != '\r' && *c != '\n').collect()
+}
+
 fn build_mime_raw(draft: &EmailDraft) -> String {
     let mut raw = String::new();
-    raw.push_str(&format!("To: {}\n", draft.to.join(", ")));
+    raw.push_str(&format!(
+        "To: {}\n",
+        sanitize_header_value(&draft.to.join(", "))
+    ));
     if !draft.cc.is_empty() {
-        raw.push_str(&format!("Cc: {}\n", draft.cc.join(", ")));
+        raw.push_str(&format!(
+            "Cc: {}\n",
+            sanitize_header_value(&draft.cc.join(", "))
+        ));
     }
     if !draft.bcc.is_empty() {
-        raw.push_str(&format!("Bcc: {}\n", draft.bcc.join(", ")));
+        raw.push_str(&format!(
+            "Bcc: {}\n",
+            sanitize_header_value(&draft.bcc.join(", "))
+        ));
     }
-    raw.push_str(&format!("Subject: {}\n", draft.subject));
+    raw.push_str(&format!(
+        "Subject: {}\n",
+        sanitize_header_value(&draft.subject)
+    ));
+    // In-Reply-To/References must be part of the header block (before the
+    // blank line that separates headers from the body); appending them after
+    // the body would make them literal trailing body text per RFC 5322 and
+    // break reply threading.
+    if let Some(ref reply_to) = draft.in_reply_to {
+        let reply_to = sanitize_header_value(reply_to);
+        raw.push_str(&format!("In-Reply-To: {}\n", reply_to));
+        raw.push_str(&format!("References: {}\n", reply_to));
+    }
     raw.push_str("MIME-Version: 1.0\n");
 
     if let Some(ref html) = draft.body_html {
@@ -499,11 +554,6 @@ fn build_mime_raw(draft: &EmailDraft) -> String {
     } else {
         raw.push_str("Content-Type: text/plain; charset=UTF-8\n\n");
         raw.push_str(&draft.body);
-    }
-
-    if let Some(ref reply_to) = draft.in_reply_to {
-        raw.push_str(&format!("\nIn-Reply-To: {}", reply_to));
-        raw.push_str(&format!("\nReferences: {}", reply_to));
     }
 
     raw

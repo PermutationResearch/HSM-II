@@ -345,6 +345,13 @@ pub(crate) async fn register_extension_tx(
                 )));
             }
         }
+        for field in ["extension_id", "version", "publisher"] {
+            if !manifest[field].is_string() {
+                return Err(ExtensionTrustError::ManifestRejected(format!(
+                    "manifest field `{field}` must be a string (schema drift)"
+                )));
+            }
+        }
         None
     };
     let actual = canonical_manifest_hash(manifest);
@@ -427,6 +434,13 @@ pub async fn register_extension(
             if manifest.get(field).is_none() {
                 return Err(ExtensionTrustError::ManifestRejected(format!(
                     "manifest missing required field `{field}` (schema drift)"
+                )));
+            }
+        }
+        for field in ["extension_id", "version", "publisher"] {
+            if !manifest[field].is_string() {
+                return Err(ExtensionTrustError::ManifestRejected(format!(
+                    "manifest field `{field}` must be a string (schema drift)"
                 )));
             }
         }

@@ -32,7 +32,7 @@ struct Cli {
     #[arg(long)]
     prompt_file: Option<PathBuf>,
 
-    /// JSONL with a string field per line (see --jsonl-field)
+    /// JSONL with a string field per line (see --jsonl-fields)
     #[arg(long)]
     jsonl: Option<PathBuf>,
 
@@ -125,7 +125,11 @@ async fn main() -> anyhow::Result<()> {
     }
     if let Some(ref path) = cli.jsonl {
         let text = read_text_file_limited(path, MAX_JSONL_BYTES)?;
-        for line in text.lines().take(cli.jsonl_limit) {
+        let mut extracted = 0usize;
+        for line in text.lines() {
+            if extracted >= cli.jsonl_limit {
+                break;
+            }
             let line = line.trim();
             if line.is_empty() {
                 continue;
@@ -133,6 +137,7 @@ async fn main() -> anyhow::Result<()> {
             let row: JsonlRow = serde_json::from_str(line)?;
             if let Some(s) = extract_prompt(&row, &fields) {
                 jobs.push(s);
+                extracted += 1;
             }
         }
     }
@@ -164,14 +169,15 @@ async fn main() -> anyhow::Result<()> {
         }
         if let Some(ref path) = cli.output_json {
             let p = if jobs.len() > 1 {
-                path.with_file_name(format!(
-                    "{}_{}",
-                    path.file_stem()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_default(),
-                    i
-                ))
-                .with_extension(path.extension().unwrap_or_default())
+                let stem = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let file_name = match path.extension() {
+                    Some(ext) => format!("{stem}_{i}.{}", ext.to_string_lossy()),
+                    None => format!("{stem}_{i}"),
+                };
+                path.with_file_name(file_name)
             } else {
                 path.clone()
             };

@@ -1228,23 +1228,42 @@ impl VcsBrokerProvisioner {
         let stem = format!("{request_id}.{phase}");
         let reached = root.join(format!("{stem}.reached"));
         let release = root.join(format!("{stem}.release"));
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&reached)
-            .and_then(|file| file.sync_all())
-            .map_err(|error| {
-                format!("VCS broker acceptance barrier cannot be recorded: {error}")
-            })?;
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-        while std::fs::symlink_metadata(&release).is_err() {
-            if tokio::time::Instant::now() >= deadline {
-                return Err(format!(
-                    "VCS broker acceptance barrier timed out at {phase}"
-                ));
+        // Filesystem calls run on the blocking pool rather than inline on this
+        // async fn, matching the rationale documented on serve_connection for
+        // keeping synchronous I/O off the tokio worker threads: this barrier
+        // is gated behind a real (non-test-only) daemon config field and can
+        // otherwise stall a worker thread for up to the 30s deadline below.
+        let record_target = reached.clone();
+        tokio::task::spawn_blocking(move || {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&record_target)
+                .and_then(|file| file.sync_all())
+        })
+        .await
+        .map_err(|error| format!("VCS broker acceptance barrier worker failed: {error}"))?
+        .map_err(|error| format!("VCS broker acceptance barrier cannot be recorded: {error}"))?;
+        let poll_target = release.clone();
+        let released = tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                if std::fs::symlink_metadata(&poll_target).is_ok() {
+                    return true;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        })
+        .await
+        .map_err(|error| format!("VCS broker acceptance barrier worker failed: {error}"))?;
+        if !released {
+            return Err(format!(
+                "VCS broker acceptance barrier timed out at {phase}"
+            ));
         }
         Ok(())
     }
@@ -3011,23 +3030,18 @@ impl VcsBrokerVault {
                 return Ok(());
             }
             // fd-relative rename via the repositories/ dirfd prevents TOCTOU
-            // races where the path could be swapped between validation and rename.
-            let repositories_dir = std::fs::File::open(&self.repositories)
-                .map_err(|error| format!("VCS broker repositories dirfd open failed: {error}"))?;
+            // races where the path could be swapped between validation and
+            // rename. open_broker_directory rejects symlinks and revalidates
+            // dev/ino identity after open, matching every other pinned
+            // directory in this file.
+            let repositories_dir = open_broker_directory(&self.repositories, "repositories")?;
             let prepared_name =
-                std::ffi::CString::new(prepared.file_name().unwrap().as_encoded_bytes().to_owned())
-                    .map_err(|error| {
-                        format!("VCS broker prepared import name is not valid: {error}")
-                    })?;
-            let target_name = std::ffi::CString::new(
-                workspace
-                    .repository_root
-                    .file_name()
-                    .unwrap()
-                    .as_encoded_bytes()
-                    .to_owned(),
-            )
-            .map_err(|error| format!("VCS broker target name is not valid: {error}"))?;
+                direct_child_c_string(&prepared, &self.repositories, "prepared import")?;
+            let target_name = direct_child_c_string(
+                &workspace.repository_root,
+                &self.repositories,
+                "import target",
+            )?;
             if unsafe {
                 libc::renameat(
                     repositories_dir.as_raw_fd(),

@@ -1667,7 +1667,7 @@ fn rlm_executor_step_log(
     };
     format!(
         "rlm_executor_step step={} status={} observed_successes={} observed_failures={}\n",
-        step + 1,
+        step,
         stable_status,
         observed_successes.max(0),
         observed_failures.max(0),
