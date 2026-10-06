@@ -2,7 +2,7 @@ import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "c
 import { fauxAssistantMessage, fauxToolCall, type TranscriptContext } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import type { PiAgent } from "../src/agent.ts";
-import { agentStub, eventually, release, scriptModels, unwrap } from "./helpers.ts";
+import { agentStub, eventually, release, scriptModels, call } from "./helpers.ts";
 
 function userTexts(context: TranscriptContext): string[] {
   return context.messages
@@ -30,8 +30,8 @@ describe("PiAgent turns", () => {
         return fauxAssistantMessage("The code word is heliotrope.");
       },
     ]);
-    expect(unwrap(await stub.chat(name, { text: "remember: the code word is heliotrope" }))).toMatchObject({ status: "answered", answer: "Noted the code word." });
-    const second = unwrap(await stub.chat(name, { text: "what was the code word?" }));
+    expect((await call(stub, "chat", name, { text: "remember: the code word is heliotrope" }))).toMatchObject({ status: "answered", answer: "Noted the code word." });
+    const second = (await call(stub, "chat", name, { text: "what was the code word?" }));
     expect(second).toMatchObject({ status: "answered", answer: "The code word is heliotrope." });
 
     // Turn 2 sees the view (with turn 1 summarized) and its own message, not turn 1's raw transcript.
@@ -44,25 +44,25 @@ describe("PiAgent turns", () => {
     const toolResult = contexts[2]!.messages.find((message) => message.role === "toolResult");
     expect(JSON.stringify(toolResult)).toContain("0+0|user: remember: the code word is heliotrope");
 
-    const log = unwrap(await stub.log(name, 0, 50));
-    expect(log.messages.map((message: { kind: string }) => message.kind)).toEqual(["user", "talk", "user", "tool", "echo", "talk"]);
+    const log = (await call(stub, "log", name, 0, 50));
+    expect(log.messages.map((message) => message.kind)).toEqual(["user", "talk", "user", "tool", "echo", "talk"]);
     expect(log.messages[3]!.text).toBe('zoom {"id":0,"n":1}');
   });
 
   it("summarizes long messages from the alarm, in the background", async () => {
     const { name, stub } = agentStub();
     await scriptModels(stub, [fauxAssistantMessage("ok")]);
-    unwrap(await stub.chat(name, { text: LONG }));
+    (await call(stub, "chat", name, { text: LONG }));
     // Nothing calls the compactor after the turn: the alarm the turn scheduled does it.
     const status = await eventually(
-      async () => unwrap(await stub.status(name)),
+      async () => (await call(stub, "status", name)),
       (value) => value.memory.settled && value.alarm === null,
     );
     expect(status.memory.settled).toBe(true);
-    const view = unwrap(await stub.view(name)).view;
+    const view = (await call(stub, "view", name)).view;
     expect(view).toContain("0+1|summary(user: Decision for the record");
     // The original stays whole in the log.
-    expect(unwrap(await stub.zoom(name, 0, 1)).text).toBe(`0+0|user: ${LONG}`);
+    expect((await call(stub, "zoom", name, 0, 1)).text).toBe(`0+0|user: ${LONG}`);
   });
 
   it("waits for the memory instead of answering on an unsummarized view, then answers from the alarm", async () => {
@@ -70,10 +70,10 @@ describe("PiAgent turns", () => {
     await scriptModels(stub, [fauxAssistantMessage("first"), fauxAssistantMessage("second")], () =>
       fauxAssistantMessage("", { stopReason: "error", errorMessage: "compactor provider down" }),
     );
-    unwrap(await stub.chat(name, { text: LONG }));
-    const waiting = unwrap(await stub.chat(name, { text: "and now?", requestId: "req-2" }));
+    (await call(stub, "chat", name, { text: LONG }));
+    const waiting = (await call(stub, "chat", name, { text: "and now?", requestId: "req-2" }));
     expect(waiting).toEqual({ status: "waiting_for_memory", requestId: "req-2" });
-    let status = unwrap(await stub.status(name));
+    let status = (await call(stub, "status", name));
     expect(status.inbox).toBe(1);
     expect(status.compactorFailures[0]).toMatchObject({ level: 0, idx: 0, error: expect.stringContaining("compactor provider down") });
 
@@ -82,18 +82,18 @@ describe("PiAgent turns", () => {
       runtime.plane.fauxCompactor!.setResponses(Array.from({ length: 50 }, () => (context: TranscriptContext) => fauxAssistantMessage(`summary(${userTexts(context).at(-1)!.length})`)));
     });
     expect(await runDurableObjectAlarm(stub)).toBe(true);
-    status = unwrap(await stub.status(name));
+    status = (await call(stub, "status", name));
     expect(status.inbox).toBe(0);
     expect(status.compactorFailures).toEqual([]);
-    const log = unwrap(await stub.log(name, 0, 50));
-    expect(log.messages.map((message: { kind: string; text: string }) => `${message.kind}:${message.text}`)).toContain("talk:second");
+    const log = (await call(stub, "log", name, 0, 50));
+    expect(log.messages.map((message) => `${message.kind}:${message.text}`)).toContain("talk:second");
   });
 
   it("keeps its memory and transcript across eviction", async () => {
     const { name, stub } = agentStub();
     await scriptModels(stub, [fauxAssistantMessage("stored")]);
-    unwrap(await stub.chat(name, { text: "the deadline is March 3" }));
-    await eventually(async () => unwrap(await stub.status(name)), (value) => value.memory.settled && value.alarm === null);
+    (await call(stub, "chat", name, { text: "the deadline is March 3" }));
+    await eventually(async () => (await call(stub, "status", name)), (value) => value.memory.settled && value.alarm === null);
     await evictDurableObject(stub);
     const contexts: TranscriptContext[] = [];
     await scriptModels(stub, [
@@ -102,7 +102,7 @@ describe("PiAgent turns", () => {
         return fauxAssistantMessage("March 3");
       },
     ]);
-    expect(unwrap(await stub.chat(name, { text: "when is the deadline?" }))).toMatchObject({ answer: "March 3" });
+    expect((await call(stub, "chat", name, { text: "when is the deadline?" }))).toMatchObject({ answer: "March 3" });
     expect(userTexts(contexts[0]!)[0]).toContain("0+1|user: the deadline is March 3");
   });
 
@@ -126,18 +126,18 @@ describe("PiAgent turns", () => {
         return fauxAssistantMessage("done, including the extra request");
       },
     ]);
-    const first = stub.chat(name, { text: "start the report" });
+    const first = call(stub, "chat", name, { text: "start the report" });
     await poll(() => gate.entered);
-    expect(unwrap(await stub.chat(name, { text: "also include March", requestId: "steer-1" }))).toEqual({ status: "steered", requestId: "steer-1" });
+    expect((await call(stub, "chat", name, { text: "also include March", requestId: "steer-1" }))).toEqual({ status: "steered", requestId: "steer-1" });
     gate.released = true;
-    expect(unwrap(await first)).toMatchObject({ status: "answered", answer: "done, including the extra request" });
+    expect(await first).toMatchObject({ status: "answered", answer: "done, including the extra request" });
     expect(userTexts(contexts[0]!).some((text) => text.includes("also include March"))).toBe(true);
   });
 
   it("rejects input for another agent name and empty input", async () => {
     const { name, stub } = agentStub();
     await scriptModels(stub, [fauxAssistantMessage("ok")]);
-    unwrap(await stub.chat(name, { text: "hello" }));
+    (await call(stub, "chat", name, { text: "hello" }));
     expect(release(await stub.chat("someone-else", { text: "hi" }))).toMatchObject({ ok: false, status: 409 });
     expect(release(await stub.chat(name, { text: "   " }))).toMatchObject({ ok: false, status: 400 });
   });

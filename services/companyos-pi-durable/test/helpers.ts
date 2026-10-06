@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { type AssistantMessage, fauxAssistantMessage, type FauxResponseFactory, type TranscriptContext } from "@earendil-works/pi-ai";
 import { vi } from "vitest";
-import type { PiAgent } from "../src/agent.ts";
+import type { PiAgent, Result } from "../src/agent.ts";
 
 export const COMPANY_ID = "11111111-1111-4111-8111-111111111111";
 export const RUN_ID = "22222222-2222-4222-8222-222222222222";
@@ -12,11 +12,15 @@ export function agentStub(name = `agent-${crypto.randomUUID().slice(0, 8)}`) {
   return { name, stub: env.PI_AGENT.get(env.PI_AGENT.idFromName(name)) };
 }
 
-/** The value of an ok RPC result. Typed loosely: RPC stub return types are opaque to the checker. */
-export function unwrap(result: unknown): any {
-  const value = release(result) as { ok: boolean; value?: unknown; status?: number; error?: string };
-  if (!value.ok) throw new Error(`expected ok, got ${value.status}: ${value.error}`);
-  return value.value;
+type Methods = "chat" | "status" | "view" | "zoom" | "log" | "bindRun" | "listSelfUpdates" | "getSelfUpdate" | "activateSelfUpdate" | "rollbackSelfUpdate";
+type Value<M extends Methods> = Awaited<ReturnType<PiAgent[M]>> extends Result<infer T> ? T : never;
+
+/** Call an agent RPC method and return its ok value (throws on an error result). */
+export async function call<M extends Methods>(stub: DurableObjectStub<PiAgent>, method: M, ...args: Parameters<PiAgent[M]>): Promise<Value<M>> {
+  const methods = stub as unknown as Record<M, (...rest: Parameters<PiAgent[M]>) => Promise<unknown>>;
+  const result = release(await methods[method](...args)) as Result<Value<M>>;
+  if (!result.ok) throw new Error(`expected ok from ${method}, got ${result.status}: ${result.error}`);
+  return result.value;
 }
 
 /**

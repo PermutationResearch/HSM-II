@@ -24,7 +24,7 @@ import { CompanyOsPlane, GovernanceError, sha256Digest } from "./company-os.ts";
 import { DurableObjectSqliteDatabase } from "./do-sqlite.ts";
 import { createModelPlane, type ModelPlane, summarizerFor } from "./models.ts";
 import { pump } from "./optchat/compactor.ts";
-import { DEFAULT_MEMORY_CONFIG, type Kind, type MemoryConfig, OptChatMemory } from "./optchat/memory.ts";
+import { DEFAULT_MEMORY_CONFIG, type Kind, type MemoryConfig, type Message as LogMessage, OptChatMemory } from "./optchat/memory.ts";
 import { SelfUpdateError, SelfUpdates, type VersionRecord } from "./self-update.ts";
 
 export const AGENT_NAME = /^[a-z0-9][a-z0-9._-]{0,62}$/;
@@ -629,10 +629,13 @@ export class PiAgent extends DurableObject<Env> {
 
   private async logInner(agent: string, from: number, limit: number) {
     this.identify(agent);
-    const out = [];
+    const messages: LogMessage[] = [];
     const total = this.memory.count();
-    for (let i = Math.max(0, from); i < Math.min(total, from + Math.min(Math.max(1, limit), 500)); i++) out.push(this.memory.message(i));
-    return { total, messages: out };
+    for (let i = Math.max(0, from); i < Math.min(total, from + Math.min(Math.max(1, limit), 500)); i++) {
+      const message = this.memory.message(i);
+      if (message) messages.push(message);
+    }
+    return { total, messages };
   }
 
   private async bindRunInner(agent: string, binding: unknown) {

@@ -21,5 +21,7 @@ export default defineConfig({
       },
     }),
   ],
-  test: { testTimeout: 60_000, hookTimeout: 60_000 },
+  // One workerd at a time: parallel runtimes on a loaded machine failed to
+  // start (ECONNRESET) and slowed tests past their timeouts.
+  test: { testTimeout: 60_000, hookTimeout: 60_000, fileParallelism: false },
 });

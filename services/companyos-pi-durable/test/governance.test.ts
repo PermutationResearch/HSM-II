@@ -1,7 +1,7 @@
 import { exports } from "cloudflare:workers";
 import { fauxAssistantMessage, fauxToolCall, type JsonObject, type TranscriptContext } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { agentStub, COMPANY_ID, FakeCompanyOs, GRANT, release, scriptModels, unwrap } from "./helpers.ts";
+import { agentStub, COMPANY_ID, FakeCompanyOs, GRANT, release, scriptModels, call } from "./helpers.ts";
 
 let fake: FakeCompanyOs;
 beforeEach(() => {
@@ -30,7 +30,7 @@ async function turnCalling(name: string, stub: ReturnType<typeof agentStub>["stu
       return fauxAssistantMessage("reported");
     },
   ]);
-  unwrap(await stub.chat(name, { text: `please run ${tool}` }));
+  (await call(stub, "chat", name, { text: `please run ${tool}` }));
   return { result: toolResultText(seen[1]!), seen };
 }
 
@@ -46,7 +46,7 @@ describe("Company OS tool governance", () => {
 
   it("authorizes, runs only the allowed action with bound headers, then settles a receipt", async () => {
     const { name, stub } = agentStub();
-    unwrap(await stub.bindRun(name, GRANT));
+    (await call(stub, "bindRun", name, GRANT));
     const { result } = await turnCalling(name, stub, "company_os_call_tool", CALL_ARGS);
 
     expect(fake.requests.map((request) => request.path.split("/").slice(-2).join("/"))).toEqual([
@@ -54,7 +54,7 @@ describe("Company OS tool governance", () => {
       "finance.list_invoices/call",
       `${fake.requests[2]!.path.split("/").at(-2)}/settle`,
     ]);
-    const [authorize, call, settle] = fake.requests as [typeof fake.requests[0], typeof fake.requests[0], typeof fake.requests[0]];
+    const [authorize, route, settle] = fake.requests as [typeof fake.requests[0], typeof fake.requests[0], typeof fake.requests[0]];
     expect(authorize.body).toMatchObject({
       schema: "hsm.company_os.run_capability_action.v1",
       kind: "mcp",
@@ -64,12 +64,12 @@ describe("Company OS tool governance", () => {
       risk_score: 0.7,
     });
     const actionId = (authorize.body as { action_id: string }).action_id;
-    expect(call.headers).toMatchObject({
+    expect(route.headers).toMatchObject({
       "x-hsm-run-action-id": actionId,
       "x-hsm-run-tool-name": "company_os_call_tool",
       authorization: "Bearer test-transport-token",
     });
-    expect(call.body).toMatchObject({ args: { month: "2026-09" }, dry_run: false, flow: { described_tool_key: "finance.list_invoices" } });
+    expect(route.body).toMatchObject({ args: { month: "2026-09" }, dry_run: false, flow: { described_tool_key: "finance.list_invoices" } });
     expect(settle.path).toContain(`/capability-actions/${actionId}/settle`);
     expect(fake.settled).toEqual([{ actionId, outcome: "success", result_digest: expect.stringMatching(/^sha256:/) }]);
     expect(result).toContain(`receipt receipt-${actionId}`);
@@ -78,7 +78,7 @@ describe("Company OS tool governance", () => {
 
   it("does not run an action that needs a human approval, and says so", async () => {
     const { name, stub } = agentStub();
-    unwrap(await stub.bindRun(name, GRANT));
+    (await call(stub, "bindRun", name, GRANT));
     fake.mcpDecision = "require_approval";
     const { result } = await turnCalling(name, stub, "company_os_call_tool", CALL_ARGS);
     expect(fake.requests.map((request) => request.path.endsWith("/authorize"))).toEqual([true]);
@@ -88,7 +88,7 @@ describe("Company OS tool governance", () => {
 
   it("does not run a denied action", async () => {
     const { name, stub } = agentStub();
-    unwrap(await stub.bindRun(name, GRANT));
+    (await call(stub, "bindRun", name, GRANT));
     fake.mcpDecision = "deny";
     const { result } = await turnCalling(name, stub, "company_os_discover_tools", { query: "payroll" });
     expect(fake.requests).toHaveLength(1);
@@ -97,7 +97,7 @@ describe("Company OS tool governance", () => {
 
   it("settles a failed route call as an error", async () => {
     const { name, stub } = agentStub();
-    unwrap(await stub.bindRun(name, GRANT));
+    (await call(stub, "bindRun", name, GRANT));
     fake.toolStatus = 500;
     const { result } = await turnCalling(name, stub, "company_os_describe_tool", { tool_key: "finance.list_invoices" });
     expect(fake.settled).toMatchObject([{ outcome: "error" }]);
@@ -106,18 +106,18 @@ describe("Company OS tool governance", () => {
 
   it("never shows the run grant to the model or writes it to memory", async () => {
     const { name, stub } = agentStub();
-    unwrap(await stub.bindRun(name, GRANT));
+    (await call(stub, "bindRun", name, GRANT));
     const { seen } = await turnCalling(name, stub, "company_os_discover_tools", { query: "invoices" });
     expect(JSON.stringify(seen)).not.toContain(GRANT.payload);
-    expect(JSON.stringify(unwrap(await stub.log(name, 0, 100)))).not.toContain(GRANT.payload);
-    expect(JSON.stringify(unwrap(await stub.status(name)))).not.toContain(GRANT.payload);
+    expect(JSON.stringify((await call(stub, "log", name, 0, 100)))).not.toContain(GRANT.payload);
+    expect(JSON.stringify((await call(stub, "status", name)))).not.toContain(GRANT.payload);
   });
 
   it("validates run bindings and refuses to move an agent to another company", async () => {
     const { name, stub } = agentStub();
     expect(release(await stub.bindRun(name, { ...GRANT, signature: "short" }))).toMatchObject({ ok: false, status: 400 });
-    unwrap(await stub.bindRun(name, GRANT));
-    expect(unwrap(await stub.bindRun(name, { ...GRANT, payload: "renewed-grant" }))).toEqual({ configured: true, company_id: COMPANY_ID, run_id: GRANT.run_id });
+    (await call(stub, "bindRun", name, GRANT));
+    expect((await call(stub, "bindRun", name, { ...GRANT, payload: "renewed-grant" }))).toEqual({ configured: true, company_id: COMPANY_ID, run_id: GRANT.run_id });
     expect(release(await stub.bindRun(name, { ...GRANT, company_id: "33333333-3333-4333-8333-333333333333" }))).toMatchObject({ ok: false, status: 409 });
   });
 });
@@ -126,25 +126,25 @@ describe("HTTP surface", () => {
   const token = "test-operator-token-0123456789abcdef";
   const worker = (exports as unknown as { default: Fetcher }).default;
   /** Status and parsed body; every body is consumed so no stream outlives its request. */
-  const call = async (path: string, init: RequestInit = {}) => {
+  const http = async (path: string, init: RequestInit = {}) => {
     const response = await worker.fetch(new Request(`https://pi.test${path}`, init));
     const text = await response.text();
     return { status: response.status, body: text ? JSON.parse(text) : null };
   };
 
   it("requires the operator token", async () => {
-    expect((await call("/agents/alpha/status")).status).toBe(401);
-    expect((await call("/agents/alpha/status", { headers: { authorization: "Bearer wrong" } })).status).toBe(401);
-    const ok = await call("/agents/alpha/status", { headers: { authorization: `Bearer ${token}` } });
+    expect((await http("/agents/alpha/status")).status).toBe(401);
+    expect((await http("/agents/alpha/status", { headers: { authorization: "Bearer wrong" } })).status).toBe(401);
+    const ok = await http("/agents/alpha/status", { headers: { authorization: `Bearer ${token}` } });
     expect(ok.status).toBe(200);
     expect(ok.body).toMatchObject({ agent: "alpha", memory: { messages: 0 } });
   });
 
   it("validates names and inputs", async () => {
     const auth = { authorization: `Bearer ${token}` };
-    expect((await call("/agents/Not_Valid/status", { headers: auth })).status).toBe(400);
-    expect((await call("/agents/alpha/zoom?id=x&n=1", { headers: auth })).status).toBe(400);
-    expect((await call("/agents/alpha/self-updates/rollback", { method: "POST", headers: auth, body: JSON.stringify({ to_version: 7, reason: "x" }) })).status).toBe(404);
-    expect((await call("/agents/alpha/nope", { headers: auth })).status).toBe(404);
+    expect((await http("/agents/Not_Valid/status", { headers: auth })).status).toBe(400);
+    expect((await http("/agents/alpha/zoom?id=x&n=1", { headers: auth })).status).toBe(400);
+    expect((await http("/agents/alpha/self-updates/rollback", { method: "POST", headers: auth, body: JSON.stringify({ to_version: 7, reason: "x" }) })).status).toBe(404);
+    expect((await http("/agents/alpha/nope", { headers: auth })).status).toBe(404);
   });
 });
