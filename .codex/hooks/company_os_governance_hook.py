@@ -158,6 +158,52 @@ def _decode_run_grant(payload: str) -> dict[str, Any]:
     return claims
 
 
+RUN_GRANT_FILE_SCHEMA = "hsm.company_os.run_grant_file.v1"
+
+
+def renewed_run_grant(path: str, company_id: str, run_id: str) -> dict[str, str] | None:
+    """The grant the parent session renewed for exactly this run, if configured.
+
+    Same contract as services/company-os-mcp-server/src/run-grant-file.ts. A
+    configured file that is unsafe or names another run refuses; it never falls
+    back to the admission grant silently.
+    """
+    path = path.strip()
+    if not path:
+        return None
+    grant_path = Path(path)
+    if not grant_path.is_absolute():
+        raise HookRefusal("run grant file path must be absolute")
+    try:
+        stat = grant_path.lstat()
+    except OSError as exc:
+        raise HookRefusal("run grant file is unavailable") from exc
+    if (
+        grant_path.is_symlink()
+        or not grant_path.is_file()
+        or stat.st_mode & 0o077
+        or stat.st_uid != os.getuid()
+        or stat.st_size > 16 * 1024
+    ):
+        raise HookRefusal("run grant file must be a private regular file owned by this user")
+    try:
+        grant = json.loads(grant_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HookRefusal("run grant file is not valid JSON") from exc
+    if (
+        not isinstance(grant, dict)
+        or grant.get("schema") != RUN_GRANT_FILE_SCHEMA
+        or grant.get("company_id") != company_id
+        or grant.get("run_id") != run_id
+        or not isinstance(grant.get("payload"), str)
+        or not grant["payload"]
+        or not isinstance(grant.get("signature"), str)
+        or not grant["signature"]
+    ):
+        raise HookRefusal("run grant file does not match this company and run")
+    return {"payload": grant["payload"], "signature": grant["signature"]}
+
+
 def run_capability_context() -> dict[str, Any]:
     names = {
         "payload": "HSM_COMPANY_OS_RUN_GRANT",
@@ -171,6 +217,13 @@ def run_capability_context() -> dict[str, Any]:
     missing = [env_name for key, env_name in names.items() if not values[key]]
     if missing:
         raise HookRefusal("missing run-capability hook context: " + ", ".join(missing))
+    renewed = renewed_run_grant(
+        os.environ.get("HSM_COMPANY_OS_RUN_GRANT_FILE", ""),
+        values["company_id"],
+        values["run_id"],
+    )
+    if renewed is not None:
+        values.update(renewed)
     claims = _decode_run_grant(values["payload"])
     if claims.get("company_id") != values["company_id"] or claims.get("run_id") != values["run_id"]:
         raise HookRefusal("run capability grant contradicts the hook tenant or run")

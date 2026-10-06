@@ -94,6 +94,60 @@ class GovernanceHookTests(unittest.TestCase):
             "HSM_COMPANY_OS_NATIVE_ACTION_STATE_DIR": state_dir,
         }
 
+    def renewed_grant_file(self, directory, env, **overrides):
+        renewed_claims = json.loads(
+            base64.urlsafe_b64decode(
+                env["HSM_COMPANY_OS_RUN_GRANT"] + "=" * (-len(env["HSM_COMPANY_OS_RUN_GRANT"]) % 4)
+            )
+        )
+        renewed_claims["grant_id"] = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        body = {
+            "schema": "hsm.company_os.run_grant_file.v1",
+            "company_id": env["HSM_COMPANY_ID"],
+            "run_id": env["HSM_COMPANY_OS_RUN_ID"],
+            "payload": base64.urlsafe_b64encode(
+                json.dumps(renewed_claims, separators=(",", ":")).encode()
+            ).decode().rstrip("="),
+            "signature": "b" * 64,
+            **overrides,
+        }
+        path = Path(directory) / "grant.json"
+        path.write_text(json.dumps(body), encoding="utf-8")
+        path.chmod(0o600)
+        return path
+
+    def test_run_capability_context_uses_the_renewed_grant_file(self):
+        with tempfile.TemporaryDirectory() as state_dir, tempfile.TemporaryDirectory() as grant_dir:
+            os.chmod(state_dir, 0o700)
+            env = self.run_capability_env(state_dir)
+            env["HSM_COMPANY_OS_RUN_GRANT_FILE"] = str(self.renewed_grant_file(grant_dir, env))
+            with patch.dict(os.environ, env, clear=True):
+                context = hook.run_capability_context()
+        self.assertEqual(context["signature"], "b" * 64)
+        self.assertEqual(context["claims"]["grant_id"], "dddddddd-dddd-4ddd-8ddd-dddddddddddd")
+
+    def test_run_capability_context_refuses_a_grant_file_for_another_run(self):
+        with tempfile.TemporaryDirectory() as state_dir, tempfile.TemporaryDirectory() as grant_dir:
+            os.chmod(state_dir, 0o700)
+            env = self.run_capability_env(state_dir)
+            env["HSM_COMPANY_OS_RUN_GRANT_FILE"] = str(
+                self.renewed_grant_file(grant_dir, env, run_id="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
+            )
+            with patch.dict(os.environ, env, clear=True):
+                with self.assertRaisesRegex(hook.HookRefusal, "does not match"):
+                    hook.run_capability_context()
+
+    def test_run_capability_context_refuses_a_shared_grant_file(self):
+        with tempfile.TemporaryDirectory() as state_dir, tempfile.TemporaryDirectory() as grant_dir:
+            os.chmod(state_dir, 0o700)
+            env = self.run_capability_env(state_dir)
+            path = self.renewed_grant_file(grant_dir, env)
+            path.chmod(0o644)
+            env["HSM_COMPANY_OS_RUN_GRANT_FILE"] = str(path)
+            with patch.dict(os.environ, env, clear=True):
+                with self.assertRaisesRegex(hook.HookRefusal, "private regular file"):
+                    hook.run_capability_context()
+
     def dashboard_outer_call(self, tool_use_id="outer-dashboard-1", company_id=None):
         company_id = company_id or "083b7e62-ff0b-47aa-9c89-bf9e09ffd883"
         return {
