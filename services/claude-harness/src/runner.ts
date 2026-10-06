@@ -5,7 +5,7 @@
  * see `src/eval/runner.rs` (HsmRunner), `src/bin/hsm_longmemeval.rs`, and company memory APIs.
  *
  * Tools vs Rust worker: execute-worker surfaces native Hermes names (list_directory, bash, …).
- * With MCP, Claude uses tools like `execute`/`resume` where `execute` runs TS that calls
+ * With MCP, Claude uses `execute` to run TS that calls
  * `tools.call(...)` into the executor — same registry as the worker. Evidence gates count `execute`
  * as high-value alongside bash/read/… (see `HIGH_VALUE_WORKER_TOOLS` in agent-chat-server.ts).
  */
@@ -49,7 +49,7 @@ const EXECUTOR_TSX_BIN = resolve(
   '../../executor/node_modules/.bin/tsx',
 );
 
-const EXECUTOR_MODE_ALLOWED_TOOLS = new Set(['execute', 'resume']);
+const EXECUTOR_MODE_ALLOWED_TOOLS = new Set(['execute']);
 
 /**
  * Write a temporary MCP config file so claude can discover the executor tools.
@@ -442,7 +442,7 @@ export function builtinEditsAllowed(env: NodeJS.ProcessEnv = process.env): boole
  * for a run. Pure and exported so the governance policy is unit-testable
  * without spawning claude.
  *
- * In executor mode the allow-list is already restricted to `execute`/`resume`,
+ * In executor mode the allow-list is restricted to `execute`,
  * so builtin edits cannot appear. In native mode `allowed_tools` may be empty,
  * which claude treats as "all tools allowed" — INCLUDING builtin Edit/Write.
  * That is the escape hatch this closes: unless explicitly opted out, the
@@ -464,7 +464,7 @@ export function resolveToolArgs(
       : [...EXECUTOR_MODE_ALLOWED_TOOLS];
     const toolList = requestedTools.filter((tool) => EXECUTOR_MODE_ALLOWED_TOOLS.has(tool));
     if (toolList.length === 0) {
-      throw new Error('executor MCP mode requires execute or resume; ambient Claude tools are disabled');
+      throw new Error('executor MCP mode requires execute; ambient Claude tools are disabled');
     }
     args.push('--allowedTools', toolList.join(','));
   } else if (req.allowed_tools && req.allowed_tools.length > 0) {
@@ -714,7 +714,7 @@ function detectApproval(raw: string): { resumeToken: string; message: string } |
  * CompletionEvents as they arrive.
  *
  * When HSM_EXECUTOR_URL is set the harness injects an MCP config that
- * exposes the executor's execute/resume tools to the Claude Code agent.
+ * exposes the executor's execute tool to the Claude Code agent.
  */
 export async function* runTask(req: RunRequest): AsyncGenerator<CompletionEvent> {
   // A standalone Claude process is an attended host lane.  Letting the CLI

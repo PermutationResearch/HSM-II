@@ -242,7 +242,14 @@ export const MCP_SERVER_NAME = 'executor';
  * that calls into the tool registry; the run's granted capabilities are
  * enforced there, not by this list.
  */
-export const EXECUTOR_TOOLS = ['execute', 'resume'] as const;
+export const EXECUTOR_TOOLS = ['execute'] as const;
+
+export function vendorCliEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([name]) =>
+    name !== 'HSM_EXECUTOR_RUN_TOKEN' &&
+    name !== 'HSM_EXECUTOR_CONTROL_TOKEN' &&
+    name !== 'HSM_EXECUTOR_SOURCE_ADMIN_TOKEN'));
+}
 
 /**
  * Providers this build can drive.
@@ -281,7 +288,7 @@ function executorMcpServer(identity: RunManifest['identity']): McpServerSpec {
     args: [required('HSM_EXECUTOR_MCP_SCRIPT')],
     env: {
       HSM_EXECUTOR_URL: required('HSM_EXECUTOR_URL'),
-      HSM_EXECUTOR_CONTROL_TOKEN: required('HSM_EXECUTOR_CONTROL_TOKEN'),
+      HSM_EXECUTOR_RUN_TOKEN: required('HSM_EXECUTOR_RUN_TOKEN'),
       HSM_VENDOR_MCP_EVIDENCE_FILE: required('HSM_VENDOR_MCP_EVIDENCE_FILE'),
       HSM_VENDOR_MCP_COMPANY_ID: identity.company_id,
       HSM_VENDOR_MCP_TASK_ID: identity.task_id ?? '',
@@ -377,6 +384,7 @@ async function main(): Promise<number> {
 
   const child = spawn(provider.binary, argv, {
     cwd: provider.clone_root,
+    env: vendorCliEnvironment(process.env),
     // stdin stays open only for CLIs that read turns from it; that is the same
     // capability that makes a provider steerable.
     stdio: [adapter.promptOnStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
