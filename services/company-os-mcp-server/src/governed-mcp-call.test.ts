@@ -1,0 +1,57 @@
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { CompanyOsMcpClient } from "./client.js";
+import { withGovernedMcpCall } from "./governed-mcp-call.js";
+import { writeRunGrantFile } from "./run-grant-file.js";
+
+const companyId = "083b7e62-ff0b-47aa-9c89-bf9e09ffd883";
+const runId = "e32d7547-027f-47a4-8560-e3c6c3eb2615";
+
+test("a governed MCP call presents the renewed grant once the session renews it", async (t) => {
+  const grantFile = join(mkdtempSync(join(tmpdir(), "governed-mcp-grant-")), "grants", `${runId}.json`);
+  await writeRunGrantFile(grantFile, {
+    company_id: companyId, run_id: runId, payload: "renewed-payload", signature: "renewed-signature",
+  });
+  const saved = { ...process.env };
+  t.after(() => {
+    process.env = saved;
+  });
+  Object.assign(process.env, {
+    HSM_COMPANY_OS_MCP_RUN_GRANT: "admission-payload",
+    HSM_COMPANY_OS_MCP_RUN_GRANT_SIGNATURE: "admission-signature",
+    COMPANY_OS_BROKER_RUN_ID: runId,
+    HSM_COMPANY_ID: companyId,
+    HSM_COMPANY_OS_RUN_GRANT_FILE: grantFile,
+  });
+
+  const seen: Array<{ path: string; grant: string | null; body: Record<string, unknown> }> = [];
+  t.mock.method(globalThis, "fetch", async (input: URL | string, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers);
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    const path = new URL(String(input)).pathname;
+    seen.push({ path, grant: headers.get("x-hsm-run-capability-grant"), body });
+    const value = path.endsWith("/authorize")
+      ? { decision: "allow", binding_digest: "sha256:" + "a".repeat(64) }
+      : { settled: true };
+    return new Response(JSON.stringify(value), { status: 200, headers: { "content-type": "application/json" } });
+  });
+
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://127.0.0.1:3847",
+    bearerToken: "test-host-transport",
+    defaultCompanyId: companyId,
+  });
+  const result = await withGovernedMcpCall(client, "company_os_dashboard", {}, "read_only", async () => "ok");
+
+  assert.equal(result, "ok");
+  assert.equal(seen.length, 2, "authorize and settle");
+  for (const request of seen) {
+    assert.equal(request.grant, "renewed-payload");
+    assert.equal(request.body.grant_payload, "renewed-payload");
+    assert.equal(request.body.grant_signature, "renewed-signature");
+  }
+});

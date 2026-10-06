@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { CompanyOsMcpClient } from "./client.js";
+import { readRenewedRunGrant } from "./run-grant-file.js";
 
 const ACTION_SCHEMA = "hsm.company_os.run_capability_action.v1";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -19,7 +20,11 @@ function governedEnvironment(): {
   if (!payload || !signature || !runId || !UUID.test(runId) || !companyId || !UUID.test(companyId)) {
     throw new Error("governed MCP call requires a complete signed run binding");
   }
-  return { companyId, runId, payload, signature };
+  // The admission grant expires; the parent session renews it into this file.
+  const renewed = readRenewedRunGrant(process.env.HSM_COMPANY_OS_RUN_GRANT_FILE, companyId, runId);
+  return renewed
+    ? { companyId, runId, payload: renewed.payload, signature: renewed.signature }
+    : { companyId, runId, payload, signature };
 }
 
 async function postAction(client: CompanyOsMcpClient, path: string, binding: NonNullable<ReturnType<typeof governedEnvironment>>, body: unknown): Promise<{

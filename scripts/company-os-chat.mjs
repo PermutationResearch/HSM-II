@@ -3,12 +3,21 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { rm } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { defaultCliAuth } from "../services/company-os-mcp-server/dist/cli-client.js";
 import { persistActiveCompanyBinding } from "../services/company-os-mcp-server/dist/active-company-binding.js";
 import { resolveTerminalChatClient } from "../services/company-os-mcp-server/dist/terminal-chat-client.js";
+import { writeRunGrantFile } from "../services/company-os-mcp-server/dist/run-grant-file.js";
+import {
+  checkedTerminalGrant,
+  finishTerminalRun,
+  grantForSettlement,
+  keepTerminalGrantFresh,
+  renewTerminalGrant,
+} from "./company-os-chat-finish.mjs";
 
 const root = realpathSync(join(dirname(fileURLToPath(import.meta.url)), ".."));
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -45,50 +54,14 @@ function hostBinding(selectedModel, reference) {
   };
 }
 
-function checkedGrant(value, companyId, modelId, cwd) {
-  const runId = value?.run?.id;
-  const signed = value?.run_capability_grant;
-  const claims = signed?.claims;
-  if (!UUID.test(runId ?? "") || !UUID.test(claims?.grant_id ?? "")
-      || !signed?.payload || !signed?.signature
-      || claims.company_id !== companyId || claims.run_id !== runId
-      || claims.provider !== "omp" || claims.model !== modelId
-      || claims.delegable !== false || claims.workspace_roots?.length !== 1
-      || claims.workspace_roots[0] !== cwd || !claims.scopes?.includes("company_os:tasks")) {
-    throw new Error("The host did not return a matching signed terminal run grant.");
-  }
-  return { runId, signed, claims };
-}
-
-async function finish(grant, status) {
-  const url = `http://127.0.0.1:3847/api/company/companies/${grant.claims.company_id}/agent-runs/${grant.runId}/capability-actions/finish`;
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-hsm-run-capability-grant": grant.signed.payload,
-      "x-hsm-run-capability-signature": grant.signed.signature,
-    },
-    body: JSON.stringify({
-      schema: "hsm.company_os.run_capability_finish.v1",
-      grant_payload: grant.signed.payload,
-      grant_signature: grant.signed.signature,
-      outcome: status === 0 ? "success" : "error",
-      summary: status === 0 ? "OMP terminal session completed" : "OMP terminal session exited with an error",
-    }),
-    signal: AbortSignal.timeout(15_000),
-  });
-  const value = await response.json().catch(() => ({}));
-  if (!response.ok || value.run_id !== grant.runId || !UUID.test(value.receipt_event_id ?? "")) {
-    throw new Error(`Host did not settle OMP run ${grant.runId} (HTTP ${response.status}).`);
-  }
-  return value;
-}
-
 async function run() {
   const { selectedModel, company, prompt } = options(process.argv.slice(2));
   const auth = defaultCliAuth(false);
-  const { client, companyId, session } = await resolveTerminalChatClient(auth, process.env, {
+  const authHome = resolve(process.env.HSM_COMPANY_OS_AUTH_HOME
+    ?? process.env.HSMII_HOME
+    ?? join(homedir(), ".hsmii"));
+  const terminalEnv = { ...process.env, HSM_COMPANY_OS_AUTH_HOME: authHome };
+  const { client, companyId, session } = await resolveTerminalChatClient(auth, terminalEnv, {
     requireCliSession: true,
   });
   if (company && companyId !== company) throw new Error(`CLI is signed into ${companyId}, not ${company}.`);
@@ -107,17 +80,60 @@ async function run() {
       request_allow_subagents: false, request_desktop_control: false,
     },
   });
-  const grant = checkedGrant(admitted, companyId, selectedModel, cwd);
-  await persistActiveCompanyBinding(companyId, client.principalToken);
+  const admission = { companyId, externalRunId, modelId: selectedModel, cwd };
+  const grant = checkedTerminalGrant(admitted, admission);
+  // Children started with the admission grant read each renewal from this
+  // private file (hsm.company_os.run_grant_file.v1).
+  const grantFile = join(authHome, "company-os", "run-grants", `${grant.runId}.json`);
+  const publish = (current) => writeRunGrantFile(grantFile, {
+    company_id: companyId, run_id: current.runId,
+    payload: current.signed.payload, signature: current.signed.signature,
+  });
+  const renew = async (current) => {
+    const next = await renewTerminalGrant(client, admission, current);
+    await publish(next);
+    return next;
+  };
+  await persistActiveCompanyBinding(companyId, client.principalToken, terminalEnv);
+  // Admission and settlement use this managed host. Keep the nested broker's
+  // provider-evidence write on that same origin and bind it to this run's
+  // company even if the shell carries another API alias or active selection.
+  terminalEnv.HSM_COMPANY_API_BASE = client.apiBase;
+  terminalEnv.HSM_COMPANY_OS_BINDING_FILE = join(
+    authHome,
+    "company-os-tenants",
+    `${companyId}.env`,
+  );
   console.error(`Company OS · ${companyId} · governed OMP run ${grant.runId}`);
   let exit;
+  // Keep the run's newest grant live and published, so a session longer than
+  // one grant can still act and settle, and the host does not reconcile it as
+  // orphaned.
+  const freshness = keepTerminalGrantFresh(renew, grant);
+  const settle = async (status) => {
+    await freshness.stop();
+    const renewalError = freshness.lastError();
+    if (renewalError) {
+      console.error(`Company OS grant renewal failed during run ${grant.runId}: ${renewalError.message}`);
+    }
+    const settlementGrant = await grantForSettlement(renew, freshness.latest()).catch((error) => {
+      console.error(`Company OS could not renew the grant before settling run ${grant.runId}: ${error.message}`);
+      return freshness.latest();
+    });
+    try {
+      return await finishTerminalRun(client, settlementGrant, status);
+    } finally {
+      await rm(grantFile, { force: true });
+    }
+  };
   try {
+    await publish(grant);
     const child = spawn(join(root, "scripts", "company-os-provider-broker"), [
       "--provider", "omp", "--protocol", "tui",
     ], {
       cwd, stdio: "inherit",
       env: {
-      ...process.env,
+      ...terminalEnv,
       COMPANY_OS_BROKER_PROVIDER: "omp",
       COMPANY_OS_BROKER_COMPANY_ID: companyId,
       COMPANY_OS_BROKER_PRINCIPAL: grant.claims.principal,
@@ -126,6 +142,7 @@ async function run() {
       COMPANY_OS_BROKER_MODEL: selectedModel,
       COMPANY_OS_BROKER_RUN_GRANT: grant.signed.payload,
       COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE: grant.signed.signature,
+      COMPANY_OS_BROKER_RUN_GRANT_FILE: grantFile,
       COMPANY_OS_BROKER_HOST_MODEL_BINDING_SCHEMA: binding.schema,
       COMPANY_OS_BROKER_HOST_MODEL_BINDING_PROVIDER: binding.provider,
       COMPANY_OS_BROKER_HOST_MODEL_BINDING_MODEL: binding.model,
@@ -143,12 +160,12 @@ async function run() {
       child.once("exit", (code, signal) => resolve({ code: code ?? 1, signal }));
     });
   } catch (error) {
-    await finish(grant, 1).catch((settlementError) => {
+    await settle(1).catch((settlementError) => {
       console.error(`Company OS could not settle failed run ${grant.runId}: ${settlementError.message}`);
     });
     throw error;
   }
-  const receipt = await finish(grant, exit.code);
+  const receipt = await settle(exit.code);
   console.error(`Company OS run receipt ${receipt.receipt_event_id}`);
   if (exit.code !== 0) process.exitCode = exit.code;
 }
