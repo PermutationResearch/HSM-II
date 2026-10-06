@@ -298,6 +298,8 @@ export type RunStory = {
     subagents: Array<JsonObject>;
     artifacts: Array<JsonObject>;
     bead_correlations: Array<JsonObject>;
+    /** Governed tool effects bound to this run, each with its governance receipts. */
+    effects: Array<JsonObject>;
   };
   conclusions: Array<{
     code: string;
