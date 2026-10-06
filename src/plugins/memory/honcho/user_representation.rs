@@ -65,6 +65,14 @@ pub struct UserRepresentation {
     /// (formal/informal, verbose/terse, technical depth, etc.).
     pub communication_style: String,
 
+    /// Confidence of the current `communication_style` value, tracked
+    /// separately from the aggregate `confidence` below so a later patch only
+    /// overwrites it when the patch's own communication-style confidence is
+    /// actually higher. `#[serde(default)]` keeps older persisted files
+    /// (written before this field existed) loading with a `0.0` default.
+    #[serde(default)]
+    pub communication_style_confidence: f64,
+
     /// What the peer is trying to accomplish — accumulated across sessions.
     pub goals: Vec<InferredGoal>,
 
@@ -96,6 +104,7 @@ impl UserRepresentation {
         Self {
             peer_id: peer_id.into(),
             communication_style: String::new(),
+            communication_style_confidence: 0.0,
             goals: Vec::new(),
             frustrations: Vec::new(),
             preferences: Vec::new(),
@@ -169,7 +178,7 @@ impl UserRepresentation {
 
         // Trim to byte budget
         if buf.len() > max_bytes {
-            buf.truncate(max_bytes);
+            crate::text_boundary::truncate(&mut buf, max_bytes);
             buf.push_str("\n... [truncated]");
         }
 
@@ -182,11 +191,15 @@ impl UserRepresentation {
     /// (highest confidence wins for duplicate keys). Communication style and
     /// confidence are updated from the patch if the patch confidence is higher.
     pub fn merge_patch(&mut self, patch: UserRepresentationPatch) {
-        // Communication style: keep the higher-confidence version
-        if patch.communication_style_confidence > self.confidence
+        // Communication style: keep the higher-confidence version. Compare
+        // against the prior communication-style confidence specifically, not
+        // the unrelated aggregate `confidence` across goals/frustrations/
+        // preferences/traits.
+        if patch.communication_style_confidence > self.communication_style_confidence
             || self.communication_style.is_empty()
         {
             self.communication_style = patch.communication_style;
+            self.communication_style_confidence = patch.communication_style_confidence;
         }
 
         // Goals: upsert by description similarity (simple prefix match)
@@ -312,10 +325,11 @@ fn now_secs() -> u64 {
 }
 
 /// Fuzzy similarity check: two descriptions are "similar" if one starts with
-/// the first 30 chars of the other (fast, allocation-free approximation).
+/// the first 30 chars of the other (fast approximation).
 fn goals_similar(a: &str, b: &str) -> bool {
-    let prefix_len = 30.min(a.len()).min(b.len());
-    a[..prefix_len].to_lowercase() == b[..prefix_len].to_lowercase()
+    let prefix_len = 30.min(a.chars().count()).min(b.chars().count());
+    let head = |s: &str| s.chars().take(prefix_len).collect::<String>().to_lowercase();
+    head(a) == head(b)
 }
 
 fn sanitize_id(id: &str) -> String {

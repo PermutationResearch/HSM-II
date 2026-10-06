@@ -1,5 +1,8 @@
 # HarnessV1 Plan (Incremental, File-by-File)
 
+> Historical plan. The A2A sidecar mentioned below was retired on 2026-09-28;
+> do not implement new work against `hsm_a2a_adapter`.
+
 Goal: convert current "partial" layers into a unified, production-style harness runtime without blocking ongoing work.
 
 ## Scope

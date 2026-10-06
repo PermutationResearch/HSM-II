@@ -264,29 +264,32 @@ pub fn credential_snapshot(passkey: &Passkey) -> Value {
 /// Read the public credential counter from the crate-owned serialized state.
 /// The wrapper intentionally does not expose its internals, while the state
 /// serialization feature gives applications a stable persistence boundary.
-pub fn passkey_counter(passkey: &Passkey) -> u64 {
+/// This reaches past the crate's public API through its serde representation,
+/// so a webauthn-rs upgrade that renames or renests the pointed-at field must
+/// fail loudly here rather than silently degrading callers (registration
+/// persistence and the authentication clone-detection check) to a constant.
+pub fn passkey_counter(passkey: &Passkey) -> Result<u64, WebauthnBindingError> {
     serde_json::to_value(passkey)
-        .ok()
-        .and_then(|value| value.pointer("/cred/counter").and_then(Value::as_u64))
-        .unwrap_or(0)
+        .map_err(|error| WebauthnBindingError::StateSerialization(error.to_string()))?
+        .pointer("/cred/counter")
+        .and_then(Value::as_u64)
+        .ok_or(WebauthnBindingError::InvalidState("cred.counter"))
 }
 
-pub fn passkey_backup_eligible(passkey: &Passkey) -> bool {
+pub fn passkey_backup_eligible(passkey: &Passkey) -> Result<bool, WebauthnBindingError> {
     serde_json::to_value(passkey)
-        .ok()
-        .and_then(|value| {
-            value
-                .pointer("/cred/backup_eligible")
-                .and_then(Value::as_bool)
-        })
-        .unwrap_or(false)
+        .map_err(|error| WebauthnBindingError::StateSerialization(error.to_string()))?
+        .pointer("/cred/backup_eligible")
+        .and_then(Value::as_bool)
+        .ok_or(WebauthnBindingError::InvalidState("cred.backup_eligible"))
 }
 
-pub fn passkey_backup_state(passkey: &Passkey) -> bool {
+pub fn passkey_backup_state(passkey: &Passkey) -> Result<bool, WebauthnBindingError> {
     serde_json::to_value(passkey)
-        .ok()
-        .and_then(|value| value.pointer("/cred/backup_state").and_then(Value::as_bool))
-        .unwrap_or(false)
+        .map_err(|error| WebauthnBindingError::StateSerialization(error.to_string()))?
+        .pointer("/cred/backup_state")
+        .and_then(Value::as_bool)
+        .ok_or(WebauthnBindingError::InvalidState("cred.backup_state"))
 }
 
 #[cfg(test)]

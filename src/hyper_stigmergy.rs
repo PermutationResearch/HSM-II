@@ -175,6 +175,9 @@ pub struct Experience {
     pub id: usize,
     pub description: String,
     pub context: String,
+    /// Skills used for this experience. Empty for legacy or unattributed records.
+    #[serde(default)]
+    pub skill_ids: Vec<String>,
     /// L0 abstract: single-sentence summary (~50 tokens) for rapid filtering
     #[serde(default)]
     pub abstract_l0: Option<String>,
@@ -491,6 +494,9 @@ pub struct ImprovementEvent {
     pub coherence_after: f64,
     pub novelty_score: f32,
     pub applied: bool,
+    /// Skills whose applicability predicates matched this concrete candidate.
+    #[serde(default)]
+    pub applicable_skill_ids: Vec<String>,
     /// Simulated coherence term for picked candidate (explicit, not folded into novelty_score only).
     #[serde(default)]
     pub score_coherence_term: f32,
@@ -527,6 +533,14 @@ pub enum MutationType {
     ParameterTuning,
     EdgeRewiring,
     VertexSplitting,
+}
+
+impl MutationType {
+    /// Edge rewiring removes low-weight edges; the other current mutations add
+    /// or tune state without deleting existing graph structure.
+    pub fn is_destructive(&self) -> bool {
+        matches!(self, Self::EdgeRewiring)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -984,6 +998,7 @@ impl HyperStigmergicMorphogenesis {
                     id: world.experiences.len(),
                     description: desc,
                     context: get_string(&node.properties, "context").unwrap_or_default(),
+                    skill_ids: vec![],
                     abstract_l0: Some(l0),
                     overview_l1: Some(l1),
                     outcome: ExperienceOutcome::Neutral,
@@ -1486,7 +1501,9 @@ impl HyperStigmergicMorphogenesis {
     }
 
     pub fn council_trace_graph_queries(&self, task_key: &str) -> Vec<CouncilGraphQuery> {
-        let escaped_task = escape_cypher_value(task_key);
+        let Some(escaped_task) = escape_cypher_value(task_key) else {
+            return Vec::new();
+        };
         let snapshot = self.property_graph_snapshot();
         let query_specs = vec![
             (
@@ -2404,8 +2421,28 @@ fn parse_slot_bindings(raw: Vec<String>) -> Vec<FactSlotBinding> {
         .collect()
 }
 
-fn escape_cypher_value(value: &str) -> String {
-    value.replace('\'', " ")
+/// Prepare a value for embedding into the mini Cypher-like query language used
+/// by `CypherEngine`/`CypherParser`. That parser is not a real tokenizer: it
+/// slices the whole query into clauses by a literal, quote-blind search for
+/// " MATCH ", " WHERE ", " RETURN " and " LIMIT " (see
+/// `cypher_parser::split_once_keyword`) before it ever looks at a quote
+/// character — a quote is only cosmetically trimmed off the ends of a WHERE
+/// value, never treated as a real string boundary. Replacing a single quote
+/// with a space (the previous behavior) silently corrupted the value while
+/// leaving the actual clause-boundary keywords free to reshape the query if
+/// they appeared inside it. Fail closed instead: refuse to embed any value
+/// that contains a quote or one of those clause-boundary markers, and let the
+/// caller treat that as "no safe query for this value" rather than building
+/// one around a mangled or structurally unsafe string.
+fn escape_cypher_value(value: &str) -> Option<String> {
+    const UNSAFE_MARKERS: [&str; 4] = [" MATCH ", " WHERE ", " RETURN ", " LIMIT "];
+    if value.contains('\'')
+        || value.contains('"')
+        || UNSAFE_MARKERS.iter().any(|marker| value.contains(marker))
+    {
+        return None;
+    }
+    Some(value.to_string())
 }
 
 fn normalize_council_id_fragment(value: &str) -> String {
@@ -2790,6 +2827,7 @@ impl HyperStigmergicMorphogenesis {
                     coherence_after: coherence_before,
                     novelty_score: 0.0,
                     applied: false,
+                    applicable_skill_ids: Vec::new(),
                     score_coherence_term: 0.0,
                     score_novelty_term: 0.0,
                     score_dissent_term: 0.0,
@@ -2822,6 +2860,7 @@ impl HyperStigmergicMorphogenesis {
                 coherence_after: coherence_before,
                 novelty_score: 0.0,
                 applied: false,
+                applicable_skill_ids: Vec::new(),
                 score_coherence_term: 0.0,
                 score_novelty_term: 0.0,
                 score_dissent_term: 0.0,
@@ -2841,18 +2880,31 @@ impl HyperStigmergicMorphogenesis {
         }
 
         let weights = crate::world_guardrails::GuardrailWeights::from_env();
-        let mut scored: Vec<(MutationType, f32, f32)> = Vec::with_capacity(candidates.len());
+        let mut scored: Vec<(MutationType, f32, f32, Vec<String>)> =
+            Vec::with_capacity(candidates.len());
         for mutation in candidates {
             let sim = self.simulate_mutation(&mutation);
             let nov = self.compute_novelty(&format!("{:?}", mutation));
-            scored.push((mutation, sim, nov));
+            let applicability = crate::prolog_engine::ApplicabilityContext {
+                context_text: Some(final_intent.to_string()),
+                action_is_destructive: Some(mutation.is_destructive()),
+                novelty_score: Some(nov as f64),
+                mutation_type: Some(format!("{mutation:?}")),
+            };
+            let applicable_skill_ids = crate::prolog_engine::PrologEngine::from_world_with_context(
+                self,
+                &self.skill_bank,
+                applicability,
+            )
+            .find_applicable_skills(&self.skill_bank);
+            scored.push((mutation, sim, nov, applicable_skill_ids));
         }
-        let sims: Vec<f32> = scored.iter().map(|(_, s, _)| *s).collect();
+        let sims: Vec<f32> = scored.iter().map(|(_, s, _, _)| *s).collect();
         let diss = crate::world_guardrails::dissent_from_simulations(&sims);
 
         let mut best_i = 0usize;
         let mut best_obj = f32::NEG_INFINITY;
-        for (i, (_, sim, nov)) in scored.iter().enumerate() {
+        for (i, (_, sim, nov, _)) in scored.iter().enumerate() {
             let obj = weights.composite_rank(*sim, *nov, diss);
             if obj > best_obj {
                 best_obj = obj;
@@ -2868,7 +2920,7 @@ impl HyperStigmergicMorphogenesis {
             best_i
         };
 
-        let (picked_mut, sim_c, nov_c) = &scored[pick_i];
+        let (picked_mut, sim_c, nov_c, applicable_skill_ids) = &scored[pick_i];
         let composite = weights.composite_rank(*sim_c, *nov_c, diss);
         let final_mutation_type = picked_mut.clone();
 
@@ -2884,6 +2936,7 @@ impl HyperStigmergicMorphogenesis {
             coherence_after,
             novelty_score: *nov_c,
             applied,
+            applicable_skill_ids: applicable_skill_ids.clone(),
             score_coherence_term: *sim_c,
             score_novelty_term: *nov_c,
             score_dissent_term: diss,
@@ -3751,11 +3804,36 @@ impl HyperStigmergicMorphogenesis {
         let now = Self::current_timestamp();
         let user_provided = matches!(source, BeliefSource::UserProvided);
 
+        // Significant (len > 3) words from `content`, punctuation-stripped so a
+        // trailing comma/period doesn't stop a real match from being found as a
+        // substring of an existing belief.
+        let significant_words: HashSet<String> = content
+            .split_whitespace()
+            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
+            .filter(|w| w.len() > 3)
+            .collect();
+
         if let Some(existing) = self.beliefs.iter_mut().find(|b| {
-            content
+            if significant_words.is_empty() {
+                return false;
+            }
+            let existing_words: HashSet<String> = b
+                .content
                 .split_whitespace()
+                .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
                 .filter(|w| w.len() > 3)
-                .any(|w| b.content.to_lowercase().contains(&w.to_lowercase()))
+                .collect();
+            let shared = significant_words
+                .iter()
+                .filter(|w| existing_words.contains(*w))
+                .count();
+            // Require most of the significant words to overlap, not just any
+            // single one — one common word (e.g. "system") between two
+            // otherwise-unrelated, similar-length beliefs must not be enough
+            // to merge them and blend their confidence/evidence. Exact unique
+            // tokens avoid substring matches ("system"/"systematic") and
+            // repeated words artificially inflating the overlap.
+            shared * 2 >= significant_words.len()
                 && b.content.len().abs_diff(content.len()) < content.len() / 2
         }) {
             existing.confidence = existing.confidence * 0.7 + confidence * 0.3;
@@ -3849,6 +3927,17 @@ impl HyperStigmergicMorphogenesis {
         context: &str,
         outcome: ExperienceOutcome,
     ) -> usize {
+        self.record_experience_with_skills(description, context, outcome, Vec::new())
+    }
+
+    /// Record an experience with the skills that directly contributed to it.
+    pub fn record_experience_with_skills(
+        &mut self,
+        description: &str,
+        context: &str,
+        outcome: ExperienceOutcome,
+        skill_ids: Vec<String>,
+    ) -> usize {
         let now = Self::current_timestamp();
         let id = self.experiences.len();
         let embedding = self.get_or_create_embedding(description);
@@ -3858,6 +3947,7 @@ impl HyperStigmergicMorphogenesis {
             id,
             description: description.to_string(),
             context: context.to_string(),
+            skill_ids,
             abstract_l0: Some(l0),
             overview_l1: Some(l1),
             outcome,
@@ -4104,8 +4194,9 @@ impl HyperStigmergicMorphogenesis {
         anyhow::bail!("No embedded graph store found")
     }
 
-    pub fn save(&self) {
-        let _ = EmbeddedGraphStore::save_world(self, None);
+    pub fn save(&self) -> anyhow::Result<()> {
+        EmbeddedGraphStore::save_world(self, None)?;
+        Ok(())
     }
 
     pub fn load() -> Self {
@@ -4145,11 +4236,30 @@ impl HyperStigmergicMorphogenesis {
             .count()
     }
 
-    /// Integrate a skill into the world
+    /// Integrate a skill into the world's skill collection.
     pub fn integrate_cass_skill(&mut self, skill: crate::skill::Skill) {
-        // Store skill in the world's skill collection
-        // Note: In a full implementation, this would also update CASS
-        let _ = skill; // Placeholder - skill is stored
+        // Files the skill into the local SkillBank, same as skill distillation
+        // does elsewhere in this file.
+        // Note: In a full implementation, this would also update CASS.
+        match skill.level.clone() {
+            crate::skill::SkillLevel::General => self.skill_bank.general_skills.push(skill),
+            crate::skill::SkillLevel::RoleSpecific(role) => {
+                let key = format!("{:?}", role);
+                self.skill_bank
+                    .role_skills
+                    .entry(key)
+                    .or_default()
+                    .push(skill);
+            }
+            crate::skill::SkillLevel::TaskSpecific(task) => {
+                let key = task;
+                self.skill_bank
+                    .task_skills
+                    .entry(key)
+                    .or_default()
+                    .push(skill);
+            }
+        }
     }
 
     /// Export the hypergraph as JSON for the Cosmograph viewer.

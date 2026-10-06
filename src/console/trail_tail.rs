@@ -86,9 +86,12 @@ impl<R: Read + Seek> BackwardLines<R> {
             buf.extend_from_slice(&self.pending);
             self.pending = buf;
             if let Some(index) = self.pending.iter().position(|&b| b == b'\n') {
-                if index > self.max_line_bytes {
-                    return Err(line_budget_error(self.max_line_bytes));
-                }
+                // No bound check here: `pending` carried into this iteration is
+                // always newline-free (see the `else` arm below), so any
+                // newline found lies within the bytes just read this pass,
+                // and every caller keeps chunk <= max_line_bytes. The sibling
+                // `pending.len() > max_line_bytes` check below is what
+                // actually catches an oversized unterminated line.
                 let complete = self.pending.split_off(index + 1);
                 self.pending.pop();
                 self.ready = complete

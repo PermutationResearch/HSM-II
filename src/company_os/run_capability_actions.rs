@@ -1091,12 +1091,34 @@ fn issuance_matches_claims(issuance: &Value, claims: &RunCapabilityClaims) -> bo
         "workspace_roots": claims.workspace_roots,
         "command_prefixes": claims.command_prefixes,
         "egress_domains": claims.egress_domains,
+        "native_tools": claims.native_tools,
         "allow_subagents": claims.allow_subagents,
         "risk_ceiling": claims.risk_ceiling,
         "issued_at_unix": claims.issued_at_unix,
         "expires_at_unix": claims.expires_at_unix,
         "delegable": claims.delegable,
     });
+    // The signer omits these when unset, and issuance receipts spell "unset"
+    // either as an absent key or as null. Unset must stay unset, and a set
+    // budget ceiling or guardrail digest must match the receipt exactly.
+    let optional_claims_match = [
+        (
+            "budget_monthly_cents",
+            claims.budget_monthly_cents.map(|value| json!(value)),
+        ),
+        (
+            "guardrail_contract_digest",
+            claims
+                .guardrail_contract_digest
+                .as_ref()
+                .map(|value| json!(value)),
+        ),
+    ]
+    .into_iter()
+    .all(|(key, value)| issuance.get(key).filter(|recorded| !recorded.is_null()) == value.as_ref());
+    if !optional_claims_match {
+        return false;
+    }
     if let Some(expected) = expected.as_object_mut() {
         for (key, value) in [
             (
@@ -1405,6 +1427,76 @@ async fn authorize_action(
                 baseline: BaselineDecision::Ask,
             };
             let digest = action_digest(company_id, run_id, &claims, &body, &fallback);
+            // The denied action's own receipt is immutable: a retry that reuses
+            // the same action_id (e.g. after a client-side timeout) must replay
+            // the original decision instead of minting a fresh audit row.
+            let existing_denial = sqlx::query(
+                r#"SELECT id,payload
+                   FROM governance_events
+                   WHERE company_id=$1 AND subject_type=$2 AND subject_id=$3
+                     AND action='run_capability_action_denied'
+                   ORDER BY created_at,id LIMIT 1"#,
+            )
+            .bind(company_id)
+            .bind(RECEIPT_SUBJECT)
+            .bind(body.action_id.to_string())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error_value| {
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "run_capability_receipt_lookup_failed",
+                    error_value.to_string(),
+                )
+            })?;
+            if let Some(row) = existing_denial {
+                let existing_payload: SqlxJson<Value> = row.get("payload");
+                if existing_payload.0.get("binding_digest").and_then(Value::as_str)
+                    != Some(digest.as_str())
+                {
+                    return Err(error(
+                        StatusCode::CONFLICT,
+                        "run_capability_action_replay_conflict",
+                        "action id was already bound to a different native action",
+                    ));
+                }
+                tx.commit().await.map_err(|error_value| {
+                    error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "run_capability_commit_failed",
+                        error_value.to_string(),
+                    )
+                })?;
+                let receipt_id: Uuid = row.get("id");
+                let existing_reason = existing_payload
+                    .0
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| reason.clone());
+                let mut response = json!({
+                    "action_id": body.action_id,
+                    "decision": "deny",
+                    "binding_digest": digest,
+                    "reason": existing_reason,
+                    "receipt_event_id": receipt_id,
+                    "idempotent": true,
+                });
+                if let Some(approval_request_id) = existing_payload
+                    .0
+                    .get("approval_request_id")
+                    .and_then(Value::as_str)
+                {
+                    response["approval_request_id"] = json!(approval_request_id);
+                    response["approval"] = json!({
+                        "decide_path": format!(
+                            "/api/company/companies/{company_id}/native-action-approvals/{approval_request_id}/decision"
+                        ),
+                        "retry": "after a separate human approves this exact denied action, re-run the same tool call once",
+                    });
+                }
+                return Ok((StatusCode::OK, Json(response)));
+            }
             // Ceiling denials of the bounded action kinds arm the one-shot
             // doorbell: a separate human can approve this exact action once,
             // and the identical retry (a fresh action_id) consumes the grant.
@@ -3907,5 +3999,37 @@ mod tests {
         assert!(issuance_matches_claims(&issuance, &claims));
         issuance["workspace_roots"] = json!(["/"]);
         assert!(!issuance_matches_claims(&issuance, &claims));
+    }
+
+    #[test]
+    fn issuance_receipt_binds_native_tools_budget_and_guardrail_digest() {
+        let unset = claims();
+        let mut claims = claims();
+        claims.budget_monthly_cents = Some(500);
+        claims.guardrail_contract_digest = Some(format!("sha256:{}", "a".repeat(64)));
+        let issued = serde_json::to_value(&claims).unwrap();
+        assert!(issuance_matches_claims(&issued, &claims));
+
+        let mut widened_tools = claims.clone();
+        widened_tools.native_tools.push("bash".into());
+        assert!(
+            !issuance_matches_claims(&issued, &widened_tools),
+            "a grant carrying native tools the issuance never recorded must not match"
+        );
+        let mut raised_budget = claims.clone();
+        raised_budget.budget_monthly_cents = Some(50_000);
+        assert!(!issuance_matches_claims(&issued, &raised_budget));
+        let mut dropped_budget = claims.clone();
+        dropped_budget.budget_monthly_cents = None;
+        assert!(!issuance_matches_claims(&issued, &dropped_budget));
+        let mut other_guardrail = claims.clone();
+        other_guardrail.guardrail_contract_digest = Some(format!("sha256:{}", "b".repeat(64)));
+        assert!(!issuance_matches_claims(&issued, &other_guardrail));
+
+        // Unset optional claims match a receipt that records them as null.
+        let mut issued_unset = serde_json::to_value(&unset).unwrap();
+        issued_unset["budget_monthly_cents"] = Value::Null;
+        issued_unset["guardrail_contract_digest"] = Value::Null;
+        assert!(issuance_matches_claims(&issued_unset, &unset));
     }
 }

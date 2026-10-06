@@ -90,10 +90,15 @@ async fn main() -> anyhow::Result<()> {
 
     let mut t = TestRunner::new(12);
 
+    // Kept so the metrics summary at the end reports real usage from this run
+    // instead of a freshly constructed client whose counters always read zero.
+    let mut llm_client_for_metrics: Option<LlmClient> = None;
+
     // ═══ TEST 1: Claude LLM Client ═══
     t.section("Claude LLM Client (Anthropic API)");
     match LlmClient::new() {
         Ok(client) => {
+            llm_client_for_metrics = Some(client.clone());
             let health = client.health_check().await;
             for (provider, ok, msg) in &health {
                 let icon = if *ok { "✓" } else { "✗" };
@@ -184,7 +189,7 @@ async fn main() -> anyhow::Result<()> {
 
         // Add a custom skill via the curated skill API
         use hyper_stigmergy::skill::SkillScope;
-        let _custom = skill_bank.add_curated_skill(
+        let custom_skill = skill_bank.add_curated_skill(
             "Web Search for Research",
             "Use web search tools to gather current information for research tasks",
             "deep_test",
@@ -192,6 +197,9 @@ async fn main() -> anyhow::Result<()> {
             SkillScope::default(),
             SkillLevel::General,
         );
+        // add_curated_skill assigns its own id (e.g. "curated_000"); capture it
+        // instead of guessing a name, so later lookups by id actually resolve.
+        let custom_skill_id = custom_skill.id.clone();
 
         let mut cass = CASS::new(skill_bank);
         cass.initialize().await?;
@@ -231,7 +239,7 @@ async fn main() -> anyhow::Result<()> {
             t.fail("Semantic search returned 0 results");
         }
 
-        let chain = cass.find_composition_path("custom_web_search", "secure and fast code");
+        let chain = cass.find_composition_path(&custom_skill_id, "secure and fast code");
         t.info(&format!(
             "Composition path: {}",
             chain
@@ -243,8 +251,8 @@ async fn main() -> anyhow::Result<()> {
                 .unwrap_or_else(|| "none found".to_string())
         ));
 
-        cass.record_usage("custom_web_search", true, ctx.clone());
-        cass.record_usage("custom_web_search", true, ctx);
+        cass.record_usage(&custom_skill_id, true, ctx.clone());
+        cass.record_usage(&custom_skill_id, true, ctx);
         t.pass("Recorded skill usage (2 successes)");
     }
 
@@ -362,7 +370,7 @@ async fn main() -> anyhow::Result<()> {
         } else {
             t.fail(&format!(
                 "Share policy issue: can_AB={}, cant_AC={}",
-                can_share, !cant_share
+                can_share, cant_share
             ));
         }
     }
@@ -420,7 +428,10 @@ async fn main() -> anyhow::Result<()> {
         ));
 
         if snap_final.order_parameter >= snap0.order_parameter * 0.8 {
-            t.pass("Synchronization maintained/improved under coupling");
+            t.pass(&format!(
+                "Synchronization within tolerance (no more than 20% degradation): {:.3} → {:.3}",
+                snap0.order_parameter, snap_final.order_parameter
+            ));
         } else {
             t.fail(&format!(
                 "Synchronization degraded: {:.3} → {:.3}",
@@ -881,9 +892,10 @@ async fn main() -> anyhow::Result<()> {
             if d.agent_id == agents[0] {
                 t.pass("Correct: most reliable agent selected");
             } else {
-                t.info(&format!(
-                    "Selected agent {} (JW weighting may differ)",
-                    d.agent_id
+                t.fail(&format!(
+                    "Wrong delegate selected: agent {} (expected most reliable agent {}, \
+                     which leads on JW score, delivery record, and federation trust)",
+                    d.agent_id, agents[0]
                 ));
             }
         } else {
@@ -899,7 +911,7 @@ async fn main() -> anyhow::Result<()> {
     // ═══ Summary ═══
     t.summary();
 
-    if let Ok(client) = LlmClient::new() {
+    if let Some(client) = &llm_client_for_metrics {
         let m = client.metrics();
         println!(
             "\n  LLM Metrics: {} requests, {} tokens, {}ms avg latency",

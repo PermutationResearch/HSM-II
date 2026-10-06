@@ -54,8 +54,11 @@ pub struct MapResult {
 
 /// LLM Map - Parallel LLM calls for pure functions
 ///
-/// Processes each item in a JSONL input file by dispatching it as an
-/// independent LLM API call. No tools or side effects available to per-item calls.
+/// Intended to process each item in a JSONL input file by dispatching it as
+/// an independent LLM API call, with no tools or side effects available to
+/// per-item calls. No LLM backend is wired up yet: every call currently
+/// fails with an explicit "not implemented" error rather than fabricating a
+/// result (see `process_item`).
 pub struct LlmMap {
     config: MapConfig,
 }
@@ -152,21 +155,25 @@ impl LlmMap {
         _max_retries: u32,
         _timeout_secs: u64,
     ) -> Result<Value, String> {
-        // In real implementation:
+        // Not implemented:
         // 1. Call LLM with prompt
         // 2. Validate output against schema
         // 3. Retry on validation failure up to max_retries
         // 4. Apply timeout
-
-        // Placeholder implementation
+        //
+        // No LLM backend is wired up here. Fail honestly instead of
+        // reporting a fabricated empty object as a successful call.
         let _ = (prompt, output_schema);
-        Ok(Value::Object(serde_json::Map::new()))
+        Err("llm_map is not implemented: no LLM backend is wired".to_string())
     }
 }
 
 /// Agentic Map - Full sub-agent sessions for multi-step reasoning
 ///
-/// Similar to llm_map but spawns full sub-agent sessions with tool access.
+/// Intended to be similar to llm_map but spawning full sub-agent sessions
+/// with tool access. No sub-agent execution backend is wired up yet: every
+/// call currently fails with an explicit "not implemented" error rather than
+/// fabricating a result (see `spawn_sub_agent`).
 pub struct AgenticMap {
     config: MapConfig,
 }
@@ -266,15 +273,17 @@ impl AgenticMap {
         _max_retries: u32,
         _timeout_secs: u64,
     ) -> Result<Value, String> {
-        // In real implementation:
+        // Not implemented:
         // 1. Spawn new sub-agent session
         // 2. Give it access to tools (if not read_only)
         // 3. Run multi-turn reasoning
         // 4. Validate final output against schema
         // 5. Return result
-
+        //
+        // No sub-agent execution backend is wired up here. Fail honestly
+        // instead of reporting a fabricated empty object as a successful run.
         let _ = (prompt, output_schema);
-        Ok(Value::Object(serde_json::Map::new()))
+        Err("agentic_map is not implemented: no sub-agent execution backend is wired".to_string())
     }
 }
 
@@ -311,7 +320,9 @@ impl TaskDelegation {
     /// * `kept_work` - Work the caller retains
     ///
     /// # Returns
-    /// Result indicating success or recursion limit reached
+    /// An error on a recursion-guard violation, the recursion limit, or
+    /// because no sub-agent execution backend is wired up yet (this never
+    /// reports a fabricated success).
     pub async fn delegate(
         &mut self,
         prompt: &str,
@@ -320,18 +331,10 @@ impl TaskDelegation {
         kept_work: &str,
     ) -> Result<TaskResult, TaskError> {
         // Recursion guard: sub-agents must articulate what they keep
-        if self.recursion_depth > 0 {
-            if delegated_scope.is_empty() || kept_work.is_empty() {
-                return Err(TaskError::InvalidDelegation {
-                    message: "Sub-agent must provide delegated_scope and kept_work".into(),
-                });
-            }
-
-            // Check that this represents strict reduction in scope
-            if delegated_scope.len() >= kept_work.len() * 2 {
-                // Heuristic: delegated work should be smaller than kept work
-                // to ensure termination
-            }
+        if self.recursion_depth > 0 && (delegated_scope.is_empty() || kept_work.is_empty()) {
+            return Err(TaskError::InvalidDelegation {
+                message: "Sub-agent must provide delegated_scope and kept_work".into(),
+            });
         }
 
         if !self.can_delegate() {
@@ -340,19 +343,22 @@ impl TaskDelegation {
 
         self.recursion_depth += 1;
 
-        // In real implementation:
+        // Not implemented:
         // 1. Spawn sub-agent with isolated context
         // 2. Run task
         // 3. Return result
-
+        //
+        // No sub-agent execution backend is wired up here. Fail honestly
+        // instead of reporting a fabricated null result as a successful run.
         let _ = prompt;
+        let result = Err(TaskError::SubAgentFailed {
+            error: "task delegation is not implemented: no sub-agent execution backend is wired"
+                .to_string(),
+        });
 
         self.recursion_depth -= 1;
 
-        Ok(TaskResult {
-            output: Value::Null,
-            subagent_logs: Vec::new(),
-        })
+        result
     }
 
     /// Get current recursion depth
@@ -394,9 +400,12 @@ impl std::error::Error for TaskError {}
 
 /// Parallel task execution (sibling decomposition)
 ///
-/// Executes multiple independent tasks in parallel.
+/// Intended to execute multiple independent tasks in parallel.
 /// Unlike nested Task delegation, this is sibling decomposition
 /// (splitting work into independent units) without recursion penalty.
+/// No task execution backend is wired up yet: every task currently comes
+/// back with a null output and a `subagent_logs` entry that says so, rather
+/// than fabricating a result (see `run_task`).
 pub struct ParallelTasks;
 
 impl ParallelTasks {
@@ -442,11 +451,16 @@ impl ParallelTasks {
     }
 
     async fn run_task(task: TaskSpec) -> TaskResult {
-        // In real implementation: Run the task
+        // Not implemented: no task execution backend is wired up here. Fail
+        // honestly — a null output plus an explicit log entry — instead of
+        // reporting a fabricated empty success with no trace it never ran.
         let _ = task;
         TaskResult {
             output: Value::Null,
-            subagent_logs: Vec::new(),
+            subagent_logs: vec![
+                "not implemented: no task execution backend is wired; task was not run"
+                    .to_string(),
+            ],
         }
     }
 }
@@ -482,7 +496,10 @@ mod tests {
             .await;
 
         assert_eq!(results.len(), 1);
-        assert!(results[0].success);
+        // No LLM backend is wired up yet, so the call fails honestly
+        // instead of reporting a fabricated success.
+        assert!(!results[0].success);
+        assert!(results[0].error.is_some());
     }
 
     #[tokio::test]
@@ -504,7 +521,10 @@ mod tests {
             .await;
 
         assert_eq!(results.len(), 1);
-        assert!(results[0].success);
+        // No sub-agent execution backend is wired up yet, so the call fails
+        // honestly instead of reporting a fabricated success.
+        assert!(!results[0].success);
+        assert!(results[0].error.is_some());
     }
 
     #[tokio::test]

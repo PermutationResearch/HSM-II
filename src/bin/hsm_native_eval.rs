@@ -134,7 +134,7 @@ async fn call_hsm(
         let messages = session_to_messages(session.session_id, &session.agent, &session.turns);
         runner.ingest_session_history(&task.id, &task.suite, session.session_id, &messages);
     }
-    let (response, _ctx, _pt, _ct, _err) = runner
+    let (response, _ctx, _pt, _ct, err) = runner
         .answer_query(
             &task.id,
             &task.suite,
@@ -144,6 +144,9 @@ async fn call_hsm(
             true,
         )
         .await;
+    if let Some(err) = err {
+        anyhow::bail!("hsm answer_query failed: {err}");
+    }
     let traces = if traces {
         runner.take_traces()
     } else {

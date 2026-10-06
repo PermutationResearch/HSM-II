@@ -18,6 +18,15 @@ use crate::console::ConsoleState;
 use super::no_db;
 use super::{bad_request, db_err, not_found, verify_company};
 
+/// Relative drift from a check's stored baseline that counts as a meaningful
+/// business change rather than floating-point noise. Matches the sibling
+/// "material" convention this codebase already uses for deciding whether a
+/// numeric change is real or noise (see
+/// `region_promotion_gate::MATERIAL_IMPROVEMENT_FRACTION`, also 5%): small
+/// enough to still catch a genuine KPI move, large enough that ordinary
+/// float rounding or single-sample jitter in `observed` never crosses it.
+const ANOMALY_DRIFT_FRACTION: f64 = 0.05;
+
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route(
@@ -168,6 +177,7 @@ async fn activate_dashboard(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    verify_company(pool, company_id).await?;
     let mut tx = pool.begin().await.map_err(|e| db_err("cxo_insights", e))?;
     admission.require_company(company_id)?;
     super::http_api::lock_mutation_authority_tx(
@@ -552,7 +562,13 @@ fn detect_anomaly(baseline: Option<&Value>, measured: &Value) -> bool {
         baseline.and_then(|b| b.get("observed").and_then(|v| v.as_f64())),
         observed,
     ) {
-        if (obs - base_obs).abs() > f64::EPSILON {
+        // A meaningful drift, not `f64::EPSILON`: comparing to machine epsilon made
+        // almost any nonzero float difference "anomalous", firing a high-severity
+        // governance event and opening a task on nearly every tick. `.max(f64::EPSILON)`
+        // only matters when the baseline itself is exactly zero, where any nonzero
+        // move is inherently a real change, not noise.
+        let drift_threshold = (base_obs.abs() * ANOMALY_DRIFT_FRACTION).max(f64::EPSILON);
+        if (obs - base_obs).abs() > drift_threshold {
             return true;
         }
     }
@@ -648,4 +664,72 @@ async fn route_anomaly(
 
     tx.commit().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn measured(observed: f64, threshold: f64) -> Value {
+        json!({ "observed": observed, "threshold": threshold })
+    }
+
+    fn baseline(observed: f64) -> Value {
+        json!({ "observed": observed })
+    }
+
+    #[test]
+    fn detect_anomaly_ignores_negligible_float_noise_from_baseline() {
+        // Regression: comparing to `f64::EPSILON` made almost any nonzero float
+        // difference "anomalous". A rounding-level difference like this one must
+        // not fire, and observed stays well under its own threshold too.
+        let base = baseline(100.0);
+        let noisy = measured(100.0 + 1e-9, 1_000.0);
+        assert!(
+            !detect_anomaly(Some(&base), &noisy),
+            "a difference this small must read as noise, not a business-meaningful drift"
+        );
+    }
+
+    #[test]
+    fn detect_anomaly_fires_on_a_material_drift_from_baseline() {
+        // 10% above baseline clears the 5% material-drift bar.
+        let base = baseline(100.0);
+        let drifted = measured(110.0, 1_000.0);
+        assert!(
+            detect_anomaly(Some(&base), &drifted),
+            "a 10% move off baseline must be flagged as an anomaly"
+        );
+    }
+
+    #[test]
+    fn detect_anomaly_does_not_fire_below_the_material_drift_fraction() {
+        // 2% above baseline stays under the 5% bar and below its own threshold.
+        let base = baseline(100.0);
+        let close = measured(102.0, 1_000.0);
+        assert!(
+            !detect_anomaly(Some(&base), &close),
+            "a 2% move off baseline is within normal variation, not an anomaly"
+        );
+    }
+
+    #[test]
+    fn detect_anomaly_still_fires_when_observed_breaches_its_own_threshold() {
+        // No baseline at all, but observed clears the check's configured threshold.
+        let breach = measured(1_500.0, 1_000.0);
+        assert!(
+            detect_anomaly(None, &breach),
+            "breaching the check's own configured threshold must still be an anomaly"
+        );
+    }
+
+    #[test]
+    fn detect_anomaly_handles_a_zero_baseline_as_any_nonzero_move_being_material() {
+        let base = baseline(0.0);
+        let moved = measured(1.0, 1_000.0);
+        assert!(
+            detect_anomaly(Some(&base), &moved),
+            "any nonzero move off an exact-zero baseline is inherently a real change"
+        );
+    }
 }

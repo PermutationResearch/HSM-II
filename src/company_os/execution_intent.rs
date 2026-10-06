@@ -167,10 +167,16 @@ impl AttestedEntry {
         principal: impl Into<String>,
         origin: EntryOrigin,
     ) -> Self {
+        // Origin refs can each use the full external-reference budget, so a
+        // Debug rendering can exceed the limit and truncating it would make
+        // distinct long origins collide. Keep a bounded, deterministic
+        // subject reference without losing origin identity.
+        let origin_ref = format!("{origin:?}");
+        let principal_subject_ref = format!("server:{}", sha256(origin_ref.as_bytes()));
         Self {
             company_id,
             principal: principal.into(),
-            principal_subject_ref: format!("server:{origin:?}"),
+            principal_subject_ref,
             principal_token_ref: None,
             scopes: Vec::new(),
             on_behalf_of: None,
@@ -635,7 +641,13 @@ fn normalize_idempotency(value: Option<&str>, required: bool) -> Result<String, 
         return if required {
             Err(NormalizeError::MissingIdempotency)
         } else {
-            Ok(String::new())
+            // Non-idempotent operations must never share an idempotency key:
+            // `intent_id` hashes `company_id + operation.key + idempotency_key`,
+            // so a fixed empty string here would collide every distinct
+            // non-idempotent call for the same company/operation into one
+            // intent instead of leaving each call independent. Mint a
+            // per-call unique value rather than reusing a constant sentinel.
+            Ok(format!("auto:{}", Uuid::new_v4()))
         };
     };
     if value.len() > MAX_IDEMPOTENCY_KEY_BYTES || !value.bytes().all(|byte| byte.is_ascii_graphic())

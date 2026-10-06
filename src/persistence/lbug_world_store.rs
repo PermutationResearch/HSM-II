@@ -72,120 +72,143 @@ pub fn save_world_primary(
     let conn = Connection::new(&db).map_err(|e| anyhow::anyhow!("{}", e))?;
 
     super::lbug_hsm_schema::apply_schema(&conn).map_err(|e| anyhow::anyhow!("{}", e))?;
-    super::lbug_hsm_schema::clear_hsm_graph(&conn).map_err(|e| anyhow::anyhow!("{}", e))?;
 
-    let mut chk = conn
-        .prepare(
-            "CREATE (:HsmCheckpoint {id: $id, saved_at: $saved_at, tick: $tick, format_version: $fv, payload: $payload});",
-        )
+    // Wrap the DETACH DELETE + repopulation in a single Ladybug transaction so a mid-save
+    // failure (disk full, a bad execute) can't leave the old graph erased with only a
+    // partial new one written: on any error below we roll back instead of committing.
+    conn.query("BEGIN TRANSACTION;")
         .map_err(|e| anyhow::anyhow!("{}", e))?;
-    conn.execute(
-        &mut chk,
-        vec![
-            ("id", Value::String("singleton".into())),
-            ("saved_at", Value::Int64(snapshot.metadata.saved_at as i64)),
-            ("tick", Value::Int64(snapshot.metadata.tick_count as i64)),
-            ("fv", Value::String(snapshot.format_version.clone())),
-            ("payload", Value::Blob(payload.clone())),
-        ],
-    )
-    .map_err(|e| anyhow::anyhow!("{}", e))?;
 
-    let mut b_ins = conn
-        .prepare(
-            "CREATE (:HsmBelief {bid: $bid, content: $content, confidence: $confidence, abstract_l0: $a0, overview_l1: $a1, source_json: $src, created_at: $ca, updated_at: $ua, update_count: $uc});",
-        )
-        .map_err(|e| anyhow::anyhow!("{}", e))?;
-    for belief in &world.beliefs {
-        let src = serde_json::to_string(&belief.source).unwrap_or_else(|_| "{}".into());
-        conn.execute(
-            &mut b_ins,
-            vec![
-                ("bid", Value::Int64(belief.id as i64)),
-                ("content", Value::String(belief.content.clone())),
-                ("confidence", Value::Double(belief.confidence)),
-                (
-                    "a0",
-                    Value::String(belief.abstract_l0.clone().unwrap_or_default()),
-                ),
-                (
-                    "a1",
-                    Value::String(belief.overview_l1.clone().unwrap_or_default()),
-                ),
-                ("src", Value::String(src)),
-                ("ca", Value::Int64(belief.created_at as i64)),
-                ("ua", Value::Int64(belief.updated_at as i64)),
-                ("uc", Value::Int64(belief.update_count as i64)),
-            ],
-        )
-        .map_err(|e| anyhow::anyhow!("{}", e))?;
-    }
+    let write_result: anyhow::Result<()> = (|| {
+        super::lbug_hsm_schema::clear_hsm_graph(&conn).map_err(|e| anyhow::anyhow!("{}", e))?;
 
-    let mut s_ins = conn
-        .prepare(
-            "CREATE (:HsmSkill {sid: $sid, title: $title, principle: $principle, confidence: $confidence, status_json: $st, embedding_f32_json: $emb, created_at: $ca, last_evolved: $le});",
-        )
-        .map_err(|e| anyhow::anyhow!("{}", e))?;
-    for skill in world.skill_bank.all_skills() {
-        let st = serde_json::to_string(&skill.status).unwrap_or_else(|_| "{}".into());
-        let emb = skill
-            .embedding
-            .as_ref()
-            .map(|v| serde_json::to_string(v).unwrap_or_default())
-            .unwrap_or_default();
-        conn.execute(
-            &mut s_ins,
-            vec![
-                ("sid", Value::String(skill.id.clone())),
-                ("title", Value::String(skill.title.clone())),
-                ("principle", Value::String(skill.principle.clone())),
-                ("confidence", Value::Double(skill.confidence)),
-                ("st", Value::String(st)),
-                ("emb", Value::String(emb)),
-                ("ca", Value::Int64(skill.created_at as i64)),
-                ("le", Value::Int64(skill.last_evolved as i64)),
-            ],
-        )
-        .map_err(|e| anyhow::anyhow!("{}", e))?;
-    }
-
-    let mut e_ins = conn
-        .prepare(
-            "CREATE (:HsmExperience {eid: $eid, description: $desc, context: $ctx, outcome_json: $out, timestamp: $ts, tick: $tk});",
-        )
-        .map_err(|e| anyhow::anyhow!("{}", e))?;
-    for exp in &world.experiences {
-        let out = serde_json::to_string(&exp.outcome).unwrap_or_else(|_| "{}".into());
-        conn.execute(
-            &mut e_ins,
-            vec![
-                ("eid", Value::Int64(exp.id as i64)),
-                ("desc", Value::String(exp.description.clone())),
-                ("ctx", Value::String(exp.context.clone())),
-                ("out", Value::String(out)),
-                ("ts", Value::Int64(exp.timestamp as i64)),
-                ("tk", Value::Int64(exp.tick as i64)),
-            ],
-        )
-        .map_err(|e| anyhow::anyhow!("{}", e))?;
-    }
-
-    if let Some(ref fed) = world.federation_config {
-        let mut f_ins = conn
-            .prepare("CREATE (:HsmFederationMeta {fkey: $k, payload_json: $j});")
+            let mut chk = conn
+            .prepare(
+                "CREATE (:HsmCheckpoint {id: $id, saved_at: $saved_at, tick: $tick, format_version: $fv, payload: $payload});",
+            )
             .map_err(|e| anyhow::anyhow!("{}", e))?;
-        let json = serde_json::to_string(fed).unwrap_or_else(|_| "{}".into());
         conn.execute(
-            &mut f_ins,
+            &mut chk,
             vec![
-                ("k", Value::String("federation_config".into())),
-                ("j", Value::String(json)),
+                ("id", Value::String("singleton".into())),
+                ("saved_at", Value::Int64(snapshot.metadata.saved_at as i64)),
+                ("tick", Value::Int64(snapshot.metadata.tick_count as i64)),
+                ("fv", Value::String(snapshot.format_version.clone())),
+                ("payload", Value::Blob(payload.clone())),
             ],
         )
         .map_err(|e| anyhow::anyhow!("{}", e))?;
-    }
 
-    super::ladybug_native::sync_property_graph_on_connection(&conn, &snapshot.property_graph)?;
+        let mut b_ins = conn
+            .prepare(
+                "CREATE (:HsmBelief {bid: $bid, content: $content, confidence: $confidence, abstract_l0: $a0, overview_l1: $a1, source_json: $src, created_at: $ca, updated_at: $ua, update_count: $uc});",
+            )
+            .map_err(|e| anyhow::anyhow!("{}", e))?;
+        for belief in &world.beliefs {
+            let src = serde_json::to_string(&belief.source).unwrap_or_else(|_| "{}".into());
+            conn.execute(
+                &mut b_ins,
+                vec![
+                    ("bid", Value::Int64(belief.id as i64)),
+                    ("content", Value::String(belief.content.clone())),
+                    ("confidence", Value::Double(belief.confidence)),
+                    (
+                        "a0",
+                        Value::String(belief.abstract_l0.clone().unwrap_or_default()),
+                    ),
+                    (
+                        "a1",
+                        Value::String(belief.overview_l1.clone().unwrap_or_default()),
+                    ),
+                    ("src", Value::String(src)),
+                    ("ca", Value::Int64(belief.created_at as i64)),
+                    ("ua", Value::Int64(belief.updated_at as i64)),
+                    ("uc", Value::Int64(belief.update_count as i64)),
+                ],
+            )
+            .map_err(|e| anyhow::anyhow!("{}", e))?;
+        }
+
+        let mut s_ins = conn
+            .prepare(
+                "CREATE (:HsmSkill {sid: $sid, title: $title, principle: $principle, confidence: $confidence, status_json: $st, embedding_f32_json: $emb, created_at: $ca, last_evolved: $le});",
+            )
+            .map_err(|e| anyhow::anyhow!("{}", e))?;
+        for skill in world.skill_bank.all_skills() {
+            let st = serde_json::to_string(&skill.status).unwrap_or_else(|_| "{}".into());
+            let emb = skill
+                .embedding
+                .as_ref()
+                .map(|v| serde_json::to_string(v).unwrap_or_default())
+                .unwrap_or_default();
+            conn.execute(
+                &mut s_ins,
+                vec![
+                    ("sid", Value::String(skill.id.clone())),
+                    ("title", Value::String(skill.title.clone())),
+                    ("principle", Value::String(skill.principle.clone())),
+                    ("confidence", Value::Double(skill.confidence)),
+                    ("st", Value::String(st)),
+                    ("emb", Value::String(emb)),
+                    ("ca", Value::Int64(skill.created_at as i64)),
+                    ("le", Value::Int64(skill.last_evolved as i64)),
+                ],
+            )
+            .map_err(|e| anyhow::anyhow!("{}", e))?;
+        }
+
+        let mut e_ins = conn
+            .prepare(
+                "CREATE (:HsmExperience {eid: $eid, description: $desc, context: $ctx, outcome_json: $out, timestamp: $ts, tick: $tk});",
+            )
+            .map_err(|e| anyhow::anyhow!("{}", e))?;
+        for exp in &world.experiences {
+            let out = serde_json::to_string(&exp.outcome).unwrap_or_else(|_| "{}".into());
+            conn.execute(
+                &mut e_ins,
+                vec![
+                    ("eid", Value::Int64(exp.id as i64)),
+                    ("desc", Value::String(exp.description.clone())),
+                    ("ctx", Value::String(exp.context.clone())),
+                    ("out", Value::String(out)),
+                    ("ts", Value::Int64(exp.timestamp as i64)),
+                    ("tk", Value::Int64(exp.tick as i64)),
+                ],
+            )
+            .map_err(|e| anyhow::anyhow!("{}", e))?;
+        }
+
+        if let Some(ref fed) = world.federation_config {
+            let mut f_ins = conn
+                .prepare("CREATE (:HsmFederationMeta {fkey: $k, payload_json: $j});")
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
+            let json = serde_json::to_string(fed).unwrap_or_else(|_| "{}".into());
+            conn.execute(
+                &mut f_ins,
+                vec![
+                    ("k", Value::String("federation_config".into())),
+                    ("j", Value::String(json)),
+                ],
+            )
+            .map_err(|e| anyhow::anyhow!("{}", e))?;
+        }
+
+        super::ladybug_native::sync_property_graph_on_connection(&conn, &snapshot.property_graph)?;
+
+        Ok(())
+    })();
+
+    match write_result {
+        Ok(()) => {
+            conn.query("COMMIT;").map_err(|e| anyhow::anyhow!("{}", e))?;
+        }
+        Err(e) => {
+            // Best-effort rollback: the transaction failed, so report the original error
+            // regardless of whether the rollback itself succeeds.
+            let _ = conn.query("ROLLBACK;");
+            return Err(e);
+        }
+    }
 
     super::lbug_hsm_schema::try_apply_analytical_indices(&conn);
 

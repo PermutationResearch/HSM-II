@@ -261,7 +261,11 @@ pub(super) fn public_callback(base: &str, provider: &str) -> Option<String> {
         || parsed.path() != "/"
         || host == "localhost"
         || host.ends_with(".localhost")
-        || host.parse::<std::net::IpAddr>().is_ok()
+        // `Url::host_str` returns IPv6 literals bracketed (e.g. "[::1]"),
+        // which `IpAddr::from_str` rejects, so parsing `host` as an `IpAddr`
+        // misses IPv6 loopback/literal hosts entirely. `Url::host()` returns
+        // the parsed `url::Host` directly and catches both families.
+        || matches!(parsed.host(), Some(url::Host::Ipv4(_)) | Some(url::Host::Ipv6(_)))
         || self::provider(provider).is_none()
     {
         return None;

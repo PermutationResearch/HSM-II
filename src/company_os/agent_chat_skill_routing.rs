@@ -262,6 +262,13 @@ impl AgentChatSkillRouting {
         #[cfg(not(feature = "decision-calibration"))]
         {
             let _ = (pool, company_id, run_id, thread_id, actor, governance);
+            // Mirror the feature-enabled branch's early return: a turn with
+            // no recommendation (mode Off, or selection failed) never had a
+            // Decision Episode to open, feature or no feature, so it must
+            // not be reported as "unavailable".
+            if self.recommendation.is_none() {
+                return;
+            }
             self.warnings.push(
                 "Decision Episode recording is unavailable without the decision-calibration feature"
                     .into(),
@@ -350,6 +357,11 @@ impl AgentChatSkillRouting {
         #[cfg(not(feature = "decision-calibration"))]
         {
             let _ = (pool, company_id, run_id, actor, governance, succeeded);
+            // Same guard as open_decision_episode: a turn that never had a
+            // recommendation never had routing to report an outcome for.
+            if self.recommendation.is_none() {
+                return;
+            }
             self.outcome_status = Some("feature_disabled");
         }
     }
@@ -664,15 +676,16 @@ fn build_episode_plan(
     if decision.candidates.is_empty() {
         return None;
     }
+    // Record what was actually selected (and so recommended/loaded), not the
+    // judge's raw pick: in openjev mode the judge can choose a skill that
+    // then fails the none_probability filter, leaving `selected_skills`
+    // empty (abstained) while `judge_choice` still names that skill. Keying
+    // the episode on `judge_choice` in that case would attribute a
+    // resolution to a skill that was never recommended or loaded.
     let option_key = decision
-        .judge_choice
-        .clone()
-        .or_else(|| {
-            decision
-                .selected_skills
-                .first()
-                .map(|skill| skill.id.to_string())
-        })
+        .selected_skills
+        .first()
+        .map(|skill| skill.id.to_string())
         .unwrap_or_else(|| "__none__".into());
     // The Decision Episode schema calls this field `confidence`; for OpenJEV
     // it stores only conditional candidate probability mass. The rationale and

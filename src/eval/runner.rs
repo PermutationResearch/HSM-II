@@ -1885,6 +1885,18 @@ impl<P: HarnessPolicy> HsmRunner<P> {
             if chosen.iter().any(|(chosen_idx, _)| chosen_idx == idx) {
                 continue;
             }
+            let belief = &self.beliefs[*idx];
+            if let Some(session) = belief_session_number(&belief.content) {
+                let cnt = session_counts.entry(session).or_insert(0);
+                let allow = match r.max_beliefs_per_session {
+                    None => true,
+                    Some(max) => *cnt < max,
+                };
+                if !allow {
+                    continue;
+                }
+                *cnt += 1;
+            }
             chosen.push((*idx, *score));
         }
         chosen.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));

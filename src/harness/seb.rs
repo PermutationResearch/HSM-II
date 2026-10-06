@@ -120,7 +120,10 @@ impl CertificateScope {
             filesystem: FilesystemScope {
                 readable: vec!["/".into()],
                 writable: vec![],
-                denied: vec![],
+                // Keep the default sensitive-path blocklist (/etc, /var, /usr,
+                // /boot, /sys, /proc): a "read-only" preset must not be able to
+                // read more than the default scope, only write less.
+                denied: FilesystemScope::default().denied,
             },
             network: NetworkScope {
                 blocked: true,
@@ -413,6 +416,22 @@ impl ExecutionBroker {
         }
     }
 
+    fn verify_certificate_signature(&self, cert: &CapabilityCertificate) -> anyhow::Result<()> {
+        let signature_input = format!(
+            "{}:{}:{}:{}:{}",
+            cert.id,
+            cert.agent_id,
+            cert.task_key,
+            cert.expires_at_ms,
+            serde_json::to_string(&cert.scope)?
+        );
+        let expected = compute_hmac(&self.hmac_secret, &signature_input);
+        if !constant_time_eq(expected.as_bytes(), cert.signature.as_bytes()) {
+            anyhow::bail!("Certificate {} has an invalid signature", cert.id);
+        }
+        Ok(())
+    }
+
     /// Issue a new capability certificate.
     pub async fn issue_certificate(
         &self,
@@ -486,6 +505,7 @@ impl ExecutionBroker {
         let cert = certs
             .get(certificate_id)
             .ok_or_else(|| anyhow::anyhow!("Certificate {} not found", certificate_id))?;
+        self.verify_certificate_signature(cert)?;
         if cert.agent_id != agent_id || cert.task_key != task_key {
             return Err(anyhow::anyhow!(
                 "Certificate {} is bound to task '{}' agent {}, not task '{}' agent {}",
@@ -501,12 +521,12 @@ impl ExecutionBroker {
 
     /// Return the execution-duration cap carried by a certificate.
     pub async fn execution_limit_secs(&self, certificate_id: &str) -> anyhow::Result<u64> {
-        self.certificates
-            .read()
-            .await
+        let certs = self.certificates.read().await;
+        let certificate = certs
             .get(certificate_id)
-            .map(|certificate| certificate.scope.max_execution_secs)
-            .ok_or_else(|| anyhow::anyhow!("Certificate {} not found", certificate_id))
+            .ok_or_else(|| anyhow::anyhow!("Certificate {} not found", certificate_id))?;
+        self.verify_certificate_signature(certificate)?;
+        Ok(certificate.scope.max_execution_secs)
     }
 
     /// Verify a concrete network destination exposed by the registry call.
@@ -522,6 +542,7 @@ impl ExecutionBroker {
         let cert = certs
             .get(certificate_id)
             .ok_or_else(|| anyhow::anyhow!("Certificate {} not found", certificate_id))?;
+        self.verify_certificate_signature(cert)?;
         if !cert.is_valid(now_ms) {
             return Err(anyhow::anyhow!(
                 "Certificate {} is expired or revoked",
@@ -583,6 +604,7 @@ impl ExecutionBroker {
         let cert = certs
             .get(certificate_id)
             .ok_or_else(|| anyhow::anyhow!("Certificate {} not found", certificate_id))?;
+        self.verify_certificate_signature(cert)?;
         if !cert.is_valid(now_ms) {
             return Err(anyhow::anyhow!(
                 "Certificate {} is expired or revoked",
@@ -627,6 +649,7 @@ impl ExecutionBroker {
         let cert = certs
             .get(certificate_id)
             .ok_or_else(|| anyhow::anyhow!("Certificate {} not found", certificate_id))?;
+        self.verify_certificate_signature(cert)?;
 
         // Check expiration
         if now_ms >= cert.expires_at_ms {
@@ -870,15 +893,54 @@ pub fn now_millis() -> u64 {
         .as_millis() as u64
 }
 
+/// RFC 2104 HMAC-SHA256, built from `sha2::Sha256` (no `hmac` crate dependency
+/// available in this workspace). The previous implementation computed
+/// `SHA256(secret || message)`, a naive Merkle-Damgard concatenation that is
+/// forgeable via length-extension; this uses the real ipad/opad construction.
 fn compute_hmac(secret: &[u8], message: &str) -> String {
     use sha2::{Digest, Sha256};
-    // Simple keyed hash: SHA256(secret || message)
-    let mut hasher = Sha256::new();
-    hasher.update(secret);
-    hasher.update(message.as_bytes());
-    let result = hasher.finalize();
+
+    const BLOCK_SIZE: usize = 64; // SHA-256 block size in bytes
+
+    // Keys longer than the block size are hashed down first; shorter keys are
+    // zero-padded to the block size.
+    let mut key_block = [0u8; BLOCK_SIZE];
+    if secret.len() > BLOCK_SIZE {
+        let hashed = Sha256::digest(secret);
+        key_block[..hashed.len()].copy_from_slice(&hashed);
+    } else {
+        key_block[..secret.len()].copy_from_slice(secret);
+    }
+
+    let mut ipad = [0x36u8; BLOCK_SIZE];
+    let mut opad = [0x5cu8; BLOCK_SIZE];
+    for i in 0..BLOCK_SIZE {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message.as_bytes());
+    let inner_digest = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_digest);
+    let result = outer.finalize();
+
     // Manual hex encoding
     result.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut difference = a.len() ^ b.len();
+    for index in 0..a.len().max(b.len()) {
+        difference |= usize::from(
+            a.get(index).copied().unwrap_or(0) ^ b.get(index).copied().unwrap_or(0),
+        );
+    }
+    difference == 0
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────

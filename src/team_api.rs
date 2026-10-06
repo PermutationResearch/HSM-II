@@ -46,8 +46,15 @@ pub struct TeamAppState {
 #[derive(Debug, Deserialize)]
 pub struct RegisterRequest {
     pub name: String,
+    /// Accepted for request compatibility; registration always starts on Free.
     #[serde(default)]
     pub plan: Option<String>,
+}
+
+/// Request to change a tenant's plan through the authenticated admin route.
+#[derive(Debug, Deserialize)]
+pub struct UpdateTenantPlanRequest {
+    pub plan: String,
 }
 
 /// Response after successful tenant registration.
@@ -149,12 +156,7 @@ pub async fn register_tenant(
     State(state): State<TeamAppState>,
     Json(req): Json<RegisterRequest>,
 ) -> Result<Json<RegisterResponse>, StatusCode> {
-    let plan = match req.plan.as_deref() {
-        Some("starter") => TenantPlan::Starter,
-        Some("pro") => TenantPlan::Pro,
-        Some("enterprise") => TenantPlan::Enterprise,
-        _ => TenantPlan::Free,
-    };
+    let plan = TenantPlan::Free;
 
     // Create tenant
     let tenant = state
@@ -190,6 +192,36 @@ pub async fn register_tenant(
         api_key,
         message: "Save your API key — it won't be shown again.".to_string(),
     }))
+}
+
+/// PUT /api/v1/plan — Downgrade the authenticated tenant to Free.
+/// Paid plan changes stay disabled until this service can verify a billing entitlement.
+pub async fn update_tenant_plan(
+    State(state): State<TeamAppState>,
+    Extension(ctx): Extension<TenantContext>,
+    Json(req): Json<UpdateTenantPlanRequest>,
+) -> Result<impl IntoResponse, StatusCode> {
+    if !ctx.permissions.contains(&Permission::Admin) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    let plan = match req.plan.as_str() {
+        "free" => TenantPlan::Free,
+        "starter" | "pro" | "enterprise" => return Err(StatusCode::PAYMENT_REQUIRED),
+        _ => return Err(StatusCode::BAD_REQUEST),
+    };
+
+    state.usage.record_api_call(&ctx.tenant_id).await;
+    state
+        .registry
+        .update_plan(&ctx.tenant_id, plan)
+        .await
+        .map_err(|error| {
+            error!(%error, tenant_id = %ctx.tenant_id, "Failed to update tenant plan");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+
+    Ok(Json(json!({ "tenant_id": ctx.tenant_id, "plan": plan.label() })))
 }
 
 /// POST /api/v1/auth/token — Exchange API key for JWT.
@@ -668,7 +700,7 @@ pub async fn get_campaign(
 pub async fn get_dream_patterns(
     State(state): State<TeamAppState>,
     Extension(ctx): Extension<TenantContext>,
-    Path(_campaign_id): Path<String>,
+    Path(campaign_id): Path<String>,
 ) -> Result<impl IntoResponse, StatusCode> {
     state.usage.record_api_call(&ctx.tenant_id).await;
 
@@ -680,11 +712,35 @@ pub async fn get_dream_patterns(
 
     let orch = orch.read().await;
 
-    // Dream patterns are extracted from all campaign metrics
+    // Resolve the campaign named by the route so this endpoint actually
+    // scopes to it, matching its own /campaigns/:id/patterns shape.
+    let campaign = orch
+        .campaign_store
+        .campaigns
+        .iter()
+        .find(|c| c.id == campaign_id)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if orch
+        .campaign_store
+        .campaigns
+        .iter()
+        .filter(|c| c.name == campaign.name)
+        .count()
+        > 1
+    {
+        // The current extractor keys patterns by campaign name rather than id.
+        // Avoid returning another same-named campaign's patterns under this id.
+        return Err(StatusCode::CONFLICT);
+    }
+    let campaign_domain = format!("campaign:{}", campaign.name);
+
+    // extract_dream_patterns() aggregates across every campaign in the
+    // tenant; filter down to the one named by the route.
     let patterns = orch.campaign_store.extract_dream_patterns();
 
     let pattern_list: Vec<serde_json::Value> = patterns
         .into_iter()
+        .filter(|(domain, _, _)| *domain == campaign_domain)
         .map(|(domain, text, valence)| {
             json!({
                 "domain": domain,
@@ -696,6 +752,7 @@ pub async fn get_dream_patterns(
 
     Ok(Json(json!({
         "tenant_id": ctx.tenant_id,
+        "campaign_id": campaign.id,
         "pattern_count": pattern_list.len(),
         "patterns": pattern_list,
     })))
@@ -764,7 +821,7 @@ pub async fn record_task_outcome(
         orch.refresh_dream_advisor();
 
         // 3. Persist state
-        let _ = orch.save();
+        orch.save().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
         orch.dream_advisor.generation
     };
@@ -819,7 +876,7 @@ pub async fn health() -> impl IntoResponse {
 }
 
 // ═══════════════════════════════════════════════════════════════════
-// Section 9: Parsing helpers
+// Section 10: Parsing helpers
 // ═══════════════════════════════════════════════════════════════════
 
 fn parse_role(s: &str) -> Option<BusinessRole> {
@@ -874,7 +931,7 @@ fn preview_chars(s: &str, max_chars: usize) -> String {
 }
 
 // ═══════════════════════════════════════════════════════════════════
-// Section 10: Tests
+// Section 11: Tests
 // ═══════════════════════════════════════════════════════════════════
 
 #[cfg(test)]

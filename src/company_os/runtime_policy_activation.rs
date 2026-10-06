@@ -688,8 +688,8 @@ async fn activate_runtime_policy_delta(
             json!({}),
         ));
     };
-    let review_receipt_id: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT id FROM governance_events
+    let review_receipt: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT id, (payload->>'reviewer_principal_id')::uuid FROM governance_events
             WHERE company_id=$1 AND action='runtime_policy_delta_reviewed'
               AND subject_type='runtime_policy_delta' AND subject_id=$2
               AND origin='system' AND payload->>'decision'='approve'
@@ -700,13 +700,57 @@ async fn activate_runtime_policy_delta(
     .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?;
-    let review_receipt_id = review_receipt_id.ok_or_else(|| {
+    let (review_receipt_id, reviewer_principal_id) = review_receipt.ok_or_else(|| {
         super::promotion_gates::gate_error(
             "runtime_policy_review_receipt_required",
             "Activation requires an authenticated approved-review receipt",
             json!({}),
         )
     })?;
+    // Defense-in-depth: activation is a separate mutation-authority path and
+    // must verify the reviewer identity in the immutable approval receipt,
+    // rather than relying only on the earlier review-time check. Receipts
+    // without a reviewer principal cannot prove independent review and fail
+    // closed.
+    let reviewer_principal_id = reviewer_principal_id.ok_or_else(|| {
+        super::promotion_gates::gate_error(
+            "runtime_policy_reviewer_principal_required",
+            "Activation requires an approved-review receipt with an authenticated reviewer principal",
+            json!({}),
+        )
+    })?;
+    if reviewer_principal_id == proposer_principal_id
+        || reviewer_principal_id == verifier_principal_id
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"runtime policy reviewer must be distinct from proposer and verifier"})),
+        ));
+    }
+    let activator_principal_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active'",
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let activator_principal_id = activator_principal_id.ok_or_else(|| {
+        super::promotion_gates::gate_error(
+            "runtime_policy_activator_principal_required",
+            "Activation requires an active authenticated activator principal",
+            json!({}),
+        )
+    })?;
+    if activator_principal_id == proposer_principal_id
+        || activator_principal_id == verifier_principal_id
+        || activator_principal_id == reviewer_principal_id
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"runtime policy activator must be distinct from proposer, verifier, and reviewer"})),
+        ));
+    }
     let baseline = sqlx::query_as::<_, RuntimePolicyBaselineRow>(
         r#"SELECT id,version,policy FROM runtime_policy_versions
             WHERE company_id=$1 AND is_active=true

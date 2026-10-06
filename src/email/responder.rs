@@ -1,8 +1,10 @@
-//! Smart response generation.
+//! Template-based response generation (no LLM: fixed templates selected by
+//! keyword substring match).
 
 use super::{ConversationThread, Email};
 
-/// Response generator using local LLM
+/// Response generator that selects from a small set of hardcoded templates
+/// via substring matching. Does not call an LLM.
 pub struct ResponseGenerator {
     templates: Vec<ResponseTemplate>,
 }

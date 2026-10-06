@@ -120,10 +120,17 @@ async fn executor_mcp_connection() -> Result<Arc<HttpMcpConnection>, String> {
     )
     .await?;
     let protocol_version = executor_mcp_protocol_version();
-    let mut cache = executor_mcp_cache().lock().await;
-    if let Some(cached) = cache.as_ref() {
-        if cached.endpoint == endpoint && cached.protocol_version == protocol_version {
-            return Ok(Arc::clone(&cached.connection));
+    // Only the cache *read* happens under the lock. The handshake below can
+    // take up to EXECUTOR_HTTP_TIMEOUT_SECS; holding the mutex across that
+    // await would serialize every other concurrent caller (tool calls, the
+    // status probe, connector sync, for every company) behind one cold or
+    // slow connect.
+    {
+        let cache = executor_mcp_cache().lock().await;
+        if let Some(cached) = cache.as_ref() {
+            if cached.endpoint == endpoint && cached.protocol_version == protocol_version {
+                return Ok(Arc::clone(&cached.connection));
+            }
         }
     }
 
@@ -145,6 +152,16 @@ async fn executor_mcp_connection() -> Result<Arc<HttpMcpConnection>, String> {
     )
     .await
     .map_err(|error| format!("Executor MCP session initialization failed: {error}"))?;
+
+    let mut cache = executor_mcp_cache().lock().await;
+    // A concurrent caller may have installed a fresh connection for the same
+    // endpoint/protocol while this handshake was in flight; prefer that one
+    // over replacing it, so we don't thrash the cache under contention.
+    if let Some(cached) = cache.as_ref() {
+        if cached.endpoint == endpoint && cached.protocol_version == protocol_version {
+            return Ok(Arc::clone(&cached.connection));
+        }
+    }
     *cache = Some(CachedExecutorMcp {
         endpoint,
         protocol_version,

@@ -128,7 +128,11 @@ impl DKSSystem {
         );
 
         // 4. Natural decay
+        let pre_decay_size = self.population.size();
         self.population.decay();
+        // `decay()` only ever removes entities (never adds), so the size
+        // delta across the call is exactly the count that decayed this tick.
+        let decayed_entities = pre_decay_size.saturating_sub(self.population.size());
 
         // 5. Selection based on persistence
         let selected = self
@@ -138,7 +142,7 @@ impl DKSSystem {
         DKSTickResult {
             generation: self.generation,
             new_entities,
-            decayed_entities: 0, // Tracked internally
+            decayed_entities,
             selected_entities: selected,
             population_size: self.population.size(),
             total_energy: self.population.total_energy(),

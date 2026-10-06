@@ -68,15 +68,30 @@ impl SwarmCommunication {
     ) -> Vec<MessageEnvelope> {
         let mut messages = Vec::new();
 
-        // Get messages from queue
-        while let Some(msg) = self.message_queue.pop_front() {
-            if messages.len() >= limit {
-                self.message_queue.push_front(msg);
+        // Get messages from queue, scanning only as far as needed to collect
+        // `limit` matches so per-tick work stays bounded. A message addressed
+        // to a single agent is consumed once that agent has retrieved it, but
+        // Broadcast/Swarm messages are addressed to every agent, so a clone
+        // stays in the queue for the next recipient instead of being deleted
+        // on the first retrieval; messages that don't match this agent are
+        // requeued rather than dropped.
+        let mut requeue: VecDeque<MessageEnvelope> = VecDeque::new();
+        while messages.len() < limit {
+            let Some(msg) = self.message_queue.pop_front() else {
                 break;
+            };
+            if !msg.recipient_matches(agent_id) {
+                requeue.push_back(msg);
+                continue;
             }
-            if msg.recipient_matches(agent_id) {
-                messages.push(msg);
+            if matches!(msg.recipient, super::Target::Broadcast | super::Target::Swarm) {
+                requeue.push_back(msg.clone());
             }
+            messages.push(msg);
+        }
+        if !requeue.is_empty() {
+            requeue.append(&mut self.message_queue);
+            self.message_queue = requeue;
         }
 
         // Add field-based "messages"
@@ -159,6 +174,7 @@ impl SwarmCommunication {
         let cohesion_radius = 20.0;
 
         let mut neighbor_count = 0;
+        let mut cohesion_count = 0;
 
         for (other_id, other_pos) in &self.agent_positions {
             if *other_id == agent_id {
@@ -180,7 +196,9 @@ impl SwarmCommunication {
                 separation.z += diff.z * scale;
             }
 
-            // Alignment and cohesion
+            // "Alignment": a second, tighter position centroid (not headings
+            // or velocities, which this module does not track, so it is not
+            // flocking alignment in the classic sense).
             if distance < alignment_radius {
                 alignment.x += other_pos.x;
                 alignment.y += other_pos.y;
@@ -188,10 +206,13 @@ impl SwarmCommunication {
                 neighbor_count += 1;
             }
 
+            // Cohesion: wider position centroid, counted separately from the
+            // alignment neighborhood above since the two radii differ.
             if distance < cohesion_radius {
                 cohesion.x += other_pos.x;
                 cohesion.y += other_pos.y;
                 cohesion.z += other_pos.z;
+                cohesion_count += 1;
             }
         }
 
@@ -200,11 +221,13 @@ impl SwarmCommunication {
             alignment.x /= neighbor_count as f64;
             alignment.y /= neighbor_count as f64;
             alignment.z /= neighbor_count as f64;
+        }
 
+        if cohesion_count > 0 {
             // Average cohesion
-            cohesion.x /= neighbor_count as f64;
-            cohesion.y /= neighbor_count as f64;
-            cohesion.z /= neighbor_count as f64;
+            cohesion.x /= cohesion_count as f64;
+            cohesion.y /= cohesion_count as f64;
+            cohesion.z /= cohesion_count as f64;
 
             // Steer towards center
             cohesion.x -= position.x;
@@ -298,7 +321,9 @@ impl StigmergicField {
     pub fn value_at(&self, position: Position) -> f64 {
         let coord = position_to_grid(position);
 
-        // Bilinear interpolation from nearest grid points
+        // Inverse-distance weighting over the surrounding 3x3x3 grid cells
+        // (not bilinear/trilinear interpolation: weights are 1/(1+dist) from
+        // whichever occupied cells exist nearby, not fixed corner weights).
         let mut total = 0.0;
         let mut weight_sum = 0.0;
 
@@ -339,7 +364,10 @@ impl StigmergicField {
         *self.grid.entry(coord).or_insert(0.0) += strength;
     }
 
-    /// Apply decay and diffusion
+    /// Apply per-tick decay and prune negligible values.
+    ///
+    /// Diffusion is not implemented: `_diffusion_rate` is stored but never
+    /// read, so pheromone does not spread to neighboring cells here.
     pub fn decay(&mut self) {
         // Decay
         for value in self.grid.values_mut() {
@@ -391,10 +419,14 @@ impl FlockingForces {
 }
 
 fn position_to_grid(position: Position) -> GridCoord {
+    // `.floor()` before the cast: plain `as i64` truncates toward zero, which
+    // would make the cell at 0 span (-10, 10) (double width) and misplace
+    // negative coordinates (e.g. -15.0/10.0 == -1.5 truncates to -1 instead
+    // of the correct floor of -2).
     GridCoord {
-        x: (position.x / 10.0) as i64,
-        y: (position.y / 10.0) as i64,
-        z: (position.z / 10.0) as i64,
+        x: (position.x / 10.0).floor() as i64,
+        y: (position.y / 10.0).floor() as i64,
+        z: (position.z / 10.0).floor() as i64,
     }
 }
 

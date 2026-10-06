@@ -2136,7 +2136,7 @@ async fn get_skill_bank(
             let body_value = if include_body && emitted_body_bytes < max_body_bytes {
                 let remain = max_body_bytes.saturating_sub(emitted_body_bytes);
                 let body = if skill.body.len() > remain {
-                    skill.body.chars().take(remain).collect::<String>()
+                    crate::text_boundary::prefix(&skill.body, remain).to_string()
                 } else {
                     skill.body.clone()
                 };
@@ -3401,7 +3401,7 @@ async fn inferred_profile_row(
     .bind(company_id)
     .fetch_one(pool)
     .await
-    .unwrap_or(0);
+    .map_err(|e| db_err("inferred_profile_agents_total", &e))?;
     let size_tier = if agents_total <= 4 {
         "solo"
     } else if agents_total <= 30 {
@@ -3734,7 +3734,7 @@ async fn get_workflow_packs(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let profile = sqlx::query_as::<_, CompanyProfileRow>(
+    let profile = match sqlx::query_as::<_, CompanyProfileRow>(
         r#"SELECT company_id, industry, business_model, channel_mix, compliance_level, size_tier,
                   inferred, profile_source, metadata, created_at::text, updated_at::text
            FROM company_profiles
@@ -3744,7 +3744,10 @@ async fn get_workflow_packs(
     .fetch_optional(pool)
     .await
     .map_err(|e| db_err("get_workflow_packs_profile", &e))?
-    .unwrap_or(inferred_profile_row(pool, company_id).await?);
+    {
+        Some(p) => p,
+        None => inferred_profile_row(pool, company_id).await?,
+    };
     let model = profile.business_model.as_str();
     let size = profile.size_tier.as_str();
     let automation = match size {
@@ -4202,13 +4205,21 @@ async fn import_openapi_template(
         ));
     }
     let max_ops = body.max_operations.unwrap_or(24).clamp(1, 200);
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-        .map_err(|_| {
+    // SSRF guard: same policy as ingest_openapi_spec (openapi_connector.rs) --
+    // public internet only, then pin the client to the vetted address so DNS
+    // cannot be rebound between validation and dispatch.
+    super::openapi_connector::is_safe_url(spec_url).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": format!("spec_url blocked: {e}")})),
+        )
+    })?;
+    let client = super::openapi_connector::pinned_public_client(spec_url)
+        .await
+        .map_err(|e| {
             (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":"http client init failed"})),
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": format!("spec_url blocked: {e}")})),
             )
         })?;
     let resp = client.get(spec_url).send().await.map_err(|_| {
@@ -4217,6 +4228,15 @@ async fn import_openapi_template(
             Json(json!({"error":"failed to fetch OpenAPI spec"})),
         )
     })?;
+    if resp.status().is_redirection() {
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"error": format!(
+                "redirects are blocked by SSRF policy (HTTP {})",
+                resp.status().as_u16()
+            )})),
+        ));
+    }
     if !resp.status().is_success() {
         return Err((
             StatusCode::BAD_GATEWAY,
@@ -4649,7 +4669,7 @@ async fn get_operator_inbox(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let profile = sqlx::query_as::<_, CompanyProfileRow>(
+    let profile = match sqlx::query_as::<_, CompanyProfileRow>(
         r#"SELECT company_id, industry, business_model, channel_mix, compliance_level, size_tier,
                   inferred, profile_source, metadata, created_at::text, updated_at::text
            FROM company_profiles
@@ -4659,7 +4679,10 @@ async fn get_operator_inbox(
     .fetch_optional(pool)
     .await
     .map_err(|e| db_err("get_operator_inbox_profile", &e))?
-    .unwrap_or(inferred_profile_row(pool, company_id).await?);
+    {
+        Some(p) => p,
+        None => inferred_profile_row(pool, company_id).await?,
+    };
 
     let tasks = sqlx::query_as::<_, OperatorInboxTaskRow>(
         r#"SELECT id, title, state, priority, requires_human, status_reason, created_at::text

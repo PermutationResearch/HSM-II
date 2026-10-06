@@ -56,6 +56,9 @@ pub enum WebRunTransportError {
     ResponseTooLarge { limit_bytes: usize },
     /// The body was within bounds but was not a valid [`SearchResponse`].
     Decode { detail: String },
+    /// The configured endpoint failed basic vetting (bad scheme, no host, or
+    /// URL-embedded credentials) before any request was sent.
+    InvalidEndpoint { detail: String },
 }
 
 impl std::fmt::Display for WebRunTransportError {
@@ -82,6 +85,9 @@ impl std::fmt::Display for WebRunTransportError {
                 )
             }
             Self::Decode { detail } => write!(f, "web.run response was not decodable: {detail}"),
+            Self::InvalidEndpoint { detail } => {
+                write!(f, "web.run endpoint failed vetting: {detail}")
+            }
         }
     }
 }
@@ -112,6 +118,10 @@ impl WebRunClient {
             client: reqwest::Client::builder()
                 .timeout(ATTEMPT_DEADLINE)
                 .user_agent(USER_AGENT)
+                // Sibling outbound clients (crate::tools::security) never follow
+                // redirects; a 30x here could otherwise retarget the request to an
+                // unvetted host.
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("static web.run client configuration is valid"),
         }
@@ -124,6 +134,17 @@ impl WebRunClient {
         &self,
         request: &SearchRequest<'_>,
     ) -> Result<SearchResponse, WebRunTransportError> {
+        // Basic vetting (scheme, host present, no URL-embedded credentials) before
+        // any request is sent. The endpoint is process-configured (operator env
+        // var), so `TrustedInfrastructure` — same profile the local Executor
+        // client uses — intentionally allows loopback rather than treating it as
+        // public-internet/SSRF-untrusted input.
+        if let Err(detail) = crate::tools::security::validate_endpoint(
+            &self.endpoint,
+            &crate::tools::security::OutboundTrustProfile::TrustedInfrastructure,
+        ) {
+            return Err(WebRunTransportError::InvalidEndpoint { detail });
+        }
         let mut last_transport_detail = String::new();
         for attempt in 1..=MAX_ATTEMPTS {
             let response = match self

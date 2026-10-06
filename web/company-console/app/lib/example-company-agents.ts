@@ -1,7 +1,7 @@
 /**
  * Reference workforce presets aligned with:
  * - **Paperclip** — onboarding `owner_role` values in `template_defaults` (Company OS) + common roster ids
- * - **Hermes** — personal/A2A tool bridge (`adapter_type: hermes`) per `src/personal` + `hsm_a2a_adapter`
+ * - **Hermes** — personal tool bridge (`adapter_type: hermes`) per `src/personal`
  * - **SOP demos** — `owner_persona` / checkout names referenced in `sop-examples*.ts`
  */
 
@@ -121,7 +121,7 @@ export const EXAMPLE_WORKFORCE_AGENT_PRESETS: readonly ExampleWorkforceAgentPres
     source: "paperclip",
     capabilities: "Front-line requests, routing",
   },
-  // --- Hermes bridge workers (tool/MCP execution via Hermes CLI — see `hsm_a2a_adapter`)
+  // --- Hermes bridge workers (tool/MCP execution via the configured personal-agent bridge)
   {
     name: "hermes_tools_runner",
     role: "worker",
@@ -143,16 +143,6 @@ export const EXAMPLE_WORKFORCE_AGENT_PRESETS: readonly ExampleWorkforceAgentPres
     briefing:
       "Hermes-style grounded context: repo MEMORY.md, USER.md, AGENTS.md excerpts may augment system prompts.",
     adapter_config: { context: "hermes_memory_files" },
-  },
-  {
-    name: "hermes_a2a_sidecar",
-    role: "worker",
-    title: "A2A JSON-RPC worker (Hermes)",
-    source: "hermes",
-    adapter_type: "hermes",
-    capabilities: "JSON-RPC A2A task execution sidecar",
-    briefing: "Pair with `hsm_a2a_adapter` + `hermes_bin` for remote agent turns.",
-    adapter_config: { transport: "a2a_jsonrpc" },
   },
   // --- SOP reference personas (sop-examples.ts + sop-examples-departmental.ts)
   {

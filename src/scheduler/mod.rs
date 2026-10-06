@@ -15,9 +15,6 @@ use tracing::{info, warn};
 
 #[cfg(feature = "email-imap")]
 pub mod gardening;
-pub mod worker;
-
-pub use worker::JobWorker;
 
 /// Job types supported by the scheduler
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]

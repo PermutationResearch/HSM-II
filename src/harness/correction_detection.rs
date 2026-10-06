@@ -102,7 +102,7 @@ pub fn detect_correction(message: &str) -> Option<DetectedCorrection> {
 
 fn classify_correction(pattern: &str, context: &str) -> CorrectionType {
     match pattern {
-        "that's wrong" | "that is wrong" | "that's incorrect" | "that is incorrect" => {
+        "that's wrong" | "that is wrong" | "that's incorrect" | "that is incorrect" | "no, " => {
             CorrectionType::ResultWrong
         }
         "actually," | "actually " | "the correct" | "the right" => {
@@ -110,8 +110,13 @@ fn classify_correction(pattern: &str, context: &str) -> CorrectionType {
         }
         "filter by"
         | "filter on"
+        | "use the"
         | "the field is"
         | "the column is"
+        | "it's actually"
+        | "it is actually"
+        | "the experiment gate"
+        | "the experiment name"
         | "you need to filter"
         | "the filter should be" => CorrectionType::FilterCorrected,
         "i meant" | "i mean" | "to clarify" | "to be clear" | "just to be clear" => {
@@ -121,7 +126,10 @@ fn classify_correction(pattern: &str, context: &str) -> CorrectionType {
             CorrectionType::ApproachNegated
         }
         _ => {
-            if context.contains("instead of") || context.contains("you should") {
+            if context.contains("instead of")
+                || context.contains("you should")
+                || context.contains("you need to")
+            {
                 CorrectionType::ApproachCorrected
             } else {
                 CorrectionType::ContextProvided

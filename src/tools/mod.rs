@@ -683,7 +683,10 @@ fn canonical_tool_permissions(tool_name: &str, effect: &str) -> Vec<&'static str
             | "skill_md_read"
             | "skill_resource_read"
             | "worktree_swarm_plan"
-            | "edit_preview_create" => {
+            | "edit_preview_create"
+            | "read_operations"
+            | "list_tickets"
+            | "skills_list" => {
                 vec!["filesystem:read"]
             }
             "present" => vec!["filesystem:read"],

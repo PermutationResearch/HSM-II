@@ -549,6 +549,84 @@ pub fn looks_like_actionable_work_turn(text: &str) -> bool {
     ACTION_VERB.is_match(trimmed) && WORK_OBJECT.is_match(trimmed)
 }
 
+// ── isReceiptOnlyNoToolReport ────────────────────────────────────────────────
+
+pattern!(
+    RECEIPT_ONLY_USE,
+    r"(?-u:\b)(?:use|using)\s+only\s+(?:this\s+)?(?:new\s+authoritative\s+|exact\s+|tool\s+|ci\s+)?receipt(?-u:\b)"
+);
+pattern!(
+    RECEIPT_ONLY_FROM,
+    r"(?-u:\b)from\s+(?:this\s+)?(?:exact\s+)?(?:ci\s+)?receipt\s+only(?-u:\b)"
+);
+pattern!(
+    NO_TOOLS_DO_NOT,
+    r"(?-u:\b)do\s+not\s+(?:run|use|call)\s+(?:any\s+)?tools?(?-u:\b)"
+);
+pattern!(
+    NO_TOOLS_WITHOUT,
+    r"(?-u:\b)without\s+(?:running|using|calling)\s+(?:any\s+)?tools?(?-u:\b)"
+);
+
+/// True only when the operator explicitly constrains the turn to a supplied
+/// receipt and explicitly forbids tool use. Paths and command text inside the
+/// receipt are evidence to discuss, not instructions to execute. Ported from
+/// `web/company-console/app/lib/receipt-only-routing.mjs`.
+pub fn is_receipt_only_no_tool_report(text: &str) -> bool {
+    let normalized = text.trim().to_lowercase();
+    if normalized.is_empty() || !normalized.contains("receipt") {
+        return false;
+    }
+    let receipt_only =
+        RECEIPT_ONLY_USE.is_match(&normalized) || RECEIPT_ONLY_FROM.is_match(&normalized);
+    let no_tools = NO_TOOLS_DO_NOT.is_match(&normalized) || NO_TOOLS_WITHOUT.is_match(&normalized);
+    receipt_only && no_tools
+}
+
+// ── looksLikeCompanyEmailOperationalIntent ───────────────────────────────────
+
+pattern!(
+    EMAIL_NOUN,
+    r"(?i)(?-u:\b)(email|e-mail|mail|mailbox|inbox|outlook|office\s*365|microsoft\s*365|message|thread)(?-u:\b)"
+);
+pattern!(
+    EMAIL_ACTION,
+    r"(?i)(?-u:\b)(find|search|locate|read|open|show|check|review|summari[sz]e|triage|draft|write|prepare|reply|respond|answer|send|forward|archive|delete|move|label)(?-u:\b)"
+);
+pattern!(
+    EMAIL_CONNECTOR_SETUP,
+    r"(?i)(?-u:\b)(connect|configure|set\s*up|setup|sign\s*in|log\s*in|authenticate|install|enable|integrate)(?-u:\b)"
+);
+pattern!(
+    EMAIL_CAPABILITY_ONLY,
+    r"(?i)^(?:how|what|why|can|could|does|do|is|are)(?-u:\b).{0,240}(?-u:\b)(company\s+os|email|mail|outlook)(?-u:\b)"
+);
+pattern!(
+    EMAIL_WHAT_WHICH,
+    r"(?i)(?-u:\b)(?:what|which)(?-u:\b).{0,100}(?-u:\b)(?:email|message|thread)(?-u:\b)"
+);
+pattern!(LEADING_TOKEN, r"^\S+\s+");
+
+/// Operational email turns require live provider evidence, not chat-only
+/// recall from training data. Ported from
+/// `web/company-console/app/lib/company-email-turn-policy.mjs`.
+pub fn looks_like_company_email_operational_intent(text: &str) -> bool {
+    let candidate = text.trim();
+    if candidate.is_empty() || !EMAIL_NOUN.is_match(candidate) {
+        return false;
+    }
+    if EMAIL_CONNECTOR_SETUP.is_match(candidate) {
+        return false;
+    }
+    if EMAIL_CAPABILITY_ONLY.is_match(candidate) {
+        let rest = LEADING_TOKEN.replace(candidate, "");
+        if !EMAIL_ACTION.is_match(&rest) {
+            return false;
+        }
+    }
+    EMAIL_ACTION.is_match(candidate) || EMAIL_WHAT_WHICH.is_match(candidate)
+}
+
 // ── Turn signals ─────────────────────────────────────────────────────────────
 
 /// The predicate verdicts the lane cascade consumes. A pure function of the
@@ -565,12 +643,19 @@ pub struct TurnSignals {
 }
 
 /// A pure-answer request suppresses every work signal: "explain recursion"
-/// must not dispatch a worker just because "explain" is question-shaped.
+/// must not dispatch a worker just because "explain" is question-shaped. A
+/// receipt-only, no-tools report is folded into the pure-answer gate (and
+/// additionally suppresses `quick_tool`) so a "use only this receipt, do not
+/// run tools" turn is answered from the receipt rather than dispatched.
 pub fn build_turn_signals(text: &str) -> TurnSignals {
-    let pure_answer = looks_like_pure_answer_request(text);
+    let receipt_only_no_tool = is_receipt_only_no_tool_report(text);
+    let pure_answer = receipt_only_no_tool || looks_like_pure_answer_request(text);
+    let quick_tool = !receipt_only_no_tool && looks_like_quick_tool_intent(text);
     let execution =
         !pure_answer && (looks_like_execution_intent(text) || looks_like_coding_tool_intent(text));
-    let actionable = !pure_answer && looks_like_actionable_work_turn(text);
+    let actionable = !pure_answer
+        && (looks_like_actionable_work_turn(text)
+            || looks_like_company_email_operational_intent(text));
     let repo_or_tech = !pure_answer
         && (looks_like_repo_info_question(text)
             || looks_like_technical_question(text)
@@ -583,7 +668,7 @@ pub fn build_turn_signals(text: &str) -> TurnSignals {
             && !execution
             && !actionable,
         execution,
-        quick_tool: looks_like_quick_tool_intent(text),
+        quick_tool,
         actionable,
         repo_or_tech,
         coding: !pure_answer && looks_like_coding_tool_intent(text),
@@ -673,12 +758,17 @@ fn map_intent(lane: TurnLane, signals: &TurnSignals) -> OperatorIntent {
 
 /// Conservative lane selection from precomputed signals. No model calls.
 ///
-/// Branch order is the policy. Two branches in the original cascade —
-/// `worker_first_actionable` and `no_chat_backend_actionable` — are
-/// unreachable, because the `repo_or_tech || actionable` branch above them
-/// consumes every actionable turn first. They are kept here so this is a
-/// behaviour-preserving port rather than a silent policy change; the test
-/// `unreachable_cascade_branches_stay_unreachable` pins that reading.
+/// Branch order is the policy. Three branches in the original cascade are
+/// unreachable. `actionable_coding_work` requires `signals.coding`, but
+/// `coding` and the second disjunct of `execution` gate on the same
+/// `looks_like_coding_tool_intent` predicate, so `coding` true always makes
+/// `execution` true too, and the `signals.execution || ...` branch above
+/// always matches first. `worker_first_actionable` and
+/// `no_chat_backend_actionable` both require `signals.actionable`, which the
+/// `repo_or_tech || actionable` branch above them consumes first. They are
+/// kept here so this is a behaviour-preserving port rather than a silent
+/// policy change; the test `unreachable_cascade_branches_stay_unreachable`
+/// pins that reading.
 pub fn plan_operator_turn(signals: &TurnSignals, inputs: PlanInputs<'_>) -> TurnRoute {
     let (lane, reason) = if inputs.force_worker_dispatch_env || inputs.force_worker_dispatch {
         (
@@ -774,6 +864,10 @@ mod parity_tests {
             "looksLikeRepoInfoQuestion" => looks_like_repo_info_question(text),
             "looksLikeTechnicalQuestion" => looks_like_technical_question(text),
             "looksLikeActionableWorkTurn" => looks_like_actionable_work_turn(text),
+            "isReceiptOnlyNoToolReport" => is_receipt_only_no_tool_report(text),
+            "looksLikeCompanyEmailOperationalIntent" => {
+                looks_like_company_email_operational_intent(text)
+            }
             other => panic!("fixture names a predicate this module does not implement: {other}"),
         }
     }
@@ -986,10 +1080,13 @@ mod parity_tests {
         );
     }
 
-    /// Branch order makes two cascade arms dead: `repo_or_tech || actionable`
-    /// consumes every actionable turn before either can be reached. Ported
-    /// as-is so behaviour is preserved, and pinned here so the next person
-    /// deletes them deliberately rather than discovering it by accident.
+    /// Branch order makes three cascade arms dead: `execution` (which `coding`
+    /// always implies, since both gate on `looks_like_coding_tool_intent`)
+    /// consumes `actionable_coding_work` first, and `repo_or_tech ||
+    /// actionable` consumes the other two before either can be reached.
+    /// Ported as-is so behaviour is preserved, and pinned here so the next
+    /// person deletes them deliberately rather than discovering it by
+    /// accident.
     #[test]
     fn unreachable_cascade_branches_stay_unreachable() {
         let fixture: Value = serde_json::from_str(FIXTURE).expect("parity fixture parses");
@@ -999,7 +1096,11 @@ mod parity_tests {
             .iter()
             .filter_map(|case| case["reason"].as_str())
             .collect();
-        for dead in ["worker_first_actionable", "no_chat_backend_actionable"] {
+        for dead in [
+            "actionable_coding_work",
+            "worker_first_actionable",
+            "no_chat_backend_actionable",
+        ] {
             assert!(
                 !reached.contains(&dead),
                 "{dead} became reachable — the cascade changed shape; re-derive the ordering"

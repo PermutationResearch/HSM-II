@@ -35,6 +35,12 @@ pub struct ArgumentCache {
     ttl_secs: u64,
     /// Maximum number of entries to keep in cache
     max_entries: usize,
+    /// Cache hit counter, backing `stats()`.
+    hits: Arc<std::sync::atomic::AtomicUsize>,
+    /// Cache miss counter, backing `stats()`.
+    misses: Arc<std::sync::atomic::AtomicUsize>,
+    /// Capacity-eviction counter, backing `stats()`.
+    evictions: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +67,9 @@ impl ArgumentCache {
             entries: Arc::new(Mutex::new(HashMap::new())),
             ttl_secs,
             max_entries,
+            hits: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            misses: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            evictions: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
 
@@ -86,6 +95,8 @@ impl ArgumentCache {
 
     /// Get cached argument if available and not expired
     pub fn get(&self, agent_role: Role, proposal_id: &str, phase: &str) -> Option<LLMArgument> {
+        use std::sync::atomic::Ordering;
+
         let key = Self::make_key(agent_role, proposal_id, phase, None);
         let mut entries = self.entries.lock().ok()?;
 
@@ -94,14 +105,18 @@ impl ArgumentCache {
             let elapsed = cached.created_at.elapsed().as_secs();
             if elapsed > self.ttl_secs {
                 entries.remove(&key);
+                self.misses.fetch_add(1, Ordering::Relaxed);
+                self.evictions.fetch_add(1, Ordering::Relaxed);
                 return None;
             }
 
             // Update access count
             cached.access_count += 1;
+            self.hits.fetch_add(1, Ordering::Relaxed);
             return Some(cached.argument.clone());
         }
 
+        self.misses.fetch_add(1, Ordering::Relaxed);
         None
     }
 
@@ -110,17 +125,27 @@ impl ArgumentCache {
         let key = Self::make_key(agent_role, proposal_id, phase, None);
         let mut entries = self.entries.lock().unwrap();
 
-        // Evict oldest entries if at capacity (simple LRU via access count)
+        // Evict least-accessed entries if at capacity (simple LRU via access count).
+        // Sorting by access_count (rather than min_by_key, which can only ever
+        // identify a single candidate) lets this evict up to 10% of the cache
+        // per insert, as intended.
         if entries.len() >= self.max_entries {
-            let to_evict: Vec<String> = entries
+            let evict_count = (self.max_entries / 10).max(1);
+            let mut candidates: Vec<(String, usize)> = entries
                 .iter()
-                .min_by_key(|(_, v)| v.access_count)
-                .map(|(k, _)| k.clone())
-                .into_iter()
+                .map(|(k, v)| (k.clone(), v.access_count))
                 .collect();
+            candidates.sort_by_key(|(_, access_count)| *access_count);
 
-            for key in to_evict.iter().take(self.max_entries / 10) {
-                entries.remove(key);
+            let mut evicted = 0usize;
+            for (key, _) in candidates.into_iter().take(evict_count) {
+                if entries.remove(&key).is_some() {
+                    evicted += 1;
+                }
+            }
+            if evicted > 0 {
+                self.evictions
+                    .fetch_add(evicted, std::sync::atomic::Ordering::Relaxed);
             }
         }
 
@@ -136,12 +161,14 @@ impl ArgumentCache {
 
     /// Get cache statistics
     pub fn stats(&self) -> CacheStats {
+        use std::sync::atomic::Ordering;
         let entries = self.entries.lock().unwrap();
         CacheStats {
-            hits: 0, // Would need atomic counters for accurate tracking
-            misses: 0,
-            evictions: 0,
+            hits: self.hits.load(Ordering::Relaxed),
+            misses: self.misses.load(Ordering::Relaxed),
+            evictions: self.evictions.load(Ordering::Relaxed),
             total_entries: entries.len(),
+            // Per-hit latency isn't tracked; get() doesn't take a latency arg.
             avg_hit_latency_ms: 0.0,
         }
     }
@@ -253,8 +280,6 @@ pub struct LLMDebateCouncil {
     status: CouncilStatus,
     /// Cache for debate arguments to reduce LLM calls
     argument_cache: ArgumentCache,
-    /// Cache hit/miss statistics
-    cache_stats: CacheStats,
 }
 
 /// A round in the LLM debate
@@ -288,7 +313,6 @@ impl LLMDebateCouncil {
             rounds: Vec::new(),
             status: CouncilStatus::NotStarted,
             argument_cache: ArgumentCache::default(),
-            cache_stats: CacheStats::default(),
         }
     }
 
@@ -306,13 +330,12 @@ impl LLMDebateCouncil {
             rounds: Vec::new(),
             status: CouncilStatus::NotStarted,
             argument_cache: cache,
-            cache_stats: CacheStats::default(),
         }
     }
 
-    /// Get cache statistics
-    pub fn cache_stats(&self) -> &CacheStats {
-        &self.cache_stats
+    /// Get cache statistics, live from the argument cache.
+    pub fn cache_stats(&self) -> CacheStats {
+        self.argument_cache.stats()
     }
 
     pub fn status(&self) -> CouncilStatus {
@@ -502,7 +525,7 @@ impl LLMDebateCouncil {
         let target_hash = format!(
             "{:?}:{}",
             target.stance,
-            &target.content[..target.content.len().min(50)]
+            crate::text_boundary::prefix(&target.content, 50)
         );
         if let Some(cached) = self.argument_cache.get(
             member.role,
@@ -526,6 +549,7 @@ impl LLMDebateCouncil {
              3. Additional risks or benefits they missed\n\
              4. Reuse or challenge concrete trace/directive/policy IDs when possible\n\n\
              Respond with:\n\
+             STANCE: [in_favor|against|neutral|cautiously_supportive|exploratory]\n\
              ARGUMENT: [Your concise rebuttal, 2-3 sentences]\n\
              EVIDENCE_IDS: [trace-1, directive:task-key]\n\n\
              Be respectful but critical.",
@@ -541,11 +565,21 @@ impl LLMDebateCouncil {
 
         let response = self.call_llm(&prompt).await?;
 
-        // Rebuttals are typically against the target's position
-        let stance = match target.stance {
-            Stance::For => Stance::Cautious,
-            Stance::Against => Stance::Curious,
-            _ => Stance::Against,
+        // Prefer the stance the LLM actually states for its own rebuttal so the
+        // recorded Stance can't contradict the generated argument text; only
+        // fall back to a target-based heuristic if the LLM omitted a STANCE line.
+        let (parsed_stance, content, _key_points) = self.parse_argument_response(&response);
+        let stance_is_explicit = response
+            .lines()
+            .any(|line| line.trim_start().to_ascii_uppercase().starts_with("STANCE:"));
+        let stance = if stance_is_explicit {
+            parsed_stance
+        } else {
+            match target.stance {
+                Stance::For => Stance::Cautious,
+                Stance::Against => Stance::Curious,
+                _ => Stance::Against,
+            }
         };
 
         let generation_time = start.elapsed().as_millis() as u64;
@@ -555,7 +589,7 @@ impl LLMDebateCouncil {
             agent_id: member.agent_id,
             role: member.role,
             stance,
-            content: self.extract_argument_text(&response),
+            content,
             confidence: 0.75,
             key_points: vec![],
             evidence,
@@ -738,8 +772,11 @@ impl LLMDebateCouncil {
 
         for line in response.lines() {
             let line = line.trim();
-            if line.starts_with("STANCE:") {
-                let stance_str = line.trim_start_matches("STANCE:").trim().to_lowercase();
+            if line.to_ascii_uppercase().starts_with("STANCE:") {
+                let stance_str = line
+                    .split_once(':')
+                    .map(|(_, value)| value.trim().to_lowercase())
+                    .unwrap_or_default();
                 stance = match stance_str.as_str() {
                     s if s.contains("favor") => Stance::For,
                     s if s.contains("against") => Stance::Against,
@@ -940,16 +977,6 @@ impl LLMDebateCouncil {
             .map(|item| item.id.clone())
             .collect::<Vec<_>>()
             .join(", ")
-    }
-
-    fn extract_argument_text(&self, response: &str) -> String {
-        for line in response.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("ARGUMENT:") {
-                return trimmed.trim_start_matches("ARGUMENT:").trim().to_string();
-            }
-        }
-        response.trim().to_string()
     }
 
     fn collect_decision_metadata(&self, proposal: &Proposal) -> CouncilDecisionMetadata {
