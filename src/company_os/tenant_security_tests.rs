@@ -809,3 +809,48 @@ async fn rust_space_inventory_is_reserved_to_human_owners_and_admins(pool: PgPoo
     .await
     .expect("the platform operator passes");
 }
+
+/// Review R9 (fixed in 565e6687 without a test): llm-context is addressed by
+/// task id only, so it must bind the read to the task's company. The fix used
+/// the agent-only read boundary, which also refused the company's own members
+/// whose Console task rail and AgentChat read it under a human session.
+#[sqlx::test(migrations = "./migrations")]
+async fn task_llm_context_is_bound_to_the_tasks_company_and_open_to_its_members(pool: PgPool) {
+    let _env = TransportEnv::pin().await;
+    let alpha = company_with_owner(&pool, "llm-alpha").await;
+    let beta = company_with_owner(&pool, "llm-beta").await;
+    let task_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'alpha private task',1) RETURNING id",
+    )
+    .bind(alpha.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let uri = format!("/api/company/tasks/{task_id}/llm-context");
+
+    let (status, body) = send(&pool, request(Method::GET, &uri, None, None, None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "bare bearer: {body}");
+    for bound in [None, Some(beta.id)] {
+        let (status, body) = send(
+            &pool,
+            request(Method::GET, &uri, Some(&beta.owner_token), bound, None),
+        )
+        .await;
+        assert!(
+            matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
+            "another company's principal (bound {bound:?}): {status} {body}"
+        );
+        assert!(!body.to_string().contains("alpha private task"));
+    }
+
+    let (status, body) = send(
+        &pool,
+        request(Method::GET, &uri, Some(&alpha.owner_token), Some(alpha.id), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the company's agent principal: {body}");
+    let member = human_membership_token(&pool, alpha.id, "member").await;
+    let (status, body) =
+        send(&pool, request(Method::GET, &uri, Some(&member), Some(alpha.id), None)).await;
+    assert_eq!(status, StatusCode::OK, "a device-authorized member: {body}");
+}
