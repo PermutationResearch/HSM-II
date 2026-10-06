@@ -71,16 +71,47 @@ local function companyos_argv(arguments: { string }): { string }?
 	return argv
 end
 
-local function beads_command(): { string }
+-- `br` candidates in order. HSM_COMPANY_OS_BR is an explicit choice and has no
+-- fallback. Otherwise try `br` on the daemon's PATH, then ~/.local/bin/br: a
+-- GUI-launched Tern daemon often lacks that directory on PATH. window.luau
+-- resolves the same order for the palette tabs; keep the two in step.
+local function beads_candidates(): { string }
 	local configured = tern.getenv("HSM_COMPANY_OS_BR")
 	if configured ~= nil and configured ~= "" then
 		return { configured }
 	end
+	local candidates = { "br" }
 	local home = tern.getenv("HOME")
 	if home ~= nil and home ~= "" then
-		return { home .. "/.local/bin/br" }
+		table.insert(candidates, home .. "/.local/bin/br")
 	end
-	return { "br" }
+	return candidates
+end
+
+-- Starts `br <args>` with the first candidate that spawns; `done` runs later
+-- with its result. Returns nil on success, else why nothing could start.
+local function run_br(args: { string }, options: ProcessOptions, done: (ProcessResult) -> ()): string?
+	local last = "no Beads CLI candidate"
+	for _, candidate in ipairs(beads_candidates()) do
+		if string.find(candidate, "/", 1, true) == nil or tern.fs.exists(candidate) then
+			local argv: { string } = { candidate }
+			for _, argument in ipairs(args) do
+				table.insert(argv, argument)
+			end
+			local ok, failure = pcall(function()
+				tern.process.run(argv, options, function(result: ProcessResult)
+					done(result)
+				end)
+			end)
+			if ok then
+				return nil
+			end
+			last = candidate .. ": " .. tostring(failure)
+		else
+			last = candidate .. " does not exist"
+		end
+	end
+	return last
 end
 
 local function new_beads_state(): BeadsState
@@ -131,6 +162,27 @@ local function error_message(result: ProcessResult, label: string): string
 	return label .. " exited with code " .. tostring(result.status) .. "."
 end
 
+local function parse_ready_items(stdout: string): { BeadsIssue }?
+	local list_ok, issues = pcall(tern.json.decode, trim(stdout))
+	if not list_ok or type(issues) ~= "table" then
+		return nil
+	end
+	local items: { BeadsIssue } = {}
+	for _, issue in ipairs(issues) do
+		if type(issue) == "table" and type(issue.id) == "string" and type(issue.title) == "string" then
+			local priority = if type(issue.priority) == "number" then issue.priority else 4
+			local assignee = if type(issue.assignee) == "string" then issue.assignee else nil
+			table.insert(items, {
+				id = issue.id,
+				title = issue.title,
+				priority = priority,
+				assignee = assignee,
+			})
+		end
+	end
+	return items
+end
+
 local function refresh_beads(state: ReadinessState, cx: BlockCx, mounted: boolean)
 	local beads = ensure_beads_state(state)
 	beads.attempt += 1
@@ -149,86 +201,77 @@ local function refresh_beads(state: ReadinessState, cx: BlockCx, mounted: boolea
 		return
 	end
 
-	local br = beads_command()
-	local stats_argv = { br[1], "stats", "--no-activity", "--json" }
 	local options: ProcessOptions = { timeout_ms = 10000, cwd = cwd, env = { RUST_LOG = "error" } }
-	local ok, failure = pcall(function()
-		tern.process.run(stats_argv, options, function(stats_result: ProcessResult)
-			if attempt ~= beads.attempt then
-				return
-			end
-			if stats_result.status ~= 0 then
-				fail_beads(state, cx, attempt, error_message(stats_result, "Beads summary"), true)
-				return
-			end
 
-			local decoded_ok, stats = pcall(tern.json.decode, trim(stats_result.stdout))
-			if not decoded_ok or type(stats) ~= "table" or type(stats.summary) ~= "table" then
-				fail_beads(state, cx, attempt, "Beads returned an unreadable summary.", true)
-				return
-			end
-			local summary = stats.summary
-			local open = summary.open_issues
-			local ready = summary.ready_issues
-			local in_progress = summary.in_progress_issues
-			local blocked = summary.blocked_issues
-			local deferred = summary.deferred_issues
-			if type(open) ~= "number" or type(ready) ~= "number" or type(in_progress) ~= "number"
-				or type(blocked) ~= "number" or type(deferred) ~= "number" then
-				fail_beads(state, cx, attempt, "Beads summary is missing work queue counts.", true)
-				return
-			end
-			beads.counts = {
-				open = open,
-				ready = ready,
-				in_progress = in_progress,
-				blocked = blocked,
-				deferred = deferred,
-			}
-			beads.message = "Loading ready work…"
-			cx:render()
+	local function on_ready(ready_result: ProcessResult)
+		if attempt ~= beads.attempt then
+			return
+		end
+		if ready_result.status ~= 0 then
+			fail_beads(state, cx, attempt, error_message(ready_result, "Ready Beads list"), true)
+			return
+		end
+		local items = parse_ready_items(ready_result.stdout)
+		if items == nil then
+			fail_beads(state, cx, attempt, "Beads returned an unreadable ready list.", true)
+			return
+		end
+		beads.items = items
+		beads.phase = "ready"
+		beads.message = "Read-only Beads snapshot loaded."
+		cx:render()
+	end
 
-			local ready_argv = { br[1], "ready", "--limit", "5", "--json" }
-			local ready_ok, ready_failure = pcall(function()
-				tern.process.run(ready_argv, options, function(ready_result: ProcessResult)
-					if attempt ~= beads.attempt then
-						return
-					end
-					if ready_result.status ~= 0 then
-						fail_beads(state, cx, attempt, error_message(ready_result, "Ready Beads list"), true)
-						return
-					end
-					local list_ok, issues = pcall(tern.json.decode, trim(ready_result.stdout))
-					if not list_ok or type(issues) ~= "table" then
-						fail_beads(state, cx, attempt, "Beads returned an unreadable ready list.", true)
-						return
-					end
-					local items: { BeadsIssue } = {}
-					for _, issue in ipairs(issues) do
-						if type(issue) == "table" and type(issue.id) == "string" and type(issue.title) == "string" then
-							local priority = if type(issue.priority) == "number" then issue.priority else 4
-							local assignee = if type(issue.assignee) == "string" then issue.assignee else nil
-							table.insert(items, {
-								id = issue.id,
-								title = issue.title,
-								priority = priority,
-								assignee = assignee,
-							})
-						end
-					end
-					beads.items = items
-					beads.phase = "ready"
-					beads.message = "Read-only Beads snapshot loaded."
-					cx:render()
-				end)
-			end)
-			if not ready_ok then
-				fail_beads(state, cx, attempt, "Could not list ready Beads: " .. tostring(ready_failure), true)
-			end
-		end)
-	end)
-	if not ok then
-		fail_beads(state, cx, attempt, "Could not run Beads: " .. tostring(failure), mounted)
+	local function on_stats(stats_result: ProcessResult)
+		if attempt ~= beads.attempt then
+			return
+		end
+		if stats_result.status ~= 0 then
+			fail_beads(state, cx, attempt, error_message(stats_result, "Beads summary"), true)
+			return
+		end
+
+		local decoded_ok, stats = pcall(tern.json.decode, trim(stats_result.stdout))
+		if not decoded_ok or type(stats) ~= "table" or type(stats.summary) ~= "table" then
+			fail_beads(state, cx, attempt, "Beads returned an unreadable summary.", true)
+			return
+		end
+		local summary = stats.summary
+		local open = summary.open_issues
+		local ready = summary.ready_issues
+		local in_progress = summary.in_progress_issues
+		local blocked = summary.blocked_issues
+		local deferred = summary.deferred_issues
+		if type(open) ~= "number" or type(ready) ~= "number" or type(in_progress) ~= "number"
+			or type(blocked) ~= "number" or type(deferred) ~= "number" then
+			fail_beads(state, cx, attempt, "Beads summary is missing work queue counts.", true)
+			return
+		end
+		beads.counts = {
+			open = open,
+			ready = ready,
+			in_progress = in_progress,
+			blocked = blocked,
+			deferred = deferred,
+		}
+		beads.message = "Loading ready work…"
+		cx:render()
+
+		local ready_failure = run_br({ "ready", "--limit", "5", "--json" }, options, on_ready)
+		if ready_failure ~= nil then
+			fail_beads(state, cx, attempt, "Could not list ready Beads: " .. ready_failure, true)
+		end
+	end
+
+	local failure = run_br({ "stats", "--no-activity", "--json" }, options, on_stats)
+	if failure ~= nil then
+		fail_beads(
+			state,
+			cx,
+			attempt,
+			"Beads CLI (br) could not start (" .. failure .. "). Put br on PATH, install it at ~/.local/bin/br, or set HSM_COMPANY_OS_BR.",
+			mounted
+		)
 	end
 end
 
@@ -378,6 +421,52 @@ local function refresh_phase(state: ReadinessState): "checking" | "ready" | "err
 	end
 	return "ready"
 end
+
+-- Status line poller. Tern disables any hook that overruns its wall-clock
+-- budget until the next reload, and the window half's budget is 50 ms against
+-- 2 s here, so the process spawn lives in this half. It publishes only the
+-- phase under STATUS_KEY in `tern.kv`; window.luau copies it into the status
+-- formatter's cache from a cheap timer. Keep STATUS_KEY in step with it.
+local STATUS_KEY = "status_phase"
+local STATUS_POLL_MS = 60000
+local STATUS_TIMEOUT_MS = 15000
+
+local published_status: string? = nil
+
+local function publish_status(phase: string)
+	if published_status == phase then
+		return
+	end
+	-- `tern.kv.set` raises on a write failure; the next poll retries.
+	if pcall(tern.kv.set, STATUS_KEY, phase) then
+		published_status = phase
+	end
+end
+
+-- The timer re-arms before it works, so a failure cannot end the chain, and a
+-- check slower than the interval cannot overlap the next one (the timeout is
+-- shorter than the interval).
+local function poll_status()
+	tern.timer(STATUS_POLL_MS, poll_status)
+	local argv = companyos_argv({ "status" })
+	if argv == nil then
+		publish_status("error")
+		return
+	end
+	local ok = pcall(function()
+		tern.process.run(argv, { timeout_ms = STATUS_TIMEOUT_MS }, function(result: ProcessResult)
+			local ready = result.status == 0
+				and string.match(trim(result.stdout), "^company%-os:%s*https?://%S+") ~= nil
+			publish_status(if ready then "ready" else "error")
+		end)
+	end)
+	if not ok then
+		publish_status("error")
+	end
+end
+
+-- Load stays O(1): the first check runs from a zero-delay timer, not here.
+tern.timer(0, poll_status)
 
 tern.block.define("readiness", {
 	init = function(cx: BlockCx, _args: { string }, _saved: any): ReadinessState

@@ -7,19 +7,20 @@ type Launch = {
 
 type StatusPhase = "checking" | "ready" | "error"
 
--- How often the status line re-runs `company-os status` (about 0.2 s each).
-local STATUS_POLL_MS = 60000
-local STATUS_TIMEOUT_MS = 15000
+-- Tern disables a hook that exceeds its wall-clock budget (4 ms for chrome
+-- formatters, 50 ms for every window call, 2 s for host calls) until the next
+-- plugin reload. A process spawn or a stalled machine can blow 50 ms, so this
+-- half never runs `company-os status` itself: host.luau polls it and stores
+-- the phase under STATUS_KEY in `tern.kv` (shared by both halves). Here a cheap
+-- timer only copies that phase into `status_cache`, which the pure formatter
+-- reads, and calls `tern.chrome.refresh()` when it changed. Keep STATUS_KEY in
+-- step with host.luau.
+local STATUS_KEY = "status_phase"
+local STATUS_SYNC_MS = 3000
 
--- The status line formatter must stay pure and fast (Tern disables a chrome
--- formatter that exceeds its 4 ms budget), so it only reads this cache. The
--- poller below owns all process IO and calls `tern.chrome.refresh()`.
 local status_cache: { phase: StatusPhase } = { phase = "checking" }
-local status_polling = false
-
-local function trim(value: string): string
-	return (string.gsub(string.gsub(value, "^%s+", ""), "%s+$", ""))
-end
+local status_sync_started = false
+local last_status_sync = -STATUS_SYNC_MS
 
 local function shell_quote(value: string): string
 	return "'" .. string.gsub(value, "'", "'\\''") .. "'"
@@ -99,9 +100,19 @@ local function companyos_command(arguments: { string }): string
 	return table.concat(quoted, " ") .. '; exec "${SHELL:-/bin/zsh}" -l'
 end
 
+-- A tab command that runs `br <arguments>`. The executable is
+-- $HSM_COMPANY_OS_BR when set, else `br` on PATH, else ~/.local/bin/br (a
+-- GUI-launched Tern shell often lacks that directory on PATH). When none is
+-- usable it says so and still leaves a shell open, so the message stays
+-- readable. host.luau resolves the same order for the cockpit block.
 local function beads_command(arguments: string): string
-	local command = 'company_os_br="${HSM_COMPANY_OS_BR:-$HOME/.local/bin/br}"; if [ ! -x "$company_os_br" ]; then printf "Beads CLI is not executable: %s\\n" "$company_os_br" >&2; exit 127; fi; RUST_LOG=error "$company_os_br"'
-	return command .. " " .. arguments .. '; exec "${SHELL:-/bin/zsh}" -l'
+	local resolve = 'company_os_br="${HSM_COMPANY_OS_BR:-}"; '
+		.. 'if [ -z "$company_os_br" ]; then company_os_br="$(command -v br 2>/dev/null)"; fi; '
+		.. 'if [ -z "$company_os_br" ] && [ -x "$HOME/.local/bin/br" ]; then company_os_br="$HOME/.local/bin/br"; fi; '
+	local run = 'if [ -z "$company_os_br" ] || [ ! -x "$company_os_br" ]; then '
+		.. 'printf "Beads CLI (br) not found. Put br on PATH, install it at ~/.local/bin/br, or set HSM_COMPANY_OS_BR. Tried: %s\\n" "${company_os_br:-PATH and ~/.local/bin/br}" >&2; '
+		.. 'else RUST_LOG=error "$company_os_br" ' .. arguments .. '; fi; '
+	return resolve .. run .. 'exec "${SHELL:-/bin/zsh}" -l'
 end
 
 local function workspace_url(): string
@@ -113,66 +124,75 @@ local function workspace_url(): string
 	return "http://127.0.0.1:" .. port .. "/workspace/start"
 end
 
-local function set_status(phase: StatusPhase)
+local function sync_status()
+	last_status_sync = tern.now()
+	local ok, stored = pcall(tern.kv.get, STATUS_KEY)
+	if not ok then
+		return
+	end
+	local phase: StatusPhase = "checking"
+	if stored == "ready" or stored == "error" then
+		phase = stored
+	end
 	if status_cache.phase ~= phase then
 		status_cache.phase = phase
 		tern.chrome.refresh()
 	end
 end
 
-local function poll_status()
-	local argv = companyos_argv({ "status" })
-	if argv == nil then
-		set_status("error")
-		tern.timer(STATUS_POLL_MS, poll_status)
-		return
-	end
-	local ok = pcall(function()
-		tern.process.run(argv, { timeout_ms = STATUS_TIMEOUT_MS }, function(result: ProcessResult)
-			local ready = result.status == 0
-				and string.match(trim(result.stdout), "^company%-os:%s*https?://%S+") ~= nil
-			set_status(if ready then "ready" else "error")
-			tern.timer(STATUS_POLL_MS, poll_status)
-		end)
-	end)
-	if not ok then
-		set_status("error")
-		tern.timer(STATUS_POLL_MS, poll_status)
-	end
+-- The timer re-arms before it works, so one failed sync cannot end the chain.
+local function status_tick()
+	tern.timer(STATUS_SYNC_MS, status_tick)
+	sync_status()
 end
 
-local function ensure_status_polling()
-	if status_polling then
+local function ensure_status_sync()
+	if status_sync_started then
 		return
 	end
-	status_polling = true
-	tern.timer(0, poll_status)
+	status_sync_started = true
+	tern.timer(0, status_tick)
 end
+
+-- Segments are built once: the formatter allocates nothing and does no IO.
+local READY_SEGMENTS: { StatusSegment } =
+	{ { text = "Company OS", icon = "sparkle", command = "plugin.companyos.agentchat" } }
+local ERROR_SEGMENTS: { StatusSegment } = {
+	{
+		text = "Company OS not ready",
+		icon = "sparkle",
+		tone = "error",
+		command = "plugin.companyos.readiness-cockpit",
+	},
+}
+local CHECKING_SEGMENTS: { StatusSegment } = {
+	{ text = "Company OS …", icon = "sparkle", tone = "muted", command = "plugin.companyos.readiness-cockpit" },
+}
 
 tern.chrome.status(function(_pane: StatusPaneInfo): { StatusSegment }?
 	local phase = status_cache.phase
 	if phase == "ready" then
-		return { { text = "Company OS", icon = "sparkle", command = "plugin.companyos.agentchat" } }
+		return READY_SEGMENTS
 	elseif phase == "error" then
-		return {
-			{
-				text = "Company OS not ready",
-				icon = "sparkle",
-				tone = "error",
-				command = "plugin.companyos.readiness-cockpit",
-			},
-		}
+		return ERROR_SEGMENTS
 	end
-	return {
-		{ text = "Company OS …", icon = "sparkle", tone = "muted", command = "plugin.companyos.readiness-cockpit" },
-	}
+	return CHECKING_SEGMENTS
 end)
 
 tern.on("window_start", function(_cx: WindowCx)
-	ensure_status_polling()
+	ensure_status_sync()
 end)
 -- A plugin reload does not necessarily replay `window_start`.
-ensure_status_polling()
+ensure_status_sync()
+
+-- Tern disables the timer hook for the rest of the session if one call ever
+-- overruns, which would freeze the segment. Focus changes are a different
+-- hook, so they keep the segment fresh as a throttled fallback.
+tern.on("focus", function(_ev: FocusEvent, _cx: WindowCx)
+	if tern.now() - last_status_sync >= STATUS_SYNC_MS then
+		sync_status()
+	end
+end)
 
 tern.command({
 	id = "agentchat",

@@ -90,9 +90,21 @@ the plugin adds a **Company OS** segment:
 | `Company OS not ready` | The last check failed or timed out | Opens the cockpit |
 | `Company OS …` | No check has finished yet | Opens the cockpit |
 
-The window half runs `company-os status` (about 0.2 s) when the window starts
-and then every 60 seconds, caching only the phase. The status formatter reads
-that cache and does no IO, so it stays inside Tern's 4 ms chrome budget.
+The **host** half runs `company-os status` shortly after the plugin loads and
+then every 60 seconds (15-second timeout), once for the whole Tern daemon, and
+stores only the phase in `tern.kv`. The **window** half copies that phase every
+3 seconds (and on pane focus) into a cache and calls `tern.chrome.refresh()`
+when it changed. The status formatter reads the cache and does no IO and no
+allocation.
+
+Why it is split: Tern disables a hook that exceeds its wall-clock budget (4 ms
+for chrome formatters, 50 ms for window calls, 2 s for host calls) until the
+plugin is reloaded, and the window half has blown 50 ms on process spawns when
+the machine was loaded. The slow work now lives in the host half; the window
+half only reads one small stored value. Under heavy machine load Tern can still
+disable any hook, including the formatter. If the segment freezes or vanishes,
+run **Reload plugins** (or `tern plugin reload`); the palette actions and the
+cockpit block do not depend on the status line.
 
 ## Governed chat and the managed host
 
@@ -116,12 +128,16 @@ What runs, and when:
 - **Palette actions** start the fixed command shown above in a new tab, through
   Tern's login shell, and leave a shell open afterwards so the output stays
   visible.
-- **The status line** runs the read-only `company-os status` when a window
-  starts and every 60 seconds after that, with a 15-second timeout.
+- **The status line** runs the read-only `company-os status` from the host half
+  shortly after the plugin loads and every 60 seconds after that, with a
+  15-second timeout, whether or not the status line is switched on.
 - **The cockpit block** runs the read-only `company-os status`,
   `br stats --no-activity --json`, and `br ready --limit 5 --json` when it
-  opens and when you refresh it. Set `HSM_COMPANY_OS_BR` to choose the `br`
-  executable.
+  opens and when you refresh it. The `br` executable is `HSM_COMPANY_OS_BR`
+  when set, else `br` on the daemon's `PATH`, else `~/.local/bin/br`. The two
+  Beads palette actions resolve it the same way in the tab's shell. When no
+  `br` is found the cockpit shows the Beads card as unavailable and the tab
+  prints how to fix it.
 
 None of these probes change Beads issues or Company OS state. They run on the
 current session host, so remote sessions need the CLI and Beads workspace at
