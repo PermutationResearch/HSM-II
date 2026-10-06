@@ -359,7 +359,7 @@ impl PersonalAgent {
         }
         let tools_description = tool_lines.join("\n");
 
-        let _system_prompt = format!(
+        let system_prompt = format!(
             "You are an AI assistant that can use tools to complete tasks.\n\n\
              Available tools:\n{}\n\n\
              To use a tool, respond with JSON in this format:\n\
@@ -368,8 +368,10 @@ impl PersonalAgent {
             tools_description
         );
 
-        // Generate response from LLM
-        let llm_result = self.llm.generate(task).await;
+        // Generate response from LLM, telling it which tools exist and the
+        // expected JSON call format via the system prompt (previously built
+        // and discarded, so the model was never told about any tool).
+        let llm_result = self.llm.chat(&system_prompt, task, &self.chat_history).await;
 
         let mut tool_calls = vec![];
         let mut output = String::new();

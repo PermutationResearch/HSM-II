@@ -4,6 +4,10 @@
 //! the tenant rollout lock, re-read exact registry identity/trust generation,
 //! write a governance receipt, advance the CAS projection, and append the
 //! matching immutable event in one transaction.
+//!
+//! Wiring status: no route, tool, or token issuer calls these APIs yet (only
+//! this module's tests do), so tenant rollout state does not yet gate any
+//! shipped invocation path.
 
 use chrono::{DateTime, Utc};
 use hsm_api_contract::extension_provider_resolution::{

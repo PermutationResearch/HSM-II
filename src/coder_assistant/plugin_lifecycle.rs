@@ -178,7 +178,8 @@ impl PluginManager {
                 path.display()
             ));
         };
-        let got = format!("{:x}", Sha256::digest(raw));
+        let got = manifest_checksum_sha256(raw)
+            .map_err(|e| anyhow!("plugin {} checksum: {}: {}", manifest.id, path.display(), e))?;
         if got != expected {
             return Err(anyhow!(
                 "plugin {} checksum mismatch: expected {}, got {}",
@@ -191,15 +192,34 @@ impl PluginManager {
     }
 
     fn env_truthy(name: &str, default: bool) -> bool {
-        std::env::var(name)
-            .map(|v| {
+        match std::env::var(name) {
+            Ok(v) => {
                 let s = v.trim();
-                s == "1"
+                if s.is_empty() {
+                    return default;
+                }
+                if s == "1"
                     || s.eq_ignore_ascii_case("true")
                     || s.eq_ignore_ascii_case("yes")
                     || s.eq_ignore_ascii_case("on")
-            })
-            .unwrap_or(default)
+                {
+                    return true;
+                }
+                if s == "0"
+                    || s.eq_ignore_ascii_case("false")
+                    || s.eq_ignore_ascii_case("no")
+                    || s.eq_ignore_ascii_case("off")
+                {
+                    return false;
+                }
+                // Unrecognized value (e.g. a typo like "enforce" or "2"): fail
+                // toward the caller's safe default instead of silently
+                // treating it as false, which previously turned security
+                // gates off on a typo.
+                default
+            }
+            Err(_) => default,
+        }
     }
 
     fn scan_mode() -> VulnScanMode {
@@ -228,13 +248,38 @@ impl PluginManager {
 
     fn write_report(&self, report: &McpVulnScanReport) {
         let dir = self.report_dir();
-        if fs::create_dir_all(&dir).is_err() {
+        if let Err(e) = fs::create_dir_all(&dir) {
+            warn!(
+                target: "hsm.mcp.scan",
+                plugin = %report.plugin_id,
+                dir = %dir.display(),
+                error = %e,
+                "failed to create MCP vuln scan report directory; audit report not written"
+            );
             return;
         }
         let filename = format!("{}.json", sanitize_filename(&report.plugin_id));
         let path = dir.join(filename);
-        if let Ok(payload) = serde_json::to_vec_pretty(report) {
-            let _ = fs::write(path, payload);
+        match serde_json::to_vec_pretty(report) {
+            Ok(payload) => {
+                if let Err(e) = fs::write(&path, payload) {
+                    warn!(
+                        target: "hsm.mcp.scan",
+                        plugin = %report.plugin_id,
+                        path = %path.display(),
+                        error = %e,
+                        "failed to write MCP vuln scan report"
+                    );
+                }
+            }
+            Err(e) => {
+                warn!(
+                    target: "hsm.mcp.scan",
+                    plugin = %report.plugin_id,
+                    error = %e,
+                    "failed to serialize MCP vuln scan report"
+                );
+            }
         }
     }
 
@@ -258,12 +303,20 @@ impl PluginManager {
     }
 
     fn blocked_host(host: &str) -> bool {
-        let h = host.trim().to_ascii_lowercase();
+        let mut h = host.trim().to_ascii_lowercase();
+        // `Url::host_str()` returns IPv6 literals wrapped in brackets, e.g.
+        // "[::1]". Strip them so the literal checks and `IpAddr::parse` below
+        // see the bare address instead of silently failing to match/parse,
+        // which previously let every IPv6 literal host bypass this filter.
+        if h.len() >= 2 && h.starts_with('[') && h.ends_with(']') {
+            h = h[1..h.len() - 1].to_string();
+        }
         if h.is_empty()
             || h == "localhost"
             || h == "::1"
             || h == "0.0.0.0"
             || h.ends_with(".local")
+            || h.ends_with(".localhost")
             || h.ends_with(".internal")
         {
             return true;
@@ -280,8 +333,16 @@ impl PluginManager {
                 IpAddr::V6(v6) => {
                     return v6.is_loopback()
                         || v6.is_unique_local()
+                        || v6.is_unicast_link_local()
                         || v6.is_unspecified()
-                        || v6.is_multicast();
+                        || v6.is_multicast()
+                        || v6.to_ipv4_mapped().is_some_and(|v4| {
+                            v4.is_private()
+                                || v4.is_loopback()
+                                || v4.is_link_local()
+                                || v4.is_unspecified()
+                                || v4.is_multicast()
+                        });
                 }
             }
         }
@@ -506,6 +567,41 @@ impl PluginManager {
     }
 }
 
+/// SHA-256 of a plugin manifest's canonical form: the JSON document without its top-level
+/// `checksum_sha256` field, object keys sorted, serialized compactly. Signing (compute this,
+/// then store it in `checksum_sha256`) and [`PluginManager`] verification both use it, so a
+/// manifest can carry its own checksum and reformatting does not invalidate it.
+pub fn manifest_checksum_sha256(raw: &[u8]) -> Result<String> {
+    let mut manifest: serde_json::Value = serde_json::from_slice(raw)?;
+    manifest
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("plugin manifest must be a JSON object"))?
+        .remove("checksum_sha256");
+    let canonical = serde_json::to_vec(&sort_json_keys(manifest))?;
+    Ok(format!("{:x}", Sha256::digest(canonical)))
+}
+
+/// Rebuilds objects with keys in sorted order, so the canonical form does not depend on
+/// whether serde_json's `preserve_order` feature (insertion-ordered maps) is enabled.
+fn sort_json_keys(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut entries: Vec<(String, serde_json::Value)> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            serde_json::Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key, sort_json_keys(value)))
+                    .collect(),
+            )
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.into_iter().map(sort_json_keys).collect())
+        }
+        other => other,
+    }
+}
+
 fn map_validation(err: ValidationError, plugin_id: &str) -> anyhow::Error {
     anyhow!("plugin {} registration failed: {}", plugin_id, err)
 }
@@ -530,5 +626,69 @@ fn sanitize_filename(raw: &str) -> String {
         "unknown".to_string()
     } else {
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Signs a manifest the documented way, then stores it pretty-printed (a different byte
+    /// layout from the one that was hashed).
+    fn write_signed_manifest(dir: &Path) -> PathBuf {
+        let mut manifest = serde_json::json!({
+            "id": "mail-plugin",
+            "version": "1.0.0",
+            "provider": {
+                "id": "mail-mcp",
+                "kind": "mcp",
+                "endpoint": "https://mcp.example.com/rpc"
+            },
+            "tools": [],
+            "enabled": true
+        });
+        let checksum = manifest_checksum_sha256(&serde_json::to_vec(&manifest).expect("json"))
+            .expect("checksum");
+        manifest["checksum_sha256"] = serde_json::Value::String(checksum);
+        let path = dir.join("mail-plugin.json");
+        fs::write(&path, serde_json::to_vec_pretty(&manifest).expect("json")).expect("write");
+        path
+    }
+
+    fn manager(dir: &Path) -> PluginManager {
+        PluginManager::new(
+            dir.to_path_buf(),
+            dir.join("state").join("plugin_state.json"),
+            false,
+        )
+    }
+
+    #[test]
+    fn signed_manifest_verifies_against_its_own_checksum() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_signed_manifest(dir.path());
+
+        let manifests = manager(dir.path())
+            .list_manifests_for_diagnostics()
+            .expect("a manifest carrying its own checksum must verify");
+
+        assert_eq!(manifests.len(), 1);
+        assert_eq!(manifests[0].id, "mail-plugin");
+    }
+
+    #[test]
+    fn tampered_signed_manifest_fails_verification() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write_signed_manifest(dir.path());
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).expect("read")).expect("json");
+        manifest["provider"]["endpoint"] = serde_json::json!("https://evil.example.net/rpc");
+        fs::write(&path, serde_json::to_vec(&manifest).expect("json")).expect("write");
+
+        let err = manager(dir.path())
+            .list_manifests_for_diagnostics()
+            .expect_err("an edited manifest must not verify");
+
+        assert!(err.to_string().contains("checksum mismatch"), "{err}");
     }
 }

@@ -23,7 +23,14 @@ use crate::scheduler::{CronJob, Job, JobHandler, JobResult, JobType};
 pub enum GardeningTask {
     /// Prune edges below decay threshold
     PruneEdges { threshold: f64 },
-    /// Consolidate similar beliefs
+    /// Prune beliefs whose confidence is below `similarity_threshold`.
+    ///
+    /// NOTE: despite the variant name and field name, this does not merge or
+    /// deduplicate similar beliefs — it only deletes low-confidence ones,
+    /// identically to `PruneEdges`. The name is kept as-is because it is
+    /// part of the serialized job payload persisted for scheduled cron jobs
+    /// (see `CronJob`/`Job::payload`); renaming it would require a payload
+    /// migration for already-persisted jobs.
     ConsolidateBeliefs { similarity_threshold: f64 },
     /// Trigger skill distillation
     DistillSkills { min_experiences: usize },
@@ -35,11 +42,18 @@ pub enum GardeningTask {
     FullMaintenance,
 }
 
+/// Existing minimum for skill distillation during `FullMaintenance`.
+/// `garden_distill_weekly` uses 20 instead; the intended relationship between
+/// these two policy thresholds is unresolved and needs owner direction.
+const FULL_MAINTENANCE_MIN_EXPERIENCES_FOR_DISTILL: usize = 10;
+
 /// Gardening statistics
 #[derive(Clone, Debug, Default)]
 pub struct GardeningStats {
     pub total_runs: u64,
     pub edges_pruned: u64,
+    /// Legacy field name: this currently counts low-confidence beliefs removed,
+    /// not similar beliefs merged or deduplicated.
     pub beliefs_consolidated: u64,
     pub skills_distilled: u64,
     pub last_run: Option<chrono::DateTime<Utc>>,
@@ -106,7 +120,7 @@ impl GardeningScheduler {
                 similarity_threshold,
             } => {
                 info!(
-                    "🌱 Consolidating beliefs (threshold: {:.3})",
+                    "🌱 Pruning low-confidence beliefs (threshold: {:.3}); this deletes, it does not merge similar beliefs",
                     similarity_threshold
                 );
 
@@ -114,7 +128,9 @@ impl GardeningScheduler {
                     let mut agent = self.agent.write().await;
                     let initial_count = agent.core.world.beliefs.len();
 
-                    // Simple consolidation: remove very low confidence beliefs
+                    // NOT similarity-based consolidation: this only drops beliefs
+                    // below the confidence threshold. No merging/dedup of similar
+                    // beliefs is performed.
                     agent
                         .core
                         .world
@@ -124,7 +140,7 @@ impl GardeningScheduler {
                     initial_count - agent.core.world.beliefs.len()
                 };
 
-                info!("🌱 Consolidated {} beliefs", consolidated);
+                info!("🌱 Pruned {} low-confidence beliefs", consolidated);
                 result.beliefs_consolidated = consolidated as u64;
 
                 let mut stats = self.stats.write().await;
@@ -171,15 +187,21 @@ impl GardeningScheduler {
             }
 
             GardeningTask::OptimizeEmbeddings => {
-                info!("🌱 Optimizing embedding index");
-                // This would trigger index optimization in a full implementation
-                result.embeddings_optimized = true;
+                // Not implemented: no index optimization is performed. Report
+                // this honestly instead of claiming success, since nothing runs.
+                tracing::warn!(
+                    "🌱 OptimizeEmbeddings requested but not implemented; no index optimization was performed"
+                );
+                result.embeddings_optimized = false;
             }
 
             GardeningTask::VacuumStorage => {
-                info!("🌱 Vacuuming storage");
-                // Remove temporary files, compact storage
-                result.storage_vacuumed = true;
+                // Not implemented: no temp files are removed and no storage is
+                // compacted. Report this honestly instead of claiming success.
+                tracing::warn!(
+                    "🌱 VacuumStorage requested but not implemented; no temp files removed and no storage compacted"
+                );
+                result.storage_vacuumed = false;
             }
 
             GardeningTask::FullMaintenance => {
@@ -200,8 +222,9 @@ impl GardeningScheduler {
                 };
                 result.edges_pruned = pruned as u64;
 
-                // Consolidate beliefs
-                let consolidated = {
+                // Prune low-confidence beliefs (the public result field retains
+                // its legacy `beliefs_consolidated` name; no merge occurs).
+                let beliefs_pruned = {
                     let mut agent = self.agent.write().await;
                     let initial_count = agent.core.world.beliefs.len();
                     agent
@@ -211,7 +234,7 @@ impl GardeningScheduler {
                         .retain(|belief| belief.confidence > self.decay_threshold);
                     initial_count - agent.core.world.beliefs.len()
                 };
-                result.beliefs_consolidated = consolidated as u64;
+                result.beliefs_consolidated = beliefs_pruned as u64;
 
                 // Distill skills
                 let exp_count = {
@@ -219,7 +242,7 @@ impl GardeningScheduler {
                     agent.core.world.experiences.len()
                 };
 
-                if exp_count >= 10 {
+                if exp_count >= FULL_MAINTENANCE_MIN_EXPERIENCES_FOR_DISTILL {
                     let mut agent = self.agent.write().await;
                     let experiences = agent.core.world.experiences.clone();
                     let improvements = agent.core.world.improvement_history.clone();
@@ -231,7 +254,7 @@ impl GardeningScheduler {
                     result.skills_distilled = distill_result.new_skills as u64;
                 }
 
-                info!("🌱 Full maintenance: {} edges pruned, {} beliefs consolidated, {} skills distilled",
+                info!("🌱 Full maintenance: {} edges pruned, {} low-confidence beliefs pruned (legacy consolidation metric), {} skills distilled",
                     result.edges_pruned, result.beliefs_consolidated, result.skills_distilled);
             }
         }
@@ -291,7 +314,8 @@ impl GardeningScheduler {
             jobs.push(job);
         }
 
-        // Weekly skill distillation
+        // Weekly skill distillation currently uses 20 experiences;
+        // FullMaintenance uses FULL_MAINTENANCE_MIN_EXPERIENCES_FOR_DISTILL.
         if let Ok(job) = CronJob::new(
             "garden_distill_weekly",
             "0 0 3 * * 0", // Sunday 3 AM
@@ -321,6 +345,8 @@ impl GardeningScheduler {
 #[derive(Clone, Debug, Default)]
 pub struct GardeningResult {
     pub edges_pruned: u64,
+    /// Legacy field name: this currently counts low-confidence beliefs removed,
+    /// not similar beliefs merged or deduplicated.
     pub beliefs_consolidated: u64,
     pub skills_distilled: u64,
     pub embeddings_optimized: bool,
@@ -343,19 +369,34 @@ impl GardeningJobHandler {
 impl JobHandler for GardeningJobHandler {
     async fn handle_job(&self, job: &Job) -> JobResult {
         match job.parse_payload::<GardeningTask>() {
-            Ok(task) => match self.scheduler.execute_task(task).await {
+            Ok(task) => {
+                let unavailable_message = match &task {
+                    GardeningTask::OptimizeEmbeddings => {
+                        Some("Embedding optimization is not implemented".to_string())
+                    }
+                    GardeningTask::VacuumStorage => {
+                        Some("Storage vacuum is not implemented".to_string())
+                    }
+                    _ => None,
+                };
+                match self.scheduler.execute_task(task).await {
                 Ok(result) => {
-                    let message = format!(
-                            "Gardening complete: {} edges pruned, {} beliefs consolidated, {} skills distilled",
-                            result.edges_pruned,
-                            result.beliefs_consolidated,
-                            result.skills_distilled
-                        );
+                    if let Some(message) = unavailable_message {
+                        JobResult::failure(message).with_duration(result.duration_ms)
+                    } else {
+                        let message = format!(
+                                "Gardening complete: {} edges pruned, {} low-confidence beliefs pruned (legacy consolidation metric), {} skills distilled",
+                                result.edges_pruned,
+                                result.beliefs_consolidated,
+                                result.skills_distilled
+                            );
 
-                    JobResult::success(message).with_duration(result.duration_ms)
+                        JobResult::success(message).with_duration(result.duration_ms)
+                    }
                 }
                 Err(e) => JobResult::failure(format!("Gardening failed: {}", e)),
-            },
+                }
+            }
             Err(e) => JobResult::failure(format!("Failed to parse gardening task: {}", e)),
         }
     }

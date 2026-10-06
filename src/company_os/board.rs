@@ -305,13 +305,18 @@ async fn get_board(
     let snap_map: std::collections::HashMap<Uuid, &BoardRunSnapRow> =
         snaps.iter().map(|s| (s.task_id, s)).collect();
 
-    // Build columns — tasks not matching a known column state go into "backlog"
+    // Put stored states without a dedicated column (for example close_pending)
+    // into backlog so every non-terminal task in fetch_tasks remains visible.
     let columns: Vec<Value> = COLUMNS
         .iter()
         .map(|col| {
             let cards: Vec<Value> = tasks
                 .iter()
-                .filter(|t| t.state == col.state)
+                .filter(|t| {
+                    t.state == col.state
+                        || (col.id == "backlog"
+                            && !COLUMNS.iter().any(|known| known.state == t.state))
+                })
                 .map(|t| task_to_card(t, snap_map.get(&t.id).copied()))
                 .collect();
             json!({

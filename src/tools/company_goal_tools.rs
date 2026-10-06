@@ -159,8 +159,10 @@ impl Tool for CompanyPlanMaterializeTool {
         match req.send().await {
             Ok(resp) => {
                 let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
-                let text: String = text.chars().take(MAX_BODY_BYTES).collect();
+                let mut text = resp.text().await.unwrap_or_default();
+                // MAX_BODY_BYTES is a byte bound; truncate by bytes (UTF-8-safe) rather than
+                // by `chars()`, which would let multi-byte responses keep up to ~4x the budget.
+                crate::text_boundary::truncate(&mut text, MAX_BODY_BYTES);
                 if !status.is_success() {
                     return ToolOutput::error(format!(
                         "company_plan_materialize failed HTTP {}: {}",

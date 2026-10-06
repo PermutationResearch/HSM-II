@@ -100,9 +100,10 @@ async fn post_test_model(
     Json(body): Json<TestModelBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     // Connectivity diagnostic only: this endpoint does not create an
-    // agent-run, worker receipt, or unattended task.  It may probe the
-    // operator-supplied provider/model so the settings UI can report whether
-    // credentials work; production execution is separately fail-closed on a
+    // agent-run, worker receipt, or unattended task. `provider_key` is a
+    // caller-supplied label; LlmClient uses the configured provider chain and
+    // may fail over, so the response reports the provider family that actually
+    // answered. Production execution is separately fail-closed on a
     // HostModelBinding.
     let _company_id = company_id;
     let provider = body.provider_key.trim().to_ascii_lowercase();
@@ -144,6 +145,7 @@ async fn post_test_model(
         Ok(resp) => Ok(Json(json!({
             "ok": true,
             "provider_key": provider,
+            "actual_provider_family": format!("{:?}", resp.provider).to_ascii_lowercase(),
             "model": resp.model,
             "latency_ms": start.elapsed().as_millis(),
             "preview": resp.content.chars().take(120).collect::<String>(),

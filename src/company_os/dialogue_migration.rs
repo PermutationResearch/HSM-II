@@ -70,7 +70,11 @@ fn provider_ref(session: &Session) -> ProviderRef {
     }
 }
 
-fn message_payloads(message: &Message, provider: &ProviderRef) -> Vec<DialogueEventPayload> {
+fn message_payloads(
+    message: &Message,
+    provider: &ProviderRef,
+    message_index: usize,
+) -> Vec<DialogueEventPayload> {
     let mut payloads = Vec::new();
     match message.role {
         MessageRole::System => payloads.push(DialogueEventPayload::CustomReceipt {
@@ -85,7 +89,10 @@ fn message_payloads(message: &Message, provider: &ProviderRef) -> Vec<DialogueEv
             provider: provider.clone(),
         }),
         MessageRole::Tool => payloads.push(DialogueEventPayload::ToolResult {
-            call_id: "legacy-tool-message".to_string(),
+            // Legacy Tool-role messages carry no call id; synthesize a stable,
+            // per-message-index one so multiple Tool messages in one session
+            // don't collide on the same literal call_id.
+            call_id: format!("legacy-tool-message-{message_index}"),
             tool_name: "legacy".to_string(),
             status: ToolResultStatus::Ok,
             output: json!(message.content),
@@ -124,7 +131,12 @@ pub fn migrate_session(
     store_dir: &Path,
 ) -> Result<MigrationReceipt, DialogueStoreError> {
     let (hash, had_key) = source_hash(session)?;
-    let thread_id = ThreadId::new(Uuid::parse_str(&session.id).unwrap_or_else(|_| Uuid::new_v4()));
+    let thread_id = ThreadId::new(Uuid::parse_str(&session.id).map_err(|_| {
+        DialogueStoreError::Tree(format!(
+            "session id '{}' is not a valid UUID; refusing to mint a random thread id",
+            session.id
+        ))
+    })?);
     let provider = provider_ref(session);
 
     let mut store = DialogueStore::open(store_dir)?;
@@ -159,8 +171,8 @@ pub fn migrate_session(
         session.created_at,
         &mut store,
     )?;
-    for message in &session.messages {
-        for payload in message_payloads(message, &provider) {
+    for (message_index, message) in session.messages.iter().enumerate() {
+        for payload in message_payloads(message, &provider, message_index) {
             append(payload, message.timestamp, &mut store)?;
         }
     }

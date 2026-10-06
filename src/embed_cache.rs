@@ -102,8 +102,15 @@ pub fn load_from_disk(path: &str) {
         Err(_) => return,
     };
     let map = cache();
-    for (text, embedding) in entries {
-        map.insert(key_for(&text), embedding);
+    for (key_hex, embedding) in entries {
+        // `save_to_disk` writes the cache key itself as hex (the original text
+        // isn't recoverable from a hashed key), so parse it back directly
+        // instead of re-hashing it through `key_for` — hashing the hex string
+        // would produce a different key than the one it was stored under and
+        // make every reloaded entry unreachable via `get`.
+        if let Ok(key) = u64::from_str_radix(&key_hex, 16) {
+            map.insert(key, embedding);
+        }
     }
 }
 

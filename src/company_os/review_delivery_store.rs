@@ -402,11 +402,19 @@ async fn deliver_claimed_batch<C: ReviewDeliveryConnector>(
                     .map_err(|db_error| db_error.to_string())?;
                 return Err(format!("connector delivery outcome is unknown: {error}"));
             }
+            // A competing settlement for the same batch may already have
+            // recorded its receipt (a lease reclaimed at the boundary). Keep
+            // the first durable receipt, as the pre-ledger table did, and
+            // judge this one against it below instead of failing on
+            // uq_review_delivery_governance_batch.
             sqlx::query(
                 r#"INSERT INTO governance_events
                    (company_id,actor,action,subject_type,subject_id,payload,origin,family)
                    VALUES($1,'review_delivery_connector','review_delivery_connector_receipt',
-                          'review_delivery_batch',$2,$3,'system','review_delivery')"#,
+                          'review_delivery_batch',$2,$3,'system','review_delivery')
+                   ON CONFLICT (company_id,subject_id)
+                      WHERE action='review_delivery_connector_receipt' AND origin='system'
+                   DO NOTHING"#,
             )
             .bind(company_id)
             .bind(batch_id.to_string())

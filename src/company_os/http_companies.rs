@@ -1176,7 +1176,7 @@ async fn sync_paperclip_dris_post(
                 Json(json!({ "error": e.to_string() })),
             )
         })?;
-    let _ = sqlx::query(
+    sqlx::query(
         r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
            VALUES ($1, 'sync', 'paperclip_dris_synced', 'company', $2, $3, 'info')"#,
     )
@@ -1184,7 +1184,13 @@ async fn sync_paperclip_dris_post(
     .bind(company_id.to_string())
     .bind(SqlxJson(report.clone()))
     .execute(&mut *tx)
-    .await;
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
 
     tx.commit().await.map_err(|error| {
         (
@@ -2183,7 +2189,7 @@ pub async fn build_llm_vision_alignment_addon(
     );
     const MAX: usize = 8 * 1024;
     if s.len() > MAX {
-        s.truncate(MAX);
+        crate::text_boundary::truncate(&mut s, MAX);
         s.push_str("\n… [truncated]\n");
     }
     let bytes = s.len();
@@ -2692,15 +2698,19 @@ async fn create_company(
                     Json(json!({ "error": e.to_string() })),
                 )
             })?;
-            let bootstrap_imported =
-                bootstrap_company_skills(pool, c.id, &c.slug, &c.display_name, None)
-                    .await
-                    .unwrap_or(0);
+            let bootstrap =
+                match bootstrap_company_skills(pool, c.id, &c.slug, &c.display_name, None).await {
+                    Ok(imported) => json!({ "imported": imported, "governance": governance }),
+                    Err(e) => json!({
+                        "governance": governance,
+                        "error": format!("skills bootstrap failed and may be partial: {e}")
+                    }),
+                };
             Ok((
                 StatusCode::CREATED,
                 Json(json!({
                     "company": c,
-                    "bootstrap": { "imported": bootstrap_imported, "governance": governance }
+                    "bootstrap": bootstrap
                 })),
             ))
         }
@@ -3005,7 +3015,7 @@ pub(crate) async fn bootstrap_company_skills(
         imported += 1;
     }
 
-    let _ = sqlx::query(
+    sqlx::query(
         r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
            VALUES ($1, 'skills_bootstrap', 'bootstrap_company_skills', 'company', $2, $3, 'info')"#,
     )
@@ -3016,7 +3026,7 @@ pub(crate) async fn bootstrap_company_skills(
         "imported_count": imported
     })))
     .execute(pool)
-    .await;
+    .await?;
     Ok(imported)
 }
 
@@ -3561,7 +3571,7 @@ async fn seed_default_issue_labels(
     )
     .await?;
     for (slug, display_name, ord) in DEFAULTS {
-        let _ = sqlx::query(
+        sqlx::query(
             r#"INSERT INTO company_issue_labels (company_id, slug, display_name, sort_order)
                VALUES ($1, $2, $3, $4)
                ON CONFLICT (company_id, slug) DO NOTHING"#,
@@ -3571,7 +3581,13 @@ async fn seed_default_issue_labels(
         .bind(*display_name)
         .bind(*ord)
         .execute(&mut *tx)
-        .await;
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("failed to seed label '{slug}': {e}") })),
+            )
+        })?;
     }
     let rows = sqlx::query_as::<_, IssueLabelRow>(
         r#"SELECT id, company_id, slug, display_name, description, sort_order, created_at::text, updated_at::text
@@ -3838,15 +3854,28 @@ async fn spend_summary(
     .bind(company_id)
     .fetch_one(&mut *tx)
     .await
-    .unwrap_or(0);
+    .map_err(db_err_json)?;
+
+    let last_30d: f64 = sqlx::query_scalar(
+        r#"SELECT COALESCE(SUM(amount), 0)::float8 FROM spend_events
+           WHERE company_id = $1 AND created_at > now() - interval '30 days'"#,
+    )
+    .bind(company_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err_json)?;
 
     tx.commit().await.map_err(db_err_json)?;
 
     let total: f64 = rows.iter().map(|(_, a)| a).sum();
+    // When there is no spend in the trailing week, extrapolating from a
+    // 7-day window is meaningless; fall back to the actual trailing-30-day
+    // spend instead of `total` (all-time), which would otherwise blow this
+    // figure up to the company's entire lifetime spend during an idle week.
     let projected_monthly = if last_7d > 0.0 {
         last_7d * (30.0 / 7.0)
     } else {
-        total
+        last_30d
     };
     let cost_per_task = if task_runs > 0 {
         total / task_runs as f64
@@ -3867,6 +3896,110 @@ async fn spend_summary(
         "distinct_tasks_with_spend": task_runs,
         "cost_per_task_usd": cost_per_task,
     })))
+}
+
+/// Cycle time (hours) of the specific task that finished first for `company_id`, or `None` if
+/// none has closed yet. Exposed as `time_to_first_value_hours` from `company_ops_overview`.
+///
+/// This is deliberately NOT `MIN(updated_at) - MIN(created_at)` over the whole closed-task set:
+/// those two aggregates are computed independently and can come from two different tasks (e.g.
+/// an old task closed late and a newer task closed early), producing a meaningless timestamp
+/// gap rather than any real task's cycle time. Ordering by completion time and measuring that
+/// one row's own `updated_at - created_at` is the same per-row approach `avg_cycle_hours_30d`
+/// already uses for its average, just for a single row. The outer scalar subquery keeps the
+/// "no closed tasks yet" case a NULL row instead of the zero-row `RowNotFound` a bare
+/// `... LIMIT 1` selected directly would raise.
+async fn first_completed_task_hours(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> Result<Option<f64>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT (
+               SELECT EXTRACT(EPOCH FROM (updated_at - created_at)) / 3600.0
+               FROM tasks
+               WHERE company_id = $1
+                 AND state IN ('done','closed')
+               ORDER BY updated_at ASC
+               LIMIT 1
+           )"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+}
+
+#[cfg(test)]
+mod first_completed_task_hours_tests {
+    use super::*;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn uses_the_earliest_completed_tasks_own_duration_not_two_different_tasks(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('ttfv-two-tasks','TTFV Test') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let now = chrono::Utc::now();
+        // Task A: created long before Task B, but closed LATE -- its own cycle time is ~10 days.
+        sqlx::query(
+            r#"INSERT INTO tasks(company_id,title,display_number,state,created_at,updated_at)
+               VALUES($1,'Old task closed late',1,'done',$2,$3)"#,
+        )
+        .bind(company_id)
+        .bind(now - chrono::Duration::days(20))
+        .bind(now - chrono::Duration::days(10))
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Task B: created after Task A, but is the first to actually CLOSE -- its own cycle
+        // time is only 2 hours.
+        sqlx::query(
+            r#"INSERT INTO tasks(company_id,title,display_number,state,created_at,updated_at)
+               VALUES($1,'New task closed fast',2,'done',$2,$3)"#,
+        )
+        .bind(company_id)
+        .bind(now - chrono::Duration::days(15))
+        .bind(now - chrono::Duration::days(15) + chrono::Duration::hours(2))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let hours = first_completed_task_hours(&pool, company_id)
+            .await
+            .unwrap()
+            .expect("a closed task exists");
+        // The first task to complete is Task B, and its OWN cycle time is 2 hours. The buggy
+        // MIN(updated_at) - MIN(created_at) query would instead pair Task B's completion with
+        // Task A's creation, a ~5-day gap that belongs to neither task.
+        assert!(
+            (hours - 2.0).abs() < 0.01,
+            "expected the first-completed task's own ~2h cycle time, got {hours}h"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn returns_none_when_no_task_has_completed(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('ttfv-none-closed','TTFV None') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO tasks(company_id,title,display_number,state) VALUES($1,'Still open',1,'open')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(
+            first_completed_task_hours(&pool, company_id).await.unwrap(),
+            None
+        );
+    }
 }
 
 pub(crate) async fn company_ops_overview(
@@ -4052,6 +4185,17 @@ pub(crate) async fn company_ops_overview(
     .fetch_one(pool)
     .await
     .map_err(db_err_json)?;
+    // Same 14-day window as tasks_closed_14d, so cost_per_resolved_operation
+    // below divides two comparable ranges instead of a rolling 14-day count
+    // against spend_total_usd's month-to-date sum.
+    let spend_last_14d_usd: f64 = sqlx::query_scalar(
+        r#"SELECT COALESCE(SUM(amount), 0)::float8 FROM spend_events
+           WHERE company_id = $1 AND created_at >= NOW() - INTERVAL '14 days'"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err_json)?;
     let profile_size_tier = profile
         .as_ref()
         .and_then(|v| v.get("size_tier"))
@@ -4078,26 +4222,22 @@ pub(crate) async fn company_ops_overview(
     .fetch_one(pool)
     .await
     .map_err(db_err_json)?;
-    let first_completed_hours: Option<f64> = sqlx::query_scalar(
-        r#"SELECT EXTRACT(EPOCH FROM (MIN(updated_at) - MIN(created_at))) / 3600.0
-           FROM tasks
-           WHERE company_id = $1
-             AND state IN ('done','closed')"#,
-    )
-    .bind(company_id)
-    .fetch_one(pool)
-    .await
-    .map_err(db_err_json)?;
+    let first_completed_hours = first_completed_task_hours(pool, company_id)
+        .await
+        .map_err(db_err_json)?;
+    // Baseline "fully connected" denominator for this setup-completion metric.
+    // Not derived from the live connector catalog (which lists more entries
+    // than this today); it is a fixed historical target so the percentage
+    // does not silently drift as the catalog grows. Revisit with product
+    // if the intended target connector count changes.
+    const EXPECTED_CONNECTOR_COUNT: f64 = 6.0;
     let setup_completion_rate = if connected_connectors <= 0 {
         0.0
     } else {
-        (connected_connectors as f64 / 6.0).min(1.0)
+        (connected_connectors as f64 / EXPECTED_CONNECTOR_COUNT).min(1.0)
     };
-    let cost_per_resolved_operation = if tasks_closed_14d <= 0 {
-        spend_total_usd
-    } else {
-        spend_total_usd / tasks_closed_14d as f64
-    };
+    let cost_per_resolved_operation =
+        (tasks_closed_14d > 0).then(|| spend_last_14d_usd / tasks_closed_14d as f64);
     let audit = load_company_audit_summary(company.hsmii_home.as_deref()).await;
     let heartbeat_runtime = if let Some(home_str) = company
         .hsmii_home
@@ -5533,7 +5673,20 @@ async fn run_admitted_agent_chat_inner(
     .bind(thread_id)
     .fetch_all(pool)
     .await
-    .unwrap_or_default();
+    .unwrap_or_else(|error| {
+        // Best-effort context enrichment: aborting the whole turn just
+        // because prior-turn history failed to load would be worse than
+        // degrading gracefully, so log the failure and continue with an
+        // empty history instead of silently discarding it.
+        tracing::warn!(
+            target: "hsm_agent_chat",
+            company_id = %company_id,
+            thread_id = %thread_id,
+            error = %error,
+            "failed to load prior thread messages for chat context"
+        );
+        Vec::new()
+    });
     let agent_history: Vec<(String, String)> = prior
         .iter()
         .filter(|message| message.role == "user" || message.role == "assistant")
@@ -5661,7 +5814,7 @@ async fn run_admitted_agent_chat_inner(
         kept_chunks = controller_stats.kept_chunks,
         "{}", controller_stats.summary()
     );
-    let _ = sqlx::query(
+    if let Err(error) = sqlx::query(
         r#"INSERT INTO chat_thread_messages (thread_id, role, content)
            VALUES ($1, 'system', $2)"#,
     )
@@ -5671,7 +5824,18 @@ async fn run_admitted_agent_chat_inner(
         controller_stats.summary()
     ))
     .execute(pool)
-    .await;
+    .await
+    {
+        // Best-effort diagnostic transcript entry; log so a dropped write is
+        // visible instead of silently missing from the thread.
+        tracing::warn!(
+            target: "hsm_typed_controller",
+            company_id = %company_id,
+            thread_id = %thread_id,
+            error = %error,
+            "failed to record typed-controller diagnostic message"
+        );
+    }
 
     if let Err(error) = super::prompt_receipts::start_agent_chat_run(
         pool,

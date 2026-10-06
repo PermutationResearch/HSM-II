@@ -28,6 +28,23 @@ fn config_path() -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
+/// Verify SIGTERM/SIGINT handlers can be installed before serving starts.
+///
+/// `shutdown_signal()` runs inside the future `serve_until` treats as its
+/// shutdown trigger, which must resolve to `()`; it cannot itself propagate
+/// an installation failure to `main`. Without this preflight, that failure
+/// would only surface as a single `eprintln!` followed by the shutdown
+/// future resolving immediately, so the broker would stop serving right
+/// after startup while the process still exits 0 as if it had served
+/// normally and received a real shutdown signal.
+fn ensure_signal_handling_available() -> anyhow::Result<()> {
+    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .context("VCS broker cannot install SIGTERM handling")?;
+    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+        .context("VCS broker cannot install SIGINT handling")?;
+    Ok(())
+}
+
 async fn shutdown_signal() -> anyhow::Result<()> {
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .context("VCS broker cannot install SIGTERM handling")?;
@@ -60,6 +77,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let path = config_path()?;
+    ensure_signal_handling_available()?;
     let broker_uid = unsafe { libc::geteuid() };
     let broker_gid = unsafe { libc::getegid() };
     let database_url = std::env::var("HSM_COMPANY_OS_DATABASE_URL")

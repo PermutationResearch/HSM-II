@@ -94,7 +94,9 @@ impl OptimizationSession {
             Ollama,
         };
 
-        let ollama = Ollama::new("http://localhost".to_string(), 11434);
+        // Honor OLLAMA_HOST/OLLAMA_PORT instead of assuming localhost.
+        let ollama_config = crate::ollama_client::OllamaConfig::default();
+        let ollama = Ollama::new(ollama_config.host, ollama_config.port);
 
         // ── emit helper ────────────────────────────────────────────────────────
         let emit = |payload: String| {
@@ -365,7 +367,9 @@ pub async fn evaluate_synthesis(
         Ollama,
     };
 
-    let ollama = Ollama::new("http://localhost".to_string(), 11434);
+    // Honor OLLAMA_HOST/OLLAMA_PORT instead of assuming localhost.
+    let ollama_config = crate::ollama_client::OllamaConfig::default();
+    let ollama = Ollama::new(ollama_config.host, ollama_config.port);
 
     let system_prompt = "You are a quality evaluator for council syntheses.\n\
         Score the synthesis on:\n\

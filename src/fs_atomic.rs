@@ -43,6 +43,8 @@ fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
 
 #[cfg(not(unix))]
 fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    let _ = std::fs::remove_file(to);
+    // std::fs::rename on Windows already replaces an existing destination
+    // atomically (MoveFileExW with MOVEFILE_REPLACE_EXISTING); a separate
+    // remove_file+rename here would open a window where neither file exists.
     std::fs::rename(from, to)
 }

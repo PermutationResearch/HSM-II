@@ -1,8 +1,8 @@
 //! Durable intent/outcome journal for non-atomic `br` claim/close operations.
 //!
 //! The executor lives outside Postgres, so an operation is never retried from
-//! an ambiguous `prepared` state. It must be observed and settled as `applied`
-//! or `reconciliation_required`.
+//! an ambiguous `prepared` state. It must be observed and settled as `applied`,
+//! `refused`, or `reconciliation_required`.
 
 use axum::{
     extract::{Extension, Path, Query, State},
@@ -420,9 +420,9 @@ pub async fn begin_execution(
     let Some(attempt_id) = attempt_id else {
         tx.commit()
             .await
-            .map_err(|error| format!("authority refusal receipt commit failed: {error}"))?;
+            .map_err(|error| format!("commit executor refusal transaction failed: {error}"))?;
         return Err(
-            "randomized canary claim authority recheck failed and exploration was auto-disabled"
+            "randomized canary claim execution was refused because an exploration kill control is active"
                 .into(),
         );
     };

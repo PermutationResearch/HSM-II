@@ -151,7 +151,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--seed-base" => {
                 if i + 1 < args.len() {
-                    seed_base = args[i + 1].parse().ok();
+                    match args[i + 1].parse::<u64>() {
+                        Ok(v) => seed_base = Some(v),
+                        Err(_) => {
+                            eprintln!(
+                                "Warning: invalid --seed-base value '{}', falling back to a time-based seed (reproducibility lost)",
+                                args[i + 1]
+                            );
+                        }
+                    }
                     i += 2;
                 } else {
                     i += 1;
@@ -311,7 +319,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             arg => {
                 if arg.starts_with("--") {
-                    i += 1;
+                    eprintln!("Error: unrecognized option '{arg}'");
+                    eprintln!("Run with --help for usage.");
+                    std::process::exit(1);
                 } else {
                     positional_args.push(arg.to_string());
                     i += 1;
@@ -355,7 +365,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     }
     if let Some(weights) = credit_weights {
         config.credit_weights.global_coherence = weights[0];
-        config.credit_weights.dks_mean_stability = weights[1];
+        config.credit_weights.dks_average_persistence = weights[1];
         config.credit_weights.mean_agent_reward = weights[2];
         config.credit_weights.skills_promoted = weights[3];
     }
@@ -536,15 +546,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         config.credit_replay_samples, config.credit_horizon_ticks
     );
     println!(
-        "  Credit wts:    coherence={:.2} stability={:.2} reward={:.2} skills={:.2}",
+        "  Credit wts:    coherence={:.2} persistence={:.2} reward={:.2} skills={:.2}",
         config.credit_weights.global_coherence,
-        config.credit_weights.dks_mean_stability,
+        config.credit_weights.dks_average_persistence,
         config.credit_weights.mean_agent_reward,
         config.credit_weights.skills_promoted
     );
     println!();
 
     let start_time = std::time::Instant::now();
+    let output_dir_for_hint = config.output_dir.clone();
 
     BatchRunner::run_batch(config).await?;
 
@@ -556,9 +567,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     println!("\nNext steps:");
     println!(
         "  1. Generate plots: python3 scripts/plot_results.py {}",
-        std::env::args()
-            .nth(3)
-            .unwrap_or_else(|| "experiments".to_string())
+        output_dir_for_hint
     );
     println!("  2. Copy figures to paper: cp experiments/figures/*.pdf paper/figures/");
 

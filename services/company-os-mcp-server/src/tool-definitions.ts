@@ -196,6 +196,7 @@ export function createCompanyOsMcpServer(
       }
       client.bearerToken = refreshed.client.bearerToken;
       client.principalToken = refreshed.client.principalToken;
+      client.reauthorize = refreshed.client.reauthorize;
       client.principalCompanyId = refreshed.companyId;
       client.defaultCompanyId = refreshed.companyId;
       client.actor = refreshed.session.principal;

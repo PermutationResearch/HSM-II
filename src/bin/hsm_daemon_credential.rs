@@ -123,7 +123,12 @@ async fn mint(pool: &sqlx::PgPool, args: &[String]) -> Result<()> {
             if days <= 0 {
                 return Err(anyhow!("--expires-days must be positive"));
             }
-            Some(chrono::Utc::now() + chrono::Duration::days(days))
+            let delta = chrono::Duration::try_days(days)
+                .ok_or_else(|| anyhow!("--expires-days is too large"))?;
+            let at = chrono::Utc::now()
+                .checked_add_signed(delta)
+                .ok_or_else(|| anyhow!("--expires-days is too large"))?;
+            Some(at)
         }
     };
 

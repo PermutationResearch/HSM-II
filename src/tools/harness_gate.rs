@@ -172,7 +172,7 @@ fn network_deny_from_env() -> HashSet<String> {
 }
 
 fn subagent_deny_from_env() -> (HashSet<String>, Vec<String>) {
-    let default = "bash,write_file,edit_file,git_push,git_commit,webhook_send,http_request";
+    let default = "bash,write,write_file,edit,edit_file,git_push,git_commit,webhook_send,http_request";
     let raw = std::env::var("HSM_SUBAGENT_ISOLATED_DENY").unwrap_or_else(|_| default.to_string());
     let exact: HashSet<String> = raw
         .split(',')

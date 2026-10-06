@@ -284,3 +284,37 @@ test("fresh eval-scheduler heartbeat stays silent", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+function runWithMigrations(files) {
+  const dir = mkdtempSync(resolve(tmpdir(), "agent-red-squigglies-migrations-"));
+  for (const name of files) writeFileSync(resolve(dir, name), "SELECT 1;\n");
+  try {
+    return execFileSync("bash", [SCRIPT], {
+      cwd: REPO,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        AGENT_RED_SQUIGGLES_CHANGED_FILES: "target/migration-fixture-probe.txt",
+        HSM_RED_SQUIGGLES_MIGRATIONS_DIR: dir,
+      },
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("duplicate migration version squiggles even when migrations/ is not in the diff", () => {
+  const output = runWithMigrations([
+    "20261001100000__human_only_decisions.sql",
+    "20261001100000__trigger_delivery_state.sql",
+  ]);
+  assert.match(output, /duplicate migration version 20261001100000/);
+});
+
+test("distinct migration versions stay silent", () => {
+  const output = runWithMigrations([
+    "20261001100000__human_only_decisions.sql",
+    "20261006010000__trigger_delivery_state.sql",
+  ]);
+  assert.doesNotMatch(output, /duplicate migration version/);
+});

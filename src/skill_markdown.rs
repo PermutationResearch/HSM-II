@@ -26,7 +26,6 @@ const MAX_SKILL_FRONTMATTER_BYTES: usize = 64 * 1024;
 #[serde(default, rename_all = "kebab-case")]
 struct AgentSkillFrontmatter {
     name: Option<String>,
-    #[serde(alias = "title")]
     title: Option<String>,
     description: Option<String>,
     #[serde(default, alias = "summary")]
@@ -157,11 +156,21 @@ impl SkillMdCatalog {
         let mut paths = Vec::new();
         collect_skill_md_paths(root, root, &mut paths)?;
         for p in paths {
-            if let Ok(summary) = summarize_skill_file(root, &p) {
-                // First root in `from_roots` wins (e.g. `<home>/skills` beats `HSM_SKILL_EXTERNAL_DIRS`).
-                if !self.entries.contains_key(&summary.slug) {
-                    self.descriptors.insert(summary.descriptor());
-                    self.entries.insert(summary.slug.clone(), summary);
+            match summarize_skill_file(root, &p) {
+                Ok(summary) => {
+                    // First root in `from_roots` wins (e.g. `<home>/skills` beats `HSM_SKILL_EXTERNAL_DIRS`).
+                    if !self.entries.contains_key(&summary.slug) {
+                        self.descriptors.insert(summary.descriptor());
+                        self.entries.insert(summary.slug.clone(), summary);
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        target: "hsm_skill_md",
+                        path = %p.display(),
+                        "skipping invalid SKILL.md: {}",
+                        e
+                    );
                 }
             }
         }

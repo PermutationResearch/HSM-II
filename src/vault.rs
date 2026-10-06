@@ -553,7 +553,20 @@ fn read_text_capped(path: &Path, max_bytes: u64) -> anyhow::Result<String> {
             max_bytes
         );
     }
-    let mut file = fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+    // symlink_metadata above is check-then-open: a symlink swapped in at
+    // `path` after that check and before the open below would defeat the
+    // symlink refusal (fs::File::open follows symlinks), so also refuse to
+    // follow a symlink at the open syscall itself.
+    let mut open_options = fs::OpenOptions::new();
+    open_options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = open_options
+        .open(path)
+        .with_context(|| format!("open {}", path.display()))?;
     let mut bytes = Vec::with_capacity(meta.len().min(max_bytes) as usize);
     file.by_ref()
         .take(max_bytes.saturating_add(1))

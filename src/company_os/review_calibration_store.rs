@@ -819,10 +819,10 @@ async fn post_handbook_revision(
     ))
 }
 
-async fn handbook_revision_chunks_tx(
+async fn require_handbook_revision_bound_tx(
     tx: &mut Transaction<'_, Postgres>,
     scope: (Uuid, Uuid, Uuid, Uuid, Uuid),
-) -> Result<Vec<(i32, String, String)>, (StatusCode, Json<Value>)> {
+) -> Result<(), (StatusCode, Json<Value>)> {
     let (company, task, run, proposal, revision) = scope;
     let bound: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM company_handbook_revisions revision \
@@ -844,6 +844,15 @@ async fn handbook_revision_chunks_tx(
             "handbook revision is not bound to this proposal, task and run",
         ));
     }
+    Ok(())
+}
+
+async fn handbook_revision_chunks_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: (Uuid, Uuid, Uuid, Uuid, Uuid),
+) -> Result<Vec<(i32, String, String)>, (StatusCode, Json<Value>)> {
+    let (company, _task, _run, _proposal, revision) = scope;
+    require_handbook_revision_bound_tx(tx, scope).await?;
     sqlx::query_as(
         "SELECT chunk_index,content,content_digest FROM company_handbook_chunks($1,$2) ORDER BY chunk_index",
     )
@@ -1043,7 +1052,7 @@ async fn get_handbook_revision_search(
         SCOPE_TASKS,
     )
     .await?;
-    handbook_revision_chunks_tx(&mut auth, scope).await?;
+    require_handbook_revision_bound_tx(&mut auth, scope).await?;
     auth.commit()
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
@@ -1074,7 +1083,7 @@ async fn get_handbook_revision_search(
         SCOPE_TASKS,
     )
     .await?;
-    handbook_revision_chunks_tx(&mut tx, scope).await?;
+    require_handbook_revision_bound_tx(&mut tx, scope).await?;
     let mut result: Value = sqlx::query_scalar("SELECT company_handbook_search($1,$2,$3,$4,$5)")
         .bind(company)
         .bind(revision)

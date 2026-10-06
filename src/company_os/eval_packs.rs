@@ -867,6 +867,7 @@ async fn list_kill_criteria(
     .await
     .map_err(map_db_err)?;
 
+    let firing_count = rows.iter().filter(|r| r.firing).count();
     let items: Vec<Value> = rows
         .into_iter()
         .map(|r| {
@@ -889,7 +890,7 @@ async fn list_kill_criteria(
         .collect();
     Ok(Json(json!({
         "criteria": items,
-        "firing_count": serde_json::Value::Null,
+        "firing_count": firing_count,
     })))
 }
 

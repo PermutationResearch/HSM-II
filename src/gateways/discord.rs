@@ -115,12 +115,15 @@ impl RealDiscordBot {
         Ok(())
     }
 
-    /// Send a message to a Discord channel
+    /// Send a message to a Discord channel.
+    ///
+    /// Not implemented: `start()` does not retain an HTTP client handle on
+    /// `self`, so there is no way to reach the Discord API from here. Fails
+    /// honestly instead of reporting a fake success.
     pub async fn send_message(&self, _channel_id: &str, _content: &str) -> Result<()> {
-        // Implementation would store http client reference
-        // For now, this is a placeholder
-        info!("Discord send_message called (implementation needs http client storage)");
-        Ok(())
+        Err(anyhow::anyhow!(
+            "Discord send_message is not implemented (no stored HTTP client); message was not sent"
+        ))
     }
 
     /// Shutdown the bot
@@ -142,11 +145,19 @@ impl RealDiscordBot {
                 break;
             }
 
-            // Try to split at newline
-            let split_point = remaining[..max_len]
+            // Try to split at newline. The byte budget backs off to a char
+            // boundary; Discord's limit counts characters, so this stays within it.
+            let window = crate::text_boundary::prefix(remaining, max_len);
+            let split_point = window
                 .rfind('\n')
                 .map(|i| i + 1)
-                .unwrap_or(max_len);
+                .unwrap_or(window.len());
+            // A budget smaller than one character must still make progress.
+            let split_point = if split_point == 0 {
+                crate::text_boundary::ceil_char_boundary(remaining, 1)
+            } else {
+                split_point
+            };
 
             chunks.push(remaining[..split_point].to_string());
             remaining = &remaining[split_point..];

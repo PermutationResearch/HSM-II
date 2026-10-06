@@ -187,7 +187,15 @@ fn output_snippet(output: Option<&Value>) -> String {
 
 fn is_orientation_tool(name: &str) -> bool {
     let n = name.trim().to_ascii_lowercase();
-    ORIENTATION_TOOLS.iter().any(|t| n.contains(t))
+    // Whole-name match covers the multi-word literal tool names above
+    // (e.g. "company_memory_search"); the per-segment fallback keeps
+    // matching an underscore-delimited family like "workspace_colgrep"
+    // without the unanchored substring match this replaces, which let
+    // an unrelated tool merely containing "read" (e.g. "thread",
+    // "spreadsheet") get misclassified as an orientation tool.
+    ORIENTATION_TOOLS.contains(&n.as_str())
+        || n.split('_')
+            .any(|segment| ORIENTATION_TOOLS.contains(&segment))
 }
 
 /// Build distill summary + proposed map body from trace steps.

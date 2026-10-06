@@ -718,7 +718,18 @@ pub fn publish_completion(mut event: CompletionEvent) {
                 tracing::warn!("failed to build completion callback HTTP client");
                 return;
             };
-            let _ = client.post(url).json(&event).send().await;
+            match client.post(url).json(&event).send().await {
+                Ok(resp) if resp.status().is_success() => {}
+                Ok(resp) => {
+                    tracing::warn!(
+                        status = %resp.status(),
+                        "completion callback returned non-success status"
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "completion callback request failed");
+                }
+            }
         });
     }
 }

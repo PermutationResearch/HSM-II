@@ -46,6 +46,7 @@ pub struct StepRecord {
     pub action: String,
     pub worker_role: String,
     pub timestamp_ms: u64,
+    /// Currently unmeasured; `record_step` stores zero to mean unavailable.
     pub duration_ms: u64,
 }
 
@@ -58,7 +59,9 @@ impl StepCounter {
         }
     }
 
-    /// Record a step and check if limit is reached.
+    /// Record a step and check if limit is reached. Duration is not measured by
+    /// this API; the recorded `duration_ms` remains zero until an elapsed-time
+    /// input is added.
     pub fn record_step(&mut self, action: &str, worker_role: &str) -> StepResult {
         self.current += 1;
 

@@ -10,23 +10,47 @@ pub struct VcsWorkspaceMutationCapability {
 
 impl VcsWorkspaceMutationCapability {
     pub fn from_bearer_hash(value: &str) -> Result<Self, String> {
-        if value.len() != 64
-            || !value
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
+        Self::from_bearer_hash_owned(value.to_string())
+    }
+
+    pub(crate) fn from_bearer_hash_owned(mut value: String) -> Result<Self, String> {
+        if !is_bearer_hash(&value) {
+            zeroize_secret_string(&mut value);
             return Err(
                 "VCS workspace capability must be a lowercase SHA-256 bearer hash".to_string(),
             );
         }
-        Ok(Self {
-            bearer_hash: value.to_string(),
-        })
+        Ok(Self { bearer_hash: value })
     }
 
     pub(crate) fn as_str(&self) -> &str {
         &self.bearer_hash
     }
+}
+
+impl Drop for VcsWorkspaceMutationCapability {
+    fn drop(&mut self) {
+        zeroize_secret_string(&mut self.bearer_hash);
+    }
+}
+
+fn is_bearer_hash(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Clear capability material before its owned allocation is released.
+/// The all-zero byte sequence remains valid UTF-8.
+fn zeroize_secret_string(value: &mut String) {
+    // SAFETY: replacing each byte with NUL preserves String's UTF-8 invariant.
+    let bytes = unsafe { value.as_mut_vec() };
+    for byte in bytes.iter_mut() {
+        // SAFETY: `byte` is a valid, aligned `&mut u8` for this write.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 impl std::fmt::Debug for VcsWorkspaceMutationCapability {

@@ -110,9 +110,11 @@ pub(super) fn try_linux_reflink_workspace_clone(
             })?;
             Ok(None)
         }
-        Err(error) => {
-            let _ = std::fs::remove_dir_all(destination);
-            Err(error)
-        }
+        Err(error) => match std::fs::remove_dir_all(destination) {
+            Ok(()) => Err(error),
+            Err(cleanup_error) => Err(format!(
+                "{error}; VCS broker failed Linux reflink cleanup failed: {cleanup_error}"
+            )),
+        },
     }
 }

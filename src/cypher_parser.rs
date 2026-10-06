@@ -84,7 +84,7 @@ impl CypherParser {
                 (rest.trim(), None)
             };
 
-        let return_expr = Self::parse_return(return_part)?;
+        let return_expr = Self::parse_return(return_part, &match_clause)?;
         Some(CypherQuery {
             match_clause,
             where_clause,
@@ -166,12 +166,20 @@ impl CypherParser {
         })
     }
 
-    fn parse_return(input: &str) -> Option<ReturnExpr> {
+    fn parse_return(input: &str, match_clause: &MatchClause) -> Option<ReturnExpr> {
         let variable = input.trim().strip_prefix("RETURN ").unwrap_or(input.trim());
         if variable.is_empty() {
             return None;
         }
-        Some(if variable.starts_with('r') {
+        // Classify by which pattern variable the MATCH clause actually bound,
+        // not by the variable's spelling — a node named e.g. "root" or
+        // "result" must not be mistaken for a relationship.
+        let is_relationship = match match_clause {
+            MatchClause::Node(_) => false,
+            MatchClause::Relationship(_) => true,
+            MatchClause::Path(pattern) => variable == pattern.relationship_variable,
+        };
+        Some(if is_relationship {
             ReturnExpr::Relationship(variable.to_string())
         } else {
             ReturnExpr::Node(variable.to_string())

@@ -5,6 +5,7 @@ import { friendlyTaskState } from "../lib/inboxPlainLanguage";
 import { StatusChip, type ChipTone } from "./StatusChip";
 import { asObject } from "@/app/lib/runtime-contract";
 import { isNumberValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
+import { ownerDisplayName, ownerMatchesPersona, type RosterAgentRef } from "@/app/lib/task-owner";
 
 type TaskRow = {
   id: string;
@@ -94,12 +95,16 @@ type Props = {
   projectTitles?: Record<string, string>;
   /** When set, only tasks owned by or checked out to this persona */
   filterPersona?: string | null;
+  /** Company roster: resolves owners stored as an agent ID to the agent's name. */
+  agents?: readonly RosterAgentRef[];
   onClearPersonaFilter?: () => void;
   dashboardFilter?: TaskListDashboardFilter | null;
   onClearDashboardFilter?: () => void;
   scrollToTaskId?: string | null;
   onScrollToTaskDone?: () => void;
 };
+
+const NO_AGENTS: readonly RosterAgentRef[] = [];
 
 export function TaskListPanel(props: Props) {
   const [workspacePathDraft, setWorkspacePathDraft] = useState<Record<string, string>>({});
@@ -128,6 +133,7 @@ export function TaskListPanel(props: Props) {
     projectTitles = {},
     filterPersona = null,
     onClearPersonaFilter,
+    agents = NO_AGENTS,
     dashboardFilter = null,
     onClearDashboardFilter,
     scrollToTaskId = null,
@@ -145,7 +151,9 @@ export function TaskListPanel(props: Props) {
     }
     if (persona) {
       list = list.filter(
-        (t) => (t.owner_persona ?? "").trim() === persona || (t.checked_out_by ?? "").trim() === persona
+        (t) =>
+          ownerMatchesPersona(t.owner_persona, persona, agents) ||
+          ownerMatchesPersona(t.checked_out_by, persona, agents)
       );
     }
     if (dashboardFilter) {
@@ -178,7 +186,7 @@ export function TaskListPanel(props: Props) {
       }
     }
     return list;
-  }, [coTasks, projectId, persona, dashboardFilter]);
+  }, [coTasks, projectId, persona, agents, dashboardFilter]);
 
   useEffect(() => {
     if (!scrollToTaskId) return;
@@ -317,7 +325,7 @@ export function TaskListPanel(props: Props) {
                   {t.project_id && projectTitles[(t.project_id ?? "").trim()] ? (
                     <span className="text-[#58a6ff]">Project: {projectTitles[(t.project_id ?? "").trim()]}</span>
                   ) : null}
-                  {t.owner_persona ? <span>Owner: {t.owner_persona}</span> : null}
+                  {t.owner_persona ? <span>Owner: {ownerDisplayName(t.owner_persona, agents)}</span> : null}
                   {t.checked_out_by ? <span>With: {t.checked_out_by}</span> : null}
                   {t.checked_out_until ? <span>Until {String(t.checked_out_until)}</span> : null}
                   {t.due_at ? <span>Due {String(t.due_at)}</span> : null}

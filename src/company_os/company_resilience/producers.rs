@@ -75,7 +75,18 @@ pub(crate) async fn reconcile_threshold_crossings(
             .await?;
     let mut appended = 0;
     for company_id in company_ids {
-        appended += reconcile_company(pool, company_id).await?;
+        // A single company's error must not abort threshold reconciliation
+        // for every company ordered after it on this tick; log with the
+        // company id and keep reconciling the rest of the batch.
+        match reconcile_company(pool, company_id).await {
+            Ok(count) => appended += count,
+            Err(error) => tracing::warn!(
+                target: "hsm.company_resilience",
+                %company_id,
+                %error,
+                "threshold crossing reconciliation failed for company"
+            ),
+        }
     }
     Ok(appended)
 }

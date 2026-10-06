@@ -25,7 +25,7 @@ use crate::console::ConsoleState;
 use super::work_package_governance::{
     hash_principal_token, mint_principal_token, verify_principal_token_tx,
 };
-use super::{bad_request, db_err, no_db, verify_company};
+use super::{bad_request, db_err, no_db, not_found, verify_company};
 
 const DEVICE_ID_HEADER: &str = "x-hsm-device-id";
 const DEVICE_TIME_HEADER: &str = "x-hsm-device-timestamp";
@@ -1331,18 +1331,19 @@ async fn request_access(
             .await
     }
     .map_err(|db| db_err("human access company locator", db))?;
-    if let Some(company_id) = company {
-        sqlx::query(
-            r#"INSERT INTO company_access_requests(company_id,human_identity_id,device_id,requested_role,note,idempotency_key)
-               VALUES($1,$2,$3,$4,$5,$6)
-               ON CONFLICT DO NOTHING"#,
-        )
-        .bind(company_id).bind(device.human_identity_id).bind(device.device_id)
-        .bind(role).bind(note).bind(body.idempotency_key)
-        .execute(&mut *tx).await.map_err(|db| db_err("human access request insert", db))?;
-    }
+    let Some(company_id) = company else {
+        return Err(not_found("company not found"));
+    };
+    sqlx::query(
+        r#"INSERT INTO company_access_requests(company_id,human_identity_id,device_id,requested_role,note,idempotency_key)
+           VALUES($1,$2,$3,$4,$5,$6)
+           ON CONFLICT DO NOTHING"#,
+    )
+    .bind(company_id).bind(device.human_identity_id).bind(device.device_id)
+    .bind(role).bind(note).bind(body.idempotency_key)
+    .execute(&mut *tx).await.map_err(|db| db_err("human access request insert", db))?;
     sqlx::query("INSERT INTO human_access_events(human_identity_id,device_id,company_id,action,reason_code,subject_type,subject_id) VALUES($1,$2,$3,'access_requested','request_pending','company',$4)")
-        .bind(device.human_identity_id).bind(device.device_id).bind(company)
+        .bind(device.human_identity_id).bind(device.device_id).bind(company_id)
         .bind(body.idempotency_key.to_string()).execute(&mut *tx).await
         .map_err(|db| db_err("human access request receipt", db))?;
     tx.commit()
@@ -2216,6 +2217,81 @@ mod tests {
         assert_ne!(left, right);
         assert_ne!(left, changed_body);
         assert!(left.starts_with("hsm.company_os.device_request.v1\n"));
+    }
+
+    fn access_request_request(
+        device: &TestDevice,
+        company_locator: &str,
+        idempotency_key: Uuid,
+    ) -> Request<Body> {
+        let idempotency_key_text = idempotency_key.to_string();
+        let proof_body = canonical_proof_body(
+            "hsm.company_os.access_request.v1",
+            &[company_locator, "", "", &idempotency_key_text],
+        );
+        let timestamp = Utc::now().timestamp();
+        let nonce = Uuid::new_v4();
+        let canonical = canonical_device_proof(
+            device.device_id,
+            timestamp,
+            nonce,
+            "POST",
+            PATH_ACCESS_REQUESTS,
+            &body_digest(proof_body.as_bytes()),
+        );
+        let signature = device.signing_key.sign(canonical.as_bytes());
+        Request::builder()
+            .method("POST")
+            .uri(PATH_ACCESS_REQUESTS)
+            .header("content-type", "application/json")
+            .header(DEVICE_ID_HEADER, device.device_id.to_string())
+            .header(DEVICE_TIME_HEADER, timestamp.to_string())
+            .header(DEVICE_NONCE_HEADER, nonce.to_string())
+            .header(DEVICE_SIGNATURE_HEADER, BASE64.encode(signature.to_bytes()))
+            .body(Body::from(
+                json!({"companyLocator": company_locator, "idempotencyKey": idempotency_key})
+                    .to_string(),
+            ))
+            .unwrap()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn access_request_for_unknown_company_reports_the_truthful_status(pool: sqlx::PgPool) {
+        let device = seed_test_device(&pool, None, false).await;
+        let app = router().with_state(ConsoleState::new(
+            "/tmp/hsm-access-request-unknown-company".into(),
+            Some(pool.clone()),
+        ));
+
+        let response = app
+            .oneshot(access_request_request(
+                &device,
+                "company-locator-that-does-not-exist",
+                Uuid::new_v4(),
+            ))
+            .await
+            .unwrap();
+
+        // Before the fix this returned 202 Accepted with {"state":"pending"} even though the
+        // locator never resolved and nothing was created. It must report the truthful status.
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"], "company not found");
+
+        let audited: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM human_access_events WHERE device_id=$1 AND action='access_requested'",
+        )
+        .bind(device.device_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            audited, 0,
+            "no access-requested audit row should exist for a company that was never resolved"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

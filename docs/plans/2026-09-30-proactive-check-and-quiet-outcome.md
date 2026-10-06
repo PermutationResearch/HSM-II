@@ -114,7 +114,7 @@ and tested without a database.
 
 ### State and receipts
 
-**`company_trigger_delivery_state`** (migration `20261001100000`) holds one row
+**`company_trigger_delivery_state`** (migration `20261006010000`, renumbered from the duplicate `20261001100000`) holds one row
 per subscription: the attempt watermark plus the check state.
 
 It is a side table, not new columns on the subscription, for two reasons:

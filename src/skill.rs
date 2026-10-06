@@ -1443,7 +1443,10 @@ impl SkillBank {
                 // Find common context patterns in failures for this skill
                 let failure_contexts: Vec<&str> = failed_experiences
                     .iter()
-                    .filter(|e| matches!(e.outcome, ExperienceOutcome::Negative { .. }))
+                    .filter(|e| {
+                        e.skill_ids.iter().any(|id| id == &skill.id)
+                            && matches!(e.outcome, ExperienceOutcome::Negative { .. })
+                    })
                     .map(|e| e.context.as_str())
                     .take(5)
                     .collect();

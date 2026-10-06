@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use chrono::Utc;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn boilerplate(title: &str, body: &str) -> String {
     format!(
@@ -12,11 +12,22 @@ fn boilerplate(title: &str, body: &str) -> String {
     )
 }
 
-fn write_file(path: &Path, content: &str) -> Result<()> {
+/// Writes a knowledge-base scaffold file. Existing files are treated as
+/// hand-maintained (client_registry.md itself says to keep it current via
+/// the admin workflow) and are left alone unless `force` is set, so a rerun
+/// of this tool cannot silently destroy maintained data.
+fn write_file(path: &Path, content: &str, force: bool) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("create dir {}", parent.display()))?;
     }
     if path.exists() {
+        if !force {
+            println!(
+                "SKIP {} already exists (use --force to overwrite)",
+                path.display()
+            );
+            return Ok(());
+        }
         println!("WARN overwrite {}", path.display());
     }
     fs::write(path, content).with_context(|| format!("write {}", path.display()))?;
@@ -24,20 +35,28 @@ fn write_file(path: &Path, content: &str) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    let kb_root = Path::new("company-files");
+    let force = std::env::args().any(|a| a == "--force");
+    // Honor the same env var scripts/kb-builder-via-srt.sh derives CF_DIR from
+    // and allowlists for writes, so the sandboxed and unsandboxed runs agree
+    // on where the knowledge base actually gets written.
+    let kb_root_buf = std::env::var("HSM_COMPANY_FILES_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("company-files"));
+    let kb_root = kb_root_buf.as_path();
     fs::create_dir_all(kb_root).with_context(|| format!("create dir {}", kb_root.display()))?;
 
     let client_registry = boilerplate(
         "Client Registry",
-        r#"| Client ID | Name | Industry | Revenue/hr | Tasks Failed | Status |
+        r#"This is a blank scaffold, not real client data. Replace the row below
+via the client-registry admin workflow before use.
+
+| Client ID | Name | Industry | Revenue/hr | Tasks Failed | Status |
 |-----------|------|----------|------------|--------------|--------|
-| 001 | Acme Corp | FinTech | $12.0 | 0 | Active |
-| 002 | Nova Labs | Biotech | $8.0 | 0 | Active |
-| ... | ... | ... | ... | ... | ... |
+| <ID> | <replace: client name> | <industry> | <TBD> | <TBD> | <TBD> |
 
 Keep this file up to date via the client-registry admin workflow."#,
     );
-    write_file(&kb_root.join("client_registry.md"), &client_registry)?;
+    write_file(&kb_root.join("client_registry.md"), &client_registry, force)?;
 
     let onboarding = boilerplate(
         "Onboarding Checklist",
@@ -54,7 +73,7 @@ Keep this file up to date via the client-registry admin workflow."#,
 - `sop/crypto_sop.md`
 - `sop/engineering_sop.md`"#,
     );
-    write_file(&kb_root.join("onboarding_checklist.md"), &onboarding)?;
+    write_file(&kb_root.join("onboarding_checklist.md"), &onboarding, force)?;
 
     let research_sop = boilerplate(
         "Research SOP",
@@ -63,7 +82,7 @@ Keep this file up to date via the client-registry admin workflow."#,
 3. Draft 800-word brief, review, then publish to `research-hub`.
 4. Repurpose into LinkedIn carousel and X thread (see `content_calendar.md`)."#,
     );
-    write_file(&kb_root.join("sop").join("research_sop.md"), &research_sop)?;
+    write_file(&kb_root.join("sop").join("research_sop.md"), &research_sop, force)?;
 
     let crypto_sop = boilerplate(
         "Crypto SOP",
@@ -72,7 +91,7 @@ Keep this file up to date via the client-registry admin workflow."#,
 3. Draft alert, post internally, then emit client digest.
 4. Log event in `on_chain_log.md`."#,
     );
-    write_file(&kb_root.join("sop").join("crypto_sop.md"), &crypto_sop)?;
+    write_file(&kb_root.join("sop").join("crypto_sop.md"), &crypto_sop, force)?;
 
     let engineering_sop = boilerplate(
         "Engineering SOP",
@@ -84,34 +103,37 @@ Keep this file up to date via the client-registry admin workflow."#,
     write_file(
         &kb_root.join("sop").join("engineering_sop.md"),
         &engineering_sop,
+        force,
     )?;
 
     let compliance = boilerplate(
         "Compliance Matrix",
         r#"| Regulation | Scope | Owner | Review Frequency |
 |------------|-------|-------|------------------|
-| GDPR | EU data | Crypto Analyst | Quarterly |
-| CCPA | US data | Research Analyst | Annually |
-| SOC2 | Service Ops | Engineering Lead | Bi-annual |
-| AML/KYC | All clients | Compliance Lead | Ongoing |"#,
+| GDPR | EU data | <assign owner> | <set frequency> |
+| CCPA | US data | <assign owner> | <set frequency> |
+| SOC2 | Service Ops | <assign owner> | <set frequency> |
+| AML/KYC | All clients | <assign owner> | <set frequency> |"#,
     );
-    write_file(&kb_root.join("compliance_matrix.md"), &compliance)?;
+    write_file(&kb_root.join("compliance_matrix.md"), &compliance, force)?;
 
     let kpi = boilerplate(
         "KPI Dashboard Template",
         r#"## Weekly KPI Dashboard
 
+This is a blank template. Fill in Current/Status from real metrics before use.
+
 | Metric | Target | Current | Status |
 |--------|--------|---------|--------|
-| ARR Growth | +8% | 5% | down |
-| Revenue/hr per employee | $12 | $9.3 | down |
-| Task Success Rate | 98% | 96% | warning |
-| On-time Delivery | 95% | 92% | warning |
-| Client churn | <2% | 1.5% | good |
+| ARR Growth | +8% | <fill in> | <fill in> |
+| Revenue/hr per employee | $12 | <fill in> | <fill in> |
+| Task Success Rate | 98% | <fill in> | <fill in> |
+| On-time Delivery | 95% | <fill in> | <fill in> |
+| Client churn | <2% | <fill in> | <fill in> |
 
 Data source: `goal-tracker` and `heartbeat` logs."#,
     );
-    write_file(&kb_root.join("kpi_dashboard_template.md"), &kpi)?;
+    write_file(&kb_root.join("kpi_dashboard_template.md"), &kpi, force)?;
 
     let manifest = r#"[[file]]
 path = "client_registry.md"
@@ -141,7 +163,7 @@ type = "compliance"
 path = "kpi_dashboard_template.md"
 type = "template"
 "#;
-    write_file(&kb_root.join("manifest.toml"), manifest)?;
+    write_file(&kb_root.join("manifest.toml"), manifest, force)?;
 
     println!(
         "OK knowledge-base assets generated under {}",

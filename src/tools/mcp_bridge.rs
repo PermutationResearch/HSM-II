@@ -431,7 +431,7 @@ pub fn register_personal_mcp_manifest_tools_for_projection(
     ))
 }
 
-fn discovered_tool_to_mcp_tool(endpoint: &str, tool: &Value) -> Option<Arc<dyn Tool>> {
+fn discovered_tool_to_mcp_tool(endpoint: &str, tool: &Value) -> Option<McpHttpTool> {
     let name = tool.get("name")?.as_str()?.to_string();
     let description = tool
         .get("description")
@@ -449,12 +449,7 @@ fn discovered_tool_to_mcp_tool(endpoint: &str, tool: &Value) -> Option<Arc<dyn T
                 "required": []
             })
         });
-    Some(Arc::new(McpHttpTool::from_discovered(
-        endpoint,
-        name,
-        description,
-        input,
-    )))
+    Some(McpHttpTool::from_discovered(endpoint, name, description, input))
 }
 
 fn blank_object_schema() -> ObjectSchema {
@@ -508,15 +503,8 @@ pub async fn register_personal_mcp_tools(registry: &mut ToolRegistry) {
                         continue;
                     }
                     if let Some(t) = discovered_tool_to_mcp_tool(&endpoint, &item).map(|tool| {
-                        Arc::new(
-                            McpHttpTool::from_discovered(
-                                &endpoint,
-                                tool.name().to_string(),
-                                tool.description().to_string(),
-                                tool.parameters_schema(),
-                            )
-                            .with_connector_ref(Some(manifest.provider.id.clone())),
-                        ) as Arc<dyn Tool>
+                        Arc::new(tool.with_connector_ref(Some(manifest.provider.id.clone())))
+                            as Arc<dyn Tool>
                     }) {
                         registry.register(t);
                         registered_from_discover += 1;

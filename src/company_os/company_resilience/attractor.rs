@@ -254,7 +254,9 @@ fn build_measurement(
     };
     let convergence_cutoff =
         as_of - Duration::seconds(definition.measurement_policy.convergence_window_seconds);
-    let previous = prior.iter().rev().find(|measurement| {
+    // `prior` is ordered newest-first (observed_at DESC), so the first match
+    // in iteration order is the chronologically nearest prior measurement.
+    let previous = prior.iter().find(|measurement| {
         measurement.definition_id == definition.definition_id
             && measurement.configuration_version == configuration_version
             && measurement.observed_at >= convergence_cutoff
@@ -349,7 +351,19 @@ fn build_measurement(
 }
 
 async fn reconcile_company(pool: &PgPool, company_id: Uuid) -> Result<u64, sqlx::Error> {
-    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+    // REPEATABLE READ (not the shared begin_tenant_transaction's default READ
+    // COMMITTED) so every load_observation/measurement-window query in this
+    // transaction sees one coherent snapshot, matching what the persisted
+    // `databaseSnapshot` (pg_current_snapshot) implies to readers. This must
+    // be the first statement in the transaction, before company_set_tenant_context.
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtext('hsm.company-attractor-measurement.v1'),hashtext($1::text))",
     )
@@ -478,7 +492,18 @@ pub(crate) async fn reconcile_measurements(
     .await?;
     let mut appended = 0;
     for company_id in company_ids {
-        appended += reconcile_company(pool, company_id).await?;
+        // A single company's parse/SQL error must not abort measurement for
+        // every company ordered after it on this tick; log with the company
+        // id and keep reconciling the rest of the batch.
+        match reconcile_company(pool, company_id).await {
+            Ok(count) => appended += count,
+            Err(error) => tracing::warn!(
+                target: "hsm.company_resilience",
+                %company_id,
+                %error,
+                "attractor measurement reconciliation failed for company"
+            ),
+        }
     }
     Ok(appended)
 }

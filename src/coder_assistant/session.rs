@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 
 type SessionListener = Box<dyn Fn(&SessionEvent) + Send + Sync>;
 const MAX_SESSION_JSON_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_CONTEXT_SUMMARY_BYTES: u64 = 512 * 1024;
 
 /// Fixed tenant scope for personal coder sessions, which have no Company OS
 /// tenant of their own. Durable dialogue sidecars still require a company
@@ -243,12 +242,34 @@ impl SessionManager {
         if safe_session_id(session_id).is_none() {
             return false;
         }
-        if self.sessions.remove(session_id).is_some() {
-            // Delete from disk too, including the dialogue sidecar.
+        if self.sessions.contains_key(session_id) {
+            // Delete from disk too, including the dialogue sidecar. Missing
+            // files are expected (nothing was ever saved); other failures
+            // keep the in-memory entry intact and return false so callers do
+            // not believe the durable session was removed.
             let path = self.session_file_path(session_id);
-            std::fs::remove_file(path).ok();
+            if let Err(error) = std::fs::remove_file(&path) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(
+                        "failed to remove session file {}: {}",
+                        path.display(),
+                        error
+                    );
+                    return false;
+                }
+            }
             let store_dir = self.dialogue_store_dir(session_id);
-            std::fs::remove_dir_all(&store_dir).ok();
+            if let Err(error) = std::fs::remove_dir_all(&store_dir) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(
+                        "failed to remove dialogue sidecar {}: {}",
+                        store_dir.display(),
+                        error
+                    );
+                    return false;
+                }
+            }
+            self.sessions.remove(session_id);
             self.dialogue_state.remove(session_id);
 
             if self.current_session_id.as_deref() == Some(session_id) {
@@ -281,7 +302,42 @@ impl SessionManager {
             .to_json()
             .map_err(|e| SessionError::SerializationError(e.to_string()))?;
 
-        std::fs::write(&path, json).map_err(|e| SessionError::IoError(e.to_string()))?;
+        // Write to a temp file and rename over the real path so a crash
+        // mid-write leaves the previous session file intact instead of
+        // corrupting the file this method's own doc comment calls
+        // authoritative (mirrors the api_keys.json persist pattern in
+        // auth.rs). The temp file's permissions are hardened before the
+        // rename so provider_config.api_key is never briefly world/group
+        // readable at the final path (mirrors credential_vault.rs's salt
+        // file hardening).
+        let tmp_path = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let write_result = (|| -> std::io::Result<()> {
+            let mut tmp_file = options.open(&tmp_path)?;
+            use std::io::Write;
+            tmp_file.write_all(json.as_bytes())?;
+            tmp_file.sync_all()?;
+            drop(tmp_file);
+            std::fs::rename(&tmp_path, &path)
+        })();
+        if let Err(error) = write_result {
+            if let Err(cleanup_error) = std::fs::remove_file(&tmp_path) {
+                if cleanup_error.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(
+                        "failed to remove temporary session file {}: {}",
+                        tmp_path.display(),
+                        cleanup_error
+                    );
+                }
+            }
+            return Err(SessionError::IoError(error.to_string()));
+        }
 
         let store_dir = self.dialogue_store_dir(session_id);
         let state = match dialogue_migration::refresh_store(session, self.company_id, &store_dir) {
@@ -366,7 +422,16 @@ impl SessionManager {
             .collect();
 
         for session_id in session_ids {
-            let _ = self.load(&session_id);
+            // Best-effort: a corrupted or oversized session file must not
+            // fail the whole listing, but skipping it silently hid real
+            // damage from operators, so log the reason it was skipped.
+            if let Err(error) = self.load(&session_id) {
+                tracing::warn!(
+                    "skipping session {} during load_all: {}",
+                    session_id,
+                    error
+                );
+            }
         }
 
         Ok(self.sessions.values().collect())
@@ -475,101 +540,6 @@ impl std::fmt::Display for SessionError {
 }
 
 impl std::error::Error for SessionError {}
-
-/// Project context file
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ProjectContext {
-    pub name: String,
-    pub description: String,
-    pub root_dir: String,
-    pub include_patterns: Vec<String>,
-    pub exclude_patterns: Vec<String>,
-    pub file_summaries: HashMap<String, String>,
-}
-
-impl ProjectContext {
-    pub fn new(name: impl Into<String>, root_dir: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            description: String::new(),
-            root_dir: root_dir.into(),
-            include_patterns: vec!["*.rs".to_string(), "*.md".to_string()],
-            exclude_patterns: vec!["target/".to_string(), ".git/".to_string()],
-            file_summaries: HashMap::new(),
-        }
-    }
-
-    pub fn load_from_dir(dir: impl AsRef<Path>) -> Result<Self, std::io::Error> {
-        let dir = dir.as_ref();
-        let name = dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("project")
-            .to_string();
-
-        Ok(Self::new(name, dir.to_string_lossy().to_string()))
-    }
-
-    pub fn build_index(&mut self) -> Result<(), std::io::Error> {
-        self.file_summaries.clear();
-        self.scan_directory(&self.root_dir.clone())
-    }
-
-    fn scan_directory(&mut self, dir: &str) -> Result<(), std::io::Error> {
-        for entry in std::fs::read_dir(dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            let path_str = path.to_string_lossy().to_string();
-
-            // Check exclude patterns
-            if self.exclude_patterns.iter().any(|p| path_str.contains(p)) {
-                continue;
-            }
-
-            if path.is_dir() {
-                self.scan_directory(&path_str)?;
-            } else if path.is_file() {
-                // Check include patterns
-                if self.include_patterns.iter().any(|p| {
-                    if path.extension().is_some() {
-                        path_str.ends_with(&p[1..]) // Remove *
-                    } else {
-                        false
-                    }
-                }) {
-                    // Generate simple summary
-                    if let Ok(content) = read_text_file_limited(&path, MAX_CONTEXT_SUMMARY_BYTES) {
-                        let lines: Vec<&str> = content.lines().take(10).collect();
-                        let summary = lines.join("\n");
-                        self.file_summaries.insert(path_str, summary);
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub fn to_prompt(&self) -> String {
-        let mut prompt = format!("Project: {}\n", self.name);
-        prompt.push_str(&format!("Description: {}\n", self.description));
-        prompt.push_str(&format!("Root: {}\n\n", self.root_dir));
-
-        prompt.push_str("Key files:\n");
-        for (path, summary) in &self.file_summaries {
-            prompt.push_str(&format!(
-                "- {}: {}\n",
-                path,
-                if summary.len() > 100 {
-                    &summary[..100]
-                } else {
-                    summary
-                }
-            ));
-        }
-
-        prompt
-    }
-}
 
 #[cfg(test)]
 mod tests {

@@ -156,11 +156,15 @@ async fn enqueue_session(
         return Err(crate::company_os::no_db());
     };
     admission.require_company(company_id)?;
+    // Governed workspace slugs are minted by
+    // workspace_lease::subagent_workspace_slug as "workspace-" followed by a
+    // 32-char lowercase-hex UUID (Uuid::simple()): 10 + 32 = 42.
+    const GOVERNED_WORKSPACE_SLUG_LEN: usize = 42;
     if body.idempotency_key.trim().is_empty()
         || body.idempotency_key != body.idempotency_key.trim()
         || body.idempotency_key.len() > 200
         || body.idempotency_key.chars().any(char::is_control)
-        || body.workspace_slug.len() != 42
+        || body.workspace_slug.len() != GOVERNED_WORKSPACE_SLUG_LEN
         || !body.workspace_slug.starts_with("workspace-")
     {
         return Err(error(
@@ -350,6 +354,12 @@ async fn enqueue_session(
             "TTSR invocation is not serializable",
         )
     })?;
+    let trainer_revision_i64 = i64::try_from(invocation.trainer_revision).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "trainer revision exceeds supported range",
+        )
+    })?;
     let inserted: Option<Uuid> = sqlx::query_scalar(
         r#"INSERT INTO company_ttsr_sessions(
                id,company_id,run_id,workspace_slug,trainer_key,trainer_revision,
@@ -364,7 +374,7 @@ async fn enqueue_session(
     .bind(invocation.run_id)
     .bind(&invocation.workspace_slug)
     .bind(&invocation.trainer_key)
-    .bind(i64::try_from(invocation.trainer_revision).unwrap_or(i64::MAX))
+    .bind(trainer_revision_i64)
     .bind(&invocation.trainer_policy_digest)
     .bind(&invocation.prompt_binding.student_prompt_receipt_digest)
     .bind(&invocation.prompt_binding.teacher_prompt_receipt_digest)

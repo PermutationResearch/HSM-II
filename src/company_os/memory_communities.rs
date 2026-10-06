@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-pub const COMMUNITY_POLICY_VERSION: &str = "memory-community-v1";
+// v2 marks summaries created with secret-redacted titles and excerpts. Reads
+// must not reuse append-only artifacts from the older, unredacted policy.
+pub const COMMUNITY_POLICY_VERSION: &str = "memory-community-redacted-v2";
 pub const COMMUNITY_SUMMARY_SCHEMA_VERSION: u32 = 1;
 
 const HARD_MAX_NODES: usize = 10_000;

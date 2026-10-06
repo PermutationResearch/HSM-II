@@ -609,7 +609,11 @@ SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
                             'status',branch_frame.status,'parent_frame_id',branch_frame.parent_frame_id,
                             'iteration_index',branch_frame.iteration_index,
                             'composition_child_index',branch_frame.composition_child_index,
-                            'output_digest',CASE WHEN run.status='settlement_pending'
+                            'output_digest',CASE WHEN EXISTS(
+                                SELECT 1 FROM agent_runs branch_frame_run
+                                 WHERE branch_frame_run.company_id=branch.company_id
+                                   AND branch_frame_run.id=branch.branch_run_id
+                                   AND branch_frame_run.status='settlement_pending')
                                 THEN NULL ELSE branch_frame.output_digest END)
                             ORDER BY branch_frame.node_order,branch_frame.attempt)
                           FROM company_workflow_frames branch_frame
@@ -753,7 +757,12 @@ SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
                                           AND terminal.run_id=branch_complete_run.id
                                           AND terminal.task_id=branch_complete_task.id
                                           AND terminal.receipt_kind='terminal_settled')),
-                            'artifacts',CASE WHEN run.status='settlement_pending' THEN '[]'::jsonb
+                            'artifacts',CASE WHEN EXISTS(
+                                SELECT 1 FROM agent_runs branch_artifact_run
+                                 WHERE branch_artifact_run.company_id=branch.company_id
+                                   AND branch_artifact_run.id=branch.branch_run_id
+                                   AND branch_artifact_run.status='settlement_pending')
+                              THEN '[]'::jsonb
                               ELSE COALESCE((SELECT jsonb_agg(jsonb_build_object(
                                 'id',branch_artifact.id,'artifact_type',branch_artifact.artifact_type,
                                 'content_type',branch_artifact.content_type,
@@ -2737,5 +2746,128 @@ mod tests {
         assert!(!story.run.terminal);
         assert!(story.run.summary.is_none());
         assert_ne!(company_id, other_company_id);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn fork_branch_masking_follows_the_branchs_own_run_status_not_the_parents(pool: PgPool) {
+        // Parent run is already settled; its own branch is still
+        // settlement_pending. Masking must key off the branch's run, so the
+        // branch's own pre-settlement output_digest and artifacts stay
+        // withheld even though the parent run is not pending.
+        let (company_id, _parent_task_id, parent_run_id) =
+            seed_company_task_run(&pool, "run-story-fork-mask", "success").await;
+        let branch_task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Branch task','in_progress',2) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let branch_run_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO agent_runs(company_id,task_id,status,summary,meta)
+               VALUES($1,$2,'settlement_pending','branch summary',
+                      '{"verified_run_status":"succeeded"}'::jsonb) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(branch_task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let definition_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_workflow_definitions(company_id,slug,created_by) VALUES($1,'fork-branch','test') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let version_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_workflow_definition_versions(
+                   company_id,definition_id,version,source_text,source_hash,
+                   definition_hash,compiled_ir,created_by
+               ) VALUES($1,$2,1,'source',$3,$4,$5,'test') RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(definition_id)
+        .bind(format!("sha256:{}", "a".repeat(64)))
+        .bind(format!("sha256:{}", "b".repeat(64)))
+        .bind(SqlxJson(json!({
+            "schema":"hsm.company_os.workflow_definition.v2",
+            "name":"Fork branch",
+            "version":1,
+            "root":{"kind":"sequence","id":"root","children":[]}
+        })))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_workflow_frames(
+                   company_id,workflow_run_id,workflow_task_id,workflow_definition_id,
+                   workflow_definition_version_id,definition_version,definition_hash,
+                   node_id,node_kind,node_order,attempt,status,output_digest
+               ) VALUES($1,$2,$3,$4,$5,1,$6,'implement','task',0,1,'succeeded',$7)"#,
+        )
+        .bind(company_id)
+        .bind(branch_run_id)
+        .bind(branch_task_id)
+        .bind(definition_id)
+        .bind(version_id)
+        .bind(format!("sha256:{}", "b".repeat(64)))
+        .bind(format!("sha256:{}", "c".repeat(64)))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_blob_artifacts(
+                   company_id,artifact_type,fil_one_bucket,fil_one_key,byte_size,content_type,run_id
+               ) VALUES($1,'result','bucket','branch-artifact-key',12,'text/plain',$2)"#,
+        )
+        .bind(company_id)
+        .bind(branch_run_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let fork_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_os_run_forks(company_id,parent_run_id,fork_point_sequence,created_by) VALUES($1,$2,0,'test') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(parent_run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_os_run_fork_branches(
+                   company_id,fork_id,label,workspace_slug,budget_scope,branch_run_id,state
+               ) VALUES($1,$2,'branch-a','workspace-fork-branch-a','budget-fork-branch-a',$3,'executing')"#,
+        )
+        .bind(company_id)
+        .bind(fork_id)
+        .bind(branch_run_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, company_id)
+            .await
+            .unwrap();
+        let snapshot = load_story_snapshot(&mut tx, company_id, parent_run_id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let story = build_story(company_id, snapshot).unwrap();
+
+        let branch = &story.receipts["forks"][0]["branches"][0];
+        assert!(
+            branch["branch_frames"][0]["output_digest"].is_null(),
+            "branch is settlement_pending, so its own output_digest must stay withheld \
+             even though the parent run ({parent_run_id}) already settled: {branch:?}"
+        );
+        assert_eq!(
+            branch["evidence_pack"]["artifacts"],
+            json!([]),
+            "branch is settlement_pending, so its own artifacts must stay withheld \
+             even though the parent run already settled: {branch:?}"
+        );
     }
 }
