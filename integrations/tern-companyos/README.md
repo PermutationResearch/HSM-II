@@ -43,8 +43,9 @@ Open the command palette and search for **Company OS**:
 |---|---|
 | Company OS AgentChat — Start governed chat | Runs `companyos chat` in a new Tern tab. Company OS admits the run and opens the OMP TUI. |
 | Open Company OS Console | Opens `/workspace/start` on `127.0.0.1`, using `HSM_COMPANY_CONSOLE_PORT` or port `3050`. It does not start the Company OS services. |
+| Open Company OS code map | Opens the Console's `/workspace/map` treemap of every source file, sized by lines and colored by recent edits, on the same port. |
 | Check Company OS readiness | Runs `companyos status` in a new tab. |
-| Open Company OS cockpit | Opens a native Tern block with workspace health, Beads queue counts, and the five highest-ranked ready Beads. Use **Refresh all**, `F5`, or `r` to rerun the read-only checks. |
+| Open Company OS cockpit | Opens a native Tern block with workspace health, Beads queue counts, the five highest-ranked ready Beads, and code heat. Use **Refresh all**, `F5`, or `r` to rerun the read-only checks. |
 | Open Beads ready work | Opens `br ready` in a Tern tab at the linked checkout or `HSM_COMPANY_OS_REPO`. |
 | Open blocked Beads | Opens `br blocked` in a Tern tab at the linked checkout or `HSM_COMPANY_OS_REPO`. |
 | Connect OMP to Company OS (read-only) | Runs `companyos mcp connect omp`. This explicit action installs the read-only Company OS MCP profile in OMP. |
@@ -54,8 +55,11 @@ The Tern integration is available from the command palette. The cockpit shows
 the Company OS readiness result and a read-only Beads snapshot: open, ready,
 in-progress, and blocked counts plus up to five ready issues. The Company OS
 readiness probe reports workspace, API, and AgentChat together; the Beads
-counts and ready list come from the linked checkout's Beads workspace. Each
-section has an explicit loading or error state. Refresh reruns both checks.
+counts and ready list come from the linked checkout's Beads workspace. The
+code heat section shows the checkout's source lines, files, test share, and
+commits in the last 60 days, the eight most-edited files, and edits by
+top-level area; its link opens the full treemap in the Console. Each section
+has an explicit loading or error state. Refresh reruns every check.
 Use **Open Beads ready work** or **Open blocked Beads** to continue in the
 Beads CLI, and use AgentChat for governed conversational work.
 CLI actions leave an interactive shell open after the command finishes so their
@@ -119,8 +123,8 @@ What runs, and when:
 - **The status line** runs the read-only `company-os status` when a window
   starts and every 60 seconds after that, with a 15-second timeout.
 - **The cockpit block** runs the read-only `company-os status`,
-  `br stats --no-activity --json`, and `br ready --limit 5 --json` when it
-  opens and when you refresh it. Set `HSM_COMPANY_OS_BR` to choose the `br`
+  `br stats --no-activity --json`, `br ready --limit 5 --json`, and
+  `company-os map --summary --top 8` when it opens and when you refresh it. Set `HSM_COMPANY_OS_BR` to choose the `br`
   executable.
 
 None of these probes change Beads issues or Company OS state. They run on the

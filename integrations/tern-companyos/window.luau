@@ -104,13 +104,17 @@ local function beads_command(arguments: string): string
 	return command .. " " .. arguments .. '; exec "${SHELL:-/bin/zsh}" -l'
 end
 
-local function workspace_url(): string
+local function console_url(path: string): string
 	local port = tern.getenv("HSM_COMPANY_CONSOLE_PORT") or "3050"
 	local numeric_port = tonumber(port)
 	if not string.match(port, "^%d+$") or numeric_port == nil or numeric_port < 1 or numeric_port > 65535 then
 		port = "3050"
 	end
-	return "http://127.0.0.1:" .. port .. "/workspace/start"
+	return "http://127.0.0.1:" .. port .. path
+end
+
+local function workspace_url(): string
+	return console_url("/workspace/start")
 end
 
 local function set_status(phase: StatusPhase)
@@ -191,6 +195,16 @@ tern.command({
 	group = "Company OS",
 	run = function(cx)
 		cx:open(workspace_url())
+	end,
+})
+
+tern.command({
+	id = "code-map",
+	title = "Open Company OS code map",
+	icon = "file",
+	group = "Company OS",
+	run = function(cx)
+		cx:open(console_url("/workspace/map"))
 	end,
 })
 

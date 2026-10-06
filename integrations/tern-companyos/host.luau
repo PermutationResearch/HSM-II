@@ -23,12 +23,41 @@ type BeadsState = {
 	attempt: number,
 }
 
+type HeatFile = {
+	path: string,
+	lines: number,
+	edits: number,
+}
+
+type HeatArea = {
+	name: string,
+	edits: number,
+}
+
+type HeatTotals = {
+	files: number,
+	lines: number,
+	test_lines: number,
+	edits: number,
+}
+
+type HeatState = {
+	phase: "checking" | "ready" | "error",
+	message: string,
+	days: number,
+	totals: HeatTotals?,
+	hottest: { HeatFile },
+	areas: { HeatArea },
+	attempt: number,
+}
+
 type ReadinessState = {
 	phase: "checking" | "ready" | "error",
 	message: string,
 	url: string?,
 	attempt: number,
 	beads: BeadsState?,
+	heat: HeatState?,
 }
 
 local function trim(value: string): string
@@ -232,6 +261,122 @@ local function refresh_beads(state: ReadinessState, cx: BlockCx, mounted: boolea
 	end
 end
 
+local HEAT_TOP = 8
+local HEAT_AREAS = 6
+
+local function new_heat_state(): HeatState
+	return {
+		phase = "checking",
+		message = "Measuring source files and recent commits…",
+		days = 60,
+		totals = nil,
+		hottest = {},
+		areas = {},
+		attempt = 0,
+	}
+end
+
+local function ensure_heat_state(state: ReadinessState): HeatState
+	local heat = state.heat
+	if heat == nil then
+		heat = new_heat_state()
+		state.heat = heat
+	end
+	return heat
+end
+
+local function fail_heat(state: ReadinessState, cx: BlockCx, attempt: number, message: string, mounted: boolean)
+	local heat = ensure_heat_state(state)
+	if attempt ~= heat.attempt then
+		return
+	end
+	heat.phase = "error"
+	heat.message = message
+	heat.totals = nil
+	heat.hottest = {}
+	heat.areas = {}
+	if mounted then
+		cx:render()
+	end
+end
+
+-- Reads `company-os map --summary`: totals, the hottest files, and per-area
+-- rollups for the checkout. Measuring a cold checkout can take a while.
+local function refresh_heat(state: ReadinessState, cx: BlockCx, mounted: boolean)
+	local heat = ensure_heat_state(state)
+	heat.attempt += 1
+	local attempt = heat.attempt
+	heat.phase = "checking"
+	heat.message = "Measuring source files and recent commits…"
+	heat.totals = nil
+	heat.hottest = {}
+	heat.areas = {}
+	if mounted then
+		cx:render()
+	end
+
+	local argv = companyos_argv({ "map", "--summary", "--top", tostring(HEAT_TOP) })
+	if argv == nil then
+		fail_heat(state, cx, attempt, "Company OS CLI is unavailable. Set HSM_COMPANY_OS_CLI to its path.", mounted)
+		return
+	end
+	local options: ProcessOptions = { timeout_ms = 60000, cwd = companyos_repo() }
+	local ok, failure = pcall(function()
+		tern.process.run(argv, options, function(result: ProcessResult)
+			if attempt ~= heat.attempt then
+				return
+			end
+			if result.status ~= 0 then
+				fail_heat(state, cx, attempt, error_message(result, "Code map"), true)
+				return
+			end
+			local decoded_ok, summary = pcall(tern.json.decode, trim(result.stdout))
+			if not decoded_ok or type(summary) ~= "table" or summary.schema ~= "hsm.company_os.code_map_summary.v1"
+				or type(summary.totals) ~= "table" or type(summary.hottest) ~= "table" or type(summary.areas) ~= "table" then
+				fail_heat(state, cx, attempt, "Company OS returned an unreadable code map.", true)
+				return
+			end
+			local totals = summary.totals
+			if type(totals.files) ~= "number" or type(totals.lines) ~= "number"
+				or type(totals.testLines) ~= "number" or type(totals.edits) ~= "number" then
+				fail_heat(state, cx, attempt, "The code map is missing its totals.", true)
+				return
+			end
+			local hottest: { HeatFile } = {}
+			for _, file in ipairs(summary.hottest) do
+				if type(file) == "table" and type(file.path) == "string" and type(file.lines) == "number"
+					and type(file.edits) == "number" then
+					table.insert(hottest, { path = file.path, lines = file.lines, edits = file.edits })
+				end
+			end
+			local areas: { HeatArea } = {}
+			for _, area in ipairs(summary.areas) do
+				if #areas >= HEAT_AREAS then
+					break
+				end
+				if type(area) == "table" and type(area.name) == "string" and type(area.edits) == "number" and area.edits > 0 then
+					table.insert(areas, { name = area.name, edits = area.edits })
+				end
+			end
+			heat.days = if type(summary.days) == "number" then summary.days else 60
+			heat.totals = {
+				files = totals.files,
+				lines = totals.lines,
+				test_lines = totals.testLines,
+				edits = totals.edits,
+			}
+			heat.hottest = hottest
+			heat.areas = areas
+			heat.phase = "ready"
+			heat.message = "Read-only code map loaded."
+			cx:render()
+		end)
+	end)
+	if not ok then
+		fail_heat(state, cx, attempt, "Could not run the code map: " .. tostring(failure), mounted)
+	end
+end
+
 local function refresh(state: ReadinessState, cx: BlockCx, mounted: boolean)
 	state.attempt += 1
 	local attempt = state.attempt
@@ -250,6 +395,7 @@ local function refresh(state: ReadinessState, cx: BlockCx, mounted: boolean)
 			cx:render()
 		end
 		refresh_beads(state, cx, mounted)
+		refresh_heat(state, cx, mounted)
 		return
 	end
 
@@ -290,6 +436,7 @@ local function refresh(state: ReadinessState, cx: BlockCx, mounted: boolean)
 		end
 	end
 	refresh_beads(state, cx, mounted)
+	refresh_heat(state, cx, mounted)
 end
 
 local function refresh_button(phase: "checking" | "ready" | "error"): Node
@@ -369,11 +516,105 @@ local function beads_card(beads: BeadsState): Node
 	return tern.ui.card("Beads work queue", work)
 end
 
+local function group_digits(value: number): string
+	local digits = tostring(math.floor(value))
+	local grouped = string.reverse((string.gsub(string.reverse(digits), "(%d%d%d)", "%1,")))
+	return (string.gsub(grouped, "^,", ""))
+end
+
+local function format_count(value: number): string
+	if value >= 1000000 then
+		return string.format("%.2fM", value / 1000000)
+	end
+	return group_digits(value)
+end
+
+-- The Console's code map, on the origin `company-os status` reported when
+-- known, else the local Console port window.luau also uses.
+local function code_map_url(state: ReadinessState): string
+	local origin = if state.url ~= nil then string.match(state.url, "^(https?://[^/]+)") else nil
+	if origin == nil then
+		local port = tern.getenv("HSM_COMPANY_CONSOLE_PORT") or "3050"
+		local numeric_port = tonumber(port)
+		if not string.match(port, "^%d+$") or numeric_port == nil or numeric_port < 1 or numeric_port > 65535 then
+			port = "3050"
+		end
+		origin = "http://127.0.0.1:" .. port
+	end
+	return origin .. "/workspace/map"
+end
+
+local function heat_card(state: ReadinessState, heat: HeatState): Node
+	if heat.phase == "checking" then
+		return tern.ui.card("Code heat", {
+			tern.ui.row({
+				tern.ui.badge("MEASURING", "accent"),
+				tern.ui.text("Counting lines and recent edits for every source file…"),
+			}),
+			tern.ui.progress(nil, "Measuring the checkout"),
+		})
+	elseif heat.phase == "error" or heat.totals == nil then
+		return tern.ui.card("Code heat", {
+			tern.ui.row({
+				tern.ui.badge("UNAVAILABLE", "bad"),
+				tern.ui.text("The code map could not be loaded."),
+			}),
+			tern.ui.text(heat.message),
+		})
+	end
+
+	local totals = heat.totals
+	local test_share = if totals.lines > 0 then math.floor(totals.test_lines / totals.lines * 100 + 0.5) else 0
+	local content: { Node } = {
+		tern.ui.row({
+			tern.ui.badge(format_count(totals.lines) .. " lines", "muted"),
+			tern.ui.badge(format_count(totals.files) .. " files", "muted"),
+			tern.ui.badge(tostring(test_share) .. "% tests", "muted"),
+			tern.ui.badge(format_count(totals.edits) .. " edits · " .. tostring(heat.days) .. "d", "accent"),
+		}),
+		tern.ui.rule("Hottest files"),
+	}
+	if #heat.hottest > 0 then
+		local max_edits = heat.hottest[1].edits
+		local rows: { { Cell } } = {}
+		for _, file in ipairs(heat.hottest) do
+			table.insert(rows, {
+				tern.ui.path(file.path, companyos_repo()),
+				tern.ui.meter_cell(if max_edits > 0 then file.edits / max_edits else 0),
+				tostring(file.edits),
+				group_digits(file.lines),
+			})
+		end
+		table.insert(content, tern.ui.table({
+			{ id = "file", head = "File", grow = 1, truncate = "start" },
+			{ id = "heat", head = "", priority = -1 },
+			{ id = "edits", head = "Edits", align = "end" },
+			{ id = "lines", head = "Lines", align = "end", priority = -2 },
+		}, rows))
+	else
+		table.insert(content, tern.ui.text("No source file was edited in the last " .. tostring(heat.days) .. " days."))
+	end
+	if #heat.areas > 0 then
+		local series: { { any } } = {}
+		for _, area in ipairs(heat.areas) do
+			table.insert(series, { area.name, area.edits })
+		end
+		table.insert(content, tern.ui.rule("Edits by area"))
+		table.insert(content, tern.ui.bars(series))
+	end
+	table.insert(content, tern.ui.text({
+		tern.ui.link("Open the full code map", code_map_url(state)),
+		tern.ui.span("  ·  Edits are commits on the checked-out branch.", "muted"),
+	}))
+	return tern.ui.card("Code heat", content)
+end
+
 local function refresh_phase(state: ReadinessState): "checking" | "ready" | "error"
 	local beads = ensure_beads_state(state)
-	if state.phase == "checking" or beads.phase == "checking" then
+	local heat = ensure_heat_state(state)
+	if state.phase == "checking" or beads.phase == "checking" or heat.phase == "checking" then
 		return "checking"
-	elseif state.phase == "error" or beads.phase == "error" then
+	elseif state.phase == "error" or beads.phase == "error" or heat.phase == "error" then
 		return "error"
 	end
 	return "ready"
@@ -387,6 +628,7 @@ tern.block.define("readiness", {
 			url = nil,
 			attempt = 0,
 			beads = new_beads_state(),
+			heat = new_heat_state(),
 		}
 		refresh(state, cx, false)
 		return state
@@ -417,6 +659,7 @@ tern.block.define("readiness", {
 				tern.ui.col(status_content),
 			}),
 			beads_card(beads),
+			heat_card(state, ensure_heat_state(state)),
 		}
 		table.insert(main, tern.ui.text(tern.ui.span("Read-only · Refresh all, F5, or r to check again.", "muted")))
 		return {
@@ -428,7 +671,7 @@ tern.block.define("readiness", {
 	end,
 	key = function(state: ReadinessState, key: Key, cx: BlockCx): boolean
 		if key.name == "f5" or (key.name == "r" and not key.ctrl and not key.alt and not key.meta) then
-			if state.phase == "checking" or ensure_beads_state(state).phase == "checking" then
+			if refresh_phase(state) == "checking" then
 				return true
 			end
 			refresh(state, cx, true)
@@ -438,7 +681,7 @@ tern.block.define("readiness", {
 	end,
 	event = function(state: ReadinessState, ev: UiEvent, cx: BlockCx)
 		if ev.ev == "action" and ev.act == "refresh" then
-			if state.phase == "checking" or ensure_beads_state(state).phase == "checking" then
+			if refresh_phase(state) == "checking" then
 				return
 			end
 			refresh(state, cx, true)
