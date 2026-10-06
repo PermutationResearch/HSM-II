@@ -1,0 +1,10 @@
+#!/bin/sh
+# A merge that resolves without conflicts runs this hook instead of pre-commit.
+# Two branches can each add a migration with the same version and merge
+# cleanly, as 20261001100000 did on 2026-10-06; judge the merged index here.
+
+repository_root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+
+node "$repository_root/scripts/migration-version-guard.mjs" --index || exit 1
+
+exit 0
