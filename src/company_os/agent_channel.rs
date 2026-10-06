@@ -32,7 +32,8 @@ use crate::console::ConsoleState;
 
 use super::no_db;
 use super::summary_tree::{
-    digest_children, first_sentence_excerpt, summary_char_limit, truncate_utf8, SUMMARY_ALGORITHM,
+    digest_children, fit_cover, leaf_summary, merge_summaries, normalize_whitespace, truncate_utf8,
+    truncate_words, CoverLine, SUMMARY_ALGORITHM,
 };
 use super::work_package_governance::{
     redact_text, resolve_admin_principal_tx, resolve_principal_tx, SCOPE_TASKS,
@@ -61,6 +62,11 @@ const DEFAULT_CHANNEL_LIST_LIMIT: i64 = 100;
 const GROUP_RECENT_MESSAGE_COUNT: i64 = 8;
 const GROUP_RECENT_CONTEXT_BYTES: usize = 8 * 1024;
 const GROUP_SUMMARY_CONTEXT_BYTES: usize = 3 * 1024;
+/// Coarse cover lines walked before the remaining oldest range is named by a
+/// single header-only line.
+const GROUP_MAX_COVER_PIECES: usize = 48;
+/// Exact older room messages recalled for a group turn.
+const GROUP_RECALL_LIMIT: i64 = 3;
 const MAX_MODERATION_LIST_LIMIT: i64 = 200;
 const DEFAULT_MODERATION_LIST_LIMIT: i64 = 100;
 const MAX_PENDING_MESSAGES_PER_CHANNEL: i64 = 2_000;
@@ -1487,7 +1493,17 @@ async fn append_channel_pairwise_summaries_tx(
                     continue;
                 }
                 let digest = digest_channel_messages(&messages);
-                let summary = summarize_channel_pair(start_sequence, end_sequence, &messages);
+                let summary = leaf_summary(
+                    &messages
+                        .iter()
+                        .map(|message| {
+                            (
+                                message.sequence,
+                                format!("{}: {}", message.sender, message.body),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                );
                 let source_oldest_at = messages[0]
                     .created_at
                     .clone()
@@ -1537,8 +1553,15 @@ async fn append_channel_pairwise_summaries_tx(
                 };
                 let digest =
                     digest_children(left.id, &left.source_digest, right.id, &right.source_digest);
-                let summary =
-                    summarize_channel_children(start_sequence, end_sequence, level, &left, &right);
+                let summary = merge_summaries(
+                    level,
+                    (&left.summary_text, left.start_sequence, left.end_sequence),
+                    (
+                        &right.summary_text,
+                        right.start_sequence,
+                        right.end_sequence,
+                    ),
+                );
                 let source_oldest_at = left
                     .source_oldest_at
                     .clone()
@@ -1617,9 +1640,18 @@ async fn load_group_history_context_tx(
     if max_sequence >= GROUP_RECENT_MESSAGE_COUNT {
         let old_end = recent_start - 1;
         let mut cursor = old_end;
-        let mut used = 0usize;
-        let mut summaries = Vec::new();
+        // Newest first; every older sequence ends up named by some line.
+        let mut lines: Vec<CoverLine> = Vec::new();
         while cursor >= 0 {
+            if lines.len() + 1 >= GROUP_MAX_COVER_PIECES {
+                lines.push(CoverLine {
+                    start: 0,
+                    end: cursor,
+                    header: format!("[older messages 0-{cursor}; not summarized]"),
+                    body: String::new(),
+                });
+                break;
+            }
             let node = sqlx::query_as::<_, ChannelSummaryNode>(
                 r#"SELECT id, level, start_sequence, end_sequence, source_oldest_at,
                           source_digest, summary_text
@@ -1661,18 +1693,15 @@ async fn load_group_history_context_tx(
             .fetch_optional(&mut **tx)
             .await?;
             if let Some(node) = node {
-                let line = truncate_utf8(
-                    &format!(
-                        "[messages {}-{}; level {}] {}",
-                        node.start_sequence, node.end_sequence, node.level, node.summary_text
+                lines.push(CoverLine {
+                    start: node.start_sequence,
+                    end: node.end_sequence,
+                    header: format!(
+                        "[messages {}-{}; level {}]",
+                        node.start_sequence, node.end_sequence, node.level
                     ),
-                    GROUP_SUMMARY_CONTEXT_BYTES.saturating_sub(used),
-                );
-                if used + line.len() > GROUP_SUMMARY_CONTEXT_BYTES {
-                    break;
-                }
-                used += line.len();
-                summaries.push(line);
+                    body: node.summary_text,
+                });
                 cursor = node.start_sequence - 1;
                 continue;
             }
@@ -1693,27 +1722,29 @@ async fn load_group_history_context_tx(
             .bind(cursor)
             .fetch_optional(&mut **tx)
             .await?;
+            // A hidden, expired or not-yet-delivered message is withheld on
+            // purpose and gets no line.
             if let Some(message) = fallback {
-                let line = truncate_utf8(
-                    &format!(
-                        "[older message {}; raw fallback] {}",
+                lines.push(CoverLine {
+                    start: message.sequence,
+                    end: message.sequence,
+                    header: format!("[older message {}; raw fallback]", message.sequence),
+                    body: format!(
+                        "[{}] {}",
                         message.sequence,
                         summarize_channel_message(&message, 240)
                     ),
-                    GROUP_SUMMARY_CONTEXT_BYTES.saturating_sub(used),
-                );
-                if used + line.len() > GROUP_SUMMARY_CONTEXT_BYTES {
-                    break;
-                }
-                used += line.len();
-                summaries.push(line);
+                });
             }
             cursor -= 1;
         }
-        summaries.reverse();
-        if !summaries.is_empty() {
-            context.push_str("Earlier room history (compressed; exact messages remain in the Company OS room log):\n");
-            context.push_str(&summaries.join("\n"));
+        lines.reverse();
+        let tree = fit_cover(lines, GROUP_SUMMARY_CONTEXT_BYTES, |start, end| {
+            format!("[messages {start}-{end}; merged]")
+        });
+        if !tree.is_empty() {
+            context.push_str("Earlier room history (compressed; every older message is covered by a line; exact messages remain in the Company OS room log):\n");
+            context.push_str(&tree);
             context.push_str("\n\n");
         }
     }
@@ -1736,7 +1767,10 @@ async fn load_group_history_context_tx(
     context.push_str(&recent_lines.join("\n"));
 
     let query = query.trim();
-    if query.split_whitespace().count() >= 2 && recent_start > 0 {
+    let searchable = query
+        .split_whitespace()
+        .any(|word| word.chars().any(char::is_alphanumeric));
+    if searchable && recent_start > 0 {
         let recalled = sqlx::query_as::<_, ChannelSummaryMessage>(
             r#"SELECT message.id, message.sequence, message.sender, message.body, message.created_at
                  FROM agent_channel_messages AS message
@@ -1755,12 +1789,13 @@ async fn load_group_history_context_tx(
                              websearch_to_tsquery('simple', $4)
                          ) DESC,
                          message.sequence DESC, message.id DESC
-                LIMIT 3"#,
+                LIMIT $5"#,
         )
         .bind(company_id)
         .bind(channel_id)
         .bind(recent_start)
         .bind(truncate_utf8(query, 1000))
+        .bind(GROUP_RECALL_LIMIT)
         .fetch_all(&mut **tx)
         .await?;
         if !recalled.is_empty() {
@@ -1799,42 +1834,11 @@ async fn load_group_history_context_tx(
     Ok(context)
 }
 
-fn summarize_channel_pair(start: i64, end: i64, messages: &[ChannelSummaryMessage]) -> String {
-    let details = messages
-        .iter()
-        .map(|message| summarize_channel_message(message, 320))
-        .collect::<Vec<_>>()
-        .join("; ");
-    truncate_utf8(
-        &format!("Messages {start}-{end}: {details}"),
-        summary_char_limit(1),
-    )
-}
-
 fn summarize_channel_message(message: &ChannelSummaryMessage, limit: usize) -> String {
     format!(
         "{}: {}",
         message.sender,
-        first_sentence_excerpt(&message.body, limit)
-    )
-}
-
-fn summarize_channel_children(
-    start: i64,
-    end: i64,
-    level: i16,
-    left: &ChannelSummaryNode,
-    right: &ChannelSummaryNode,
-) -> String {
-    let limit = summary_char_limit(level);
-    let half = limit.saturating_sub(80) / 2;
-    truncate_utf8(
-        &format!(
-            "Messages {start}-{end}: earlier {}; later {}",
-            truncate_utf8(&left.summary_text, half),
-            truncate_utf8(&right.summary_text, half)
-        ),
-        limit,
+        truncate_words(&normalize_whitespace(&message.body), limit)
     )
 }
 
@@ -7301,5 +7305,82 @@ mod tests {
             1,
             "refused removals leave no receipt"
         );
+    }
+
+    /// Room history keeps every older message covered inside its budget and
+    /// recalls on a one-word query. 63 older messages decompose into five
+    /// nodes plus one raw message; the v1 walk overflowed 3 KiB and dropped
+    /// messages 0-31.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn group_history_covers_every_older_message_and_recalls_one_word(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named("history".into()),
+            "alice",
+        )
+        .await
+        .expect("channel");
+        for n in 0..71 {
+            send_message(
+                &pool,
+                company_id,
+                channel.id,
+                "alice",
+                &format!("history-{n}"),
+                &format!("Message {n} about supplier Supplier{n} delivery windows, freight costs and the receiving dock schedule for next week."),
+                json!([]),
+                &EnvelopeScope::default(),
+            )
+            .await
+            .expect("send");
+        }
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, company_id)
+            .await
+            .expect("tenant tx");
+        let context = load_group_history_context_tx(&mut tx, company_id, channel.id, "Supplier5")
+            .await
+            .expect("context");
+        let tree_start = context.find("Earlier room history").expect("tree");
+        let tree_end = context.find("Recent room messages:").expect("recent");
+        let tree = &context[tree_start..tree_end];
+        let body_start = tree.find('\n').expect("tree header") + 1;
+        assert!(
+            tree[body_start..].trim_end().len() <= GROUP_SUMMARY_CONTEXT_BYTES,
+            "{} bytes",
+            tree.len()
+        );
+        let mut ranges = Vec::new();
+        for marker in ["[messages ", "[older message ", "[older messages "] {
+            let mut rest = tree;
+            while let Some(at) = rest.find(marker) {
+                rest = &rest[at + marker.len()..];
+                let spec: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '-')
+                    .collect();
+                let (start, end): (i64, i64) = match spec.split_once('-') {
+                    Some((start, end)) => (start.parse().unwrap(), end.parse().unwrap()),
+                    None => (spec.parse().unwrap(), spec.parse().unwrap()),
+                };
+                ranges.push((start, end));
+            }
+        }
+        ranges.sort();
+        let mut next = 0;
+        for (start, end) in &ranges {
+            assert_eq!(*start, next, "gap before {start}: {ranges:?}\n{tree}");
+            next = end + 1;
+        }
+        assert_eq!(
+            next, 63,
+            "older messages 0..=62 must all be covered: {ranges:?}"
+        );
+        assert!(
+            context.contains("Exact older room messages matching this turn"),
+            "a one-word query must recall: {context}"
+        );
+        assert!(context.contains("- Message 5: alice: Message 5 about supplier Supplier5"));
     }
 }
