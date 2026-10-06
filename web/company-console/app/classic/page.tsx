@@ -27,6 +27,7 @@ import { CompanyYcBenchPanel } from "../components/CompanyYcBenchPanel";
 import { PolicyQueuePanel } from "../components/PolicyQueuePanel";
 import type { QueueView } from "../lib/inboxPlainLanguage";
 import { TaskListPanel, type TaskListDashboardFilter } from "../components/TaskListPanel";
+import { ownerDisplayName } from "../lib/task-owner";
 import { GoalGovernancePanel } from "../components/GoalGovernancePanel";
 import { OrchestrationPanels } from "../components/OrchestrationPanels";
 import { AntiSycophancyPanel } from "../components/AntiSycophancyPanel";
@@ -751,7 +752,8 @@ export default function ConsolePage() {
       m.set(a.name, { id: a.name, name: a.name, liveCount: 0, registryAgentId: a.id });
     }
     for (const t of coTasks) {
-      const id = (t.owner_persona ?? t.checked_out_by ?? "").trim();
+      // Group tasks store the owner as a roster agent ID; key the sidebar by name.
+      const id = ownerDisplayName(t.owner_persona ?? t.checked_out_by, coAgents) ?? "";
       if (!id) continue;
       if (!m.has(id)) m.set(id, { id, name: id, liveCount: 0, registryAgentId: null });
       const row = m.get(id)!;
@@ -862,13 +864,13 @@ export default function ConsolePage() {
   const coAgentIdSuggestions = useMemo(() => {
     const s = new Set<string>();
     for (const t of coTasks) {
-      const o = (t.owner_persona ?? "").trim();
+      const o = ownerDisplayName(t.owner_persona, coAgents);
       if (o) s.add(o);
       const c = (t.checked_out_by ?? "").trim();
       if (c) s.add(c);
     }
     return [...s];
-  }, [coTasks]);
+  }, [coTasks, coAgents]);
 
   const coProjectsSorted = useMemo(
     () =>
@@ -1677,6 +1679,7 @@ export default function ConsolePage() {
                           api={api}
                           companyId={coSel}
                           tasks={coTasks}
+                          agents={coAgents}
                           setCoErr={setCoErr}
                           loadCompanyOs={async () => {
                             await loadCompanyOs();
@@ -2100,6 +2103,7 @@ export default function ConsolePage() {
                     <TaskListPanel
                       api={api}
                       coTasks={coTasks}
+                      agents={coAgents}
                       coCheckoutAgent={coCheckoutAgent}
                       coLatestTaskDecision={coLatestTaskDecision}
                       coSlaDueAt={coSlaDueAt}
