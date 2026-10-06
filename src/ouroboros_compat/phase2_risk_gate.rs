@@ -83,7 +83,11 @@ impl RiskGate {
         } else {
             RiskLevel::Low
         };
-        let council_required = level == RiskLevel::High;
+        // A ReviewRequired verdict is satisfied only by the council review it
+        // names. Callers treat "not Deny" as clearing the policy gate, so the
+        // council must be convened here whatever score the config produces.
+        let council_required =
+            level == RiskLevel::High || matches!(verdict.decision, PolicyDecision::ReviewRequired);
 
         RiskAssessment {
             level,
@@ -121,5 +125,39 @@ mod tests {
         );
         assert_eq!(out.level, RiskLevel::High);
         assert!(out.council_required);
+    }
+
+    #[test]
+    fn review_required_convenes_the_council_even_below_the_risk_threshold() {
+        let gate = RiskGate::new(RiskGateConfig {
+            high_risk_kinds: Default::default(),
+            ..RiskGateConfig::default()
+        });
+        let action = ProposedAction {
+            id: "x".to_string(),
+            title: "self-mod".to_string(),
+            description: "self-mod".to_string(),
+            actor_id: "not-the-creator".to_string(),
+            kind: ActionKind::SelfModification,
+            target_path: None,
+            target_peer: None,
+            metadata: Default::default(),
+        };
+        let out = gate.assess(
+            &action,
+            &PolicyVerdict {
+                decision: PolicyDecision::ReviewRequired,
+                reasons: vec![],
+            },
+        );
+        assert_eq!(
+            out.level,
+            RiskLevel::Low,
+            "setup: the score alone must stay under the threshold"
+        );
+        assert!(
+            out.council_required,
+            "a ReviewRequired verdict must never reach approval without the council"
+        );
     }
 }

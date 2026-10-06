@@ -1375,6 +1375,30 @@ mod tests {
     }
 
     #[test]
+    fn unlisted_action_types_cannot_be_commissioned_as_auto() {
+        let (draft, changed) = normalize_onboarding_draft(draft_with_rules(vec![
+            rule("export_resident_ledger", "auto"),
+            rule("delete_records", "AUTO"),
+            rule("archive_notes", "blocked"),
+        ]));
+        assert!(changed >= 3);
+        let mode = |action: &str| {
+            draft
+                .policy_rules
+                .iter()
+                .find(|rule| rule.action_type == action)
+                .map(|rule| rule.decision_mode.clone())
+        };
+        assert_eq!(
+            mode("export_resident_ledger").as_deref(),
+            Some("admin_required"),
+            "an action type the safety lists do not name must not install as auto"
+        );
+        assert_eq!(mode("delete_records").as_deref(), Some("admin_required"));
+        assert_eq!(mode("archive_notes").as_deref(), Some("blocked"));
+    }
+
+    #[test]
     fn connector_freshness_fails_closed_for_required_sources() {
         let now = chrono::Utc::now();
         let stale_id = Uuid::new_v4();

@@ -89,10 +89,14 @@ async fn main() -> anyhow::Result<()> {
     let auth_dir = base_dir.join("auth");
     std::fs::create_dir_all(&auth_dir)?;
 
-    let auth = Arc::new(PersistentAuthManager::load(&auth_dir).unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "Failed to load auth state, starting fresh");
-        PersistentAuthManager::new(&auth_dir)
-    }));
+    // Falling back to a fresh (empty) key store on a load error would let the
+    // next persist() overwrite api_keys.json with only the newly created key,
+    // permanently locking out every existing tenant. Refuse to start instead
+    // so a corrupt or unreadable auth store gets fixed rather than silently
+    // discarded.
+    let auth = Arc::new(PersistentAuthManager::load(&auth_dir).map_err(|e| {
+        anyhow::anyhow!("Failed to load auth state from {}: {e}", auth_dir.display())
+    })?);
     info!("Auth manager initialised");
 
     let registry = Arc::new(TenantRegistry::new(&base_dir));

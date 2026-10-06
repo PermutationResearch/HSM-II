@@ -2533,6 +2533,8 @@ pub(crate) async fn create_task_tx(
     }
     // "a task assignment, not an identity assertion" is exactly why this check belongs
     // here: being allowed to create a task says nothing about who may be put on it.
+    // `checked_out_by` lands the work on its holder just as `owner_persona` does, so
+    // both are bounded by the same subtree.
     enforce_assignment_within_subtree_tx(
         tx,
         company_id,

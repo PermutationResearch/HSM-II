@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::json;
 use std::time::Duration;
+use uuid::Uuid;
 
 const MAX_PROXY_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const PROXY_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -27,7 +28,6 @@ fn normalize_tool_name(raw: &str) -> Option<String> {
 
 fn parse_tool_calls_from_content(content: &str) -> Vec<super::ToolCall> {
     let mut out = Vec::new();
-    let mut next_id: u64 = 1;
 
     fn parse_node(node: &serde_json::Value, out: &mut Vec<(String, serde_json::Value)>) {
         if let Some(arr) = node.as_array() {
@@ -71,12 +71,18 @@ fn parse_tool_calls_from_content(content: &str) -> Vec<super::ToolCall> {
     }
 
     for (name, arguments) in parsed {
+        // Each id must be unique for the lifetime of the AgentState it is recorded into
+        // (including across a checkpoint/resume boundary), because AgentLoop's replay guard
+        // (see AgentState::executed_tool_calls in agent_core/mod.rs and its use in
+        // loop_core.rs) caches tool results keyed by this id. A per-response counter that
+        // restarts at 1 would let turn N's "tool_1" collide with turn 1's cached "tool_1" and
+        // silently replay stale output, so we mint a fresh UUID per call instead of reusing a
+        // small sequential id.
         out.push(super::ToolCall {
-            id: format!("tool_{}", next_id),
+            id: format!("tool_{}", Uuid::new_v4()),
             name,
             arguments,
         });
-        next_id += 1;
     }
     out
 }
@@ -340,4 +346,37 @@ async fn read_json_capped(
         out.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&out).map_err(|e| TransportError::SerializationError(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    /// AgentLoop's replay guard (`AgentState::executed_tool_calls`) caches tool results keyed
+    /// by `ToolCall::id`. If two separate LLM responses (e.g. turn 1 and turn 2 of the same
+    /// run) mint overlapping ids, the guard wrongly treats turn 2's tool call as an already-
+    /// executed replay of turn 1's and serves turn 1's stale output. Ids must therefore be
+    /// unique across calls to `parse_tool_calls_from_content`, not just within one call.
+    #[test]
+    fn tool_call_ids_are_unique_across_separate_responses() {
+        let content = r#"{"tools": [{"name": "read", "args": {}}, {"name": "grep", "args": {}}]}"#;
+
+        let turn_one = parse_tool_calls_from_content(content);
+        let turn_two = parse_tool_calls_from_content(content);
+
+        assert_eq!(turn_one.len(), 2);
+        assert_eq!(turn_two.len(), 2);
+
+        let turn_one_ids: HashSet<_> = turn_one.iter().map(|tc| tc.id.clone()).collect();
+        let turn_two_ids: HashSet<_> = turn_two.iter().map(|tc| tc.id.clone()).collect();
+
+        assert!(
+            turn_one_ids.is_disjoint(&turn_two_ids),
+            "tool call ids must not repeat across separate responses (turn_one={:?}, turn_two={:?}); \
+             a repeated id would make AgentLoop's replay guard serve a stale cached result",
+            turn_one_ids,
+            turn_two_ids
+        );
+    }
 }

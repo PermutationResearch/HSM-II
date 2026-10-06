@@ -2799,7 +2799,7 @@ async fn post_promote_feedback_to_task(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("company_os");
-    let _ = sqlx::query(
+    sqlx::query(
         r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
            VALUES ($1, $2, 'task_created', 'task', $3, $4, 'info')"#,
     )
@@ -2814,7 +2814,13 @@ async fn post_promote_feedback_to_task(
         "feedback_event_id": event_id,
     })))
     .execute(&mut *tx)
-    .await;
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
 
     tx.commit().await.map_err(|e| {
         (

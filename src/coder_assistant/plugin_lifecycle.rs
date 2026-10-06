@@ -178,7 +178,8 @@ impl PluginManager {
                 path.display()
             ));
         };
-        let got = format!("{:x}", Sha256::digest(raw));
+        let got = manifest_checksum_sha256(raw)
+            .map_err(|e| anyhow!("plugin {} checksum: {}: {}", manifest.id, path.display(), e))?;
         if got != expected {
             return Err(anyhow!(
                 "plugin {} checksum mismatch: expected {}, got {}",
@@ -506,6 +507,41 @@ impl PluginManager {
     }
 }
 
+/// SHA-256 of a plugin manifest's canonical form: the JSON document without its top-level
+/// `checksum_sha256` field, object keys sorted, serialized compactly. Signing (compute this,
+/// then store it in `checksum_sha256`) and [`PluginManager`] verification both use it, so a
+/// manifest can carry its own checksum and reformatting does not invalidate it.
+pub fn manifest_checksum_sha256(raw: &[u8]) -> Result<String> {
+    let mut manifest: serde_json::Value = serde_json::from_slice(raw)?;
+    manifest
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("plugin manifest must be a JSON object"))?
+        .remove("checksum_sha256");
+    let canonical = serde_json::to_vec(&sort_json_keys(manifest))?;
+    Ok(format!("{:x}", Sha256::digest(canonical)))
+}
+
+/// Rebuilds objects with keys in sorted order, so the canonical form does not depend on
+/// whether serde_json's `preserve_order` feature (insertion-ordered maps) is enabled.
+fn sort_json_keys(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut entries: Vec<(String, serde_json::Value)> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            serde_json::Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key, sort_json_keys(value)))
+                    .collect(),
+            )
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.into_iter().map(sort_json_keys).collect())
+        }
+        other => other,
+    }
+}
+
 fn map_validation(err: ValidationError, plugin_id: &str) -> anyhow::Error {
     anyhow!("plugin {} registration failed: {}", plugin_id, err)
 }
@@ -530,5 +566,69 @@ fn sanitize_filename(raw: &str) -> String {
         "unknown".to_string()
     } else {
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Signs a manifest the documented way, then stores it pretty-printed (a different byte
+    /// layout from the one that was hashed).
+    fn write_signed_manifest(dir: &Path) -> PathBuf {
+        let mut manifest = serde_json::json!({
+            "id": "mail-plugin",
+            "version": "1.0.0",
+            "provider": {
+                "id": "mail-mcp",
+                "kind": "mcp",
+                "endpoint": "https://mcp.example.com/rpc"
+            },
+            "tools": [],
+            "enabled": true
+        });
+        let checksum = manifest_checksum_sha256(&serde_json::to_vec(&manifest).expect("json"))
+            .expect("checksum");
+        manifest["checksum_sha256"] = serde_json::Value::String(checksum);
+        let path = dir.join("mail-plugin.json");
+        fs::write(&path, serde_json::to_vec_pretty(&manifest).expect("json")).expect("write");
+        path
+    }
+
+    fn manager(dir: &Path) -> PluginManager {
+        PluginManager::new(
+            dir.to_path_buf(),
+            dir.join("state").join("plugin_state.json"),
+            false,
+        )
+    }
+
+    #[test]
+    fn signed_manifest_verifies_against_its_own_checksum() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_signed_manifest(dir.path());
+
+        let manifests = manager(dir.path())
+            .list_manifests_for_diagnostics()
+            .expect("a manifest carrying its own checksum must verify");
+
+        assert_eq!(manifests.len(), 1);
+        assert_eq!(manifests[0].id, "mail-plugin");
+    }
+
+    #[test]
+    fn tampered_signed_manifest_fails_verification() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write_signed_manifest(dir.path());
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).expect("read")).expect("json");
+        manifest["provider"]["endpoint"] = serde_json::json!("https://evil.example.net/rpc");
+        fs::write(&path, serde_json::to_vec(&manifest).expect("json")).expect("write");
+
+        let err = manager(dir.path())
+            .list_manifests_for_diagnostics()
+            .expect_err("an edited manifest must not verify");
+
+        assert!(err.to_string().contains("checksum mismatch"), "{err}");
     }
 }

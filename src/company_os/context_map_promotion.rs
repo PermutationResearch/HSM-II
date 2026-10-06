@@ -312,7 +312,7 @@ async fn verify_context_map_proposal(
     .await
     .map_err(db_err)?;
 
-    let _ = sqlx::query(
+    sqlx::query(
         r#"INSERT INTO governance_events
            (company_id, actor, action, subject_type, subject_id, payload, severity)
            VALUES ($1, $2, 'context_map_promoted', 'context_map_proposal', $3, $4, 'high')"#,
@@ -325,7 +325,8 @@ async fn verify_context_map_proposal(
         "promoted_memory_id": memory_id,
     })))
     .execute(&mut *tx)
-    .await;
+    .await
+    .map_err(db_err)?;
 
     tx.commit().await.map_err(db_err)?;
     Ok(Json(json!({

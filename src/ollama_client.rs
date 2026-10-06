@@ -2,7 +2,8 @@
 //!
 //! This module provides:
 //! - Actual Ollama API calls with configurable timeout
-//! - Cloud model routing (qwencoder:480b-cloud -> OpenRouter/Qwen API)
+//! - Cloud routing for OpenRouter ids (vendor-namespaced or `:free`); Ollama-hosted
+//!   `-cloud` tags stay on the local Ollama daemon unless explicitly translated
 //! - Request batching for efficiency
 //! - Latency budget enforcement with fallback
 
@@ -339,7 +340,7 @@ impl OllamaConfig {
     }
 }
 
-/// Cloud API config for models like qwencoder:480b-cloud (OpenRouter/Qwen)
+/// OpenRouter / OpenAI-compatible endpoint for one cloud-routed call.
 struct CloudConfig {
     base_url: String,
     api_key: String,
@@ -370,25 +371,109 @@ fn openrouter_wire_model_id(model: &str) -> String {
         .to_string()
 }
 
+/// Vendor namespaces that mark an OpenRouter model id. Shared by cloud routing
+/// and host-binding validation so the two can never disagree about which ids
+/// leave the machine.
+const CLOUD_VENDOR_NAMESPACES: &[&str] = &[
+    "openrouter/",
+    "openai/",
+    "anthropic/",
+    "google/",
+    "meta-llama/",
+    "mistralai/",
+    "moonshotai/",
+    "nvidia/",
+    "deepseek/",
+    "x-ai/",
+];
+
+/// Ids only a cloud endpoint can serve: vendor-namespaced OpenRouter ids and
+/// the OpenRouter-only `:free` tier. Ollama-hosted `-cloud` tags are excluded —
+/// the local Ollama daemon serves those itself.
+fn requires_cloud_route(model: &str) -> bool {
+    let m = model.to_lowercase();
+    m.ends_with(":free") || CLOUD_VENDOR_NAMESPACES.iter().any(|ns| m.starts_with(ns))
+}
+
+/// Ollama-hosted cloud tags (`qwen3-coder:480b-cloud`, `kimi-k2.6:cloud`). The
+/// local Ollama daemon runs them on ollama.com after `ollama signin`. They are
+/// Ollama ids, not OpenRouter ids: OpenRouter lists the same weights under other
+/// names (`qwen/qwen3-coder`) and rejects the tag.
+fn is_ollama_cloud_tag(model: &str) -> bool {
+    let m = model.to_lowercase();
+    !requires_cloud_route(&m) && (m.contains(":cloud") || m.contains("-cloud"))
+}
+
+/// The id a cloud-routed call for `model` is sent as, or `None` when the
+/// OpenRouter/OpenAI-compatible route must not serve it.
+///
+/// `bound_provider` is the active host binding's provider. A binding owns the
+/// exact model identity, so the legacy ambient `CLOUD_MODEL_ID` override
+/// (`cloud_model_id`) applies only to unbound calls.
+///
+/// An Ollama-hosted cloud tag takes the cloud route only when something
+/// explicit maps it there: a `CLOUD_MODEL_ID` translation (e.g.
+/// `qwen/qwen3-coder`), or a binding whose provider is `openrouter` (the
+/// binding names that transport; a company-adopted tag is bound to `ollama`,
+/// see `HostModelBinding::company_adopted_fallback`).
+/// Otherwise it stays with the Ollama daemon that serves it: sent verbatim,
+/// OpenRouter only returns an error, and chat()/generate() never reach Ollama.
+fn cloud_wire_model_id(
+    model: &str,
+    bound_provider: Option<&str>,
+    cloud_model_id: Option<String>,
+) -> Option<String> {
+    let requested = match bound_provider {
+        Some(_) => model.to_string(),
+        None => cloud_model_id.unwrap_or_else(|| model.to_string()),
+    };
+    let wire_model_id = openrouter_wire_model_id(&requested);
+    let bound_to_openrouter =
+        bound_provider.is_some_and(|provider| provider.trim().eq_ignore_ascii_case("openrouter"));
+    if is_ollama_cloud_tag(&wire_model_id) && !bound_to_openrouter {
+        return None;
+    }
+    Some(wire_model_id)
+}
+
 fn is_cloud_model(model: &str) -> bool {
     let m = model.to_lowercase();
     // `:free` is an OpenRouter-only tier suffix; no local Ollama tag uses it.
     // A bare `/` is NOT sufficient — locally installed Ollama models can be
     // registry-namespaced (e.g. `dengcao/Qwen3-Reranker-0.6B:Q8_0`).
-    m.ends_with(":free")
+    requires_cloud_route(&m)
         || m.contains(":cloud")
         || m.contains("-cloud")
         || m == "qwencoder:480b-cloud"
         || m == "qwen3-coder:480b-cloud"
-        || m.starts_with("openrouter/")
-        || m.starts_with("openai/")
-        || m.starts_with("anthropic/")
-        || m.starts_with("google/")
-        || m.starts_with("meta-llama/")
-        || m.starts_with("mistralai/")
-        || m.starts_with("nvidia/")
-        || m.starts_with("deepseek/")
-        || m.starts_with("x-ai/")
+}
+
+/// Where an [`OllamaClient`] call for a model would go right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelRoute {
+    /// OpenRouter or OpenAI-compatible endpoint, sent as `wire_model_id`
+    /// (which `CLOUD_MODEL_ID` may override).
+    Cloud { wire_model_id: String },
+    /// Cloud-only id with no usable cloud route (no OPENROUTER_API_KEY, no
+    /// OPENAI_API_KEY + OPENAI_BASE_URL, or a Company OS binding/budget
+    /// refusal). Calls would fall through to local Ollama, which cannot serve it.
+    CloudUnavailable,
+    /// Local Ollama daemon, including Ollama-hosted `-cloud` tags.
+    Ollama,
+}
+
+/// Resolve the route for `model` before the first request, so a UI can report
+/// a missing credential at selection time instead of after a failed call.
+pub fn model_route(model: &str) -> ModelRoute {
+    classify_model_route(model, get_cloud_config(model).map(|c| c.model_id))
+}
+
+fn classify_model_route(model: &str, cloud_wire_model_id: Option<String>) -> ModelRoute {
+    match cloud_wire_model_id {
+        Some(wire_model_id) => ModelRoute::Cloud { wire_model_id },
+        None if requires_cloud_route(model) => ModelRoute::CloudUnavailable,
+        None => ModelRoute::Ollama,
+    }
 }
 
 fn get_cloud_config(model: &str) -> Option<CloudConfig> {
@@ -405,15 +490,13 @@ fn get_cloud_config(model: &str) -> Option<CloudConfig> {
             return None;
         }
     }
-    // If the model name itself is a provider-namespaced ID (e.g. "openrouter/elephant-alpha"),
-    // use it directly as the model_id. CLOUD_MODEL_ID is a legacy ambient
-    // override and is intentionally disabled while a host binding is active.
-    let default_model_id = if active_binding.is_some() {
-        model.to_string()
-    } else {
-        std::env::var("CLOUD_MODEL_ID").unwrap_or_else(|_| model.to_string())
-    };
-    let default_model_id = openrouter_wire_model_id(&default_model_id);
+    let default_model_id = cloud_wire_model_id(
+        model,
+        active_binding
+            .as_ref()
+            .map(|binding| binding.provider.as_str()),
+        std::env::var("CLOUD_MODEL_ID").ok(),
+    )?;
 
     // Company OS model gateway: scoped OpenRouter (platform key vs BYO vault key).
     if let Some(g) = crate::company_os::model_gateway::peek_active() {
@@ -664,6 +747,24 @@ async fn read_response_capped(
     String::from_utf8(out).map_err(|e| e.to_string())
 }
 
+/// The id [`try_cloud_chat_env`] sends: the caller's override, else the id its
+/// endpoint config resolved, normalized by [`cloud_wire_model_id`] like every
+/// other cloud call. `None` declines the call: an Ollama-hosted cloud tag can
+/// arrive here from `DEFAULT_LLM_MODEL=$OLLAMA_MODEL` (the unified harness's
+/// Ollama eval profile) or `RALPH_OPENROUTER_MODEL`, OpenRouter has no such
+/// id, and the caller's Ollama fallback serves it instead.
+fn env_cloud_chat_model_id(
+    resolved_model_id: String,
+    model_id_override: Option<&str>,
+    bound_provider: Option<&str>,
+) -> Option<String> {
+    let model_id = model_id_override
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .map_or(resolved_model_id, str::to_string);
+    cloud_wire_model_id(&model_id, bound_provider, None)
+}
+
 /// Try OpenRouter/OpenAI-compatible chat via env configuration.
 /// Returns `None` when cloud env is not configured or request fails.
 pub async fn try_cloud_chat_env(
@@ -719,12 +820,10 @@ pub async fn try_cloud_chat_env(
         None
     })?;
 
-    if let Some(m) = model_id_override {
-        let trimmed = m.trim();
-        if !trimmed.is_empty() {
-            cfg.model_id = trimmed.to_string();
-        }
-    }
+    let bound_provider = crate::company_os::model_gateway::active_host_model_binding()
+        .map(|binding| binding.provider);
+    cfg.model_id =
+        env_cloud_chat_model_id(cfg.model_id, model_id_override, bound_provider.as_deref())?;
 
     let mut messages = vec![json!({"role": "system", "content": system_prompt})];
     for (user_msg, assistant_msg) in history {
@@ -954,19 +1053,9 @@ impl OllamaClient {
         binding.validate_for_event()?;
         let provider = binding.provider.trim().to_ascii_lowercase();
         let model = binding.effective_model.trim();
-        let foreign_namespace = [
-            "openrouter/",
-            "openai/",
-            "anthropic/",
-            "google/",
-            "meta-llama/",
-            "mistralai/",
-            "nvidia/",
-            "deepseek/",
-            "x-ai/",
-        ]
-        .iter()
-        .any(|prefix| model.to_ascii_lowercase().starts_with(prefix));
+        let foreign_namespace = CLOUD_VENDOR_NAMESPACES
+            .iter()
+            .any(|prefix| model.to_ascii_lowercase().starts_with(prefix));
         let lower_model = model.to_ascii_lowercase();
         let bare_cloud_like = lower_model.starts_with("gpt-")
             || lower_model.starts_with("o1")
@@ -1078,8 +1167,10 @@ impl OllamaClient {
         binding.validate_observed_model(observed)
     }
 
-    /// Generate text with latency budget enforcement
-    /// Tries local Ollama first (model may be installed locally). Falls back to cloud API only if Ollama fails.
+    /// Generate text with latency budget enforcement.
+    /// Routes as [`model_route`] reports: the cloud endpoint for OpenRouter ids
+    /// (and Ollama cloud tags explicitly translated by `CLOUD_MODEL_ID`), the
+    /// local Ollama daemon for everything else, Ollama-hosted `-cloud` tags included.
     pub async fn generate(&self, prompt: &str) -> LlmResult {
         if let Some(error) = self.active_host_model_error() {
             return self.fallback_result(&error);
@@ -1114,7 +1205,8 @@ impl OllamaClient {
 
         #[cfg(feature = "ollama-provider")]
         {
-            // Local Ollama first (model may be installed, e.g. qwen3-coder:480b-cloud)
+            // Local Ollama daemon; it also serves Ollama-hosted cloud tags such as
+            // qwen3-coder:480b-cloud after `ollama signin`.
             let request = GenerationRequest::new(self.config.model.clone(), prompt.to_string())
                 .options(
                     ollama_rs::generation::options::GenerationOptions::default()
@@ -1189,8 +1281,10 @@ impl OllamaClient {
         self.fallback_result("Local Ollama support is not compiled; enable ollama-provider")
     }
 
-    /// Chat with proper system/user message roles (uses /api/chat endpoint)
-    /// Tries local Ollama first (model may be installed). Falls back to cloud API only if Ollama fails.
+    /// Chat with proper system/user message roles (uses /api/chat endpoint).
+    /// Routes as [`model_route`] reports: the cloud endpoint for OpenRouter ids
+    /// (and Ollama cloud tags explicitly translated by `CLOUD_MODEL_ID`), the
+    /// local Ollama daemon for everything else, Ollama-hosted `-cloud` tags included.
     pub async fn chat(
         &self,
         system_prompt: &str,
@@ -1259,7 +1353,8 @@ impl OllamaClient {
 
         #[cfg(feature = "ollama-provider")]
         {
-            // Local Ollama first (model may be installed, e.g. qwen3-coder:480b-cloud)
+            // Local Ollama daemon; it also serves Ollama-hosted cloud tags such as
+            // qwen3-coder:480b-cloud after `ollama signin`.
             let mut messages = vec![ChatMessage::new(
                 MessageRole::System,
                 system_prompt.to_string(),
@@ -1772,6 +1867,164 @@ mod tests {
         ] {
             assert!(!is_cloud_model(local), "{local} must stay local");
         }
+    }
+
+    /// Moonshot publishes on OpenRouter as `moonshotai/…`; without that
+    /// namespace `/model kimi` fell through to a local Ollama that cannot
+    /// serve it.
+    #[test]
+    fn moonshotai_ids_are_cloud_routed() {
+        assert!(is_cloud_model("moonshotai/kimi-k3"));
+    }
+
+    /// A cloud-only id with no credential must surface as unavailable instead
+    /// of silently falling through to local Ollama; Ollama-hosted `-cloud`
+    /// tags and plain local tags still belong to the Ollama daemon.
+    #[test]
+    fn cloud_only_ids_without_a_route_are_reported_unavailable() {
+        for cloud_only in [
+            "anthropic/claude-sonnet-5",
+            "openai/gpt-4",
+            "moonshotai/kimi-k3",
+            "qwen/qwen3-235b:free",
+        ] {
+            assert_eq!(
+                classify_model_route(cloud_only, None),
+                ModelRoute::CloudUnavailable,
+                "{cloud_only} has no cloud credential"
+            );
+        }
+        for local in [
+            "qwen3-coder:480b-cloud",
+            "llama3.2",
+            "dengcao/Qwen3-Reranker-0.6B:Q8_0",
+        ] {
+            assert_eq!(
+                classify_model_route(local, None),
+                ModelRoute::Ollama,
+                "{local} is served by the Ollama daemon"
+            );
+        }
+        assert_eq!(
+            classify_model_route("openai/gpt-4", Some("openai/gpt-4".to_string())),
+            ModelRoute::Cloud {
+                wire_model_id: "openai/gpt-4".to_string()
+            }
+        );
+    }
+
+    /// Regression: with OPENROUTER_API_KEY set, the TUI default
+    /// `qwen3-coder:480b-cloud` was sent to OpenRouter verbatim. OpenRouter has
+    /// no such id, and chat() returned that error without trying the local
+    /// Ollama daemon that serves the tag.
+    #[test]
+    fn ollama_cloud_tags_are_not_sent_to_openrouter_verbatim() {
+        for tag in ["qwen3-coder:480b-cloud", "kimi-k2.6:cloud"] {
+            assert_eq!(
+                cloud_wire_model_id(tag, None, None),
+                None,
+                "{tag} belongs to the Ollama daemon"
+            );
+            assert_eq!(
+                cloud_wire_model_id(tag, None, Some(tag.to_string())),
+                None,
+                "CLOUD_MODEL_ID={tag} translates nothing"
+            );
+            assert_eq!(
+                cloud_wire_model_id(tag, Some("ollama"), None),
+                None,
+                "an ollama binding keeps {tag} on the daemon"
+            );
+        }
+        assert_eq!(
+            classify_model_route(
+                "qwen3-coder:480b-cloud",
+                cloud_wire_model_id("qwen3-coder:480b-cloud", None, None)
+            ),
+            ModelRoute::Ollama
+        );
+
+        // Explicit mappings still reach the cloud route.
+        assert_eq!(
+            cloud_wire_model_id(
+                "qwen3-coder:480b-cloud",
+                None,
+                Some("qwen/qwen3-coder".to_string())
+            ),
+            Some("qwen/qwen3-coder".to_string()),
+            "CLOUD_MODEL_ID is an explicit translation"
+        );
+        assert_eq!(
+            cloud_wire_model_id(
+                "qwen3-coder:480b-cloud",
+                Some("openrouter"),
+                Some("qwen/qwen3-coder".to_string())
+            ),
+            Some("qwen3-coder:480b-cloud".to_string()),
+            "an openrouter binding owns the id; CLOUD_MODEL_ID does not apply"
+        );
+        assert_eq!(
+            cloud_wire_model_id("openrouter/x-ai/grok-4", None, None),
+            Some("x-ai/grok-4".to_string())
+        );
+    }
+
+    /// Regression: a company-adopted `-cloud` tag was bound with provider
+    /// `openrouter`, and that provider sends the tag to OpenRouter verbatim.
+    /// The adopted binding keeps it on the Ollama daemon, whose reported model
+    /// is then checked against the binding like any local tag.
+    #[test]
+    fn company_adopted_ollama_cloud_tag_routes_to_the_ollama_daemon() {
+        let tag = "qwen3-coder:480b-cloud";
+        let binding =
+            crate::company_os::host_model_binding::HostModelBinding::company_adopted_fallback(tag)
+                .unwrap();
+        OllamaClient::new(OllamaConfig {
+            model: tag.into(),
+            ..OllamaConfig::default()
+        })
+        .validate_host_model_binding(&binding)
+        .expect("the native adapter accepts the adopted tag");
+        assert_eq!(
+            classify_model_route(
+                tag,
+                cloud_wire_model_id(tag, Some(binding.provider.as_str()), None)
+            ),
+            ModelRoute::Ollama,
+            "bound provider {:?} must keep {tag} on the daemon",
+            binding.provider
+        );
+        OllamaClient::validate_ollama_observed_model(&binding, Some(tag))
+            .expect("the daemon's reported model satisfies the binding");
+    }
+
+    /// Regression: `try_cloud_chat_env` (Ralph's OpenRouter-first path) sent an
+    /// Ollama cloud tag from `CLOUD_MODEL_ID`, `DEFAULT_LLM_MODEL`, or
+    /// `RALPH_OPENROUTER_MODEL` to OpenRouter verbatim. Declining lets the
+    /// caller fall back to the Ollama daemon.
+    #[test]
+    fn env_cloud_chat_declines_ollama_cloud_tags() {
+        let tag = "qwen3-coder:480b-cloud";
+        assert_eq!(
+            env_cloud_chat_model_id(tag.into(), None, None),
+            None,
+            "a tag resolved from the environment"
+        );
+        assert_eq!(
+            env_cloud_chat_model_id("openrouter/elephant-alpha".into(), Some(tag), None),
+            None,
+            "a tag passed as RALPH_OPENROUTER_MODEL"
+        );
+        assert_eq!(
+            env_cloud_chat_model_id(tag.into(), Some("qwen/qwen3-coder"), None),
+            Some("qwen/qwen3-coder".to_string()),
+            "an explicit OpenRouter override still wins"
+        );
+        assert_eq!(
+            env_cloud_chat_model_id("openai/gpt-oss-120b:free".into(), Some("  "), None),
+            Some("openai/gpt-oss-120b:free".to_string()),
+            "a blank override keeps the resolved id"
+        );
     }
 
     /// A Company-adopted vendor model namespaces the provider, but OpenRouter

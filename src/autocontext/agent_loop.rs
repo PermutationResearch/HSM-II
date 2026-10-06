@@ -28,6 +28,22 @@ fn preview_chars(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
+/// Merge a freshly re-validated playbook `candidate` (a fresh `Playbook::new`: quality_score,
+/// steps, description, validation_stage and last_validated from THIS validation pass, but
+/// success_count 0, created_at now, and no tags/related_skill_ids) with the accumulated stats
+/// of the `existing` stored entry it is about to replace. `upsert_playbook` replaces the stored
+/// row wholesale, so without this every re-validation would reset success_count to 1 and lose
+/// created_at/tags/related_skill_ids (review finding).
+fn carry_forward_playbook_stats(mut candidate: Playbook, existing: &Playbook) -> Playbook {
+    candidate.id = existing.id.clone();
+    candidate.success_count = existing.success_count + 1;
+    candidate.failure_count = existing.failure_count;
+    candidate.created_at = existing.created_at;
+    candidate.tags = existing.tags.clone();
+    candidate.related_skill_ids = existing.related_skill_ids.clone();
+    candidate
+}
+
 // ── Configuration ───────────────────────────────────────────────────────────
 
 /// Configuration for the autocontext loop.
@@ -466,17 +482,20 @@ impl AutoContextLoop {
                 pb.validation_stage = vr.stage_reached;
                 pb.last_validated = current_timestamp();
 
-                // Check if this updates an existing playbook or creates a new one
+                // Check if this updates an existing playbook or creates a new one. `pb` is a
+                // fresh Playbook::new (success_count 0, created_at now, no tags/related
+                // skills), and upsert_playbook replaces the stored row wholesale, so on an
+                // update we must carry the existing row's accumulated stats forward instead
+                // of wiping them on every re-validation.
                 let existing = self
                     .knowledge_base
                     .playbooks
                     .iter()
                     .find(|p| p.scenario_pattern == scenario && p.name == pb.name)
-                    .map(|p| p.id.clone());
+                    .cloned();
 
-                if let Some(existing_id) = existing {
-                    pb.id = existing_id;
-                    pb.success_count += 1;
+                if let Some(existing) = existing {
+                    pb = carry_forward_playbook_stats(pb, &existing);
                     self.knowledge_base.upsert_playbook(pb);
                     playbooks_updated += 1;
                 } else {
@@ -921,5 +940,36 @@ mod tests {
         assert_eq!(matching.len(), 2);
         // Best two should remain
         assert!(matching[0].quality_score >= matching[1].quality_score);
+    }
+
+    #[test]
+    fn carry_forward_playbook_stats_preserves_accumulated_fields() {
+        let mut existing = Playbook::new("Search", "old desc", "web search");
+        existing.success_count = 7;
+        existing.failure_count = 2;
+        existing.tags = vec!["reviewed".to_string()];
+        existing.related_skill_ids = vec!["skill_42".to_string()];
+        let existing_created_at = existing.created_at;
+
+        // A fresh candidate from this validation pass: success_count 0, no tags, and
+        // (in real use) a later created_at than the row it is about to replace.
+        let mut candidate = Playbook::new("Search", "new desc", "web search");
+        candidate.quality_score = 0.91;
+        candidate.created_at = existing_created_at + 1;
+
+        let merged = carry_forward_playbook_stats(candidate, &existing);
+
+        assert_eq!(
+            merged.success_count, 8,
+            "re-validating a playbook must advance its accumulated success_count, not reset it"
+        );
+        assert_eq!(merged.failure_count, existing.failure_count);
+        assert_eq!(merged.created_at, existing_created_at);
+        assert_eq!(merged.tags, existing.tags);
+        assert_eq!(merged.related_skill_ids, existing.related_skill_ids);
+        assert_eq!(merged.id, existing.id);
+        // Fields that belong to THIS validation pass are not clobbered by the old row.
+        assert_eq!(merged.quality_score, 0.91);
+        assert_eq!(merged.description, "new desc");
     }
 }

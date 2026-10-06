@@ -130,7 +130,13 @@ pub fn parse_expression_body(body: &str) -> Result<(ExpressionFrontMatter, Strin
         .find("\n---\n")
         .ok_or_else(|| fail("expression_pack_frontmatter_invalid"))?;
     let yaml = &rest[..end];
-    let markdown = &rest[end + 6..];
+    // `end` is the byte offset where the ASCII delimiter "\n---\n" (5 bytes)
+    // begins; the markdown body starts right after it, at `end + 5`. That
+    // offset always lands on a char boundary because the delimiter is pure
+    // ASCII, so this cannot panic even when the first markdown character is
+    // multi-byte UTF-8 (unlike `end + 6`, which used to both drop the
+    // markdown's first byte and land mid-character on such input).
+    let markdown = &rest[end + 5..];
     let parsed: ExpressionFrontMatter =
         serde_yaml::from_str(yaml).map_err(|_| fail("expression_pack_frontmatter_invalid"))?;
     if !valid_bounded_text(&parsed.name, 128) || !valid_bounded_text(&parsed.description, 512) {
@@ -550,6 +556,26 @@ mod tests {
             projection_digest(&json!({"body": markdown})),
             projection_digest(&json!({"body": markdown}))
         );
+    }
+
+    #[test]
+    fn markdown_starting_with_multibyte_utf8_is_not_truncated_or_panicking() {
+        // "世" is a 3-byte UTF-8 character: the buggy `end + 6` offset used
+        // to land one byte inside it (not a char boundary) and panic.
+        let body =
+            body("private", "internal_approved", "reports").replace("hello\n", "世界hello\n");
+        let (_, markdown) = parse_expression_body(&body).unwrap();
+        assert_eq!(markdown, "世界hello\n");
+    }
+
+    #[test]
+    fn markdown_immediately_following_the_delimiter_is_empty_not_panicking() {
+        // The buggy `end + 6` offset was one past the end of `rest` when the
+        // body ended right after the closing "---\n", which panics on an
+        // out-of-bounds slice.
+        let body = body("private", "internal_approved", "reports").replace("hello\n", "");
+        let (_, markdown) = parse_expression_body(&body).unwrap();
+        assert_eq!(markdown, "");
     }
 
     #[test]

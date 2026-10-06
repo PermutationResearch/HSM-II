@@ -1831,6 +1831,7 @@ async fn receipts(
                     ELSE event.phase
                   END AS phase,
                   event.ts::text AS ts,
+                  event.ts AS ts_sort,
                   CASE
                     WHEN run.status='settlement_pending'
                     THEN jsonb_build_object(
@@ -1853,7 +1854,7 @@ async fn receipts(
     .map_err(receipt_db_error)?;
     let governance_events = sqlx::query(
         r#"SELECT id,subject_id, action AS kind, subject_type AS phase, family,
-                  created_at::text AS ts, payload
+                  created_at::text AS ts, created_at AS ts_sort, payload
            FROM governance_events WHERE company_id = $1 ORDER BY created_at DESC LIMIT 100"#,
     )
     .bind(company_id)
@@ -1862,7 +1863,7 @@ async fn receipts(
     .map_err(receipt_db_error)?;
     let spend_events = sqlx::query(
         r#"SELECT id,COALESCE(task_id::text, agent_ref, id::text) AS subject_id,
-                  kind, 'spend' AS phase, created_at::text AS ts, meta AS payload
+                  kind, 'spend' AS phase, created_at::text AS ts, created_at AS ts_sort, meta AS payload
            FROM spend_events WHERE company_id = $1 ORDER BY created_at DESC LIMIT 100"#,
     )
     .bind(company_id)
@@ -1880,21 +1881,32 @@ async fn receipts(
     .await
     .map_err(receipt_db_error)?;
 
-    let mut items = Vec::new();
+    // The four receipt families format their own `ts` field differently (three cast a Postgres
+    // timestamptz to `::text`, space-separated; `terminal_receipts` embeds a
+    // `chrono::DateTime<Utc>` directly, "T"-separated RFC 3339), so lexicographically comparing
+    // those `ts` strings does not yield chronological order once families interleave. Carry
+    // each item's timestamp as an actual `chrono::DateTime<Utc>` (via a same-value typed
+    // `ts_sort` column) alongside its JSON payload and sort by that, leaving each family's own
+    // `ts` string representation in the output untouched.
+    let mut items: Vec<(chrono::DateTime<chrono::Utc>, Value)> = Vec::new();
     for row in run_events {
         let payload: SqlxJson<Value> = row.get("payload");
         let id = row.get::<Uuid, _>("id");
-        items.push(json!({
-            "id": format!("run_event:{id}"),
-            "source_id": id,
-            "family": "run_event",
-            "subject_id": row.get::<String, _>("subject_id"),
-            "kind": row.get::<String, _>("kind"),
-            "phase": row.get::<Option<String>, _>("phase"),
-            "ts": row.get::<String, _>("ts"),
-            "payload": payload.0,
-            "verification_supported": false,
-        }));
+        let ts_sort = row.get::<chrono::DateTime<chrono::Utc>, _>("ts_sort");
+        items.push((
+            ts_sort,
+            json!({
+                "id": format!("run_event:{id}"),
+                "source_id": id,
+                "family": "run_event",
+                "subject_id": row.get::<String, _>("subject_id"),
+                "kind": row.get::<String, _>("kind"),
+                "phase": row.get::<Option<String>, _>("phase"),
+                "ts": row.get::<String, _>("ts"),
+                "payload": payload.0,
+                "verification_supported": false,
+            }),
+        ));
     }
     for row in governance_events {
         let payload: SqlxJson<Value> = row.get("payload");
@@ -1904,60 +1916,68 @@ async fn receipts(
         } else {
             "governance"
         };
-        items.push(json!({
-            "id": format!("{family}:{id}"),
-            "source_id": id,
-            "family": family,
-            "subject_id": row.get::<String, _>("subject_id"),
-            "kind": row.get::<String, _>("kind"),
-            "phase": row.get::<Option<String>, _>("phase"),
-            "ts": row.get::<String, _>("ts"),
-            "payload": payload.0,
-            "verification_supported": false,
-        }));
+        let ts_sort = row.get::<chrono::DateTime<chrono::Utc>, _>("ts_sort");
+        items.push((
+            ts_sort,
+            json!({
+                "id": format!("{family}:{id}"),
+                "source_id": id,
+                "family": family,
+                "subject_id": row.get::<String, _>("subject_id"),
+                "kind": row.get::<String, _>("kind"),
+                "phase": row.get::<Option<String>, _>("phase"),
+                "ts": row.get::<String, _>("ts"),
+                "payload": payload.0,
+                "verification_supported": false,
+            }),
+        ));
     }
     for row in spend_events {
         let payload: SqlxJson<Value> = row.get("payload");
         let id = row.get::<Uuid, _>("id");
-        items.push(json!({
-            "id": format!("spend:{id}"),
-            "source_id": id,
-            "family": "spend",
-            "subject_id": row.get::<String, _>("subject_id"),
-            "kind": row.get::<String, _>("kind"),
-            "phase": row.get::<Option<String>, _>("phase"),
-            "ts": row.get::<String, _>("ts"),
-            "payload": payload.0,
-            "verification_supported": false,
-        }));
+        let ts_sort = row.get::<chrono::DateTime<chrono::Utc>, _>("ts_sort");
+        items.push((
+            ts_sort,
+            json!({
+                "id": format!("spend:{id}"),
+                "source_id": id,
+                "family": "spend",
+                "subject_id": row.get::<String, _>("subject_id"),
+                "kind": row.get::<String, _>("kind"),
+                "phase": row.get::<Option<String>, _>("phase"),
+                "ts": row.get::<String, _>("ts"),
+                "payload": payload.0,
+                "verification_supported": false,
+            }),
+        ));
     }
     for row in terminal_receipts {
         let payload: SqlxJson<Value> = row.get("payload");
         let id = row.get::<Uuid, _>("id");
-        items.push(json!({
-            "id": format!("terminal:{id}"),
-            "source_id": id,
-            "family": "terminal",
-            "subject_id": row.get::<Uuid, _>("task_id"),
-            "task_id": row.get::<Uuid, _>("task_id"),
-            "run_id": row.get::<Option<Uuid>, _>("run_id"),
-            "kind": row.get::<String, _>("receipt_kind"),
-            "phase": row.get::<String, _>("terminal_state"),
-            "sequence": row.get::<i64, _>("sequence"),
-            "terminal_generation": row.get::<i64, _>("terminal_generation"),
-            "previous_hash": row.get::<String, _>("previous_hash"),
-            "receipt_hash": row.get::<String, _>("receipt_hash"),
-            "ts": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
-            "payload": payload.0,
-            "verification_supported": true,
-        }));
+        let ts_sort = row.get::<chrono::DateTime<chrono::Utc>, _>("created_at");
+        items.push((
+            ts_sort,
+            json!({
+                "id": format!("terminal:{id}"),
+                "source_id": id,
+                "family": "terminal",
+                "subject_id": row.get::<Uuid, _>("task_id"),
+                "task_id": row.get::<Uuid, _>("task_id"),
+                "run_id": row.get::<Option<Uuid>, _>("run_id"),
+                "kind": row.get::<String, _>("receipt_kind"),
+                "phase": row.get::<String, _>("terminal_state"),
+                "sequence": row.get::<i64, _>("sequence"),
+                "terminal_generation": row.get::<i64, _>("terminal_generation"),
+                "previous_hash": row.get::<String, _>("previous_hash"),
+                "receipt_hash": row.get::<String, _>("receipt_hash"),
+                "ts": ts_sort,
+                "payload": payload.0,
+                "verification_supported": true,
+            }),
+        ));
     }
-    items.sort_by(|left, right| {
-        right
-            .get("ts")
-            .and_then(Value::as_str)
-            .cmp(&left.get("ts").and_then(Value::as_str))
-    });
+    items.sort_by(|(left, _), (right, _)| right.cmp(left));
+    let items: Vec<Value> = items.into_iter().map(|(_, item)| item).collect();
     tx.commit().await.map_err(receipt_db_error)?;
     Ok(Json(json!({
         "schema": "hsm.company_os.receipts.v1",
