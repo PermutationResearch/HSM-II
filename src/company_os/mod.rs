@@ -331,6 +331,7 @@ pub mod runtime_policy_apply;
 mod runtime_policy_deltas;
 mod scenario_lab;
 pub mod schema_catalog;
+mod script_run;
 pub mod searxng;
 pub mod self_improvement;
 mod sentinel;

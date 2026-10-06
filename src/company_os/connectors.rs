@@ -2329,6 +2329,26 @@ async fn create_trigger_subscription(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("webhook");
+    super::trigger_delivery::validate_schedule_filter(body.filter_spec.as_ref())
+        .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
+    let script_run = super::script_run::is_script_run(&action_type);
+    if script_run {
+        if trigger_kind == "webhook" {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "company_script_run subscriptions cannot use webhook triggers; use schedule, poll, or manual"
+                })),
+            ));
+        }
+        super::script_run::parse_spec(body.action_payload.as_ref().unwrap_or(&Value::Null))
+            .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
+    }
+    let action_type = if script_run {
+        super::script_run::ACTION_TYPE.to_string()
+    } else {
+        action_type
+    };
     for (field, value) in [
         ("filter_spec", body.filter_spec.as_ref()),
         ("action_payload", body.action_payload.as_ref()),

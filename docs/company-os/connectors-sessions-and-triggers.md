@@ -97,11 +97,56 @@ Delivery is **fully wired** — not storage-only.
 
 | Kind | How it fires |
 |------|----------------|
-| **`poll` / `schedule`** | Automation tick (~15s) in `hsm_console`; respects `filter_spec.interval_sec` (default 300, min 30). |
+| **`poll` / `schedule`** | Automation tick (~15s) in `hsm_console`; respects `filter_spec.cron` (5/6-field, e.g. `"0 9 * * *"`) when set, else `filter_spec.interval_sec` (default 300, min 30). Cron is measured from the last delivery (else creation), so a new subscription does not replay past occurrences. |
 | **`webhook`** | `POST /api/company/webhooks/triggers/:subscription_id` with header `X-Company-OS-Trigger-Secret` matching `filter_spec.webhook_secret`. Optional JSON body is appended to the spawned task spec. **No Company OS API auth** — secret per subscription. |
 | **`manual`** | `POST /api/company/companies/:company_id/trigger-subscriptions/:subscription_id/deliver` (authenticated). Optional `{ "event": { ... } }` in body. |
 
-Supported **`action_type`**: `create_task` (`action_payload.title`, optional `specification`, `owner_persona`, `priority`).
+Supported **`action_type`**:
+
+- `create_task` (`action_payload.title`, optional `specification`, `owner_persona`, `priority`).
+- `company_script_run` — scheduled scripts with zero model calls (below).
+
+#### `company_script_run` — script-only schedules
+
+Runs an operator-placed executable and posts its stdout to a Company OS broadcast
+channel. No agent, task, or model call is involved. Source: `src/company_os/script_run.rs`.
+
+```json
+{
+  "connector_key": "company_os",
+  "provider_key": "script",
+  "event_type": "schedule",
+  "trigger_kind": "schedule",
+  "filter_spec": { "cron": "0 9 * * 1-5" },
+  "action_type": "company_script_run",
+  "action_payload": { "script": "disk-check.sh", "timeout_sec": 60, "channel": "script-runs" }
+}
+```
+
+| Script result | Effect |
+|---------------|--------|
+| exit 0, non-empty stdout | stdout posted verbatim (secret-redacted, capped at 12,000 chars) |
+| exit 0, empty stdout | silent |
+| exit 0, last line `{"deliver": false}` (or Hermes' `{"wakeAgent": false}`) | silent; any other last-line control object is stripped |
+| non-zero exit, timeout, spawn failure | failure alert posted to the same channel; `last_error` set |
+
+Operator setup and containment:
+
+- Disabled unless the console runs with `HSM_SCRIPT_RUN_ENABLED=1`. While disabled, scheduled
+  runs are not attempted; a manual **Deliver now** is refused with a receipt.
+- Scripts live in `<root>/<company_id>/`, root = `HSM_SCRIPT_RUN_DIR`, else `$HSMII_HOME/scripts`,
+  else `~/.hsmii/scripts`. `action_payload.script` must be a bare file name; symlinks resolving
+  outside the company directory, non-executable files, paths, and arguments are refused.
+- The child runs with a cleared environment (`PATH`, `HOME`, `LANG`, `TZ`, `TMPDIR` plus
+  `HSM_COMPANY_ID`, `HSM_TRIGGER_SUBSCRIPTION_ID`, `HSM_SCRIPT_RUN_ID`) in its own process group,
+  killed on timeout (`timeout_sec` 1–300, default 60). It still runs as the console's OS user:
+  this is not a filesystem sandbox.
+- `webhook` triggers are rejected at creation and refused at run time.
+- Scheduled runs are spawned off the automation tick; one run per subscription at a time.
+- Receipts: `trigger_script_run_completed`, `trigger_script_run_failed`, and reason-coded
+  `trigger_script_run_refused` (an unchanged scheduled refusal is receipted once).
+- Delivery goes to Company OS agent channels only; external platforms (Slack, Telegram) via the
+  governed gateway outbox are not wired for script output yet.
 
 Outcomes are logged to **`company_trigger_delivery_log`** and **`governance_events`** (`trigger_delivered` / `trigger_delivery_failed`).
 
@@ -204,7 +249,7 @@ It adds:
 
 1. Connect Company OS connector accounts to the existing MCP PKCE/OAuth appliance flow.
 2. Make connector discovery aware of actual tool schemas from `company_tool_catalog`.
-3. Add `dispatch_worker` / agent-chat wakeup as additional trigger `action_type`s beyond `create_task`.
+3. Add `dispatch_worker` / agent-chat wakeup as additional trigger `action_type`s beyond `create_task` and `company_script_run`.
 4. Promote `baselayer_browser_session` into `company_tool_catalog` seed data when tool-catalog seeding becomes the default for native tools.
 
 For the per-bot workspace, terminal, browser, and Executor integration target,
