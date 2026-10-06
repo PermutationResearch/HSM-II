@@ -392,6 +392,74 @@ class GovernanceHookTests(unittest.TestCase):
             self.assertEqual(intent["tool_name"], "company_os_dashboard")
             self.assertEqual(intent["targets"], [])
 
+    def test_codex_apply_patch_command_targets_every_edited_path(self):
+        context = {
+            "run_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "payload": "payload",
+            "signature": "signature",
+        }
+        # Codex CLI rust-v0.160.0 hands apply_patch to hooks with the whole
+        # patch in `command`; a rename's destination is an edited path too.
+        patch_text = "\n".join(
+            [
+                "*** Begin Patch",
+                "*** Add File: notes/new.md",
+                "+hello",
+                "*** Update File: src/old_name.rs",
+                "*** Move to: src/new_name.rs",
+                "@@",
+                "-a",
+                "+b",
+                "*** Delete File: /workspace/gone.txt",
+                "*** End Patch",
+            ]
+        )
+        intent = hook.native_action_intent(
+            {
+                "tool_use_id": "codex-apply-patch-1",
+                "tool_name": "apply_patch",
+                "tool_input": {"command": patch_text},
+                "cwd": "/workspace",
+            },
+            context,
+        )
+        self.assertEqual(intent["kind"], "file_write")
+        self.assertEqual(
+            intent["targets"],
+            [
+                "/workspace/notes/new.md",
+                "/workspace/src/old_name.rs",
+                "/workspace/src/new_name.rs",
+                "/workspace/gone.txt",
+            ],
+            "every Add/Update/Delete path and the Move-to destination must be a target",
+        )
+
+    def test_command_text_is_parsed_as_a_patch_only_for_apply_patch(self):
+        context = {
+            "run_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "payload": "payload",
+            "signature": "signature",
+        }
+        patch_shaped = "*** Begin Patch\n*** Add File: /elsewhere/x\n*** Move to: /elsewhere/y\n*** End Patch"
+        for tool_name, kind in (("Bash", "shell"), ("edit", "file_write")):
+            with self.subTest(tool_name=tool_name):
+                intent = hook.native_action_intent(
+                    {
+                        "tool_use_id": "patch-shaped-command-" + tool_name,
+                        "tool_name": tool_name,
+                        "tool_input": {"command": patch_shaped},
+                        "cwd": "/workspace",
+                    },
+                    context,
+                )
+                self.assertEqual(intent["kind"], kind)
+                self.assertEqual(
+                    intent["targets"],
+                    [],
+                    f"{tool_name} `command` must not be parsed as an apply_patch body",
+                )
+
     def test_run_capability_does_not_promote_unbounded_xdev_writes_to_mcp(self):
         context = {
             "run_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
