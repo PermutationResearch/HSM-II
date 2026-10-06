@@ -960,10 +960,10 @@
       "path": "/api/company/human-access/invitations/accept",
       "handler": "accept_invitation",
       "classification": "specialized_auth",
-      "reason": "Accepting an invitation authenticates the device's signed request with verify_device_request_tx inside the handler transaction, then resolves the invitation by invite-code hash and pending status in that same transaction. The device holds no company principal until adoption commits, so company mutation admission cannot run before the handler; the invitation itself is the authority being redeemed.",
+      "reason": "Accepting an invitation authenticates the device's signed request with verify_device_request_tx inside the handler transaction, then redeems it in that same transaction through the SECURITY DEFINER company_human_invitation_accept, which resolves the invitation by invite-code hash, pending status and expiry, locks the invitation, identity and device FOR UPDATE, and writes the membership, device authorization and receipt; the runtime role holds no direct write on those tables. The device holds no company principal until adoption commits, so company mutation admission cannot run before the handler; the invitation itself is the authority being redeemed.",
       "evidence": [
         "verify_device_request_tx(",
-        "invitation.status='pending'"
+        "company_human_invitation_accept($1,$2,$3)"
       ]
     },
     {
@@ -971,7 +971,7 @@
       "path": "/api/company/companies/:company_id/human-access/principal-exchange",
       "handler": "exchange_principal",
       "classification": "specialized_auth",
-      "reason": "Principal exchange mints the human's company principal token, so the caller cannot present that token first; specialized_or_bootstrap_mutation skips the pre-handler principal gate for /human-access/ paths for exactly this reason. The handler authenticates the registered device's signed request with verify_device_request_tx inside its own transaction, row-locks the active device authorization joined to an active membership and identity, issues the token through the SECURITY DEFINER company_human_principal_token_issue, and appends a human_device_principal_exchanged governance receipt before commit.",
+      "reason": "Principal exchange mints the human's company principal token, so the caller cannot present that token first; specialized_or_bootstrap_mutation skips the pre-handler principal gate for /human-access/ paths for exactly this reason. The handler authenticates the registered device's signed request with verify_device_request_tx inside its own transaction, reads the active device authorization joined to an active membership and identity, issues the token through the SECURITY DEFINER company_human_principal_token_issue (which locks that authorization and membership FOR UPDATE and re-checks them), and appends a human_device_principal_exchanged governance receipt before commit.",
       "evidence": [
         "verify_device_request_tx(",
         "company_human_principal_token_issue(",

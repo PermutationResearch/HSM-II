@@ -1463,6 +1463,21 @@ async fn patch_agent(
     }
 
     if role != current.role && matches!(role.to_ascii_lowercase().as_str(), "owner" | "admin") {
+        let actor_token_hash = headers
+            .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(super::work_package_governance::hash_principal_token)
+            .ok_or_else(|| {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({
+                        "code": "principal_token_required",
+                        "error": "A principal token is required for privileged role changes",
+                    })),
+                )
+            })?;
         let actor_id: Uuid = sqlx::query_scalar(
             "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL",
         )
@@ -1471,14 +1486,17 @@ async fn patch_agent(
         .fetch_one(&mut *tx)
         .await
         .map_err(|error| db_err("patch company agent authority", error))?;
-        sqlx::query_scalar::<_, String>("SELECT company_agent_role_set($1,$2,$3,$4)")
-            .bind(company_id)
-            .bind(actor_id)
-            .bind(agent_id)
-            .bind(&role)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|error| db_err("patch company agent authority", error))?;
+        sqlx::query_scalar::<_, String>(
+            "SELECT company_agent_role_set_authenticated($1,$2,$3,$4,$5)",
+        )
+        .bind(company_id)
+        .bind(actor_id)
+        .bind(agent_id)
+        .bind(&role)
+        .bind(actor_token_hash)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| db_err("patch company agent authority", error))?;
     }
 
     let row = sqlx::query_as::<_, CompanyAgentRow>(

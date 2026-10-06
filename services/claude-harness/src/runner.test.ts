@@ -62,11 +62,11 @@ test('opt-out preserves builtin edits in native mode', () => {
   assert.ok(!args.includes('--disallowedTools'), 'nothing is disallowed when opted out');
 });
 
-test('executor mode restricts to execute/resume regardless of governance', () => {
+test('executor mode restricts to execute regardless of governance', () => {
   const args = resolveToolArgs(req(), '/tmp/mcp.json', GOVERNED);
   assert.ok(args.includes('--mcp-config'));
   const allowed = args[args.indexOf('--allowedTools') + 1];
-  assert.equal(allowed, 'execute,resume');
+  assert.equal(allowed, 'execute');
   // The disallow is harmless here (builtins were never in the allow-list) but
   // is a belt-and-suspenders guard on the governed lane.
   assert.ok(args.includes('--disallowedTools'));
@@ -75,7 +75,7 @@ test('executor mode restricts to execute/resume regardless of governance', () =>
 test('executor mode still rejects an allow-list with no executor tools', () => {
   assert.throws(
     () => resolveToolArgs(req({ allowed_tools: ['Read'] }), '/tmp/mcp.json', GOVERNED),
-    /executor MCP mode requires execute or resume/,
+    /executor MCP mode requires execute/,
   );
 });
 
