@@ -22,6 +22,7 @@ use std::sync::{
 #[cfg(feature = "paperclip-experiments")]
 use tokio::sync::Mutex;
 use tokio::sync::{Notify, Semaphore};
+use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::cors::CorsLayer;
 
 use self::trail_tail::{BackwardLines, TRAIL_TAIL_CHUNK_BYTES};
@@ -103,6 +104,56 @@ mod runtime_shutdown_tests {
             .expect("active request interrupted promptly")
             .unwrap();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+}
+
+#[cfg(test)]
+mod handler_panic_tests {
+    use super::*;
+
+    async fn panicking_handler() -> &'static str {
+        panic!("admission invariant broken");
+    }
+
+    /// A panic in any console handler must reach the client as an HTTP 500,
+    /// not as a dropped socket. Driven over a real listener with reqwest, the
+    /// client the desktop harness uses: without `CatchPanicLayer` this request
+    /// fails with `error sending request for url (...)` — the same opaque
+    /// transport error a run admission surfaced to the desktop.
+    #[tokio::test]
+    async fn a_panicking_handler_answers_500_instead_of_dropping_the_connection() {
+        let state = ConsoleState::new(PathBuf::from("/tmp/hsm-console-panic-test"), None);
+        let app = compose_console(
+            state,
+            PublicRoutes::new().get(
+                "/panic-probe",
+                panicking_handler,
+                PublicReason("test-only route that panics"),
+            ),
+            authenticated(Router::new()),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let result = reqwest::Client::new()
+            .get(format!("http://{addr}/panic-probe"))
+            .send()
+            .await;
+        server.abort();
+        let _ = server.await;
+
+        let response = result.expect("a panicking handler must still produce an HTTP response");
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR
+        );
+        let body: Value = response.json().await.expect("500 body is JSON");
+        assert_eq!(body["code"], "handler_panicked", "unexpected body: {body}");
+        assert!(
+            !body.to_string().contains("admission invariant broken"),
+            "panic payload must stay in the log, not the response: {body}"
+        );
     }
 }
 
@@ -495,6 +546,30 @@ async fn interrupt_on_runtime_shutdown(
     }
 }
 
+/// Answer a panicking handler with a 500 instead of a dropped connection.
+///
+/// Without this, hyper closes the socket mid-request and every client sees a
+/// bare transport failure (`error sending request for url (...)`) that reads
+/// exactly like "Company OS is not running", hiding the real defect. The
+/// payload can carry request data, so it goes to the log, not the response.
+fn handler_panic_response(payload: Box<dyn std::any::Any + Send + 'static>) -> Response {
+    let detail = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("non-string panic payload");
+    tracing::error!(panic = detail, "Company OS request handler panicked");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({
+            "error": "Company OS request handler panicked; see the hsm_console log",
+            "code": "handler_panicked",
+            "effect_outcome": "reconciliation_required_if_started"
+        })),
+    )
+        .into_response()
+}
+
 #[derive(Deserialize)]
 pub struct TrailQuery {
     #[serde(default = "default_trail_limit")]
@@ -748,6 +823,8 @@ pub(crate) fn compose_console(
             state.clone(),
             interrupt_on_runtime_shutdown,
         ))
+        // Inside CORS so a browser can read the 500 it turns a panic into.
+        .layer(CatchPanicLayer::custom(handler_panic_response))
         .layer(console_cors_layer())
         .with_state(state);
     foreign

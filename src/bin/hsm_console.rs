@@ -282,6 +282,20 @@ async fn run() -> anyhow::Result<()> {
         tracing::info!("Company OS migrations applied successfully");
         return Ok(());
     }
+    // Bind before the slow startup below (pools, migrations, workers). The
+    // kernel queues connections that arrive meanwhile and the first accept
+    // answers them, so a client racing a launch or a launcher restore waits
+    // instead of failing with a bare "error sending request for url" refusal.
+    // A held port also fails here, before any migration runs.
+    let addr: SocketAddr = format!("{}:{}", args.bind_host, args.listen_port).parse()?;
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| {
+            format!(
+                "cannot bind {addr} (e.g. address already in use / os error 48); another hsm_console may hold port {} — try: lsof -nP -iTCP:{} -sTCP:LISTEN",
+                args.listen_port, args.listen_port
+            )
+        })?;
     let company_pools = hyper_stigmergy::company_os::connect_optional_pools().await?;
     let company_db = company_pools.as_ref().map(|pools| pools.runtime.clone());
     let observability_db = company_pools.as_ref().map(|pools| pools.read_only.clone());
@@ -522,17 +536,8 @@ async fn run() -> anyhow::Result<()> {
         ),
     );
 
-    let addr: SocketAddr = format!("{}:{}", args.bind_host, args.listen_port).parse()?;
     tracing::info!(%addr, home = %home.display(), "HSM company console API");
 
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .with_context(|| {
-            format!(
-                "cannot bind {addr} (e.g. address already in use / os error 48); another hsm_console may hold port {} — try: lsof -nP -iTCP:{} -sTCP:LISTEN",
-                args.listen_port, args.listen_port
-            )
-        })?;
     let server_result = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             let signal = shutdown_signal().await;

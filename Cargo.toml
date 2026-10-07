@@ -156,7 +156,7 @@ wasmtime = { version = "41.0.3", default-features = false, features = ["cranelif
 # Federation HTTP server
 axum = { version = "0.7", features = ["ws", "multipart"] }
 tower = { version = "0.4", features = ["limit"] }
-tower-http = { version = "0.5", features = ["cors", "trace", "fs"] }
+tower-http = { version = "0.5", features = ["catch-panic", "cors", "trace", "fs"] }
 tokio-tungstenite = "0.23"
 url = "2"
 

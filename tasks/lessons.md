@@ -1268,3 +1268,30 @@ the installed empty, typing and multiline states alongside the Home reference.
 - **Verification:** `tern plugin types /private/tmp/tern-sdk-probe`,
   `omp --version`, and `tern capture BLOCK --surfaces`; OMP's
   `PI_TUI_TSP_RECORD` captures frame verbs for the live probe.
+
+## 2026-10-07 — A bare "error sending request for url" is two server defects, not one client blip
+
+- **Evidence:** the desktop showed `harness protocol error: Company OS run
+  admission failed: error sending request for url (http://127.0.0.1:3847/.../agent-runs)`.
+  The same raw error was logged on 2026-09-01 as a launch race (UI up ~10 s
+  before the launcher restored `hsm_console`) and left unfixed. A standalone
+  axum 0.7.9 / reqwest 0.12.28 probe reproduces the exact text two ways: a
+  handler panic (hyper drops the socket) and a port nobody is listening on.
+  `hsm_console` bound its port only after pools, migrations and worker
+  startup, and the console stack had no panic catcher.
+- **Guardrail:** bind the console listener before slow startup so early
+  connections queue in the kernel backlog, and keep `CatchPanicLayer` in
+  `compose_console` so a panic is an HTTP 500 (`code=handler_panicked`), never
+  a dropped connection. The same bare text also covers the desktop's 8 s
+  client timeout ("operation timed out" in the chain); since `verify()` already
+  waits out startup, a slow admission is the likeliest live cause. The desktop
+  (`external/company-os-desktop`, `crates/harness/src/admission_retry.rs`) now
+  resends the identical idempotent admission after a health probe and prints
+  the error source chain by walking `source()`. On a raw `reqwest::Error`,
+  `{e:#}` prints only "error sending request for url (...)".
+- **Verification:** `bash scripts/cargo-reliable.sh check --bin hsm_console --lib`
+  passes. `console::handler_panic_tests` is the regression test, but in the
+  15 GiB cloud container both `cargo test --lib` and `cargo check --lib --tests`
+  were SIGKILLed on the root crate, so it has not compiled or run there yet. The
+  standalone probe showed the transport error without the layer and HTTP 500
+  with it, and a request sent before `serve` started got 200 once serving began.
