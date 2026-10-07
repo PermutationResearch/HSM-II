@@ -1176,6 +1176,90 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       );
     },
 
+    company_os_world_inspect: async (
+      params: WithCompany & { include_guide?: boolean; state_prefix?: string },
+    ) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      const base = `/api/company/companies/${encode(companyId)}/world`;
+      const world = await client.get(base, { principalCompanyId: companyId });
+      const guide = params.include_guide
+        ? await client.get(`${base}/guide`, { principalCompanyId: companyId })
+        : undefined;
+      const state =
+        params.state_prefix === undefined
+          ? undefined
+          : await client.get(`${base}/state?prefix=${encode(params.state_prefix)}`, {
+              principalCompanyId: companyId,
+            });
+      return { world, ...(guide === undefined ? {} : { guide }), ...(state === undefined ? {} : { state }) };
+    },
+
+    company_os_world_history: async (params: WithCompany & { name: string; limit?: number }) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      const base = `/api/company/companies/${encode(companyId)}/world`;
+      const name = encode(params.name);
+      const limit = Math.min(Math.max(Math.trunc(params.limit ?? 20), 1), 200);
+      const versions = await client.get(`${base}/definitions?name=${name}&limit=50`, {
+        principalCompanyId: companyId,
+      });
+      const events = await client.get(`${base}/events?name=${name}&limit=${limit}`, {
+        principalCompanyId: companyId,
+      });
+      return { versions, events };
+    },
+
+    company_os_world_propose: (
+      params: WithConfirm &
+        WithCompany & {
+          source: string;
+          examples: JsonValue[];
+          intent?: string;
+          repairs_version_id?: string;
+          repair_of_error?: JsonObject;
+        },
+    ) => {
+      requireConfirmation(client, "proposing a living-world definition", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/world/definitions`,
+        {
+          source: params.source,
+          examples: params.examples,
+          ...(params.intent ? { intent: params.intent } : {}),
+          ...(params.repairs_version_id ? { repairs_version_id: params.repairs_version_id } : {}),
+          ...(params.repair_of_error ? { repair_of_error: params.repair_of_error } : {}),
+        },
+        { principalCompanyId: companyId },
+      );
+    },
+
+    company_os_world_call: (
+      params: WithConfirm & WithCompany & { name?: string; args?: JsonValue[]; expression?: string },
+    ) => {
+      requireConfirmation(client, "calling a living-world definition", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      const hasName = typeof params.name === "string" && params.name.trim() !== "";
+      const hasExpression = typeof params.expression === "string" && params.expression.trim() !== "";
+      if (hasName === hasExpression) {
+        throw new Error("give either a definition name (with args) or an expression");
+      }
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/world/calls`,
+        hasName ? { name: params.name, args: params.args ?? [] } : { expression: params.expression },
+        { principalCompanyId: companyId },
+      );
+    },
+
+    company_os_world_request: (params: WithConfirm & WithCompany & { intent: string }) => {
+      requireConfirmation(client, "requesting a living-world capability", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/world/requests`,
+        { intent: params.intent },
+        { principalCompanyId: companyId },
+      );
+    },
+
     company_os_verify_receipt: (params: WithCompany & { receipt_id: string }) => {
       const companyId = client.requireCompanyId(params.company_id);
       return client.get(

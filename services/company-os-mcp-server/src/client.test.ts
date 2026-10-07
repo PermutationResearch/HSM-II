@@ -1679,3 +1679,69 @@ test("a 401 that does not reject the principal token never rotates the shared se
     assert.equal(client.principalToken, "access-1");
   }
 });
+
+test("living-world reads stay on the company world routes and encode definition names", async () => {
+  const { fetchImpl, requests } = mockFetch({ ok: true });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+
+  const inspected = await tools.company_os_world_inspect({ include_guide: true, state_prefix: "sales/" });
+  assert.deepEqual(Object.keys(inspected as Record<string, unknown>).sort(), ["guide", "state", "world"]);
+  await tools.company_os_world_history({ name: "overdue?", limit: 500 });
+
+  assert.deepEqual(
+    requests.map((request) => `${request.method} ${request.url}`),
+    [
+      "GET http://company.test/api/company/companies/company-1/world",
+      "GET http://company.test/api/company/companies/company-1/world/guide",
+      "GET http://company.test/api/company/companies/company-1/world/state?prefix=sales%2F",
+      "GET http://company.test/api/company/companies/company-1/world/definitions?name=overdue%3F&limit=50",
+      "GET http://company.test/api/company/companies/company-1/world/events?name=overdue%3F&limit=200",
+    ],
+  );
+});
+
+test("living-world mutations need confirmation in strict mode and post exact bodies", async () => {
+  const { fetchImpl, requests } = mockFetch({ ok: true });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    approvalMode: "strict",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+  const source = '(defn double [x] (* 2 x))';
+  const examples = [{ args: [2], expect: 4 }];
+
+  assert.throws(() => tools.company_os_world_propose({ source, examples }), ApprovalRequiredError);
+  assert.throws(() => tools.company_os_world_call({ name: "double", args: [2] }), ApprovalRequiredError);
+  assert.throws(() => tools.company_os_world_request({ intent: "double numbers" }), ApprovalRequiredError);
+  assert.equal(requests.length, 0, "nothing leaves the process without confirmation");
+
+  await tools.company_os_world_propose({ source, examples, intent: "double numbers", confirm: true });
+  await tools.company_os_world_call({ name: "double", args: [2], confirm: true });
+  await tools.company_os_world_call({ expression: "(double 3)", confirm: true });
+  await tools.company_os_world_request({ intent: "double numbers", confirm: true });
+  assert.throws(
+    () => tools.company_os_world_call({ name: "double", expression: "(double 3)", confirm: true }),
+    /either a definition name/,
+  );
+
+  assert.deepEqual(
+    requests.map((request) => [request.method, request.url.replace("http://company.test/api/company/companies/company-1/world", ""), request.body]),
+    [
+      ["POST", "/definitions", { source, examples, intent: "double numbers" }],
+      ["POST", "/calls", { name: "double", args: [2] }],
+      ["POST", "/calls", { expression: "(double 3)" }],
+      ["POST", "/requests", { intent: "double numbers" }],
+    ],
+  );
+});

@@ -251,6 +251,23 @@
         "CompanyValidationClaimsListTool"
       ],
       "boot_hooks": []
+    },
+    {
+      "feature": "living-world",
+      "ring": "R2b",
+      "router_fn": "living_world_routes",
+      "modules": [
+        "world_http"
+      ],
+      "summary": "The living world: definitions a company adds by prompting, checked by the company-os-world kernel, accepted by people, and called with no model in the loop. Unlike other R2b families it holds state (definition heads and world state), always behind the human-approval lane and receipts.",
+      "tools": [
+        "CompanyWorldInspectTool",
+        "CompanyWorldHistoryTool",
+        "CompanyWorldProposeTool",
+        "CompanyWorldRepairTool",
+        "CompanyWorldCallTool"
+      ],
+      "boot_hooks": []
     }
   ]
 }

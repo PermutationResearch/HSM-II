@@ -1040,6 +1040,10 @@ const HUMAN_APPROVAL_ROUTES: &[&str] = &[
     "api/company/companies/*/runtime-policy/deltas/*/activate",
     "api/company/companies/*/context-map-proposals/*/verify",
     "api/company/companies/*/extensions/effects/approval/finish",
+    // Living world: accepting a definition, moving a head back, retiring one.
+    "api/company/companies/*/world/definitions/*/decision",
+    "api/company/companies/*/world/heads/*/rollback",
+    "api/company/companies/*/world/heads/*/retire",
 ];
 
 /// Decisions an active `member` may take. Tool and native-action approvals
@@ -1084,6 +1088,9 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // First: an external_ref is caller-chosen text and must never select
     // another route family's scope (e.g. a ref containing "tool-call-approvals").
     MutationScopeRule::contains("/external-records/", SCOPE_TASKS),
+    // Living-world definition names are caller-chosen path text (`/world/heads/<name>/…`),
+    // so the world family claims its scope before any name-like rule below can match.
+    MutationScopeRule::contains("/world/", SCOPE_TOOLS),
     MutationScopeRule::contains("/process-definitions", SCOPE_TASKS),
     MutationScopeRule::contains("/process-instances", SCOPE_TASKS),
     MutationScopeRule::exact("/api/company/telemetry/v1/ingest", SCOPE_ANY),
@@ -1361,6 +1368,18 @@ fn mutation_scope(path: &str) -> &'static str {
 /// DML or durable external-effect claim in that same transaction. Anything not listed keeps the
 /// guard and its existing behaviour.
 const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
+    // Living world: proposals and calls revalidate SCOPE_TOOLS, and decisions, rollbacks and
+    // retirements revalidate the human-approval lane, each under the company authority lock
+    // with its version/head/state DML, ledger event and receipt in the same transaction.
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/definitions"),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/world/definitions/*/decision",
+    ),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/heads/*/rollback"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/heads/*/retire"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/calls"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/requests"),
     // Surface publication revalidates SCOPE_TASKS with its revision/event DML
     // under the same company authority lock.
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/surfaces"),
@@ -8868,6 +8887,32 @@ mod centralized_mutation_admission_tests {
         assert!(specialized_or_bootstrap_mutation(
             "/api/company/telemetry/v1/ingest"
         ));
+    }
+
+    #[test]
+    fn living_world_routes_use_tools_scope_and_the_human_lane_for_decisions() {
+        let base = "/api/company/companies/11111111-1111-1111-1111-111111111111/world";
+        for route in ["definitions", "calls", "requests"] {
+            let path = format!("{base}/{route}");
+            assert_eq!(mutation_scope(&path), SCOPE_TOOLS, "{path}");
+            assert!(handler_owns_admission("POST", &path), "{path}");
+            assert!(!human_approval_mutation_path(&path), "{path}");
+        }
+        let decision =
+            format!("{base}/definitions/22222222-2222-4222-8222-222222222222/decision");
+        // A definition name is caller-chosen; `tasks` must not select the tasks scope.
+        let rollback = format!("{base}/heads/tasks/rollback");
+        let retire = format!("{base}/heads/tool-call-approvals/retire");
+        for path in [&decision, &rollback, &retire] {
+            assert_eq!(mutation_scope(path), HUMAN_APPROVAL_SCOPE, "{path}");
+            assert!(handler_owns_admission("POST", path), "{path}");
+            assert!(!member_may_decide(path), "{path}");
+        }
+        assert_eq!(
+            mutation_scope(&format!("{base}/heads/tasks/rename")),
+            SCOPE_TOOLS,
+            "an unknown world route still stays in the world's scope"
+        );
     }
 
     #[test]
