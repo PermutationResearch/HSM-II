@@ -465,7 +465,11 @@ local function refresh_heat(state: ReadinessState, cx: BlockCx, mounted: boolean
 		fail_heat(state, cx, attempt, "Company OS CLI is unavailable. Set HSM_COMPANY_OS_CLI to its path.", mounted)
 		return
 	end
-	local options: ProcessOptions = { timeout_ms = HEAT_TIMEOUT_MS, cwd = companyos_repo() }
+	local options: ProcessOptions = {
+		timeout_ms = HEAT_TIMEOUT_MS,
+		cwd = companyos_repo(),
+		env = { PATH = ops.node_search_path() },
+	}
 	local ok, failure = pcall(function()
 		tern.process.run(argv, options, function(result: ProcessResult)
 			if attempt ~= heat.attempt then
