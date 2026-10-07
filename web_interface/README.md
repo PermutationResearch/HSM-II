@@ -2,21 +2,19 @@
 
 Served locally on **port 4242** (for example `python3 -m http.server 4242` from this directory). Open **http://127.0.0.1:4242/**.
 
-## THE WEBSITE
+## THE WEBSITE (homepage)
 
-`index.html` is the original THE WEBSITE page. Do not regenerate it from the
-Company OS product-slice generator.
-
-## WEBSITE II
-
-`website-ii.html` is the newer Company OS product-slice page.
+`index.html` is the Company OS homepage, served at `/` locally and on
+`www.companyhsm.com`. It is generated: edit `company-os-site/` and run the
+renderer. `website-ii.html` is a generated redirect to the homepage so older
+links keep working. The previous hand-built page is in git history.
 
 Its source lives in **`company-os-site/`**:
 
 - `company-os-site/content.json` — canonical copy/product contract
-- `company-os-site/home.css` + `home.js` — WEBSITE II visual and interaction layer
+- `company-os-site/home.css` + `home.js` — homepage visual and interaction layer
 - `company-os-site/pages.css` — light visual layer for the templates, pricing, and download pages (`site.css` is the retired dark theme)
-- `company-os-site/render.mjs` — generates `website-ii.html`
+- `company-os-site/render.mjs` — generates `index.html` and the `website-ii.html` redirect
 - `company-os-site/verify.mjs` — contract/smoke check
 
 Use:
@@ -27,8 +25,11 @@ node web_interface/company-os-site/render.mjs --check
 node web_interface/company-os-site/verify.mjs
 ```
 
-This generator must not write `index.html`; root THE WEBSITE stays the original
-static page.
+Deploy (Vercel project `hsm-website`, not git-connected; uploads this folder):
+
+```bash
+cd web_interface && vercel deploy --prod --yes
+```
 
 ## PhysicHeroMaker
 
