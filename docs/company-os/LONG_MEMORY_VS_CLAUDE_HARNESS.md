@@ -7,7 +7,7 @@ The Node **Claude harness** (`runner.ts`) is **not** a semantic long-memory syst
 It:
 
 - Runs **Claude Code** (`claude -p --output-format stream-json`) and optionally wires **MCP executor** tools.
-- Persists a **session file** under `HSM_CLAUDE_HARNESS_SESSION_DIR` (default `.hsmii/claude-harness-sessions/<task>.json`): rolling `raw_lines`, `events`, `pending` (elicitation/approval), resume tokens.
+- Persists a **session file** under `HSM_CLAUDE_HARNESS_SESSION_DIR` (default `~/.hsmii/company-os/claude-harness/sessions/<task>.json`): rolling `raw_lines`, `events`, `pending` (elicitation/approval), resume tokens.
 - Translates Claude stream lines into **`CompletionEvent`** shapes that match **`src/runtime_control.rs`** so the Company Console and Rust gates see consistent tool telemetry.
 
 That persistence is **harness continuity** (replay, resume, debugging), not **ranked retrieval over months of facts**.

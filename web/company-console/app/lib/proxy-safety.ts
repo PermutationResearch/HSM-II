@@ -6,6 +6,8 @@ export function sanitizeProxyRequestHeaders(input: Headers): Headers {
   headers.delete("authorization");
   headers.delete("cookie");
   headers.delete("x-hsm-principal-token");
+  // The company binding travels only with a principal the proxy attached.
+  headers.delete("x-hsm-principal-company-id");
   return headers;
 }
 

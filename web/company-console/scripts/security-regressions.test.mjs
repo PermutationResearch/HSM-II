@@ -18,12 +18,14 @@ test("unrelated upstream proxies never receive browser credentials", () => {
     authorization: "Bearer operator-secret",
     cookie: "hsm_principal_token=principal-secret; theme=dark",
     "x-hsm-principal-token": "principal-secret",
+    "x-hsm-principal-company-id": "11111111-1111-4111-8111-111111111111",
     accept: "application/json",
   }));
 
   assert.equal(headers.get("authorization"), null);
   assert.equal(headers.get("cookie"), null);
   assert.equal(headers.get("x-hsm-principal-token"), null);
+  assert.equal(headers.get("x-hsm-principal-company-id"), null);
   assert.equal(headers.get("accept"), "application/json");
 
   for (const route of ["app/api/console/[[...path]]/route.ts"]) {
@@ -96,8 +98,13 @@ test("company proxy refuses bearer-only mutations without an authenticated sessi
 });
 
 test("workspace family children activate their collapsed primary parent", () => {
-  for (const path of ["/workspace/issues", "/workspace/my-work", "/workspace/approvals", "/workspace/beads/abc"]) {
+  for (const path of ["/workspace/issues", "/workspace/my-work", "/workspace/approvals"]) {
     assert.equal(workspaceNavActive(path, "/workspace/issues"), true, path);
+  }
+  // Beads is its own primary sidebar item, so only it may light up for a bead route.
+  for (const path of ["/workspace/beads", "/workspace/beads/abc"]) {
+    assert.equal(workspaceNavActive(path, "/workspace/beads"), true, path);
+    assert.equal(workspaceNavActive(path, "/workspace/issues"), false, path);
   }
   for (const path of ["/workspace/quality", "/workspace/runs", "/workspace/trace/abc", "/workspace/papercuts"]) {
     assert.equal(workspaceNavActive(path, "/workspace/quality"), true, path);
