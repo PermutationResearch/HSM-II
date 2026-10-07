@@ -598,3 +598,35 @@ async fn route_runtime_policy_import_best_config() {
     )
     .await;
 }
+
+// ── Living world (family `living-world`) ────────────────────────────────────
+
+#[tokio::test]
+async fn route_world_reads() {
+    let base = "/api/company/companies/00000000-0000-0000-0000-000000000001/world";
+    for path in [
+        base.to_string(),
+        format!("{base}/guide"),
+        format!("{base}/definitions"),
+        format!("{base}/definitions/00000000-0000-0000-0000-000000000002"),
+        format!("{base}/state"),
+        format!("{base}/events"),
+    ] {
+        assert_route_exists("GET", &path).await;
+    }
+}
+
+#[tokio::test]
+async fn route_world_mutations() {
+    let base = "/api/company/companies/00000000-0000-0000-0000-000000000001/world";
+    for path in [
+        format!("{base}/definitions"),
+        format!("{base}/definitions/00000000-0000-0000-0000-000000000002/decision"),
+        format!("{base}/heads/invoice-total/rollback"),
+        format!("{base}/heads/overdue%3F/retire"),
+        format!("{base}/calls"),
+        format!("{base}/requests"),
+    ] {
+        assert_route_exists("POST", &path).await;
+    }
+}

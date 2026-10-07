@@ -120,6 +120,8 @@ export const COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES = new Set<string>([
   "company_os_list_receipts",
   "company_os_show_receipt",
   "company_os_verify_receipt",
+  "company_os_world_inspect",
+  "company_os_world_history",
   "company_os_get_agent_run",
   "company_os_list_run_surfaces",
   "company_os_workflow_frame_timeline",
@@ -869,6 +871,70 @@ tool(
     approval_id: z.string().uuid().optional(),
   },
   (input) => tools.company_os_publish_surface(input),
+);
+
+tool(
+  "company_os_world_inspect",
+  "Read the company's living world: accepted definitions (name, doc, params, effect, source, examples, call graph), proposals awaiting a person's review, and state size. include_guide adds the language reference; state_prefix lists world state entries. Read-only.",
+  {
+    company_id: companyId,
+    include_guide: z.boolean().optional(),
+    state_prefix: z.string().max(200).optional(),
+  },
+  (input) => tools.company_os_world_inspect(input),
+);
+
+tool(
+  "company_os_world_history",
+  "Read one living-world definition's versions (status, check report) and recent ledger events (calls, failures with error and args, decisions, rollbacks). Read-only; use it before repairing.",
+  {
+    company_id: companyId,
+    name: z.string().trim().min(1).max(64),
+    limit: z.number().int().min(1).max(200).optional(),
+  },
+  (input) => tools.company_os_world_history(input),
+);
+
+tool(
+  "company_os_world_propose",
+  "Propose one living-world definition: `(defn name \"doc\" [params] body)` in the world's small Lisp with at least one example ({args, expect} or {args, expect_error}). Company OS checks it against the accepted world and records it for an owner or admin to accept; this tool cannot accept it. To repair a failure, pass repairs_version_id and repair_of_error from company_os_world_history and include the failing args as an example.",
+  {
+    company_id: companyId,
+    source: z.string().min(1).max(65_536),
+    examples: z.array(companyOsJsonValueSchema).min(1).max(32),
+    intent: z.string().max(4_000).optional(),
+    repairs_version_id: z.string().uuid().optional(),
+    repair_of_error: companyOsJsonObjectSchema.optional(),
+    confirm,
+    approval_id: z.string().uuid().optional(),
+  },
+  (input) => tools.company_os_world_propose(input),
+);
+
+tool(
+  "company_os_world_call",
+  "Call an accepted living-world definition with JSON args, or evaluate one read-only expression over the accepted definitions and world state. Runs with no model in the loop; a state-writing definition commits its writes, and a failure commits nothing and is recorded for repair.",
+  {
+    company_id: companyId,
+    name: z.string().trim().min(1).max(64).optional(),
+    args: z.array(companyOsJsonValueSchema).max(64).optional(),
+    expression: z.string().min(1).max(16_384).optional(),
+    confirm,
+    approval_id: z.string().uuid().optional(),
+  },
+  (input) => tools.company_os_world_call(input),
+);
+
+tool(
+  "company_os_world_request",
+  "Ask for a capability in plain words. Company OS records a world-building task whose run may use only the living-world tools; an agent then proposes definitions and a person decides on them.",
+  {
+    company_id: companyId,
+    intent: z.string().trim().min(1).max(4_000),
+    confirm,
+    approval_id: z.string().uuid().optional(),
+  },
+  (input) => tools.company_os_world_request(input),
 );
 
 tool(

@@ -90,6 +90,7 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
     blurb: "Lenses over the same task ledger.",
     entries: [
       { href: "/workspace/dashboard", label: "Overview", title: "Agents, tasks, and spend at a glance" },
+      { href: "/workspace/world", label: "World", title: "Capabilities your company added by asking: propose, decide, run" },
       { href: "/workspace/recovery", label: "Recovery", title: "Review recovery proposals and monitor approved recovery actions" },
       { href: "/workspace/radar", label: "Outcome Radar", title: "Ranked, evidence-backed next moves" },
       { href: "/workspace/scenarios", label: "Scenario rehearsal", title: "Forecasts and decision rehearsal" },
@@ -347,6 +348,7 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/permissions")) return [root, { label: "Grants", href: null }];
   if (pathname.startsWith("/workspace/governance")) return [root, { label: "Governance", href: null }];
   if (pathname.startsWith("/workspace/prompts")) return [root, { label: "System prompts", href: null }];
+  if (pathname.startsWith("/workspace/world")) return [root, { label: "World", href: null }];
   if (pathname.startsWith("/workspace/sync")) return [root, { label: "Sync", href: null }];
   if (pathname.startsWith("/workspace/notifications")) return [root, { label: "Notifications", href: null }];
   if (pathname.startsWith("/workspace/automations")) return [root, { label: "One-click tasks", href: null }];

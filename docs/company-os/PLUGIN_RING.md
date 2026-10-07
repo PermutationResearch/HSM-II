@@ -65,6 +65,7 @@ into a core-owned module and every family module can be gated independently.
 | `scenario-lab` | R2b | `scenario_lab`, `company_resilience`, `company_navigator`, `workflow_economics`, `outcome_radar`, `outcome_quality` | `company_scenario_run` tool; `economics_backfill` binary |
 | `radars` | R2b | `paperclip_parity`, `investor_demo`, `dead_star`, `sentinel`, `board`, `gepa_service`, `intelligence_signals`, `intelligence_operator`, `goal_graph`, `risk_posture`, `handoff_brief`, `ccir_registry`, `business_data`, `enterprise_context`, `db_intelligence` | |
 | `execution-lanes` | R2c | `rlm_tools_bridge`, `rlm_repl`, `code_mode_driver`, `code_mode_session`, `ttsr_runtime`, `ttsr`, `run_fork_execution`, `run_fork`, `trace_router`, `hitl_scheduler`, `validation_broker` | `company_validation_*` tools (5) |
+| `living-world` | R2b | `world_http` | `company_world_*` tools (5); kernel crate `crates/company-os-world` |
 
 Rings: R2a wraps an external system (plugin by transport); R2b reads ledgers
 and proposes, owning no authority (plugin by effect class); R2c is an alternate

@@ -248,3 +248,15 @@ pub(super) fn execution_lane_routes() -> Router<ConsoleState> {
 pub(super) fn execution_lane_routes() -> Router<ConsoleState> {
     Router::new()
 }
+
+/// The living world: definitions a company adds by prompting, their checks,
+/// human decisions, calls with no model in the loop, and world state.
+#[cfg(feature = "living-world")]
+pub(super) fn living_world_routes() -> Router<ConsoleState> {
+    Router::new().merge(os::world_http::router())
+}
+
+#[cfg(not(feature = "living-world"))]
+pub(super) fn living_world_routes() -> Router<ConsoleState> {
+    Router::new()
+}

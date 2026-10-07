@@ -138,6 +138,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(families::scenario_lab_routes())
         .merge(families::radar_routes())
         .merge(families::execution_lane_routes())
+        .merge(families::living_world_routes())
         .layer(axum::middleware::from_fn(
             super::http_ops::require_company_api_auth,
         ))
