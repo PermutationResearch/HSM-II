@@ -1531,8 +1531,14 @@ const guardBypassed = (path) =>
   || (path.includes('/runtime/daemons/')
       && (path.endsWith('/heartbeat') || path.endsWith('/deregister')))
   || path.endsWith('/runtime/daemons/register')
+  // The Beads executor lane, including the enrolled worker's heartbeat and its own
+  // enrollment/refresh calls (hsm-r1bi), authenticates the executor credential in-handler.
   || (path.includes('/beads/outbox/')
-      && (path.endsWith('/begin') || path.endsWith('/observe') || path.endsWith('/reconcile')))
+      && (path.endsWith('/begin') || path.endsWith('/observe') || path.endsWith('/reconcile')
+          || path.endsWith('/beads/outbox/heartbeat')
+          || path.endsWith('/beads/outbox/enrollment/request')
+          || path.endsWith('/beads/outbox/enrollment/redeem')
+          || path.endsWith('/beads/outbox/enrollment/refresh')))
 // A mirror silently drifts when the runtime predicate gains a lane, and the drift shows up as a
 // route wrongly counted as still-guarded or wrongly counted as safe. Pin it to the literals.
 const EXPECTED_BYPASS_LITERALS = [
@@ -1545,6 +1551,8 @@ const EXPECTED_BYPASS_LITERALS = [
   '/api/company/webhooks/triggers/',
   '/runtime/daemons/', '/heartbeat', '/deregister', '/runtime/daemons/register',
   '/beads/outbox/', '/begin', '/observe', '/reconcile',
+  '/beads/outbox/heartbeat', '/beads/outbox/enrollment/request',
+  '/beads/outbox/enrollment/redeem', '/beads/outbox/enrollment/refresh',
 ]
 const actualBypassLiterals = [...bypassBody.matchAll(/"([^"]+)"/g)].map((m) => m[1])
 if (actualBypassLiterals.length === 0) {

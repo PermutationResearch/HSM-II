@@ -295,6 +295,23 @@ if is_changed '^\.beads/(issues\.jsonl|beads\.db)$'; then
   fi
 fi
 
+# Lessons and notes cite the Bead version they came from
+# (`bead:<id>@<fingerprint>`). When the cited Bead was reworded, re-scoped, or
+# reopened since, the lesson needs a second look.
+for f in "${CHANGED_FILES[@]}"; do
+  [[ "$f" == *.md && -f "$f" ]] || continue
+  rg -q 'bead:[A-Za-z0-9][A-Za-z0-9._-]*@[0-9a-f]{12}' "$f" 2>/dev/null || continue
+  BEAD_CITE_STATUS=0
+  BEAD_CITE_OUTPUT="$(${HSM_RED_SQUIGGLES_BEAD_CITE:-node scripts/bead-cite.mjs} check "$f" 2>&1)" || BEAD_CITE_STATUS=$?
+  if [[ "$BEAD_CITE_STATUS" -eq 1 ]]; then
+    while IFS= read -r line; do
+      [[ "$line" == *": stale "* || "$line" == *": missing "* ]] && warn "Cited Bead changed since the citation; re-check the lesson. $line"
+    done <<< "$BEAD_CITE_OUTPUT"
+  elif [[ "$BEAD_CITE_STATUS" -ne 0 ]]; then
+    warn "Could not check Bead citations in $f: ${BEAD_CITE_OUTPUT##*$'\n'}"
+  fi
+done
+
 # Product path should not leak lab/runtime internals.
 BEGINNER_PATTERN='^(README\.md|docs/QUICKSTART\.md|docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH\.md|docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE\.md|web/company-console/app/workspace/start/|web/company-console/app/components/workspace/FirstRunOnboarding\.tsx)'
 LAB_TERMS='native_hermes|claude-harness|agent-chat-harness|3848|3850|Power Mode'

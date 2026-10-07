@@ -1458,7 +1458,8 @@ start_beads_outbox_worker() {
   # probe reads a binding that can be momentarily unreadable during a restart,
   # and a failed probe must leave the sidecar supervised, not retired.
   BEADS_OUTBOX_DESIRED=1
-  if ! node "$ROOT/scripts/company-os-beads-outbox-worker.mjs" --config-check >/dev/null; then
+  local outbox_config
+  if ! outbox_config="$(node "$ROOT/scripts/company-os-beads-outbox-worker.mjs" --config-check)"; then
     echo "warning: Beads outbox worker is not configured; automatic Company OS → Beads settlement is off." >&2
     return 0
   fi
@@ -1474,6 +1475,12 @@ start_beads_outbox_worker() {
     echo "warning: could not write Beads outbox PID file $worker_pid_file; supervising PID $BEADS_OUTBOX_PID in memory." >&2 || true
   fi
   echo "   • Beads outbox: unattended governed executor started (log: $worker_log)" || true
+  # The worker enrolls its own identity (hsm-r1bi). Until an owner approves it
+  # once, say where, instead of leaving the request only in the worker log.
+  case "$outbox_config" in
+    *'"identity":"enrolled"'*|*'"identity":"break_glass_principal_token"'*) ;;
+    *) echo "   • Beads outbox: approve the worker once in ${HSM_COMPANY_CONSOLE_URL:-http://127.0.0.1:${HSM_COMPANY_CONSOLE_PORT:-3050}}/workspace/governance (its code is in $worker_log)" || true ;;
+  esac
 }
 
 supervisor_restart_policy() {

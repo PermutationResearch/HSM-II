@@ -10,6 +10,7 @@ Track repeated mistakes and the guardrails that prevent them.
 - **Preventive rule:**
 - **Applied in files/areas:**
 - **Verification that rule worked:**
+- **Source bead:** `bead:<id>@<fingerprint>` from `node scripts/bead-cite.mjs cite <id>`, when a Bead drove the lesson. `node scripts/bead-cite.mjs check` flags it once that Bead is reworded or reopened.
 
 ## Active Rules
 
