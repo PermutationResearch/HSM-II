@@ -11,6 +11,7 @@ use std::sync::Arc;
 pub(super) fn router() -> Router<ConsoleState> {
     let router = Router::new()
         .route("/api/company/health", get(company_health))
+        .route("/api/company/host-proof", get(company_host_proof))
         .route("/api/company/import", post(import_company_bundle))
         .route(
             "/api/company/companies",
@@ -211,6 +212,37 @@ pub(crate) async fn company_health(State(st): State<ConsoleState>) -> (StatusCod
         StatusCode::SERVICE_UNAVAILABLE
     };
     (status, Json(body))
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct HostProofQuery {
+    nonce: String,
+}
+
+/// Prove this host holds the run capability signing key before a client sends
+/// it a credential (`company_os_run_capability::host_proof`). Unauthenticated
+/// by design: the client asks before it has decided to trust the base URL.
+pub(crate) async fn company_host_proof(
+    Query(query): Query<HostProofQuery>,
+) -> (StatusCode, [(axum::http::HeaderName, &'static str); 1], Json<Value>) {
+    let no_store = [(axum::http::header::CACHE_CONTROL, "no-store")];
+    match super::run_capability_grant::sign_host_proof(&query.nonce, chrono::Utc::now().timestamp())
+    {
+        Ok(proof) => (StatusCode::OK, no_store, Json(json!(proof))),
+        Err(super::run_capability_grant::HostProofError::Nonce(error)) => (
+            StatusCode::BAD_REQUEST,
+            no_store,
+            Json(json!({ "error": error, "code": "host_proof_nonce_invalid" })),
+        ),
+        Err(super::run_capability_grant::HostProofError::Unconfigured(_)) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            no_store,
+            Json(json!({
+                "error": "run capability signing authority is not configured",
+                "code": "host_proof_unavailable"
+            })),
+        ),
+    }
 }
 
 /// Health payload plus the verdict the probe status code is derived from.
@@ -2427,6 +2459,7 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/promote/rollback/{promotion_id}", "summary": "Rollback a promotion (deletes target row, marks rolled_back)" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/promotions", "summary": "List store promotion audit trail (RooDB/Ladybug → Postgres)" },
         { "scope": "global", "methods": ["GET"], "path": "/api/company/health", "summary": "Postgres connectivity" },
+        { "scope": "global", "methods": ["GET"], "path": "/api/company/host-proof", "summary": "Sign a client nonce with the run capability key so clients verify the host before sending credentials" },
         { "scope": "global", "methods": ["POST"], "path": "/api/company/import", "summary": "Import company bundle" },
         { "scope": "global", "methods": ["POST"], "path": "/api/company/task-handoffs/{handoff_id}/review", "summary": "Review handoff" },
         { "scope": "global", "methods": ["POST"], "path": "/api/company/task-handoffs/{handoff_id}/actions/token", "summary": "Issue signed approval action tokens for chat buttons" },

@@ -75,12 +75,16 @@ desktop as working out of the box:
   run-capability verifying key to the desktop's credentials home, and the
   compose stack configures no run-capability signing key. Console device
   enrolment outside macOS is development-only.
-- **The updater accepts unsigned manifests.** The desktop's updater accepts
-  unsigned v1 manifests (`ACCEPT_UNSIGNED_V1_MANIFEST = true`) from a default
-  cleartext feed on the console port, and its only pinned key is
-  development-only.
-- **The server's identity is never checked.** The person's bearer and
-  principal go to whatever answers the API port, and redirects are followed.
+- **No release signing key is pinned yet.** On the desktop branch, the updater
+  refuses unsigned manifests, unverified releases, artifacts without a sha256,
+  and non-HTTPS feeds. Release builds trust no key until the CI-custody key is
+  pinned, so a release build cannot update at all until then.
+- **Server identity needs a matching server.** On the desktop branch, no
+  credential is sent until the host signs a nonce at
+  `GET /api/company/host-proof` with its run-capability key. Cleartext bases
+  other than loopback are refused, and credentialed clients never follow
+  redirects. A server without this route fails the check; the route ships on
+  this branch.
 - **Credentials are plain files with full authority.** The person's credentials
   are plain files with full authority, and one master RPC token guards the local
   engine. Any same-user agent can act, including deciding approvals, as the
