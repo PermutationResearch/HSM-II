@@ -1,23 +1,19 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Plus, Search } from "lucide-react";
+import { Search } from "lucide-react";
 
-import { CrmAccountSheet, CrmNewAccountDialog, CrmTrendBars, crmHealthVariant, formatCrmDate } from "@/app/components/workspace/crm/CrmPanels";
+import { CrmAccountSheet, CrmNewAccountDialog } from "@/app/components/workspace/crm/CrmPanels";
 import { CrmSuggestionsPanel } from "@/app/components/workspace/crm/CrmSuggestions";
-import { Badge } from "@/app/components/ui/badge";
+import { CrmAccountsTable, CrmDealsTable } from "@/app/components/workspace/crm/CrmTable";
+import { CrmCommandMenu, CrmToolbar } from "@/app/components/workspace/crm/CrmToolbar";
 import { Button } from "@/app/components/ui/button";
-import { Input } from "@/app/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/app/components/ui/select";
-import { Skeleton } from "@/app/components/ui/skeleton";
-import { WorkspacePagePattern } from "@/app/components/workspace/WorkspacePagePattern";
+import { Popover, PopoverContent, PopoverTrigger } from "@/app/components/ui/popover";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { companyOsUrl } from "@/app/lib/company-api-url";
 import {
-  CRM_HEALTH_LABELS,
-  CRM_HEALTH_LEVELS,
-  CRM_STATUSES,
   EMPTY_CRM_FILTERS,
   buildCrmAcceptWrite,
   buildCrmAccounts,
@@ -25,26 +21,29 @@ import {
   buildCrmDismissWrite,
   countCrmStatuses,
   crmAccountsToCsv,
+  crmDealRows,
+  crmOwners,
+  crmPipelineTotals,
   crmSegments,
   crmSuggestions,
   filterCrmAccounts,
   findCrmAccountForCapture,
   formatCrmMoney,
+  isOpenCrmDeal,
   nextCrmDealPage,
   parseCrmCustomers,
   parseCrmDeals,
   parseCrmEntityActivity,
   parseCrmRequestActivity,
+  sortCrmAccounts,
   type CrmActivity,
   type CrmDeal,
   type CrmDealEdits,
   type CrmRecordWrite,
   type CrmSuggestion,
   type CrmFilters,
-  type CrmHealthLevel,
   type CrmNewAccountPayload,
 } from "@/app/lib/crm-model";
-import { createWorkspaceRouteState } from "@/app/lib/workspace-page-contract";
 import { isJsonValue, isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
 
 const CUSTOMER_LIMIT = 500;
@@ -75,10 +74,7 @@ async function getJson(url: string, init?: RequestInit): Promise<JsonValue> {
 
 type DealLoad = { deals: CrmDeal[]; truncated: boolean };
 type ActivityLoad = { activity: CrmActivity[]; loaded: string[]; failed: string[] };
-
-function isHealthLevel(value: string): value is CrmHealthLevel {
-  return CRM_HEALTH_LEVELS.some((level) => level === value);
-}
+type CrmTab = "accounts" | "deals";
 
 export default function WorkspaceCrmPage() {
   const { apiBase, companyId } = useWorkspace();
@@ -88,6 +84,7 @@ export default function WorkspaceCrmPage() {
   const [serverQuery, setServerQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [newOpen, setNewOpen] = useState(false);
+  const [selection, setSelection] = useState<ReadonlySet<string>>(new Set());
   const base = `/api/company/companies/${companyId}`;
 
   // Search narrows the server query (debounced) so matches beyond the first page are found.
@@ -182,7 +179,7 @@ export default function WorkspaceCrmPage() {
     [customersQuery.data, dealsQuery.data, activityQuery.data],
   );
   // The server already applied the text search; re-applying it client-side keeps the table consistent while typing.
-  const visible = useMemo(() => filterCrmAccounts(accounts, filters), [accounts, filters]);
+  const visible = useMemo(() => sortCrmAccounts(filterCrmAccounts(accounts, filters), filters.sort), [accounts, filters]);
   const statusCounts = useMemo(() => countCrmStatuses(accounts), [accounts]);
   const segments = useMemo(() => crmSegments(accounts), [accounts]);
   const selected = accounts.find((account) => account.customer.id === selectedId) ?? null;
@@ -192,8 +189,10 @@ export default function WorkspaceCrmPage() {
   const atLimit = (customersQuery.data?.length ?? 0) >= CUSTOMER_LIMIT;
   const atRisk = accounts.filter((account) => account.health.level === "at_risk").length;
 
+  // Export the selected rows when there is a selection, otherwise every row in view.
   const exportCsv = () => {
-    const blob = new Blob([crmAccountsToCsv(visible)], { type: "text/csv;charset=utf-8" });
+    const chosen = visible.filter((account) => selection.has(account.customer.id));
+    const blob = new Blob([crmAccountsToCsv(chosen.length ? chosen : visible)], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
@@ -259,214 +258,204 @@ export default function WorkspaceCrmPage() {
     }
   };
 
-  const routeState = createWorkspaceRouteState({
-    kind: !companyId ? "needs_input" : customersMissing ? "blocked" : customersQuery.error || dealsQuery.error || activityQuery.data?.failed.length ? "degraded" : "ready",
-    label: !companyId ? "Needs company" : customersMissing ? "Unavailable" : customersQuery.error ? "Error" : dealsQuery.error || activityQuery.data?.failed.length ? "Partial" : "Ready",
-    detail: !companyId
-      ? "Select a company to open its CRM."
-      : customersMissing
-        ? "This Company OS build does not include the customer routes (email-control-plane family)."
-        : customersQuery.error
-          ? `Accounts could not load: ${customersQuery.error.message}`
-          : `${accounts.length} account${accounts.length === 1 ? "" : "s"}${atRisk ? `, ${atRisk} at risk` : ""}${suggestions.length ? `, ${suggestions.length} suggested from email` : ""}.`,
-    primaryAction: {
-      label: "New account",
-      href: `/workspace/crm${NEW_ACCOUNT_HASH}`,
-      disabledReason: !companyId ? "Select a company first." : customersMissing ? "Customer routes are not in this build." : undefined,
+  const [tab, setTab] = useState<CrmTab>("accounts");
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  const owners = useMemo(() => crmOwners(accounts), [accounts]);
+  const dealRows = useMemo(() => crmDealRows(dealsQuery.data?.deals ?? [], accounts), [dealsQuery.data, accounts]);
+  const totals = useMemo(() => crmPipelineTotals(visible), [visible]);
+  const selectedInView = visible.filter((account) => selection.has(account.customer.id));
+  const openDealCount = dealRows.filter((row) => isOpenCrmDeal(row.deal)).length;
+
+  const toggleOne = (id: string) =>
+    setSelection((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const toggleAll = () =>
+    setSelection((current) =>
+      visible.length > 0 && visible.every((account) => current.has(account.customer.id)) ? new Set() : new Set(visible.map((account) => account.customer.id)),
+    );
+
+  const status = !companyId
+    ? { label: "Needs company", tone: "bg-muted-foreground" }
+    : customersMissing
+      ? { label: "Unavailable", tone: "bg-destructive" }
+      : customersQuery.error
+        ? { label: "Error", tone: "bg-destructive" }
+        : dealsQuery.error || activityQuery.data?.failed.length
+          ? { label: "Partial", tone: "bg-amber-500" }
+          : { label: "Live", tone: "bg-emerald-500" };
+  const newDisabledReason = !companyId ? "Select a company first." : customersMissing ? "Customer routes are not in this build." : undefined;
+  const emptyAccounts = !companyId
+    ? "Select a company to open its CRM."
+    : customersMissing
+      ? "Customer routes are not part of this Company OS build."
+      : customersQuery.error
+        ? `Accounts could not load: ${customersQuery.error.message}`
+        : accounts.length === 0
+          ? filters.query
+            ? "No accounts match this search."
+            : "No accounts yet. Create one, accept a suggested deal above, or connect a CRM source under Business Data."
+          : "No accounts match these filters.";
+
+  const sources = [
+    { label: "Accounts", ok: !customersQuery.error && !!customersQuery.data, detail: atLimit ? `First ${CUSTOMER_LIMIT} by last update; search to narrow.` : `${accounts.length} from company customers.` },
+    {
+      label: "Deals",
+      ok: !!dealsQuery.data,
+      detail: dealsQuery.error
+        ? `Not loaded: ${dealsQuery.error.message}`
+        : `${dealsQuery.data?.deals.length ?? 0} deal records${dealsQuery.data?.truncated ? ` (first ${DEAL_PAGE_SIZE * DEAL_MAX_PAGES})` : ""}, matched by counterparty name.`,
     },
-    requirements: [
-      { label: "Company selected", met: !!companyId },
-      { label: "Customer routes available", met: !!companyId && !customersMissing && !customersQuery.error },
-      { label: "Governed writes", met: true, detail: "New accounts go through POST /customers with authority checks and a receipt." },
-    ],
-    evidence: [
-      { label: "Accounts", available: accounts.length > 0, detail: atLimit ? `First ${CUSTOMER_LIMIT} by last update; search to narrow.` : `${accounts.length} loaded from company customers.` },
-      {
-        label: "Deals",
-        available: !!dealsQuery.data,
-        detail: dealsQuery.error
-          ? `Not loaded: ${dealsQuery.error.message}`
-          : `${dealsQuery.data?.deals.length ?? 0} deal records${dealsQuery.data?.truncated ? ` (first ${DEAL_PAGE_SIZE * DEAL_MAX_PAGES})` : ""}, matched by counterparty name.`,
-      },
-      {
-        label: "Email capture",
-        available: (dealsQuery.data?.deals ?? []).some((deal) => deal.sourceSystem === "email-capture"),
-        detail: `${suggestions.length} suggestion${suggestions.length === 1 ? "" : "s"} waiting for review. Captures come from the crm-email-capture worker.`,
-      },
-      {
-        label: "Activity",
-        available: !!activityQuery.data?.loaded.length,
-        detail: activityQuery.data
-          ? `Loaded ${activityQuery.data.loaded.join(", ") || "nothing"}${activityQuery.data.failed.length ? `; unavailable: ${activityQuery.data.failed.join(", ")}` : ""}. Orders, invoices, and tickets are the latest 100 of each.`
-          : "Loading orders, invoices, tickets, and requests.",
-      },
-    ],
-    recovery: [
-      { label: "Connect a CRM source", href: "/workspace/business-data", detail: "Sync customers, orders, invoices, and tickets from an external system." },
-      { label: "Open connectors", href: "/workspace/credentials", detail: "Credentials for CRM, finance, and support systems." },
-    ],
-  });
+    { label: "Email capture", ok: suggestions.length > 0, detail: `${suggestions.length} suggestion${suggestions.length === 1 ? "" : "s"} waiting for review, from the crm-email-capture worker.` },
+    {
+      label: "Activity",
+      ok: !!activityQuery.data?.loaded.length,
+      detail: activityQuery.data
+        ? `Loaded ${activityQuery.data.loaded.join(", ") || "nothing"}${activityQuery.data.failed.length ? `; unavailable: ${activityQuery.data.failed.join(", ")}` : ""}. Latest 100 orders, invoices, and tickets.`
+        : "Loading orders, invoices, tickets, and requests.",
+    },
+  ];
 
   return (
-    <WorkspacePagePattern
-      eyebrow="Customers"
-      title="CRM"
-      description="Accounts, pipeline, and activity from the records Company OS already holds: customers, deals, orders, invoices, tickets, and requests."
-      routeState={routeState}
-    >
-      <div className="space-y-3" data-testid="crm-workspace">
-        <CrmSuggestionsPanel suggestions={suggestions} onAccept={acceptSuggestion} onDismiss={dismissSuggestion} />
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[220px] flex-1">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              ref={searchRef}
-              value={filters.query}
-              onChange={(event) => setFilters((current) => ({ ...current, query: event.target.value }))}
-              placeholder="Search name, organization, email…  ( / )"
-              aria-label="Search accounts"
-              className="pl-8"
-              data-testid="crm-search"
-            />
+    <section aria-labelledby="crm-title" className="flex min-h-0 flex-col" data-testid="crm-workspace">
+      <header className="border-b border-admin-border">
+        <div className="flex items-center justify-between gap-3 px-4 py-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <h1 id="crm-title" className="text-base font-semibold">
+              CRM
+            </h1>
+            <Popover>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="inline-flex h-6 items-center gap-1.5 rounded-full border border-admin-border bg-muted/50 px-2.5 text-[11px] font-medium"
+                  aria-label={`Data status: ${status.label}. Show sources.`}
+                >
+                  <span className={`size-1.5 rounded-full ${status.tone}`} />
+                  {status.label}
+                </button>
+              </PopoverTrigger>
+              <PopoverContent align="start" className="w-[340px] p-3 text-xs">
+                <p className="mb-2 text-[13px] font-medium">Where these numbers come from</p>
+                <ul className="space-y-2">
+                  {sources.map((source) => (
+                    <li key={source.label} className="flex gap-2">
+                      <span className={`mt-1 size-1.5 shrink-0 rounded-full ${source.ok ? "bg-emerald-500" : "bg-muted-foreground/40"}`} />
+                      <span>
+                        <span className="font-medium">{source.label}.</span> <span className="text-muted-foreground">{source.detail}</span>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-3 border-t border-admin-border pt-2 text-muted-foreground">
+                  Health is rule-based: past-due deals or churned status mark an account at risk; open deals or activity in the last 30 days mark it
+                  engaged. Connect sources under{" "}
+                  <Link href="/workspace/business-data" className="underline underline-offset-2">
+                    Business Data
+                  </Link>
+                  .
+                </p>
+              </PopoverContent>
+            </Popover>
           </div>
-          <Select value={filters.segment} onValueChange={(segment) => setFilters((current) => ({ ...current, segment }))}>
-            <SelectTrigger className="w-[150px]" aria-label="Filter by segment">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All segments</SelectItem>
-              {segments.map((segment) => (
-                <SelectItem key={segment} value={segment}>
-                  {segment}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select
-            value={filters.health}
-            onValueChange={(health) => setFilters((current) => ({ ...current, health: isHealthLevel(health) ? health : "all" }))}
-          >
-            <SelectTrigger className="w-[150px]" aria-label="Filter by health">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">Any health</SelectItem>
-              {CRM_HEALTH_LEVELS.map((level) => (
-                <SelectItem key={level} value={level}>
-                  {CRM_HEALTH_LABELS[level]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Button variant="outline" size="sm" onClick={exportCsv} disabled={visible.length === 0} data-testid="crm-export">
-            <Download className="size-4" />
-            Export CSV
-          </Button>
-          <Button size="sm" onClick={() => setNewOpen(true)} disabled={!companyId || customersMissing} data-testid="crm-new-account">
-            <Plus className="size-4" />
-            New account
+          <Button variant="outline" size="sm" className="h-8 gap-2 text-xs text-muted-foreground" onClick={() => setPaletteOpen(true)} aria-label="Search the CRM">
+            <Search className="size-3.5" />
+            <span className="hidden sm:inline">Search accounts &amp; deals</span>
           </Button>
         </div>
-
-        <div role="tablist" aria-label="Filter by status" className="flex flex-wrap gap-1.5">
-          {(["all", ...CRM_STATUSES] as const).map((status) => (
-            <Button
-              key={status}
+        <div role="tablist" aria-label="CRM views" className="flex gap-4 px-4">
+          {(
+            [
+              ["accounts", "Accounts", accounts.length],
+              ["deals", "Deals", openDealCount],
+            ] as const
+          ).map(([value, label, count]) => (
+            <button
+              key={value}
+              type="button"
               role="tab"
-              aria-selected={filters.status === status}
-              variant={filters.status === status ? "secondary" : "ghost"}
-              size="sm"
-              className="h-7 gap-1.5 px-2.5 text-xs capitalize"
-              onClick={() => setFilters((current) => ({ ...current, status }))}
+              aria-selected={tab === value}
+              onClick={() => setTab(value)}
+              className={`-mb-px border-b-2 pb-2 text-[13px] ${tab === value ? "border-foreground font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}
             >
-              {status}
-              <span className="font-mono text-[10px] text-muted-foreground">{statusCounts[status]}</span>
-            </Button>
+              {label}
+              <span className="ml-1.5 font-mono text-[10px] text-muted-foreground">{count}</span>
+            </button>
           ))}
         </div>
+      </header>
 
-        <div className="overflow-x-auto rounded-md border border-admin-border">
-          <table className="w-full min-w-[760px] text-sm" data-testid="crm-accounts-table">
-            <thead className="bg-muted/40 text-left font-mono text-[10px] uppercase tracking-[0.08em] text-muted-foreground">
-              <tr>
-                <th scope="col" className="px-3 py-2 font-normal">Account</th>
-                <th scope="col" className="px-3 py-2 font-normal">Status</th>
-                <th scope="col" className="px-3 py-2 font-normal">Segment</th>
-                <th scope="col" className="px-3 py-2 text-right font-normal">Open deals</th>
-                <th scope="col" className="px-3 py-2 text-right font-normal">Pipeline</th>
-                <th scope="col" className="px-3 py-2 font-normal">Activity</th>
-                <th scope="col" className="px-3 py-2 font-normal">Last activity</th>
-                <th scope="col" className="px-3 py-2 font-normal">Health</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-admin-border">
-              {customersQuery.isLoading
-                ? Array.from({ length: 5 }, (_, index) => (
-                    <tr key={index}>
-                      <td colSpan={8} className="px-3 py-2">
-                        <Skeleton className="h-6 w-full" />
-                      </td>
-                    </tr>
-                  ))
-                : visible.map((account) => (
-                    <tr
-                      key={account.customer.id}
-                      className="cursor-pointer hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:outline-none"
-                      tabIndex={0}
-                      onClick={() => setSelectedId(account.customer.id)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" || event.key === " ") {
-                          event.preventDefault();
-                          setSelectedId(account.customer.id);
-                        }
-                      }}
-                      aria-label={`Open ${account.customer.name}`}
-                    >
-                      <td className="px-3 py-2">
-                        <p className="font-medium">{account.customer.name}</p>
-                        <p className="text-xs text-muted-foreground">{account.customer.organization ?? account.customer.email ?? "—"}</p>
-                      </td>
-                      <td className="px-3 py-2">
-                        <Badge variant="outline" className="font-mono text-[10px]">{account.customer.status}</Badge>
-                      </td>
-                      <td className="px-3 py-2 text-muted-foreground">{account.customer.segment ?? "—"}</td>
-                      <td className="px-3 py-2 text-right tabular-nums">
-                        {account.pipeline.open}
-                        {account.pipeline.overdue ? <span className="ml-1 text-xs text-destructive">({account.pipeline.overdue} late)</span> : null}
-                      </td>
-                      <td className="px-3 py-2 text-right tabular-nums">{formatCrmMoney(account.pipeline.openValueCents)}</td>
-                      <td className="px-3 py-2">
-                        <CrmTrendBars trend={account.trend} compact />
-                      </td>
-                      <td className="px-3 py-2 text-muted-foreground">{formatCrmDate(account.lastActivityAt)}</td>
-                      <td className="px-3 py-2">
-                        <Badge variant={crmHealthVariant(account.health.level)} className="font-mono text-[10px]" title={account.health.reasons.join("; ")}>
-                          {CRM_HEALTH_LABELS[account.health.level]}
-                        </Badge>
-                      </td>
-                    </tr>
-                  ))}
-            </tbody>
-          </table>
-          {!customersQuery.isLoading && visible.length === 0 ? (
-            <p className="p-6 text-center text-sm text-muted-foreground" data-testid="crm-empty">
-              {customersMissing
-                ? "Customer routes are not part of this Company OS build."
-                : accounts.length === 0
-                  ? filters.query
-                    ? "No accounts match this search."
-                    : "No accounts yet. Create one, or connect a CRM source under Business Data."
-                  : "No accounts match these filters."}
-            </p>
-          ) : null}
+      {suggestions.length ? (
+        <div className="border-b border-admin-border px-4 py-3">
+          <CrmSuggestionsPanel suggestions={suggestions} onAccept={acceptSuggestion} onDismiss={dismissSuggestion} />
         </div>
-        <p className="text-xs text-muted-foreground">
-          Showing {visible.length} of {accounts.length}
-          {atLimit ? ` (first ${CUSTOMER_LIMIT} by last update; search to narrow)` : ""}. Health is rule-based: past-due deals or churned status
-          mark an account at risk; open deals or activity in the last 30 days mark it engaged.
-        </p>
-      </div>
+      ) : null}
+
+      {tab === "accounts" ? (
+        <>
+          <CrmToolbar
+            searchRef={searchRef}
+            filters={filters}
+            setFilters={setFilters}
+            owners={owners}
+            segments={segments}
+            statusCounts={statusCounts}
+            selectedCount={selectedInView.length}
+            exportDisabled={visible.length === 0}
+            onExport={exportCsv}
+            newDisabledReason={newDisabledReason}
+            onNew={() => setNewOpen(true)}
+          />
+          <div className="relative flex max-h-[calc(100vh-15rem)] min-h-[320px] flex-col">
+            <CrmAccountsTable
+              accounts={visible}
+              loading={customersQuery.isLoading && !!companyId}
+              selected={selection}
+              activeId={selectedId}
+              onToggle={toggleOne}
+              onToggleAll={toggleAll}
+              onOpen={setSelectedId}
+              onOwner={(owner) => setFilters((current) => ({ ...current, owner }))}
+              empty={emptyAccounts}
+            />
+          </div>
+          <footer className="flex flex-wrap items-center gap-x-6 gap-y-1 border-t border-admin-border px-4 py-2.5 text-xs text-muted-foreground">
+            <span>
+              <span className="font-medium text-foreground tabular-nums">{visible.length}</span> of {accounts.length} accounts in view
+              {selectedInView.length ? ` · ${selectedInView.length} selected` : ""}
+            </span>
+            <span>
+              Open pipeline <span className="font-medium text-foreground tabular-nums">{formatCrmMoney(totals.openValueCents)}</span>
+            </span>
+            <span>
+              Open deals <span className="font-medium text-foreground tabular-nums">{totals.open}</span>
+            </span>
+            {atRisk ? <span className="text-destructive">{atRisk} at risk</span> : null}
+          </footer>
+        </>
+      ) : (
+        <>
+          <div className="relative mt-px flex max-h-[calc(100vh-12rem)] min-h-[320px] flex-col">
+            <CrmDealsTable
+              rows={dealRows}
+              loading={dealsQuery.isLoading && !!companyId}
+              onOpenAccount={setSelectedId}
+              empty={
+                dealsQuery.error
+                  ? `Deals could not load: ${dealsQuery.error.message}`
+                  : "No confirmed deals yet. Accepted email suggestions and synced CRM deals show up here."
+              }
+            />
+          </div>
+          <footer className="border-t border-admin-border px-4 py-2.5 text-xs text-muted-foreground">
+            {openDealCount} open of {dealRows.length} confirmed deals. Unreviewed email suggestions stay out of this list until accepted.
+          </footer>
+        </>
+      )}
 
       <CrmAccountSheet
         account={selected}
@@ -475,6 +464,16 @@ export default function WorkspaceCrmPage() {
         }}
       />
       <CrmNewAccountDialog open={newOpen} onOpenChange={setNewAccountOpen} accounts={accounts} onCreate={createAccount} />
-    </WorkspacePagePattern>
+      <CrmCommandMenu
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        accounts={accounts}
+        deals={dealRows}
+        onOpenAccount={setSelectedId}
+        onNew={newDisabledReason ? null : () => setNewOpen(true)}
+        onExport={visible.length ? exportCsv : null}
+        onTab={setTab}
+      />
+    </section>
   );
 }
