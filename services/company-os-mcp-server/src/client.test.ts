@@ -87,6 +87,39 @@ test("tenant-bound tools refuse a different company before making a request", as
   assert.equal(requests.length, 0);
 });
 
+test("resolved context uses the authenticated company API and refuses a mismatched tenant", async () => {
+  const context = { company_id: "company-1", actor_role: "worker", text: "permitted", max_tokens: 512 };
+  const { fetchImpl, requests } = mockFetch(context);
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    bearerToken: "service-token",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    defaultCompanyId: "company-1",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+  const result = await tools.company_os_resolve_context({
+    task_id: "task-1", query: "quarterly margin & tax", phase: "review",
+  });
+
+  assert.deepEqual(result, context);
+  assert.equal(requests.length, 1);
+  const url = new URL(requests[0].url);
+  assert.equal(url.pathname, "/api/company/companies/company-1/context/resolve");
+  assert.equal(url.searchParams.get("task_id"), "task-1");
+  assert.equal(url.searchParams.get("query"), "quarterly margin & tax");
+  assert.equal(url.searchParams.get("phase"), "review");
+  assert.equal(requests[0].headers["x-hsm-principal-token"], "principal-secret");
+  assert.equal(requests[0].headers["x-hsm-principal-company-id"], "company-1");
+
+  assert.throws(
+    () => tools.company_os_resolve_context({ company_id: "company-2", query: "sensitive" }),
+    /bound to company-1/,
+  );
+  assert.equal(requests.length, 1, "a cross-company request never reaches HTTP");
+});
+
 test("CLI proxy requests carry the saved session company and refuse another tenant", async () => {
   const { fetchImpl, requests } = mockFetch({ ok: true });
   const client = new CompanyOsMcpClient({
@@ -140,6 +173,37 @@ test("trace query uses the company-scoped API boundary and never calls OpenSearc
     limit: 5,
   });
   assert.equal(requests[0].headers["x-hsm-principal-token"], "principal-secret");
+});
+
+test("run-event queries forward an inclusive child-report sequence bound", async () => {
+  const { fetchImpl, requests } = mockFetch({
+    run_id: "run-1",
+    high_water_seq: 15,
+    events: [{ event_seq: 12 }, { event_seq: 15 }],
+  });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+
+  const result = await tools.company_os_list_run_events({
+    run_id: "run-1",
+    after_seq: 11,
+    through_seq: 15,
+    limit: 2,
+  });
+
+  assert.deepEqual(result, {
+    run_id: "run-1",
+    high_water_seq: 15,
+    events: [{ event_seq: 12 }, { event_seq: 15 }],
+  });
+  assert.equal(
+    requests[0].url,
+    "http://company.test/api/company/companies/company-1/agent-runs/run-1/execution-events?after_seq=11&through_seq=15&limit=2",
+  );
 });
 
 test("tenant-bound company discovery returns only the verified company", async () => {

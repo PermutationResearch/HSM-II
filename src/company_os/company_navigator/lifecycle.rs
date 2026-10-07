@@ -892,12 +892,19 @@ async fn admit_tx(
     headers: &HeaderMap,
     admission: &VerifiedMutationAdmission,
 ) -> Result<Admitted, ApiError> {
-    crate::company_os::http_api::lock_mutation_authority_tx(tx, company_id, SCOPE_TASKS).await?;
+    admit_tx_with_scope(tx, company_id, headers, admission, SCOPE_TASKS).await
+}
+
+async fn admit_tx_with_scope(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    admission: &VerifiedMutationAdmission,
+    scope: &str,
+) -> Result<Admitted, ApiError> {
+    crate::company_os::http_api::lock_mutation_authority_tx(tx, company_id, scope).await?;
     let (actor, governance) = crate::company_os::http_api::revalidate_mutation_admission_tx(
-        tx,
-        headers,
-        admission,
-        SCOPE_TASKS,
+        tx, headers, admission, scope,
     )
     .await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -1238,21 +1245,6 @@ enum ApprovalDecision {
     Reject,
 }
 
-async fn actor_is_owner_or_admin_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    company_id: Uuid,
-    actor: &str,
-) -> Result<bool, ApiError> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
-    )
-    .bind(company_id)
-    .bind(actor)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|error| db("navigator approver role", error))
-}
-
 pub(crate) async fn approve_action(
     State(state): State<ConsoleState>,
     Path((company_id, action_id)): Path<(Uuid, String)>,
@@ -1269,7 +1261,36 @@ pub(crate) async fn approve_action(
         .begin()
         .await
         .map_err(|e| db("navigator approve begin", e))?;
-    let admitted = admit_tx(&mut tx, company_id, &headers, &admission).await?;
+    let admitted = match admit_tx_with_scope(
+        &mut tx,
+        company_id,
+        &headers,
+        &admission,
+        crate::company_os::http_api::HUMAN_APPROVAL_SCOPE,
+    )
+    .await
+    {
+        Ok(admitted) => admitted,
+        Err(refusal) => {
+            // A principal that is not a live human membership is refused by
+            // the human-approval revalidation; receipt it on this action.
+            drop(tx);
+            if crate::company_os::agent_oversight::is_reserved_authority_refusal(&refusal) {
+                crate::company_os::http_worker::record_governance_refusal(
+                    &state,
+                    company_id,
+                    &admission.actor,
+                    "navigator_action_approval_refused",
+                    SUBJECT_ACTION,
+                    action_id.clone(),
+                    refusal.0,
+                    &refusal.1 .0,
+                )
+                .await;
+            }
+            return Err(refusal);
+        }
+    };
     let Some(mut action) = load_action_state_tx(&mut tx, company_id, &action_id).await? else {
         return Err(crate::company_os::not_found("navigator action not found"));
     };
@@ -1306,11 +1327,40 @@ pub(crate) async fn approve_action(
             })),
         ));
     }
-    if !actor_is_owner_or_admin_tx(&mut tx, company_id, &admitted.actor).await? {
+    let Some(human_authority) =
+        crate::company_os::tool_call_approvals::active_human_decider_authority_tx(
+            &mut tx,
+            company_id,
+            &admitted.actor,
+            &admitted.governance,
+        )
+        .await
+        .map_err(|error| db("navigator human approver authority", error))?
+    else {
+        let refusal = crate::company_os::tool_call_approvals::human_membership_required();
+        if let Err(error) = tx.rollback().await {
+            tracing::warn!(%company_id, %action_id, %error, "navigator approval refusal rollback failed");
+        }
+        crate::company_os::http_worker::record_governance_refusal(
+            &state,
+            company_id,
+            &admitted.actor,
+            "navigator_action_approval_refused",
+            SUBJECT_ACTION,
+            action_id.clone(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
+    };
+    if !human_authority.role.eq_ignore_ascii_case("owner")
+        && !human_authority.role.eq_ignore_ascii_case("admin")
+    {
         let refusal = (
             StatusCode::FORBIDDEN,
             Json(json!({
-                "error":"active owner/admin principal required to approve a navigator action",
+                "error":"active owner/admin human membership required to approve a navigator action",
                 "code":"owner_admin_authority_required",
             })),
         );
@@ -1330,6 +1380,69 @@ pub(crate) async fn approve_action(
         .await;
         return Err(refusal);
     }
+    let proposer_governance: Option<SqlxJson<Value>> = sqlx::query_scalar(
+        r#"SELECT payload->'governance' FROM governance_events
+             WHERE company_id=$1 AND id=$2 AND subject_type=$3
+               AND subject_id=$4 AND action=$5"#,
+    )
+    .bind(company_id)
+    .bind(action.planned.id)
+    .bind(SUBJECT_ACTION)
+    .bind(&action_id)
+    .bind(RECEIPT_PLANNED)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| db("navigator planner identity lookup", error))?;
+    if let Some(proposer_governance) = proposer_governance {
+        let proposer_token_id = proposer_governance
+            .0
+            .get("principal_token_id")
+            .and_then(Value::as_str)
+            .and_then(|value| Uuid::parse_str(value).ok());
+        let proposer_human_identity = if let Some(token_id) = proposer_token_id {
+            sqlx::query_scalar::<_, Uuid>(
+                r#"SELECT membership.human_identity_id
+                     FROM company_principal_tokens token
+                     JOIN company_human_memberships membership
+                       ON membership.company_id=token.company_id
+                      AND membership.id=token.principal_id
+                    WHERE token.company_id=$1 AND token.id=$2
+                      AND token.principal_kind='human_membership'"#,
+            )
+            .bind(company_id)
+            .bind(token_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| db("navigator planner human identity lookup", error))?
+        } else {
+            None
+        };
+        if proposer_human_identity == Some(human_authority.human_identity_id) {
+            let refusal = (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error":"navigator_action_approval_separation_required",
+                    "code":"navigator_action_approval_separation_required",
+                    "detail":"the human who planned this action cannot decide it, even through another principal",
+                })),
+            );
+            if let Err(error) = tx.rollback().await {
+                tracing::warn!(%company_id, %action_id, %error, "navigator approval refusal rollback failed");
+            }
+            crate::company_os::http_worker::record_governance_refusal(
+                &state,
+                company_id,
+                &admitted.actor,
+                "navigator_action_approval_refused",
+                SUBJECT_ACTION,
+                action_id.clone(),
+                refusal.0,
+                &refusal.1 .0,
+            )
+            .await;
+            return Err(refusal);
+        }
+    }
     record_tx(
         &mut tx,
         company_id,
@@ -1345,6 +1458,12 @@ pub(crate) async fn approve_action(
             "note": note,
             "planned_by": action.planned.actor,
             "task_preview_title": action.plan()["task_preview"]["title"],
+            "human_authority": {
+                "principal_token_id": human_authority.token_id,
+                "membership_id": human_authority.membership_id,
+                "human_identity_id": human_authority.human_identity_id,
+                "role": human_authority.role,
+            },
         }),
         &admitted.governance,
     )

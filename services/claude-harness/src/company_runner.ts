@@ -77,6 +77,22 @@ function hsmBase(): string {
   ).replace(/\/$/, '');
 }
 
+function companyHeaders(): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const bearer =
+    process.env['HSM_COMPANY_API_BEARER_TOKEN']?.trim() ||
+    process.env['HSM_COMPANY_API_TOKEN']?.trim();
+  if (!bearer) {
+    throw new Error(
+      'company harness requires HSM_COMPANY_API_BEARER_TOKEN or HSM_COMPANY_API_TOKEN',
+    );
+  }
+  const principal = process.env['HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN']?.trim();
+  headers.Authorization = `Bearer ${bearer}`;
+  if (principal) headers['x-hsm-principal-token'] = principal;
+  return headers;
+}
+
 function workerBackend(req?: RunRequest): 'rlm_repl' | 'hsm_native_worker' {
   const b = (
     req?.worker_backend?.trim() ||
@@ -98,13 +114,15 @@ async function resolveCompanyId(taskId: string, hint?: string): Promise<string> 
   const fromEnv = process.env['HSM_COMPANY_ID']?.trim();
   if (fromEnv) return fromEnv;
   const base = hsmBase();
-  const res = await fetch(`${base}/api/company/tasks/${encodeURIComponent(taskId)}`);
+  const res = await fetch(`${base}/api/company/tasks/${encodeURIComponent(taskId)}`, {
+    headers: companyHeaders(),
+  });
   if (res.ok) {
     const j = (await responseJsonLimited(res)) as { task?: { company_id?: string }; company_id?: string };
     const id = j.task?.company_id ?? j.company_id;
     if (typeof id === 'string' && id.trim()) return id.trim();
   }
-  const list = await fetch(`${base}/api/company/companies`);
+  const list = await fetch(`${base}/api/company/companies`, { headers: companyHeaders() });
   if (list.ok) {
     const j = (await list.json()) as { companies?: Array<{ id?: string }> };
     const first = j.companies?.[0]?.id;
@@ -114,13 +132,6 @@ async function resolveCompanyId(taskId: string, hint?: string): Promise<string> 
     'company_id required: set HSM_COMPANY_ID or pass company_id on RunRequest',
   );
 }
-
-type TaskRunSnapshot = {
-  run_id?: string;
-  status?: string;
-  tool_calls?: number;
-  log_tail?: string;
-};
 
 function responseRunId(value: unknown): string | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
@@ -135,59 +146,79 @@ function responseRunId(value: unknown): string | undefined {
   return undefined;
 }
 
-async function fetchTaskRun(
-  companyId: string,
-  taskId: string,
-): Promise<TaskRunSnapshot | null> {
-  const res = await fetch(
-    `${hsmBase()}/api/company/companies/${encodeURIComponent(companyId)}/tasks`,
-  );
-  if (!res.ok) return null;
-  const j = (await responseJsonLimited(res)) as {
-    tasks?: Array<{ id: string; run?: TaskRunSnapshot | null }>;
-  };
-  const row = (j.tasks ?? []).find((t) => t.id === taskId);
-  return row?.run ?? null;
+export type CompanyTaskEventRow = {
+  id?: string;
+  seq: number;
+  event_type: string;
+  payload?: unknown;
+  created_at?: string;
+};
+
+function eventPayload(row: CompanyTaskEventRow): Record<string, unknown> {
+  return row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload)
+    ? (row.payload as Record<string, unknown>)
+    : {};
 }
 
-const TOOL_LINE =
-  /\b(tool_start|tool_completion|tools\.call|company_[a-z0-9_]+|rlm step|execute\b|bash\b|list_directory|read_file)\b/i;
+export function companyTaskEventRunId(row: CompanyTaskEventRow): string | undefined {
+  const runId = eventPayload(row)['run_id'];
+  return typeof runId === 'string' && runId.trim() ? runId.trim() : undefined;
+}
 
-function emitLinesAsToolEvents(
-  chunk: string,
-  seen: Set<string>,
+const TERMINAL_EVENT_TYPES = new Set([
+  'execution_complete',
+  'execution_settlement_pending',
+  'execution_error',
+  'run_failed',
+  'run_error',
+  'execution_dead_letter',
+]);
+
+export function isCompanyTaskTerminalEvent(row: CompanyTaskEventRow): boolean {
+  return TERMINAL_EVENT_TYPES.has(row.event_type);
+}
+
+export function toCompanyCompletionEvent(
+  row: CompanyTaskEventRow,
+  taskId: string,
+  companyId: string,
+  runId: string,
   hostModelBinding?: HostModelBinding,
-): CompletionEvent[] {
-  const out: CompletionEvent[] = [];
-  for (const line of chunk.split('\n')) {
-    const t = line.trim();
-    if (!t || !TOOL_LINE.test(t)) continue;
-    const key = t.slice(0, 200);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const m = t.match(/company_[a-z0-9_]+|tools\.call\(['"]([^'"]+)/i);
-    const toolName = m?.[0] ?? 'worker_tool';
-    out.push(
-      makeEvent({
-        event_type: 'tool_start',
-        tool_name: toolName.replace(/^tools\.call\(['"]/, '').slice(0, 64),
-        harness_state: 'waiting_tool',
-        message: t.slice(0, 4000),
-        host_model_binding: hostModelBinding,
-      }),
-    );
-    out.push(
-      makeEvent({
-        event_type: 'tool_completion',
-        tool_name: toolName.replace(/^tools\.call\(['"]/, '').slice(0, 64),
-        harness_state: 'running',
-        success: true,
-        message: t.slice(0, 4000),
-        host_model_binding: hostModelBinding,
-      }),
-    );
-  }
-  return out;
+): CompletionEvent {
+  const payload = eventPayload(row);
+  const status = typeof payload['status'] === 'string' ? payload['status'].toLowerCase() : '';
+  const failed =
+    ['execution_error', 'run_failed', 'run_error', 'execution_dead_letter'].includes(row.event_type) ||
+    ['error', 'failed', 'failure'].includes(status);
+  const cancelled = ['cancelled', 'canceled'].includes(status);
+  const settlementPending = row.event_type === 'execution_settlement_pending';
+  const summary =
+    (typeof payload['summary'] === 'string' && payload['summary']) ||
+    (typeof payload['reason'] === 'string' && payload['reason']) ||
+    row.event_type;
+  const createdAt = row.created_at ? Date.parse(row.created_at) : NaN;
+  return {
+    event_type: row.event_type,
+    run_id: runId,
+    task_id: taskId,
+    company_id: companyId,
+    sequence: row.seq,
+    success: !failed && !cancelled,
+    message: summary.slice(0, 4000),
+    ts_ms: Number.isFinite(createdAt) ? createdAt : now(),
+    stream_event: row,
+    ...(typeof payload['tool_name'] === 'string' ? { tool_name: payload['tool_name'] } : {}),
+    harness_state: failed
+      ? 'failed'
+      : cancelled
+        ? 'cancelled'
+        : settlementPending
+          ? 'paused'
+          : isCompanyTaskTerminalEvent(row)
+            ? 'completed'
+            : 'running',
+    ...(hostModelBinding ? { host_model_binding: hostModelBinding } : {}),
+  };
 }
 
 export async function* runCompanyTask(req: RunRequest): AsyncGenerator<CompletionEvent> {
@@ -230,23 +261,7 @@ export async function* runCompanyTask(req: RunRequest): AsyncGenerator<Completio
     30_000,
     parseInt(process.env['HSM_HARNESS_MAX_WAIT_MS'] ?? '600000', 10) || 600_000,
   );
-  const pollMs = Math.max(500, parseInt(process.env['HSM_HARNESS_POLL_MS'] ?? '2000', 10) || 2000);
-
-  yield makeEvent({
-    event_type: 'state_transition',
-    harness_state: 'queued',
-    message: `company harness backend=${backend}`,
-    task_key: taskId,
-    host_model_binding: req.host_model_binding,
-  });
-
-  yield makeEvent({
-    event_type: 'state_transition',
-    harness_state: 'running',
-    message: `dispatch execute-worker (${backend})`,
-    task_key: taskId,
-    host_model_binding: req.host_model_binding,
-  });
+  const pollMs = Math.max(100, parseInt(process.env['HSM_HARNESS_POLL_MS'] ?? '1000', 10) || 1000);
 
   const workerLane =
     req.worker_lane?.trim() ||
@@ -259,7 +274,7 @@ export async function* runCompanyTask(req: RunRequest): AsyncGenerator<Completio
     `${hsmBase()}/api/company/tasks/${encodeURIComponent(taskId)}/execute-worker`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: companyHeaders(),
       body: JSON.stringify(execBody),
     },
   );
@@ -282,67 +297,60 @@ export async function* runCompanyTask(req: RunRequest): AsyncGenerator<Completio
   // and the v2 bridge can use it without guessing from a task key.
   const admitted = await responseJsonLimited(execRes).catch(() => null);
   const admittedRunId = responseRunId(admitted);
-  if (admittedRunId) req.run_id = admittedRunId;
+  if (!admittedRunId) {
+    yield makeEvent({
+      event_type: 'background_completion',
+      success: false,
+      harness_state: 'failed',
+      message: 'execute-worker response did not include the admitted run_id',
+      task_key: taskId,
+      host_model_binding: req.host_model_binding,
+    });
+    return;
+  }
+  req.run_id = admittedRunId;
 
   const deadline = Date.now() + maxWaitMs;
-  let lastTail = '';
-  let lastToolCalls = 0;
-  const seenLines = new Set<string>();
-  let lastSnap: TaskRunSnapshot | null = null;
+  let afterSeq = 0;
 
   while (Date.now() < deadline) {
-    const snap = await fetchTaskRun(companyId, taskId);
-    if (snap) {
-      lastSnap = snap;
-      if (snap.run_id?.trim()) req.run_id = snap.run_id.trim();
-      const tail = snap.log_tail ?? '';
-      const toolCalls = snap.tool_calls ?? 0;
-      if (toolCalls > lastToolCalls) {
-        const deltaCalls = toolCalls - lastToolCalls;
-        lastToolCalls = toolCalls;
-        for (let i = 0; i < deltaCalls; i++) {
-          yield makeEvent({
-            event_type: 'tool_start',
-            tool_name: 'worker_tool',
-            harness_state: 'waiting_tool',
-            message: `execute-worker tool_calls=${toolCalls}`,
-            task_key: taskId,
-            host_model_binding: req.host_model_binding,
-          });
-          yield makeEvent({
-            event_type: 'tool_completion',
-            tool_name: 'worker_tool',
-            harness_state: 'running',
-            success: true,
-            message: `execute-worker tool_calls=${toolCalls}`,
-            task_key: taskId,
-            host_model_binding: req.host_model_binding,
-          });
-        }
-      }
-      if (tail.length > lastTail.length) {
-        const delta = tail.slice(lastTail.length);
-        lastTail = tail;
-        for (const ev of emitLinesAsToolEvents(delta, seenLines, req.host_model_binding)) {
-          yield ev;
-        }
-      }
-      const st = (snap.status ?? '').toLowerCase();
-      if (st === 'success' || st === 'error') {
-        const ok = st === 'success';
-        const toolCalls = snap.tool_calls ?? 0;
-        yield makeEvent({
-          event_type: 'background_completion',
-          success: ok,
-          harness_state: ok ? 'completed' : 'failed',
-          message: tail.slice(-4000) || `worker ${st}`,
-          task_key: taskId,
-          output_len: toolCalls,
-          host_model_binding: req.host_model_binding,
-        });
-        return;
+    const url = new URL(
+      `${hsmBase()}/api/company/tasks/${encodeURIComponent(taskId)}/events`,
+    );
+    url.searchParams.set('after_seq', String(afterSeq));
+    url.searchParams.set('limit', '500');
+    const eventsRes = await fetch(url, {
+      headers: companyHeaders(),
+      signal: AbortSignal.timeout(Math.max(1_000, pollMs * 2)),
+    });
+    if (!eventsRes.ok) {
+      const errText = await responseTextLimited(eventsRes).catch(() => eventsRes.statusText);
+      throw new Error(`task events request failed: ${errText || eventsRes.statusText}`);
+    }
+    const page = (await responseJsonLimited(eventsRes)) as { events?: CompanyTaskEventRow[] };
+    const rows = Array.isArray(page.events) ? page.events : [];
+    let sawTerminal = false;
+    for (const row of rows) {
+      if (!Number.isSafeInteger(row.seq) || row.seq <= afterSeq) continue;
+      afterSeq = row.seq;
+      if (companyTaskEventRunId(row) !== admittedRunId) continue;
+      const event = toCompanyCompletionEvent(
+        row,
+        taskId,
+        companyId,
+        admittedRunId,
+        req.host_model_binding,
+      );
+      // This is already a durable Company OS event. The outer server must not
+      // mirror it back as a second receipt.
+      event.source = 'company_os';
+      yield event;
+      if (isCompanyTaskTerminalEvent(row)) {
+        sawTerminal = true;
+        break;
       }
     }
+    if (sawTerminal) return;
     await new Promise((r) => setTimeout(r, pollMs));
   }
 
@@ -350,9 +358,7 @@ export async function* runCompanyTask(req: RunRequest): AsyncGenerator<Completio
     event_type: 'background_completion',
     success: false,
     harness_state: 'failed',
-    message:
-      lastSnap?.log_tail?.slice(-2000) ||
-      `timed out after ${maxWaitMs}ms waiting for execute-worker`,
+    message: `timed out after ${maxWaitMs}ms waiting for a terminal Company OS task event`,
     task_key: taskId,
     host_model_binding: req.host_model_binding,
   });

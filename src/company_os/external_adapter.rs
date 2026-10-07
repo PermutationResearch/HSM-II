@@ -31,6 +31,9 @@ pub const DEFAULT_BRIDGED_MAX_MS: u64 = 3_600_000;
 pub const DEFAULT_POLL_INTERVAL_MS: u64 = 1_500;
 const MAX_WAKE_RESPONSE_BYTES: usize = 64 * 1024;
 const EXTERNAL_RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+const CANCELLED_CLAIM_REASON: &str = "external_adapter_claim_cancel_requested";
+/// Runner identity Company OS uses when it settles a stopped, unclaimed run.
+const STOP_SETTLEMENT_RUNNER: &str = "company-os-stop";
 
 #[derive(Debug)]
 enum WakeSendError {
@@ -84,6 +87,10 @@ pub struct ExternalAdapterConfig {
     pub credential_provider_key: Option<String>,
     #[serde(default)]
     pub credential_header: Option<String>,
+    /// Declarative vault references for headers, query parameters, or JSON
+    /// request fields. The referenced secret is resolved only during delivery.
+    #[serde(default)]
+    pub(crate) credential_bindings: Vec<super::credential_bindings::CredentialBinding>,
     #[serde(default)]
     pub payload_template: Value,
     #[serde(default)]
@@ -247,9 +254,71 @@ fn summarize(checks: &[ExternalAdapterDiagnosticCheck]) -> String {
 }
 
 fn has_credential_reference(cfg: &ExternalAdapterConfig) -> bool {
-    cfg.credential_provider_key
+    !effective_credential_bindings(cfg)
+        .unwrap_or_default()
+        .is_empty()
+}
+
+fn effective_credential_bindings(
+    cfg: &ExternalAdapterConfig,
+) -> Result<Vec<super::credential_bindings::CredentialBinding>, String> {
+    if !cfg.credential_bindings.is_empty() {
+        if cfg
+            .credential_provider_key
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+            || cfg
+                .credential_header
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
+        {
+            return Err(
+                "use credentialBindings or the legacy credentialProviderKey/credentialHeader fields, not both"
+                    .to_string(),
+            );
+        }
+        let bindings = cfg
+            .credential_bindings
+            .iter()
+            .cloned()
+            .map(super::credential_bindings::CredentialBinding::normalized)
+            .collect::<Vec<_>>();
+        super::credential_bindings::validate_bindings(&bindings)?;
+        return Ok(bindings);
+    }
+    let provider_key = cfg
+        .credential_provider_key
         .as_deref()
-        .is_some_and(|value| !value.trim().is_empty())
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let Some(provider_key) = provider_key else {
+        if cfg
+            .credential_header
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            return Err("credentialHeader requires credentialProviderKey".to_string());
+        }
+        return Ok(Vec::new());
+    };
+    let header = cfg
+        .credential_header
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("Authorization")
+        .to_string();
+    let binding = super::credential_bindings::CredentialBinding {
+        credential_provider_key: provider_key.to_ascii_lowercase(),
+        target: super::credential_bindings::CredentialBindingTarget::Header {
+            prefix: header
+                .eq_ignore_ascii_case("authorization")
+                .then(|| "Bearer ".to_string()),
+            name: header,
+        },
+    };
+    super::credential_bindings::validate_bindings(std::slice::from_ref(&binding))?;
+    Ok(vec![binding])
 }
 
 fn static_wake_header_allowed(name: &str) -> bool {
@@ -381,7 +450,7 @@ pub fn diagnose_config(raw: &Value) -> ExternalAdapterDiagnostics {
             "external_webhook_unauthenticated",
             "warn",
             "Webhook URL is set without an auth header.",
-            Some("Set credentialProviderKey (and optionally credentialHeader) to a company connector vault reference."),
+            Some("Set credentialProviderKey or credentialBindings to company connector vault references."),
         ));
     }
 
@@ -404,7 +473,8 @@ pub fn config_schema_json() -> Value {
                     {"key": "method", "type": "text", "default": "POST", "visibleWhen": {"mode": ["webhook", "bridged"]}},
                     {"key": "headers", "type": "json", "description": "Allowlisted non-secret static headers only", "visibleWhen": {"mode": ["webhook", "bridged"]}},
                     {"key": "credentialProviderKey", "type": "text", "description": "Company connector vault reference", "visibleWhen": {"mode": ["webhook", "bridged"]}},
-                    {"key": "credentialHeader", "type": "text", "default": "Authorization", "visibleWhen": {"mode": ["webhook", "bridged"]}},
+                    {"key": "credentialHeader", "type": "text", "default": "Authorization", "description": "Legacy header target for credentialProviderKey", "visibleWhen": {"mode": ["webhook", "bridged"]}},
+                    {"key": "credentialBindings", "type": "json", "description": "Vault references mapped to header, query, or JSON Pointer targets", "visibleWhen": {"mode": ["webhook", "bridged"]}},
                     {"key": "payloadTemplate", "type": "json", "visibleWhen": {"mode": ["webhook", "bridged"]}},
                     {"key": "timeoutMs", "type": "number", "visibleWhen": {"mode": ["webhook", "bridged"]}},
                     {"key": "claimGraceMs", "type": "number", "default": DEFAULT_CLAIM_GRACE_MS, "visibleWhen": {"mode": ["bridged"]}},
@@ -1180,33 +1250,19 @@ fn validate_wake_request_config(
                 .to_string(),
         ));
     }
-    let credential_provider_key = cfg
-        .credential_provider_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    if credential_provider_key.is_some() && parsed_url.scheme() != "https" {
+    let credential_bindings =
+        effective_credential_bindings(cfg).map_err(ExternalDispatchError::InvalidRequest)?;
+    if !credential_bindings.is_empty() && parsed_url.scheme() != "https" {
         return Err(ExternalDispatchError::InvalidRequest(
             "credential-bearing external adapter wakes require HTTPS".to_string(),
         ));
     }
-    if credential_provider_key.is_some_and(|value| {
-        value.len() > 128 || value.chars().any(|character| character.is_control())
-    }) {
-        return Err(ExternalDispatchError::InvalidRequest(
-            "credentialProviderKey must be at most 128 printable characters".to_string(),
-        ));
-    }
-
-    let Some(headers) = cfg.headers.as_object() else {
-        if cfg.headers.is_null() {
-            return Ok(());
-        }
+    if !cfg.headers.is_null() && !cfg.headers.is_object() {
         return Err(ExternalDispatchError::InvalidRequest(
             "external adapter wake headers must be an object of string values".to_string(),
         ));
-    };
-    for (name, value) in headers {
+    }
+    for (name, value) in cfg.headers.as_object().into_iter().flatten() {
         reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
             ExternalDispatchError::InvalidRequest(
                 "invalid external adapter wake header name".to_string(),
@@ -1227,23 +1283,38 @@ fn validate_wake_request_config(
                 "external adapter static header {name:?} is not allowlisted; authentication headers require a vault reference"
             )));
         }
-    }
-    if let Some(name) = cfg
-        .credential_header
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        if credential_provider_key.is_none() {
+        if credential_bindings.iter().any(|binding| {
+            matches!(
+                &binding.target,
+                super::credential_bindings::CredentialBindingTarget::Header { name: target, .. }
+                    if target.eq_ignore_ascii_case(name)
+            )
+        }) {
             return Err(ExternalDispatchError::InvalidRequest(
-                "credentialHeader requires credentialProviderKey".to_string(),
+                "a credential header cannot overwrite a configured static wake header".to_string(),
             ));
         }
-        reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
-            ExternalDispatchError::InvalidRequest(
-                "invalid external adapter credential header name".to_string(),
-            )
-        })?;
+    }
+    for binding in &credential_bindings {
+        match &binding.target {
+            super::credential_bindings::CredentialBindingTarget::Query { name }
+                if parsed_url
+                    .query_pairs()
+                    .any(|(existing, _)| existing == name.as_str()) =>
+            {
+                return Err(ExternalDispatchError::InvalidRequest(
+                    "credential query target conflicts with an existing URL parameter".into(),
+                ));
+            }
+            super::credential_bindings::CredentialBindingTarget::JsonField { .. }
+                if matches!(wake_plan.method.as_str(), "GET" | "HEAD") =>
+            {
+                return Err(ExternalDispatchError::InvalidRequest(
+                    "JSON credential fields require a request body".into(),
+                ));
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -1286,28 +1357,17 @@ async fn maybe_send_wake(
         "skills": body.skills.clone().unwrap_or(Value::Null),
         "wake_plan": wake_plan,
     });
-    let payload = merge_payload_template(&cfg.payload_template, runtime_payload);
-    let mut req = client
-        .request(method.clone(), governed_url)
-        .timeout(std::time::Duration::from_millis(timeout));
-    if let Some(headers) = cfg.headers.as_object() {
-        for (key, value) in headers {
-            if let Some(v) = value.as_str() {
-                req = req.header(key.as_str(), v);
-            }
-        }
-    }
-    if let Some(provider_key) = cfg
-        .credential_provider_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
+    let mut payload = merge_payload_template(&cfg.payload_template, runtime_payload);
+    let mut delivery_url = governed_url.to_string();
+    let credential_bindings = effective_credential_bindings(cfg).map_err(WakeSendError::Invalid)?;
+    let mut binding_headers = Vec::new();
+    let mut resolved_secrets = Vec::new();
+    for binding in &credential_bindings {
         let authorized =
             super::openapi_connector::generic_connector_credential_authorized_for_agent(
                 pool,
                 company_id,
-                &provider_key.to_ascii_lowercase(),
+                &binding.credential_provider_key,
                 url,
                 run.company_agent_id,
             )
@@ -1321,7 +1381,7 @@ async fn maybe_send_wake(
         let secret = super::openapi_connector::resolve_credential(
             pool,
             company_id,
-            &provider_key.to_ascii_lowercase(),
+            &binding.credential_provider_key,
             url,
             run.company_agent_id,
         )
@@ -1332,18 +1392,28 @@ async fn maybe_send_wake(
                 "company credential is missing or not authorized for this wake origin".to_string(),
             )
         })?;
-        let header_name = cfg
-            .credential_header
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or("Authorization");
-        let header_value = if header_name.eq_ignore_ascii_case("authorization") {
-            format!("Bearer {secret}")
-        } else {
-            secret
-        };
-        req = req.header(header_name, header_value);
+        resolved_secrets.push(secret.clone());
+        super::credential_bindings::apply_binding_value(
+            binding,
+            &secret,
+            &mut delivery_url,
+            &mut payload,
+            &mut binding_headers,
+        )
+        .map_err(WakeSendError::Invalid)?;
+    }
+    let mut req = client
+        .request(method.clone(), delivery_url)
+        .timeout(std::time::Duration::from_millis(timeout));
+    if let Some(headers) = cfg.headers.as_object() {
+        for (key, value) in headers {
+            if let Some(v) = value.as_str() {
+                req = req.header(key.as_str(), v);
+            }
+        }
+    }
+    for (name, value) in binding_headers {
+        req = req.header(name, value);
     }
     if method != reqwest::Method::GET && method != reqwest::Method::HEAD {
         req = req.json(&payload);
@@ -1352,14 +1422,17 @@ async fn maybe_send_wake(
         if error.is_builder() {
             WakeSendError::Invalid("invalid external adapter wake request".to_string())
         } else {
-            WakeSendError::Ambiguous(error.to_string())
+            WakeSendError::Ambiguous("external adapter transport failed".to_string())
         }
     })?;
     let status = response.status();
     let text = super::openapi_connector::read_response_capped(response, MAX_WAKE_RESPONSE_BYTES)
         .await
         .map_err(WakeSendError::Ambiguous)?;
-    let redacted_text = super::work_package_governance::redact_text(&text);
+    let redacted_text = super::credential_bindings::redact_bound_secrets(
+        &super::work_package_governance::redact_text(&text),
+        &resolved_secrets,
+    );
     if !status.is_success() {
         return Err(WakeSendError::Ambiguous(format!(
             "wake endpoint HTTP {}: {}",
@@ -2748,6 +2821,13 @@ async fn apply_runner_event_tx(
             "external adapter run is no longer running",
         ));
     }
+    // Cancellation leaves a run in `running` while already-dispatched effects
+    // settle. It must nevertheless fence a fresh runner claim under this lock.
+    // Progress and completion stay accepted so a stopped runner can settle;
+    // their responses carry `cancel_requested` instead.
+    if kind == "claim" && run_cancel_requested_tx(tx, company_id, run_id).await? {
+        return Err(ExternalMutationError::Conflict(CANCELLED_CLAIM_REASON));
+    }
     let claimed_by = run
         .meta
         .0
@@ -2901,6 +2981,21 @@ async fn apply_runner_event_tx(
     Ok((updated, event_body))
 }
 
+/// Whether an operator stop has been recorded for this run.
+async fn run_cancel_requested_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT cancel_requested_at IS NOT NULL FROM agent_runs WHERE id=$1 AND company_id=$2",
+    )
+    .bind(run_id)
+    .bind(company_id)
+    .fetch_one(&mut **tx)
+    .await
+}
+
 /// Pool-based wrapper retained for callers that own no transaction, including the cross-lane
 /// snapshot regression tests. Begins, delegates to the core, commits, then runs the post-commit
 /// reputation side effect.
@@ -2918,7 +3013,21 @@ async fn apply_runner_event(
         .execute(&mut *tx)
         .await?;
     let (updated, event_body) =
-        apply_runner_event_tx(&mut tx, company_id, run_id, kind, body).await?;
+        match apply_runner_event_tx(&mut tx, company_id, run_id, kind, body).await {
+            Ok(result) => result,
+            Err(error) => {
+                // A receipt in the failed transaction would roll back with the claim.
+                drop(tx);
+                if matches!(
+                    &error,
+                    ExternalMutationError::Conflict(CANCELLED_CLAIM_REASON)
+                ) {
+                    record_cancelled_claim_refusal(pool, company_id, run_id).await;
+                    settle_cancelled_unclaimed_run(pool, company_id, run_id).await;
+                }
+                return Err(error);
+            }
+        };
     tx.commit().await?;
     if updated.status != "settlement_pending" {
         run_execution_events::record_reputation_after_commit(
@@ -2931,6 +3040,97 @@ async fn apply_runner_event(
         .await;
     }
     Ok(updated)
+}
+
+/// A runner whose claim is refused for a stop never started work, so nothing
+/// remains in flight. Without this the run stays `running` for good: every
+/// later claim is refused, and only bridged runs are ever reconciled. A run
+/// another runner already claimed fails the ownership check inside
+/// `apply_runner_event_tx` and is left for that runner to settle.
+async fn settle_cancelled_unclaimed_run(pool: &PgPool, company_id: Uuid, run_id: Uuid) {
+    let body = RunnerEventBody {
+        runner_id: Some(STOP_SETTLEMENT_RUNNER.to_string()),
+        status: Some("cancelled".to_string()),
+        summary: Some("Stopped before any runner claimed the wake.".to_string()),
+        ..RunnerEventBody::default()
+    };
+    let settled = async {
+        let mut tx = pool.begin().await?;
+        sqlx::query("SELECT company_set_tenant_context($1)")
+            .bind(company_id)
+            .execute(&mut *tx)
+            .await?;
+        apply_runner_event_tx(&mut tx, company_id, run_id, "complete", body).await?;
+        tx.commit().await?;
+        Ok::<(), ExternalMutationError>(())
+    }
+    .await;
+    // No reputation receipt: an operator stop says nothing about the agent.
+    match settled {
+        Ok(()) | Err(ExternalMutationError::Conflict(_)) => {}
+        Err(ExternalMutationError::NotFound) => {
+            tracing::warn!(%company_id, %run_id, "cancelled external run disappeared before stop settlement")
+        }
+        Err(ExternalMutationError::Database(error)) => {
+            tracing::warn!(%company_id, %run_id, %error, "cancelled external run stop settlement failed")
+        }
+    }
+}
+
+async fn record_cancelled_claim_refusal(pool: &PgPool, company_id: Uuid, run_id: Uuid) {
+    let task_id: Result<Option<Option<Uuid>>, _> =
+        sqlx::query_scalar("SELECT task_id FROM agent_runs WHERE id=$1 AND company_id=$2")
+            .bind(run_id)
+            .bind(company_id)
+            .fetch_optional(pool)
+            .await;
+    match task_id {
+        Ok(Some(Some(task_id))) => {
+            if let Err(error) = super::execution_log::append(
+                pool,
+                task_id,
+                company_id,
+                "dispatch_refused",
+                "external-adapter-admission",
+                json!({
+                    "reason": CANCELLED_CLAIM_REASON,
+                    "http_status": StatusCode::CONFLICT.as_u16(),
+                    "run_id": run_id,
+                    "event": "claim",
+                }),
+            )
+            .await
+            {
+                tracing::warn!(%company_id, %run_id, %error, "external claim refusal receipt append failed");
+            }
+        }
+        Ok(Some(None)) => {
+            if let Err(error) = sqlx::query(
+                r#"INSERT INTO governance_events
+                   (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+                   VALUES($1,'external-adapter-admission','external_adapter_claim_refused',
+                          'run',$2,$3,'warning','system')"#,
+            )
+            .bind(company_id)
+            .bind(run_id.to_string())
+            .bind(SqlxJson(json!({
+                "reason": CANCELLED_CLAIM_REASON,
+                "http_status": StatusCode::CONFLICT.as_u16(),
+                "run_id": run_id,
+            })))
+            .execute(pool)
+            .await
+            {
+                tracing::warn!(%company_id, %run_id, %error, "external claim governance refusal receipt append failed");
+            }
+        }
+        Ok(None) => {
+            tracing::warn!(%company_id, %run_id, "cancelled external run disappeared before refusal receipt")
+        }
+        Err(error) => {
+            tracing::warn!(%company_id, %run_id, %error, "cancelled external run lookup for refusal receipt failed")
+        }
+    }
 }
 
 async fn stage_external_success_tx(
@@ -3090,10 +3290,22 @@ async fn runner_event(
         super::work_package_governance::SCOPE_CONNECTORS,
     )
     .await?;
-    let (updated, runner_event_body) =
-        apply_runner_event_tx(&mut tx, company_id, run_id, kind, body)
-            .await
-            .map_err(|error| match error {
+    let (updated, runner_event_body) = match apply_runner_event_tx(
+        &mut tx, company_id, run_id, kind, body,
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            drop(tx);
+            if matches!(
+                &error,
+                ExternalMutationError::Conflict(CANCELLED_CLAIM_REASON)
+            ) {
+                record_cancelled_claim_refusal(pool, company_id, run_id).await;
+                settle_cancelled_unclaimed_run(pool, company_id, run_id).await;
+            }
+            return Err(match error {
                 ExternalMutationError::NotFound => (
                     StatusCode::NOT_FOUND,
                     Json(json!({ "error": "run not found" })),
@@ -3117,7 +3329,19 @@ async fn runner_event(
                         ),
                     )
                 }
-            })?;
+            });
+        }
+    };
+    // The only stop signal an external runner receives: it reads this on
+    // every accepted progress or completion and should stop starting work.
+    let cancel_requested = run_cancel_requested_tx(&mut tx, company_id, run_id)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": error.to_string() })),
+            )
+        })?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -3139,9 +3363,11 @@ async fn runner_event(
         event_type = "external_adapter_execution_settlement_pending";
     }
 
-    Ok(Json(
-        json!({ "run": existing_to_json(&updated), "event": event_type }),
-    ))
+    Ok(Json(json!({
+        "run": existing_to_json(&updated),
+        "event": event_type,
+        "cancel_requested": cancel_requested,
+    })))
 }
 
 pub fn router() -> Router<ConsoleState> {
@@ -4140,6 +4366,252 @@ mod tests {
                 .await
                 .expect("load rolled-back run state");
         assert_eq!(after, before, "claim state and sequence must roll back");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn cancelled_external_run_refuses_new_claim_with_task_receipt(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-cancelled-claim").await;
+        let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch wake");
+        let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+            .expect("valid run id");
+        sqlx::query(
+            "UPDATE agent_runs SET cancel_requested_at=clock_timestamp(), cancel_requested_by='test-operator' WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .expect("record durable cancellation");
+
+        let result = apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "claim",
+            RunnerEventBody {
+                runner_id: Some("runner-after-stop".to_string()),
+                ..RunnerEventBody::default()
+            },
+        )
+        .await;
+        assert!(
+            matches!(
+                result,
+                Err(ExternalMutationError::Conflict(CANCELLED_CLAIM_REASON))
+            ),
+            "durable cancellation must refuse a fresh claim"
+        );
+        let meta: SqlxJson<Value> =
+            sqlx::query_scalar("SELECT meta FROM agent_runs WHERE company_id=$1 AND id=$2")
+                .bind(company_id)
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .expect("load run metadata");
+        assert!(
+            meta.0
+                .pointer("/external_adapter/claim_runner_id")
+                .is_none(),
+            "refused claim must not acquire ownership"
+        );
+        let receipt: Value = sqlx::query_scalar(
+            "SELECT payload FROM task_events WHERE company_id=$1 AND task_id=$2 AND event_type='dispatch_refused' ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("durable claim refusal receipt");
+        assert_eq!(receipt["reason"], CANCELLED_CLAIM_REASON);
+        assert_eq!(receipt["run_id"], run_id.to_string());
+        let (status, finished): (String, bool) = sqlx::query_as(
+            "SELECT status, finished_at IS NOT NULL FROM agent_runs WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load stopped run");
+        assert_eq!(
+            (status.as_str(), finished),
+            ("cancelled", true),
+            "a stopped run that no runner claimed must settle, not stay running"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn stop_settlement_leaves_a_claimed_run_to_its_runner(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-cancelled-owned").await;
+        let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch wake");
+        let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+            .expect("valid run id");
+        apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "claim",
+            RunnerEventBody {
+                runner_id: Some("runner-owner".to_string()),
+                ..RunnerEventBody::default()
+            },
+        )
+        .await
+        .expect("owner claims before the stop");
+        sqlx::query(
+            "UPDATE agent_runs SET cancel_requested_at=clock_timestamp(), cancel_requested_by='test-operator' WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .expect("record durable cancellation");
+
+        let late = apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "claim",
+            RunnerEventBody {
+                runner_id: Some("runner-late".to_string()),
+                ..RunnerEventBody::default()
+            },
+        )
+        .await;
+        assert!(matches!(
+            late,
+            Err(ExternalMutationError::Conflict(CANCELLED_CLAIM_REASON))
+        ));
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM agent_runs WHERE company_id=$1 AND id=$2")
+                .bind(company_id)
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .expect("load owned run");
+        assert_eq!(
+            status, "running",
+            "the owning runner may have work in flight; it settles the run"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn stopped_external_run_tells_the_runner_and_still_settles(pool: PgPool) {
+        use axum::body::{to_bytes, Body};
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let (company_id, task_id) = seed_wake_task(&pool, "external-stop-signal").await;
+        let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch wake");
+        let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+            .expect("valid run id");
+        let owner = "external-stop-signal-owner";
+        let owner_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(owner)
+        .fetch_one(&pool)
+        .await
+        .expect("seed owner");
+        let token = "hsmp_external_stop_signal";
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,$2,$3,'test','company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(owner)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            token,
+        ))
+        .bind(owner_id)
+        .execute(&pool)
+        .await
+        .expect("seed owner token");
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-external-stop-signal"),
+            Some(pool.clone()),
+        );
+        let post = |event: &'static str, body: Value| {
+            let state = state.clone();
+            async move {
+                let response = router()
+                    .layer(Extension(super::super::http_api::VerifiedMutationAdmission {
+                        company_id,
+                        actor: owner.to_string(),
+                        platform_authority: false,
+                    }))
+                    .with_state(state)
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri(format!(
+                                "/api/company/companies/{company_id}/agent-runs/{run_id}/external-adapter/{event}"
+                            ))
+                            .header("content-type", "application/json")
+                            .header(
+                                super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                                token,
+                            )
+                            .body(Body::from(body.to_string()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+            }
+        };
+
+        let (status, claimed) = post("claim", json!({"runnerId": "runner-01"})).await;
+        assert_eq!(status, StatusCode::OK, "{claimed}");
+        assert_eq!(
+            claimed["cancel_requested"], false,
+            "a live run is not stopped"
+        );
+
+        sqlx::query(
+            "UPDATE agent_runs SET cancel_requested_at=clock_timestamp(), cancel_requested_by='test-operator' WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .expect("record durable cancellation");
+
+        let (status, progressed) = post(
+            "progress",
+            json!({"runnerId": "runner-01", "progress": 0.5}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{progressed}");
+        assert_eq!(
+            progressed["cancel_requested"], true,
+            "a stopped runner must learn of the stop on its next report"
+        );
+
+        let (status, completed) = post(
+            "complete",
+            json!({"runnerId": "runner-01", "status": "cancelled"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{completed}");
+        assert_eq!(completed["cancel_requested"], true);
+        let run_status: String =
+            sqlx::query_scalar("SELECT status FROM agent_runs WHERE company_id=$1 AND id=$2")
+                .bind(company_id)
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .expect("load run status");
+        assert_eq!(run_status, "cancelled", "the stop must not strand the run");
     }
 
     #[sqlx::test(migrations = "./migrations")]

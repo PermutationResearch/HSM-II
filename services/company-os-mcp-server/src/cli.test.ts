@@ -413,15 +413,34 @@ test("CLI parser exposes the bounded task lifecycle and run-event surface", () =
     reason: "superseded",
     confirm: false,
   });
-  assert.deepEqual(parseCliArgs(["events", "run-1", "--after-seq", "13", "--limit", "100"]), {
+  assert.deepEqual(parseCliArgs(["events", "run-1", "--after-seq", "13", "--through-seq", "21", "--limit", "100"]), {
     kind: "run_events",
     companyId: undefined,
     runId: "run-1",
     afterSeq: 13,
+    throughSeq: 21,
     limit: 100,
     follow: false,
     pollMs: undefined,
   });
+  assert.throws(
+    () => parseCliArgs(["events", "run-1", "--through-seq", "21", "--follow"]),
+    /--through-seq cannot be combined with --follow/,
+  );
+  assert.deepEqual(parseCliArgs(["events", "run-1", "--limit", "0"]), {
+    kind: "run_events",
+    companyId: undefined,
+    runId: "run-1",
+    afterSeq: undefined,
+    throughSeq: undefined,
+    limit: 0,
+    follow: false,
+    pollMs: undefined,
+  });
+  assert.throws(
+    () => parseCliArgs(["events", "run-1", "--limit", "0", "--follow"]),
+    /--limit 0 cannot be combined with --follow/,
+  );
 });
 
 test("CLI task show reads one canonical company-scoped task", async () => {
@@ -826,7 +845,7 @@ test("CLI task and run reads delegate to canonical paginated routes", async () =
 
   await executeCli(parseCliArgs(["task", "list", "--state", "open", "--agent", "sre", "--limit", "10", "--offset", "2"]), client);
   await executeCli(parseCliArgs(["task", "events", "task-1", "--after-seq", "4", "--limit", "20"]), client);
-  await executeCli(parseCliArgs(["events", "run-1", "--after-seq", "7", "--limit", "30"]), client);
+  await executeCli(parseCliArgs(["events", "run-1", "--after-seq", "7", "--through-seq", "15", "--limit", "30"]), client);
 
   assert.deepEqual(
     requests.map((request) => ({ method: request.method, url: request.url })),
@@ -841,7 +860,7 @@ test("CLI task and run reads delegate to canonical paginated routes", async () =
       },
       {
         method: "GET",
-        url: "http://company.test/api/company/companies/company-1/agent-runs/run-1/execution-events?after_seq=7&limit=30",
+        url: "http://company.test/api/company/companies/company-1/agent-runs/run-1/execution-events?after_seq=7&through_seq=15&limit=30",
       },
     ],
   );

@@ -53,6 +53,20 @@ async fn durable_records_are_coherent_reviewed_and_inert(pool: PgPool) {
         .execute(&pool)
         .await
         .expect("insert company");
+    let approval_owner =
+        crate::company_os::tool_call_approvals::seed_test_human_decision_authority(
+            &pool,
+            company_id,
+            "policy-approver",
+            "owner",
+        )
+        .await;
+    let approval_owner_identity: Uuid =
+        sqlx::query_scalar("SELECT human_identity_id FROM company_human_memberships WHERE id=$1")
+            .bind(approval_owner.membership_id)
+            .fetch_one(&pool)
+            .await
+            .expect("approval owner identity");
     let task_id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO tasks(id,company_id,title,display_number) VALUES($1,$2,'Existing work',1)",
@@ -299,6 +313,29 @@ async fn durable_records_are_coherent_reviewed_and_inert(pool: PgPool) {
     .execute(&mut *tx)
     .await
     .expect("insert independently approved response policy request");
+    sqlx::query(
+        r#"INSERT INTO governance_events
+             (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES($1,$2,'company_approval_decision','company_approval_request',$3,$4,'info','system')"#,
+    )
+    .bind(company_id)
+    .bind(&approval_owner.actor)
+    .bind(policy_approval_id.to_string())
+    .bind(SqlxJson(json!({
+        "governance": approval_owner.governance,
+        "approval_request_id": policy_approval_id,
+        "action_type": "activate_resilience_response_policy",
+        "decision": "approve",
+        "effect_class": crate::company_os::approval_decisions::RESILIENCE_EFFECT_CLASS,
+        "human_authority": {
+            "membership_id": approval_owner.membership_id,
+            "human_identity_id": approval_owner_identity,
+            "role": "owner",
+        },
+    })))
+    .execute(&mut *tx)
+    .await
+    .expect("record active owner decision evidence");
     let policy = register_response_policy(
         &mut tx,
         company_id,

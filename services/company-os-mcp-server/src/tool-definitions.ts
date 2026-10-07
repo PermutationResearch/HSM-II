@@ -100,6 +100,7 @@ export const COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES = new Set<string>([
   "company_os_run_story",
   "company_os_trace_query",
   "company_os_search_memory",
+  "company_os_resolve_context",
   "company_os_list_approvals",
   "company_os_show_approval",
   "company_os_verify_task",
@@ -1143,6 +1144,18 @@ tool(
 );
 
 tool(
+  "company_os_resolve_context",
+  "Read authenticated, policy-budgeted Company OS context for a task or shared-memory query. The server derives the caller role; task_id takes priority when both inputs are present.",
+  {
+    company_id: companyId,
+    task_id: z.string().uuid().optional(),
+    query: z.string().optional(),
+    phase: z.string().optional(),
+  },
+  (input) => tools.company_os_resolve_context(input),
+);
+
+tool(
   "company_os_append_memory",
   "Append a memory entry. Requires confirm=true in strict approval mode.",
   {
@@ -1278,12 +1291,13 @@ tool(
 
 tool(
   "company_os_list_run_events",
-  "List typed action/events for an agent run.",
+  "List typed action/events for an agent run. Use after_seq and inclusive through_seq to zoom into a delegated child report's log_reference range; limit=0 returns only the current high-water mark.",
   {
     company_id: companyId,
     run_id: z.string(),
     after_seq: z.number().int().min(0).optional(),
-    limit: z.number().int().min(1).max(2000).optional(),
+    through_seq: z.number().int().min(0).optional(),
+    limit: z.number().int().min(0).max(2000).optional(),
   },
   (input) => tools.company_os_list_run_events(input),
 );

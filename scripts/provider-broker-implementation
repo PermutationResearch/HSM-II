@@ -64,6 +64,7 @@ resolve_home() {
 }
 
 export HOME="$(resolve_home)"
+readonly PROVIDER_HISTORY_HOME="$HOME"
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 # Read only named, provider-owned values from the broker env file. Do not
@@ -1450,6 +1451,9 @@ prepare_native_action_guard() {
       || fail 'the governed Codex lane requires a local Codex login'
     provider_config="$native_guard_root/codex"
     mkdir -p "$provider_config"
+    # Rollouts outlive this credential/hook profile, including archive moves.
+    ln -s "$durable_launch_dir/sessions" "$provider_config/sessions"
+    ln -s "$durable_launch_dir/archived_sessions" "$provider_config/archived_sessions"
     cp "$source_auth" "$provider_config/auth.json"
     chmod 600 "$provider_config/auth.json"
     "$python_bin" - "$provider_config/hooks.json" "$python_bin" "$hook" <<'PY'
@@ -1493,6 +1497,8 @@ PY
   elif [[ "$provider" == "claude-code" ]]; then
     provider_config="$native_guard_root/claude"
     mkdir -p "$provider_config"
+    # Claude stores main and child transcripts under the projects tree.
+    ln -s "$durable_launch_dir/projects" "$provider_config/projects"
     "$python_bin" - "$provider_config/settings.json" "$python_bin" "$hook" <<'PY'
 import json
 import os
@@ -2001,7 +2007,7 @@ prepare_pi_mcp_bridge() {
     /*) ;;
     *) source_agent_dir="$PWD/$source_agent_dir" ;;
   esac
-  workspace_dir="$PWD"
+  workspace_dir="$grant_workspace_root"
   [[ "$workspace_dir" == /* && -d "$workspace_dir" ]] \
     || fail 'the governed Pi lane requires an absolute existing workspace'
 
@@ -2016,7 +2022,7 @@ prepare_pi_mcp_bridge() {
   mkdir -p "$bridge_root/agent" "$isolated_home" "$launch_dir"
   trap cleanup_omp_codex_bridge EXIT
   config="$bridge_root/agent/mcp.json"
-  session="$bridge_root/governed-session.jsonl"
+  session="$durable_launch_dir/session.jsonl"
   wrapper="$bridge_root/pi-company-os"
   tool_scope="${COMPANY_OS_BROKER_MCP_TOOLS:-$DEFAULT_COMPANY_OS_MCP_TOOLS}"
 
@@ -2329,6 +2335,11 @@ prepare_omp_mcp_bridge() {
     export PI_CODING_AGENT_DIR="$agent_dir"
   fi
   config="$agent_dir/mcp.json"
+  # Only transcripts escape the temporary bridge. Credentials, MCP config,
+  # private launch directories, and provider caches still die with the run.
+  [[ ! -e "$agent_dir/sessions" && ! -L "$agent_dir/sessions" ]] \
+    || fail 'the private OMP profile unexpectedly contains a session directory'
+  ln -s "$durable_launch_dir/sessions" "$agent_dir/sessions"
   tool_scope="${COMPANY_OS_BROKER_MCP_TOOLS:-$DEFAULT_COMPANY_OS_MCP_TOOLS}"
   # OMP is a Bun executable: Bun autoloads `.env` from the process working
   # directory into the process environment, and OMP hands that environment to
@@ -2471,6 +2482,21 @@ if [[ ",${scopes//[[:space:]]/,}," == *",company_os:provider_evidence,"* ]]; the
   unset readiness_json readiness_status
 fi
 
+durable_launch_dir=""
+if [[ "${COMPANY_OS_BROKER_VALIDATE_ONLY:-0}" != "1" ]]; then
+  case "$provider" in
+    pi|omp|codex|claude-code)
+      history_python="$(find_path_executable python3 || true)"
+      [[ -n "$history_python" ]] || fail 'Python 3 is required for durable provider history'
+      durable_launch_dir="$("$history_python" "$ROOT/scripts/provider-session-history.py" \
+        "$PROVIDER_HISTORY_HOME" "$company_id" "$run_id" "$provider" "$protocol" "$grant_workspace_root")" \
+        || fail 'could not prepare durable provider history'
+      printf 'Company OS %s history: %s\n' "$provider" "$durable_launch_dir" >&2
+      unset history_python
+      ;;
+  esac
+fi
+
 adapter=""
 args=()
 case "$provider" in
@@ -2488,9 +2514,13 @@ case "$provider" in
     args+=(--no-extensions --extension "${COMPANY_OS_BROKER_NATIVE_GUARD_EXTENSION:-$ROOT/tools/omp-extensions/extensions/company-os-governance.ts}")
     if [[ "$protocol" == 'tui' ]]; then
       export HSM_COMPANY_OS_TUI_EVIDENCE=1
-      args+=(--extension "$ROOT/tools/omp-extensions/extensions/company-os-run-evidence.ts" --cwd "$grant_workspace_root" --max-time 55m --no-session)
+      args+=(--extension "$ROOT/tools/omp-extensions/extensions/company-os-run-evidence.ts" --cwd "$grant_workspace_root" --max-time 55m --session-dir "$durable_launch_dir/sessions")
       if [[ -n "${COMPANY_OS_TUI_PROMPT:-}" ]]; then
         args+=(--print "$COMPANY_OS_TUI_PROMPT")
+      elif [[ -n "${COMPANY_OS_TUI_START:-}" ]]; then
+        # OMP's positional message: the interactive TUI opens and sends it as
+        # the first turn (companyos chat --start).
+        args+=("$COMPANY_OS_TUI_START")
       fi
     else
       args+=(acp)
@@ -2601,6 +2631,7 @@ if [[ "${COMPANY_OS_BROKER_VALIDATE_ONLY:-0}" == "1" ]]; then
   exit 0
 fi
 
+
 if [[ "$provider" == "omp" ]]; then
   prepare_omp_codex_auth_bridge
   prepare_omp_claude_subscription
@@ -2662,15 +2693,16 @@ else
     HSM_RUN_CAPABILITY_SIGNING_KEY HSM_RUN_CAPABILITY_SIGNING_KEY_FILE \
     HSM_RUN_CAPABILITY_VERIFYING_KEY HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE
 fi
-unset COMPANY_OS_TUI_PROMPT
+unset COMPANY_OS_TUI_PROMPT COMPANY_OS_TUI_START
 
 if [[ "$provider" == "omp" && -n "$omp_launch_dir" && -d "$omp_launch_dir" ]]; then
   cd -- "$omp_launch_dir" || fail 'could not enter the governed OMP launch directory'
 fi
 
 if [[ -n "$bridge_root" || -n "$omp_mcp_bridge_root" || -n "$native_guard_root" ]]; then
-  # Keep the broker alive as the process parent so the temporary SQLite store
-  # is removed when OMP exits. The ordinary provider paths still use exec and
+  # Keep the broker alive as the process parent so temporary credentials and
+  # config are removed when the adapter exits. Durable transcripts stay outside
+  # those directories. The ordinary provider paths still use exec and
   # retain their existing signal/exit behavior.
   trap 'forward_omp_codex_bridge_signal; exit 143' INT TERM HUP
   set +e

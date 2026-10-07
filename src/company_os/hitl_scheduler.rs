@@ -195,6 +195,9 @@ pub struct RecordOverrideResponse {
     pub direction: String,
     pub preference_updated: bool,
     pub new_mode: Option<String>,
+    pub proposed_mode: Option<String>,
+    pub learned_flip_proposed: bool,
+    pub approval_request_id: Option<Uuid>,
     pub new_override_count: i32,
     pub new_confidence: f64,
     pub decision_shape_hash: String,
@@ -304,6 +307,10 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/hitl/preferences/:id",
             get(get_preference).put(update_preference),
         )
+        .route(
+            "/api/company/companies/:company_id/hitl/preferences/:id/learned-flip/decision",
+            post(decide_learned_preference_flip),
+        )
         .route("/api/company/hitl/override-history", get(override_history))
 }
 
@@ -387,6 +394,56 @@ async fn record_override_scoped(
     record_override_inner(st, headers, body).await
 }
 
+/// A HITL write that only a person may make.
+#[derive(Clone, Copy)]
+enum AgentHitlWrite {
+    Override,
+    Preference,
+}
+
+/// Refuses a model-driven principal's HITL write and receipts the refusal.
+/// Call after dropping the transaction so the receipt survives its rollback.
+async fn refuse_agent_hitl_write(
+    st: &ConsoleState,
+    company_id: Uuid,
+    actor: &str,
+    write: AgentHitlWrite,
+    subject_id: String,
+) -> (StatusCode, Json<Value>) {
+    let (message, reason_code, action, subject_type) = match write {
+        AgentHitlWrite::Override => (
+            "a human override must be recorded by a person; an agent cannot record one",
+            "hitl_override_requires_human",
+            "hitl_override_refused",
+            "hitl_override",
+        ),
+        AgentHitlWrite::Preference => (
+            "an autonomy preference is set by a person; an agent cannot set or change one",
+            "hitl_preference_requires_human",
+            "hitl_preference_refused",
+            "hitl_preference",
+        ),
+    };
+    let status = StatusCode::FORBIDDEN;
+    let refusal = json!({
+        "error": message,
+        "code": reason_code,
+        "reason_code": reason_code,
+    });
+    super::http_worker::record_governance_refusal(
+        st,
+        company_id,
+        actor,
+        action,
+        subject_type,
+        subject_id,
+        status,
+        &refusal,
+    )
+    .await;
+    (status, Json(refusal))
+}
+
 async fn record_override_inner(
     st: ConsoleState,
     headers: HeaderMap,
@@ -424,27 +481,27 @@ async fn record_override_inner(
         .map_err(db_err)?
     {
         drop(tx);
-        let (status, Json(refusal)) = (
-            StatusCode::FORBIDDEN,
-            Json(json!({
-                "error": "a human override must be recorded by a person; an agent cannot record one",
-                "code": "hitl_override_requires_human",
-                "reason_code": "hitl_override_requires_human",
-            })),
-        );
-        super::http_worker::record_governance_refusal(
+        return Err(refuse_agent_hitl_write(
             &st,
             body.company_id,
             &actor,
-            "hitl_override_refused",
-            "hitl_override",
+            AgentHitlWrite::Override,
             body.action_kind.clone(),
-            status,
-            &refusal,
         )
-        .await;
-        return Err((status, Json(refusal)));
+        .await);
     }
+    // A device-authorized human membership is recorded as such. A non-model
+    // operator principal (refused above if model-driven) keeps its existing
+    // authority here; only a human-owned preference can queue a learned flip,
+    // because that flip waits for the same human's approval.
+    let human_authority = super::tool_call_approvals::active_human_decider_authority_tx(
+        &mut tx,
+        body.company_id,
+        &actor,
+        &governance,
+    )
+    .await
+    .map_err(db_err)?;
 
     // An override may only be presented as signed if both halves are present;
     // the column CHECK enforces the same pairing at rest.
@@ -633,6 +690,41 @@ async fn record_override_inner(
             .await?;
     let (new_count, new_mode, new_confidence, preference_updated) =
         apply_learning_tx(&mut tx, &pref, &shape, &direction, body.company_id).await?;
+    let flip_owner = human_authority
+        .as_ref()
+        .filter(|_| preference_updated)
+        .map(|authority| authority.human_identity_id);
+    let approval_request_id = if let Some(flip_owner) = flip_owner {
+        let preference_id: Uuid = sqlx::query_scalar(
+            r#"SELECT id FROM hitl_preferences
+               WHERE company_id=$1 AND user_ref=$2 AND action_kind=$3
+                 AND decision_shape_hash=$4 FOR UPDATE"#,
+        )
+        .bind(body.company_id)
+        .bind(&actor)
+        .bind(&body.action_kind)
+        .bind(&shape.digest)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        Some(
+            queue_learned_flip_approval_tx(
+                &mut tx,
+                body.company_id,
+                preference_id,
+                &actor,
+                &pref.mode,
+                new_mode
+                    .as_deref()
+                    .expect("a flip proposal has a target mode"),
+                new_count,
+                flip_owner,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
 
     super::tool_catalog::record_governed_receipt_tx(
         &mut tx,
@@ -652,6 +744,13 @@ async fn record_override_inner(
             "webauthn_credential_id": webauthn_assertion.as_ref().map(|assertion| assertion.credential_id.as_str()),
             "webauthn_ceremony_id": webauthn_assertion.as_ref().map(|assertion| assertion.ceremony_id),
             "webauthn_payload_digest": webauthn_assertion.as_ref().map(|assertion| assertion.payload_digest.as_str()),
+            "human_authority": human_authority.as_ref().map(|authority| json!({
+                "principal_token_id": authority.token_id,
+                "membership_id": authority.membership_id,
+                "human_identity_id": authority.human_identity_id,
+                "role": authority.role,
+            })),
+            "learned_flip_approval_request_id": approval_request_id,
         }),
         &governance,
     )
@@ -661,13 +760,372 @@ async fn record_override_inner(
     Ok(Json(json!(RecordOverrideResponse {
         event_id,
         direction,
-        preference_updated,
-        new_mode,
+        preference_updated: false,
+        new_mode: None,
+        proposed_mode: approval_request_id.and(new_mode.clone()),
+        learned_flip_proposed: approval_request_id.is_some(),
+        approval_request_id,
         new_override_count: new_count,
         new_confidence,
         decision_shape_hash: shape.digest,
         decision_shape: shape.value,
         shape_bound: shape.bound,
+    })))
+}
+
+async fn queue_learned_flip_approval_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    preference_id: Uuid,
+    user_ref: &str,
+    expected_mode: &str,
+    proposed_mode: &str,
+    expected_override_count: i32,
+    human_identity_id: Uuid,
+) -> Result<Uuid, (StatusCode, Json<Value>)> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("hitl_learned_flip:{company_id}:{preference_id}"))
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+    let pending: Option<(Uuid, sqlx::types::Json<Value>)> = sqlx::query_as(
+        r#"SELECT id,request_payload FROM company_approval_requests
+           WHERE company_id=$1 AND action_type='hitl_preference_flip'
+             AND status='pending' AND request_payload->>'preference_id'=$2
+           ORDER BY created_at DESC LIMIT 1 FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(preference_id.to_string())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    if let Some((approval_id, payload)) = pending {
+        let same_owner = payload
+            .0
+            .get("human_identity_id")
+            .and_then(Value::as_str)
+            .and_then(|value| Uuid::parse_str(value).ok())
+            == Some(human_identity_id);
+        let same_target = payload.0.get("expected_mode").and_then(Value::as_str)
+            == Some(expected_mode)
+            && payload.0.get("proposed_mode").and_then(Value::as_str) == Some(proposed_mode);
+        if same_owner && same_target {
+            sqlx::query(
+                r#"UPDATE company_approval_requests
+                   SET request_payload=request_payload || jsonb_build_object(
+                         'expected_override_count',$3::integer),
+                       updated_at=clock_timestamp()
+                   WHERE company_id=$1 AND id=$2 AND status='pending'"#,
+            )
+            .bind(company_id)
+            .bind(approval_id)
+            .bind(expected_override_count)
+            .execute(&mut **tx)
+            .await
+            .map_err(db_err)?;
+            return Ok(approval_id);
+        }
+        sqlx::query(
+            "UPDATE company_approval_requests SET status='expired',updated_at=clock_timestamp() WHERE company_id=$1 AND id=$2 AND status='pending'",
+        )
+        .bind(company_id)
+        .bind(approval_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+    }
+    let request_payload = json!({
+        "schema": "hsm.company_os.hitl_learned_preference_flip.v1",
+        "preference_id": preference_id,
+        "user_ref": user_ref,
+        "expected_mode": expected_mode,
+        "proposed_mode": proposed_mode,
+        "expected_override_count": expected_override_count,
+        "human_identity_id": human_identity_id,
+        "decision_required_from": "preference_owner",
+    });
+    sqlx::query_scalar(
+        r#"INSERT INTO company_approval_requests
+             (company_id,risk_domain,risk_level,action_type,subject_type,subject_id,
+              request_payload,policy_reason,status,requested_by,expires_at)
+           VALUES($1,'human_in_the_loop','high','hitl_preference_flip','hitl_preference',$2,
+                  $3,'learned HITL preference changes require owner approval','pending',$4,
+                  clock_timestamp()+interval '24 hours')
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(format!(
+        "{preference_id}:{expected_mode}:{proposed_mode}:{expected_override_count}"
+    ))
+    .bind(sqlx::types::Json(request_payload))
+    .bind(user_ref)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db_err)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LearnedPreferenceFlipDecisionBody {
+    decision: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// Decide a learned preference flip. The decision is bound to the exact
+/// preference state and to the human identity that owns that preference.
+async fn decide_learned_preference_flip(
+    State(st): State<ConsoleState>,
+    Path((company_id, preference_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(body): Json<LearnedPreferenceFlipDecisionBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let decision = body.decision.trim().to_ascii_lowercase();
+    if !matches!(decision.as_str(), "approve" | "reject") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"decision must be approve or reject"})),
+        ));
+    }
+    if body
+        .reason
+        .as_deref()
+        .is_some_and(|reason| reason.len() > 1_024 || reason.chars().any(char::is_control))
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"reason must contain at most 1024 safe characters"})),
+        ));
+    }
+    let pool = require_pool(&st)?;
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::require_human_approval_principal_tx(
+        &mut tx, company_id, &headers, "", "operator",
+    )
+    .await?;
+    let Some(human_authority) = super::tool_call_approvals::active_human_decider_authority_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        &governance,
+    )
+    .await
+    .map_err(db_err)?
+    else {
+        let refusal = super::tool_call_approvals::human_membership_required();
+        drop(tx);
+        super::http_worker::record_governance_refusal(
+            &st,
+            company_id,
+            &actor,
+            "hitl_learned_flip_refused",
+            "hitl_preference",
+            preference_id.to_string(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
+    };
+
+    let preference: Option<(String, String, i32)> = sqlx::query_as(
+        r#"SELECT user_ref,mode,override_count FROM hitl_preferences
+           WHERE company_id=$1 AND id=$2 FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(preference_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let Some((user_ref, current_mode, override_count)) = preference else {
+        return Err(not_found("preference not found"));
+    };
+    let approval: Option<(
+        Uuid,
+        String,
+        sqlx::types::Json<Value>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    )> = sqlx::query_as(
+        r#"SELECT id,status,request_payload,expires_at
+               FROM company_approval_requests
+               WHERE company_id=$1 AND action_type='hitl_preference_flip'
+                 AND subject_type='hitl_preference' AND subject_id LIKE $2
+                 AND status='pending'
+               ORDER BY created_at DESC LIMIT 1 FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(format!("{preference_id}:%"))
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let Some((approval_id, _status, payload, expires_at)) = approval else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"no pending learned preference flip for this preference"})),
+        ));
+    };
+    let expected_mode = payload.0.get("expected_mode").and_then(Value::as_str);
+    let proposed_mode = payload.0.get("proposed_mode").and_then(Value::as_str);
+    let expected_override_count = payload
+        .0
+        .get("expected_override_count")
+        .and_then(Value::as_i64)
+        .and_then(|count| i32::try_from(count).ok());
+    let proposed_identity = payload
+        .0
+        .get("human_identity_id")
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok());
+    // Only the human who owns the preference decides its learned flip. Any
+    // other decider is refused without touching the owner's pending proposal.
+    let decider_owns_preference =
+        actor == user_ref && proposed_identity == Some(human_authority.human_identity_id);
+    if !decider_owns_preference {
+        super::tool_catalog::record_governed_receipt_tx(
+            &mut tx,
+            company_id,
+            &actor,
+            "hitl_learned_flip_refused",
+            "hitl_preference",
+            &preference_id.to_string(),
+            json!({"approval_request_id":approval_id,"reason_code":"hitl_flip_not_preference_owner"}),
+            &governance,
+        )
+        .await?;
+        tx.commit().await.map_err(db_err)?;
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error":"only the human who owns this preference can decide its learned flip",
+                "code":"hitl_flip_not_preference_owner",
+            })),
+        ));
+    }
+    let payload_matches = payload.0.get("preference_id").and_then(Value::as_str)
+        == Some(preference_id.to_string().as_str())
+        && payload.0.get("user_ref").and_then(Value::as_str) == Some(user_ref.as_str())
+        && expected_mode == Some(current_mode.as_str())
+        && proposed_mode.is_some_and(|mode| validate_mode(mode).is_ok())
+        && expected_override_count == Some(override_count);
+    let stale =
+        expires_at.is_some_and(|expires_at| expires_at <= chrono::Utc::now()) || !payload_matches;
+    if stale {
+        sqlx::query(
+            r#"UPDATE company_approval_requests
+               SET status='expired',updated_at=clock_timestamp()
+               WHERE company_id=$1 AND id=$2 AND status='pending'"#,
+        )
+        .bind(company_id)
+        .bind(approval_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        super::tool_catalog::record_governed_receipt_tx(
+            &mut tx,
+            company_id,
+            &actor,
+            "hitl_learned_flip_expired",
+            "hitl_preference",
+            &preference_id.to_string(),
+            json!({"approval_request_id":approval_id,"reason":"proposal is expired or no longer matches the preference owner/state"}),
+            &governance,
+        )
+        .await?;
+        tx.commit().await.map_err(db_err)?;
+        return Err((
+            StatusCode::CONFLICT,
+            Json(
+                json!({"error":"learned preference flip is expired or no longer matches the preference"}),
+            ),
+        ));
+    }
+
+    let applied_mode = if decision == "approve" {
+        let result = sqlx::query(
+            r#"UPDATE hitl_preferences SET mode=$3,updated_at=clock_timestamp()
+               WHERE company_id=$1 AND id=$2 AND mode=$4 AND override_count=$5"#,
+        )
+        .bind(company_id)
+        .bind(preference_id)
+        .bind(proposed_mode)
+        .bind(expected_mode)
+        .bind(expected_override_count)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if result.rows_affected() != 1 {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({"error":"preference changed while applying the learned flip"})),
+            ));
+        }
+        proposed_mode
+            .expect("payload validation requires a proposed mode")
+            .to_string()
+    } else {
+        current_mode.clone()
+    };
+    let receipt = json!({
+        "schema":"hsm.company_os.hitl_learned_preference_flip_decision.v1",
+        "approval_request_id":approval_id,
+        "preference_id":preference_id,
+        "decision":decision,
+        "expected_mode":expected_mode,
+        "proposed_mode":proposed_mode,
+        "applied_mode":applied_mode,
+        "decided_by":actor,
+        "reason":body.reason,
+        "human_authority":{
+            "principal_token_id":human_authority.token_id,
+            "membership_id":human_authority.membership_id,
+            "human_identity_id":human_authority.human_identity_id,
+            "role":human_authority.role,
+        },
+    });
+    sqlx::query(
+        r#"UPDATE company_approval_requests
+           SET status=$3,decided_by=$4,decided_at=clock_timestamp(),
+               request_payload=jsonb_set(request_payload,'{decision_receipt}',$5,true),
+               updated_at=clock_timestamp()
+           WHERE company_id=$1 AND id=$2 AND status='pending'"#,
+    )
+    .bind(company_id)
+    .bind(approval_id)
+    .bind(if decision == "approve" {
+        "approved"
+    } else {
+        "rejected"
+    })
+    .bind(&actor)
+    .bind(sqlx::types::Json(receipt.clone()))
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "hitl_learned_flip_decided",
+        "hitl_preference",
+        &preference_id.to_string(),
+        receipt,
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(db_err)?;
+
+    Ok(Json(json!({
+        "approval_request_id":approval_id,
+        "preference_id":preference_id,
+        "decision":decision,
+        "preference_updated":decision == "approve",
+        "mode":applied_mode,
     })))
 }
 
@@ -745,6 +1203,35 @@ async fn set_preference(
         super::work_package_governance::SCOPE_POLICY,
     )
     .await?;
+    // A preference's mode is the gate itself: `auto` lets run capabilities
+    // through unasked. Refusing agents only on overrides would leave this
+    // direct path to the same outcome open.
+    if super::agent_oversight::principal_is_model_driven_tx(&mut tx, body.company_id, &actor)
+        .await
+        .map_err(db_err)?
+    {
+        drop(tx);
+        return Err(refuse_agent_hitl_write(
+            &st,
+            body.company_id,
+            &actor,
+            AgentHitlWrite::Preference,
+            body.action_kind.clone(),
+        )
+        .await);
+    }
+    // A device-authorized human membership is recorded as such. A non-model
+    // operator principal (refused above if model-driven) keeps its existing
+    // authority here; only a human-owned preference can queue a learned flip,
+    // because that flip waits for the same human's approval.
+    let human_authority = super::tool_call_approvals::active_human_decider_authority_tx(
+        &mut tx,
+        body.company_id,
+        &actor,
+        &governance,
+    )
+    .await
+    .map_err(db_err)?;
 
     let row = sqlx::query_as::<_, PreferenceRow>(
         r#"
@@ -786,7 +1273,17 @@ async fn set_preference(
         "hitl_preference_set",
         "hitl_preference",
         &row.id.to_string(),
-        json!({"action_kind": row.action_kind, "mode": row.mode, "risk_threshold": row.risk_threshold}),
+        json!({
+            "action_kind": row.action_kind,
+            "mode": row.mode,
+            "risk_threshold": row.risk_threshold,
+            "human_authority": human_authority.as_ref().map(|authority| json!({
+                "principal_token_id": authority.token_id,
+                "membership_id": authority.membership_id,
+                "human_identity_id": authority.human_identity_id,
+                "role": authority.role,
+            })),
+        }),
         &governance,
     )
     .await?;
@@ -847,6 +1344,51 @@ async fn update_preference(
         super::work_package_governance::SCOPE_POLICY,
     )
     .await?;
+    if super::agent_oversight::principal_is_model_driven_tx(&mut tx, company_id, &actor)
+        .await
+        .map_err(db_err)?
+    {
+        drop(tx);
+        return Err(refuse_agent_hitl_write(
+            &st,
+            company_id,
+            &actor,
+            AgentHitlWrite::Preference,
+            id.to_string(),
+        )
+        .await);
+    }
+    // As in `set_preference`: a human membership is recorded as such; a
+    // non-model operator principal keeps its existing authority.
+    let human_authority = super::tool_call_approvals::active_human_decider_authority_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        &governance,
+    )
+    .await
+    .map_err(db_err)?;
+    if actor != user_ref {
+        drop(tx);
+        let status = StatusCode::FORBIDDEN;
+        let refusal = json!({
+            "error": "an autonomy preference can only be changed by its owning principal",
+            "code": "hitl_preference_owner_required",
+            "reason_code": "hitl_preference_owner_required",
+        });
+        super::http_worker::record_governance_refusal(
+            &st,
+            company_id,
+            &actor,
+            "hitl_preference_refused",
+            "hitl_preference",
+            id.to_string(),
+            status,
+            &refusal,
+        )
+        .await;
+        return Err((status, Json(refusal)));
+    }
     let row = sqlx::query_as::<_, PreferenceRow>(
         r#"
         UPDATE hitl_preferences SET
@@ -875,7 +1417,17 @@ async fn update_preference(
         "hitl_preference_updated",
         "hitl_preference",
         &id.to_string(),
-        json!({"user_ref": user_ref, "mode": row.mode, "risk_threshold": row.risk_threshold}),
+        json!({
+            "user_ref": user_ref,
+            "mode": row.mode,
+            "risk_threshold": row.risk_threshold,
+            "human_authority": human_authority.as_ref().map(|authority| json!({
+                "principal_token_id": authority.token_id,
+                "membership_id": authority.membership_id,
+                "human_identity_id": authority.human_identity_id,
+                "role": authority.role,
+            })),
+        }),
         &governance,
     )
     .await?;
@@ -1016,7 +1568,7 @@ async fn apply_learning_tx(
     let new_confidence = (pref.confidence + confidence_delta).clamp(0.0, 1.0);
 
     // Check if we should auto-flip the mode
-    let (new_mode, preference_updated) = if new_count >= CONSECUTIVE_FLIP_THRESHOLD {
+    let new_mode = if new_count >= CONSECUTIVE_FLIP_THRESHOLD {
         let flipped = match pref.mode.as_str() {
             "auto" => {
                 if direction == "toward_ask" {
@@ -1039,13 +1591,16 @@ async fn apply_learning_tx(
             }
             _ => None,
         };
-        (flipped, true)
+        flipped
     } else {
-        (None, false)
+        None
     };
+    // The learned mode is only a proposal. The preference row remains at its
+    // current mode until its owning human approves the pending flip.
+    let preference_updated = new_mode.is_some();
 
     // Persist the update
-    let mode_to_write = new_mode.as_deref().unwrap_or(&pref.mode);
+    let mode_to_write = pref.mode.as_str();
 
     sqlx::query(
         r#"
@@ -1804,48 +2359,7 @@ mod override_signature_tests {
         // lets run capabilities through unasked. An agent holding policy scope
         // must not be able to train its own gate open.
         let fx = fixture(&pool, "hitl-agent-override", false).await;
-        let (owner_id, owner_name): (Uuid, String) = sqlx::query_as(
-            "SELECT id, name FROM company_agents WHERE company_id=$1 AND role='owner' AND adapter_type IS NULL LIMIT 1",
-        )
-        .bind(fx.company_id)
-        .fetch_one(&pool)
-        .await
-        .expect("bootstrap owner");
-        let bot_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO company_agents(company_id,name,role,status,adapter_type) VALUES($1,'sales-bot','member','active','claude') RETURNING id",
-        )
-        .bind(fx.company_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let bot_token = "hsmp_hitl_agent_override_token";
-        sqlx::query(
-            r#"INSERT INTO company_principal_tokens
-               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
-               VALUES($1,'sales-bot',$2,$3,'company_agent',$4)"#,
-        )
-        .bind(fx.company_id)
-        .bind(super::super::work_package_governance::hash_principal_token(
-            bot_token,
-        ))
-        .bind(&owner_name)
-        .bind(bot_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            r#"INSERT INTO company_delegations
-               (company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id)
-               VALUES($1,$2,'sales-bot',$3,now()+interval '1 hour','company_agent',$4,'company_agent',$5)"#,
-        )
-        .bind(fx.company_id)
-        .bind(&owner_name)
-        .bind(super::super::work_package_governance::SCOPE_POLICY)
-        .bind(owner_id)
-        .bind(bot_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        let bot_token = seed_policy_agent(&pool, fx.company_id).await;
 
         let body = override_body(&fx);
         let bot = Fixture {
@@ -1871,6 +2385,183 @@ mod override_signature_tests {
         .await
         .unwrap();
         assert_eq!(receipts, 1, "the refusal is receipted");
+    }
+
+    /// Seeds a model-backed agent that the bootstrap owner delegated policy
+    /// scope to, and returns its principal token.
+    async fn seed_policy_agent(pool: &PgPool, company_id: Uuid) -> &'static str {
+        let (owner_id, owner_name): (Uuid, String) = sqlx::query_as(
+            "SELECT id, name FROM company_agents WHERE company_id=$1 AND role='owner' AND adapter_type IS NULL LIMIT 1",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("bootstrap owner");
+        let bot_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status,adapter_type) VALUES($1,'sales-bot','member','active','claude') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let bot_token = "hsmp_hitl_agent_override_token";
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,'sales-bot',$2,$3,'company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            bot_token,
+        ))
+        .bind(&owner_name)
+        .bind(bot_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES($1,$2,'sales-bot',$3,now()+interval '1 hour','company_agent',$4,'company_agent',$5)"#,
+        )
+        .bind(company_id)
+        .bind(&owner_name)
+        .bind(super::super::work_package_governance::SCOPE_POLICY)
+        .bind(owner_id)
+        .bind(bot_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        bot_token
+    }
+
+    async fn send(
+        pool: &PgPool,
+        company_id: Uuid,
+        token: &str,
+        method: Method,
+        uri: String,
+        body: Value,
+    ) -> Code {
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-hitl-agent-preference"),
+            Some(pool.clone()),
+        );
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .header(
+                super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                HeaderValue::from_str(token).unwrap(),
+            )
+            .header(
+                super::super::http_api::PRINCIPAL_COMPANY_HEADER,
+                HeaderValue::from_str(&company_id.to_string()).unwrap(),
+            )
+            .body(Body::from(serde_json::to_vec(&body).unwrap()))
+            .unwrap();
+        router()
+            .with_state(state)
+            .oneshot(request)
+            .await
+            .unwrap()
+            .status()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_agent_cannot_set_or_update_an_autonomy_preference(pool: PgPool) {
+        // `mode=auto` is the gate itself. Refusing agent overrides is not
+        // enough if the agent can write the mode directly.
+        let fx = fixture(&pool, "hitl-agent-preference", false).await;
+        let bot_token = seed_policy_agent(&pool, fx.company_id).await;
+        let owner_name: String = sqlx::query_scalar(
+            "SELECT name FROM company_agents WHERE company_id=$1 AND role='owner' AND adapter_type IS NULL LIMIT 1",
+        )
+        .bind(fx.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let preference_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO hitl_preferences(company_id,user_ref,action_kind,mode)
+               VALUES($1,$2,'tool_execution','ask') RETURNING id"#,
+        )
+        .bind(fx.company_id)
+        .bind(&owner_name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mode = |pool: PgPool| async move {
+            sqlx::query_scalar::<_, String>("SELECT mode FROM hitl_preferences WHERE id=$1")
+                .bind(preference_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+
+        assert_eq!(
+            send(
+                &pool,
+                fx.company_id,
+                bot_token,
+                Method::PUT,
+                format!("/api/company/hitl/preferences/{preference_id}"),
+                json!({"mode": "auto"}),
+            )
+            .await,
+            Code::FORBIDDEN,
+            "an agent cannot flip a person's preference to auto"
+        );
+        assert_eq!(mode(pool.clone()).await, "ask");
+        assert_eq!(
+            send(
+                &pool,
+                fx.company_id,
+                bot_token,
+                Method::POST,
+                "/api/company/hitl/preferences".to_string(),
+                json!({
+                    "company_id": fx.company_id,
+                    "user_ref": "ignored-server-derives-actor",
+                    "action_kind": "tool_execution",
+                    "mode": "auto"
+                }),
+            )
+            .await,
+            Code::FORBIDDEN,
+            "an agent cannot write its own auto preference"
+        );
+        let agent_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM hitl_preferences WHERE company_id=$1 AND user_ref='sales-bot'",
+        )
+        .bind(fx.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(agent_rows, 0, "a refused set leaves no row");
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='hitl_preference_refused'",
+        )
+        .bind(fx.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(receipts, 2, "both refusals are receipted");
+
+        // Control: the person who owns the preference can still change it.
+        assert_eq!(
+            send(
+                &pool,
+                fx.company_id,
+                &fx.owner_token,
+                Method::PUT,
+                format!("/api/company/hitl/preferences/{preference_id}"),
+                json!({"mode": "auto"}),
+            )
+            .await,
+            Code::OK
+        );
+        assert_eq!(mode(pool.clone()).await, "auto");
     }
 
     #[sqlx::test(migrations = "./migrations")]

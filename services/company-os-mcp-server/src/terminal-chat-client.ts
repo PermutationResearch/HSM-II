@@ -7,6 +7,7 @@ import { CompanyOsMcpApiError, CompanyOsMcpClient, resolveConfig } from "./clien
 import type { CliAuthService } from "./cli-client.js";
 
 type Env = Record<string, string | undefined>;
+const GOVERNED_TERMINAL_API_BASE = "http://127.0.0.1:3847";
 
 function localHostOrigin(env: Env): string {
   const parsed = new URL(resolveConfig(env).apiBase);
@@ -57,8 +58,12 @@ export async function resolveTerminalChatClient(
   const binding = options.requireCliSession ? null : readActiveCompanyBinding(localEnv);
   let localBearer: string | undefined;
   const accessOptions = {
+    requireLocal: options.requireCliSession,
     localHost: () => {
-      const apiBase = localHostOrigin(env);
+      // Admission, provider evidence, and settlement all target the managed
+      // Company OS runtime. Ignore ambient aliases that could point the CLI
+      // admission request at a different loopback service.
+      const apiBase = options.requireCliSession ? GOVERNED_TERMINAL_API_BASE : localHostOrigin(env);
       localBearer = localTransportBearer(env, activeCompanyAuthHome(localEnv), options.requireCliSession);
       return { apiBase, bearerToken: localBearer };
     },
@@ -72,6 +77,9 @@ export async function resolveTerminalChatClient(
     }
   }
   if (access) {
+    if (options.requireCliSession && (!localBearer || access.apiBase !== GOVERNED_TERMINAL_API_BASE)) {
+      throw new Error("Governed OMP terminal chat requires a local CLI session on the managed Company OS host");
+    }
     if (!access.scopes?.includes("company_os:tools")) {
       throw new Error("Your Company OS CLI session needs the company_os:tools scope for AgentChat.");
     }

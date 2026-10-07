@@ -15,6 +15,12 @@ workflow definition registry remain the only authorities for what an agent can
 actually run. A package pins exact identities from those registries; execution
 re-resolves them and fails closed on drift.
 
+Packages may also pin active catalog tools and their vault-reference bindings.
+Those references are metadata only: package installation does not create tool
+or connector-account grants. See
+[`CONNECTOR_BINDINGS_DISCOVERY.md`](./CONNECTOR_BINDINGS_DISCOVERY.md) for the
+binding, discovery, cost, and publish-body contracts.
+
 ## Runtime path
 
 1. An operator publishes a package from the Console Marketplace. Publishing
@@ -55,6 +61,9 @@ reason code rather than silently downgrading:
 | Workflow identity or hash changed | `shared_package_workflow_drift` |
 | Workflow definition archived | `shared_package_workflow_archived` |
 | Workflow version lost promotion | `shared_package_workflow_not_promoted` |
+| Tool removed or deactivated | `shared_package_tool_missing` |
+| Tool schema or metadata changed | `shared_package_tool_drift` |
+| Vault reference removed or no longer authorized for its connector | `shared_package_credential_missing` |
 | Rollout changed during admission | `shared_package_changed_during_admission` |
 | Worker skill differs from the package skill | `shared_package_skill_conflict` |
 | Task already carries a different version of the same workflow definition | `shared_package_workflow_ref_conflict` |
@@ -116,5 +125,8 @@ surface is available there without separate wiring.
 - A package pins exactly one skill. Multi-skill packages would need a
   conflict policy for the worker skill slug, which v1 deliberately refuses
   instead of guessing.
+- Tool references pin a catalog contract and its credential references; they
+  do not grant access. Existing agent tool grants and connector-account grants
+  remain the execution authority.
 - Enabling a rollout affects **new** top-level dispatches. Runs already in
   flight keep their admitted snapshot by design.

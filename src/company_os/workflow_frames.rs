@@ -259,18 +259,28 @@ async fn begin_write<'a>(
     admission: &super::http_api::VerifiedMutationAdmission,
     company_id: Uuid,
 ) -> Result<(Transaction<'a, Postgres>, String, Value), ApiError> {
+    begin_write_with_scope(state, headers, admission, company_id, MUTATION_SCOPE).await
+}
+
+async fn begin_write_with_scope<'a>(
+    state: &'a ConsoleState,
+    headers: &HeaderMap,
+    admission: &super::http_api::VerifiedMutationAdmission,
+    company_id: Uuid,
+    scope: &str,
+) -> Result<(Transaction<'a, Postgres>, String, Value), ApiError> {
     let pool = state.company_db.as_ref().ok_or_else(no_db)?;
     verify_company(pool, company_id).await?;
     admission.require_company(company_id)?;
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(internal)?;
-    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, MUTATION_SCOPE).await?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, scope).await?;
     let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         headers,
         admission,
-        MUTATION_SCOPE,
+        scope,
     )
     .await?;
     Ok((tx, actor, governance))
@@ -747,7 +757,14 @@ async fn decide_approval(
             Json(json!({"error": "approval reason exceeds 4000 characters"})),
         ));
     }
-    let (mut tx, actor, governance) = begin_write(&state, &headers, &admission, company_id).await?;
+    let (mut tx, actor, governance) = begin_write_with_scope(
+        &state,
+        &headers,
+        &admission,
+        company_id,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
+    )
+    .await?;
     let row: Option<ApprovalDecisionRow> = sqlx::query_as(
         r#"SELECT approval.status,approval.requested_by,approval.expires_at,
                   approval.request_payload->>'authority' AS authority,
@@ -855,6 +872,38 @@ async fn decide_approval(
         .await;
         return Err(refusal);
     }
+    let Some(human_authority) = super::tool_call_approvals::active_human_decider_authority_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        &governance,
+    )
+    .await
+    .map_err(internal)?
+    else {
+        let refusal = super::tool_call_approvals::human_membership_required();
+        if let Err(error) = tx.rollback().await {
+            tracing::warn!(%company_id, %approval_id, %error, "workflow approval human-identity refusal rollback failed");
+        }
+        super::execution_log::append_fire_and_forget(
+            state
+                .company_db
+                .as_ref()
+                .expect("begin_write requires a database"),
+            row.workflow_task_id,
+            company_id,
+            "dispatch_refused",
+            &actor,
+            json!({
+                "reason": "approval_human_membership_required",
+                "approval_request_id": approval_id,
+                "http_status": StatusCode::FORBIDDEN.as_u16(),
+                "detail": refusal.1 .0.clone(),
+            }),
+        )
+        .await;
+        return Err(refusal);
+    };
     // The role counts only while the agent is active; model_backed holds for
     // any status so an inactive model-backed row cannot pass by name either.
     let standing: Option<(Option<String>, bool)> = sqlx::query_as(
@@ -866,7 +915,8 @@ async fn decide_approval(
     .fetch_optional(&mut *tx)
     .await
     .map_err(internal)?;
-    let (active_role, model_backed) = standing.unwrap_or((None, false));
+    let (_, model_backed) = standing.unwrap_or((None, false));
+    let active_role = Some(human_authority.role.as_str());
     let authority_allowed = workflow_approval_authority_allowed(
         &row.authority,
         &actor,
@@ -929,6 +979,12 @@ async fn decide_approval(
                 "source_channel": body.source_channel.clone(),
                 "idempotency_key": body.idempotency_key.clone(),
                 "decision_binding": decision_binding.clone(),
+                "human_authority": {
+                    "principal_token_id": human_authority.token_id,
+                    "membership_id": human_authority.membership_id,
+                    "human_identity_id": human_authority.human_identity_id,
+                    "role": human_authority.role,
+                },
             })),
         },
         &super::run_execution_events::WorkflowEventIdentity {
@@ -954,6 +1010,12 @@ async fn decide_approval(
         "source_channel": body.source_channel.clone(),
         "idempotency_key": body.idempotency_key.clone(),
         "decision_binding": decision_binding,
+        "human_authority": {
+            "principal_token_id": human_authority.token_id,
+            "membership_id": human_authority.membership_id,
+            "human_identity_id": human_authority.human_identity_id,
+            "role": human_authority.role,
+        },
     });
     sqlx::query(
         r#"UPDATE company_approval_requests

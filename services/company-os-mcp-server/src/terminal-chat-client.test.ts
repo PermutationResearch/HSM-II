@@ -120,15 +120,20 @@ test("CLI-bound OMP ignores a stale ambient transport bearer", async () => {
   const env = {
     HSM_COMPANY_OS_AUTH_HOME: authHome,
     HSM_COMPANY_API_BEARER_TOKEN: "stale-omp-bearer",
+    HSM_COMPANY_API_BASE: "http://127.0.0.2:4847",
   };
   writeFileSync(join(authHome, "company-os-api.bearer"), "current-host-bearer\n", { mode: 0o600 });
   const auth: CliAuthService = {
     ...noSavedSession(),
     access: async (options) => {
-      assert.equal(options?.localHost?.().bearerToken, "current-host-bearer");
+      assert.equal(options?.requireLocal, true);
+      const host = options?.localHost?.();
+      assert.ok(host);
+      assert.equal(host?.bearerToken, "current-host-bearer");
+      assert.equal(host?.apiBase, "http://127.0.0.1:3847");
       return {
         accessToken: "fresh-session-token",
-        apiBase: "http://127.0.0.1:3847",
+        apiBase: host.apiBase,
         companyId,
         principal: "companyos-cli-test",
         scopes: ["company_os:tools"],

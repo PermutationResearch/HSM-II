@@ -15,6 +15,7 @@ export interface CliAuthService {
   logout(): Promise<Record<string, unknown>>;
   access(options?: {
     requireRemote?: boolean;
+    requireLocal?: boolean;
     localHost?: () => { apiBase: string; bearerToken: string };
     rejectAccessToken?: string;
   }): Promise<{ accessToken: string; apiBase: string; companyId: string; principal: string; scopes?: string[] }>;

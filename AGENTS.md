@@ -91,6 +91,8 @@ Fetch the relevant slice of context instead of loading the whole company.
 
 Several sessions may use this checkout simultaneously. Preserve unrelated dirty files and never reset or broadly stage them as cleanup.
 
+- Store durable conversation history and checkpoints outside disposable checkouts and worktrees by default. Key them by stable session/run identity; keep workspace paths as provenance. Worktree or credential-bridge cleanup must not delete history. Preserve legacy stores and refuse silent replacement during a default-path change.
+
 - Run `node scripts/shared-tree-doctor.mjs --attribute` when a failure appears outside edited scope and before leaving an edit. Exit 1 is a fatal shared-tree condition.
 - Create a module file before declaring `mod x;`.
 - Inspect existing migration versions before choosing a new one.

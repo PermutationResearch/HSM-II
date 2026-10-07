@@ -18,12 +18,14 @@ test("unrelated upstream proxies never receive browser credentials", () => {
     authorization: "Bearer operator-secret",
     cookie: "hsm_principal_token=principal-secret; theme=dark",
     "x-hsm-principal-token": "principal-secret",
+    "x-hsm-principal-company-id": "11111111-1111-4111-8111-111111111111",
     accept: "application/json",
   }));
 
   assert.equal(headers.get("authorization"), null);
   assert.equal(headers.get("cookie"), null);
   assert.equal(headers.get("x-hsm-principal-token"), null);
+  assert.equal(headers.get("x-hsm-principal-company-id"), null);
   assert.equal(headers.get("accept"), "application/json");
 
   for (const route of ["app/api/console/[[...path]]/route.ts"]) {
