@@ -21,3 +21,6 @@ sqlx = { version = "0.8.6", default-features = false, features = [
     "postgres",
 ] }
 tokio = { version = "1.36", features = ["rt", "macros"] }
+
+[lints]
+workspace = true

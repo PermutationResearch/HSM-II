@@ -517,3 +517,141 @@ async fn task_repairs_restore_state_metadata_and_dependencies_without_events(poo
     assert_eq!(state_events_after, state_events_before);
     assert_eq!(metadata_events_after, metadata_events_before);
 }
+
+/// Batch 1 of the receipt-ledger consolidation (20261006040000): a repair
+/// receipt is a governed ledger row, the old relation projects it unchanged,
+/// and only the repair functions can write one.
+#[sqlx::test(migrations = "./migrations")]
+async fn repair_receipt_lands_in_governed_ledger_and_projects_back(pool: PgPool) {
+    let company_id = seed_company(&pool, "repair-ledger").await;
+    let goal_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO goals(company_id,title,description) VALUES($1,'canonical','desc') RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("create goal");
+    sqlx::query("UPDATE goals SET title='canonical-v2' WHERE id=$1")
+        .bind(goal_id)
+        .execute(&pool)
+        .await
+        .expect("append goal history");
+
+    let request_id = Uuid::new_v4();
+    let repaired: SqlxJson<Value> =
+        sqlx::query_scalar("SELECT company_rebuild_projection($1,'goal',$2,$3)")
+            .bind(company_id)
+            .bind(goal_id)
+            .bind(request_id)
+            .fetch_one(&pool)
+            .await
+            .expect("repair goal projection");
+    let receipt_id: Uuid = repaired.0["receipt_id"]
+        .as_str()
+        .and_then(|id| id.parse().ok())
+        .expect("repair returns its receipt id");
+
+    let ledger: (String, String, String, String, String, String, SqlxJson<Value>) =
+        sqlx::query_as(
+            "SELECT family,action,origin,actor,subject_type,subject_id,payload \
+             FROM governance_events_stored WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(receipt_id)
+        .fetch_one(&pool)
+        .await
+        .expect("the repair receipt is a governed ledger row");
+    assert_eq!(ledger.0, "projection_repair");
+    assert_eq!(ledger.1, "projection_repair_receipt");
+    assert_eq!(ledger.2, "system");
+    assert_eq!(ledger.3, ledger.6 .0["created_by"].as_str().unwrap());
+    assert_eq!(ledger.4, "goal");
+    assert_eq!(ledger.5, goal_id.to_string());
+    assert_eq!(ledger.6 .0["request_id"], request_id.to_string());
+    assert_eq!(ledger.6 .0["aggregate_version"], 2);
+    assert_eq!(
+        ledger.6 .0["schema"],
+        "company-os.projection-repair-receipt/v1"
+    );
+
+    let projected: (Uuid, String, Uuid, i64, Uuid, bool, SqlxJson<Value>) = sqlx::query_as(
+        "SELECT id,aggregate_kind,aggregate_id,aggregate_version,request_id,deleted,result \
+         FROM company_projection_repair_receipts WHERE company_id=$1 AND aggregate_id=$2",
+    )
+    .bind(company_id)
+    .bind(goal_id)
+    .fetch_one(&pool)
+    .await
+    .expect("the old relation projects the ledger row");
+    assert_eq!(projected.0, receipt_id);
+    assert_eq!(projected.1, "goal");
+    assert_eq!(projected.2, goal_id);
+    assert_eq!(projected.3, 2);
+    assert_eq!(projected.4, request_id);
+    assert!(!projected.5);
+    assert_eq!(projected.6 .0, ledger.6 .0["result"]);
+
+    let retry: SqlxJson<Value> =
+        sqlx::query_scalar("SELECT company_rebuild_projection($1,'goal',$2,$3)")
+            .bind(company_id)
+            .bind(goal_id)
+            .bind(request_id)
+            .fetch_one(&pool)
+            .await
+            .expect("idempotent retry");
+    assert_eq!(retry.0["idempotent"], true);
+    assert_eq!(retry.0["receipt_id"], receipt_id.to_string());
+
+    let duplicate = sqlx::query(
+        "INSERT INTO company_projection_repair_receipts \
+         (company_id,aggregate_kind,aggregate_id,aggregate_version,source_event_id,request_id,deleted,result,created_by) \
+         SELECT company_id,aggregate_kind,aggregate_id,aggregate_version,source_event_id,request_id,deleted,result,created_by \
+           FROM company_projection_repair_receipts WHERE id=$1",
+    )
+    .bind(receipt_id)
+    .execute(&pool)
+    .await
+    .expect_err("one receipt per repair request");
+    assert_eq!(database_code(&duplicate).as_deref(), Some("23505"));
+
+    let rewrite = sqlx::query("UPDATE governance_events_stored SET payload='{}' WHERE id=$1")
+        .bind(receipt_id)
+        .execute(&pool)
+        .await
+        .expect_err("ledger receipts are append-only");
+    assert!(rewrite.to_string().contains("append-only"), "{rewrite}");
+
+    let mut runtime = pool.begin().await.expect("runtime transaction");
+    sqlx::query("SET LOCAL ROLE hsm_company_runtime")
+        .execute(&mut *runtime)
+        .await
+        .expect("runtime role");
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *runtime)
+        .await
+        .expect("tenant context");
+    let forged = sqlx::query(
+        "INSERT INTO governance_events \
+         (company_id,actor,action,subject_type,subject_id,payload,origin,family) \
+         VALUES($1,'runtime','projection_repair_receipt','goal',$2,$3,'system','projection_repair')",
+    )
+    .bind(company_id)
+    .bind(goal_id.to_string())
+    .bind(SqlxJson(serde_json::json!({
+        "schema": "company-os.projection-repair-receipt/v1",
+        "aggregate_kind": "goal",
+        "aggregate_id": goal_id,
+        "aggregate_version": 2,
+        "source_event_id": Uuid::new_v4(),
+        "request_id": Uuid::new_v4(),
+        "deleted": false,
+        "result": {},
+        "created_by": "runtime",
+    })))
+    .execute(&mut *runtime)
+    .await
+    .expect_err("the runtime cannot forge a repair receipt");
+    assert_eq!(database_code(&forged).as_deref(), Some("42501"));
+    assert!(forged.to_string().contains("written only by the repair functions"));
+}

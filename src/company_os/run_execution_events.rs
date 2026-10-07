@@ -71,6 +71,9 @@ pub const COMPANY_ACTION_EVENT_SCHEMA_V1: &str = "hsm.company_os.action_event.v1
 pub struct RunEventsQuery {
     #[serde(default)]
     pub after_seq: Option<i64>,
+    /// Inclusive upper bound for replaying one captured report range.
+    #[serde(default)]
+    pub through_seq: Option<i64>,
     #[serde(default = "default_limit")]
     pub limit: i64,
 }
@@ -291,6 +294,7 @@ struct RunTaskBinding {
 #[derive(sqlx::FromRow)]
 struct ListedRunExecutionEventRow {
     run_status: String,
+    run_high_water_seq: i64,
     id: Option<Uuid>,
     event_seq: Option<i64>,
     event_type: Option<String>,
@@ -1763,7 +1767,13 @@ async fn list_run_events(
         return Err(no_db());
     };
     let after = q.after_seq.unwrap_or(0);
-    let limit = q.limit.clamp(1, 2000);
+    let limit = q.limit.clamp(0, 2000);
+    if after < 0 || q.limit < 0 || q.through_seq.is_some_and(|through| through < after) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"invalid run event sequence range"})),
+        ));
+    }
     // Status and events must share one MVCC snapshot. Reading status first and
     // events second can expose a terminal payload committed between statements
     // while applying the stale pre-settlement status.
@@ -1771,7 +1781,7 @@ async fn list_run_events(
         .await
         .map_err(internal)?;
     let joined_sql = if receipt_columns_available {
-        r#"SELECT run.status AS run_status,
+        r#"SELECT run.status AS run_status, run.next_event_seq AS run_high_water_seq,
                   event.id, event.event_seq, event.event_type, event.phase, event.ts,
                   event.lane, event.backend, event.model, event.provider,
                   event.requested_model, event.effective_model, event.model_source,
@@ -1790,13 +1800,14 @@ async fn list_run_events(
                       workflow_node_id, workflow_attempt
                FROM run_execution_events
                WHERE run_id=run.id AND event_seq>$3
+                 AND ($4::bigint IS NULL OR event_seq <= $4)
                ORDER BY event_seq ASC
-               LIMIT $4
+               LIMIT $5
            ) event ON TRUE
            WHERE run.id=$1 AND run.company_id=$2
            ORDER BY event.event_seq ASC NULLS LAST"#
     } else {
-        r#"SELECT run.status AS run_status,
+        r#"SELECT run.status AS run_status, run.next_event_seq AS run_high_water_seq,
                   event.id, event.event_seq, event.event_type, event.phase, event.ts,
                   event.lane, event.backend, event.model,
                   event.provider, event.requested_model, event.effective_model, event.model_source,
@@ -1818,8 +1829,9 @@ async fn list_run_events(
                       workflow_node_id, workflow_attempt
                FROM run_execution_events
                WHERE run_id=run.id AND event_seq>$3
+                 AND ($4::bigint IS NULL OR event_seq <= $4)
                ORDER BY event_seq ASC
-               LIMIT $4
+               LIMIT $5
            ) event ON TRUE
            WHERE run.id=$1 AND run.company_id=$2
            ORDER BY event.event_seq ASC NULLS LAST"#
@@ -1828,6 +1840,7 @@ async fn list_run_events(
         .bind(run_id)
         .bind(company_id)
         .bind(after)
+        .bind(q.through_seq)
         .bind(limit)
         .fetch_all(pool)
         .await
@@ -1839,6 +1852,7 @@ async fn list_run_events(
         ));
     };
     let run_status = first.run_status.clone();
+    let high_water_seq = first.run_high_water_seq;
     let rows = joined
         .into_iter()
         .map(|row| row.into_event(run_id))
@@ -1857,6 +1871,7 @@ async fn list_run_events(
         "run_id": run_id,
         "events": events,
         "last_seq": last_seq,
+        "high_water_seq": high_water_seq,
     })))
 }
 
@@ -2222,6 +2237,7 @@ mod tests {
             Path((company_id, run_id)),
             Query(RunEventsQuery {
                 after_seq: None,
+                through_seq: None,
                 limit: 10,
             }),
         )
@@ -2259,6 +2275,67 @@ mod tests {
         .unwrap_err();
         assert_eq!(refused.0, StatusCode::CONFLICT);
         assert_eq!(refused.1 .0["code"], "run_events_settlement_pending");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn run_event_reads_stop_at_the_inclusive_report_boundary(pool: PgPool) {
+        let (company_id, task_id, run_id) = seed_run(&pool, "run-event-report-range").await;
+        for event_type in ["child_step_one", "child_step_two"] {
+            append(
+                &pool,
+                run_id,
+                company_id,
+                Some(task_id),
+                &AppendRunEventBody {
+                    event_type: event_type.into(),
+                    phase: None,
+                    lane: None,
+                    backend: None,
+                    model: None,
+                    tool_name: None,
+                    duration_ms: None,
+                    error_code: None,
+                    fallback_reason: None,
+                    payload: Some(json!({"step":event_type})),
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-run-event-report-range"),
+            Some(pool),
+        );
+        let bounded = list_run_events(
+            State(state.clone()),
+            Path((company_id, run_id)),
+            Query(RunEventsQuery {
+                after_seq: Some(0),
+                through_seq: Some(1),
+                limit: 10,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(bounded.0["high_water_seq"], 2);
+        assert_eq!(bounded.0["events"].as_array().unwrap().len(), 1);
+        assert_eq!(bounded.0["events"][0]["event_seq"], 1);
+        assert_eq!(bounded.0["events"][0]["event_type"], "child_step_one");
+
+        let boundary_only = list_run_events(
+            State(state),
+            Path((company_id, run_id)),
+            Query(RunEventsQuery {
+                after_seq: Some(0),
+                through_seq: None,
+                limit: 0,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(boundary_only.0["high_water_seq"], 2);
+        assert!(boundary_only.0["events"].as_array().unwrap().is_empty());
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2482,6 +2559,7 @@ mod tests {
                 Path((company_id, run_id)),
                 Query(RunEventsQuery {
                     after_seq: None,
+                    through_seq: None,
                     limit: 10,
                 }),
             ),
@@ -2498,6 +2576,7 @@ mod tests {
             Path((company_id, run_id)),
             Query(RunEventsQuery {
                 after_seq: None,
+                through_seq: None,
                 limit: 10,
             }),
         )

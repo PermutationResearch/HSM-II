@@ -45,6 +45,16 @@ Report outcomes exactly as the evidence supports.
 
 Do not claim a command passed unless it ran in this session and its output supports that claim.
 
+## Commit Hooks And Local Checks
+
+GitHub-hosted CI is billing-blocked, so local hooks are the gate. Runbook: `docs/LOCAL_CHECKS_AND_CI.md`.
+
+- `git commit` runs `.githooks/pre-commit`, which runs `.pre-commit-config.yaml` on staged files through `scripts/check-before-commit.sh`. The hooks are check-only and finish in about 2 s. `git push` runs `scripts/check-before-push.sh`, which also typechecks the console and each `services/*` package the branch touched.
+- Before committing, run `bash scripts/check-before-commit.sh` (staged files) or `bash scripts/check-before-commit.sh path/a.rs path/b.ts`. Before pushing, run `bash scripts/check-before-push.sh`, adding `--rust` for a gated `cargo check`.
+- Do not call pre-commit directly. A bare `pre-commit run` or `--from-ref` stashes other sessions' unstaged edits in this shared checkout. The wrapper always passes `--files` and retries runs that failed only because another session saved a file mid-run.
+- Never commit with `--no-verify` and never weaken a hook to get a commit through. Fix the cause, or report the failure with its output.
+- Keep commit-time hooks fast: no Rust compilation, no full test suites, no auto-fixers. Slower checks belong in `scripts/check-before-push.sh`.
+
 ## Test-Writing Rules
 
 Apply these rules when writing, reviewing, refactoring, or debugging tests.
@@ -54,7 +64,8 @@ Apply these rules when writing, reviewing, refactoring, or debugging tests.
 - Prefer plain assertions with contextual messages. Use mock frameworks or fluent DSLs only when they add signal.
 - Mock genuinely external or nondeterministic seams. If internal logic requires mocking, extract and test a pure core.
 - Every asynchronous production API needs an awaitable completion seam; tests must own and join spawned work.
-- Prove a new regression test fails without the fix: remove the fix, watch it go red, restore it. A test that passes either way is not coverage, and it reads as coverage forever.
+- Prove a new regression test fails without the fix: remove the fix, watch it go red, restore it. A test that passes either way is not coverage, and it reads as coverage forever. `scripts/regression-mutation-check.sh` replays committed proofs of this kind.
+- A filtered run that executes zero tests is not evidence. `scripts/cargo-reliable.sh test` exits 66 for it; for other runners, confirm the selected count is nonzero.
 
 ## Skills And Progressive Context
 
@@ -75,6 +86,7 @@ Fetch the relevant slice of context instead of loading the whole company.
 - **Read when changing voice input or FluidVoice/FreeFlow integration:** `config/FREEFLOW_COMPANY_OS.md`.
 - **Read when changing evaluation or meta-harness behavior:** `docs/EVAL_AND_META_HARNESS.md`.
 - **Read when adding or changing a decision engine behind `company_decision_solve`:** `docs/company-os/decision-engine.md`.
+- **Read when changing the living world (prompt-built definitions, `company_world_*` tools, the World page):** `docs/company-os/LIVING_WORLD.md`.
 - **Read when adding a Company OS route family, a `company_*` tool, an `hsm_console` boot hook, or a root Cargo feature:** `docs/company-os/PLUGIN_RING.md`. Product families are Cargo features behind `full`; the core chain never merges a family module directly.
 - **Read when investigating agent quality, latency, cost, or reliability:** `docs/company-os/agent-quality-observability-product.md`, `docs/company-os/trace-to-skill-promotion-contract.md`, and `docs/company-os/eval-pack-and-scoring-contract.md`.
 - **Read when working on the Agent OS principal-architect program:** `docs/agent-os-program/OPERATING_SUMMARY.md`.

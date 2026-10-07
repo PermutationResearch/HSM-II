@@ -3193,8 +3193,11 @@ impl Tool for CompanyDelegateSubagentTool {
          means the tree budget or depth cap is exhausted — do not retry with a new wording. \
          `parent_run_id` defaults to the current task's running run. Set `dispatch: false` to \
          prepare the child without executing it. Retrying the same role+directive is idempotent. \
-         Set `wait_for_completion: true` to wait for the child run to finish and return its summary; \
-         the bounded wait defaults to 300 seconds and may be set with `wait_timeout_s`. \
+         Set `wait_for_completion: true` to wait for the child run to finish and return its summary \
+         plus a `log_reference` with the exact captured event high-water mark; use \
+         `company_os_list_run_events` with that `run_id`, `after_seq`, and `through_seq` to inspect \
+         the supporting child events. The bounded wait defaults to 300 seconds and may be set with \
+         `wait_timeout_s`. \
          Dispatched children receive a deterministic, digest-verified copy-on-write workspace \
          and a signed grant narrowed to that one isolated root; missing managed parent workspace \
          evidence fails closed before provider or tool execution. \
@@ -3543,6 +3546,80 @@ impl Tool for CompanyDelegateSubagentTool {
                         .map(str::trim)
                         .filter(|value| !value.is_empty())
                         .unwrap_or(&role);
+                    // Capture the child's append-only ledger boundary after
+                    // completion. limit=0 returns only run/high-water metadata,
+                    // so provider output is neither copied into this parent
+                    // call nor exposed to the orchestration context.
+                    let history_url = format!(
+                        "{base}/api/company/companies/{company_id}/agent-runs/{run_id}/execution-events?limit=0"
+                    );
+                    let history_response = match apply_company_bearer(self.client.get(&history_url))
+                        .send()
+                        .await
+                    {
+                        Ok(response) => response,
+                        Err(error) => {
+                            return ToolOutput::error(format!(
+                                "company_delegate_subagent: child run {run_id} completed, but its log boundary lookup failed: {error}"
+                            ))
+                            .with_metadata(json!({
+                                "child_run_id": run_id,
+                                "summary": summary,
+                                "completed": true,
+                                "log_reference_available": false,
+                            }));
+                        }
+                    };
+                    let history_status = history_response.status();
+                    let history_body = match response_text_limited(
+                        history_response,
+                        MAX_COMPANY_PROVIDER_BODY_BYTES,
+                    )
+                    .await
+                    {
+                        Ok(body) if history_status.is_success() => body,
+                        Ok(body) => {
+                            return ToolOutput::error(format!(
+                                "company_delegate_subagent: child run {run_id} completed, but its log boundary returned HTTP {}: {}",
+                                history_status.as_u16(),
+                                body.chars().take(600).collect::<String>()
+                            ))
+                            .with_metadata(json!({
+                                "child_run_id": run_id,
+                                "summary": summary,
+                                "completed": true,
+                                "log_reference_available": false,
+                            }));
+                        }
+                        Err(error) => {
+                            return ToolOutput::error(format!(
+                                "company_delegate_subagent: child run {run_id} log boundary body failed: {error}"
+                            ));
+                        }
+                    };
+                    let history_snapshot: Value = match serde_json::from_str(&history_body) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            return ToolOutput::error(format!(
+                                "company_delegate_subagent: child run {run_id} returned invalid log boundary JSON: {error}"
+                            ));
+                        }
+                    };
+                    let Some(high_water_seq) = history_snapshot
+                        .get("high_water_seq")
+                        .and_then(Value::as_i64)
+                        .filter(|value| *value >= 0)
+                    else {
+                        return ToolOutput::error(format!(
+                            "company_delegate_subagent: child run {run_id} completed, but its log boundary is unavailable"
+                        ))
+                        .with_metadata(json!({
+                            "child_run_id": run_id,
+                            "summary": summary,
+                            "completed": true,
+                            "log_reference_available": false,
+                        }));
+                    };
                     // Keep the receipt machine-readable. company_tools_batch
                     // projects a nested tool's result string, so prose here
                     // would force the orchestrator to reconstruct IDs and the
@@ -3556,6 +3633,14 @@ impl Tool for CompanyDelegateSubagentTool {
                         "task_id": child_task_id,
                         "run_id": run_id,
                         "summary": summary,
+                        "log_reference": {
+                            "schema": "hsm.company_os.run_log_reference.v1",
+                            "company_id": company_id,
+                            "run_id": run_id,
+                            "source": "run_execution_events",
+                            "after_seq": 0,
+                            "through_seq": high_water_seq,
+                        },
                     });
                     return ToolOutput::success(
                         serde_json::to_string(&receipt).unwrap_or_else(|_| "{}".to_string()),
@@ -8015,6 +8100,99 @@ impl Tool for CompanyAgentMailReadTool {
                 .get(url)
                 .query(&[("after_seq", after_seq), ("limit", limit)]),
         ) {
+            Ok(req) => req,
+            Err(error) => return error,
+        };
+        agent_mail_response(self.name(), req).await
+    }
+}
+
+agent_mail_tool!(
+    CompanyChatHistoryZoomTool,
+    "company_chat_history_zoom",
+    "Zoom into companion chat history as the authenticated Company OS principal (read-only). Omit thread_id to list the threads you can read; give thread_id alone for the coarse overview; add node_id or start_turn_seq+end_turn_seq to expand a summary into its two finer children or, at a leaf, the exact original turns; add query (one word is enough) to full-text search the exact transcript. An agent reads only the threads it is the companion in."
+);
+
+#[async_trait::async_trait]
+impl Tool for CompanyChatHistoryZoomTool {
+    fn name(&self) -> &str {
+        "company_chat_history_zoom"
+    }
+    fn description(&self) -> &str {
+        Self::DESCRIPTION
+    }
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type":"object",
+            "properties":{
+                "company_id":{"type":"string"},
+                "thread_id":{"type":"string","description":"Companion thread id, as named in the 'Earlier companion history (thread …)' context header."},
+                "node_id":{"type":"string","description":"Summary node id from a previous zoom."},
+                "start_turn_seq":{"type":"integer","minimum":1},
+                "end_turn_seq":{"type":"integer","minimum":1},
+                "query":{"type":"string","description":"Full-text search over the exact transcript; one word is enough."},
+                "limit":{"type":"integer","minimum":1,"maximum":20,"description":"Maximum search hits (default 3)."}
+            },
+            "required":[]
+        })
+    }
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let company_id = match Self::company_id(&params) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let text = |key: &str| {
+            params
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
+        let mut query: Vec<(&str, String)> = Vec::new();
+        for key in ["thread_id", "node_id", "query"] {
+            if let Some(value) = text(key) {
+                query.push((key, value));
+            }
+        }
+        let start = params.get("start_turn_seq").and_then(Value::as_i64);
+        let end = params.get("end_turn_seq").and_then(Value::as_i64);
+        let has_thread = query.iter().any(|(key, _)| *key == "thread_id");
+        if !has_thread && (!query.is_empty() || start.is_some() || end.is_some()) {
+            return ToolOutput::error(
+                "company_chat_history_zoom: node_id, a turn range and query require thread_id",
+            );
+        }
+        match (start, end) {
+            (Some(start), Some(end)) => {
+                if start < 1 || end < start {
+                    return ToolOutput::error(
+                        "company_chat_history_zoom: need 1 <= start_turn_seq <= end_turn_seq",
+                    );
+                }
+                query.push(("start_turn_seq", start.to_string()));
+                query.push(("end_turn_seq", end.to_string()));
+            }
+            (None, None) => {}
+            _ => {
+                return ToolOutput::error(
+                    "company_chat_history_zoom: give both start_turn_seq and end_turn_seq",
+                )
+            }
+        }
+        if let Some(limit) = params.get("limit").and_then(Value::as_i64) {
+            query.push((
+                "limit",
+                limit
+                    .clamp(1, crate::company_os::chat_history::MAX_SEARCH_LIMIT as i64)
+                    .to_string(),
+            ));
+        }
+        let url = format!(
+            "{}/api/company/companies/{company_id}/companion-history/zoom",
+            company_api_base()
+        );
+        let req = match authenticated_agent_mail_request(self.client.get(url).query(&query)) {
             Ok(req) => req,
             Err(error) => return error,
         };

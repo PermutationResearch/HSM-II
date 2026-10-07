@@ -49,6 +49,11 @@ pub(super) const AGENT_APP_SCOPES: [&str; 7] = [
 pub(super) const CODE_TTL_MINUTES: i32 = 5;
 pub(super) const GRANT_ENVELOPE_PURPOSE: &str = "agent-app-grant";
 const REFRESH_PREFIX: &str = "hsmar_";
+/// Agent-app access tokens carry their own prefix so the Console CLI proxy can
+/// refuse them: they are issued for the MCP bridge (their audience) only. The
+/// prefix is part of the hashed secret, so it cannot be stripped to pass as a
+/// CLI token.
+pub(super) const ACCESS_PREFIX: &str = "hsmaa_";
 const MAX_CLIENT_ID_LEN: usize = 512;
 const MAX_URI_LEN: usize = 2048;
 const MAX_CLIENT_NAME_LEN: usize = 200;
@@ -328,6 +333,14 @@ fn s256(verifier: &str) -> String {
 /// The outside agent never learns company ids, so the refresh token carries
 /// its company: `hsmar_<company simple uuid>_<principal token>`. Only the
 /// inner principal token's hash is stored.
+pub(super) fn mint_agent_app_access_token() -> String {
+    let raw = mint_principal_token();
+    format!(
+        "{ACCESS_PREFIX}{}",
+        raw.strip_prefix("hsmp_").unwrap_or(&raw)
+    )
+}
+
 pub(super) fn encode_refresh_token(company_id: Uuid, raw: &str) -> String {
     format!("{REFRESH_PREFIX}{}_{raw}", company_id.simple())
 }
@@ -840,7 +853,7 @@ async fn rotate_refresh(pool: &sqlx::PgPool, body: &TokenBody) -> Result<Json<Va
         .await
         .map_err(|db| server_error("old access revoke", db))?;
     }
-    let access_token = mint_principal_token();
+    let access_token = mint_agent_app_access_token();
     let access_id: Uuid = sqlx::query_scalar(
         "SELECT id FROM company_cli_access_token_issue_authenticated($1,$2,$3,$4)",
     )

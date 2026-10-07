@@ -860,8 +860,8 @@ pub(crate) async fn at_risk_obligations_tx(
 }
 
 /// Open a tenant transaction bound to an authenticated read principal: a
-/// company agent, or also a device-authorized human when `crm_read` (the
-/// Console CRM's deal listing). A refusal leaves a governance receipt.
+/// company agent, or also a device-authorized owner or admin when `crm_read`
+/// (the Console CRM's deal listing). A refusal leaves a governance receipt.
 async fn begin_read<'a>(
     state: &'a ConsoleState,
     company_id: Uuid,

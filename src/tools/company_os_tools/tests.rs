@@ -416,6 +416,7 @@ fn agent_mail_schemas_never_accept_identity_claims() {
         Box::new(CompanyAgentMailSendTool::new()),
         Box::new(CompanyAgentMailAckTool::new()),
         Box::new(CompanyAgentMailOverdueTool::new()),
+        Box::new(CompanyChatHistoryZoomTool::new()),
     ];
     for tool in tools {
         let schema = tool.parameters_schema();
@@ -846,4 +847,103 @@ async fn memory_consolidate_rejects_malformed_calls_before_any_request() {
     }
     let schema = tool.parameters_schema();
     assert_eq!(schema["required"], json!(["candidate_id", "title", "body"]));
+}
+
+#[tokio::test]
+async fn completed_delegation_receipt_carries_the_child_log_reference() {
+    use axum::extract::{Path, Query};
+    use axum::routing::{get, post};
+
+    let _guard = env_lock().lock().await;
+    let company_id = uuid::Uuid::new_v4().to_string();
+    let parent_run_id = uuid::Uuid::new_v4().to_string();
+    let child_run_id = uuid::Uuid::new_v4().to_string();
+    let child_task_id = uuid::Uuid::new_v4().to_string();
+    let spawn_id = uuid::Uuid::new_v4().to_string();
+
+    // A stub Company OS that reports a finished child whose append-only
+    // ledger has advanced to sequence 7.
+    let spawn = json!({"spawn_id": spawn_id, "child_task_id": child_task_id});
+    let dispatched = json!({"run_id": child_run_id});
+    let router = axum::Router::new()
+        .route(
+            "/api/company/companies/:company_id/runs/:run_id/subagents",
+            post(move || async move { axum::Json(spawn) }),
+        )
+        .route(
+            "/api/company/companies/:company_id/subagent-spawns/:spawn_id/execute",
+            post(move || async move { axum::Json(dispatched) }),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-runs/:run_id",
+            get(|| async {
+                axum::Json(json!({"run": {"status": "success", "summary": "child finished"}}))
+            }),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-runs/:run_id/execution-events",
+            get(
+                |Path((_, run_id)): Path<(String, String)>,
+                 Query(query): Query<HashMap<String, String>>| async move {
+                    let events: Vec<Value> = if query.get("limit").map(String::as_str) == Some("0")
+                    {
+                        Vec::new()
+                    } else {
+                        vec![json!({"event_seq": 1, "event_type": "provider_output"})]
+                    };
+                    axum::Json(json!({
+                        "run_id": run_id,
+                        "events": events,
+                        "last_seq": null,
+                        "high_water_seq": 7,
+                    }))
+                },
+            ),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let _base = EnvRestore::set("HSM_COMPANY_API_BASE", format!("http://{address}"));
+
+    let out = CompanyDelegateSubagentTool::new()
+        .execute(json!({
+            "company_id": company_id,
+            "parent_run_id": parent_run_id,
+            "role": "researcher",
+            "directive": "Summarize the evidence",
+            "wait_for_completion": true,
+            "wait_timeout_s": 5,
+        }))
+        .await;
+    server.abort();
+    assert!(out.success, "delegation should succeed: {out:?}");
+
+    let receipt: Value =
+        serde_json::from_str(&out.result).expect("delegation result is a JSON receipt");
+    assert_eq!(
+        receipt["schema"], "hsm.company_os.delegated_child_receipt.v1",
+        "receipt: {receipt}"
+    );
+    assert_eq!(
+        receipt["log_reference"],
+        json!({
+            "schema": "hsm.company_os.run_log_reference.v1",
+            "source": "run_execution_events",
+            "company_id": company_id,
+            "run_id": child_run_id,
+            "after_seq": 0,
+            "through_seq": 7,
+        }),
+        "the receipt must name the child's company-scoped log through its captured high-water mark"
+    );
+    assert_eq!(
+        out.metadata.as_ref().map(|metadata| &metadata["receipt"]),
+        Some(&receipt),
+        "metadata must carry the same receipt, log reference included"
+    );
+    assert!(
+        !out.result.contains("provider_output"),
+        "child events must not be copied into the parent's receipt: {}",
+        out.result
+    );
 }

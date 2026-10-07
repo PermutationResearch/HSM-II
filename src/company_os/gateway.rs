@@ -474,15 +474,16 @@ async fn post_inbound(
         let display_number = super::next_task_display_number_tx(&mut tx, company_id)
             .await
             .map_err(gateway_db_error)?;
-        let title = body
-            .subject
-            .as_deref()
-            .map(redact_secret_text)
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(|value| value.chars().take(180).collect::<String>())
-            .unwrap_or_else(|| format!("{} conversation", platform.display_name()));
+        // The remote subject is correspondent data, so it belongs inside the
+        // same untrusted fence as the message, not in the task title that
+        // prompts present as authoritative.
+        let title = format!("{} conversation", platform.display_name());
+        let subject = body.subject.as_deref().map(redact_secret_text);
+        let specification = super::task_note_fence::render_untrusted_gateway_message(
+            platform.as_str(),
+            subject.as_deref(),
+            &text,
+        );
         let task_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO tasks (
                    company_id, primary_goal_id, project_id, goal_ancestry, title,
@@ -496,11 +497,7 @@ async fn post_inbound(
         )
         .bind(company_id)
         .bind(&title)
-        .bind(format!(
-            "Company OS gateway thread from {}.\n\nInitial message:\n{}",
-            platform.display_name(),
-            text
-        ))
+        .bind(specification)
         .bind(&owner_persona)
         .bind(display_number)
         .fetch_one(&mut *tx)
@@ -1584,6 +1581,23 @@ mod tests {
         assert_eq!(created_status, StatusCode::CREATED);
         assert_eq!(created.0["reused"], json!(false));
         let task_id: Uuid = serde_json::from_value(created.0["task_id"].clone()).unwrap();
+        let (title, specification): (String, String) =
+            sqlx::query_as("SELECT title, specification FROM tasks WHERE id=$1")
+                .bind(task_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            !title.contains("Slack fixture"),
+            "the remote subject must not become the authoritative task title: {title}"
+        );
+        assert!(
+            specification.contains("<<<gateway-message untrusted platform=\"slack\">>>")
+                && specification.contains("Subject: Slack fixture")
+                && specification.contains("Create a governed task")
+                && specification.ends_with("<<<end gateway-message>>>\n"),
+            "subject and message stay inside the untrusted fence: {specification}"
+        );
 
         let (replay_status, replay) = post_inbound(
             State(state.clone()),

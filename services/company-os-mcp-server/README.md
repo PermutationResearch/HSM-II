@@ -600,6 +600,21 @@ Company OS enforces discover -> describe -> call for catalog tools:
 
 `company_os_call_tool` defaults to `dry_run=true`; non-dry-run calls require `confirm=true` in strict mode.
 
+## Living world
+
+The living world holds the behaviour a company adds by prompting
+(`docs/company-os/LIVING_WORLD.md`):
+
+- `company_os_world_inspect` and `company_os_world_history` are read-only.
+- `company_os_world_propose` records a definition for an owner or admin to
+  accept; it cannot accept it.
+- `company_os_world_call` runs an accepted definition (or a read-only
+  expression) with no model in the loop.
+- `company_os_world_request` asks for a capability; Company OS creates a task
+  whose run may use only the living-world tools.
+
+The three mutating tools need `confirm=true` in strict mode.
+
 ## Remote HTTP MCP bounds and refusal receipts
 
 Remote sessions are bounded by `HSM_COMPANY_OS_REMOTE_MCP_MAX_SESSIONS` and

@@ -1,7 +1,8 @@
 # Dev-session file leases: design note
 
-Bead: `hsm-flywheel-guide-adoption-ydfh.4`. Status: **design, awaiting review.
-No code until it is approved.**
+Bead: `hsm-flywheel-guide-adoption-ydfh.4`. Status: **decisions taken
+2026-10-06 (see the end); phase 1 implemented on
+`feat/dev-session-file-leases`.**
 
 ## Problem
 
@@ -61,8 +62,10 @@ hook. The step runs only when all of these hold:
 - a company binding is present (environment, or `.env.br-bv.local` at the repo
   root).
 
-On `PreToolUse` it calls `ensure` (below) for the paths the edit touches. A
-`SessionEnd` hook (both harnesses have one) calls `release-session`.
+On `PostToolUse` of a structured edit it calls `ensure` (below) for the paths
+the edit touched. That is the event whose `additionalContext` reaches the
+model; see "As implemented". A `SessionEnd` hook (both harnesses have one)
+calls `release-session`.
 
 **Why this hook:** it already runs in both harnesses, already parses tool
 input, and already holds the Company OS transport, redaction and timeout code.
@@ -152,20 +155,38 @@ bead's acceptance criteria.
   unchanged.
 - Each new test must be shown red without its fix.
 
-## Decisions needed from you
+## Decisions (taken 2026-10-06)
 
-1. **Fail open when Company OS is down?** Recommended: yes. Failing closed
-   would make the shared tree unusable whenever the runtime is down.
-2. **Per-checkout key (above) or repo-wide?** Repo-wide would also flag the
-   same file being edited in two worktrees. That is a merge-conflict signal,
-   not a shared-tree one.
-3. **Phase 2 deny, or warn forever?** Recommended: decide after phase 1
+The operator accepted the recommendations:
+
+1. **Fail open.** Company OS down, slow (over 300 ms), or no binding: the edit
+   proceeds. After a failure the hook skips calls for 60 s and warns once per
+   session.
+2. **Per-checkout key.** `checkouts/<first 12 hex of sha256(toplevel)>/<path>`.
+   The server refuses dev-session lease paths outside `checkouts/`, so they
+   never collide with runtime workspace leases on plain paths.
+3. **Phase 1 only: warn, never deny.** Deny is decided later, from the
    receipts.
-4. **Which principal signs dev-session leases?**
-   - The binding's `HSM_PRINCIPAL_TOKEN` is company-bound and already used for
-     Beads projection.
-   - Agent-only mutation guards have rejected human tokens before (401).
-   - The CLI device-session grant (`claudedocs/cli-authorization-ux-2026-09-30.md`,
-     implemented in `services/company-os-mcp-server/src/cli-auth.ts`) may be
-     the right long-term principal.
-   - Needs your call before the route's authorization is written.
+4. **Principal: the checkout binding's `HSM_PRINCIPAL_TOKEN`.**
+   - It is read from `.env.br-bv.local`, falling back to the main checkout's
+     copy for linked worktrees. It is never read from the environment, which
+     would switch the governance hook into enforce mode.
+   - The holder is `<actor>/dev:<harness>:<session_id>`, so a principal can
+     renew or release only its own sessions' leases.
+   - Follow-up: move to the CLI device-session grant
+     (`claudedocs/cli-authorization-ux-2026-09-30.md`).
+
+## As implemented (phase 1)
+
+- **Routes:** `POST .../workspace/file-leases/ensure` and `.../release-session`
+  in `src/company_os/dev_session_leases.rs`. They sit under `/workspace/`, so
+  the central guard admits them with `SCOPE_WORKSPACE_FILES`. Each handler
+  re-resolves the principal with the workspace routes' own check
+  (`authorize_workspace_mutation_tx`).
+- **Hook:** `.codex/hooks/dev_session_leases.py`, called by the governance
+  hook in `audit` mode only. Governed `enforce` and run-grant paths are
+  untouched.
+- **Warning delivery:** the warning reaches the model through `PostToolUse`
+  `hookSpecificOutput.additionalContext`, after the edit, because tool-hook
+  stdout never reaches the model. For a warn-only phase this costs nothing.
+  Phase 2 (deny) would move the check to `PreToolUse`.

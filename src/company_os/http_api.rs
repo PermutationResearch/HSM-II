@@ -53,6 +53,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(work_package_api::router())
         .merge(admission_control::router())
         .merge(agent_hooks::router())
+        .merge(dev_session_leases::router())
         .merge(super::model_governance::router())
         .merge(agents::router())
         .merge(super::context::router())
@@ -138,6 +139,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(families::scenario_lab_routes())
         .merge(families::radar_routes())
         .merge(families::execution_lane_routes())
+        .merge(families::living_world_routes())
         .layer(axum::middleware::from_fn(
             super::http_ops::require_company_api_auth,
         ))

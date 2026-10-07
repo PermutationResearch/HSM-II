@@ -1,0 +1,30 @@
+import { cloudflareTest } from "@cloudflare/vitest-plugin";
+import { defineConfig } from "vitest/config";
+
+// Tests run in workerd through the Cloudflare Vitest plugin. Models are the
+// pi-ai "faux" provider and Company OS is a fake answered from test code; no
+// network, no Cloudflare account and no API keys are used.
+export default defineConfig({
+  plugins: [
+    cloudflareTest({
+      wrangler: { configPath: "./wrangler.toml" },
+      miniflare: {
+        bindings: {
+          MODEL_PROVIDER: "faux",
+          MODEL_ID: "faux-agent",
+          COMPACTOR_MODEL_ID: "faux-compactor",
+          COMPANY_OS_API_BASE: "https://companyos.test",
+          COMPANY_OS_BEARER_TOKEN: "test-transport-token",
+          COMPANY_OS_PRINCIPAL_TOKEN: "test-principal-token",
+          OPERATOR_TOKEN: "test-operator-token-0123456789abcdef",
+          OPTCHAT_VIEW_BYTES: "1200",
+          // Tests drive sweeps through the alarm or sweepWorld(); none fire on their own.
+          WORLD_STEWARD_INTERVAL_MS: "3600000",
+        },
+      },
+    }),
+  ],
+  // One workerd at a time: parallel runtimes on a loaded machine failed to
+  // start (ECONNRESET) and slowed tests past their timeouts.
+  test: { testTimeout: 60_000, hookTimeout: 60_000, fileParallelism: false },
+});

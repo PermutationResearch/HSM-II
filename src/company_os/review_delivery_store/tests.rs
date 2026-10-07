@@ -927,21 +927,29 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     sync_claim.commit().await.unwrap();
     assert_eq!(live_sync_claim, (stale_sync_claim, 2));
     let stale_sync_event = sqlx::query(
-        r#"INSERT INTO company_review_delivery_sync_events
-           (company_id,delivery_batch_id,sync_claim_id,sync_claim_generation,
-            finding_outcome_id,connector_id,account_id,provider,connector_config_digest,
-            remote_id,acknowledged,resolved,resolution_ref,synchronized_by)
-           VALUES($1,$2,$3,1,$4,$5,$6,$7,$8,$9,true,false,'stale','stale-reviewer')"#,
+        r#"INSERT INTO governance_events
+           (company_id,actor,action,subject_type,subject_id,payload,origin,family)
+           VALUES($1,'stale-reviewer','review_delivery_sync_event','review_delivery_batch',
+                  $2,$3,'system','review_delivery')"#,
     )
     .bind(artifact.company_id)
-    .bind(batch)
-    .bind(stale_sync_claim)
-    .bind(finding_outcome_id)
-    .bind(preview.connector.connector_id)
-    .bind(preview.connector.account_id)
-    .bind(&preview.connector.provider)
-    .bind(&preview.connector.config_digest)
-    .bind(&receipt.remote_id)
+    .bind(batch.to_string())
+    .bind(SqlxJson(json!({
+        "schema": "company-os.review-delivery-sync-event/v1",
+        "delivery_batch_id": batch,
+        "sync_claim_id": stale_sync_claim,
+        "sync_claim_generation": 1,
+        "finding_outcome_id": finding_outcome_id,
+        "connector_id": preview.connector.connector_id,
+        "account_id": preview.connector.account_id,
+        "provider": preview.connector.provider,
+        "connector_config_digest": preview.connector.config_digest,
+        "remote_id": receipt.remote_id,
+        "acknowledged": true,
+        "resolved": false,
+        "resolution_ref": "stale",
+        "synchronized_by": "stale-reviewer",
+    })))
     .execute(&pool)
     .await
     .unwrap_err();
@@ -960,6 +968,36 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     .unwrap();
     assert!(resolution.acknowledged);
     assert!(!resolution.resolved);
+    // The sync event is a governed ledger row and the old relation projects it.
+    let sync_ledger: (String, String, String, SqlxJson<Value>) = sqlx::query_as(
+        "SELECT family,actor,subject_id,payload FROM governance_events_stored \
+         WHERE company_id=$1 AND action='review_delivery_sync_event'",
+    )
+    .bind(artifact.company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(sync_ledger.0, "review_delivery");
+    assert_eq!(sync_ledger.1, "reviewer");
+    assert_eq!(sync_ledger.2, batch.to_string());
+    assert_eq!(
+        sync_ledger.3 .0["finding_outcome_id"],
+        json!(finding_outcome_id)
+    );
+    assert_eq!(sync_ledger.3 .0["sync_claim_generation"], json!(live_sync_claim.1));
+    let projected_sync: (Uuid, i64, bool, bool, String) = sqlx::query_as(
+        "SELECT finding_outcome_id,sync_claim_generation,acknowledged,resolved,synchronized_by \
+         FROM company_review_delivery_sync_events WHERE company_id=$1 AND delivery_batch_id=$2",
+    )
+    .bind(artifact.company_id)
+    .bind(batch)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        projected_sync,
+        (finding_outcome_id, live_sync_claim.1, true, false, "reviewer".to_string())
+    );
     let task_count_after_sync: i64 =
         sqlx::query_scalar("SELECT count(*) FROM tasks WHERE company_id=$1")
             .bind(artifact.company_id)

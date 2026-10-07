@@ -1027,6 +1027,11 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   // Enterprise-context mutation routes share one helper that opens the transaction, takes the
   // canonical company lock, and revalidates before handing that transaction back to the handler.
   ['begin_mutation', ['src/company_os/enterprise_context.rs']],
+  // Living world: one helper per lane opens the tenant transaction, takes the canonical
+  // company lock and revalidates (SCOPE_TOOLS for proposals and calls, the human-approval
+  // lane for decisions, rollbacks and retirements) before handing it back to the handler.
+  ['tools_mutation_tx', ['src/company_os/world_http.rs']],
+  ['human_decision_tx', ['src/company_os/world_http.rs']],
   ['admit_apply_proposal', ['src/company_os/self_improvement.rs']],
   ['admit_call_tool', ['src/company_os/tool_catalog.rs']],
   ['admit_manual_trigger_delivery', ['src/company_os/trigger_delivery.rs']],

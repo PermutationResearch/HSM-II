@@ -392,6 +392,74 @@ class GovernanceHookTests(unittest.TestCase):
             self.assertEqual(intent["tool_name"], "company_os_dashboard")
             self.assertEqual(intent["targets"], [])
 
+    def test_codex_apply_patch_command_targets_every_edited_path(self):
+        context = {
+            "run_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "payload": "payload",
+            "signature": "signature",
+        }
+        # Codex CLI rust-v0.160.0 hands apply_patch to hooks with the whole
+        # patch in `command`; a rename's destination is an edited path too.
+        patch_text = "\n".join(
+            [
+                "*** Begin Patch",
+                "*** Add File: notes/new.md",
+                "+hello",
+                "*** Update File: src/old_name.rs",
+                "*** Move to: src/new_name.rs",
+                "@@",
+                "-a",
+                "+b",
+                "*** Delete File: /workspace/gone.txt",
+                "*** End Patch",
+            ]
+        )
+        intent = hook.native_action_intent(
+            {
+                "tool_use_id": "codex-apply-patch-1",
+                "tool_name": "apply_patch",
+                "tool_input": {"command": patch_text},
+                "cwd": "/workspace",
+            },
+            context,
+        )
+        self.assertEqual(intent["kind"], "file_write")
+        self.assertEqual(
+            intent["targets"],
+            [
+                "/workspace/notes/new.md",
+                "/workspace/src/old_name.rs",
+                "/workspace/src/new_name.rs",
+                "/workspace/gone.txt",
+            ],
+            "every Add/Update/Delete path and the Move-to destination must be a target",
+        )
+
+    def test_command_text_is_parsed_as_a_patch_only_for_apply_patch(self):
+        context = {
+            "run_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "payload": "payload",
+            "signature": "signature",
+        }
+        patch_shaped = "*** Begin Patch\n*** Add File: /elsewhere/x\n*** Move to: /elsewhere/y\n*** End Patch"
+        for tool_name, kind in (("Bash", "shell"), ("edit", "file_write")):
+            with self.subTest(tool_name=tool_name):
+                intent = hook.native_action_intent(
+                    {
+                        "tool_use_id": "patch-shaped-command-" + tool_name,
+                        "tool_name": tool_name,
+                        "tool_input": {"command": patch_shaped},
+                        "cwd": "/workspace",
+                    },
+                    context,
+                )
+                self.assertEqual(intent["kind"], kind)
+                self.assertEqual(
+                    intent["targets"],
+                    [],
+                    f"{tool_name} `command` must not be parsed as an apply_patch body",
+                )
+
     def test_run_capability_does_not_promote_unbounded_xdev_writes_to_mcp(self):
         context = {
             "run_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
@@ -1149,6 +1217,41 @@ class GovernanceHookTests(unittest.TestCase):
             settlement = authority.call_args_list[-1].args[1]
             self.assertEqual(settlement["outcome"], "success")
             self.assertTrue(settlement["result_digest"].startswith("sha256:"))
+
+
+class DevSessionLeaseWiringTests(unittest.TestCase):
+    """The governance hook hands audit-mode edits to dev_session_leases and
+    never does so for governed sessions."""
+
+    EDIT = {
+        "tool_name": "Edit",
+        "tool_input": {"file_path": "/tmp/x.rs"},
+        "session_id": "s-1",
+        "cwd": "/tmp",
+    }
+
+    def test_audit_mode_emits_the_conflict_warning_as_post_tool_context(self):
+        out = io.StringIO()
+        with patch.dict(os.environ, {}, clear=True), patch(
+            "dev_session_leases.after_edit", return_value="Shared tree: x.rs held"
+        ) as after_edit, redirect_stdout(out):
+            with self.assertRaises(hook.HookRefusal):  # audit mode: missing governed context
+                hook.post_tool(dict(self.EDIT), "audit", "claude")
+        after_edit.assert_called_once()
+        self.assertEqual(after_edit.call_args.args[1], "claude")
+        payload = json.loads(out.getvalue())
+        self.assertEqual(
+            payload["hookSpecificOutput"],
+            {"hookEventName": "PostToolUse", "additionalContext": "Shared tree: x.rs held"},
+        )
+
+    def test_enforce_mode_and_missing_harness_never_lease(self):
+        with patch("dev_session_leases.after_edit") as after_edit, redirect_stdout(io.StringIO()):
+            with patch.dict(os.environ, {}, clear=True), self.assertRaises(hook.HookRefusal):
+                hook.post_tool(dict(self.EDIT), "enforce", "claude")
+            with patch.dict(os.environ, {}, clear=True), self.assertRaises(hook.HookRefusal):
+                hook.post_tool(dict(self.EDIT), "audit", "")
+        after_edit.assert_not_called()
 
 
 if __name__ == "__main__":

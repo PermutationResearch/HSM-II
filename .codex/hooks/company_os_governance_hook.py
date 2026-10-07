@@ -253,7 +253,13 @@ def _absolute_target(value: str, cwd: str) -> str:
     return str(path.resolve(strict=False))
 
 
-def _targets(tool_input: dict[str, Any], cwd: str) -> list[str]:
+# apply_patch file headers, including a rename's `*** Move to:` destination.
+PATCH_TARGET_RE = re.compile(
+    r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$", re.MULTILINE
+)
+
+
+def _targets(tool_name: str, tool_input: dict[str, Any], cwd: str) -> list[str]:
     values: list[str] = []
     for key in ("path", "file_path", "filepath", "directory", "cwd"):
         value = tool_input.get(key)
@@ -266,10 +272,16 @@ def _targets(tool_input: dict[str, Any], cwd: str) -> list[str]:
             for value in paths[:64]
             if isinstance(value, str) and value.strip()
         )
-    patch_text = tool_input.get("patch") or tool_input.get("patch_text")
-    if isinstance(patch_text, str):
-        for match in re.finditer(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", patch_text, re.MULTILINE):
-            values.append(_absolute_target(match.group(1).strip(), cwd))
+    patch_keys = ["patch", "patch_text"]
+    if tool_name == "apply_patch":
+        # Codex CLI (rust-v0.160.0) sends the patch body as `command`. Shell
+        # tools use `command` too, so only apply_patch parses it as a patch.
+        patch_keys.insert(0, "command")
+    for key in patch_keys:
+        patch_text = tool_input.get(key)
+        if isinstance(patch_text, str):
+            for match in PATCH_TARGET_RE.finditer(patch_text):
+                values.append(_absolute_target(match.group(1).strip(), cwd))
     return list(dict.fromkeys(values))[:64]
 
 
@@ -513,10 +525,10 @@ def native_action_intent(data: dict[str, Any], context: dict[str, Any]) -> dict[
             kind = "shell"
     elif lower in {"read", "grep", "glob", "find", "ls", "lsp", "search_files"}:
         kind = "file_read"
-        targets = _targets(tool_input, cwd) or [cwd]
+        targets = _targets(lower, tool_input, cwd) or [cwd]
     elif lower in {"edit", "write", "multiedit", "apply_patch", "notebookedit", "notebook"}:
         kind = "file_write"
-        targets = _targets(tool_input, cwd)
+        targets = _targets(lower, tool_input, cwd)
     elif lower in {"bash", "shell", "exec_command", "python"}:
         kind = "shell"
         value = tool_input.get("command", tool_input.get("cmd"))
@@ -1325,13 +1337,41 @@ def pre_tool(data: dict[str, Any], mode: str) -> int:
     return 0
 
 
-def post_tool(data: dict[str, Any], mode: str) -> int:
+def dev_session_lease_warning(data: dict[str, Any], harness: str) -> None:
+    """Audit-mode only: lease the files an interactive session just edited and
+    show the model any shared-tree conflict (docs/company-os/DEV_SESSION_FILE_LEASES.md).
+    Fails open: an import or runtime failure changes nothing about the hook."""
+    if not harness:
+        return
+    try:
+        import dev_session_leases
+    except Exception:  # noqa: BLE001 - optional, fail open
+        return
+    warning = dev_session_leases.after_edit(data, harness)
+    if warning:
+        print(dev_session_leases.post_tool_output(warning))
+
+
+def session_end(harness: str) -> int:
+    try:
+        data = read_hook_input()
+        import dev_session_leases
+
+        dev_session_leases.session_end(data, harness)
+    except Exception:  # noqa: BLE001 - teardown must never fail a session
+        pass
+    return 0
+
+
+def post_tool(data: dict[str, Any], mode: str, harness: str = "") -> int:
     if mode == "off":
         return 0
     tool_name = data.get("tool_name")
     tool_input = data.get("tool_input")
     if not isinstance(tool_name, str) or not isinstance(tool_input, dict):
         raise HookRefusal("tool_name and tool_input are required")
+    if mode == "audit":
+        dev_session_lease_warning(data, harness)
     effect = classify(tool_name, tool_input)
     if not effect.authority_required and not _truthy(os.environ.get("HSM_COMPANY_OS_RECEIPT_ALL_TOOLS")):
         return 0
@@ -1394,9 +1434,18 @@ def post_tool(data: dict[str, Any], mode: str) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("phase", choices=("pre", "post"))
+    parser.add_argument("phase", choices=("pre", "post", "session-end"))
     parser.add_argument("--protocol", choices=("hook", "json"), default="hook")
+    parser.add_argument(
+        "--harness",
+        choices=("claude", "codex"),
+        default=None,
+        help="which harness runs this hook; enables dev-session file leases in audit mode",
+    )
     args = parser.parse_args()
+    harness = args.harness or ""
+    if args.phase == "session-end":
+        return session_end(harness)
     mode = hook_mode()
     try:
         data = read_hook_input()
@@ -1421,7 +1470,7 @@ def main() -> int:
                     )
                 return deny(reason)
             return 0
-        return pre_tool(data, mode) if args.phase == "pre" else post_tool(data, mode)
+        return pre_tool(data, mode) if args.phase == "pre" else post_tool(data, mode, harness)
     except HookRefusal as exc:
         if mode == "audit":
             audit_warning(str(exc))

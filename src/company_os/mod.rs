@@ -98,6 +98,8 @@ mod session_projection;
 pub(crate) mod setup_readiness;
 pub mod skill_library;
 mod surfaces;
+// Living world: prompt-built definitions, checks, decisions and calls (family `living-world`).
+mod world_http;
 // The single authority for run-status terminality. Every Rust and SQL site that
 // decides whether a status stamps `finished_at` derives from `RunStatus::is_finished`
 // (bead `hsm-run-lifecycle-terminality-authority-u2q.1`).
@@ -152,6 +154,7 @@ pub(crate) mod decision_evidence;
 mod decision_outcomes_http;
 pub mod desktop_control;
 pub mod detached_work;
+mod dev_session_leases;
 mod diagnostics_store;
 pub mod dialogue_api;
 pub mod dialogue_continuation;
@@ -272,6 +275,7 @@ pub(crate) mod observed_si_cycle;
 pub mod onboarding_contracts;
 mod outcome_quality;
 pub(crate) mod pack_registry;
+mod policy_rules;
 pub(crate) mod process_instances;
 pub mod workspace_effect;
 /// Provider-neutral pack discovery and governed context compilation.

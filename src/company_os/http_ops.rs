@@ -293,7 +293,13 @@ pub(crate) async fn require_company_member_read_principal(
         .execute(&mut *tx)
         .await
         .map_err(|error| db_err("company member read tenant context", error))?;
-    let actor = require_company_read_principal_kind_tx(&mut tx, company_id, headers, true).await?;
+    let actor = require_company_read_principal_kind_tx(
+        &mut tx,
+        company_id,
+        headers,
+        HumanRead::AnyDeviceAuthorized,
+    )
+    .await?;
     tx.commit()
         .await
         .map_err(|error| db_err("company member read admission commit", error))?;
@@ -314,7 +320,7 @@ pub(crate) async fn require_company_read_principal_tx(
     company_id: Uuid,
     headers: &HeaderMap,
 ) -> Result<String, (StatusCode, Json<Value>)> {
-    require_company_read_principal_kind_tx(tx, company_id, headers, false).await
+    require_company_read_principal_kind_tx(tx, company_id, headers, HumanRead::Refused).await
 }
 
 /// Authenticate the narrow first-run Desktop projection.
@@ -330,7 +336,8 @@ pub(crate) async fn require_company_desktop_read_principal_tx(
     company_id: Uuid,
     headers: &HeaderMap,
 ) -> Result<String, (StatusCode, Json<Value>)> {
-    require_company_read_principal_kind_tx(tx, company_id, headers, true).await
+    require_company_read_principal_kind_tx(tx, company_id, headers, HumanRead::AnyDeviceAuthorized)
+        .await
 }
 
 /// Surface documents are explicitly shared with device-authorized humans.
@@ -340,26 +347,45 @@ pub(crate) async fn require_company_surface_read_principal_tx(
     company_id: Uuid,
     headers: &HeaderMap,
 ) -> Result<String, (StatusCode, Json<Value>)> {
-    require_company_read_principal_kind_tx(tx, company_id, headers, true).await
+    require_company_read_principal_kind_tx(tx, company_id, headers, HumanRead::AnyDeviceAuthorized)
+        .await
 }
 
-/// The Console CRM is shared with device-authorized humans, like customers and
-/// customer requests: deal records and the order, invoice and ticket activity
-/// lists. Only those reads use this helper; the generic sensitive-read
-/// boundary remains agent-only.
+/// The Console CRM is shared with the company's owners and admins signed in on
+/// an authorized device: deal records and the order, invoice and ticket
+/// activity lists. Members and viewers are refused, and only those reads use
+/// this helper; the generic sensitive-read boundary remains agent-only.
 pub(crate) async fn require_company_crm_read_principal_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     headers: &HeaderMap,
 ) -> Result<String, (StatusCode, Json<Value>)> {
-    require_company_read_principal_kind_tx(tx, company_id, headers, true).await
+    require_company_read_principal_kind_tx(tx, company_id, headers, HumanRead::OwnerOrAdmin).await
+}
+
+/// Which device-authorized human memberships a read admits besides company agents.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HumanRead {
+    Refused,
+    AnyDeviceAuthorized,
+    OwnerOrAdmin,
+}
+
+impl HumanRead {
+    fn as_sql(self) -> &'static str {
+        match self {
+            Self::Refused => "refused",
+            Self::AnyDeviceAuthorized => "any",
+            Self::OwnerOrAdmin => "owner_or_admin",
+        }
+    }
 }
 
 async fn require_company_read_principal_kind_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     headers: &HeaderMap,
-    allow_human_membership: bool,
+    human_read: HumanRead,
 ) -> Result<String, (StatusCode, Json<Value>)> {
     let token = headers
         .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
@@ -394,21 +420,32 @@ async fn require_company_read_principal_kind_tx(
                   AND candidate.status='active'
                   AND (
                       candidate.principal_kind='company_agent'
-                      OR ($3::boolean AND candidate.principal_kind='human_membership')
+                      OR ($3='any' AND candidate.principal_kind='human_membership')
+                      OR ($3='owner_or_admin' AND candidate.principal_kind='human_membership'
+                          AND EXISTS(
+                              SELECT 1 FROM company_human_memberships membership
+                               WHERE membership.company_id=candidate.company_id
+                                 AND membership.id=candidate.principal_id
+                                 AND membership.status='active'
+                                 AND membership.role IN ('owner','admin')))
                   )
            )"#,
     )
     .bind(company_id)
     .bind(token_id)
-    .bind(allow_human_membership)
+    .bind(human_read.as_sql())
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| db_err("company read principal kind", error))?;
     if !principal_allowed {
-        let error = if allow_human_membership {
-            "an active company-agent or device-authorized human principal is required for this desktop read"
-        } else {
-            "an active company-agent principal is required for this read"
+        let error = match human_read {
+            HumanRead::Refused => "an active company-agent principal is required for this read",
+            HumanRead::AnyDeviceAuthorized => {
+                "an active company-agent or device-authorized human principal is required for this desktop read"
+            }
+            HumanRead::OwnerOrAdmin => {
+                "an active company-agent principal or a device-authorized owner or admin is required for this read"
+            }
         };
         return Err((StatusCode::FORBIDDEN, Json(json!({"error":error}))));
     }
@@ -780,19 +817,55 @@ fn mutation_path_is_membership_self_service(path: &str) -> bool {
     path.contains("/human-access/") || path.starts_with("/api/company/cli-auth/")
 }
 
-/// True when the token authenticates a human membership whose role is viewer.
-async fn principal_token_is_viewer_tx(
+/// The membership role behind a `human_membership` token; `None` for an agent
+/// or binding token.
+async fn principal_token_human_role_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     principal_token_id: Uuid,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT membership.role FROM company_principal_tokens token
+             JOIN company_human_memberships membership
+               ON membership.company_id=token.company_id AND membership.id=token.principal_id
+            WHERE token.id=$1 AND token.principal_kind='human_membership'"#,
+    )
+    .bind(principal_token_id)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+/// Root authority that needs no delegation: an active owner/admin agent with
+/// no model adapter named `actor`, or the active owner/admin human membership
+/// behind the authenticated token `principal_token_id`.
+///
+/// Authority principals are humans, never model-backed agents. A row wired to
+/// a model adapter (`adapter_type IS NOT NULL`) carries no owner/admin
+/// authority whatever its `role` says (review finding AG-3). A person signed
+/// in on the Console holds a `human_membership` token whose actor is
+/// `human-membership:<id>`; no agent row carries that name, so the membership
+/// role is read through the token instead.
+pub(crate) async fn principal_holds_owner_authority_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    principal_token_id: Uuid,
+    actor: &str,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         r#"SELECT EXISTS(
-             SELECT 1 FROM company_principal_tokens token
-               JOIN company_human_memberships membership
-                 ON membership.company_id=token.company_id AND membership.id=token.principal_id
-              WHERE token.id=$1 AND token.principal_kind='human_membership'
-                AND membership.role='viewer')"#,
+                  SELECT 1 FROM company_agents
+                   WHERE company_id=$1 AND name=$2 AND status='active'
+                     AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)
+               OR EXISTS(
+                  SELECT 1 FROM company_principal_tokens token
+                    JOIN company_human_memberships membership
+                      ON membership.company_id=token.company_id
+                     AND membership.id=token.principal_id
+                   WHERE token.company_id=$1 AND token.id=$3
+                     AND token.principal_kind='human_membership' AND token.principal=$2
+                     AND membership.status='active' AND membership.role IN ('owner','admin'))"#,
     )
+    .bind(company_id)
+    .bind(actor)
     .bind(principal_token_id)
     .fetch_one(&mut **tx)
     .await
@@ -967,6 +1040,10 @@ const HUMAN_APPROVAL_ROUTES: &[&str] = &[
     "api/company/companies/*/runtime-policy/deltas/*/activate",
     "api/company/companies/*/context-map-proposals/*/verify",
     "api/company/companies/*/extensions/effects/approval/finish",
+    // Living world: accepting a definition, moving a head back, retiring one.
+    "api/company/companies/*/world/definitions/*/decision",
+    "api/company/companies/*/world/heads/*/rollback",
+    "api/company/companies/*/world/heads/*/retire",
 ];
 
 /// Decisions an active `member` may take. Tool and native-action approvals
@@ -1011,6 +1088,9 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // First: an external_ref is caller-chosen text and must never select
     // another route family's scope (e.g. a ref containing "tool-call-approvals").
     MutationScopeRule::contains("/external-records/", SCOPE_TASKS),
+    // Living-world definition names are caller-chosen path text (`/world/heads/<name>/…`),
+    // so the world family claims its scope before any name-like rule below can match.
+    MutationScopeRule::contains("/world/", SCOPE_TOOLS),
     MutationScopeRule::contains("/process-definitions", SCOPE_TASKS),
     MutationScopeRule::contains("/process-instances", SCOPE_TASKS),
     MutationScopeRule::exact("/api/company/telemetry/v1/ingest", SCOPE_ANY),
@@ -1288,6 +1368,18 @@ fn mutation_scope(path: &str) -> &'static str {
 /// DML or durable external-effect claim in that same transaction. Anything not listed keeps the
 /// guard and its existing behaviour.
 const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
+    // Living world: proposals and calls revalidate SCOPE_TOOLS, and decisions, rollbacks and
+    // retirements revalidate the human-approval lane, each under the company authority lock
+    // with its version/head/state DML, ledger event and receipt in the same transaction.
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/definitions"),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/world/definitions/*/decision",
+    ),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/heads/*/rollback"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/heads/*/retire"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/calls"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/requests"),
     // Surface publication revalidates SCOPE_TASKS with its revision/event DML
     // under the same company authority lock.
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/surfaces"),
@@ -2743,11 +2835,10 @@ async fn admit_company_mutation_guard(
     // Enforced here, once, rather than by each resolver remembering to leave
     // `viewer` out of its role list. Membership self-service (invitations,
     // devices, CLI sessions) keeps its own role checks.
-    if !mutation_path_is_membership_self_service(path)
-        && principal_token_is_viewer_tx(&mut tx, principal_token_id)
-            .await
-            .map_err(|error| db_err("mutation admission", error))?
-    {
+    let human_role = principal_token_human_role_tx(&mut tx, principal_token_id)
+        .await
+        .map_err(|error| db_err("mutation admission", error))?;
+    if !mutation_path_is_membership_self_service(path) && human_role.as_deref() == Some("viewer") {
         return Err((
             StatusCode::FORBIDDEN,
             Json(json!({
@@ -2807,6 +2898,36 @@ async fn admit_company_mutation_guard(
             tx,
         )));
     }
+    // A person changes company state from the Console as an owner or admin.
+    // Members are refused here rather than left to the delegation gate below:
+    // delegations name agents, and a member's Console session must not become
+    // an unscoped bearer when a company turns enforcement off.
+    if let Some(role) = human_role.as_deref() {
+        if !mutation_path_is_membership_self_service(path)
+            && !super::agent_oversight::role_is_owner_or_admin(role)
+        {
+            let refusal = (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "an owner or admin membership is required to change company state",
+                    "code": "human_owner_or_admin_required",
+                })),
+            );
+            drop(tx);
+            super::http_worker::record_governance_refusal(
+                state,
+                company_id,
+                &actor,
+                "company_mutation_refused",
+                "http_route",
+                path.to_string(),
+                refusal.0,
+                &refusal.1 .0,
+            )
+            .await;
+            return Err(refusal);
+        }
+    }
     let governance = super::work_package_governance::governance_context_preflight_tx(
         &mut tx,
         company_id,
@@ -2820,20 +2941,10 @@ async fn admit_company_mutation_guard(
     )
     .await
     .map_err(|error| db_err("mutation admission", error))?;
-    // Authority principals are humans, never model-backed agents. A row wired
-    // to a model adapter (`adapter_type IS NOT NULL`) carries no owner/admin
-    // authority whatever its `role` says (review finding AG-3). On the
-    // operating database every owner row has a NULL adapter and every
-    // model-backed agent has one, so this is the human/agent distinction the
-    // schema already records.
-    let is_owner_or_admin: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
-    )
-    .bind(company_id)
-    .bind(&actor)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| db_err("mutation admission", error))?;
+    let is_owner_or_admin =
+        principal_holds_owner_authority_tx(&mut tx, company_id, principal_token_id, &actor)
+            .await
+            .map_err(|error| db_err("mutation admission", error))?;
     let delegated = governance
         .pointer("/delegation/mode")
         .and_then(Value::as_str)
@@ -8776,6 +8887,32 @@ mod centralized_mutation_admission_tests {
         assert!(specialized_or_bootstrap_mutation(
             "/api/company/telemetry/v1/ingest"
         ));
+    }
+
+    #[test]
+    fn living_world_routes_use_tools_scope_and_the_human_lane_for_decisions() {
+        let base = "/api/company/companies/11111111-1111-1111-1111-111111111111/world";
+        for route in ["definitions", "calls", "requests"] {
+            let path = format!("{base}/{route}");
+            assert_eq!(mutation_scope(&path), SCOPE_TOOLS, "{path}");
+            assert!(handler_owns_admission("POST", &path), "{path}");
+            assert!(!human_approval_mutation_path(&path), "{path}");
+        }
+        let decision =
+            format!("{base}/definitions/22222222-2222-4222-8222-222222222222/decision");
+        // A definition name is caller-chosen; `tasks` must not select the tasks scope.
+        let rollback = format!("{base}/heads/tasks/rollback");
+        let retire = format!("{base}/heads/tool-call-approvals/retire");
+        for path in [&decision, &rollback, &retire] {
+            assert_eq!(mutation_scope(path), HUMAN_APPROVAL_SCOPE, "{path}");
+            assert!(handler_owns_admission("POST", path), "{path}");
+            assert!(!member_may_decide(path), "{path}");
+        }
+        assert_eq!(
+            mutation_scope(&format!("{base}/heads/tasks/rename")),
+            SCOPE_TOOLS,
+            "an unknown world route still stays in the world's scope"
+        );
     }
 
     #[test]

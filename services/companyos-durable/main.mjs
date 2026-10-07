@@ -11,6 +11,10 @@
 //   COMPANYOS_STORAGE   explicit sqlite path (default: per-user session store)
 //   COMPANYOS_SESSION   stable session name (default: repository identity)
 //   COMPANYOS_CWD       tool working directory             (default: $PWD)
+//   COMPANYOS_WORLD_SYNC=1  copy recent Company OS living-world events into the memory
+//                       before each run; needs HSM_COMPANY_ID, HSM_PRINCIPAL_TOKEN and
+//                       HSM_COMPANY_API_BEARER_TOKEN (HSM_COMPANY_API_BASE defaults to
+//                       http://127.0.0.1:3847). Read-only; /world lists accepted definitions.
 //
 //   node main.mjs            # chat loop
 //   echo "fix the test" | node main.mjs   # one-shot from stdin
@@ -28,6 +32,7 @@ import { importSessionStorage, resolveSessionStorage } from "./storage.mjs";
 import { openChatSession } from "./session.mjs";
 import { Memory } from "./memory.mjs";
 import { createMemoryLink, MEMORY_SETTINGS } from "./memory-extension.mjs";
+import { worldCommand, worldFromEnv } from "./world.mjs";
 
 const ctx = BACKGROUND_CONTEXT;
 
@@ -83,7 +88,8 @@ async function runChat(config) {
   }, ctx);
   const { harness, root, memory } = session;
   try {
-    const link = createMemoryLink({ memory, harness, conversation: root });
+    const { settings: world, sync: worldSync } = worldFromEnv({ memory });
+    const link = createMemoryLink({ memory, harness, conversation: root, beforeView: worldSync });
     registry.install(link.extension); // before resume(): interrupted runs also start from the view
     if (!(await harness.inspect(ctx)).tasks.length) await link.project(ctx);
 
@@ -95,6 +101,7 @@ async function runChat(config) {
     console.log(`  storage      ${storagePath}`);
     console.log(`  memory       ${config.memoryPath}`);
     console.log(`               ${memoryStatus()} · compressor ${providerName}/${compactModel}`);
+    if (worldSync) console.log(`  world sync   on (${world.config.apiBase}, company ${world.config.companyId})`);
     console.log(`  session      ${sessionId}  (COMPANYOS_SESSION to reopen elsewhere)`);
     const effectiveAgent = await root.agent(ctx);
     console.log(`  model        ${effectiveAgent.model.provider}/${effectiveAgent.model.modelId}`);
@@ -152,11 +159,12 @@ async function runChat(config) {
         if (t === "") continue;
         if (t === "/exit" || t === "/quit") break;
         if (t === "/help") {
-          console.log("/exit  quit · /memory  memory status · /view  what the agent sees · /help  this · anything else goes to the agent");
+          console.log("/exit  quit · /memory  memory status · /view  what the agent sees · /world  accepted living-world definitions (read-only) · /help  this · anything else goes to the agent");
           continue;
         }
         if (t === "/memory") { console.log(memoryStatus()); continue; }
         if (t === "/view") { console.log(memory.render()); continue; }
+        if (t === "/world") { console.log(await worldCommand({ settings: world })); continue; }
         const settled = await submit(t);
         if (settled.status === "done") process.stdout.write("\n" + (text.trim() || "(no text answer)") + "\n");
         else process.stdout.write("\n(unanswered: " + settled.reason + ")\n");

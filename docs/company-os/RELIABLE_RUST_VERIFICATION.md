@@ -23,6 +23,13 @@ bash scripts/cargo-reliable.sh test --test <integration-target> -- --nocapture
 cargo fmt --all -- --check
 ```
 
+A filtered `test` run that executes no tests exits 66: libtest reports
+`0 passed; 0 failed` as success, so a mistyped filter would otherwise read as a
+green check. Ignored-only selections count as empty. Set
+`HSM_CARGO_ALLOW_ZERO_TESTS=1` only when an empty selection is intended. Runs
+with no libtest summary at all (`--no-run`, `-- --list`, custom harnesses) are
+not affected.
+
 Focused verification is appropriate while iterating. Broaden it when the
 change crosses package boundaries, changes shared contracts, or is entering a
 release gate. Do not rerun an already-green expensive gate when no relevant

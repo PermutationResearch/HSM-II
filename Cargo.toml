@@ -19,6 +19,7 @@ members = [
     "crates/company-os-run-capability",
     "crates/company-os-remote-exec",
     "crates/company-os-decision-engine",
+    "crates/company-os-world",
     "crates/companyos-device",
     "crates/companyos-ida-broker",
     "external_integrations/hermes/hermes-bridge",
@@ -49,6 +50,18 @@ members = [
 exclude = ["third_party", "crates/hsm-asupersync-runtime-adapter"]
 resolver = "2"
 
+# Unsafe-code policy (docs/UNSAFE_CODE.md). Members opt in with
+# `[lints] workspace = true`; a crate that needs unsafe declares it with
+# `#![cfg_attr(unix, expect(unsafe_code, reason = "..."))]` and documents every block.
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+missing_safety_doc = "deny"
+
 [dependencies]
 # Company OS product layers sit above the reusable agent runtime. The root
 # crate remains the composition and compatibility surface during Gate 5.
@@ -59,6 +72,7 @@ company-os-core = { path = "crates/company-os-core" }
 company-os-command-runner = { path = "crates/company-os-command-runner" }
 company-os-run-capability = { path = "crates/company-os-run-capability" }
 company-os-decision-engine = { path = "crates/company-os-decision-engine" }
+company-os-world = { path = "crates/company-os-world" }
 # Hermes Bridge - real tool execution via Hermes Agent
 hermes-bridge = { path = "external_integrations/hermes/hermes-bridge" }
 # Shared request/response types for Company OS HTTP endpoints — the single source
@@ -217,6 +231,7 @@ full = [
     "external-adapters",
     "fleet-telemetry",
     "flywheel",
+    "living-world",
     "openapi-connectors",
     "passkeys",
     "radars",
@@ -240,6 +255,7 @@ execution-lanes = []
 external-adapters = []
 fleet-telemetry = []
 flywheel = []
+living-world = []
 openapi-connectors = []
 passkeys = []
 radars = []

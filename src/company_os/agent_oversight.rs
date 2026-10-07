@@ -170,8 +170,10 @@ impl Suspension {
     }
 }
 
-/// True when the company has an active human owner (agent row or membership).
-/// One SQL definition, shared with `company_agent_role_set`.
+/// True when the company has a reachable human owner: an owner membership
+/// whose identity can authenticate through an active, authorized device, or
+/// the adapter-less owner-agent bootstrap exception. One SQL definition
+/// (migration 20261006011000), shared with `company_agent_role_set`.
 pub(crate) async fn company_has_active_human_owner_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,

@@ -98,6 +98,7 @@ pub mod git_tools;
 pub mod schema_catalog_tools;
 pub mod system_tools;
 pub mod text_tools;
+pub mod world_tools;
 
 pub use coding_primitives_tools::{
     CompanyUriResolveTool, DapBridgeRequestTool, EditPreviewCreateTool, EditResolveApplyTool,
@@ -108,6 +109,10 @@ pub use company_validation_tools::{
     CompanyValidationFailTool, CompanyValidationHeartbeatTool,
 };
 pub use company_web_extract::CompanyWebExtractTool;
+pub use world_tools::{
+    CompanyWorldCallTool, CompanyWorldHistoryTool, CompanyWorldInspectTool, CompanyWorldProposeTool,
+    CompanyWorldRepairTool,
+};
 pub use company_work_package_tools::{
     CompanyContextCanvasBranchTool, CompanyDaemonInstallTool, CompanyDaemonValidateTool,
     CompanyDaemonWakeTool, CompanyHaloTraceReportTool, CompanyWorkflowCompileTool,
@@ -209,7 +214,8 @@ pub use company_os_tools::{
     BaseLayerBrowserSessionTool, CompanyAgentMailAckTool, CompanyAgentMailInboxTool,
     CompanyAgentMailOverdueTool, CompanyAgentMailReadTool, CompanyAgentMailSendTool,
     CompanyAgentRunFeedbackTool, CompanyBeadsInsightTool, CompanyBrowserSnapshotCaptureTool,
-    CompanyCreateTaskTool, CompanyDynamicWorkflowRunTool, CompanyIntegrationDiscoverTool,
+    CompanyChatHistoryZoomTool, CompanyCreateTaskTool, CompanyDynamicWorkflowRunTool,
+    CompanyIntegrationDiscoverTool,
     CompanyIntegrationImportTool, CompanyListTasksTool, CompanyMemoryAppendTool,
     CompanyMemoryConsolidateTool,
     CompanyMemoryIngestFileTool, CompanyMemoryIngestWebTool, CompanyMemoryListArtifactsTool,
@@ -502,6 +508,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_agent_mail_inbox"
         | "company_agent_mail_read"
         | "company_agent_mail_overdue"
+        | "company_chat_history_zoom"
         | "company_tool_discover"
         | "company_tool_describe"
         | "company_schema_catalog"
@@ -510,6 +517,8 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_sql_query"
         | "company_schema_evolution"
         | "company_validation_claims_list"
+        | "company_world_inspect"
+        | "company_world_history"
         // Compute-only: returns a DecisionProof with proposed, unexecuted actions.
         | "company_decision_solve" => "read_only",
         "env" => {
@@ -640,6 +649,11 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_validation_heartbeat"
         | "company_validation_complete"
         | "company_validation_fail"
+        // Living world: a proposal and a repair record a version row; a call may
+        // write world state. Accepting a definition is a human-only route.
+        | "company_world_propose"
+        | "company_world_repair"
+        | "company_world_call"
         // Parks the caller's OWN run on a sensor predicate. It writes
         // agent_runs.status and a run_wait_conditions row, so it is a database
         // mutation; the route it posts to resolves the acting agent from the
@@ -702,6 +716,7 @@ fn canonical_tool_permissions(tool_name: &str, effect: &str) -> Vec<&'static str
             | "company_agent_mail_inbox"
             | "company_agent_mail_read"
             | "company_agent_mail_overdue"
+            | "company_chat_history_zoom"
             | "company_tool_discover"
             | "company_tool_describe"
             | "company_schema_catalog"
@@ -1168,6 +1183,9 @@ mod descriptor_tests {
             "company_snapshot_session_run",
             "company_agent_mail_send",
             "company_agent_mail_ack",
+            "company_world_propose",
+            "company_world_repair",
+            "company_world_call",
         ] {
             assert_eq!(
                 ToolAnnotations::for_tool(name, &json!({}))
@@ -1185,11 +1203,14 @@ mod descriptor_tests {
             "company_agent_mail_inbox",
             "company_agent_mail_read",
             "company_agent_mail_overdue",
+            "company_chat_history_zoom",
             "company_persona_sidecar_status",
             "company_tool_discover",
             "company_tool_describe",
             "company_schema_search",
             "company_sql_query",
+            "company_world_inspect",
+            "company_world_history",
             "skills_list",
             "skill_md_read",
             "skill_resource_read",
@@ -1463,6 +1484,14 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
         registry.register(Arc::new(CompanyValidationFailTool::new()));
         registry.register(Arc::new(CompanyValidationClaimsListTool::new()));
     }
+    #[cfg(feature = "living-world")]
+    {
+        registry.register(Arc::new(CompanyWorldInspectTool::new()));
+        registry.register(Arc::new(CompanyWorldHistoryTool::new()));
+        registry.register(Arc::new(CompanyWorldProposeTool::new()));
+        registry.register(Arc::new(CompanyWorldRepairTool::new()));
+        registry.register(Arc::new(CompanyWorldCallTool::new()));
+    }
     registry.register(Arc::new(CompanyToolDescribeTool::new()));
     registry.register(Arc::new(CompanyToolCallTool::new()));
     registry.register(Arc::new(CompanyToolsBatchTool::new()));
@@ -1521,6 +1550,7 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(CompanyAgentMailSendTool::new()));
     registry.register(Arc::new(CompanyAgentMailAckTool::new()));
     registry.register(Arc::new(CompanyAgentMailOverdueTool::new()));
+    registry.register(Arc::new(CompanyChatHistoryZoomTool::new()));
     registry.register(Arc::new(WebhookSendTool::new()));
     registry.register(Arc::new(JsonParseTool::new()));
     registry.register(Arc::new(JsonValidateTool::new()));
