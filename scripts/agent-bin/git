@@ -4,7 +4,9 @@
 # the config that controls either. Everything else runs the real git unchanged.
 #
 # This is a speed bump, not a security boundary: an agent that calls another
-# git binary by path or edits .git/config directly gets past it.
+# git binary by path or edits .git/config directly gets past it. It is meant
+# for coding-agent sessions; the Company OS runtime runs `-c core.hooksPath`
+# and `--no-verify` on purpose and must not run behind it.
 # Runbook: docs/NIX_DEV_SHELL.md
 
 refuse() {
