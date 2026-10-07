@@ -86,7 +86,9 @@ for (const source of [content.hero.primaryCta.href, content.try.primaryCta.href]
 for (const match of html.matchAll(/url\('([^']+)'\)/g)) {
   const target = match[1].split(/[?#]/, 1)[0];
   if (/^(?:https?:|data:)/.test(target)) continue;
-  assert(existsSync(resolve(webRoot, target)), `website-ii.html has a missing url() target: ${match[1]}`);
+  // Relative url() in an inline custom property would resolve against home.css, not this page.
+  assert(target.startsWith("/"), `website-ii.html url() must be site-root relative: ${match[1]}`);
+  assert(existsSync(resolve(webRoot, target.slice(1))), `website-ii.html has a missing url() target: ${match[1]}`);
 }
 
 for (const [filename, source] of [["website-ii.html", html], ["index.html", mainHtml]]) {
