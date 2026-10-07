@@ -105,6 +105,13 @@ embedder-dependent.
 
 ## Still open on the bead
 
+> **Historical (as of the 2026-07-20 measurement).** The full-blend head-to-head
+> through the Postgres-scoped write and retrieval path was measured afterwards:
+> see "Full HSM-II blend measurement (2026-07-23)", "Adaptive controller
+> re-measurement (2026-08-04)", and "Router policy v2 (2026-09-06)" below.
+> Context signals, graph centrality, and chunk lineage are still not measured
+> as separate channels.
+
 One component of the HSM-II side — its **fusion primitive** — is now measured
 above. The rest is not: **context signals, graph centrality, chunk lineage and
 the Postgres-scoped retrieval surfaces** are untouched, because reaching them

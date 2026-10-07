@@ -140,9 +140,13 @@ After implementing items 1–5 above, the runbook supports:
   (`governance_events`).
 - **HIPAA** — additional BAA required with cloud KMS provider; PHI handling
   rules need separate per-tenant data keys (item 2 above).
-- **GDPR / right-to-erasure** — full per-tenant data deletion is supported
-  by `DELETE FROM companies WHERE id = $1 CASCADE` once RLS is enforced; the
-  cascade definitions in the schema already drop all per-tenant rows.
+- **GDPR / right-to-erasure** — not supported by these items alone. The
+  company-delete cascade removes per-tenant database rows, but database
+  cascade deletion is not full erasure: derived stores, logs, object storage,
+  provider copies, exports, and backups need their own proven erasure path.
+  See the erasure requirements in
+  [the data lifecycle inventory](company-os-data-lifecycle.md) and
+  [the threat model](company-os-threat-model.md).
 
 The runbook itself is a SOC 2 artifact. Update it whenever any of the above
 changes.

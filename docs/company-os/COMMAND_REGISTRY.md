@@ -19,32 +19,34 @@ Registry v1 recursively discovers files under `scripts/` whose **basename** begi
 - `company_os`
 - `companyos`
 
-This is the reproducible 115-file inventory currently checked into the registry. It intentionally does not guess semantic relatedness from arbitrary path substrings. A new file matching the rule must be registered in the same change.
+The registry currently checks in 193 entries (`inventory.expected_count` in `config/company-os-command-registry.v1.json`). It intentionally does not guess semantic relatedness from arbitrary path substrings. A new file matching the rule must be registered in the same change.
+
+Known drift (2026-10-07): 230 tracked files under `scripts/` match the rule, so 37 matching files (for example `scripts/company-os-chat.mjs` and `scripts/company-os-desktop.sh`) are not yet registered. Treat the counts below as the registered inventory, not the full discovered set.
 
 The current classification is:
 
 | Classification | Count |
 | --- | ---: |
-| Public command | 33 |
+| Public command | 62 |
 | Compatibility wrapper | 10 |
-| Reusable library | 2 |
-| Side-effect adapter | 9 |
-| Contract/verifier test | 43 |
-| Integration/e2e test | 16 |
+| Reusable library | 7 |
+| Side-effect adapter | 10 |
+| Contract/verifier test | 80 |
+| Integration/e2e test | 22 |
 | One-off migration tool | 2 |
 
-The 16 smoke/e2e programs were part of the earlier “operational/helper” count. Registry v1 classifies them by their actual process, network, or database boundary, so the semantic test total is larger than the old filename-only total of 42.
+The smoke/e2e programs (16 in the original 115-file inventory) were part of the earlier “operational/helper” count. Registry v1 classifies them by their actual process, network, or database boundary, so the semantic test total is larger than the old filename-only total of 42.
 
 Every entry belongs to exactly one capability:
 
 | Capability | Count |
 | --- | ---: |
-| Runtime/lifecycle | 25 |
-| Governance/admission | 25 |
-| Ledger/evidence/receipts | 19 |
-| Evaluation/meta-harness | 24 |
-| Integrations/adapters | 14 |
-| Distribution/operations | 8 |
+| Runtime/lifecycle | 34 |
+| Governance/admission | 35 |
+| Ledger/evidence/receipts | 32 |
+| Evaluation/meta-harness | 36 |
+| Integrations/adapters | 20 |
+| Distribution/operations | 36 |
 
 ## Required command contract
 
