@@ -7,15 +7,18 @@ import {
   parseExecutionProfileCookie,
   previewAutoLaneLabel,
   profileAvailability,
+  profileById,
   registryRow,
   resolveAutoExecutionLane,
   resolveExecutionProfileDispatch,
   serializeExecutionProfileCookie,
 } from "../app/lib/execution-profiles.ts";
 
-const harnessUp = [{ id: "claude_harness", available: true }];
-const harnessDown = [{ id: "claude_harness", available: false }];
+// The Rust registry (`list_backends`) no longer lists claude_harness. This row
+// stands in for a stale or hand-crafted registry that still claims it.
+const staleHarnessRow = [{ id: "claude_harness", available: true }];
 const rlmUp = [{ id: "rlm_repl", available: true }];
+const rlmDown = [{ id: "rlm_repl", available: false }];
 
 test("default profile is auto", () => {
   assert.equal(DEFAULT_EXECUTION_PROFILE, "auto");
@@ -31,91 +34,119 @@ test("parseExecutionProfileCookie round-trips profile id", () => {
 });
 
 test("previewAutoLaneLabel follows registry", () => {
-  assert.equal(previewAutoLaneLabel(harnessUp), "Harness /run");
   assert.equal(previewAutoLaneLabel(rlmUp), "RLM REPL");
   assert.equal(previewAutoLaneLabel([]), "Native ReAct");
 });
 
-test("auto picks harness /run when healthy and canonical preferred", () => {
-  const d = resolveAutoExecutionLane({
-    registry: harnessUp,
-    fallbackBackend: "hsm_native_worker",
-    harnessHealthy: true,
-    executorHealthy: false,
-    ralphIterationsFromPower: 0,
-    canonicalRunPreferred: true,
-  });
-  assert.equal(d.resolvedLane, "Harness /run");
-  assert.equal(d.preferHarnessCanonical, true);
+test("previewAutoLaneLabel never previews the retired harness", () => {
+  assert.equal(previewAutoLaneLabel(staleHarnessRow), "Native ReAct");
 });
 
-test("auto falls back to native when harness down", () => {
+test("auto uses native without a warning when native is the preferred runner", () => {
   const d = resolveAutoExecutionLane({
-    registry: harnessDown,
+    registry: [],
     fallbackBackend: "hsm_native_worker",
-    harnessHealthy: false,
     executorHealthy: false,
     ralphIterationsFromPower: 0,
-    canonicalRunPreferred: true,
   });
   assert.equal(d.resolvedLane, "Native ReAct");
-  assert.match(d.blocked ?? "", /Harness offline/i);
+  assert.equal(d.workerBackend, "hsm_native_worker");
+  assert.equal(d.blocked, undefined);
+});
+
+test("auto says RLM was unavailable when it had to fall back to native", () => {
+  const d = resolveAutoExecutionLane({
+    registry: rlmDown,
+    fallbackBackend: "rlm_repl",
+    executorHealthy: false,
+    ralphIterationsFromPower: 0,
+  });
+  assert.equal(d.resolvedLane, "Native ReAct");
+  assert.equal(d.blocked, "RLM REPL unavailable — using native worker");
 });
 
 test("auto uses RLM when executor healthy and fallback is rlm", () => {
   const d = resolveAutoExecutionLane({
-    registry: rlmUp,
+    registry: [],
     fallbackBackend: "rlm_repl",
-    harnessHealthy: false,
     executorHealthy: true,
     ralphIterationsFromPower: 0,
-    canonicalRunPreferred: true,
   });
   assert.equal(d.resolvedLane, "RLM REPL");
   assert.equal(d.workerBackend, "rlm_repl");
+  assert.equal(d.blocked, undefined);
 });
 
-test("claude_lane profile requires harness in registry", () => {
-  const ok = profileAvailability(
-    { id: "claude_lane", requiresBackend: "claude_harness" },
-    harnessUp,
-  );
-  const bad = profileAvailability(
-    { id: "claude_lane", requiresBackend: "claude_harness" },
-    harnessDown,
-  );
-  assert.equal(ok.ok, true);
-  assert.equal(bad.ok, false);
-});
-
-test("resolveExecutionProfileDispatch honors explicit claude_lane", () => {
-  const d = resolveExecutionProfileDispatch({
-    profileId: "claude_lane",
-    tier: "team_lead",
-    registry: harnessUp,
-    fallbackBackend: "hsm_native_worker",
-    harnessHealthy: true,
-    canonicalRunPreferred: true,
+test("auto honors Ralph iterations from power mode", () => {
+  const d = resolveAutoExecutionLane({
+    registry: [],
+    fallbackBackend: "rlm_repl",
+    executorHealthy: true,
+    ralphIterationsFromPower: 9,
   });
-  assert.equal(d.resolvedLane, "Harness /run");
-  assert.equal(d.preferHarnessCanonical, true);
+  assert.equal(d.resolvedLane, "Ralph ×5");
+  assert.equal(d.ralphIterations, 5);
+  assert.equal(d.workerBackend, "hsm_native_worker");
+});
+
+test("a stale claude_harness row cannot route Auto to the retired harness", () => {
+  const d = resolveExecutionProfileDispatch({
+    profileId: "auto",
+    tier: "operator",
+    registry: staleHarnessRow,
+    fallbackBackend: "hsm_native_worker",
+  });
+  assert.equal(d.resolvedLane, "Native ReAct", "Auto must not pick Harness /run");
+  assert.equal(d.workerBackend, "hsm_native_worker");
+});
+
+test("claude_lane stays unavailable even if the registry claims a harness", () => {
+  const avail = profileAvailability(profileById("claude_lane"), staleHarnessRow);
+  assert.equal(avail.ok, false);
+  assert.match(avail.reason ?? "", /legacy harness cannot own Company execution/);
+});
+
+test("a saved claude_lane profile resolves through Auto", () => {
+  for (const registry of [[], staleHarnessRow]) {
+    const d = resolveExecutionProfileDispatch({
+      profileId: "claude_lane",
+      tier: "team_lead",
+      registry,
+      fallbackBackend: "hsm_native_worker",
+    });
+    assert.equal(d.profileId, "auto", `registry=${JSON.stringify(registry)}`);
+    assert.equal(d.resolvedLane, "Native ReAct", `registry=${JSON.stringify(registry)}`);
+    assert.match(d.blocked ?? "", /legacy harness cannot own Company execution/);
+  }
 });
 
 test("unavailable deep_code falls back via auto resolver", () => {
   const d = resolveExecutionProfileDispatch({
     profileId: "deep_code",
     tier: "team_lead",
-    registry: harnessDown,
+    registry: rlmDown,
     fallbackBackend: "hsm_native_worker",
-    harnessHealthy: false,
     executorHealthy: false,
-    canonicalRunPreferred: true,
   });
   assert.equal(d.profileId, "auto");
   assert.equal(d.resolvedLane, "Native ReAct");
+  assert.match(d.blocked ?? "", /Connect the deep-code runner/);
+});
+
+test("available deep_code dispatches to RLM", () => {
+  const d = resolveExecutionProfileDispatch({
+    profileId: "deep_code",
+    tier: "team_lead",
+    registry: rlmUp,
+    fallbackBackend: "hsm_native_worker",
+  });
+  assert.equal(d.profileId, "deep_code");
+  assert.equal(d.resolvedLane, "RLM REPL");
+  assert.equal(d.workerBackend, "rlm_repl");
 });
 
 test("registryRow helper", () => {
-  assert.equal(registryRow(harnessUp, "claude_harness"), true);
-  assert.equal(registryRow(harnessDown, "claude_harness"), false);
+  assert.equal(registryRow(rlmUp, "rlm_repl"), true);
+  assert.equal(registryRow(rlmDown, "rlm_repl"), false);
+  assert.equal(registryRow([], "rlm_repl"), false);
 });

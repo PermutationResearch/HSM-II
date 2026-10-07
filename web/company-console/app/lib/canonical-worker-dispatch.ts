@@ -9,6 +9,7 @@
 import type { TurnPlanV1 } from "@/app/lib/turn-plan";
 import { withFallback } from "@/app/lib/turn-plan";
 import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
+import { parseExecutionRegistry, type ExecutionBackendRow } from "@/app/lib/execution-controller-client";
 import type { JsonValue } from "@/app/lib/json-value";
 
 type RunTurnPlanMeta = { [key: string]: JsonValue | undefined };
@@ -32,8 +33,17 @@ export async function executorReachable(signal?: AbortSignal): Promise<boolean> 
   }
 }
 
-export function canonicalRunPreferred(): boolean {
-  return false;
+/** The runtime's backend registry, or `[]` when it cannot be read. */
+export async function fetchExecutionRegistry(signal?: AbortSignal): Promise<ExecutionBackendRow[]> {
+  try {
+    const res = await companyOsServerFetch(`${UPSTREAM}/api/company/execution/registry`, {
+      signal: AbortSignal.any([AbortSignal.timeout(2500), ...(signal ? [signal] : [])]),
+    });
+    if (!res.ok) return [];
+    return parseExecutionRegistry(await res.json());
+  } catch {
+    return [];
+  }
 }
 
 /**

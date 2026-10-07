@@ -4500,7 +4500,7 @@ export async function dispatchSkillToWorker(params: WorkerDispatchParams): Promi
   await patchRunTurnPlan(companyId, runId, turnPlan, {
     skill: skillSlug,
     intel_prefix: Boolean(intelPrefix),
-    console_dispatch: turnPlan.harness_mode === "canonical_run" ? "canonical_run" : "direct_execute_fallback",
+    console_dispatch: "direct_execute_fallback",
     ...profileReceipt,
   });
 

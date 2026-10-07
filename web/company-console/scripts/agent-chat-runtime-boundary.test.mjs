@@ -113,8 +113,8 @@ test("Console execution fallbacks cannot bypass Company OS", async () => {
   assert.doesNotMatch(chatServer, /handleCanonicalHarness|finalizeCanonicalHarnessSuccess/);
   assert.doesNotMatch(claudeHarnessServer, /runCompanyTask|company_runner/);
   assert.match(claudeHarnessServer, /resolveHarnessDriver\(runReq\.driver, process\.env\)/);
-  assert.match(canonicalDispatch, /canonicalRunPreferred\(\): boolean \{\s*return false;/);
-  assert.match(profileServer, /harnessHealthy: false/);
+  assert.doesNotMatch(canonicalDispatch, /canonicalRunPreferred/, "no harness-preference switch remains");
+  assert.doesNotMatch(profileServer, /harnessHealthy|canonicalRunPreferred/, "profile dispatch has no harness inputs");
   assert.match(canonicalDispatch, /companyOsServerFetch\(`\$\{UPSTREAM\}\/api\/company\/health`/);
   assert.doesNotMatch(canonicalDispatch, /HSM_EXECUTOR_URL/);
   assert.doesNotMatch(chatServer, /executeSkillLlmFlow|tryOpenCodeEscalation|runOperatorAxGateTurn/);

@@ -90,7 +90,6 @@ export type PlanTurnParams = {
   promotionGate: JsonObject;
   runId?: string | null;
   intelSources?: string[];
-  harnessCanonicalPreferred: boolean;
 };
 
 function mapIntent(lane: TurnLane, signals: TurnSignals): OperatorIntent {
@@ -150,11 +149,7 @@ export function planOperatorTurn(params: PlanTurnParams): TurnPlanV1 {
     provider: params.provider,
     model: params.model,
     worker_backend: onWorker ? params.workerBackend : null,
-    harness_mode: onWorker
-      ? params.harnessCanonicalPreferred
-        ? "canonical_run"
-        : "direct_execute_fallback"
-      : "none",
+    harness_mode: onWorker ? "direct_execute_fallback" : "none",
     gate_result: { ran: false },
     intel_sources: params.intelSources ?? [],
     stream_mode: onWorker ? "worker" : "conversational",
