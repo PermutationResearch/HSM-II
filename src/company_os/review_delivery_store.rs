@@ -642,27 +642,33 @@ async fn synchronize_claimed_delivery<C: ReviewDeliveryConnector>(
     }
     let mut settle = pool.begin().await.map_err(|error| error.to_string())?;
     for finding in &resolution.findings {
+        // The governed ledger is the only sync-event store
+        // (20261006041000); company_review_delivery_sync_events projects it.
         sqlx::query(
-            r#"INSERT INTO company_review_delivery_sync_events
-               (company_id,delivery_batch_id,sync_claim_id,sync_claim_generation,finding_outcome_id,connector_id,account_id,
-                provider,connector_config_digest,remote_id,acknowledged,resolved,
-                resolution_ref,synchronized_by)
-               VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)"#,
+            r#"INSERT INTO governance_events
+               (company_id,actor,action,subject_type,subject_id,payload,origin,family)
+               VALUES($1,$2,'review_delivery_sync_event','review_delivery_batch',$3,$4,
+                      'system','review_delivery')"#,
         )
         .bind(company_id)
-        .bind(batch_id)
-        .bind(claim.0)
-        .bind(claim.1)
-        .bind(finding.finding_outcome_id)
-        .bind(batch.connector.0.connector_id)
-        .bind(batch.connector.0.account_id)
-        .bind(&batch.connector.0.provider)
-        .bind(&batch.connector.0.config_digest)
-        .bind(&resolution.remote_id)
-        .bind(finding.acknowledged)
-        .bind(finding.resolved)
-        .bind(&finding.resolution_ref)
         .bind(actor)
+        .bind(batch_id.to_string())
+        .bind(SqlxJson(json!({
+            "schema": "company-os.review-delivery-sync-event/v1",
+            "delivery_batch_id": batch_id,
+            "sync_claim_id": claim.0,
+            "sync_claim_generation": claim.1,
+            "finding_outcome_id": finding.finding_outcome_id,
+            "connector_id": batch.connector.0.connector_id,
+            "account_id": batch.connector.0.account_id,
+            "provider": batch.connector.0.provider,
+            "connector_config_digest": batch.connector.0.config_digest,
+            "remote_id": resolution.remote_id,
+            "acknowledged": finding.acknowledged,
+            "resolved": finding.resolved,
+            "resolution_ref": finding.resolution_ref,
+            "synchronized_by": actor,
+        })))
         .execute(&mut *settle)
         .await
         .map_err(|error| error.to_string())?;
