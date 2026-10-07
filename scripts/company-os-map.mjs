@@ -89,12 +89,19 @@ export function countLines(buffer) {
   return buffer[buffer.length - 1] === 10 ? lines : lines + 1;
 }
 
-// Parses `git log --format=%x01 --name-only` output: one \x01 line per commit,
-// then the paths it touched. A path counts once per commit.
+// Parses `git log -z --format=%x01 --name-only` output: one \x01 per commit,
+// then the NUL-terminated paths it touched. -z keeps paths raw: git otherwise
+// C-quotes names containing quotes, tabs or backslashes, which would never
+// match the raw paths `git ls-files -z` returns. A path counts once per commit.
 export function parseChurn(logText) {
   const edits = new Map();
   for (const commit of logText.split("\x01")) {
-    const paths = new Set(commit.split("\n").map((line) => line.trim()).filter(Boolean));
+    // The first NUL ends the (empty) format line; git then emits one newline
+    // before the first path of the commit.
+    const [, ...rest] = commit.split("\0");
+    const paths = new Set(
+      rest.map((path, index) => (index === 0 ? path.replace(/^\n/, "") : path)).filter(Boolean),
+    );
     for (const path of paths) edits.set(path, (edits.get(path) ?? 0) + 1);
   }
   return edits;
@@ -163,8 +170,12 @@ export function measureCheckout({ root, days, now = new Date() }) {
     if (size > MAX_FILE_BYTES) continue;
     files.push({ path, lines: countLines(readFileSync(absolute)) });
   }
+  // --relative: when --root is a subdirectory of the repo, report paths relative
+  // to it (the base `ls-files` uses) and ignore commits touching only outside it.
   const log = head
-    ? git(root, ["log", `--since=${days}.days.ago`, "--no-merges", "--no-renames", "--format=%x01", "--name-only"])
+    ? git(root, [
+        "log", "-z", "--relative", `--since=${days}.days.ago`, "--no-merges", "--no-renames", "--format=%x01", "--name-only",
+      ])
     : "";
   return buildCodeMap({ root, head, days, generatedAt: now.toISOString(), files, edits: parseChurn(log) });
 }
