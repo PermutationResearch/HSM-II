@@ -140,6 +140,17 @@ export const COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES = new Set<string>([
   "company_passport_industry_packs",
 ]);
 
+/**
+ * Risk declared to the run-capability authorizer for governed tools whose
+ * effect is narrower than the generic 0.7. A living-world proposal changes
+ * nothing until a person accepts it, and a call runs only definitions a person
+ * already accepted, so both fit under a world-building run's signed ceiling.
+ */
+export const COMPANY_OS_MCP_TOOL_RISK: Readonly<Record<string, number>> = {
+  company_os_world_propose: 0.5,
+  company_os_world_call: 0.5,
+};
+
 export function companyOsToolAuthority(name: string): CompanyOsToolAuthority {
   if (name === "company_os_call_tool") return "contextual";
   return COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES.has(name) ? "read_only" : "governed";
@@ -275,7 +286,7 @@ export function createCompanyOsMcpServer(
           const value = await withGovernedMcpCall(client, name, input, definition.authority, async () => {
             recordMcpCallAudit(name);
             return definition.handler(input);
-          });
+          }, COMPANY_OS_MCP_TOOL_RISK[name]);
           const completedCompanyOsRoundTrip =
             client.getSuccessfulCompanyOsRoundTripCount() > roundTripsBefore;
           if (completedCompanyOsRoundTrip && !process.env.HSM_COMPANY_OS_MCP_RUN_GRANT) {
