@@ -166,6 +166,45 @@ export function isLoopbackRedirect(redirectUri: string): boolean {
   }
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export type ApproveRequest = {
+  companyId: string;
+  idempotencyKey: string;
+  clientId: string;
+  redirectUri: string;
+  resource: string;
+  scopes: AgentAppScope[];
+  codeChallenge: string;
+  state?: string;
+};
+
+function stringField(body: JsonObject, name: string, valid: (value: string) => boolean): string | undefined {
+  const raw = body[name];
+  return isStringValue(raw) && valid(raw) ? raw : undefined;
+}
+
+/**
+ * The consent page's approve body. Every requested scope must be an agent-app
+ * scope: an unknown one is refused rather than silently dropped, so the person
+ * never approves less than the page showed without knowing.
+ */
+export function parseApproveBody(body: JsonObject): ApproveRequest | null {
+  const companyId = stringField(body, "company_id", (value) => UUID.test(value));
+  const idempotencyKey = stringField(body, "idempotency_key", (value) => UUID.test(value));
+  const clientId = stringField(body, "client_id", isClientIdUrl);
+  const redirectUri = stringField(body, "redirect_uri", isHttpsOrLoopback);
+  const resource = stringField(body, "resource", isHttpsOrLoopback);
+  const codeChallenge = stringField(body, "code_challenge", (value) => /^[A-Za-z0-9_-]{43}$/.test(value));
+  if (!companyId || !idempotencyKey || !clientId || !redirectUri || !resource || !codeChallenge) return null;
+  const state = body.state;
+  if (state !== undefined && (!isStringValue(state) || state.length > MAX_PARAM_LENGTH)) return null;
+  const requested = Array.isArray(body.scopes) ? body.scopes.filter(isStringValue).map((scope) => scope.trim()) : [];
+  const scopes = normalizeAgentAppScopes(requested);
+  if (scopes.length === 0 || scopes.length !== new Set(requested).size) return null;
+  return { companyId, idempotencyKey, clientId, redirectUri, resource, scopes, codeChallenge, state };
+}
+
 function param(params: OAuthParams, name: string): string | undefined {
   const raw = params instanceof URLSearchParams ? params.get(name) : params[name];
   if (!isStringValue(raw)) return undefined;

@@ -97,6 +97,28 @@ test("authorization responses carry iss (RFC 9207) and keep the client's query",
   assert.equal(oauth.isLoopbackRedirect("https://agent.example/cb"), false);
 });
 
+test("an approve body is refused when any scope is unknown or a field is malformed", () => {
+  const valid = {
+    company_id: "0b5c2a9e-6f0e-4c7a-9d3b-2f1e8a7c6d5e",
+    idempotency_key: "1b5c2a9e-6f0e-4c7a-9d3b-2f1e8a7c6d5e",
+    client_id: CLIENT,
+    redirect_uri: "http://127.0.0.1:33418/callback",
+    resource: "https://mcp.example/mcp",
+    scopes: ["company_os:tasks", "company_os:customers"],
+    code_challenge: CHALLENGE,
+    state: "xyz",
+  };
+  const parsed = oauth.parseApproveBody(valid);
+  assert.deepEqual(parsed.scopes, ["company_os:customers", "company_os:tasks"]);
+  assert.equal(parsed.clientId, CLIENT);
+  assert.equal(oauth.parseApproveBody({ ...valid, scopes: ["company_os:tasks", "company_os:policy"] }), null);
+  assert.equal(oauth.parseApproveBody({ ...valid, scopes: [] }), null);
+  assert.equal(oauth.parseApproveBody({ ...valid, company_id: "acme" }), null);
+  assert.equal(oauth.parseApproveBody({ ...valid, redirect_uri: "http://evil.example/cb" }), null);
+  assert.equal(oauth.parseApproveBody({ ...valid, code_challenge: "short" }), null);
+  assert.equal(oauth.parseApproveBody({ ...valid, state: 7 }), null);
+});
+
 test("scopes are normalized exactly as the host signs them", () => {
   assert.deepEqual(oauth.normalizeAgentAppScopes([" company_os:tasks", "company_os:memory", "company_os:tasks", "x"]), [
     "company_os:memory",
