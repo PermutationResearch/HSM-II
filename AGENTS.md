@@ -38,6 +38,7 @@ Report outcomes exactly as the evidence supports.
 - Console tests: `npm --prefix web/company-console test`
 - Console typecheck: `npm --prefix web/company-console run typecheck` (red-squigglies runs it when Console TypeScript changes)
 - Rust check/test: `bash scripts/cargo-reliable.sh check --lib` and `bash scripts/cargo-reliable.sh test --lib`
+- Build queue: compiles through `cargo-reliable.sh` take turns machine-wide, one at a time; prefer it over raw `cargo` so builds do not swap the host. `bash scripts/build-queue.sh status` shows the line; `HSM_BUILD_QUEUE_TIMEOUT_SECS` bounds the wait.
 - Live AgentChat smoke: `bash scripts/company-os-harness.sh smoke`
 - Market-readiness gate: `bash scripts/company-os-market-readiness.sh`
 - Post-edit drift guard: `bash scripts/agent-red-squigglies.sh`

@@ -86,6 +86,32 @@ else
   unset ZSTD_SYS_USE_PKG_CONFIG || true
 fi
 
+# One compile at a time per machine: concurrent agents each starting a
+# multi-GiB rustc/link swap the host until every build crawls or dies. Heavy
+# subcommands wait their turn in scripts/build-queue.sh (`bash
+# scripts/build-queue.sh status` shows the line; HSM_BUILD_QUEUE=0 opts out).
+# `exec cargo` keeps this pid, so the slot is held until cargo itself exits.
+# shellcheck source=scripts/build-queue.sh
+source "${ROOT}/scripts/build-queue.sh"
+case "${1:-}" in
+  build | b | check | c | clippy | test | t | bench | doc | d | rustc | rustdoc | fix | install)
+    hsm_build_queue_acquire cargo "$@"
+    ;;
+  run | r)
+    # `cargo run` may serve for hours: build under the slot, then release it
+    # before the program starts. Every `run` flag before `--` is a build flag.
+    hsm_build_queue_acquire cargo "$@"
+    build_args=(build)
+    shift_args=("${@:2}")
+    for arg in ${shift_args[@]+"${shift_args[@]}"}; do
+      [[ "${arg}" == "--" ]] && break
+      build_args+=("${arg}")
+    done
+    cargo "${build_args[@]}"
+    hsm_build_queue_release
+    ;;
+esac
+
 if [[ "${1:-}" != "test" ]]; then
   exec cargo "$@"
 fi
