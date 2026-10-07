@@ -23,7 +23,8 @@
 -- lapse functions, and the refresh/access/revoke routines accept either worker
 -- shape. Humans still cannot grant to any other principal.
 
--- 1. Stored shape: a third, separate branch for agent-app grants.
+-- 1. Stored shape: main's constraint (CLI and desktop alternatives from
+-- 20261006210000, unchanged) plus a separate agent-app alternative.
 ALTER TABLE public.company_delegations
     DROP CONSTRAINT IF EXISTS company_delegations_active_identity_chk;
 ALTER TABLE public.company_delegations
@@ -54,18 +55,21 @@ ALTER TABLE public.company_delegations
                     AND parent_delegation_id IS NULL
                     AND depth IS NOT DISTINCT FROM 0
                     AND redelegable IS FALSE
-                    AND coalesce(action_scope,'') IN ('company_os:tasks','company_os:memory','company_os:customers','company_os:connectors','company_os:tools','company_os:workspace_files','company_os:validation')
-                    AND coalesce(metadata->>'grant_source','')='human_cli_session'
-                )
-                OR (
-                    grantor_kind='human_membership'
-                    AND grantee_kind IS NOT DISTINCT FROM 'company_agent'
-                    AND parent_delegation_id IS NULL
-                    AND depth IS NOT DISTINCT FROM 0
-                    AND redelegable IS FALSE
-                    AND coalesce(action_scope,'') IN ('company_os:tasks','company_os:memory','company_os:customers','company_os:connectors','company_os:tools','company_os:workspace_files','company_os:validation')
-                    AND coalesce(metadata->>'grant_source','')='human_agent_app_grant'
-                    AND coalesce(metadata->>'client_id','') ~ '^https://'
+                    AND (
+                        (
+                            coalesce(metadata->>'grant_source','')='human_cli_session'
+                            AND coalesce(action_scope,'') IN ('company_os:tasks','company_os:memory','company_os:customers','company_os:connectors','company_os:tools','company_os:workspace_files','company_os:validation')
+                        )
+                        OR (
+                            coalesce(metadata->>'grant_source','')='human_desktop_agent'
+                            AND coalesce(action_scope,'')='company_os:tasks'
+                        )
+                        OR (
+                            coalesce(metadata->>'grant_source','')='human_agent_app_grant'
+                            AND coalesce(action_scope,'') IN ('company_os:tasks','company_os:memory','company_os:customers','company_os:connectors','company_os:tools','company_os:workspace_files','company_os:validation')
+                            AND coalesce(metadata->>'client_id','') ~ '^https://'
+                        )
+                    )
                 )
             )
         )
@@ -235,14 +239,17 @@ $$;
 
 REVOKE ALL ON FUNCTION public.company_human_agent_app_sessions_lapse(UUID,UUID,UUID,TEXT,TEXT) FROM PUBLIC;
 
--- 4. Lapse triggers: the four trigger functions from 20260930060000 now lapse
--- agent-app sessions as well. The trigger definitions are unchanged.
+-- 4. Lapse triggers: main's four trigger functions (CLI + desktop lapse,
+-- 20261006210000) now also lapse agent-app sessions. Trigger definitions
+-- are unchanged.
 CREATE OR REPLACE FUNCTION public.company_device_authorization_cli_lapse()
 RETURNS TRIGGER
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, public AS $$
 BEGIN
     PERFORM public.company_human_cli_sessions_lapse(
+        NEW.company_id, NEW.membership_id, NEW.id, 'device_authorization_lapsed');
+    PERFORM public.company_human_desktop_agents_lapse(
         NEW.company_id, NEW.membership_id, NEW.id, 'device_authorization_lapsed');
     PERFORM public.company_human_agent_app_sessions_lapse(
         NEW.company_id, NEW.membership_id, NEW.id, NULL, 'device_authorization_lapsed');
@@ -256,6 +263,8 @@ LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, public AS $$
 BEGIN
     PERFORM public.company_human_cli_sessions_lapse(
+        NEW.company_id, NEW.id, NULL, 'human_membership_lapsed');
+    PERFORM public.company_human_desktop_agents_lapse(
         NEW.company_id, NEW.id, NULL, 'human_membership_lapsed');
     PERFORM public.company_human_agent_app_sessions_lapse(
         NEW.company_id, NEW.id, NULL, NULL, 'human_membership_lapsed');
@@ -276,6 +285,9 @@ BEGIN
          WHERE device_auth.device_id=NEW.id
     LOOP
         PERFORM public.company_human_cli_sessions_lapse(
+            authorization_row.company_id, authorization_row.membership_id,
+            authorization_row.id, 'human_device_lapsed');
+        PERFORM public.company_human_desktop_agents_lapse(
             authorization_row.company_id, authorization_row.membership_id,
             authorization_row.id, 'human_device_lapsed');
         PERFORM public.company_human_agent_app_sessions_lapse(
@@ -299,6 +311,8 @@ BEGIN
          WHERE membership.human_identity_id=NEW.id
     LOOP
         PERFORM public.company_human_cli_sessions_lapse(
+            membership_row.company_id, membership_row.id, NULL, 'human_identity_lapsed');
+        PERFORM public.company_human_desktop_agents_lapse(
             membership_row.company_id, membership_row.id, NULL, 'human_identity_lapsed');
         PERFORM public.company_human_agent_app_sessions_lapse(
             membership_row.company_id, membership_row.id, NULL, NULL, 'human_identity_lapsed');

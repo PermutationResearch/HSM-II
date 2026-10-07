@@ -177,11 +177,15 @@ BEGIN
     PERFORM pg_temp.ok(EXISTS(SELECT 1 FROM company_cli_authenticate_refresh_token(c, pg_temp.h('hsmp_refresh_c2'), false)), 'P9 rotated refresh token authenticates');
 END $$;
 
--- P10 demoting the approver lapses agent-app and CLI sessions.
+-- P10 demoting the approver lapses agent-app, CLI and desktop sessions.
 DO $$
-DECLARE c UUID := (SELECT v FROM seed WHERE k='company');
+DECLARE c UUID := (SELECT v FROM seed WHERE k='company'); desktop RECORD;
 BEGIN
+    SELECT * INTO desktop FROM company_human_desktop_agent_token_issue(
+        c, (SELECT v FROM seed WHERE k='dauth'), pg_temp.h('hsmp_desktop'), 30);
+    PERFORM pg_temp.ok((SELECT status FROM company_agents WHERE id=desktop.agent_id)='active', 'P10 desktop agent live before demotion');
     UPDATE company_human_memberships SET role='member' WHERE id=(SELECT v FROM seed WHERE k='membership');
+    PERFORM pg_temp.ok((SELECT status FROM company_agents WHERE id=desktop.agent_id)='inactive', 'P10 desktop agent still lapses (20261006210000 preserved)');
     PERFORM pg_temp.ok((SELECT count(*) FROM company_agents WHERE company_id=c AND adapter_type='agent-app' AND status='active') = 0, 'P10 agent-app workers deactivated on demotion');
     PERFORM pg_temp.ok((SELECT status FROM company_agents WHERE id=(SELECT v FROM seed WHERE k='cli'))='inactive', 'P10 CLI worker deactivated on demotion');
     PERFORM pg_temp.ok(NOT EXISTS(SELECT 1 FROM company_principal_tokens t JOIN company_agents a ON a.id=t.principal_id
