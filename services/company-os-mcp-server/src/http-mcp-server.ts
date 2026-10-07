@@ -14,6 +14,14 @@ import { fileURLToPath } from "node:url";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 
+import {
+  agentAppChallenge,
+  agentAppMetadataPath,
+  agentAppResourceMetadata,
+  createAgentAppIntrospector,
+  type AgentAppIntrospector,
+  type AgentAppPrincipal,
+} from "./agent-app-auth.js";
 import { loadCompanyOsAuthFiles } from "./auth-files.js";
 import { CompanyOsMcpClient, type RemoteMcpRefusalObservation } from "./client.js";
 import {
@@ -27,10 +35,14 @@ import {
 } from "./mcp-server.js";
 import {
   COMPANY_OS_REMOTE_MCP_READ_ONLY_TOOLS,
+  extractBearerToken,
   hasValidRemoteMcpBearer,
   resolveCompanyOsRemoteMcpConfig,
   type CompanyOsRemoteMcpConfig,
 } from "./remote-mcp-config.js";
+
+/** Who opened a session: the operator's shared bearer, or one agent-app session. */
+type RemoteMcpCaller = { key: string; principal?: AgentAppPrincipal };
 
 type RemoteMcpSession = {
   runtime: CompanyOsMcpServer;
@@ -38,6 +50,8 @@ type RemoteMcpSession = {
   initializedAt: string;
   lastActivityAt: number;
   sessionId?: string;
+  /** Only the caller that opened the session may use it. */
+  callerKey: string;
 };
 
 export type RecordRemoteMcpRefusal = (
@@ -59,8 +73,13 @@ export type CompanyOsRemoteMcpHttpServer = {
 
 export type CompanyOsRemoteMcpHttpServerOptions = {
   config?: CompanyOsRemoteMcpConfig;
-  /** Test/integration seam; production uses the Company OS MCP factory below. */
-  createRuntime?: (config: CompanyOsRemoteMcpConfig) => CompanyOsMcpServer;
+  /**
+   * Test/integration seam; production uses the Company OS MCP factory below.
+   * `principal` is set when an outside agent's OAuth token opened the session.
+   */
+  createRuntime?: (config: CompanyOsRemoteMcpConfig, principal?: AgentAppPrincipal) => CompanyOsMcpServer;
+  /** Test seam replacing host introspection of agent-app access tokens. */
+  agentAppIntrospect?: AgentAppIntrospector;
   /** Skip auth-file loading when a fully-resolved config is supplied by a caller. */
   loadAuthFiles?: boolean;
   /** Override the asynchronous refusal receipt sink in tests or an embedding host. */
@@ -243,16 +262,32 @@ function defaultAllowedHosts(config: CompanyOsRemoteMcpConfig): string[] {
   return [];
 }
 
-function createDefaultRuntime(config: CompanyOsRemoteMcpConfig): CompanyOsMcpServer {
+function createDefaultRuntime(
+  config: CompanyOsRemoteMcpConfig,
+  principal?: AgentAppPrincipal,
+): CompanyOsMcpServer {
   const client = new CompanyOsMcpClient({
     apiBase: config.apiBase,
     bearerToken: config.apiBearerToken,
-    principalToken: config.principalToken,
+    principalToken: principal?.accessToken ?? config.principalToken,
     principalCompanyId: config.principalCompanyId,
     defaultCompanyId: config.companyId,
-    actor: config.actor,
+    actor: principal?.subject ?? config.actor,
     approvalMode: config.approvalMode,
   });
+
+  if (principal) {
+    // The session acts as the person's agent-app principal. Never reload the
+    // operator's credentials into it: the bridge sets the current access
+    // token from each verified request instead.
+    return createCompanyOsMcpServer({
+      client,
+      toolScope: config.toolScope,
+      loadAuthFiles: false,
+      protocol: "mcp_streamable_http",
+      reloadAuth: () => undefined,
+    });
+  }
 
   return createCompanyOsMcpServer({
     client,
@@ -309,7 +344,7 @@ export function createCompanyOsRemoteMcpHttpServer(
 ): CompanyOsRemoteMcpHttpServer {
   if (options.loadAuthFiles !== false && options.config === undefined) loadCompanyOsAuthFiles();
   const config = options.config ?? resolveCompanyOsRemoteMcpConfig();
-  if (!config.inboundToken.trim()) {
+  if (!config.inboundToken.trim() && !config.agentAppAuth) {
     throw new Error("Company OS remote MCP configuration requires a non-empty inbound token");
   }
   if (!config.principalToken.trim()) {
@@ -331,6 +366,39 @@ export function createCompanyOsRemoteMcpHttpServer(
   const createRuntime = options.createRuntime ?? createDefaultRuntime;
   const recordRefusal = options.recordRefusal ?? createDefaultRefusalRecorder(config);
   const allowedHosts = defaultAllowedHosts(config);
+  const agentAppAuth = config.agentAppAuth;
+  const introspectAgentApp: AgentAppIntrospector | undefined = agentAppAuth
+    ? (options.agentAppIntrospect ??
+      createAgentAppIntrospector({
+        config: agentAppAuth,
+        apiBase: config.apiBase,
+        apiBearerToken: config.apiBearerToken,
+        companyId: config.companyId,
+      }))
+    : undefined;
+  console.error(
+    `[company-os-mcp-http] auth: ${
+      agentAppAuth
+        ? `per-person OAuth (issuer ${agentAppAuth.issuer})${config.inboundToken ? " + shared operator token" : ""}`
+        : "shared operator token only"
+    }`,
+  );
+
+  /** Resolve the caller from the Authorization header, or undefined. */
+  const authenticate = async (authorization: string | undefined): Promise<RemoteMcpCaller | undefined> => {
+    if (hasValidRemoteMcpBearer(authorization, config.inboundToken)) return { key: "shared" };
+    const token = extractBearerToken(authorization);
+    if (!token || !introspectAgentApp) return undefined;
+    const principal = await introspectAgentApp(token);
+    return principal ? { key: `agent-app:${principal.sessionId}`, principal } : undefined;
+  };
+
+  /** Point an agent-app session's client at the caller's current (possibly refreshed) token. */
+  const adoptCaller = (session: RemoteMcpSession, caller: RemoteMcpCaller): void => {
+    if (!caller.principal) return;
+    session.runtime.client.principalToken = caller.principal.accessToken;
+    session.runtime.client.actor = caller.principal.subject;
+  };
 
   if (config.host !== "127.0.0.1" && config.host !== "localhost" && config.host !== "::1" && allowedHosts.length === 0) {
     throw new Error(
@@ -440,6 +508,18 @@ export function createCompanyOsRemoteMcpHttpServer(
       writeJson(res, 200, { ok: true, service: "company-os-remote-mcp" });
       return;
     }
+    if (
+      agentAppAuth &&
+      req.method === "GET" &&
+      (requestPath === agentAppMetadataPath(agentAppAuth) ||
+        (!config.customerAgent && requestPath === "/.well-known/oauth-protected-resource"))
+    ) {
+      writeJson(res, 200, agentAppResourceMetadata(agentAppAuth), {
+        "access-control-allow-origin": "*",
+        "cache-control": "max-age=300",
+      });
+      return;
+    }
     const customerAgent = config.customerAgent;
     if (customerAgent) {
       if (req.method === "GET" && customerAgentMetadataPaths(customerAgent).includes(requestPath)) {
@@ -474,7 +554,15 @@ export function createCompanyOsRemoteMcpHttpServer(
     }
 
     const authorization = headerValue(req, "authorization");
-    if (!hasValidRemoteMcpBearer(authorization, config.inboundToken)) {
+    let caller: RemoteMcpCaller | undefined;
+    try {
+      caller = await authenticate(authorization);
+    } catch {
+      console.error("[company-os-mcp-http] agent app token introspection failed");
+      writeMcpError(res, 503, "Company OS could not verify the access token");
+      return;
+    }
+    if (!caller) {
       writeJson(
         res,
         401,
@@ -483,10 +571,22 @@ export function createCompanyOsRemoteMcpHttpServer(
           error: { code: -32000, message: "Company OS remote MCP bearer authentication required" },
           id: null,
         },
-        { "WWW-Authenticate": "Bearer" },
+        {
+          "WWW-Authenticate": agentAppAuth
+            ? agentAppChallenge(agentAppAuth, extractBearerToken(authorization) ? "invalid_token" : undefined)
+            : "Bearer",
+        },
       );
       return;
     }
+    const authenticatedCaller = caller;
+    /** The session id names a session this caller opened, or nothing at all. */
+    const ownedSession = (sessionId: string): RemoteMcpSession | undefined => {
+      const session = sessions.get(sessionId);
+      if (!session || session.callerKey !== authenticatedCaller.key) return undefined;
+      adoptCaller(session, authenticatedCaller);
+      return session;
+    };
 
     if (rateLimited(req, res, () => recordAuthenticatedRefusal("remote_mcp_rate_limited", 429))) return;
 
@@ -499,7 +599,7 @@ export function createCompanyOsRemoteMcpHttpServer(
         assertMessageCompanyBinding(body, config.companyId);
 
         if (requestSessionId) {
-          const session = sessions.get(requestSessionId);
+          const session = ownedSession(requestSessionId);
         if (!session) {
           recordAuthenticatedRefusal("remote_mcp_session_not_found", 404, requestToolName);
           writeMcpError(res, 404, "MCP session was not found");
@@ -525,12 +625,13 @@ export function createCompanyOsRemoteMcpHttpServer(
         let runtime: CompanyOsMcpServer | undefined;
         let session: RemoteMcpSession | undefined;
         try {
-          runtime = createRuntime(config);
+          runtime = createRuntime(config, authenticatedCaller.principal);
           session = {
             runtime,
             transport: undefined as unknown as StreamableHTTPServerTransport,
             initializedAt: new Date().toISOString(),
             lastActivityAt: Date.now(),
+            callerKey: authenticatedCaller.key,
           };
           session.transport = newTransport(session);
           await runtime.server.connect(session.transport);
@@ -550,7 +651,7 @@ export function createCompanyOsRemoteMcpHttpServer(
           writeMcpError(res, 400, "MCP session ID is required");
           return;
         }
-        const session = sessions.get(requestSessionId);
+        const session = ownedSession(requestSessionId);
         if (!session) {
           recordAuthenticatedRefusal("remote_mcp_session_not_found", 404);
           writeMcpError(res, 404, "MCP session was not found");

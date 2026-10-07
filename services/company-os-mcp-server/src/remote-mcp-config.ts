@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 
+import type { AgentAppAuthConfig } from "./agent-app-auth.js";
 import { resolveConfig, type Env } from "./client.js";
 import type { CustomerAgentMcpConfig } from "./customer-agent-mcp.js";
 import { COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES } from "./tool-definitions.js";
@@ -46,6 +47,7 @@ export type CompanyOsRemoteMcpConfig = {
   principalCompanyId: string;
   actor: string;
   approvalMode: "strict" | "permissive" | "bound";
+  /** Shared operator bearer; empty when only per-person OAuth tokens are accepted. */
   inboundToken: string;
   host: string;
   port: number;
@@ -61,7 +63,48 @@ export type CompanyOsRemoteMcpConfig = {
   allowedOrigins: string[];
   /** Customer personal-agent endpoint; absent unless its issuer is configured. */
   customerAgent?: CustomerAgentMcpConfig;
+  /** Per-person OAuth sign-in for outside agents; absent unless its issuer is configured. */
+  agentAppAuth?: AgentAppAuthConfig;
 };
+
+/** An absolute https URL (http only for loopback) with no query, fragment, or credentials. */
+function secureUrl(raw: string, label: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`${label} must be an absolute URL`);
+  }
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname);
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) {
+    throw new Error(`${label} must use https (http only for loopback)`);
+  }
+  if (parsed.search || parsed.hash || parsed.username || parsed.password) {
+    throw new Error(`${label} must not carry a query, fragment, or credentials`);
+  }
+  return parsed;
+}
+
+/**
+ * Outside-agent OAuth is opt-in: it exists only when the Console issuer and
+ * this server's public URL are configured. The resource identifier is the
+ * MCP endpoint's public URL, which tokens must have been issued for.
+ */
+function resolveAgentAppAuthConfig(env: Env, path: string): AgentAppAuthConfig | undefined {
+  const issuerRaw = firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_AGENT_APP_ISSUER"]);
+  if (!issuerRaw) return undefined;
+  const publicUrl = requiredEnv(
+    firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL"]),
+    "HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL (required with HSM_COMPANY_OS_REMOTE_MCP_AGENT_APP_ISSUER)",
+  );
+  const issuer = secureUrl(issuerRaw, "HSM_COMPANY_OS_REMOTE_MCP_AGENT_APP_ISSUER");
+  return {
+    issuer: issuer.toString().replace(/\/+$/, ""),
+    resource: new URL(path, secureUrl(publicUrl, "HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL")).toString(),
+    path,
+    allowSharedToken: isTruthy(env.HSM_COMPANY_OS_REMOTE_MCP_ALLOW_SHARED_TOKEN),
+  };
+}
 
 function firstEnv(env: Env, keys: string[]): string | undefined {
   for (const key of keys) {
@@ -156,10 +199,10 @@ function resolveCustomerAgentConfig(
 
 export function resolveCompanyOsRemoteMcpConfig(env: Env = process.env): CompanyOsRemoteMcpConfig {
   const base = resolveConfig(env);
-  const inboundToken = requiredEnv(
-    firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_TOKEN"]),
-    "HSM_COMPANY_OS_REMOTE_MCP_TOKEN",
-  );
+  const inboundTokenRaw = firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_TOKEN"]);
+  if (!firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_AGENT_APP_ISSUER"])) {
+    requiredEnv(inboundTokenRaw, "HSM_COMPANY_OS_REMOTE_MCP_TOKEN");
+  }
   const companyId = requiredEnv(base.defaultCompanyId, "HSM_COMPANY_ID");
   const principalToken = requiredEnv(base.principalToken, "HSM_COMPANY_PRINCIPAL_TOKEN");
   const principalCompanyId = requiredEnv(
@@ -197,6 +240,13 @@ export function resolveCompanyOsRemoteMcpConfig(env: Env = process.env): Company
   if (!path.startsWith("/") || path.includes("?") || path.includes("#") || path.length > 256) {
     throw new Error("HSM_COMPANY_OS_REMOTE_MCP_PATH must be an absolute path without query or fragment");
   }
+  // With per-person OAuth configured, the shared operator bearer is refused
+  // unless HSM_COMPANY_OS_REMOTE_MCP_ALLOW_SHARED_TOKEN=1 keeps it as a fallback.
+  const agentAppAuth = resolveAgentAppAuthConfig(env, path);
+  const inboundToken =
+    agentAppAuth && !agentAppAuth.allowSharedToken
+      ? ""
+      : requiredEnv(inboundTokenRaw, "HSM_COMPANY_OS_REMOTE_MCP_TOKEN");
   const allowedHosts = parseList(env.HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_HOSTS, "HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_HOSTS");
   const allowedOrigins = parseList(
     env.HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_ORIGINS,
@@ -259,6 +309,7 @@ export function resolveCompanyOsRemoteMcpConfig(env: Env = process.env): Company
     allowedHosts,
     allowedOrigins,
     customerAgent: resolveCustomerAgentConfig(env, companyId, path),
+    agentAppAuth,
   };
 }
 
@@ -272,7 +323,7 @@ export function hasValidRemoteMcpBearer(
   expectedToken: string,
 ): boolean {
   const presented = extractBearerToken(authorization);
-  if (!presented) return false;
+  if (!presented || !expectedToken) return false;
   const presentedBytes = Buffer.from(presented);
   const expectedBytes = Buffer.from(expectedToken);
   if (presentedBytes.byteLength !== expectedBytes.byteLength) return false;
