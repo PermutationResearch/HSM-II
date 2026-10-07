@@ -444,8 +444,9 @@ local function fail_heat(state: ReadinessState, cx: BlockCx, attempt: number, me
 	end
 end
 
--- Reads `company-os map --summary`: totals, the hottest files, and per-area
--- rollups for the checkout. Measuring a cold checkout can take a while.
+-- Reads the checkout's code map summary (what `company-os map --summary`
+-- prints): totals, the hottest files, and per-area rollups. Measuring a cold
+-- checkout can take a while.
 local function refresh_heat(state: ReadinessState, cx: BlockCx, mounted: boolean)
 	local heat = ensure_heat_state(state)
 	heat.attempt += 1
@@ -460,16 +461,19 @@ local function refresh_heat(state: ReadinessState, cx: BlockCx, mounted: boolean
 		cx:render()
 	end
 
-	local argv = companyos_argv({ "map", "--summary", "--top", tostring(HEAT_TOP) })
+	-- `company-os map` is `exec node …` with a bare `node`, which a
+	-- desktop-launched Tern's PATH (/usr/bin:/bin:/usr/sbin:/sbin) lacks when
+	-- Node comes from Homebrew. So the checkout's map script runs on the Node
+	-- ops.luau resolves, with that Node's directory on PATH.
+	local repo = companyos_repo()
+	local argv = if repo ~= nil
+		then { ops.node_path(), repo .. "/scripts/company-os-map.mjs", "--summary", "--top", tostring(HEAT_TOP) }
+		else companyos_argv({ "map", "--summary", "--top", tostring(HEAT_TOP) })
 	if argv == nil then
 		fail_heat(state, cx, attempt, "Company OS CLI is unavailable. Set HSM_COMPANY_OS_CLI to its path.", mounted)
 		return
 	end
-	local options: ProcessOptions = {
-		timeout_ms = HEAT_TIMEOUT_MS,
-		cwd = companyos_repo(),
-		env = { PATH = ops.node_search_path() },
-	}
+	local options: ProcessOptions = { timeout_ms = HEAT_TIMEOUT_MS, cwd = repo, env = ops.node_env() }
 	local ok, failure = pcall(function()
 		tern.process.run(argv, options, function(result: ProcessResult)
 			if attempt ~= heat.attempt then

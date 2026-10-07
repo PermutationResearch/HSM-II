@@ -143,18 +143,22 @@ export function summarizeCodeMap(map, top) {
   };
 }
 
-function git(root, args) {
+function git(root, args, { allowFailure = false } = {}) {
   const result = spawnSync("git", ["-C", root, "-c", "core.quotePath=false", ...args], {
     encoding: "utf8",
     maxBuffer: 256 * 1024 * 1024,
   });
   if (result.error) fail(`git failed: ${result.error.message}`);
-  if (result.status !== 0) fail(`git ${args[0]} failed: ${result.stderr.trim()}`);
+  if (result.status !== 0) {
+    if (allowFailure) return "";
+    fail(`git ${args[0]} failed: ${result.stderr.trim()}`);
+  }
   return result.stdout;
 }
 
 export function measureCheckout({ root, days, now = new Date() }) {
-  const head = git(root, ["rev-parse", "--verify", "--quiet", "HEAD"]).trim() || null;
+  // `--verify --quiet` exits 1 on an unborn HEAD (no commits yet): no head, no churn.
+  const head = git(root, ["rev-parse", "--verify", "--quiet", "HEAD"], { allowFailure: true }).trim() || null;
   const files = [];
   for (const path of git(root, ["ls-files", "-z"]).split("\0")) {
     if (!path || !isSourcePath(path)) continue;

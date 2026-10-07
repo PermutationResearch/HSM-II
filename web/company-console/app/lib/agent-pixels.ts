@@ -1,4 +1,5 @@
 import type { HsmCompanyAgentRow, HsmTaskRow } from "@/app/lib/hsm-api-types";
+import { ownerDisplayName, type RosterAgentRef } from "@/app/lib/task-owner";
 
 export type AgentPixelLaneId = "ready" | "running" | "waiting_approval" | "blocked" | "learning";
 
@@ -152,8 +153,9 @@ function taskLane(task: HsmTaskRow): AgentPixelLaneId {
   return "ready";
 }
 
-function taskOwner(task: HsmTaskRow): string {
-  return (task.owner_persona || task.checked_out_by || "unassigned").trim();
+/** Owner as the roster name (owner_persona may be a roster agent ID), else the stored text. */
+function taskOwner(task: HsmTaskRow, agents: readonly RosterAgentRef[]): string {
+  return ownerDisplayName(task.owner_persona || task.checked_out_by, agents) ?? "unassigned";
 }
 
 function taskProof(task: HsmTaskRow): AgentPixelTask["proof"] {
@@ -206,7 +208,7 @@ export function buildAgentPixelScene(params: {
       id,
       title: task.title || "Untitled task",
       lane,
-      owner: taskOwner(task),
+      owner: taskOwner(task, params.agents),
       priority: task.priority ?? 0,
       proof: taskProof(task),
       beadsRef: `beads:${id}`,

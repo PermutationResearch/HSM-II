@@ -27,17 +27,41 @@ else
   )
 fi
 
-if [[ "${#CHANGED_FILES[@]}" -eq 0 ]]; then
-  echo "agent red-squigglies: no changed files"
-  exit 0
-fi
-
 WARNINGS=0
 
 warn() {
   WARNINGS=$((WARNINGS + 1))
   printf 'agent red-squiggle: %s\n' "$*"
 }
+
+finish() {
+  if [[ "$WARNINGS" -eq 0 ]]; then
+    echo "agent red-squigglies: PASS"
+    exit 0
+  fi
+  echo "agent red-squigglies: $WARNINGS warning(s)"
+  if [[ "$STRICT" == "1" ]]; then
+    exit 1
+  fi
+  exit 0
+}
+
+# --- duplicate migration versions ---
+# Checked on every run, before the empty-diff exit and not only when
+# migrations/ changed: a merge or rebase brings in another branch's migration
+# without it ever appearing in this diff, and a clean merge leaves no diff.
+# One directory listing; see scripts/migration-version-guard.mjs for why a
+# duplicate takes down every sqlx test and every migrated database.
+MIGRATIONS_DIR="${HSM_RED_SQUIGGLES_MIGRATIONS_DIR:-migrations}"
+if ! migration_guard_output="$(node scripts/migration-version-guard.mjs --dir "$MIGRATIONS_DIR" 2>&1)"; then
+  warn "${migration_guard_output%%$'\n'*} — renumber the migration that is not on origin/main."
+fi
+
+if [[ "${#CHANGED_FILES[@]}" -eq 0 ]]; then
+  echo "agent red-squigglies: no changed files"
+  [[ "$WARNINGS" -eq 0 ]] && exit 0
+  finish
+fi
 
 is_changed() {
   local pattern="$1"
@@ -74,16 +98,6 @@ for f in "${CHANGED_FILES[@]}"; do
       ;;
   esac
 done
-
-# --- duplicate migration versions ---
-# Checked on every run, not only when migrations/ changed: a merge or rebase
-# brings in another branch's migration without it ever appearing in this diff.
-# One directory listing; see scripts/migration-version-guard.mjs for why a
-# duplicate takes down every sqlx test and every migrated database.
-MIGRATIONS_DIR="${HSM_RED_SQUIGGLES_MIGRATIONS_DIR:-migrations}"
-if ! migration_guard_output="$(node scripts/migration-version-guard.mjs --dir "$MIGRATIONS_DIR" 2>&1)"; then
-  warn "${migration_guard_output%%$'\n'*} — renumber the migration that is not on origin/main."
-fi
 
 # --- eval-scheduler heartbeat staleness (bead hsm-scheduled-workflow-health-alarm-1ss) ---
 # GitHub Actions cannot see this machine's cron; the scheduler stamps a local
@@ -331,12 +345,4 @@ if git diff --unified=0 HEAD -- "${CHANGED_FILES[@]}" 2>/dev/null | rg -n '^\+.*
   fi
 fi
 
-if [[ "$WARNINGS" -eq 0 ]]; then
-  echo "agent red-squigglies: PASS"
-  exit 0
-fi
-
-echo "agent red-squigglies: $WARNINGS warning(s)"
-if [[ "$STRICT" == "1" ]]; then
-  exit 1
-fi
+finish

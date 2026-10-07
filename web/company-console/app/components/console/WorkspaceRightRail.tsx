@@ -23,6 +23,7 @@ import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { AGENT_SESSION_HANDOFF_EVENT, AGENT_SESSION_STORAGE_KEY } from "@/app/lib/agent-session-handoff";
 import { surfaceForToolEvent } from "@/app/lib/tool-surface-links";
 import type { ContextWindowUsage, HsmTaskRow } from "@/app/lib/hsm-api-types";
+import { findBestTaskForPersona, isPersonaWorking, ownerDisplayName, type RosterAgentRef } from "@/app/lib/task-owner";
 import {
   callResumeRun,
   createCompanyTask,
@@ -637,31 +638,6 @@ function parseWorkspaceEntries(value: JsonValue | undefined): WorkspaceListEntry
   });
 }
 
-function taskActivityTs(t: HsmTaskRow): number {
-  const u = t.run?.updated_at;
-  if (u) {
-    const n = Date.parse(u);
-    if (Number.isFinite(n)) return n;
-  }
-  return 0;
-}
-
-function findBestTaskForPersona(tasks: HsmTaskRow[], persona: string): string | null {
-  const p = persona.trim();
-  if (!p) return null;
-  const matches = tasks.filter((t) => {
-    const op = (t.owner_persona ?? "").trim();
-    const cb = (t.checked_out_by ?? "").trim();
-    return op === p || cb === p;
-  });
-  matches.sort((a, b) => {
-    const d = taskActivityTs(b) - taskActivityTs(a);
-    if (d !== 0) return d;
-    return b.id.localeCompare(a.id);
-  });
-  return matches[0]?.id ?? null;
-}
-
 type AgentRow = {
   persona: string;
   registryId: string | null;
@@ -678,13 +654,14 @@ function buildAgentChatSessionSelection(params: {
   draft: string;
   channels: Record<string, ChannelPersist>;
   tasks: HsmTaskRow[];
+  agents: readonly RosterAgentRef[];
   selectedRow?: AgentRow;
   propertiesKind?: string;
   skillSelectionMode: AgentChatSkillSelectionMode;
 }): AgentChatSessionSelection {
   const persona = (params.focusedPersona || params.fallbackPersona).trim();
   const taskId = persona
-    ? params.channels[persona]?.taskId ?? findBestTaskForPersona(params.tasks, persona) ?? null
+    ? params.channels[persona]?.taskId ?? findBestTaskForPersona(params.tasks, persona, params.agents) ?? null
     : null;
   return {
     apiBase: params.apiBase,
@@ -1455,24 +1432,6 @@ function WorkspaceRailFileBrowser({
   );
 }
 
-/** True when this persona has active work: run in flight, lease, or in-progress task state. */
-function isPersonaWorking(tasks: HsmTaskRow[], persona: string): boolean {
-  const p = persona.trim();
-  if (!p) return false;
-  for (const t of tasks) {
-    const op = (t.owner_persona ?? "").trim();
-    const cb = (t.checked_out_by ?? "").trim();
-    const forPersona = op === p || cb === p;
-    if (!forPersona) continue;
-    const runSt = (t.run?.status ?? "").toLowerCase();
-    if (runSt === "running") return true;
-    if (cb === p) return true;
-    const st = (t.state ?? "").toLowerCase();
-    if (/progress|doing|in_progress|in progress/.test(st)) return true;
-  }
-  return false;
-}
-
 export function WorkspaceRightRail() {
   const { apiBase, companyId, companies, propertiesSelection, setPropertiesSelection, refreshWorkspace } = useWorkspace();
   const companySlug = companies.find((company) => company.id === companyId)?.slug;
@@ -1649,7 +1608,8 @@ export function WorkspaceRightRail() {
     );
 
     for (const t of tasks) {
-      const id = (t.owner_persona ?? t.checked_out_by ?? "").trim();
+      // Owner may be a roster agent ID; key by the roster name so it lands on that agent's row.
+      const id = (ownerDisplayName(t.owner_persona ?? t.checked_out_by, agents) ?? "").trim();
       if (!id) continue;
       if (!m.has(id)) {
         // Try to match against known templates
@@ -2173,10 +2133,10 @@ export function WorkspaceRightRail() {
   const workingPersonas = useMemo(() => {
     const s = new Set<string>();
     for (const r of rows) {
-      if (isPersonaWorking(tasks, r.persona)) s.add(r.persona);
+      if (isPersonaWorking(tasks, r.persona, agents)) s.add(r.persona);
     }
     return s;
-  }, [rows, tasks]);
+  }, [rows, tasks, agents]);
 
   const selectPersona = useCallback(
     (row: AgentRow) => {
@@ -2561,6 +2521,7 @@ export function WorkspaceRightRail() {
     draft,
     channels,
     tasks,
+    agents,
     selectedRow,
     propertiesKind: propertiesSelection?.kind,
     skillSelectionMode,
@@ -2575,7 +2536,7 @@ export function WorkspaceRightRail() {
         if (!active) return;
         setChannels((previous) => {
           const current = previous[chatPersona];
-          const taskId = current?.taskId || findBestTaskForPersona(tasks, chatPersona) || "";
+          const taskId = current?.taskId || findBestTaskForPersona(tasks, chatPersona, agents) || "";
           const payload: ChannelPersist = { taskId, notes: transcriptNotes };
           if (current?.toolEvents?.length) payload.toolEvents = current.toolEvents;
           saveChannel(companyId, chatPersona, payload);
@@ -2587,7 +2548,7 @@ export function WorkspaceRightRail() {
         // the local session cache is only a display optimization.
       });
     return () => { active = false; };
-  }, [companyId, chatPersona, agentChatSessionSelection.registryId, sending, thinking, tasks]);
+  }, [companyId, chatPersona, agentChatSessionSelection.registryId, sending, thinking, tasks, agents]);
 
   const { sendHandoff, stopHandoff } = useAgentChatSessionController(
     agentChatSessionSelection,
@@ -2692,7 +2653,7 @@ export function WorkspaceRightRail() {
   const launchSpecialistStream = useCallback(async (invitedPersona: string, reason: string) => {
     const activePersona = chatPersona;
     const activeTaskId =
-      channels[activePersona]?.taskId ?? findBestTaskForPersona(tasks, activePersona) ?? null;
+      channels[activePersona]?.taskId ?? findBestTaskForPersona(tasks, activePersona, agents) ?? null;
     if (!companyId || !activeTaskId || specialistRunning) return;
     setPendingInvite(null);
     setSpecialistRunning(true);
@@ -2761,7 +2722,7 @@ export function WorkspaceRightRail() {
     } catch { /* silent */ } finally {
       setSpecialistRunning(false);
     }
-  }, [companyId, chatPersona, tasks, apiBase, specialistRunning, channels, persistNotes]);
+  }, [companyId, chatPersona, tasks, agents, apiBase, specialistRunning, channels, persistNotes]);
 
   const escalateRunToHuman = useCallback(async () => {
     if (!companyId || !liveRun?.taskId) return;

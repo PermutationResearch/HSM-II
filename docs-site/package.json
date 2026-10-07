@@ -8,7 +8,7 @@
     "dev": "vitepress dev",
     "prebuild": "node sync-docs.mjs",
     "build": "vitepress build",
-    "build:web": "node sync-docs.mjs && VITEPRESS_BASE=/docs/ VITEPRESS_WEB_BUNDLE=1 vitepress build && node scripts/copy-to-web-interface.mjs",
+    "build:web": "VITEPRESS_BASE=/docs/ node sync-docs.mjs && VITEPRESS_BASE=/docs/ VITEPRESS_WEB_BUNDLE=1 vitepress build && node scripts/copy-to-web-interface.mjs",
     "preview": "vitepress preview"
   },
   "devDependencies": {

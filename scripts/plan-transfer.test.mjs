@@ -48,6 +48,38 @@ test("a repeated heading becomes one item per section", () => {
   );
 });
 
+test("a heading whose slug collides with an earlier suffix gets its own id", () => {
+  const items = extractPlanItems("## Tests\n## Tests\n## Tests 1\n");
+  assert.deepEqual(
+    items.map((item) => [item.id, item.line]),
+    [
+      ["tests", 1],
+      ["tests-1", 2],
+      ["tests-1-1", 3],
+    ],
+    "GitHub numbers the third heading tests-1-1; it must not overwrite the second section",
+  );
+});
+
+test("a heading outside the selected levels still claims its GitHub id", () => {
+  const items = extractPlanItems("# Tests\n## Tests\n");
+  assert.deepEqual(
+    items.map((item) => item.id),
+    ["tests-1"],
+    "GitHub numbers headings across all levels, so the H2 after an H1 Tests is tests-1",
+  );
+});
+
+test("a longer fence is not closed by a shorter fence line inside it", () => {
+  const plan = "## Before\n````md\n```\n## Inside the example\n```\n````\n## After\n";
+  const items = extractPlanItems(plan);
+  assert.deepEqual(
+    items.map((item) => item.id),
+    ["before", "after"],
+    "a ``` line inside a ```` fence is example text, so the heading inside stays code",
+  );
+});
+
 test("pattern extraction matches whole tokens only", () => {
   const items = extractPlanItems(PATTERN_PLAN, { itemPattern: "G\\d+[a-z]?" });
   assert.deepEqual(items.map((item) => item.id), ["G1", "G10", "G3b"]);
@@ -128,4 +160,20 @@ test("descendantsOf walks parent-child dependents and drops tombstones", () => {
     ["e.1", "e.2", "e.2.1"],
     "blocks edges are not children; grandchildren and closed children are",
   );
+});
+
+test("an anchor inside brackets or quotes stops at the closing delimiter", () => {
+  const items = extractPlanItems("## Tests\n## Tests\n## Docs\n## Ship\n");
+  const report = auditTransfer({
+    items,
+    planPath: PLAN,
+    beads: [
+      bead("b-1", "First tests", `[Plan: ${PLAN}#tests]`),
+      bead("b-2", "Second tests", `See [Plan: ${PLAN}#tests-1].`),
+      bead("b-3", "Docs", `"Plan: ${PLAN}#docs"`),
+      bead("b-4", "Ship", `'Plan: ${PLAN}#ship'`),
+    ],
+  });
+  assert.deepEqual(report.dangling_anchors, [], "closing ], \" and ' are not part of the anchor");
+  assert.equal(report.passed, true, JSON.stringify(report, null, 2));
 });

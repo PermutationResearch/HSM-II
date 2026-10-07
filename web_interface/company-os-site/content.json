@@ -7,13 +7,31 @@
     "themeColor": "#090907"
   },
   "nav": [
-    { "label": "Proof", "href": "#proof" },
-    { "label": "Trust", "href": "#trust" },
-    { "label": "How to use it", "href": "#channels" },
-    { "label": "Templates", "href": "templates.html" },
-    { "label": "Pricing", "href": "pricing.html" },
-    { "label": "Download", "href": "download.html" },
-    { "label": "Docs", "href": "docs/" }
+    {
+      "label": "How it works",
+      "href": "#how"
+    },
+    {
+      "label": "Front doors",
+      "href": "#channels"
+    },
+    {
+      "label": "Proof",
+      "href": "#proof"
+    },
+    {
+      "label": "Pricing",
+      "href": "#pricing"
+    },
+    {
+      "label": "FAQ",
+      "href": "#faq"
+    },
+    {
+      "label": "Docs",
+      "href": "docs/",
+      "keep": true
+    }
   ],
   "hero": {
     "eyebrow": "The institutional operating system for human and AI work",
@@ -21,21 +39,89 @@
     "headlineTop": "Make the company",
     "headlineBottom": "understandable and executable.",
     "lede": "Company OS connects what the company knows, what its work means, who has authority, how people and AI execute, and what evidence proves the outcome.",
-    "primaryCta": { "label": "Start here", "href": "docs/guide/reference/company-os-start-here.html" },
-    "secondaryCta": { "label": "See how work is proved", "href": "#proof" },
+    "primaryCta": {
+      "label": "Start here",
+      "href": "docs/guide/reference/company-os-start-here.html"
+    },
+    "secondaryCta": {
+      "label": "See how work is proved",
+      "href": "#proof"
+    },
     "command": "Look at yesterday's customer complaints, find what needs action, draft replies, and ask me before anything goes out.",
     "receipt": [
-      { "key": "Data", "text": "Support tickets and customer records checked", "status": "cited" },
-      { "key": "Tasks", "text": "3 tasks created with owners and due work", "status": "linked" },
-      { "key": "Risk", "text": "Sensitive reply paused for approval", "status": "waiting" },
-      { "key": "Papercut", "text": "Recurring escalation friction recorded for review", "status": "observed" }
-    ]
+      {
+        "key": "Data",
+        "text": "Support tickets and customer records checked",
+        "status": "cited"
+      },
+      {
+        "key": "Tasks",
+        "text": "3 tasks created with owners and due work",
+        "status": "linked"
+      },
+      {
+        "key": "Risk",
+        "text": "Sensitive reply paused for approval",
+        "status": "waiting"
+      },
+      {
+        "key": "Papercut",
+        "text": "Recurring escalation friction recorded for review",
+        "status": "observed"
+      }
+    ],
+    "badge": "Invite-only private alpha",
+    "worksWithLabel": "Works with",
+    "worksWith": [
+      {
+        "name": "Claude Code",
+        "mark": "claude",
+        "tone": "claude"
+      },
+      {
+        "name": "Codex",
+        "mark": "openai",
+        "tone": "light"
+      },
+      {
+        "name": "OpenCode",
+        "mark": "opencode",
+        "tone": "dark"
+      },
+      {
+        "name": "Pi",
+        "mark": "pi",
+        "tone": "dark"
+      },
+      {
+        "name": "OMP",
+        "mark": null,
+        "tone": "dark"
+      }
+    ],
+    "alsoNote": "Also available through the Company Console, the desktop app, and APIs when configured."
   },
   "operatingPath": [
-    { "code": "MEANING", "label": "Resolve the company context" },
-    { "code": "WORK", "label": "Give the outcome an owner" },
-    { "code": "PROOF", "label": "Keep evidence with the result" },
-    { "code": "LEARNING", "label": "Propose reviewed improvements" }
+    {
+      "code": "MEANING",
+      "label": "Resolve the company context",
+      "text": "Company knowledge, business definitions, files, and policy are resolved before the work starts."
+    },
+    {
+      "code": "WORK",
+      "label": "Give the outcome an owner",
+      "text": "Requests become owned tasks with authority, execution, and an outcome someone answers for."
+    },
+    {
+      "code": "PROOF",
+      "label": "Keep evidence with the result",
+      "text": "Important evidence stays with the result, and consequential actions pause for approval."
+    },
+    {
+      "code": "LEARNING",
+      "label": "Propose reviewed improvements",
+      "text": "Reviewed outcomes and recurring friction become improvement proposals a person approves."
+    }
   ],
   "proof": {
     "eyebrow": "Proof feed",
@@ -72,11 +158,26 @@
       }
     ],
     "selectedReceipt": [
-      { "key": "Agent used", "value": "Support analyst routed with company context" },
-      { "key": "Data checked", "value": "Tickets, customer tier, order history, prior approvals" },
-      { "key": "Policy", "value": "Customer-impacting message requires human approval" },
-      { "key": "Tasks", "value": "Owned work created for reply, refund review, and follow-up" },
-      { "key": "Learning", "value": "Recurring friction recorded for review; approved knowledge remains curated" }
+      {
+        "key": "Agent used",
+        "value": "Support analyst routed with company context"
+      },
+      {
+        "key": "Data checked",
+        "value": "Tickets, customer tier, order history, prior approvals"
+      },
+      {
+        "key": "Policy",
+        "value": "Customer-impacting message requires human approval"
+      },
+      {
+        "key": "Tasks",
+        "value": "Owned work created for reply, refund review, and follow-up"
+      },
+      {
+        "key": "Learning",
+        "value": "Recurring friction recorded for review; approved knowledge remains curated"
+      }
     ]
   },
   "trust": {
@@ -136,22 +237,117 @@
     "headline": "One company system. Several front doors.",
     "intro": "Start with the surface that fits the work. Company identity, policy, tasks, evidence, and outcomes remain under Company OS.",
     "items": [
-      { "title": "Company Console", "text": "The primary browser workspace for business operators and first-time users." },
-      { "title": "Desktop app", "text": "Direct governed agents inside project folders and inspect their work." },
-      { "title": "Agent runtimes", "text": "Use Codex, Claude Code, OMP, or another admitted execution environment." },
-      { "title": "Approvals", "text": "Bring consequential decisions back to an authorized person." },
-      { "title": "APIs and automations", "text": "Connect governed workflows to other systems when configured." },
-      { "title": "Company record", "text": "Return tasks, evidence, receipts, and outcomes to the same authority." }
+      {
+        "title": "Company Console",
+        "text": "The primary browser workspace for business operators and first-time users."
+      },
+      {
+        "title": "Desktop app",
+        "text": "Direct governed agents inside project folders and inspect their work."
+      },
+      {
+        "title": "Agent runtimes",
+        "text": "Use Codex, Claude Code, OMP, or another admitted execution environment."
+      },
+      {
+        "title": "Approvals",
+        "text": "Bring consequential decisions back to an authorized person."
+      },
+      {
+        "title": "APIs and automations",
+        "text": "Connect governed workflows to other systems when configured."
+      },
+      {
+        "title": "Company record",
+        "text": "Return tasks, evidence, receipts, and outcomes to the same authority."
+      }
     ]
   },
   "try": {
     "headline": "Start with one bounded outcome.",
     "copy": "Open the guide, choose the Company Console or desktop path, and run one small task with clear boundaries and proof. Learn the operating loop before expanding authority.",
-    "primaryCta": { "label": "Read the start guide", "href": "docs/guide/reference/company-os-start-here.html" },
-    "secondaryCta": { "label": "Browse technical docs", "href": "docs/" }
+    "primaryCta": {
+      "label": "Read the start guide",
+      "href": "docs/guide/reference/company-os-start-here.html"
+    },
+    "secondaryCta": {
+      "label": "Browse technical docs",
+      "href": "docs/"
+    }
   },
   "footer": {
     "left": "Company OS - institutional machinery for human and AI work",
     "right": "Meaning / Work / Authority / Evidence / Learning"
+  },
+  "artifact": {
+    "video": {
+      "src": "assets/video/tern-agents.mp4",
+      "poster": "assets/video/tern-agents-poster.jpg",
+      "portraitSrc": "assets/video/tern-agents-portrait.mp4",
+      "portraitPoster": "assets/video/tern-agents-portrait-poster.jpg",
+      "label": "Film: Claude Code, Codex and OMP run through Company OS in Tern. Two actions pause for approval, you approve one and reject the other from the terminal, and the run ends on its receipt."
+    },
+    "chapters": [
+      {
+        "label": "Agents ask",
+        "start": 0
+      },
+      {
+        "label": "You decide in Tern",
+        "start": 7.6
+      },
+      {
+        "label": "Every run leaves a receipt",
+        "start": 16.6
+      }
+    ]
+  },
+  "path": {
+    "headlineTop": "One operating loop.",
+    "headlineMuted": "Every outcome proved.",
+    "intro": "Meaning, work, proof, and learning stay connected from the request to the reviewed result."
+  },
+  "faq": {
+    "headline": "Questions",
+    "asideCopy": "Something else on your mind? The start guide and technical docs cover the operating loop in detail.",
+    "asideCta": {
+      "label": "Read the docs",
+      "href": "docs/"
+    },
+    "items": [
+      {
+        "q": "What is Company OS?",
+        "a": "Company OS connects business meaning, governed work, people, AI agents, evidence, and reviewed institutional memory in one accountable operating system."
+      },
+      {
+        "q": "Can agents act without me?",
+        "a": "Agents can act. Finance, customer, legal, HR, security, and infrastructure actions can require a human yes before mutation."
+      },
+      {
+        "q": "Which agents does it work with?",
+        "a": "Use Codex, Claude Code, OMP, or another admitted execution environment. Company identity, policy, tasks, evidence, and outcomes remain under Company OS."
+      },
+      {
+        "q": "What happens to company data?",
+        "a": "Private context is scoped, sensitive values are redacted from receipts, and external tools receive only the slice they need."
+      },
+      {
+        "q": "What does the company remember?",
+        "a": "Approvals, rejections, corrections, rollbacks, outcomes, and papercuts remain reviewable. Only curated knowledge becomes reusable memory."
+      },
+      {
+        "q": "How is this different from an AI chat?",
+        "a": "An AI assistant helps inside a conversation. Company OS preserves the company task, authority, evidence, outcome, and reviewed lessons around the work."
+      },
+      {
+        "q": "How should I start?",
+        "a": "Open the guide, choose the Company Console or desktop path, and run one small task with clear boundaries and proof. Learn the operating loop before expanding authority."
+      }
+    ]
+  },
+  "alphaSeats": {
+    "_note": "Real private-alpha capacity. Leave total/taken null until known; the page then shows plain 'Private alpha' labels and no count.",
+    "total": null,
+    "taken": null
   }
 }

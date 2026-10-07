@@ -56,10 +56,8 @@ function installTurnFetch(requests, body) {
     if (url.endsWith("/models/active")) {
       return Response.json({ active_model: "openai/gpt-test" });
     }
-    if (url.endsWith("/stigmergic-note")) {
-      return Response.json({
-        context_notes: [{ at: "2026-09-16T00:00:00Z", actor: "operator", text: "Inspect the task" }],
-      });
+    if (url.endsWith("/companies/company-1/tasks/task-1")) {
+      return Response.json({ task: { id: "task-1" } });
     }
     if (url.includes("/api/agent-chat-reply/stream")) {
       if (init?.signal?.aborted) throw new DOMException("The operation was aborted.", "AbortError");
@@ -83,6 +81,7 @@ function selection(overrides = {}) {
     companyId: "company-1",
     persona: "Maya",
     draft: "Inspect the task",
+    notes: [],
     taskId: "task-1",
     title: "Builder",
     role: "Engineer",
@@ -119,10 +118,8 @@ test("session controller owns note persistence, stream settlement, and refresh",
     if (url.endsWith("/models/active")) {
       return Response.json({ active_model: "openai/gpt-test" });
     }
-    if (url.endsWith("/stigmergic-note")) {
-      return Response.json({
-        context_notes: [{ at: "2026-08-26T00:00:00Z", actor: "operator", text: "Inspect the task" }],
-      });
+    if (url.endsWith("/companies/company-1/tasks/task-1")) {
+      return Response.json({ task: { id: "task-1" } });
     }
     if (url.includes("/api/agent-chat-reply/stream")) {
       return new Response("stream\n", { status: 200 });
@@ -151,7 +148,7 @@ test("session controller owns note persistence, stream settlement, and refresh",
 
   assert.equal(requests.length, 3);
   assert.match(requests[0], /models\/active$/);
-  assert.match(requests[1], /tasks\/task-1\/stigmergic-note$/);
+  assert.match(requests[1], /companies\/company-1\/tasks\/task-1$/, "an existing task is verified, not re-noted");
   assert.match(requests[2], /agent-chat-reply\/stream$/);
   assert.equal(persisted.length, 2);
   assert.equal(persisted[1].at(-1).text, "Inspection complete.");
