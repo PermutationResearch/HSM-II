@@ -14,46 +14,15 @@ import {
   buildVisualHtmlDocument,
   themeTokenCss,
   type VisualHtmlDocumentResult,
-  type VisualHtmlTheme,
 } from "./visual-html-document";
+import { StreamedHtmlFrame, useSourceGrowing } from "./StreamedHtmlFrame";
+import { DARK_QUERY, readVisualHtmlTheme } from "./visual-html-theme";
 
-// Console tokens the page may use as `var(--viz-<name>)`.
-const THEME_TOKENS = {
-  background: "--card",
-  foreground: "--foreground",
-  muted: "--muted-foreground",
-  surface: "--muted",
-  border: "--border",
-  accent: "--primary",
-  grid: "--viz-grid",
-  good: "--viz-good",
-  bad: "--viz-bad",
-  "series-1": "--viz-series-1",
-  "series-2": "--viz-series-2",
-  "series-3": "--viz-series-3",
-  "series-4": "--viz-series-4",
-  "series-5": "--viz-series-5",
-  "series-6": "--viz-series-6",
-  "series-7": "--viz-series-7",
-  "series-8": "--viz-series-8",
-} as const;
-
-const DARK_QUERY = "(prefers-color-scheme: dark)";
 const COLLAPSED_MAX_HEIGHT = 560;
 const MIN_HEIGHT = 48;
 // Streaming replies grow the block chunk by chunk; rebuild the frame only once
 // the source has settled so the page is not reloaded on every token.
 const SETTLE_MS = 300;
-
-function readTheme(element: HTMLElement): VisualHtmlTheme {
-  const style = getComputedStyle(element);
-  const tokens: Record<string, string> = {};
-  for (const [name, variable] of Object.entries(THEME_TOKENS)) {
-    const value = style.getPropertyValue(variable).trim();
-    if (value) tokens[name] = value;
-  }
-  return { scheme: window.matchMedia(DARK_QUERY).matches ? "dark" : "light", tokens };
-}
 
 /** The height a frame-bridge size message claims, or null for anything else. */
 function readSizeMessage(event: MessageEvent): number | null {
@@ -84,6 +53,11 @@ function ToolbarButton({ onClick, pressed, children }: { onClick: () => void; pr
   );
 }
 
+function frameMaxHeight(expanded: boolean): number {
+  const viewportHeight = globalThis.window?.innerHeight ?? 800;
+  return expanded ? Math.round(viewportHeight * 0.85) : COLLAPSED_MAX_HEIGHT;
+}
+
 function SandboxedFrame({ source, expanded }: { source: string; expanded: boolean }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
@@ -99,7 +73,7 @@ function SandboxedFrame({ source, expanded }: { source: string; expanded: boolea
       if (!container) return;
       loads.current = 0;
       setNavigated(false);
-      setBuilt(buildVisualHtmlDocument(source, readTheme(container)));
+      setBuilt(buildVisualHtmlDocument(source, readVisualHtmlTheme(container)));
     }, SETTLE_MS);
     return () => window.clearTimeout(timer);
   }, [source]);
@@ -122,7 +96,7 @@ function SandboxedFrame({ source, expanded }: { source: string; expanded: boolea
     if (!container || !target) return;
     // Opaque-origin frame: "*" is the only target that reaches it. The
     // payload is the console's public color tokens, nothing else.
-    target.postMessage({ type: VISUAL_HTML_THEME_MESSAGE, css: themeTokenCss(readTheme(container)) }, "*");
+    target.postMessage({ type: VISUAL_HTML_THEME_MESSAGE, css: themeTokenCss(readVisualHtmlTheme(container)) }, "*");
   }, []);
 
   useEffect(() => {
@@ -138,8 +112,7 @@ function SandboxedFrame({ source, expanded }: { source: string; expanded: boolea
     if (loads.current > 1) setNavigated(true);
   };
 
-  const viewportHeight = globalThis.window?.innerHeight ?? 800;
-  const maxHeight = expanded ? Math.round(viewportHeight * 0.85) : COLLAPSED_MAX_HEIGHT;
+  const maxHeight = frameMaxHeight(expanded);
 
   return (
     <div ref={containerRef} className="viz-root">
@@ -179,48 +152,59 @@ function SandboxedFrame({ source, expanded }: { source: string; expanded: boolea
   );
 }
 
+/**
+ * Every viz-html page is drawn as it streams, with scripts off. Its scripts
+ * run (in the separate scripted frame) only after the operator allows them,
+ * and only once the block has stopped growing, so the scripted page is not
+ * reloaded on every token.
+ */
 export function VisualHtmlFrame({ source }: { source: string }) {
   const enabled = useSyncExternalStore(subscribeVisualHtmlRendering, readVisualHtmlRendering, () => false);
   const [allowedOnce, setAllowedOnce] = useState(false);
   const [showSource, setShowSource] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const running = enabled || allowedOnce;
+  const growing = useSourceGrowing(source);
+  const scriptsAllowed = enabled || allowedOnce;
+  const scripted = scriptsAllowed && !growing;
 
   return (
     <div className="viz-root not-prose my-3 rounded-lg border border-border bg-card p-2 text-foreground">
       <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 px-1">
-        <span className="text-[11px] text-muted-foreground">Interactive HTML · sandboxed, no network access</span>
+        <span className="text-[11px] text-muted-foreground">
+          {scripted ? "Interactive HTML · sandboxed, no network access" : "HTML · scripts off, no network access"}
+        </span>
         <span className="flex items-center gap-1">
-          {running ? (
-            <ToolbarButton onClick={() => setExpanded((value) => !value)} pressed={expanded}>
-              {expanded ? "Collapse" : "Expand"}
-            </ToolbarButton>
-          ) : null}
+          <ToolbarButton onClick={() => setExpanded((value) => !value)} pressed={expanded}>
+            {expanded ? "Collapse" : "Expand"}
+          </ToolbarButton>
           <ToolbarButton onClick={() => setShowSource((value) => !value)} pressed={showSource}>
             {showSource ? "Hide source" : "Source"}
           </ToolbarButton>
         </span>
       </div>
       {showSource ? <SourceView source={source} /> : null}
-      {running ? (
-        <div className={showSource ? "hidden" : undefined}>
+      <div className={showSource ? "hidden" : undefined}>
+        {scripted ? (
           <SandboxedFrame source={source} expanded={expanded} />
-        </div>
-      ) : showSource ? null : (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted px-3 py-2.5 text-[12px]">
+        ) : (
+          <StreamedHtmlFrame source={source} maxHeight={frameMaxHeight(expanded)} />
+        )}
+      </div>
+      {scriptsAllowed || showSource ? null : (
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted px-3 py-2 text-[12px]">
           <span className="text-muted-foreground">
-            HTML rendering is off. Turn it on in{" "}
+            Scripts in this page are off. Turn them on in{" "}
             <Link href="/workspace/settings" className="text-foreground underline underline-offset-2">
               Settings
             </Link>
-            , or run this page once.
+            , or run them once.
           </span>
           <button
             type="button"
             onClick={() => setAllowedOnce(true)}
             className="rounded-md border border-border bg-card px-2.5 py-1 text-[12px] font-medium text-foreground hover:bg-muted"
           >
-            Render once
+            Run scripts once
           </button>
         </div>
       )}

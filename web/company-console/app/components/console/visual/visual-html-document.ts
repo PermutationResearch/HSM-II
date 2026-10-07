@@ -15,8 +15,9 @@
 //
 // Known residual: a script can still navigate its own frame to a remote URL
 // (no policy directive blocks self-navigation in today's browsers). The
-// frame catches that only after the request has left. That is why HTML
-// rendering is an operator opt-in and ```viz is the default.
+// frame catches that only after the request has left. That is why running
+// scripts is an operator opt-in; by default the page streams into the
+// scriptless frame from visual-html-stream.ts.
 //
 // This file stays `.ts` with no JSX so `node --test` can load it through
 // `--experimental-strip-types`.
@@ -82,7 +83,7 @@ const FRAME_BRIDGE = `(() => {
   new ResizeObserver(post).observe(document.documentElement);
 })();`;
 
-const BASE_CSS =
+export const BASE_CSS =
   "html,body{margin:0;background:var(--viz-background,transparent);color:var(--viz-foreground,inherit);" +
   "font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif;}body{padding:12px;box-sizing:border-box;}";
 

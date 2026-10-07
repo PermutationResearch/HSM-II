@@ -1,7 +1,8 @@
-// Operator opt-in for rendering agent ```viz-html blocks in a sandboxed
-// frame. Off by default: an agent page can still navigate its own frame to a
-// remote URL (see visual-html-document.ts), so running it is the operator's
-// call. Device-local, like the code-font preferences.
+// Operator opt-in for running the scripts in agent ```viz-html blocks. The
+// page is always drawn with scripts off (visual-html-stream.ts); with scripts
+// on, it can navigate its own frame to a remote URL (see
+// visual-html-document.ts), so running it is the operator's call.
+// Device-local, like the code-font preferences.
 
 export const VISUAL_HTML_STORAGE_KEY = "hsm.visual-html-render.v1";
 const CHANGE_EVENT = "hsm:visual-html-render-change";

@@ -59,12 +59,13 @@ test("an invalid viz spec explains the problem instead of drawing", () => {
   assert.match(html, /spec\.blocks\[0\]\.series\[0\]\.values: expected 2 values/);
 });
 
-test("a viz-html fence does not run until the operator allows it", () => {
+test("a viz-html fence is drawn with scripts off until the operator allows them", () => {
   const html = render(fence("viz-html", "<script>parent.document.title='x'</script><h1>Mockup</h1>"));
-  assert.doesNotMatch(html, /<iframe/, html);
-  assert.match(html, /HTML rendering is off/);
-  assert.match(html, />Render once<\/button>/);
+  assert.doesNotMatch(html, /allow-scripts/, html);
+  assert.match(html, /HTML · scripts off, no network access/);
+  assert.match(html, />Run scripts once<\/button>/);
   assert.doesNotMatch(html, /<script>parent/, "the agent page is not inlined into the console");
+  assert.doesNotMatch(html, /Mockup/, "the server render does not draw the page; the frame does, in the browser");
 });
 
 test("ordinary fences and the untrusted-markdown policy are unchanged", () => {
