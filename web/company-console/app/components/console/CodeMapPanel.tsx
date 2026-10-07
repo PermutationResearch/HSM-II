@@ -250,12 +250,12 @@ export function CodeMapPanel() {
           ref={mapRef}
           tabIndex={0}
           onKeyDown={onMapKey}
-          onContextMenu={zoomOut}
+          onContextMenu={scope === "" ? undefined : zoomOut}
           onMouseLeave={() => setHover(null)}
           className="relative overflow-hidden rounded-sm bg-muted/40 outline-none focus-visible:ring-1 focus-visible:ring-ring"
           style={{ height }}
         >
-          {nodes.length === 0 ? (
+          {width === 0 ? null : nodes.length === 0 ? (
             <p className="p-4 text-sm text-muted-foreground">
               {includeTests ? "No source files here." : "Only test files here. Turn Tests on to show them."}
             </p>

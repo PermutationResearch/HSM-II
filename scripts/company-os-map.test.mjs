@@ -88,7 +88,7 @@ test("countLines counts a final unterminated line", () => {
 });
 
 test("parseChurn counts each path once per commit", () => {
-  const edits = parseChurn("\x01\n\na.ts\na.ts\nb.ts\n\x01\n\na.ts\n");
+  const edits = parseChurn("\x01\0\na.ts\0a.ts\0b.ts\0\x01\0\na.ts\0");
   assert.deepEqual(Object.fromEntries(edits), { "a.ts": 2, "b.ts": 1 });
 });
 
@@ -127,4 +127,59 @@ test("rejects unknown arguments with a usage exit code", () => {
   const result = spawnSync(process.execPath, [SCRIPT, "--bogus"], { encoding: "utf8" });
   assert.equal(result.status, 2);
   assert.match(result.stderr, /unknown argument: --bogus/);
+});
+
+function withTempRepo(setup, run) {
+  const root = mkdtempSync(join(tmpdir(), "company-os-map-"));
+  try {
+    git(root, "init", "-q", "-b", "main");
+    setup(root);
+    run(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test("churn counts edits for paths git would C-quote (quote, tab, backslash, non-ASCII)", () => {
+  const names = ['q"uote.ts', "tab\there.ts", "back\\slash.ts", "café.ts", "plain.ts"];
+  withTempRepo(
+    (root) => {
+      for (const name of names) write(root, name, "a\n");
+      git(root, "add", ".");
+      git(root, "commit", "-q", "-m", "one");
+      for (const name of names) write(root, name, "a\nb\n");
+      git(root, "commit", "-q", "-am", "two");
+    },
+    (root) => {
+      const document = map(root, "--json");
+      assert.deepEqual(
+        Object.fromEntries(document.files.map((file) => [file.path, file.edits])),
+        Object.fromEntries(names.map((name) => [name, 2])),
+      );
+    },
+  );
+});
+
+test("--root inside a repo reports edits for files relative to that subdirectory", () => {
+  withTempRepo(
+    (root) => {
+      write(root, "top.ts", "t\n");
+      write(root, "pkg/x.ts", "a\n");
+      write(root, "pkg/y.ts", "a\n");
+      git(root, "add", ".");
+      git(root, "commit", "-q", "-m", "one");
+      write(root, "pkg/x.ts", "a\nb\n");
+      write(root, "top.ts", "t\nu\n");
+      git(root, "commit", "-q", "-am", "two");
+      write(root, "top.ts", "t\nu\nv\n");
+      git(root, "commit", "-q", "-am", "three: outside --root only");
+    },
+    (root) => {
+      const document = map(join(root, "pkg"), "--json");
+      assert.deepEqual(document.files, [
+        { path: "x.ts", lines: 2, test: false, edits: 2 },
+        { path: "y.ts", lines: 1, test: false, edits: 1 },
+      ]);
+    },
+  );
 });
