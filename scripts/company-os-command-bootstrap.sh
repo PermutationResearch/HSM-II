@@ -45,6 +45,36 @@ export RUSTUP_TOOLCHAIN=1.97.0 RUSTUP_AUTO_INSTALL=0
 # already went through the runner hands its binary down instead; only a
 # regular executable inside this wrapper-owned cache is honored, everything
 # else keeps building through cargo.
+#
+# Every provider turn launches several wrappers (a readiness probe, the broker,
+# its MCP sidecar, binding resolvers). A no-op `cargo build` still fingerprints
+# the whole dependency graph and queues on the cache lock, which costs seconds
+# per wrapper under load. Skip it only when the cached runner is newer than
+# every input Cargo itself recorded for it (dep-info: sources, build-script
+# inputs, the migrations tree) plus the lockfile, the manifests of the path
+# crates it was built from, and the Cargo config. Anything missing, newer, or
+# unparseable falls through to the real build.
+_company_os_runner_is_fresh() {
+  local binary="$1" depinfo="$1.d" input crate
+  local -a inputs
+  [[ -z "${HSM_VERIFIED_MIGRATION_MANIFEST:-}" ]] || return 1
+  [[ -f "$binary" && -x "$binary" && ! -L "$binary" && -f "$depinfo" ]] || return 1
+  [[ "$(<"$depinfo")" != *\\* ]] || return 1
+  read -r -a inputs <<<"$(/usr/bin/sed -e '1s/^[^:]*: *//' "$depinfo" | /usr/bin/tr '\n' ' ')"
+  ((${#inputs[@]} > 0)) || return 1
+  inputs+=("$ROOT/Cargo.toml" "$ROOT/Cargo.lock" "$ROOT/.cargo/config.toml")
+  for input in "${inputs[@]}"; do
+    if [[ "$input" == "$ROOT"/crates/*/* ]]; then
+      crate="${input#"$ROOT"/crates/}"
+      inputs+=("$ROOT/crates/${crate%%/*}/Cargo.toml")
+    fi
+  done
+  for input in "${inputs[@]}"; do
+    [[ -e "$input" || "$input" == "$ROOT/.cargo/config.toml" ]] || return 1
+    [[ ! "$input" -nt "$binary" ]] || return 1
+  done
+}
+
 _company_os_exec_typed_dispatch() {
   local selector_flag="$1" selector_value="$2"
   shift 2
@@ -67,7 +97,8 @@ _company_os_exec_typed_dispatch() {
   # before that runner exits. Build first, then execute the binary directly so
   # those nested wrappers can acquire the same cache without self-deadlocking.
   prebuilt="$CARGO_TARGET_DIR/debug/company-os-command-runner"
-  if ! env RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= cargo build --quiet \
+  if ! _company_os_runner_is_fresh "$prebuilt" \
+    && ! env RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= cargo build --quiet \
     --manifest-path "$ROOT/Cargo.toml" \
     -p company-os-command-runner --bin company-os-command-runner; then
     return 1
