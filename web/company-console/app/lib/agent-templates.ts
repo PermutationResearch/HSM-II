@@ -1,3 +1,6 @@
+/** The in-process Company OS runtime (`adapter_protocol::HSM_NATIVE_WORKER_ID`). Non-owner agents must name a runtime. */
+export const DEFAULT_AGENT_RUNTIME = "hsm_native_worker";
+
 export type AgentTemplate = {
   id: string;
   name: string;

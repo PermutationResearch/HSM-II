@@ -8,7 +8,7 @@ import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { useCompanyAgents } from "@/app/lib/hsm-queries";
 import { useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/app/lib/utils";
-import { AGENT_TEMPLATES, fmtMoney } from "@/app/lib/agent-templates";
+import { AGENT_TEMPLATES, DEFAULT_AGENT_RUNTIME, fmtMoney } from "@/app/lib/agent-templates";
 import type { AgentTemplate } from "@/app/lib/agent-templates";
 
 const TEMPLATES = AGENT_TEMPLATES;
@@ -300,6 +300,7 @@ function WorkspaceHireContent() {
             title: t.title,
             capabilities: t.capabilities,
             briefing: t.briefing,
+            adapter_type: DEFAULT_AGENT_RUNTIME,
           }),
         });
         // SAFETY: this endpoint's error envelope is owned by the hire route and only reads its optional string error.

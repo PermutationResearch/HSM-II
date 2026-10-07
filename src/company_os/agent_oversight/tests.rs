@@ -501,7 +501,14 @@ async fn an_admin_flags_but_only_an_owner_lifts(pool: PgPool) {
 async fn only_model_backed_agents_can_be_flagged(pool: PgPool) {
     let company_id = seed_company(&pool).await;
     let owner_id = seed_agent(&pool, company_id, "owner", "owner", None).await;
-    let human_id = seed_agent(&pool, company_id, "analyst", "worker", None).await;
+    // A human worker is declared; a worker merely lacking a runtime is a model.
+    let human_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_agents(company_id,name,role,principal_kind) VALUES($1,'analyst','worker','human') RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let owner_token = seed_token(&pool, company_id, "owner", owner_id).await;
     let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
     let refused = flag_agent_malfunction(
@@ -524,6 +531,47 @@ async fn only_model_backed_agents_can_be_flagged(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(flags, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_worker_without_a_runtime_is_a_model_principal(pool: PgPool) {
+    let company_id = seed_company(&pool).await;
+    seed_agent(&pool, company_id, "owner", "owner", None).await;
+    let persona = seed_agent(&pool, company_id, "persona", "worker", None).await;
+    let mut tx = pool.begin().await.unwrap();
+    assert!(
+        principal_is_model_driven_tx(&mut tx, company_id, "persona")
+            .await
+            .unwrap(),
+        "a missing runtime must not make an agent a human decider"
+    );
+    assert!(!principal_is_model_driven_tx(&mut tx, company_id, "owner")
+        .await
+        .unwrap());
+    let sql_twin: bool =
+        sqlx::query_scalar("SELECT company_principal_is_model_driven($1,'persona')")
+            .bind(company_id)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert!(sql_twin, "the SQL twin must agree with the Rust classification");
+    sqlx::query(
+        "INSERT INTO company_agent_malfunction_flags(company_id,agent_id,reason,flagged_by) VALUES($1,$2,'loops','owner')",
+    )
+    .bind(company_id)
+    .bind(persona)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    assert!(
+        matches!(
+            principal_suspension_tx(&mut tx, company_id, "persona")
+                .await
+                .unwrap(),
+            Some(Suspension::MalfunctionFlagged { .. })
+        ),
+        "a runtime-less model agent must be suspendable"
+    );
 }
 
 #[test]

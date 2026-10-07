@@ -562,6 +562,7 @@ async function syncOnce() {
         name: 'codex',
         role: 'worker',
         title: 'HSM-II engineering agent',
+        adapter_type: 'hsm_native_worker',
         capabilities: 'hsm-ii-engineering,rust,frontend-design,technical-writing,security-engineering,beads-operations',
         adapter_config: { paperclip: { skills: ['systematic-debugging', 'codebase-inspection'] } },
         briefing: 'Works from the canonical br/bv engineering ledger; Flywheel recommendations remain advisory.',
