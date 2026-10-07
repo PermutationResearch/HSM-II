@@ -325,7 +325,8 @@ The default remote allowlist is read-only:
 company_os_health, company_os_list_companies, company_os_get_company,
 company_os_get_document_profile, company_os_dashboard, company_os_list_tasks,
 company_os_get_task, company_os_list_agent_runs, company_os_run_story,
-company_os_trace_query, company_os_search_memory, company_os_list_approvals,
+company_os_list_run_surfaces, company_os_trace_query, company_os_search_memory,
+company_os_list_approvals,
 company_os_show_approval, company_os_verify_task, company_os_verify_run
 ```
 
@@ -333,9 +334,11 @@ Override it explicitly with `HSM_COMPANY_OS_REMOTE_MCP_TOOLS`. Any tool outside
 the read-only admission set additionally requires
 `HSM_COMPANY_OS_REMOTE_MCP_ALLOW_MUTATIONS=1`; the existing Company OS
 confirmation, governance, approval, execution, verification, and receipt
-checks still apply. The remote boundary always uses strict confirmation even if
-the local stdio setting is permissive. A model-supplied `confirm=true` is not
-human approval.
+checks still apply. The remote boundary always runs in `bound` approval mode,
+whatever the local stdio setting is: a mutating call must cite a workflow
+approval that a different principal already approved (not expired and not yet
+used), and the remote session cannot decide approvals itself. A model-supplied
+`confirm=true` is not human approval.
 
 Conceptual xAI Remote MCP configuration:
 
@@ -393,7 +396,7 @@ are navigation only and grant no authority.
 - `HSM_COMPANY_PRINCIPAL_TOKEN` (or `HSM_PRINCIPAL_TOKEN`): optional verified principal credential.
 - `HSM_COMPANY_PRINCIPAL_COMPANY_ID`: optional explicit company binding for the principal credential; defaults to `HSM_COMPANY_ID`.
 - `OUROBOROS_ACTOR_ID` or `HSM_COMPANY_TASK_ACTOR`: actor recorded for approval and HITL calls.
-- `HSM_COMPANY_MCP_APPROVAL_MODE`: `strict` by default. Set `permissive` only for trusted local automation.
+- `HSM_COMPANY_MCP_APPROVAL_MODE`: `strict` by default. Set `permissive` only for trusted local automation. `bound` requires every mutating call to cite a workflow approval already approved by a different principal, and refuses to decide approvals from the MCP session; the remote bridge always uses it.
 - `HSM_AI_CORPUS_INDEX`: optional owner-only private Codex/Claude corpus index with local conversation vectors (mode 0600 preferred; 0400/0500/0700 are accepted when a mounted volume forces owner bits). Group/other access is always rejected. When absent, `company_os_private_corpus_search` reports `available=false`; private recall defaults to semantic-only retrieval and fails rather than silently claiming a lexical fallback is semantic.
 - `HSM_AI_CORPUS_SHA256`: mandatory exact SHA-256 when an index is configured. Search fails closed if the current index digest differs.
 - `HSM_AI_CORPUS_BINDING_FILE`: optional absolute path to a mode-0600 binding file containing only `HSM_AI_CORPUS_INDEX=<absolute path>` and `HSM_AI_CORPUS_SHA256=<64 hex characters>`. The repository launcher reads `$HSM_COMPANY_OS_AUTH_HOME/private-corpus/active.env` by default when neither corpus variable is already set; it parses only those two named values and never sources the file.

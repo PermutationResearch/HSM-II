@@ -1,1 +1,413 @@
-{"githubRepo":"PermutationResearch/HSM-II","defaultBranch":"main","entries":[{"repoPath":"docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md","slug":"operator-handbook","publicFile":"HSM_II_COMPANY_OS_OPERATOR_GUIDE.md","handbook":true,"title":"Company OS & operator chat"},{"repoPath":"docs/company-os/COMPANY_OS_START_HERE.md","slug":"company-os-start-here","publicFile":"COMPANY_OS_START_HERE.md","sidebarLabel":"Start here: product + desktop"},{"repoPath":"docs/company-os/AGENTCHAT_BRANDING_AND_MARKETING.md","slug":"agentchat-branding-and-marketing","publicFile":"AGENTCHAT_BRANDING_AND_MARKETING.md","sidebarLabel":"AgentChat branding"},{"repoPath":"docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md","slug":"company-os-agent-chat-launch","publicFile":"COMPANY_OS_AGENT_CHAT_LAUNCH.md","sidebarLabel":"Launch: workspace + chat"},{"repoPath":"docs/company-os/TASK_OS_SYSTEM_MAP.md","slug":"task-os-system-map","publicFile":"TASK_OS_SYSTEM_MAP.md","sidebarLabel":"Task OS system map"},{"repoPath":"docs/company-os/ENDPOINT_SECURITY_TELEMETRY.md","slug":"endpoint-security-telemetry","publicFile":"ENDPOINT_SECURITY_TELEMETRY.md","sidebarLabel":"Endpoint security telemetry"},{"repoPath":"docs/company-os/EXECUTION_HARNESS.md","slug":"execution-harness","publicFile":"EXECUTION_HARNESS.md","sidebarLabel":"Execution harness"},{"repoPath":"docs/company-os/AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md","slug":"agent-chat-reference-harness-profile","publicFile":"AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md","sidebarLabel":"Reference harness profile"},{"repoPath":"docs/HSMII_ACTION_LAYER.md","slug":"hsmii-action-layer","publicFile":"HSMII_ACTION_LAYER.md","sidebarLabel":"Action layer (tools, MCP)"},{"repoPath":"docs/HSMII_FIELD_COORDINATION.md","slug":"hsmii-field-coordination","publicFile":"HSMII_FIELD_COORDINATION.md","sidebarLabel":"Field coordination"},{"repoPath":"docs/OPEN_SOURCE_AND_ENTERPRISE.md","slug":"open-source-and-enterprise","publicFile":"OPEN_SOURCE_AND_ENTERPRISE.md","sidebarLabel":"Open source & enterprise"},{"repoPath":"docs/EVAL_AND_META_HARNESS.md","slug":"eval-and-meta-harness","publicFile":"EVAL_AND_META_HARNESS.md","sidebarLabel":"Eval & meta-harness"},{"repoPath":"docs/META_HARNESS_BELIEF_STATE.md","slug":"meta-harness-belief-state","publicFile":"META_HARNESS_BELIEF_STATE.md","sidebarLabel":"Meta-harness belief state"},{"repoPath":"docs/BENCHMARK_STACK.md","slug":"benchmark-stack","publicFile":"BENCHMARK_STACK.md","sidebarLabel":"Benchmark stack"},{"repoPath":"docs/HSM_NATIVE_BENCH.md","slug":"hsm-native-bench","publicFile":"HSM_NATIVE_BENCH.md","sidebarLabel":"HSM-native / SMB bench"},{"repoPath":"docs/company-os/knowledge-representation.md","slug":"knowledge-representation","publicFile":"knowledge-representation.md","sidebarLabel":"Knowledge representation (JSON-LD)"},{"repoPath":"docs/company-os/world-model-and-intelligence.md","slug":"world-model-and-intelligence","publicFile":"world-model-and-intelligence.md","sidebarLabel":"World model & intelligence"},{"repoPath":"docs/company-os/intelligence-layer-dri-alignment.md","slug":"intelligence-layer-dri-alignment","publicFile":"intelligence-layer-dri-alignment.md","sidebarLabel":"Intelligence, DRIs & ledger"},{"repoPath":"docs/company-os/continual-harness-implementation-plan.md","slug":"continual-harness-implementation-plan","publicFile":"continual-harness-implementation-plan.md","sidebarLabel":"Continual Harness plan"},{"repoPath":"docs/company-os/eval-pack-and-scoring-contract.md","slug":"eval-pack-and-scoring-contract","publicFile":"eval-pack-and-scoring-contract.md","sidebarLabel":"Eval packs & scoring"},{"repoPath":"docs/company-os/agent-quality-observability-product.md","slug":"agent-quality-observability-product","publicFile":"agent-quality-observability-product.md","sidebarLabel":"Agent quality cockpit"},{"repoPath":"docs/company-os/ops-overview-api.md","slug":"ops-overview-api","publicFile":"ops-overview-api.md","sidebarLabel":"Ops overview API"},{"repoPath":"docs/company-os/connectors-sessions-and-triggers.md","slug":"connectors-sessions-and-triggers","publicFile":"connectors-sessions-and-triggers.md","sidebarLabel":"Connectors & triggers"},{"repoPath":"docs/company-os/CUSTOMER_INTAKE_WORK_ITEMS.md","slug":"customer-intake-work-items","publicFile":"CUSTOMER_INTAKE_WORK_ITEMS.md","sidebarLabel":"Customer intake work items"},{"repoPath":"docs/company-os/PRODUCTION_READINESS_POLICIES.md","slug":"production-readiness-policies","publicFile":"PRODUCTION_READINESS_POLICIES.md","sidebarLabel":"Production readiness policies"},{"repoPath":"docs/company-os/AI_PERSONA_ASSISTANT_OPERATING_CONTRACT.md","slug":"ai-persona-assistant-operating-contract","publicFile":"AI_PERSONA_ASSISTANT_OPERATING_CONTRACT.md","sidebarLabel":"AI persona assistant contract"},{"repoPath":"docs/company-os/EXTERNAL_ADAPTER_LANE.md","slug":"external-adapter-lane","publicFile":"EXTERNAL_ADAPTER_LANE.md","sidebarLabel":"External adapter lane"},{"repoPath":"docs/AGENT_SKILLS.md","slug":"agent-skills","publicFile":"AGENT_SKILLS.md","sidebarLabel":"Agent Skills"}]}
+{
+  "githubRepo": "PermutationResearch/HSM-II",
+  "defaultBranch": "main",
+  "entries": [
+    {
+      "repoPath": "docs/company-os/COMPANY_OS_START_HERE.md",
+      "slug": "company-os-start-here",
+      "publicFile": "COMPANY_OS_START_HERE.md",
+      "group": "start",
+      "sidebarLabel": "Start here"
+    },
+    {
+      "repoPath": "docs/QUICKSTART.md",
+      "slug": "quickstart",
+      "publicFile": "QUICKSTART.md",
+      "group": "start",
+      "sidebarLabel": "Install and choose your path"
+    },
+    {
+      "repoPath": "docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md",
+      "slug": "company-os-agent-chat-launch",
+      "publicFile": "COMPANY_OS_AGENT_CHAT_LAUNCH.md",
+      "group": "start",
+      "sidebarLabel": "Launch and first chat"
+    },
+    {
+      "repoPath": "docs/company-os/SECURED_LOCAL_DEPLOYMENT.md",
+      "slug": "secured-local-deployment",
+      "publicFile": "SECURED_LOCAL_DEPLOYMENT.md",
+      "group": "start",
+      "sidebarLabel": "Secured local deployment"
+    },
+    {
+      "repoPath": "docs/company-os/CONSOLE_GUIDE.md",
+      "slug": "console-guide",
+      "publicFile": "CONSOLE_GUIDE.md",
+      "group": "use",
+      "sidebarLabel": "Company Console"
+    },
+    {
+      "repoPath": "docs/company-os/DESKTOP_APP.md",
+      "slug": "desktop-app",
+      "publicFile": "DESKTOP_APP.md",
+      "group": "use",
+      "sidebarLabel": "Desktop app"
+    },
+    {
+      "repoPath": "docs/company-os/CLI_REFERENCE.md",
+      "slug": "cli-reference",
+      "publicFile": "CLI_REFERENCE.md",
+      "group": "use",
+      "sidebarLabel": "Command line"
+    },
+    {
+      "repoPath": "docs/company-os/APPROVALS_AND_RECEIPTS.md",
+      "slug": "approvals-and-receipts",
+      "publicFile": "APPROVALS_AND_RECEIPTS.md",
+      "group": "use",
+      "sidebarLabel": "Approvals and receipts"
+    },
+    {
+      "repoPath": "docs/company-os/DESKTOP_CONNECTOR_SIGN_IN.md",
+      "slug": "desktop-connector-sign-in",
+      "publicFile": "DESKTOP_CONNECTOR_SIGN_IN.md",
+      "group": "use",
+      "sidebarLabel": "Connect email accounts"
+    },
+    {
+      "repoPath": "docs/company-os/DESKTOP_COMPUTER_CONTROL.md",
+      "slug": "desktop-computer-control",
+      "publicFile": "DESKTOP_COMPUTER_CONTROL.md",
+      "group": "use",
+      "sidebarLabel": "Desktop computer control"
+    },
+    {
+      "repoPath": "docs/company-os/document-branding-and-invoicing.md",
+      "slug": "document-branding-and-invoicing",
+      "publicFile": "document-branding-and-invoicing.md",
+      "group": "use",
+      "sidebarLabel": "Documents and invoices"
+    },
+    {
+      "repoPath": "docs/company-os/CUSTOMER_INTAKE_WORK_ITEMS.md",
+      "slug": "customer-intake-work-items",
+      "publicFile": "CUSTOMER_INTAKE_WORK_ITEMS.md",
+      "group": "use",
+      "sidebarLabel": "Customer requests to work"
+    },
+    {
+      "repoPath": "docs/company-os/connectors-sessions-and-triggers.md",
+      "slug": "connectors-sessions-and-triggers",
+      "publicFile": "connectors-sessions-and-triggers.md",
+      "group": "use",
+      "sidebarLabel": "Connectors, sessions, triggers"
+    },
+    {
+      "repoPath": "config/FREEFLOW_COMPANY_OS.md",
+      "slug": "voice-input",
+      "publicFile": "FREEFLOW_COMPANY_OS.md",
+      "group": "use",
+      "sidebarLabel": "Voice input"
+    },
+    {
+      "repoPath": "docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md",
+      "slug": "operator-handbook",
+      "publicFile": "HSM_II_COMPANY_OS_OPERATOR_GUIDE.md",
+      "handbook": true,
+      "title": "Company OS & operator chat",
+      "group": "use",
+      "sidebarLabel": "Operator handbook"
+    },
+    {
+      "repoPath": "docs/company-os/CONNECT_AGENTS.md",
+      "slug": "connect-agents",
+      "publicFile": "CONNECT_AGENTS.md",
+      "group": "agents",
+      "sidebarLabel": "Connect agents"
+    },
+    {
+      "repoPath": "integrations/tern-companyos/README.md",
+      "slug": "tern-plugin",
+      "publicFile": "TERN_COMPANYOS_PLUGIN.md",
+      "group": "agents",
+      "sidebarLabel": "Tern plugin"
+    },
+    {
+      "repoPath": "integrations/tern-companyos/GUIDE.md",
+      "slug": "tern-guide",
+      "publicFile": "TERN_COMPANYOS_GUIDE.md",
+      "group": "agents",
+      "sidebarLabel": "Company OS guide in Tern",
+      "optional": true
+    },
+    {
+      "repoPath": "docs/company-os/OMP_GOVERNED_DRIVER.md",
+      "slug": "omp-governed-driver",
+      "publicFile": "OMP_GOVERNED_DRIVER.md",
+      "group": "agents",
+      "sidebarLabel": "OMP governed driver"
+    },
+    {
+      "repoPath": "docs/company-os/EXTERNAL_ADAPTER_LANE.md",
+      "slug": "external-adapter-lane",
+      "publicFile": "EXTERNAL_ADAPTER_LANE.md",
+      "group": "agents",
+      "sidebarLabel": "External adapter lane"
+    },
+    {
+      "repoPath": "docs/AGENT_SKILLS.md",
+      "slug": "agent-skills",
+      "publicFile": "AGENT_SKILLS.md",
+      "group": "agents",
+      "sidebarLabel": "Agent skills"
+    },
+    {
+      "repoPath": "services/company-os-mcp-server/README.md",
+      "slug": "mcp-server",
+      "publicFile": "COMPANY_OS_MCP_SERVER.md",
+      "group": "agents",
+      "sidebarLabel": "MCP server and CLI package"
+    },
+    {
+      "repoPath": "docs/company-os/CANONICAL_PRODUCT_PATH.md",
+      "slug": "canonical-product-path",
+      "publicFile": "CANONICAL_PRODUCT_PATH.md",
+      "group": "concepts",
+      "sidebarLabel": "Supported product path"
+    },
+    {
+      "repoPath": "docs/company-os/TASK_OS_SYSTEM_MAP.md",
+      "slug": "task-os-system-map",
+      "publicFile": "TASK_OS_SYSTEM_MAP.md",
+      "group": "concepts",
+      "sidebarLabel": "Task OS system map"
+    },
+    {
+      "repoPath": "docs/company-os/ACTIVE_COMPANY_SESSION.md",
+      "slug": "active-company-session",
+      "publicFile": "ACTIVE_COMPANY_SESSION.md",
+      "group": "concepts",
+      "sidebarLabel": "Active company session"
+    },
+    {
+      "repoPath": "docs/company-os/MEMBER_RESERVED_AUTHORITY_AND_AGENT_AUTO_SUSPEND.md",
+      "slug": "member-reserved-authority",
+      "publicFile": "MEMBER_RESERVED_AUTHORITY_AND_AGENT_AUTO_SUSPEND.md",
+      "group": "concepts",
+      "sidebarLabel": "Reserved authority and auto-suspend"
+    },
+    {
+      "repoPath": "docs/company-os/HITL_AND_SKILL_PROMOTION_MOAT_CONTRACT.md",
+      "slug": "hitl-and-skill-promotion",
+      "publicFile": "HITL_AND_SKILL_PROMOTION_MOAT_CONTRACT.md",
+      "group": "concepts",
+      "sidebarLabel": "Human review and skill promotion"
+    },
+    {
+      "repoPath": "docs/company-os/HUMAN_WORKING_PREFERENCES.md",
+      "slug": "human-working-preferences",
+      "publicFile": "HUMAN_WORKING_PREFERENCES.md",
+      "group": "concepts",
+      "sidebarLabel": "Human working preferences"
+    },
+    {
+      "repoPath": "docs/company-os/decision-engine.md",
+      "slug": "decision-engine",
+      "publicFile": "decision-engine.md",
+      "group": "concepts",
+      "sidebarLabel": "Decision engines"
+    },
+    {
+      "repoPath": "docs/company-os/world-model-and-intelligence.md",
+      "slug": "world-model-and-intelligence",
+      "publicFile": "world-model-and-intelligence.md",
+      "group": "concepts",
+      "sidebarLabel": "World model and intelligence"
+    },
+    {
+      "repoPath": "docs/company-os/knowledge-representation.md",
+      "slug": "knowledge-representation",
+      "publicFile": "knowledge-representation.md",
+      "group": "concepts",
+      "sidebarLabel": "Knowledge representation"
+    },
+    {
+      "repoPath": "docs/company-os/UNIVERSAL_COMPANY_OS_PACKS.md",
+      "slug": "universal-packs",
+      "publicFile": "UNIVERSAL_COMPANY_OS_PACKS.md",
+      "group": "concepts",
+      "sidebarLabel": "Company packs"
+    },
+    {
+      "repoPath": "docs/company-os/COMPANY_NAVIGATOR.md",
+      "slug": "company-navigator",
+      "publicFile": "COMPANY_NAVIGATOR.md",
+      "group": "concepts",
+      "sidebarLabel": "Company navigator"
+    },
+    {
+      "repoPath": "docs/company-os/AI_PERSONA_ASSISTANT_OPERATING_CONTRACT.md",
+      "slug": "ai-persona-assistant-operating-contract",
+      "publicFile": "AI_PERSONA_ASSISTANT_OPERATING_CONTRACT.md",
+      "group": "concepts",
+      "sidebarLabel": "Assistant operating contract"
+    },
+    {
+      "repoPath": "docs/company-os/PRODUCTION_READINESS_POLICIES.md",
+      "slug": "production-readiness-policies",
+      "publicFile": "PRODUCTION_READINESS_POLICIES.md",
+      "group": "concepts",
+      "sidebarLabel": "Production readiness policies"
+    },
+    {
+      "repoPath": "docs/company-os/COMPLETE_COMPANY_OS.md",
+      "slug": "complete-company-os",
+      "publicFile": "COMPLETE_COMPANY_OS.md",
+      "group": "reference",
+      "sidebarLabel": "Complete system map"
+    },
+    {
+      "repoPath": "docs/company-os/PLUGIN_RING.md",
+      "slug": "plugin-ring",
+      "publicFile": "PLUGIN_RING.md",
+      "group": "reference",
+      "sidebarLabel": "Plugin ring and product families"
+    },
+    {
+      "repoPath": "docs/company-os/ops-overview-api.md",
+      "slug": "ops-overview-api",
+      "publicFile": "ops-overview-api.md",
+      "group": "reference",
+      "sidebarLabel": "Ops overview API"
+    },
+    {
+      "repoPath": "docs/company-os/TELEMETRY.md",
+      "slug": "telemetry",
+      "publicFile": "TELEMETRY.md",
+      "group": "reference",
+      "sidebarLabel": "Telemetry"
+    },
+    {
+      "repoPath": "docs/company-os/AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md",
+      "slug": "agent-chat-reference-harness-profile",
+      "publicFile": "AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md",
+      "group": "reference",
+      "sidebarLabel": "Agent chat harness profile"
+    },
+    {
+      "repoPath": "docs/EVAL_AND_META_HARNESS.md",
+      "slug": "eval-and-meta-harness",
+      "publicFile": "EVAL_AND_META_HARNESS.md",
+      "group": "reference",
+      "sidebarLabel": "Evaluation and meta-harness"
+    },
+    {
+      "repoPath": "docs/company-os/eval-pack-and-scoring-contract.md",
+      "slug": "eval-pack-and-scoring-contract",
+      "publicFile": "eval-pack-and-scoring-contract.md",
+      "group": "reference",
+      "sidebarLabel": "Eval packs and scoring"
+    },
+    {
+      "repoPath": "docs/company-os/agent-quality-observability-product.md",
+      "slug": "agent-quality-observability-product",
+      "publicFile": "agent-quality-observability-product.md",
+      "group": "research",
+      "sidebarLabel": "Agent quality observability"
+    },
+    {
+      "repoPath": "docs/BENCHMARK_STACK.md",
+      "slug": "benchmark-stack",
+      "publicFile": "BENCHMARK_STACK.md",
+      "group": "research",
+      "sidebarLabel": "Benchmark stack"
+    },
+    {
+      "repoPath": "docs/HSM_NATIVE_BENCH.md",
+      "slug": "hsm-native-bench",
+      "publicFile": "HSM_NATIVE_BENCH.md",
+      "group": "research",
+      "sidebarLabel": "HSM native bench"
+    },
+    {
+      "repoPath": "docs/META_HARNESS_BELIEF_STATE.md",
+      "slug": "meta-harness-belief-state",
+      "publicFile": "META_HARNESS_BELIEF_STATE.md",
+      "group": "research",
+      "sidebarLabel": "Meta-harness belief state"
+    },
+    {
+      "repoPath": "docs/company-os/continual-harness-implementation-plan.md",
+      "slug": "continual-harness-implementation-plan",
+      "publicFile": "continual-harness-implementation-plan.md",
+      "group": "research",
+      "sidebarLabel": "Continual harness plan"
+    },
+    {
+      "repoPath": "docs/company-os/intelligence-layer-dri-alignment.md",
+      "slug": "intelligence-layer-dri-alignment",
+      "publicFile": "intelligence-layer-dri-alignment.md",
+      "group": "research",
+      "sidebarLabel": "Intelligence layer and DRI"
+    },
+    {
+      "repoPath": "docs/HSMII_ACTION_LAYER.md",
+      "slug": "hsmii-action-layer",
+      "publicFile": "HSMII_ACTION_LAYER.md",
+      "group": "research",
+      "sidebarLabel": "HSM-II action layer"
+    },
+    {
+      "repoPath": "docs/HSMII_FIELD_COORDINATION.md",
+      "slug": "hsmii-field-coordination",
+      "publicFile": "HSMII_FIELD_COORDINATION.md",
+      "group": "research",
+      "sidebarLabel": "HSM-II field coordination"
+    },
+    {
+      "repoPath": "docs/company-os/EXECUTION_HARNESS.md",
+      "slug": "execution-harness",
+      "publicFile": "EXECUTION_HARNESS.md",
+      "group": "research",
+      "sidebarLabel": "Execution harness persona"
+    },
+    {
+      "repoPath": "docs/company-os/ENDPOINT_SECURITY_TELEMETRY.md",
+      "slug": "endpoint-security-telemetry",
+      "publicFile": "ENDPOINT_SECURITY_TELEMETRY.md",
+      "group": "research",
+      "sidebarLabel": "Endpoint security telemetry"
+    },
+    {
+      "repoPath": "docs/OPEN_SOURCE_AND_ENTERPRISE.md",
+      "slug": "open-source-and-enterprise",
+      "publicFile": "OPEN_SOURCE_AND_ENTERPRISE.md",
+      "group": "research",
+      "sidebarLabel": "Open source and enterprise"
+    },
+    {
+      "repoPath": "docs/company-os/AGENTCHAT_BRANDING_AND_MARKETING.md",
+      "slug": "agentchat-branding-and-marketing",
+      "publicFile": "AGENTCHAT_BRANDING_AND_MARKETING.md",
+      "group": "research",
+      "sidebarLabel": "AgentChat branding (internal)"
+    }
+  ],
+  "groups": [
+    {
+      "id": "start",
+      "label": "Get started"
+    },
+    {
+      "id": "use",
+      "label": "Use Company OS"
+    },
+    {
+      "id": "agents",
+      "label": "Agents and integrations"
+    },
+    {
+      "id": "concepts",
+      "label": "Concepts"
+    },
+    {
+      "id": "reference",
+      "label": "Reference"
+    },
+    {
+      "id": "research",
+      "label": "Research and earlier designs"
+    }
+  ]
+}
