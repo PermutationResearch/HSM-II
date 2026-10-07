@@ -367,7 +367,7 @@ async fn an_admin_flags_but_only_an_owner_lifts(pool: PgPool) {
         "a refused lift leaves the agent suspended"
     );
 
-    lift_agent_malfunction(
+    let _ = lift_agent_malfunction(
         State(state.clone()),
         principal_headers(&owner_token, company_id),
         Path((company_id, model_id)),

@@ -3005,14 +3005,14 @@ mod authority_lifecycle_tests {
 
         // Positive control: the same clear under a non-privileged role passes,
         // and the promotion then goes through company_agent_role_set.
-        patch(PatchAgentBody {
+        let _ = patch(PatchAgentBody {
             role: Some("worker".into()),
             adapter_type: Some(Value::Null),
             ..PatchAgentBody::default()
         })
         .await
         .expect("clear the adapter while the agent holds a non-privileged role");
-        patch(PatchAgentBody {
+        let _ = patch(PatchAgentBody {
             role: Some("admin".into()),
             ..PatchAgentBody::default()
         })
@@ -3643,7 +3643,7 @@ mod authority_lifecycle_tests {
 
         // Control: the same agent without an adapter IS remaining authority.
         clear_model_admin_adapter(&pool, company_id).await;
-        demote()
+        let _ = demote()
             .await
             .expect("a human admin remains, so the owner may step down");
         assert_eq!(agent_role_and_adapter(&pool, owner_id).await.0, "worker");
@@ -3721,7 +3721,7 @@ mod authority_lifecycle_tests {
 
         // Control: once another human admin exists, the same patch is allowed.
         clear_model_admin_adapter(&pool, company_id).await;
-        wire_owner()
+        let _ = wire_owner()
             .await
             .expect("a human admin remains, so the owner may be wired to an adapter");
         assert_eq!(
@@ -4081,7 +4081,7 @@ mod authority_lifecycle_tests {
 
         // Positive controls: skill curation stays an admin action, and the
         // owner takes the reserved one.
-        patch(
+        let _ = patch(
             admin_token.clone(),
             admin_admission.clone(),
             worker_id,
@@ -4092,7 +4092,7 @@ mod authority_lifecycle_tests {
         )
         .await
         .expect("assigning skills is not a model binding change");
-        patch(
+        let _ = patch(
             owner_token.clone(),
             owner_admission.clone(),
             worker_id,
@@ -4140,7 +4140,7 @@ mod authority_lifecycle_tests {
             .await
             .expect_err("succession grants owner only");
         assert_eq!(refused.0, StatusCode::FORBIDDEN);
-        promote("owner")
+        let _ = promote("owner")
             .await
             .expect("an admin may restore an owner during a vacancy");
         let mut tx = pool.begin().await.unwrap();

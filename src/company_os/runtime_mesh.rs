@@ -223,9 +223,9 @@ struct DispatchTaskBody {
 
 /// Mesh-lite: assign task to an online executor daemon (GPU box).
 // Retained as the internal controller seam while the HTTP route owns its
-// transaction; the focused mesh tests exercise it directly until that
-// controller is wired.
-#[cfg_attr(not(test), allow(dead_code))]
+// transaction. Nothing calls it yet, tests included, until that controller is
+// wired.
+#[allow(dead_code)]
 pub(crate) async fn dispatch_task_to_executor(
     pool: &PgPool,
     company_id: Uuid,
