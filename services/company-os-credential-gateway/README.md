@@ -10,7 +10,7 @@ HSM_CREDENTIAL_GATEWAY_TOKEN_FILE=/run/secrets/gateway-token \
 node server.mjs
 ```
 
-The optional `HSM_CREDENTIAL_GATEWAY_PORT` defaults to `3850`; binding is always `0.0.0.0`. Credential files must be regular files owned by the gateway uid, private (`0400`/`0600` style), and contain 32–4096 printable non-space ASCII characters with one optional trailing newline. Production gateway tokens additionally use `hsmgw_` followed by 48 lowercase hex characters, and `HSM_CREDENTIAL_BOUNDARY` is fixed to `openrouter-gateway-v1` when supplied. `/health` reports only `{ "ready": true }` after both files have been loaded.
+The optional `HSM_CREDENTIAL_GATEWAY_PORT` defaults to `3850`; binding is always `0.0.0.0` inside the gateway container. The compose overlay (`docker-compose.credential-gateway.yml`) publishes no host port: other services reach the gateway over the internal `control` network. Do not publish port 3850 when running the image another way. Credential files must be regular files owned by the gateway uid, private (`0400`/`0600` style), and contain 32–4096 printable non-space ASCII characters with one optional trailing newline. Production gateway tokens additionally use `hsmgw_` followed by 48 lowercase hex characters, and `HSM_CREDENTIAL_BOUNDARY` is fixed to `openrouter-gateway-v1` when supplied. `/health` reports only `{ "ready": true }` after both files have been loaded.
 
 The exported `createCredentialGateway({ upstream, key, token, ...boundedConfig })` is the local fixture seam used by tests. HTTP loopback fixtures are allowed there; production startup always uses the hardcoded OpenRouter URL.
 

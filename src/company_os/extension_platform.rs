@@ -177,6 +177,29 @@ fn validate_sha256(value: &str, field: &str) -> Result<String, (StatusCode, Json
     Ok(format!("sha256:{}", hex.to_ascii_lowercase()))
 }
 
+/// The trust signature covers the canonical manifest, not the package bytes.
+/// Admission is only bound to the code that will run when the signed manifest
+/// names the exact package digest being admitted.
+fn require_signed_package_binding(
+    manifest: &Value,
+    artifact_digest: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let Some(declared) = manifest
+        .pointer("/metadata/digest")
+        .and_then(Value::as_str)
+    else {
+        return Err(invalid(
+            "signed manifest must declare metadata.digest for the package it signs",
+        ));
+    };
+    if validate_sha256(declared, "metadata.digest")? != artifact_digest {
+        return Err(conflict(
+            "artifact digest does not match the signed manifest metadata.digest",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_text(field: &str, value: &str, max: usize) -> Result<(), (StatusCode, Json<Value>)> {
     if value.trim().is_empty()
         || value.len() > max
@@ -605,6 +628,7 @@ async fn admit_extension(
         ));
     }
     let (extension_id, version) = manifest_identity(&request.manifest)?;
+    require_signed_package_binding(&request.manifest, &digest)?;
     let mode = request.mode.as_deref().unwrap_or("stage");
     if !matches!(mode, "stage" | "update") {
         return Err(invalid("mode must be stage or update"));
@@ -1590,6 +1614,33 @@ mod tests {
         assert!(validate_sha256("sha1:abc", "digest").is_err());
         assert!(safe_path("/tmp/extension.wasm").is_ok());
         assert!(safe_path("../extension.wasm").is_err());
+    }
+
+    #[test]
+    fn signed_manifest_must_name_the_admitted_package_digest() {
+        let package = format!("sha256:{}", "a".repeat(64));
+        let other = format!("sha256:{}", "b".repeat(64));
+        let manifest = |digest: Option<&str>| {
+            let mut metadata = json!({"id": "crm", "version": "1.0.0", "publisher": "acme"});
+            if let Some(digest) = digest {
+                metadata["digest"] = json!(digest);
+            }
+            json!({"metadata": metadata})
+        };
+
+        let unbound = require_signed_package_binding(&manifest(None), &package)
+            .expect_err("a manifest without metadata.digest must not admit any package");
+        assert_eq!(unbound.0, StatusCode::BAD_REQUEST);
+
+        let swapped = require_signed_package_binding(&manifest(Some(&other)), &package)
+            .expect_err("a signed manifest must not admit a different package digest");
+        assert_eq!(swapped.0, StatusCode::CONFLICT);
+
+        let upper = format!("sha256:{}", "A".repeat(64));
+        assert!(
+            require_signed_package_binding(&manifest(Some(&upper)), &package).is_ok(),
+            "the declared digest binds the package regardless of hex case"
+        );
     }
 
     #[test]

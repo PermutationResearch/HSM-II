@@ -338,7 +338,7 @@
         "idempotency": { "$ref": "#/$defs/idempotency" },
         "receipt_schema": { "$ref": "#/$defs/text" },
         "stdio": {
-          "enum": ["captured", "streaming"],
+          "enum": ["captured", "streaming", "interactive"],
           "default": "captured"
         }
       }
