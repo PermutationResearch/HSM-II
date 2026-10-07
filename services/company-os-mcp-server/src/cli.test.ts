@@ -29,6 +29,20 @@ function mockFetch(responseBody: unknown) {
   return { fetchImpl, requests };
 }
 
+test("--help after a command shows help instead of running the command", () => {
+  for (const argv of [
+    ["login", "--help"],
+    ["login", "-h"],
+    ["logout", "--help"],
+    ["task", "cancel", "task-1", "--confirm", "--help"],
+    ["approval", "approve", "approval-1", "--confirm", "-h"],
+    ["connect", "claude", "--help=true"],
+  ]) {
+    assert.deepEqual(parseCliArgs(argv), { kind: "help" }, `${argv.join(" ")} must print help, not run`);
+  }
+  assert.notDeepEqual(parseCliArgs(["mcp", "doctor", "--help"]), { kind: "help" }, "mcp keeps its per-command help");
+});
+
 test("CLI parser exposes browser login, authentication status, and logout", () => {
   assert.deepEqual(parseCliArgs(["login"]), {
     kind: "login",
