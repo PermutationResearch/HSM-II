@@ -3300,9 +3300,11 @@ async fn automation_tick(pool: &PgPool, state: &ConsoleState) -> Result<(), sqlx
             tracing::warn!(target: "hsm.eval_packs", "kill-criteria tick failed: {e}");
         }
     }
-    // Closed self-improvement loop: drain run_failure_events into
-    // generate → replay → apply(auto-eligible) → effectiveness-sweep every tick,
-    // so applied fixes and rollbacks happen without a human POST.
+    // Self-improvement loop: drain run_failure_events into
+    // generate → replay → approval doorbell → effectiveness-sweep every tick.
+    // The tick never applies a proposal; an authenticated principal distinct
+    // from the proposer applies it via the HTTP route. Effectiveness checks
+    // and rollbacks of already-applied fixes do run unattended.
     if let Err(e) = self_improvement::run_self_improvement_cycle(pool).await {
         tracing::warn!(target: "hsm.self_improvement", "auto-cycle failed: {e}");
     }
