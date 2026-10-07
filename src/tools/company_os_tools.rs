@@ -8022,6 +8022,99 @@ impl Tool for CompanyAgentMailReadTool {
     }
 }
 
+agent_mail_tool!(
+    CompanyChatHistoryZoomTool,
+    "company_chat_history_zoom",
+    "Zoom into companion chat history as the authenticated Company OS principal (read-only). Omit thread_id to list the threads you can read; give thread_id alone for the coarse overview; add node_id or start_turn_seq+end_turn_seq to expand a summary into its two finer children or, at a leaf, the exact original turns; add query (one word is enough) to full-text search the exact transcript. An agent reads only the threads it is the companion in."
+);
+
+#[async_trait::async_trait]
+impl Tool for CompanyChatHistoryZoomTool {
+    fn name(&self) -> &str {
+        "company_chat_history_zoom"
+    }
+    fn description(&self) -> &str {
+        Self::DESCRIPTION
+    }
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type":"object",
+            "properties":{
+                "company_id":{"type":"string"},
+                "thread_id":{"type":"string","description":"Companion thread id, as named in the 'Earlier companion history (thread …)' context header."},
+                "node_id":{"type":"string","description":"Summary node id from a previous zoom."},
+                "start_turn_seq":{"type":"integer","minimum":1},
+                "end_turn_seq":{"type":"integer","minimum":1},
+                "query":{"type":"string","description":"Full-text search over the exact transcript; one word is enough."},
+                "limit":{"type":"integer","minimum":1,"maximum":20,"description":"Maximum search hits (default 3)."}
+            },
+            "required":[]
+        })
+    }
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let company_id = match Self::company_id(&params) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let text = |key: &str| {
+            params
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
+        let mut query: Vec<(&str, String)> = Vec::new();
+        for key in ["thread_id", "node_id", "query"] {
+            if let Some(value) = text(key) {
+                query.push((key, value));
+            }
+        }
+        let start = params.get("start_turn_seq").and_then(Value::as_i64);
+        let end = params.get("end_turn_seq").and_then(Value::as_i64);
+        let has_thread = query.iter().any(|(key, _)| *key == "thread_id");
+        if !has_thread && (!query.is_empty() || start.is_some() || end.is_some()) {
+            return ToolOutput::error(
+                "company_chat_history_zoom: node_id, a turn range and query require thread_id",
+            );
+        }
+        match (start, end) {
+            (Some(start), Some(end)) => {
+                if start < 1 || end < start {
+                    return ToolOutput::error(
+                        "company_chat_history_zoom: need 1 <= start_turn_seq <= end_turn_seq",
+                    );
+                }
+                query.push(("start_turn_seq", start.to_string()));
+                query.push(("end_turn_seq", end.to_string()));
+            }
+            (None, None) => {}
+            _ => {
+                return ToolOutput::error(
+                    "company_chat_history_zoom: give both start_turn_seq and end_turn_seq",
+                )
+            }
+        }
+        if let Some(limit) = params.get("limit").and_then(Value::as_i64) {
+            query.push((
+                "limit",
+                limit
+                    .clamp(1, crate::company_os::chat_history::MAX_SEARCH_LIMIT as i64)
+                    .to_string(),
+            ));
+        }
+        let url = format!(
+            "{}/api/company/companies/{company_id}/companion-history/zoom",
+            company_api_base()
+        );
+        let req = match authenticated_agent_mail_request(self.client.get(url).query(&query)) {
+            Ok(req) => req,
+            Err(error) => return error,
+        };
+        agent_mail_response(self.name(), req).await
+    }
+}
+
 #[async_trait::async_trait]
 impl Tool for CompanyAgentMailSendTool {
     fn name(&self) -> &str {

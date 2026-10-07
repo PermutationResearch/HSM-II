@@ -1356,6 +1356,30 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       })();
     },
 
+    company_os_chat_history_zoom: (
+      params: WithCompany & {
+        thread_id?: string;
+        node_id?: string;
+        start_turn_seq?: number;
+        end_turn_seq?: number;
+        query?: string;
+        limit?: number;
+      },
+    ) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(`/api/company/companies/${encode(companyId)}/companion-history/zoom`, {
+        query: {
+          thread_id: params.thread_id,
+          node_id: params.node_id,
+          start_turn_seq: params.start_turn_seq,
+          end_turn_seq: params.end_turn_seq,
+          query: params.query,
+          limit: params.limit,
+        },
+        principalCompanyId: companyId,
+      });
+    },
+
     company_os_list_task_events: (
       params: WithCompany & { task_id: string; after_seq?: number; limit?: number },
     ) => {

@@ -105,6 +105,10 @@ pub(super) fn router() -> Router<ConsoleState> {
             post(post_companion_history),
         )
         .route(
+            "/api/company/companies/:company_id/companion-history/zoom",
+            get(get_companion_history_zoom),
+        )
+        .route(
             company_os_api::http::COMPANY_RUNTIME_CHAT_PATH,
             post(post_company_runtime_chat_completion),
         )
@@ -2335,6 +2339,7 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/traces/query", "summary": "Read-only, tenant-scoped, bounded PPL query over the disposable OpenSearch span projection" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-chat", "summary": "AgentChat: operation=enqueue persists an input; operation=obtain responds to queued inputs; legacy messages remain immediate" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/companion-history", "summary": "Authenticated companion transcript open, append, and bounded context retrieval" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/companion-history/zoom", "summary": "Principal-scoped, read-only companion history: list readable threads, overview, zoom a summary node or turn range, or full-text search" },
         { "scope": "company", "methods": ["GET", "PATCH"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}", "summary": "Get run + feedback timeline; patch status/summary/meta" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/verify", "summary": "Verify the run projection against its immutable lifecycle replay" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/host-model-binding", "summary": "Authenticated first-wins handoff of the host-selected immutable model binding" },
@@ -4467,6 +4472,12 @@ struct CompanionHistoryBody {
     start_turn_seq: Option<i64>,
     #[serde(default)]
     end_turn_seq: Option<i64>,
+    #[serde(default)]
+    node_id: Option<Uuid>,
+    /// Exact older messages recalled into a `load`/`append_user` context;
+    /// clamped to `chat_history::MAX_CONTEXT_RECALL_LIMIT`.
+    #[serde(default)]
+    recall_limit: Option<i64>,
 }
 
 fn companion_history_error(
@@ -4660,6 +4671,11 @@ async fn post_companion_history(
                 None
             };
             let query = body.query.as_deref().or(body.text.as_deref()).unwrap_or("");
+            let recall_limit = body
+                .recall_limit
+                .map_or(super::chat_history::DEFAULT_RECALL_LIMIT, |limit| {
+                    usize::try_from(limit.max(0)).unwrap_or(0)
+                });
             let context = match super::chat_history::load_context_tx(
                 &mut tx,
                 company_id,
@@ -4667,6 +4683,7 @@ async fn post_companion_history(
                 body.companion_agent_id,
                 thread_id,
                 query,
+                recall_limit,
             )
             .await
             {
@@ -4721,24 +4738,38 @@ async fn post_companion_history(
             json!({"appended":appended})
         }
         "expand" => {
-            if body.thread_id.is_none()
-                || body.start_turn_seq.is_none()
-                || body.end_turn_seq.is_none()
-            {
+            let target = match (body.node_id, body.start_turn_seq, body.end_turn_seq) {
+                (Some(node_id), _, _) => super::chat_history::ZoomTarget::Node(node_id),
+                (None, Some(start_turn_seq), Some(end_turn_seq)) => {
+                    super::chat_history::ZoomTarget::Range {
+                        start_turn_seq,
+                        end_turn_seq,
+                    }
+                }
+                _ => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error":"expand requires thread_id and node_id or start_turn_seq and end_turn_seq"})),
+                    )
+                        .into_response();
+                }
+            };
+            let Some(thread_id) = body.thread_id else {
                 return (
                     StatusCode::BAD_REQUEST,
-                    Json(json!({"error":"expand requires thread_id, start_turn_seq, and end_turn_seq"})),
+                    Json(json!({"error":"expand requires thread_id and node_id or start_turn_seq and end_turn_seq"})),
                 )
                     .into_response();
-            }
+            };
             let zoom = match super::chat_history::zoom_summary_tx(
                 &mut tx,
                 company_id,
-                companion_user_id,
-                body.companion_agent_id,
-                body.thread_id.expect("validated thread id"),
-                body.start_turn_seq.expect("validated start"),
-                body.end_turn_seq.expect("validated end"),
+                super::chat_history::HistoryReader::Owner {
+                    companion_user_id,
+                    companion_agent_id: body.companion_agent_id,
+                },
+                thread_id,
+                target,
             )
             .await
             {
@@ -4763,6 +4794,222 @@ async fn post_companion_history(
             .into_response();
     }
     (StatusCode::OK, Json(result)).into_response()
+}
+
+/// The authenticated principal of a companion-history read and the identity
+/// it authenticated as, so the read can be scoped to that identity.
+struct CompanionHistoryReadPrincipal {
+    actor: String,
+    kind: String,
+    principal_id: Option<Uuid>,
+}
+
+impl CompanionHistoryReadPrincipal {
+    fn company_agent_id(&self) -> Option<Uuid> {
+        (self.kind == "company_agent")
+            .then_some(self.principal_id)
+            .flatten()
+    }
+}
+
+/// Same admission as `require_company_surface_read_principal_tx` (an active
+/// company agent or a device-authorized human), also returning the
+/// principal's kind and id.
+async fn companion_history_read_principal_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<CompanionHistoryReadPrincipal, (StatusCode, Json<Value>)> {
+    let token = headers
+        .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error":"an authenticated principal token is required for this company read"})),
+            )
+        })?;
+    let Some((token_id, actor)) =
+        super::work_package_governance::verify_principal_token_read_only_tx(tx, company_id, token)
+            .await
+            .map_err(|error| super::db_err("companion history principal verification", error))?
+    else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"invalid, expired, revoked, or inactive principal token"})),
+        ));
+    };
+    let principal: Option<(String, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT candidate.principal_kind, candidate.principal_id
+             FROM company_principal_tokens candidate
+            WHERE candidate.company_id=$1 AND candidate.id=$2
+              AND candidate.status='active'
+              AND candidate.principal_kind IN ('company_agent','human_membership')"#,
+    )
+    .bind(company_id)
+    .bind(token_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| super::db_err("companion history principal kind", error))?;
+    let Some((kind, principal_id)) = principal else {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(
+                json!({"error":"an active company-agent or device-authorized human principal is required for this read"}),
+            ),
+        ));
+    };
+    Ok(CompanionHistoryReadPrincipal {
+        actor,
+        kind,
+        principal_id,
+    })
+}
+
+#[derive(Deserialize)]
+struct CompanionHistoryZoomQuery {
+    #[serde(default)]
+    thread_id: Option<Uuid>,
+    #[serde(default)]
+    node_id: Option<Uuid>,
+    #[serde(default)]
+    start_turn_seq: Option<i64>,
+    #[serde(default)]
+    end_turn_seq: Option<i64>,
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+/// Principal-scoped, read-only companion history for agents and people.
+///
+/// A company-agent principal reads the threads it is the companion in; a
+/// device-authorized human reads their own threads. Anything else is a 404,
+/// indistinguishable from a missing thread. The request shape picks the
+/// operation: no `thread_id` lists readable threads; `query` searches;
+/// `node_id` or a turn range zooms; a bare `thread_id` returns the coarse
+/// overview to zoom from.
+async fn get_companion_history_zoom(
+    Path(company_id): Path<Uuid>,
+    State(st): State<ConsoleState>,
+    headers: HeaderMap,
+    Query(q): Query<CompanionHistoryZoomQuery>,
+) -> impl IntoResponse {
+    let Some(pool) = st.company_db.as_ref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"company database not configured"})),
+        )
+            .into_response();
+    };
+    let mut tx =
+        match company_os_core::database::begin_read_only_tenant_transaction(pool, company_id).await
+        {
+            Ok(tx) => tx,
+            Err(error) => {
+                return super::tenant_context_db_err("companion history zoom transaction", error)
+                    .into_response()
+            }
+        };
+    let principal = match companion_history_read_principal_tx(&mut tx, company_id, &headers).await {
+        Ok(principal) => principal,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let reader = match principal.company_agent_id() {
+        Some(agent_id) => super::chat_history::HistoryReader::Companion { agent_id },
+        None => {
+            let (provider, provider_user_id) =
+                crate::company_os::identity::parse_actor(&principal.actor);
+            let user: Result<Option<Uuid>, sqlx::Error> = sqlx::query_scalar(
+                r#"SELECT internal_user_id FROM user_identities
+                    WHERE company_id=$1 AND provider=$2 AND provider_user_id=$3"#,
+            )
+            .bind(company_id)
+            .bind(provider)
+            .bind(provider_user_id)
+            .fetch_optional(&mut *tx)
+            .await;
+            match user {
+                Ok(Some(companion_user_id)) => {
+                    super::chat_history::HistoryReader::Human { companion_user_id }
+                }
+                Ok(None) => {
+                    // No identity row means this person has never opened a
+                    // companion thread here.
+                    return if q.thread_id.is_none() {
+                        (StatusCode::OK, Json(json!({"threads": []}))).into_response()
+                    } else {
+                        companion_history_error(super::chat_history::ChatHistoryError::NotFound)
+                            .into_response()
+                    };
+                }
+                Err(error) => {
+                    return super::db_err("companion history identity", error).into_response()
+                }
+            }
+        }
+    };
+
+    let result = match q.thread_id {
+        None => super::chat_history::list_readable_threads_tx(&mut tx, company_id, reader)
+            .await
+            .map(|threads| json!({"threads": threads})),
+        Some(thread_id) => {
+            if let Some(query) = q.query.as_deref() {
+                let limit = q
+                    .limit
+                    .map_or(super::chat_history::DEFAULT_RECALL_LIMIT, |limit| {
+                        usize::try_from(limit.max(1)).unwrap_or(1)
+                    });
+                super::chat_history::search_history_tx(
+                    &mut tx, company_id, reader, thread_id, query, limit,
+                )
+                .await
+                .map(|hits| json!({"thread_id": thread_id, "hits": hits}))
+            } else {
+                let target = match (q.node_id, q.start_turn_seq, q.end_turn_seq) {
+                    (Some(node_id), _, _) => Some(super::chat_history::ZoomTarget::Node(node_id)),
+                    (None, Some(start_turn_seq), Some(end_turn_seq)) => {
+                        Some(super::chat_history::ZoomTarget::Range {
+                            start_turn_seq,
+                            end_turn_seq,
+                        })
+                    }
+                    (None, None, None) => None,
+                    _ => {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"error":"a turn range needs both start_turn_seq and end_turn_seq"})),
+                        )
+                            .into_response();
+                    }
+                };
+                match target {
+                    Some(target) => super::chat_history::zoom_summary_tx(
+                        &mut tx, company_id, reader, thread_id, target,
+                    )
+                    .await
+                    .map(|zoom| json!({"zoom": zoom})),
+                    None => super::chat_history::thread_overview_tx(
+                        &mut tx, company_id, reader, thread_id,
+                    )
+                    .await
+                    .map(|zoom| json!({"zoom": zoom})),
+                }
+            }
+        }
+    };
+    let body = match result {
+        Ok(body) => body,
+        Err(error) => return companion_history_error(error).into_response(),
+    };
+    if let Err(error) = tx.commit().await {
+        return super::db_err("companion history zoom commit", error).into_response();
+    }
+    (StatusCode::OK, Json(body)).into_response()
 }
 
 /// Build a company-level context prefix for agent-chat (no task_id required).

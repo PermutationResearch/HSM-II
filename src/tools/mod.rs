@@ -209,7 +209,8 @@ pub use company_os_tools::{
     BaseLayerBrowserSessionTool, CompanyAgentMailAckTool, CompanyAgentMailInboxTool,
     CompanyAgentMailOverdueTool, CompanyAgentMailReadTool, CompanyAgentMailSendTool,
     CompanyAgentRunFeedbackTool, CompanyBeadsInsightTool, CompanyBrowserSnapshotCaptureTool,
-    CompanyCreateTaskTool, CompanyDynamicWorkflowRunTool, CompanyIntegrationDiscoverTool,
+    CompanyChatHistoryZoomTool, CompanyCreateTaskTool, CompanyDynamicWorkflowRunTool,
+    CompanyIntegrationDiscoverTool,
     CompanyIntegrationImportTool, CompanyListTasksTool, CompanyMemoryAppendTool,
     CompanyMemoryConsolidateTool,
     CompanyMemoryIngestFileTool, CompanyMemoryIngestWebTool, CompanyMemoryListArtifactsTool,
@@ -502,6 +503,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_agent_mail_inbox"
         | "company_agent_mail_read"
         | "company_agent_mail_overdue"
+        | "company_chat_history_zoom"
         | "company_tool_discover"
         | "company_tool_describe"
         | "company_schema_catalog"
@@ -702,6 +704,7 @@ fn canonical_tool_permissions(tool_name: &str, effect: &str) -> Vec<&'static str
             | "company_agent_mail_inbox"
             | "company_agent_mail_read"
             | "company_agent_mail_overdue"
+            | "company_chat_history_zoom"
             | "company_tool_discover"
             | "company_tool_describe"
             | "company_schema_catalog"
@@ -1185,6 +1188,7 @@ mod descriptor_tests {
             "company_agent_mail_inbox",
             "company_agent_mail_read",
             "company_agent_mail_overdue",
+            "company_chat_history_zoom",
             "company_persona_sidecar_status",
             "company_tool_discover",
             "company_tool_describe",
@@ -1521,6 +1525,7 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(CompanyAgentMailSendTool::new()));
     registry.register(Arc::new(CompanyAgentMailAckTool::new()));
     registry.register(Arc::new(CompanyAgentMailOverdueTool::new()));
+    registry.register(Arc::new(CompanyChatHistoryZoomTool::new()));
     registry.register(Arc::new(WebhookSendTool::new()));
     registry.register(Arc::new(JsonParseTool::new()));
     registry.register(Arc::new(JsonValidateTool::new()));
