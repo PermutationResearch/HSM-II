@@ -17,6 +17,11 @@ import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { loadCompanyOsAuthFiles } from "./auth-files.js";
 import { CompanyOsMcpClient, type RemoteMcpRefusalObservation } from "./client.js";
 import {
+  customerAgentMetadataPaths,
+  handleCustomerAgentMcpRequest,
+  writeCustomerAgentMetadata,
+} from "./customer-agent-mcp.js";
+import {
   createCompanyOsMcpServer,
   type CompanyOsMcpServer,
 } from "./mcp-server.js";
@@ -62,6 +67,8 @@ export type CompanyOsRemoteMcpHttpServerOptions = {
   recordRefusal?: RecordRemoteMcpRefusal;
   /** Observe receipt failures; refusal responses remain authoritative and fail open. */
   onRefusalReceiptFailure?: RecordRemoteMcpRefusalFailure;
+  /** Test seam for the customer-agent endpoint's calls to the Company OS host. */
+  customerAgentFetch?: (input: string, init: RequestInit) => Promise<Response>;
 };
 
 class RemoteMcpHttpError extends Error {
@@ -401,11 +408,65 @@ export function createCompanyOsRemoteMcpHttpServer(
   );
   sessionSweepInterval.unref?.();
 
+  /** Per-address fixed window; answers 429 itself and reports the first refusal. */
+  const rateLimited = (req: IncomingMessage, res: ServerResponse, onFirstRefusal?: () => void): boolean => {
+    const now = Date.now();
+    const key = rateLimitKey(req);
+    evictExpiredRateLimitWindows(now);
+    if (!requestWindows.has(key) && requestWindows.size >= config.maxRateLimitKeys) {
+      const oldestKey = requestWindows.keys().next().value;
+      if (oldestKey !== undefined) requestWindows.delete(oldestKey);
+    }
+    const window = requestWindows.get(key);
+    if (!window || now - window.startedAt >= 60_000) {
+      requestWindows.set(key, { startedAt: now, count: 1, refusalRecorded: false });
+      return false;
+    }
+    if (window.count < config.maxRequestsPerMinute) {
+      window.count += 1;
+      return false;
+    }
+    if (!window.refusalRecorded) {
+      window.refusalRecorded = true;
+      onFirstRefusal?.();
+    }
+    writeJson(res, 429, { error: "rate_limited" }, { "Retry-After": "60" });
+    return true;
+  };
+
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const requestPath = (req.url ?? "/").split("?", 1)[0] || "/";
     if (requestPath === "/healthz" && req.method === "GET") {
       writeJson(res, 200, { ok: true, service: "company-os-remote-mcp" });
       return;
+    }
+    const customerAgent = config.customerAgent;
+    if (customerAgent) {
+      if (req.method === "GET" && customerAgentMetadataPaths(customerAgent).includes(requestPath)) {
+        writeCustomerAgentMetadata(res, customerAgent);
+        return;
+      }
+      if (requestPath === customerAgent.path) {
+        if (rateLimited(req, res)) return;
+        try {
+          const body = req.method === "POST" ? await readJsonBody(req, config.maxBodyBytes) : undefined;
+          await handleCustomerAgentMcpRequest(req, res, body, {
+            config: customerAgent,
+            upstream: { apiBase: config.apiBase, apiBearerToken: config.apiBearerToken, companyId: config.companyId },
+            fetchImpl: options.customerAgentFetch,
+            allowedHosts,
+            allowedOrigins: config.allowedOrigins,
+          });
+        } catch (error) {
+          if (error instanceof RemoteMcpHttpError) {
+            writeMcpError(res, error.status, error.message);
+            return;
+          }
+          console.error("[company-os-mcp-http] customer-agent request failed");
+          writeMcpError(res, 500, "Company OS customer-agent request failed");
+        }
+        return;
+      }
     }
     if (requestPath !== config.path) {
       writeJson(res, 404, { error: "not_found" });
@@ -427,31 +488,7 @@ export function createCompanyOsRemoteMcpHttpServer(
       return;
     }
 
-    const now = Date.now();
-    const key = rateLimitKey(req);
-    evictExpiredRateLimitWindows(now);
-    if (!requestWindows.has(key) && requestWindows.size >= config.maxRateLimitKeys) {
-      const oldestKey = requestWindows.keys().next().value;
-      if (oldestKey !== undefined) requestWindows.delete(oldestKey);
-    }
-    const window = requestWindows.get(key);
-    if (!window || now - window.startedAt >= 60_000) {
-      requestWindows.set(key, { startedAt: now, count: 1, refusalRecorded: false });
-    } else if (window.count >= config.maxRequestsPerMinute) {
-      if (!window.refusalRecorded) {
-        window.refusalRecorded = true;
-        recordAuthenticatedRefusal("remote_mcp_rate_limited", 429);
-      }
-      writeJson(
-        res,
-        429,
-        { error: "rate_limited" },
-        { "Retry-After": "60" },
-      );
-      return;
-    } else {
-      window.count += 1;
-    }
+    if (rateLimited(req, res, () => recordAuthenticatedRefusal("remote_mcp_rate_limited", 429))) return;
 
     let requestToolName: string | undefined;
     try {

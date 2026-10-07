@@ -1632,7 +1632,7 @@ async fn accept_invitation(
     ))
 }
 
-async fn authenticated_company_admin(
+pub(super) async fn authenticated_company_admin(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     headers: &HeaderMap,
@@ -1699,7 +1699,7 @@ fn member_reserved_refusal(actor: &str) -> (StatusCode, Json<Value>) {
     )
 }
 
-async fn record_admin_refusal(
+pub(super) async fn record_admin_refusal(
     st: &ConsoleState,
     tx: Transaction<'_, Postgres>,
     company_id: Uuid,
