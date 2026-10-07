@@ -367,6 +367,49 @@ export async function issueCliGrant(
   return { status: response.status, body };
 }
 
+export type AgentAppGrantRequest = {
+  clientId: string;
+  redirectUri: string;
+  resource: string;
+  /** Already normalized (trimmed, deduplicated, sorted); signed as sent. */
+  scopes: string[];
+  codeChallenge: string;
+};
+
+/**
+ * Approve an outside agent's OAuth sign-in for this company. The device proof
+ * binds every approved field, so the host issues exactly what the person saw.
+ */
+export async function issueAgentAppGrant(
+  identity: DeviceIdentity,
+  companyIdInput: string,
+  idempotencyKey: string,
+  grant: AgentAppGrantRequest,
+): Promise<{ status: number; body: JsonObject }> {
+  const companyId = companyIdInput.trim().toLowerCase();
+  if (!COMPANY_ID.test(companyId)) throw new Error("Company selection is invalid");
+  const path = `/api/company/companies/${companyId}/human-access/agent-app-grants`;
+  const bodyText = JSON.stringify({
+    idempotencyKey,
+    client_id: grant.clientId,
+    redirect_uri: grant.redirectUri,
+    resource: grant.resource,
+    scopes: grant.scopes,
+    code_challenge: grant.codeChallenge,
+    code_challenge_method: "S256",
+  });
+  const proofBodyText = canonicalProofBody("hsm.company_os.agent_app_grant.v1", [
+    idempotencyKey,
+    grant.clientId,
+    grant.redirectUri,
+    grant.resource,
+    grant.scopes.join(" "),
+    grant.codeChallenge,
+  ]);
+  const response = await signedFetch(identity, "POST", path, bodyText, undefined, { proofBodyText });
+  return { status: response.status, body: await readJson(response).catch((): JsonObject => ({})) };
+}
+
 export type HostOutboxWorkerResult = { status: number; body: JsonObject };
 
 function outboxWorkerEnrollmentsPath(companyIdInput: string): string {
