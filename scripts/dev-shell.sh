@@ -6,7 +6,9 @@
 #   bash scripts/dev-shell.sh --agent COMMAND...                  # plus the guarded git
 #
 # --agent puts scripts/agent-bin first on PATH, so `git` refuses force-pushes,
-# remote deletions and hook skips (see scripts/agent-bin/git).
+# remote deletions and hook skips (see scripts/agent-bin/git). It is for
+# coding-agent sessions only: the Company OS runtime disables hooks and skips
+# verification on purpose and fails under the guard.
 #
 # The flake is loaded as path:<root>/nix, so Nix copies only nix/ into the
 # store. Loading it from the repository root would copy every tracked file

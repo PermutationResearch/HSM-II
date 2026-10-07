@@ -102,6 +102,24 @@ disagrees between the two, the pinned shell is the one to trust.
 bash scripts/dev-shell.sh --agent bash
 ```
 
+Use `--agent` only for coding-agent sessions that edit this repository, such
+as Claude Code or Codex. **Never run the Company OS server or its workers under
+`--agent`.** They call `git` from PATH for operations the guard refuses on
+purpose, and they already go through their own governed path
+(`src/company_os/vcs_backend.rs`, with sandbox and policy checks). Under the
+guard, these fail:
+
+| Code | What it does | Refused because |
+| --- | --- | --- |
+| `src/company_os/vcs_backend.rs` | creates isolated workspaces with `-c core.hooksPath=/dev/null`, so untrusted repository hooks never run | `core.hooksPath` |
+| `src/company_os/canonical_promotion.rs` | commits promoted canonical entries | `--no-verify` |
+| `src/tools/git_tools.rs` | the agent commit tool, when called with `no_verify: true` | `--no-verify` |
+| `scripts/company-os-dist-sync.sh` | release script that moves a version tag | `push -f` |
+
+The plain shell (`dev-shell.sh` without `--agent`) is safe for anything. It
+puts its tools ahead of yours on PATH and keeps the rest, so `jj`, Docker
+and Homebrew tools still resolve.
+
 `scripts/agent-bin/git` refuses, and exits 1, for:
 
 - force pushes: `push -f`, `--force`, `--force-with-lease`, `+refspec`, and any
@@ -116,6 +134,14 @@ bash scripts/dev-shell.sh --agent bash
 
 Everything else runs the next `git` on PATH unchanged. The guard also works
 without Nix: put `scripts/agent-bin` first on PATH.
+
+Known costs:
+
+- Each guarded call takes about 25 ms longer (measured: `git status` 106 ms
+  vs 81 ms), because the guard starts bash and looks up aliases.
+- Any argument spelled `--no-verify` is refused, even as a search pattern:
+  `git grep --no-verify` fails. Put patterns after `--`, as in
+  `git grep -- --no-verify`.
 
 It is a speed bump, not a security boundary. An agent can still call
 `/usr/bin/git` by path, edit `.git/config` directly, or point
@@ -135,7 +161,26 @@ bash scripts/dev-shell.test.sh
 ## Next steps if the pilot holds
 
 1. Run the console tests in the shell.
-2. Start Company OS agent workers inside `dev-shell.sh --agent`, so the
-   guarded git applies to them, not just to interactive sessions.
-3. Only then consider building `infrastructure/docker/Dockerfile` from the
+2. Start unattended coding-agent sessions (Claude Code, Codex) inside
+   `dev-shell.sh --agent`. Keep the Company OS runtime outside it, for the
+   reasons above.
+3. To close the `/usr/bin/git` bypass, replace the wrapper with a git built
+   with a patch, and leave the agent shell no other git. **Do not patch it
+   with an overlay** (`git = prev.git.overrideAttrs …`). An overlay replaces
+   `git` for the whole package set, so every package that uses git while it
+   builds, LLVM and rustc among them, gets a new hash. cache.nixos.org has
+   no builds for those, so Nix compiles them all locally: hours of work and
+   far more disk than this Mac has free. Define the patched git as its own
+   package and use it only in the agent shell:
+
+   ```nix
+   agentGit = pkgs.git.overrideAttrs (old: {
+     patches = (old.patches or [ ]) ++ [ ./git-no-force-push.patch ];
+   });
+   ```
+
+   Before committing, run `nix build --dry-run` on the shell. Its "will be
+   built" list should name only the patched git. `git-minimal` is a smaller
+   base if build time matters.
+4. Only then consider building `infrastructure/docker/Dockerfile` from the
    same flake (`dockerTools.buildLayeredImage`).
