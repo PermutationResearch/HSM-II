@@ -44,6 +44,16 @@ Report outcomes exactly as the evidence supports.
 
 Do not claim a command passed unless it ran in this session and its output supports that claim.
 
+## Commit Hooks And Local Checks
+
+GitHub-hosted CI is billing-blocked, so local hooks are the gate. Runbook: `docs/LOCAL_CHECKS_AND_CI.md`.
+
+- `git commit` runs `.githooks/pre-commit`, which runs `.pre-commit-config.yaml` on staged files. The hooks are check-only and finish in about 2 s. `git push` runs `scripts/check-before-push.sh`.
+- Before committing, run `pre-commit run --files <your changed files>`. Before pushing, run `bash scripts/check-before-push.sh`, adding `--rust` for a gated `cargo check`.
+- Always pass `--files`. A bare `pre-commit run` or `--from-ref` stashes other sessions' unstaged edits in this shared checkout.
+- Never commit with `--no-verify` and never weaken a hook to get a commit through. Fix the cause, or report the failure with its output.
+- Keep commit-time hooks fast: no Rust compilation, no full test suites, no auto-fixers. Slower checks belong in `scripts/check-before-push.sh`.
+
 ## Test-Writing Rules
 
 Apply these rules when writing, reviewing, refactoring, or debugging tests.

@@ -1,0 +1,163 @@
+# Local Checks And CI
+
+GitHub-hosted Actions have not started a job since 2026-08-05: the org account
+has a billing block. Local hooks are the only gate that runs, so they must
+catch real defects and stay fast enough that no one bypasses them.
+
+## What runs when
+
+| When | Entry point | Checks | Typical time |
+| --- | --- | --- | --- |
+| `git commit` | `.githooks/pre-commit` → `.pre-commit-config.yaml` on staged files | merge markers, case conflicts, files over 2 MB, YAML/TOML/JSON syntax, gitleaks on the staged diff, rustfmt (per file), ruff pyflakes rules, shellcheck errors, console oxlint | ~1–2 s warm |
+| `git push` | `.githooks/pre-push` → `scripts/check-before-push.sh` | the same hooks over every file the branch changed vs `origin/main`, gitleaks over the branch's commits, console `tsc --noEmit` when console files changed | ~1 s, ~25 s with tsc |
+| opt-in | `HSM_PRE_PUSH_RUST=1 git push` or `check-before-push.sh --rust` | `cargo check --lib`, only if no other Rust build is running and `/` has 4 GiB free | minutes |
+
+Nothing at commit time compiles Rust or rewrites files. The Clippy complexity
+signal is opt-in (`HSM_RUST_COMPLEXITY_SIGNAL=1`). In a worktree it cold-built
+every dependency and filled the disk.
+
+Hooks check only the files you stage. Existing debt elsewhere (12 committed
+Rust files are not rustfmt-clean, and some console files fail oxlint) blocks a
+commit only when you touch that file.
+
+## One-time setup
+
+```bash
+uv tool install pre-commit
+```
+
+```bash
+brew install gitleaks
+```
+
+```bash
+git config core.hooksPath .githooks
+```
+
+```bash
+npm --prefix web/company-console ci
+```
+
+Do not run `pre-commit install`. It refuses while `core.hooksPath` is set, and
+`.githooks/pre-commit` already calls pre-commit. The first commit downloads the
+hook environments into `~/.cache/pre-commit`. Later commits reuse them.
+
+## Run the checks by hand
+
+Before committing, on the files you changed:
+
+```bash
+pre-commit run --files path/one.rs path/two.ts
+```
+
+Before pushing, everything the branch changed:
+
+```bash
+bash scripts/check-before-push.sh
+```
+
+The same, plus a Rust compile:
+
+```bash
+bash scripts/check-before-push.sh --rust
+```
+
+Use `--files`, never a bare `pre-commit run` or `--from-ref`. In every other
+mode pre-commit stashes unstaged edits for the duration of the run. Other
+sessions share this checkout and may be writing those files at that moment.
+
+## Fixing failures
+
+- **rustfmt**: format only the reported file. `rustfmt path.rs` also rewrites
+  every child module. The hook prints the exact one-file command.
+- **oxlint / ruff / shellcheck**: fix the reported line. Ruff runs only
+  pyflakes rules (`F`), so failures are undefined names, unused variables and
+  bad imports, not style.
+- **gitleaks**: remove the secret and rotate it if it was ever pushed. For a
+  test fixture, use an obviously fake value or a `gitleaks:allow` comment on
+  that line.
+- Never use `git commit --no-verify` to get past a failure. Fix the cause, or
+  report the failure and leave the commit to its owner.
+
+## Self-hosted CI (only if local hooks are not enough)
+
+Recommendation: one persistent, repository-level GitHub Actions runner on a
+small always-on Linux box. It runs the same `scripts/check-before-push.sh
+--rust` that the pre-push hook runs. Avoid this 16 GB laptop for it: CI Rust
+builds would compete with interactive sessions for disk and swap.
+
+Facts this rests on (checked 2026-10-07):
+
+- Self-hosted runner usage is free today
+  ([billing docs](https://docs.github.com/en/billing/concepts/product-billing/github-actions)).
+  A $0.002/min platform charge announced for March 2026 was postponed, not
+  cancelled
+  ([GitHub](https://github.com/resources/insights/2026-pricing-changes-for-github-actions)).
+- No official source says whether self-hosted jobs start while the account is
+  under a payment block. One org reported self-hosted runners working as a
+  workaround
+  ([community discussion](https://github.com/orgs/community/discussions/199036)).
+  Another report says a billing lock stops all dispatch. **Test with a trivial
+  job before investing more.** If it does not start, fix billing; nothing else
+  will start a job.
+
+### Steps
+
+1. On the box, create an unprivileged user (`ci`) that holds no SSH keys or
+   cloud credentials. Install git, Node 24, rustup, `pre-commit`, and
+   `gitleaks`.
+2. In GitHub, open **Settings → Actions → Runners → New self-hosted runner**,
+   choose Linux and the architecture, and run the download commands it shows
+   as `ci`. The registration token expires after one hour
+   ([docs](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/add-runners)).
+3. Register and install it as a service
+   ([docs](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/configure-the-application)):
+
+   ```bash
+   ./config.sh --unattended --url https://github.com/PermutationResearch/HSM-II --token <TOKEN> --name hsm-ci-1 --labels hsm
+   ```
+
+   ```bash
+   sudo ./svc.sh install ci && sudo ./svc.sh start
+   ```
+
+4. Add `.github/workflows/local-checks.yml` only after the runner shows as
+   Idle. A job that targets a missing runner sits queued:
+
+   ```yaml
+   name: local-checks
+   on:
+     push:
+       branches: [main]
+     pull_request:
+   concurrency:
+     group: local-checks-${{ github.ref }}
+     cancel-in-progress: true
+   jobs:
+     checks:
+       runs-on: [self-hosted, linux, hsm]
+       timeout-minutes: 60
+       steps:
+         - uses: actions/checkout@v4
+           with:
+             fetch-depth: 0
+         - run: npm --prefix web/company-console ci
+         - run: bash scripts/check-before-push.sh --rust
+   ```
+
+### Keeping it secure and fast
+
+- Keep the repository private. Self-hosted runners on a public repo run
+  anyone's pull request
+  ([security guidance](https://docs.github.com/en/actions/reference/security/secure-use)).
+  Require approval for workflows from outside collaborators.
+- Run as `ci`, never as an admin. Store no long-lived credentials on the box.
+  Pass secrets through Actions secrets, never as command-line arguments, where
+  `ps` can read them.
+- The runner must update within 30 days of a release or GitHub stops queueing
+  jobs to it
+  ([docs](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)).
+  Leave auto-update on.
+- A persistent (non-ephemeral) runner keeps `target/`, `~/.cargo` and the
+  pre-commit cache between jobs, so do not add `actions/cache`. `concurrency`
+  cancels superseded runs, and a single runner serializes Rust builds.

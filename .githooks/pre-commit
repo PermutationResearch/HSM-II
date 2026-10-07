@@ -1,13 +1,33 @@
 #!/bin/sh
 
 repository_root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+cd "$repository_root" || exit 0
+
+# Blocking checks from .pre-commit-config.yaml, on staged files only. Passing
+# --files keeps pre-commit from stashing unstaged edits that other sessions in
+# this shared checkout may be writing. With no staged files there is nothing
+# to check, and a bare `pre-commit run` would stash, so skip it.
+if ! command -v pre-commit >/dev/null 2>&1; then
+  printf '%s\n' '[pre-commit] pre-commit is not installed, so commit checks cannot run.' \
+    '  Install it: uv tool install pre-commit && brew install gitleaks' \
+    '  Setup: docs/LOCAL_CHECKS_AND_CI.md' >&2
+  exit 1
+fi
+if [ -n "$(git diff --cached --name-only --diff-filter=ACMR)" ]; then
+  git diff --cached --name-only --diff-filter=ACMR -z |
+    xargs -0 pre-commit run --files || exit 1
+fi
 
 node "$repository_root/scripts/complexity-signal.mjs" || {
   printf '%s\n' '[complexity signal] Advisory hook failed unexpectedly; commit remains unblocked.' >&2
 }
 
-node "$repository_root/scripts/rust-complexity-signal.mjs" || {
-  printf '%s\n' '[rust complexity signal] Advisory hook failed unexpectedly; commit remains unblocked.' >&2
-}
+# The Rust signal runs Clippy, which compiles. In a worktree it cold-builds every
+# dependency into <worktree>/target and has filled the disk, so it is opt-in.
+if [ "${HSM_RUST_COMPLEXITY_SIGNAL:-0}" = "1" ]; then
+  node "$repository_root/scripts/rust-complexity-signal.mjs" || {
+    printf '%s\n' '[rust complexity signal] Advisory hook failed unexpectedly; commit remains unblocked.' >&2
+  }
+fi
 
 exit 0
