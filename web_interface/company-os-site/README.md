@@ -1,7 +1,7 @@
 # Company OS Marketing Site Slice
 
-This folder owns WEBSITE II, the newer Company OS product-slice page. Root
-THE WEBSITE remains `../index.html`.
+This folder generates the Company OS homepage, `../index.html`, and a
+`../website-ii.html` redirect to it (the page's previous address).
 
 ## Files
 
@@ -10,7 +10,7 @@ THE WEBSITE remains `../index.html`.
   (dark layout modelled on getone.one's structure; all visuals are CSS-drawn,
   no third-party images, fonts, or copy). `pages.css` stays the light layer for
   templates, pricing, and download. `site.css` is the retired dark theme.
-- `render.mjs` generates `../website-ii.html` from `content.json` plus the
+- `render.mjs` generates `../index.html` (and the `../website-ii.html` redirect) from `content.json` plus the
   pricing tiers and FAQ in `pages.json`.
 - `verify.mjs` checks that the generated page still matches the contract and
   does not regress to old prototype naming, fake install commands, or localhost
@@ -33,7 +33,7 @@ python3 -m http.server 4242 --directory web_interface
 Open:
 
 ```text
-http://127.0.0.1:4242/website-ii.html
+http://127.0.0.1:4242/
 ```
 
 ## Demo film

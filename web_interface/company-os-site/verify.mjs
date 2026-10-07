@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 const sliceDir = dirname(fileURLToPath(import.meta.url));
 const webRoot = resolve(sliceDir, "..");
 const content = JSON.parse(readFileSync(resolve(sliceDir, "content.json"), "utf8"));
-const html = readFileSync(resolve(webRoot, "website-ii.html"), "utf8");
-const mainHtml = readFileSync(resolve(webRoot, "index.html"), "utf8");
+const html = readFileSync(resolve(webRoot, "index.html"), "utf8");
+const legacyRedirect = readFileSync(resolve(webRoot, "website-ii.html"), "utf8");
 const css = readFileSync(resolve(sliceDir, "home.css"), "utf8");
 
 const forbidden = [
@@ -87,11 +87,13 @@ for (const match of html.matchAll(/url\('([^']+)'\)/g)) {
   const target = match[1].split(/[?#]/, 1)[0];
   if (/^(?:https?:|data:)/.test(target)) continue;
   // Relative url() in an inline custom property would resolve against home.css, not this page.
-  assert(target.startsWith("/"), `website-ii.html url() must be site-root relative: ${match[1]}`);
-  assert(existsSync(resolve(webRoot, target.slice(1))), `website-ii.html has a missing url() target: ${match[1]}`);
+  assert(target.startsWith("/"), `index.html url() must be site-root relative: ${match[1]}`);
+  assert(existsSync(resolve(webRoot, target.slice(1))), `index.html has a missing url() target: ${match[1]}`);
 }
 
-for (const [filename, source] of [["website-ii.html", html], ["index.html", mainHtml]]) {
+assert(/<meta http-equiv="refresh" content="0; url=\.\/">/.test(legacyRedirect), "website-ii.html must redirect to the homepage");
+
+for (const [filename, source] of [["index.html", html]]) {
   for (const match of source.matchAll(/(?:href|src|poster|data-poster-portrait)="([^"]+)"/g)) {
     const href = match[1];
     if (/^(?:https?:|mailto:|tel:|data:)/.test(href)) continue;
