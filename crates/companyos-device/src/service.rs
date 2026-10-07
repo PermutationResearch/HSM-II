@@ -77,6 +77,7 @@ fn start_direct(paths: &DevicePaths) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 fn start_platform_service() -> Result<(), String> {
+    // SAFETY: getuid takes no arguments and cannot fail.
     let uid = unsafe { libc::getuid() };
     let domain = format!("gui/{uid}");
     let label = format!("{domain}/com.companyos.daemon");
@@ -104,6 +105,7 @@ fn start_platform_service() -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 fn stop_platform_service() -> Result<(), String> {
+    // SAFETY: getuid takes no arguments and cannot fail.
     let uid = unsafe { libc::getuid() };
     command_success(
         Command::new("launchctl").args(["bootout", &format!("gui/{uid}/com.companyos.daemon")]),

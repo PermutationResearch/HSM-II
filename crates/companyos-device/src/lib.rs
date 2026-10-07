@@ -17,11 +17,18 @@ use uuid::Uuid;
 
 mod daemon_runtime;
 mod doctor;
+#[cfg_attr(unix, expect(unsafe_code, reason = "signals to managed harness process groups via libc"))]
 mod harness_runtime;
 mod migration;
 #[cfg(unix)]
+#[expect(unsafe_code, reason = "pseudo-terminal allocation and child setup via libc")]
 mod pty;
+#[cfg_attr(
+    target_os = "macos",
+    expect(unsafe_code, reason = "launchd domain uid via libc")
+)]
 mod service;
+#[cfg_attr(unix, expect(unsafe_code, reason = "raw terminal mode, poll, and read via libc"))]
 mod terminal;
 
 pub use daemon_runtime::{call_daemon, probe_daemon, run_daemon, DaemonHealth, DaemonState};
@@ -194,6 +201,7 @@ const UNKNOWN_HOST: &str = "unknown-host";
 /// The kernel's hostname where the platform exposes it; macOS and most Linux
 /// shells do not export `HOSTNAME`, which is why the environment is only a
 /// fallback.
+#[cfg_attr(unix, expect(unsafe_code, reason = "gethostname via libc"))]
 fn device_hostname() -> String {
     #[cfg(unix)]
     {

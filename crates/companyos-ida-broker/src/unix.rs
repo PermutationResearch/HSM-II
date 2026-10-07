@@ -53,7 +53,7 @@ impl BrokerConfig {
             fs::symlink_metadata(parent).map_err(|e| format!("socket parent: {e}"))?;
         if !parent_meta.is_dir()
             || parent_meta.file_type().is_symlink()
-            || parent_meta.uid() != unsafe { libc::geteuid() }
+            || parent_meta.uid() != effective_uid()
             || parent_meta.mode() & 0o7777 != 0o700
         {
             return Err(
@@ -110,11 +110,18 @@ fn write_frame(stream: &mut UnixStream, value: &impl Serialize) -> Result<(), St
         .map_err(|e| format!("write frame: {e}"))
 }
 
+fn effective_uid() -> u32 {
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
 #[cfg(target_os = "macos")]
 fn peer_uid(stream: &UnixStream) -> Result<u32, String> {
     use std::os::fd::AsRawFd;
     let mut uid = 0;
     let mut gid = 0;
+    // SAFETY: the fd is owned by the borrowed stream and both out-pointers are
+    // writable locals of the uid_t/gid_t types getpeereid expects.
     let result = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
     if result == 0 {
         Ok(uid)
@@ -128,6 +135,8 @@ fn peer_uid(stream: &UnixStream) -> Result<u32, String> {
     use std::os::fd::AsRawFd;
     let mut cred = std::mem::MaybeUninit::<libc::ucred>::uninit();
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: the fd is owned by the borrowed stream; cred is writable for len bytes,
+    // and len is a writable local holding exactly that size.
     let result = unsafe {
         libc::getsockopt(
             stream.as_raw_fd(),
@@ -138,6 +147,7 @@ fn peer_uid(stream: &UnixStream) -> Result<u32, String> {
         )
     };
     if result == 0 && len as usize == std::mem::size_of::<libc::ucred>() {
+        // SAFETY: getsockopt succeeded and wrote a full ucred (len was checked above).
         Ok(unsafe { cred.assume_init() }.uid)
     } else {
         Err("peer credentials unavailable".into())
@@ -153,13 +163,13 @@ pub fn request(socket: &Path, method: &str, params: Value) -> Result<Value, Stri
     let metadata = fs::symlink_metadata(socket).map_err(|e| format!("broker socket: {e}"))?;
     if !metadata.file_type().is_socket()
         || metadata.file_type().is_symlink()
-        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.uid() != effective_uid()
         || metadata.mode() & 0o7777 != 0o600
     {
         return Err("broker socket identity or permissions are invalid".into());
     }
     let mut stream = UnixStream::connect(socket).map_err(|e| format!("connect broker: {e}"))?;
-    if peer_uid(&stream)? != unsafe { libc::geteuid() } {
+    if peer_uid(&stream)? != effective_uid() {
         return Err("broker peer identity mismatch".into());
     }
     stream
@@ -541,7 +551,7 @@ fn param<'a>(params: &'a Value, key: &str) -> Result<&'a str, String> {
 fn serve_client(mut stream: UnixStream, state: Arc<BrokerState>) {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-    if peer_uid(&stream).ok() != Some(unsafe { libc::geteuid() }) {
+    if peer_uid(&stream).ok() != Some(effective_uid()) {
         return;
     }
     let frame = match read_frame(&stream) {

@@ -64,7 +64,8 @@ Apply these rules when writing, reviewing, refactoring, or debugging tests.
 - Prefer plain assertions with contextual messages. Use mock frameworks or fluent DSLs only when they add signal.
 - Mock genuinely external or nondeterministic seams. If internal logic requires mocking, extract and test a pure core.
 - Every asynchronous production API needs an awaitable completion seam; tests must own and join spawned work.
-- Prove a new regression test fails without the fix: remove the fix, watch it go red, restore it. A test that passes either way is not coverage, and it reads as coverage forever.
+- Prove a new regression test fails without the fix: remove the fix, watch it go red, restore it. A test that passes either way is not coverage, and it reads as coverage forever. `scripts/regression-mutation-check.sh` replays committed proofs of this kind.
+- A filtered run that executes zero tests is not evidence. `scripts/cargo-reliable.sh test` exits 66 for it; for other runners, confirm the selected count is nonzero.
 
 ## Skills And Progressive Context
 

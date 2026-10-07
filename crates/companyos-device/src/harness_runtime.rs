@@ -348,6 +348,7 @@ impl SessionManager {
             // Each managed harness owns a process group. The PTY has no
             // controlling-terminal setup, so a literal Ctrl+C byte cannot
             // reliably produce the terminal's usual foreground-group signal.
+            // SAFETY: kill takes plain integers and has no memory-safety preconditions.
             if unsafe { libc::kill(-pid, libc::SIGINT) } == -1 {
                 return Err(format!(
                     "interrupt harness: {}",
@@ -386,6 +387,7 @@ impl SessionManager {
             pty.resize(rows, cols)?;
             // This PTY has no controlling-terminal setup, so the kernel will
             // not deliver SIGWINCH to the child process group automatically.
+            // SAFETY: kill takes plain integers and has no memory-safety preconditions.
             let _ = unsafe { libc::kill(-(session.record.pid as i32), libc::SIGWINCH) };
             Ok(json!({"session_id": session_id, "rows": rows, "cols": cols}))
         }
@@ -769,6 +771,7 @@ fn signal_process(
         "stopped" => libc::SIGTERM,
         _ => return Err("invalid session state".into()),
     };
+    // SAFETY: kill takes plain integers and has no memory-safety preconditions.
     let result = unsafe { libc::kill(-(pid as i32), signal) };
     if result == 0 {
         Ok(())

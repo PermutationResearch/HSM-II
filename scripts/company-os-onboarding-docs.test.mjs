@@ -28,6 +28,20 @@ test("quickstart documents every public installer option", () => {
   }
 });
 
+test("agent-assisted install prompt names only real installer options", () => {
+  const section = quickstart.match(/^### Agent-assisted installation$([\s\S]*?)^```text$([\s\S]*?)^```$/m);
+  assert.ok(section, "quickstart must carry the agent-assisted installation prompt");
+  const prompt = section[2];
+  const help = execFileSync("bash", ["install.sh", "--help"], { cwd: root, encoding: "utf8" });
+  const named = [...prompt.matchAll(/`(--[a-z-]+)/g)].map((match) => match[1]);
+  assert.ok(named.length > 0, "the prompt should name the installer options it constrains");
+  for (const flag of named) {
+    assert.match(help, new RegExp(`^\\s+${flag}\\b`, "m"), `prompt names ${flag}, which install.sh --help does not offer`);
+  }
+  assert.doesNotMatch(prompt, /\|\s*bash/, "the prompt must not pipe the installer into a shell");
+  assert.ok(readme.includes("docs/QUICKSTART.md#agent-assisted-installation"), "README must link the prompt");
+});
+
 test("quickstart keeps install, secured execution, and source prerequisites distinct", () => {
   assert.match(quickstart, /Docker is the only prerequisite for this\s+profile/);
   assert.match(quickstart, /--credential-gateway/);
