@@ -95,18 +95,25 @@ test("Console and ops model utilities enter RuntimeSession", async () => {
 });
 
 test("Console execution fallbacks cannot bypass Company OS", async () => {
-  const [canonicalDispatch, companyHarness, profileServer, chatServer, skillRoute, controller] = await Promise.all([
+  const [canonicalDispatch, profileServer, chatServer, skillRoute, controller, claudeHarnessServer] = await Promise.all([
     source("app/lib/canonical-worker-dispatch.ts"),
-    source("app/lib/agent-chat-company-harness.ts"),
     source("app/lib/execution-profiles-server.ts"),
     source("app/lib/agent-chat-server.ts"),
     source("app/api/skill-run/route.ts"),
     source("../../src/company_os/execution_controller.rs"),
+    source("../../services/claude-harness/src/server.ts"),
   ]);
 
-  assert.doesNotMatch(canonicalDispatch, /runExtractedCompanyHarnessTurn/);
+  await assert.rejects(
+    source("app/lib/agent-chat-company-harness.ts"),
+    { code: "ENOENT" },
+    "the extracted Company harness client is retired",
+  );
+  assert.doesNotMatch(canonicalDispatch, /agent-chat-company-harness|harnessCompleted|runExtractedCompanyHarnessTurn/);
+  assert.doesNotMatch(chatServer, /handleCanonicalHarness|finalizeCanonicalHarnessSuccess/);
+  assert.doesNotMatch(claudeHarnessServer, /runCompanyTask|company_runner/);
+  assert.match(claudeHarnessServer, /resolveHarnessDriver\(runReq\.driver, process\.env\)/);
   assert.match(canonicalDispatch, /canonicalRunPreferred\(\): boolean \{\s*return false;/);
-  assert.match(companyHarness, /return process\.env\.HSM_OPERATOR_EXTRACTED_HARNESS === "1"/);
   assert.match(profileServer, /harnessHealthy: false/);
   assert.match(canonicalDispatch, /companyOsServerFetch\(`\$\{UPSTREAM\}\/api\/company\/health`/);
   assert.doesNotMatch(canonicalDispatch, /HSM_EXECUTOR_URL/);

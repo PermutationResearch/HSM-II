@@ -8,7 +8,7 @@ import {
   getSessionHistoryWithCompanyOs,
   runTask,
 } from './runner.js';
-import { runCompanyTask } from './company_runner.js';
+import { CLAUDE_DRIVERS, resolveHarnessDriver } from './driver.js';
 import { handleChatCompletions } from './chat_completions.js';
 import { mirrorExecutionEvent } from './execution_events.js';
 import { optimizeAxTurn, runAxTurn } from './ax_runner.js';
@@ -141,6 +141,16 @@ async function handleRun(
     return;
   }
 
+  const driver = resolveHarnessDriver(runReq.driver, process.env);
+  if (!driver.ok) {
+    json(res, driver.status, {
+      error: driver.error,
+      driver: driver.driver,
+      supported: CLAUDE_DRIVERS,
+    });
+    return;
+  }
+
   res.writeHead(200, {
     'Content-Type': 'application/x-ndjson',
     'Transfer-Encoding': 'chunked',
@@ -148,20 +158,8 @@ async function handleRun(
     'X-Task-Id': runReq.task_id,
   });
 
-  const driver = (
-    runReq.driver ??
-    process.env['HSM_HARNESS_DRIVER'] ??
-    'company'
-  )
-    .trim()
-    .toLowerCase();
-
   try {
-    const events =
-      driver === 'claude' || driver === 'claude_cli'
-        ? runTask(runReq)
-        : runCompanyTask(runReq);
-    for await (const event of events) {
+    for await (const event of runTask(runReq)) {
       await writeNdjson(res, event, runReq.task_id, runReq.company_id, runReq.run_id);
     }
   } catch (err) {
