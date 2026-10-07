@@ -29,9 +29,15 @@ into it and are not written as business truth.
 
 - Bearer and principal tokens stay in the authenticated host. They are not
   placed in ACP frames, process arguments, transcripts, or the local cache.
-- An approval is never granted in the desktop. When policy requires one, the app
-  shows **Authorization required** with the options **Review in Company OS** and
-  **Cancel governed work**. The signed decision returns through Company OS.
+- A governed tool call that needs approval is never granted in the desktop. The
+  app shows **Authorization required** with the options **Review in Company OS**
+  and **Cancel governed work**. The signed decision returns through Company OS.
+- Two decisions are made natively, each with a two-step confirm and decided by
+  Company OS, which checks the person's authority in the same request: workflow
+  approvals (digest-bound, offered only when the server says this channel may
+  decide) and living-world proposals on the **World** page (owner or admin; a
+  state-writing proposal written by a person needs someone else to accept it).
+  See [LIVING_WORLD_INTEGRATION.md](LIVING_WORLD_INTEGRATION.md).
 - Sessions and their local records survive an app restart. Company OS remains
   the record for company tasks, approvals, evidence, and outcomes.
 - If the app stops safely with **Authorization required**, ask the Company OS
