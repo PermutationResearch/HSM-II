@@ -1272,8 +1272,11 @@ the installed empty, typing and multiline states alongside the Home reference.
   connections queue in the kernel backlog, and keep `CatchPanicLayer` in
   `compose_console` so a panic is an HTTP 500 (`code=handler_panicked`), never
   a dropped connection. Clients must still retry `is_connect()` failures after
-  a readiness probe and print the error source chain (`{e:#}` / `source()`),
-  since a crash or a KeepAlive restart gap still refuses connections.
+  a readiness probe and print the error source chain by walking `source()`,
+  since a crash or a KeepAlive restart gap still refuses connections. On a raw
+  `reqwest::Error`, `{e:#}` prints only "error sending request for url (...)";
+  the "Connection refused" cause exists only in the chain. Drop-in module:
+  `docs/company-os/zeron-admission-retry/`.
 - **Verification:** `bash scripts/cargo-reliable.sh check --bin hsm_console --lib`
   passes. `console::handler_panic_tests` is the regression test, but in the
   15 GiB cloud container both `cargo test --lib` and `cargo check --lib --tests`
