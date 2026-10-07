@@ -158,6 +158,27 @@ async function responseTextLimited(res: Response, maxBytes = MAX_RESPONSE_BODY_B
   return text + decoder.decode();
 }
 
+/**
+ * True only when a 401 says the presented principal token itself was refused.
+ * Reauthorizing a CLI session refreshes it, and the host's refresh revokes
+ * every other access token of that session, so a 401 for any other reason
+ * (a run-capability grant, a missing company binding, a missing credential)
+ * must be surfaced unchanged rather than rotate the shared session.
+ *
+ * Host shapes: the presented-principal gate answers
+ * `{ error, code: "principal_token_invalid" }`; in-handler verifications
+ * answer `{ error: "invalid, expired, revoked, ... principal token" }`;
+ * run-capability refusals answer `{ error: "run_capability_*", message }`.
+ */
+function rejectsPresentedPrincipalToken(body: unknown): boolean {
+  if (typeof body !== "object" || body === null) return false;
+  const { error, code } = body as { error?: unknown; code?: unknown };
+  const fields = [error, code].filter((value): value is string => typeof value === "string");
+  if (fields.some((value) => value.startsWith("run_capability_"))) return false;
+  if (fields.includes("principal_token_invalid")) return true;
+  return typeof error === "string" && /\b(?:invalid|expired|revoked)\b[^.]*\bprincipal token\b/i.test(error);
+}
+
 function parseJsonResponse(text: string): unknown {
   if (!text) return "";
   try {
@@ -467,16 +488,16 @@ export class CompanyOsMcpClient {
     }
 
     const res = await this.fetchImpl(url, init);
-    if (res.status === 401 && !retried && (presented.bearerToken || presented.principalToken)
-        && await this.refreshRejectedCredentials(presented)) {
-      // The host refuses a revoked credential before acting on the request,
-      // so presenting the session's current credential once more is safe.
-      await res.body?.cancel();
-      return await this.send<T>(method, path, options, true);
-    }
     const contentType = res.headers.get("content-type") ?? "";
     const text = await responseTextLimited(res);
     const parsed = contentType.includes("application/json") ? parseJsonResponse(text) : text;
+    if (res.status === 401 && !retried && (presented.bearerToken || presented.principalToken)
+        && rejectsPresentedPrincipalToken(parsed)
+        && await this.refreshRejectedCredentials(presented)) {
+      // The host refuses a revoked credential before acting on the request,
+      // so presenting the session's current credential once more is safe.
+      return await this.send<T>(method, path, options, true);
+    }
     if (!res.ok) {
       const message =
         typeof parsed === "object" && parsed !== null && "error" in parsed

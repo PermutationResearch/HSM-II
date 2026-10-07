@@ -36,17 +36,20 @@ export function slugify(text) {
     .replace(/^-+|-+$/g, "");
 }
 
+// CommonMark fences: a fence closes only on a bare run of the same character at
+// least as long as the opener, so a ```` example can show a ``` block inside it.
 function stripFencedCode(markdown) {
   const lines = markdown.split(/\r?\n/);
   let fence = null;
   return lines.map((line) => {
-    const match = line.match(/^\s*(```+|~~~+)/);
-    if (match) {
-      if (fence === null) fence = match[1][0];
-      else if (match[1][0] === fence) fence = null;
-      return "";
+    if (fence === null) {
+      const open = line.match(/^\s*(`{3,}|~{3,})/);
+      if (open) fence = open[1];
+      return open ? "" : line;
     }
-    return fence === null ? line : "";
+    const close = line.match(/^\s*(`{3,}|~{3,})\s*$/);
+    if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
+    return "";
   });
 }
 
@@ -80,16 +83,23 @@ export function extractPlanItems(markdown, { levels = DEFAULT_LEVELS, itemPatter
   } else {
     // Repeated headings get GitHub's anchor suffixes (`tests`, `tests-1`, ...)
     // so each section needs its own Bead instead of one anchor covering all.
-    const seen = new Map();
+    // As in github-slugger, a suffixed id that is already taken (`## Tests 1`
+    // after two `## Tests`) keeps suffixing, giving `tests-1-1`. Every heading
+    // level claims its id, since GitHub numbers across the whole document.
+    const occurrences = new Map();
     lines.forEach((line, index) => {
       const match = line.match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
-      if (!match || !levels.includes(match[1].length)) return;
+      if (!match) return;
       const slug = slugify(match[2]);
       if (!slug) return;
-      const count = seen.get(slug) ?? 0;
-      seen.set(slug, count + 1);
-      const id = count === 0 ? slug : `${slug}-${count}`;
-      items.set(id, { id, label: match[2], line: index + 1 });
+      let id = slug;
+      while (occurrences.has(id)) {
+        const count = occurrences.get(slug) + 1;
+        occurrences.set(slug, count);
+        id = `${slug}-${count}`;
+      }
+      occurrences.set(id, 0);
+      if (levels.includes(match[1].length)) items.set(id, { id, label: match[2], line: index + 1 });
     });
   }
   return [...items.values()].filter((item) => !excludeRe || !excludeRe.test(item.id));
@@ -101,7 +111,7 @@ function escapeRegex(text) {
 
 export function beadAnchors(bead, planPath) {
   const text = [bead.description, bead.acceptance_criteria, bead.notes].filter(Boolean).join("\n");
-  const re = new RegExp(`Plan:\\s*\`?${escapeRegex(planPath)}#([^\\s\`),;]+)`, "g");
+  const re = new RegExp(`Plan:\\s*\`?${escapeRegex(planPath)}#([^\\s\`),;\\]"']+)`, "g");
   return [...new Set([...text.matchAll(re)].map((match) => match[1].replace(/[.]+$/, "")))];
 }
 

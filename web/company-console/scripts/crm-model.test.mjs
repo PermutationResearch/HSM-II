@@ -299,6 +299,25 @@ test("dismissing a stage change keeps the accepted deal in the pipeline and is n
   assert.equal(later.kind, "stage_change", "a later, different stage is still suggested");
 });
 
+test("accepting below the captured stage is not re-suggested for the same capture", () => {
+  const reviewed = reviewRow("party:a", "open", "lead", 2, 10);
+  const [suggestion] = crmSuggestions(parse(captureRow("party:a", "proposal_sent", 20), reviewed), NOW);
+  assert.equal(suggestion.kind, "stage_change");
+
+  const edits = { ...crmSuggestionDefaults(suggestion), stage: "in_discussion" };
+  const write = buildCrmAcceptWrite(suggestion, edits, "Le Rodier 9");
+  assert.equal(write.body.payload.acknowledged_capture_version, 20);
+  const saved = { ...reviewed, source_version: write.body.source_version, status: write.body.payload.status, payload: write.body.payload };
+
+  assert.equal(
+    crmSuggestions(parse(captureRow("party:a", "proposal_sent", 20), saved), NOW).length,
+    0,
+    "the capture the reviewer already answered must not come back",
+  );
+  const [later] = crmSuggestions(parse(captureRow("party:a", "contract_sent", 30), saved), NOW);
+  assert.equal(later?.kind, "stage_change", "a newer capture that advances the stage is still suggested");
+});
+
 test("unreviewed captures and dismissals stay out of the pipeline; captured emails still show as activity", () => {
   const customers = parseCrmCustomers({ customers: [{ id: "c1", name: "Le Rodier 9", email: "board@rodier.test", status: "prospect" }] });
   const unreviewed = buildCrmAccounts(customers, parse(captureRow("party:a", "proposal_sent", 10, { amount_cents: 158_400 })), [], NOW)[0];
@@ -411,6 +430,17 @@ test("capture lookup searches by address, name, and longest name word, deduplica
   assert.deepEqual(crmCaptureLookupQueries(capture), ["board@rodier.test", "le rodier 9", "rodier"]);
   const punctuated = parse({ ...captureRow("party:z", "lead", 1), counterparty: "Acme, Corp.", payload: { stage: "lead" } })[0];
   assert.deepEqual(crmCaptureLookupQueries(punctuated), ["acme, corp.", "acme"]);
+});
+
+test("accepting under an edited account name finds that existing account instead of creating a duplicate", () => {
+  const capture = parse(captureRow("party:m", "lead", 3, { title: "Marie Tremblay" }))[0];
+  const existing = { id: "jardins", name: "SDC Les Jardins", status: "active" };
+  const queries = crmCaptureLookupQueries(capture, "SDC Les Jardins");
+  assert.ok(queries.includes("sdc les jardins"), `the edited name must be searched: ${queries.join(", ")}`);
+  const results = queries.map((q) => parseCrmCustomers({ customers: q === "sdc les jardins" ? [existing] : [] }));
+  const lookup = resolveCrmCaptureAccount(capture, results, 5, "SDC Les Jardins");
+  assert.equal(lookup.status, "found");
+  assert.equal(lookup.account?.id, "jardins");
 });
 
 test("capture account lookup finds a match from any search and refuses to call a saturated search 'none'", () => {

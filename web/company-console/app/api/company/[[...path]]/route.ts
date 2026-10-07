@@ -20,6 +20,7 @@ import {
 } from "@/app/lib/company-access-broker";
 import {
   canRetryCompanyPrincipalRead,
+  companyAccessWasLost,
   retrySafeCompanyReadAfterUnauthorized,
 } from "@/app/lib/company-access-recovery";
 import { HUMAN_COMPANY_COOKIE, requireHumanDeviceSession } from "@/app/lib/human-session";
@@ -41,7 +42,9 @@ const BROKER_ONLY_PATHS = new Set([
 ]);
 
 function companySessionRecoveryResponse(status: number): Response {
-  const accessWasDenied = status === 401 || status === 403;
+  // A deleted company (404) or other non-retryable refusal is lost access:
+  // drop the selection so every later request does not 503 against it.
+  const accessWasDenied = companyAccessWasLost(status);
   return Response.json({
     error: accessWasDenied
       ? "We couldn’t verify your access to this company. Reconnect your company session, or ask a company admin to confirm your membership."
@@ -52,7 +55,12 @@ function companySessionRecoveryResponse(status: number): Response {
     recovery: accessWasDenied
       ? "Use the company selector to reconnect. If access still fails, ask a company admin to confirm this device and membership."
       : "Your current company selection is saved. Retry the read in a moment.",
-  }, { status: accessWasDenied ? 401 : 503 });
+  }, {
+    status: accessWasDenied ? 401 : 503,
+    headers: accessWasDenied
+      ? { "set-cookie": `${HUMAN_COMPANY_COOKIE}=; Path=/; Max-Age=0` }
+      : undefined,
+  });
 }
 
 function isBrokerOnlyPath(pathSegments: string[]): boolean {
@@ -204,6 +212,15 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
     const legacyRequestCompanyId = legacyPathCompanyId ?? controlV2RequestCompany(pathSegments, forwardedBody);
     if (principalToken && boundCompanyId && legacyRequestCompanyId === boundCompanyId) {
       safeHeaders.set("x-hsm-principal-token", principalToken);
+    }
+    // Listing companies has no company in its path; the host lists only the
+    // company the principal is bound to, so forward that binding with it.
+    const companyListRead = req.method === "GET"
+      && pathSegments.length === 1
+      && pathSegments[0] === "companies";
+    if (principalToken && boundCompanyId && companyListRead) {
+      safeHeaders.set("x-hsm-principal-token", principalToken);
+      safeHeaders.set("x-hsm-principal-company-id", boundCompanyId);
     }
     // Fail closed: a mutation reaching this fallback without an effective
     // principal would be forwarded with the bare transport bearer. Refuse it

@@ -1,12 +1,36 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
-process.env.HSM_CONSOLE_URL = "http://company-os.test";
+import { NextRequest } from "next/server.js";
 
-const { canRetryCompanyPrincipalRead, retrySafeCompanyReadAfterUnauthorized } = await import("../app/lib/company-access-recovery.ts");
-const { createDeviceKeyMaterial } = await import("../app/lib/device-key-store.ts");
+const OPERATOR_SECRET = "company-access-recovery-test-secret";
+const AUTH_HOME = mkdtempSync(join(tmpdir(), "hsm-company-access-recovery-"));
+process.env.HSM_CONSOLE_URL = "http://company-os.test";
+process.env.OPERATOR_SECRET = OPERATOR_SECRET;
+process.env.HSM_COMPANY_OS_AUTH_HOME = AUTH_HOME;
+test.after(() => rmSync(AUTH_HOME, { recursive: true, force: true }));
+
+const {
+  canRetryCompanyPrincipalRead,
+  companyAccessWasLost,
+  retrySafeCompanyReadAfterUnauthorized,
+} = await import("../app/lib/company-access-recovery.ts");
+const { createDeviceKeyMaterial, persistDeviceIdentity } = await import("../app/lib/device-key-store.ts");
 const broker = await import("../app/lib/company-access-broker.ts");
+const companySessionRoute = await import("../app/api/company-session/route.ts");
+const companyProxyRoute = await import("../app/api/company/[[...path]]/route.ts");
+
+// The routes resolve the human device from the auth home; give them one.
+const deviceIdentity = {
+  ...createDeviceKeyMaterial("recovery route test"),
+  deviceId: randomUUID(),
+  humanIdentityId: randomUUID(),
+};
+await persistDeviceIdentity(deviceIdentity);
 
 test("only safe Company OS reads are eligible for one principal refresh retry", () => {
   const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -149,4 +173,79 @@ test("trace history does not repeat rejected auth requests but gets one transien
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("a principal exchange refusal that cannot succeed on retry is lost access; outages are not", () => {
+  for (const status of [400, 401, 403, 404, 410, 422]) {
+    assert.equal(companyAccessWasLost(status), true, `${status} drops the selection`);
+  }
+  for (const status of [408, 429, 500, 502, 503, 504]) {
+    assert.equal(companyAccessWasLost(status), false, `${status} keeps the selection`);
+  }
+});
+
+/** Stub Company OS: the principal exchange answers `exchangeStatus`; anything else succeeds. */
+async function withExchangeStatus(exchangeStatus, run) {
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    if (/human-access\/principal-exchange$/.test(String(input))) {
+      return Response.json({ error: "Company not found" }, { status: exchangeStatus });
+    }
+    return Response.json({ ok: true });
+  };
+  try {
+    return await run();
+  } finally {
+    // Let the proxy's fire-and-forget refusal receipt settle against the stub.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    globalThis.fetch = previousFetch;
+  }
+}
+
+function selectedCompanyRequest(url, companyId) {
+  return new NextRequest(url, {
+    headers: {
+      cookie: `op_token=${OPERATOR_SECRET}; hsm_human_device=${deviceIdentity.deviceId}; hsm_human_company_id=${companyId}`,
+    },
+  });
+}
+
+function clearsCompanySelection(response) {
+  return /hsm_human_company_id=;[^,]*Max-Age=0/i.test(response.headers.get("set-cookie") ?? "");
+}
+
+test("a company that no longer exists ends the saved company session instead of 503ing forever", async () => {
+  const deleted = randomUUID();
+  const session = await withExchangeStatus(404, () =>
+    companySessionRoute.GET(selectedCompanyRequest("http://console.test/api/company-session", deleted)));
+  assert.equal(session.status, 401);
+  assert.equal((await session.json()).code, "company_session_reauthorization_required");
+  assert.ok(clearsCompanySelection(session), "company-session clears the deleted company's cookie");
+
+  const proxied = await withExchangeStatus(404, () =>
+    companyProxyRoute.GET(
+      selectedCompanyRequest(`http://console.test/api/company/companies/${deleted}/tasks`, deleted),
+      { params: Promise.resolve({ path: ["companies", deleted, "tasks"] }) },
+    ));
+  assert.equal(proxied.status, 401);
+  assert.equal((await proxied.json()).code, "company_session_reauthorization_required");
+  assert.ok(clearsCompanySelection(proxied), "the proxy clears the deleted company's cookie");
+});
+
+test("a Company OS outage during the principal exchange keeps the saved company selection", async () => {
+  const companyId = randomUUID();
+  const session = await withExchangeStatus(503, () =>
+    companySessionRoute.GET(selectedCompanyRequest("http://console.test/api/company-session", companyId)));
+  assert.equal(session.status, 503);
+  assert.equal((await session.json()).code, "company_session_refresh_unavailable");
+  assert.ok(!clearsCompanySelection(session), "an outage must not drop the selection");
+
+  const proxied = await withExchangeStatus(503, () =>
+    companyProxyRoute.GET(
+      selectedCompanyRequest(`http://console.test/api/company/companies/${companyId}/tasks`, companyId),
+      { params: Promise.resolve({ path: ["companies", companyId, "tasks"] }) },
+    ));
+  assert.equal(proxied.status, 503);
+  assert.equal((await proxied.json()).code, "company_session_refresh_unavailable");
+  assert.ok(!clearsCompanySelection(proxied), "an outage must not drop the selection");
 });

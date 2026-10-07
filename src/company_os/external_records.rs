@@ -859,20 +859,25 @@ pub(crate) async fn at_risk_obligations_tx(
     }))
 }
 
-/// Open a tenant transaction bound to an authenticated company-agent read
-/// principal. A refusal leaves a governance receipt.
+/// Open a tenant transaction bound to an authenticated read principal: a
+/// company agent, or also a device-authorized human when `crm_read` (the
+/// Console CRM's deal listing). A refusal leaves a governance receipt.
 async fn begin_read<'a>(
     state: &'a ConsoleState,
     company_id: Uuid,
     headers: &HeaderMap,
+    crm_read: bool,
 ) -> Result<Transaction<'a, Postgres>, ApiError> {
     let pool = state.company_db.as_ref().ok_or_else(super::no_db)?;
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(db_error("external_record_transaction_failed"))?;
-    if let Err(refusal) =
+    let admitted = if crm_read {
+        super::http_ops::require_company_crm_read_principal_tx(&mut tx, company_id, headers).await
+    } else {
         super::http_ops::require_company_read_principal_tx(&mut tx, company_id, headers).await
-    {
+    };
+    if let Err(refusal) = admitted {
         drop(tx);
         super::http_worker::record_governance_refusal(
             state,
@@ -897,7 +902,8 @@ async fn list_external_records(
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let filter = list_filter(&query)?;
-    let mut tx = begin_read(&state, company_id, &headers).await?;
+    let crm_read = filter.kind.as_deref() == Some("deal");
+    let mut tx = begin_read(&state, company_id, &headers, crm_read).await?;
     let page = list_external_records_tx(&mut tx, company_id, &filter).await?;
     tx.commit()
         .await
@@ -937,7 +943,7 @@ async fn at_risk_obligations(
         AT_RISK_DEFAULT_LIMIT,
         AT_RISK_MAX_LIMIT,
     )?;
-    let mut tx = begin_read(&state, company_id, &headers).await?;
+    let mut tx = begin_read(&state, company_id, &headers, false).await?;
     let body = at_risk_obligations_tx(&mut tx, company_id, within_days, limit).await?;
     tx.commit()
         .await

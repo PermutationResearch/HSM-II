@@ -15,6 +15,8 @@ Track repeated mistakes and the guardrails that prevent them.
 ## Active Rules
 
 - Verify before claiming completion: tests/logs/evidence first, summary second.
+- Durable conversation history must outlive disposable worktrees and temporary credential bridges; stable session/run identity owns history, and workspace paths are provenance.
+
 - For non-trivial tasks, define a checkable plan before implementation.
 - If implementation diverges or fails, stop and re-plan instead of pushing through.
 - Prefer elegant, minimal changes over patch accumulation.
@@ -22,6 +24,14 @@ Track repeated mistakes and the guardrails that prevent them.
 - For localhost AgentChat worker failures, verify the live provider/model first; if OpenRouter is unavailable and Ollama has an installed chat model, make local dev Ollama-first and prove with `agent-chat-endpoint-check.sh`.
 - Treat `integrations.sh` as the integration catalog; use `executor.sh` as the way to call or execute catalog entries. Company OS equivalents: `company_integration_discover` (catalog) and `company_integration_import` / `POST /api/integrations-discovery/import` (executor lane).
 - For company-capability questions, do not infer that a capability is unsupported from the Company OS MCP catalog alone. After resolving the canonical company, inspect the repo-local/domain-specific CLI, MCP server and resources, installed skills, dashboard/API surface, scheduler/launchd job, and deployment documentation before reporting absence; distinguish Company OS catalog tools from company-specific MailOps tools.
+
+## 2026-10-05 — Session history must survive worktree removal
+
+- **Trigger:** The user identified checkout-local JSONL history as a deletion risk when disposable worktrees are removed.
+- **Evidence:** Pi Durable defaulted to `./companyos.sqlite`; both harnesses defaulted to checkout-local `.hsmii/*-harness-sessions`; governed Pi put JSONL in a deleted credential bridge, and OMP terminal launches used `--no-session`. Codex and Claude Code also redirected transcript trees into deleted native-guard profiles.
+- **Preventive rule:** Default history to a private persistent user store outside checkouts. Bind it to session/run identity, retain workspace provenance, isolate launch attempts, and keep credentials ephemeral. Detect legacy stores and preserve source data during recovery. Worktree cleanup and history retention are separate actions.
+- **Applied in:** `services/companyos-durable`, `services/claude-harness`, `services/agent-chat-harness`, the provider broker, and `docs/company-os/DURABLE_SESSION_HISTORY.md`.
+- **Verification:** Worktree-survival regressions fail in isolated copies with the old defaults and pass with the fix. Commands: `npm --prefix services/companyos-durable test`, harness package tests/typechecks, `bash scripts/company-os-provider-history.test.sh`, and `bash scripts/company-os-provider-broker.test.sh`. Tests use isolated stores and synthetic providers; live-provider execution is outside this proof.
 
 ## 2026-09-08 — Scope resource guards to the operation they protect
 

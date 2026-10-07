@@ -1041,6 +1041,18 @@
     },
     {
       "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/desktop-agent-exchange",
+      "handler": "exchange_desktop_agent",
+      "classification": "specialized_auth",
+      "reason": "Desktop agent exchange mints the device's company-agent principal token, so the caller cannot present that token first; specialized_or_bootstrap_mutation skips the pre-handler principal gate for /human-access/ paths for exactly this reason. The handler authenticates the registered device's signed request with verify_device_request_tx inside its own transaction, locks the active device authorization and membership FOR UPDATE, refuses any role but owner or admin, issues a company_os:tasks-only token of at most 60 minutes through the SECURITY DEFINER company_human_desktop_agent_token_issue (which re-checks the human chain and reuses one zeron-desktop worker per device authorization), and appends a human_desktop_agent_exchanged governance receipt before commit.",
+      "evidence": [
+        "verify_device_request_tx(",
+        "company_human_desktop_agent_token_issue(",
+        "human_desktop_agent_exchanged"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/company/companies/:company_id/human-access/proxy-refusals",
       "handler": "record_proxy_refusal",
       "classification": "specialized_auth",

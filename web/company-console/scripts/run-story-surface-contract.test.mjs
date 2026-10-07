@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import "./register-tsconfig-paths.mjs";
+
+const { fetchOperatorVocabulary } = await import("../app/lib/run-story.ts");
 
 const ROOT = resolve(import.meta.dirname, "..");
 const read = (path) => readFileSync(resolve(ROOT, path), "utf8");
@@ -27,13 +30,46 @@ test("Console reads and renders the server-authored operator vocabulary without 
   assert.match(coordinator, /RunStoryOperatorVocabulary/);
   assert.match(client, /\/api\/company\/operator-vocabulary/);
   assert.match(client, /hsm\.company_os\.operator_vocabulary\.v1/);
-  assert.match(client, /OPERATOR_DISPOSITIONS/);
   assert.match(vocabulary, /server-authored contract/);
   assert.match(vocabulary, /contract\.disposition/);
   assert.match(vocabulary, /contract\.authority/);
   assert.match(vocabulary, /contract\.evidence/);
   assert.match(vocabulary, /run-story actions remain governed/);
   assert.doesNotMatch(vocabulary, /fetch\(|method:\s*["']POST["']/);
+});
+
+test("operator vocabulary preserves the server's dispositions and authority descriptions", async () => {
+  const payload = {
+    schema: "hsm.company_os.operator_vocabulary.v1",
+    version: 1,
+    verbs: ["read_only", "governed", "preview_only", "unsupported"].map((disposition) => ({
+      verb: `operation-${disposition}`,
+      disposition,
+      authority: "The server decides authority",
+      evidence: "The server supplies receipt references",
+      reason: "The server explains this disposition",
+    })),
+  };
+  const result = await fetchOperatorVocabulary("", async () => Response.json(payload));
+  assert.deepEqual(result, payload, "the Console must preserve the server's contract");
+});
+
+test("operator vocabulary rejects an unknown disposition instead of presenting it as authority", async () => {
+  const payload = {
+    schema: "hsm.company_os.operator_vocabulary.v1",
+    version: 1,
+    verbs: [{
+      verb: "execute",
+      disposition: "approved_without_governance",
+      authority: "unrecognized authority",
+      evidence: "no verified receipt",
+      reason: "unrecognized disposition",
+    }],
+  };
+  await assert.rejects(
+    fetchOperatorVocabulary("", async () => Response.json(payload)),
+    /Operator vocabulary entry 1 is malformed/,
+  );
 });
 
 test("server conclusions, degradation, and legal actions are rendered without client inference", () => {

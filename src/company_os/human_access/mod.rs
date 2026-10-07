@@ -679,7 +679,7 @@ async fn exchange_desktop_agent(
     let device =
         verify_device_request_tx(&mut tx, &headers, "POST", &path, &body_digest(b"")).await?;
     let authorization = sqlx::query(
-        r#"SELECT device_authorization.id, membership.role
+        r#"SELECT device_authorization.id, membership.id AS membership_id, membership.role
              FROM company_device_authorizations device_authorization
              JOIN company_human_memberships membership
                ON membership.id=device_authorization.membership_id
@@ -698,24 +698,47 @@ async fn exchange_desktop_agent(
     .bind(device.human_identity_id)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|db| db_err("desktop agent exchange authorization", db))?
-    .ok_or_else(|| {
-        error(
+    .map_err(|db| db_err("desktop agent exchange authorization", db))?;
+    let Some(authorization) = authorization else {
+        let refusal = error(
             StatusCode::FORBIDDEN,
             "device_not_authorized",
             "Request access to use this company on this device",
+        );
+        let actor = format!("human-device:{}", device.device_id);
+        return Err(refuse_desktop_agent_exchange(
+            &st,
+            tx,
+            company_id,
+            &actor,
+            device.device_id,
+            refusal,
         )
-    })?;
+        .await);
+    };
     let authorization_id = authorization.get::<Uuid, _>("id");
     if !matches!(
         authorization.get::<String, _>("role").as_str(),
         "owner" | "admin"
     ) {
-        return Err(error(
+        let refusal = error(
             StatusCode::FORBIDDEN,
             "not_owner_admin",
             "Only a company owner or administrator can run governed agents from the desktop",
-        ));
+        );
+        let actor = format!(
+            "human-membership:{}",
+            authorization.get::<Uuid, _>("membership_id")
+        );
+        return Err(refuse_desktop_agent_exchange(
+            &st,
+            tx,
+            company_id,
+            &actor,
+            device.device_id,
+            refusal,
+        )
+        .await);
     }
     sqlx::query("SELECT company_set_tenant_context($1)")
         .bind(company_id)
@@ -770,6 +793,33 @@ async fn exchange_desktop_agent(
         "expires_at": expires_at,
         "credential": credential,
     })))
+}
+
+/// Roll back a refused desktop agent exchange, then leave its reason-coded
+/// governance receipt outside the rolled-back transaction.
+async fn refuse_desktop_agent_exchange(
+    st: &ConsoleState,
+    tx: Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    device_id: Uuid,
+    refusal: (StatusCode, Json<Value>),
+) -> (StatusCode, Json<Value>) {
+    if let Err(db) = tx.rollback().await {
+        tracing::warn!(%company_id, %db, "desktop agent exchange refusal rollback failed");
+    }
+    super::http_worker::record_governance_refusal(
+        st,
+        company_id,
+        actor,
+        "human_desktop_agent_exchange_refused",
+        "device",
+        device_id.to_string(),
+        refusal.0,
+        &refusal.1 .0,
+    )
+    .await;
+    refusal
 }
 
 fn cli_grant_proof_body(idempotency_key: &str, exchange: &CliGrantExchange) -> String {
