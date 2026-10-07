@@ -700,7 +700,9 @@ export type CrmSuggestion = {
  * that prospect yet, or when its stage moved past the reviewed stage. New mail
  * that does not change the stage updates the capture quietly, and a dismissed
  * prospect stays dismissed until its stage advances past the dismissed stage.
- * Won and lost deals are never re-opened by capture.
+ * A declined stage change (`dismissed_stage`) is not suggested again until the
+ * stage advances past it. Deals in any closed status (won, lost, paid,
+ * cancelled, ...) are never re-opened by capture.
  */
 export function crmSuggestions(deals: CrmDeal[], now: number): CrmSuggestion[] {
   const reviewed = new Map(deals.filter((deal) => deal.sourceSystem === CRM_REVIEW_SOURCE).map((deal) => [deal.externalRef, deal]));
@@ -712,8 +714,10 @@ export function crmSuggestions(deals: CrmDeal[], now: number): CrmSuggestion[] {
       const daysWaiting =
         capture.capture?.lastDirection === "outbound" && lastAt !== null ? Math.max(0, Math.floor((now - lastAt) / DAY)) : null;
       if (!existing) return [{ capture, existing, kind: "new", daysWaiting }];
-      if (existing.status === "won" || existing.status === "lost") return [];
+      if (!isOpenCrmDeal(existing)) return [];
       if (crmStageRank(capture.stage) <= crmStageRank(existing.stage)) return [];
+      const declined = text(existing.payload.dismissed_stage);
+      if (declined !== null && crmStageRank(capture.stage) <= crmStageRank(declined)) return [];
       return [{ capture, existing, kind: existing.status === "dismissed" ? "new" : "stage_change", daysWaiting }];
     })
     .sort((a, b) => (timestamp(b.capture.capture?.lastAt ?? null) ?? 0) - (timestamp(a.capture.capture?.lastAt ?? null) ?? 0));
@@ -782,8 +786,20 @@ export function buildCrmAcceptWrite(suggestion: CrmSuggestion, edits: CrmDealEdi
   return reviewPayload(suggestion, fields);
 }
 
-/** Dismissing records the decision so the same capture is not suggested again. */
+/**
+ * Dismissing records the decision so the same capture is not suggested again.
+ * Declining a stage change on a deal a person already accepted must not touch
+ * the deal: it keeps its status and stage, and only the declined stage is noted.
+ */
 export function buildCrmDismissWrite(suggestion: CrmSuggestion): CrmRecordWrite {
+  const { existing } = suggestion;
+  if (suggestion.kind === "stage_change" && existing) {
+    const fields: JsonObject = { dismissed_stage: suggestion.capture.stage ?? "lead", title: existing.title };
+    if (existing.counterparty !== null) fields.counterparty = existing.counterparty;
+    if (existing.status !== null) fields.status = existing.status;
+    if (existing.stage !== null) fields.stage = existing.stage;
+    return reviewPayload(suggestion, fields);
+  }
   return reviewPayload(suggestion, {
     title: suggestion.existing?.title ?? suggestion.capture.title,
     counterparty: suggestion.existing?.counterparty ?? suggestion.capture.counterparty ?? suggestion.capture.title,
