@@ -6,7 +6,7 @@ import remarkGfm from "remark-gfm";
 import type { NotebookSource } from "@/app/lib/notebook-sources";
 import { cn } from "@/app/lib/utils";
 
-import { UNTRUSTED_MARKDOWN_COMPONENTS } from "./untrusted-markdown-components";
+import { VISUAL_MARKDOWN_COMPONENTS } from "./visual/visual-markdown-components";
 
 const PROSE =
   "prose prose-invert prose-sm max-w-none prose-p:my-2 prose-headings:my-2 prose-li:my-0.5 prose-a:text-[#8ab4ff]";
@@ -35,7 +35,7 @@ export const MarkdownWithSourceFootnotes = memo(function MarkdownWithSourceFootn
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
-          ...UNTRUSTED_MARKDOWN_COMPONENTS,
+          ...VISUAL_MARKDOWN_COMPONENTS,
           sup: ({ children, ...props }) => {
             const ref = String(children ?? "").replace(/\D/g, "");
             const n = parseInt(ref, 10);
