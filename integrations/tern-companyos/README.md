@@ -43,8 +43,9 @@ Open the command palette and search for **Company OS**:
 |---|---|
 | Company OS AgentChat — Start governed chat | Runs `companyos chat` in a new Tern tab. Company OS admits the run and opens the OMP TUI. |
 | Open Company OS Console | Opens `/workspace/start` on `127.0.0.1`, using `HSM_COMPANY_CONSOLE_PORT` or port `3050`. It does not start the Company OS services. |
+| Open Company OS code map | Opens the Console's `/workspace/map` treemap of every source file, sized by lines and colored by recent edits, on the same port. |
 | Check Company OS readiness | Runs `companyos status` in a new tab. |
-| Open Company OS cockpit | Opens a native Tern block with workspace health (the API host and the Console checked separately, with a link to the launcher log), Beads queue counts, and a selectable Beads list (top five; `e` shows all, `v` or a count chip switches between ready, in progress, blocked and open). `↑`/`↓` (or `j`/`k`) select a bead and `Enter` (or a double-click) opens it in a governed OMP session, see **Working a bead in OMP**. Press `r` or `F5` (or **↻ Refresh**) to rerun the read-only checks, `l` to open the log, `w` to open the workspace. |
+| Open Company OS cockpit | Opens a native Tern block with workspace health (the API host and the Console checked separately, with a link to the launcher log), Beads queue counts, and a selectable Beads list (top five; `e` shows all, `v` or a count chip switches between ready, in progress, blocked and open). `↑`/`↓` (or `j`/`k`) select a bead and `Enter` (or a double-click) opens it in a governed OMP session, see **Working a bead in OMP**. Below the Beads list, a **Code heat** card shows source lines, files, test share, edits in the last 60 days, the eight most-edited files, and edits by area, with a link to the full code map. Press `r` or `F5` (or **↻ Refresh**) to rerun the read-only checks, `l` to open the log, `w` to open the workspace. |
 | Open Beads ready work | Opens `br ready` in a Tern tab at the linked checkout or `HSM_COMPANY_OS_REPO`. |
 | Open blocked Beads | Opens `br blocked` in a Tern tab at the linked checkout or `HSM_COMPANY_OS_REPO`. |
 | Connect OMP to Company OS (read-only) | Runs `companyos mcp connect omp`. This explicit action installs the read-only Company OS MCP profile in OMP. |
@@ -74,8 +75,11 @@ The Tern integration is available from the command palette. The cockpit shows
 the Company OS readiness result and a read-only Beads snapshot: open, ready,
 in-progress, and blocked counts plus a selectable list of ready, in-progress, blocked, or open issues. The Company OS
 readiness probe reports workspace, API, and AgentChat together; the Beads
-counts and ready list come from the linked checkout's Beads workspace. Each
-section has an explicit loading or error state. Refresh reruns both checks.
+counts and ready list come from the linked checkout's Beads workspace. The
+code heat section shows the checkout's source lines, files, test share, and
+commits in the last 60 days, the eight most-edited files, and edits by
+top-level area; its link opens the full treemap in the Console. Each section
+has an explicit loading or error state. Refresh reruns every check.
 Use **Open Beads ready work** or **Open blocked Beads** to continue in the
 Beads CLI, and use AgentChat for governed conversational work.
 CLI actions leave an interactive shell open after the command finishes so their
@@ -241,7 +245,8 @@ What runs, and when:
 - **The cockpit block** runs the read-only `company-os status`,
   `br stats --no-activity --json`, and the shown list (`br ready --limit 0`,
   `br list --status in_progress|open`, or `br blocked`, each `--json`) when
-  it opens, when you refresh it, and when you switch lists, plus two 5-second GETs that say which part
+  it opens, when you refresh it, and when you switch lists, plus
+  `company-os map --summary --top 8` (60-second timeout) on open and refresh, plus two 5-second GETs that say which part
   is down: the API host's `/api/company/health` and the Console's
   `/api/agent-chat-runtime`.
 - **Carly's tools** run one read command each when Carly calls them, with a

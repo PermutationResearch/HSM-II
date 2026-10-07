@@ -588,6 +588,16 @@ local function register_commands()
 	})
 
 	palette_command({
+		id = "code-map",
+		title = "Open Company OS code map",
+		icon = "file",
+		group = "Company OS",
+		run = function(cx)
+			cx:open(workspace_url("map"))
+		end,
+	})
+
+	palette_command({
 		id = "readiness",
 		title = "Check Company OS readiness",
 		icon = "terminal",

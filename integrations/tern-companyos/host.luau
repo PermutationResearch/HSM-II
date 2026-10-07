@@ -40,6 +40,36 @@ type BeadsState = {
 	started_at: number?,
 }
 
+type HeatFile = {
+	path: string,
+	lines: number,
+	edits: number,
+}
+
+type HeatArea = {
+	name: string,
+	edits: number,
+}
+
+type HeatTotals = {
+	files: number,
+	lines: number,
+	test_lines: number,
+	edits: number,
+}
+
+type HeatState = {
+	phase: "checking" | "ready" | "error",
+	message: string,
+	days: number,
+	totals: HeatTotals?,
+	hottest: { HeatFile },
+	areas: { HeatArea },
+	attempt: number,
+	-- os.time() when the current measurement began; see `stale`.
+	started_at: number?,
+}
+
 -- One HTTP probe of a Company OS part; nil while it is in flight.
 type ComponentCheck = { ok: boolean, detail: string }
 
@@ -53,20 +83,24 @@ type ReadinessState = {
 	console: ComponentCheck?,
 	attempt: number,
 	beads: BeadsState?,
+	heat: HeatState?,
 	ops: ops.OpsState,
 	-- os.time() when the current health and company check began.
 	started_at: number?,
 }
 
 -- Every load here times out well inside this (status 15 s, each `br` call
--- 10 s), so one still "checking" past it lost its callback. That happened
+-- 10 s; the code map has its own, longer limit below), so one still
+-- "checking" past it lost its callback. That happened
 -- live on 2026-10-06: the host VM stopped delivering process callbacks, the
 -- card sat on "Loading" for an hour, and `r` did nothing because the check
 -- still counted as busy. A stale check no longer blocks a refresh.
 local STALE_S = 45
+-- The code map may measure a cold checkout for up to its 60 s timeout.
+local HEAT_STALE_S = 75
 
-local function stale(started_at: number?): boolean
-	return started_at ~= nil and os.time() - (started_at :: number) > STALE_S
+local function stale(started_at: number?, limit: number?): boolean
+	return started_at ~= nil and os.time() - (started_at :: number) > (limit or STALE_S)
 end
 
 local function trim(value: string): string
@@ -367,6 +401,127 @@ local function refresh_beads(state: ReadinessState, cx: BlockCx, mounted: boolea
 	end
 end
 
+local HEAT_TOP = 8
+local HEAT_AREAS = 6
+local HEAT_TIMEOUT_MS = 60000
+
+local function new_heat_state(): HeatState
+	return {
+		phase = "checking",
+		message = "Measuring source files and recent commits…",
+		days = 60,
+		totals = nil,
+		hottest = {},
+		areas = {},
+		attempt = 0,
+		-- A state made lazily (a cockpit that predates the heat card) has no
+		-- measurement in flight; this lets it go stale instead of blocking `r`.
+		started_at = os.time(),
+	}
+end
+
+local function ensure_heat_state(state: ReadinessState): HeatState
+	local heat = state.heat
+	if heat == nil then
+		heat = new_heat_state()
+		state.heat = heat
+	end
+	return heat
+end
+
+local function fail_heat(state: ReadinessState, cx: BlockCx, attempt: number, message: string, mounted: boolean)
+	local heat = ensure_heat_state(state)
+	if attempt ~= heat.attempt then
+		return
+	end
+	heat.phase = "error"
+	heat.message = message
+	heat.totals = nil
+	heat.hottest = {}
+	heat.areas = {}
+	if mounted then
+		cx:render()
+	end
+end
+
+-- Reads `company-os map --summary`: totals, the hottest files, and per-area
+-- rollups for the checkout. Measuring a cold checkout can take a while.
+local function refresh_heat(state: ReadinessState, cx: BlockCx, mounted: boolean)
+	local heat = ensure_heat_state(state)
+	heat.attempt += 1
+	local attempt = heat.attempt
+	heat.started_at = os.time()
+	heat.phase = "checking"
+	heat.message = "Measuring source files and recent commits…"
+	heat.totals = nil
+	heat.hottest = {}
+	heat.areas = {}
+	if mounted then
+		cx:render()
+	end
+
+	local argv = companyos_argv({ "map", "--summary", "--top", tostring(HEAT_TOP) })
+	if argv == nil then
+		fail_heat(state, cx, attempt, "Company OS CLI is unavailable. Set HSM_COMPANY_OS_CLI to its path.", mounted)
+		return
+	end
+	local options: ProcessOptions = { timeout_ms = HEAT_TIMEOUT_MS, cwd = companyos_repo() }
+	local ok, failure = pcall(function()
+		tern.process.run(argv, options, function(result: ProcessResult)
+			if attempt ~= heat.attempt then
+				return
+			end
+			if result.status ~= 0 then
+				fail_heat(state, cx, attempt, error_message(result, "Code map"), true)
+				return
+			end
+			local decoded_ok, summary = pcall(tern.json.decode, trim(result.stdout))
+			if not decoded_ok or type(summary) ~= "table" or summary.schema ~= "hsm.company_os.code_map_summary.v1"
+				or type(summary.totals) ~= "table" or type(summary.hottest) ~= "table" or type(summary.areas) ~= "table" then
+				fail_heat(state, cx, attempt, "Company OS returned an unreadable code map.", true)
+				return
+			end
+			local totals = summary.totals
+			if type(totals.files) ~= "number" or type(totals.lines) ~= "number"
+				or type(totals.testLines) ~= "number" or type(totals.edits) ~= "number" then
+				fail_heat(state, cx, attempt, "The code map is missing its totals.", true)
+				return
+			end
+			local hottest: { HeatFile } = {}
+			for _, file in ipairs(summary.hottest) do
+				if type(file) == "table" and type(file.path) == "string" and type(file.lines) == "number"
+					and type(file.edits) == "number" then
+					table.insert(hottest, { path = file.path, lines = file.lines, edits = file.edits })
+				end
+			end
+			local areas: { HeatArea } = {}
+			for _, area in ipairs(summary.areas) do
+				if #areas >= HEAT_AREAS then
+					break
+				end
+				if type(area) == "table" and type(area.name) == "string" and type(area.edits) == "number" and area.edits > 0 then
+					table.insert(areas, { name = area.name, edits = area.edits })
+				end
+			end
+			heat.days = if type(summary.days) == "number" then summary.days else 60
+			heat.totals = {
+				files = totals.files,
+				lines = totals.lines,
+				test_lines = totals.testLines,
+				edits = totals.edits,
+			}
+			heat.hottest = hottest
+			heat.areas = areas
+			heat.phase = "ready"
+			heat.message = "Read-only code map loaded."
+			cx:render()
+		end)
+	end)
+	if not ok then
+		fail_heat(state, cx, attempt, "Could not run the code map: " .. tostring(failure), mounted)
+	end
+end
+
 -- `company-os status` needs both the API host and the Console, and reports a
 -- single "not ready". These probes say which one is down; window.luau's
 -- status() export checks the same two URLs.
@@ -469,6 +624,7 @@ local function refresh(state: ReadinessState, cx: BlockCx, mounted: boolean)
 			cx:render()
 		end
 		refresh_beads(state, cx, mounted)
+		refresh_heat(state, cx, mounted)
 		ops.refresh(ensure_ops(state), cx, mounted, ops_context())
 		return
 	end
@@ -511,6 +667,7 @@ local function refresh(state: ReadinessState, cx: BlockCx, mounted: boolean)
 		end
 	end
 	refresh_beads(state, cx, mounted)
+	refresh_heat(state, cx, mounted)
 	ops.refresh(ensure_ops(state), cx, mounted, ops_context())
 end
 
@@ -719,11 +876,107 @@ local function beads_card(beads: BeadsState): Node
 	return tern.ui.card("Beads work queue", work)
 end
 
+local function group_digits(value: number): string
+	local digits = tostring(math.floor(value))
+	local grouped = string.reverse((string.gsub(string.reverse(digits), "(%d%d%d)", "%1,")))
+	return (string.gsub(grouped, "^,", ""))
+end
+
+local function format_count(value: number): string
+	if value >= 1000000 then
+		return string.format("%.2fM", value / 1000000)
+	end
+	return group_digits(value)
+end
+
+-- The Console's code map, on the origin `company-os status` reported when
+-- known, else the local Console port the rest of the cockpit uses.
+local function code_map_url(state: ReadinessState): string
+	local origin = if state.url ~= nil then string.match(state.url, "^(https?://[^/]+)") else nil
+	return (origin or console_base()) .. "/workspace/map"
+end
+
+local function heat_card(state: ReadinessState, heat: HeatState): Node
+	if heat.phase == "checking" then
+		local measuring: { Node } = {
+			tern.ui.row({
+				tern.ui.badge("Measuring", "pending"),
+				tern.ui.text(tern.ui.span("Counting lines and recent edits for every source file…", "muted")),
+			}),
+			tern.ui.progress(nil, "Measuring the checkout"),
+		}
+		if stale(heat.started_at, HEAT_STALE_S) then
+			table.insert(measuring, tern.ui.text({
+				tern.ui.span("No reply from the code map in " .. tostring(HEAT_STALE_S) .. " s. Press ", "muted"),
+				tern.ui.span("r", "key"),
+				tern.ui.span(" to try again; if it stays here, run ", "muted"),
+				tern.ui.span("tern plugin reload", "strong"),
+				tern.ui.span(".", "muted"),
+			}))
+		end
+		return tern.ui.card("Code heat", measuring)
+	elseif heat.phase == "error" or heat.totals == nil then
+		return with_tone(tern.ui.card("Code heat", {
+			tern.ui.row({
+				tern.ui.badge("Unavailable", "error"),
+				tern.ui.text(tern.ui.span("The code map could not be loaded.", "strong")),
+			}),
+			tern.ui.text(heat.message),
+		}), "warning")
+	end
+
+	local totals = heat.totals
+	local test_share = if totals.lines > 0 then math.floor(totals.test_lines / totals.lines * 100 + 0.5) else 0
+	local content: { Node } = {
+		tern.ui.row({
+			tern.ui.badge(format_count(totals.lines) .. " lines", "muted"),
+			tern.ui.badge(format_count(totals.files) .. " files", "muted"),
+			tern.ui.badge(tostring(test_share) .. "% tests", "muted"),
+			tern.ui.badge(format_count(totals.edits) .. " edits · " .. tostring(heat.days) .. "d", "accent"),
+		}),
+		tern.ui.rule("Hottest files"),
+	}
+	if #heat.hottest > 0 then
+		local max_edits = heat.hottest[1].edits
+		local rows: { { Cell } } = {}
+		for _, file in ipairs(heat.hottest) do
+			table.insert(rows, {
+				tern.ui.path(file.path, companyos_repo()),
+				tern.ui.meter_cell(if max_edits > 0 then file.edits / max_edits else 0),
+				tostring(file.edits),
+				group_digits(file.lines),
+			})
+		end
+		table.insert(content, tern.ui.table({
+			{ id = "file", head = "File", grow = 1, truncate = "start" },
+			{ id = "heat", head = "", priority = -1 },
+			{ id = "edits", head = "Edits", align = "end" },
+			{ id = "lines", head = "Lines", align = "end", priority = -2 },
+		}, rows))
+	else
+		table.insert(content, tern.ui.text("No source file was edited in the last " .. tostring(heat.days) .. " days."))
+	end
+	if #heat.areas > 0 then
+		local series: { { any } } = {}
+		for _, area in ipairs(heat.areas) do
+			table.insert(series, { area.name, area.edits })
+		end
+		table.insert(content, tern.ui.rule("Edits by area"))
+		table.insert(content, tern.ui.bars(series))
+	end
+	table.insert(content, tern.ui.text({
+		tern.ui.link("Open the full code map", code_map_url(state)),
+		tern.ui.span("  ·  Edits are commits on the checked-out branch.", "muted"),
+	}))
+	return tern.ui.card("Code heat", content)
+end
+
 local function refresh_phase(state: ReadinessState): "checking" | "ready" | "error"
 	local beads = ensure_beads_state(state)
-	if state.phase == "checking" or beads.phase == "checking" then
+	local heat = ensure_heat_state(state)
+	if state.phase == "checking" or beads.phase == "checking" or heat.phase == "checking" then
 		return "checking"
-	elseif state.phase == "error" or beads.phase == "error" then
+	elseif state.phase == "error" or beads.phase == "error" or heat.phase == "error" then
 		return "error"
 	end
 	return "ready"
@@ -760,7 +1013,10 @@ end
 local function busy(state: ReadinessState): boolean
 	local beads = ensure_beads_state(state)
 	local checking = (state.phase == "checking" or ops.busy(ensure_ops(state))) and not stale(state.started_at)
-	return checking or (beads.phase == "checking" and not stale(beads.started_at))
+	local measuring = ensure_heat_state(state)
+	return checking
+		or (beads.phase == "checking" and not stale(beads.started_at))
+		or (measuring.phase == "checking" and not stale(measuring.started_at, HEAT_STALE_S))
 end
 
 -- Opens a governed OMP session on one Beads issue; assigned after
@@ -810,6 +1066,7 @@ tern.block.define("readiness", {
 			console = nil,
 			attempt = 0,
 			beads = new_beads_state(),
+			heat = new_heat_state(),
 			ops = ops.new_state(),
 		}
 		-- No usage record here: Tern re-runs init for an open cockpit on every
@@ -830,6 +1087,7 @@ tern.block.define("readiness", {
 			table.insert(main, ops.setup_card(company))
 		end
 		table.insert(main, beads_card(ensure_beads_state(state)))
+		table.insert(main, heat_card(state, ensure_heat_state(state)))
 		return {
 			main = tern.ui.col(main),
 			dock = dock(state),
