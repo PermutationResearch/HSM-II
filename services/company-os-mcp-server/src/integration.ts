@@ -61,7 +61,7 @@ function selfPackageReference(): string {
   return `${metadata.name}@${metadata.version}`;
 }
 
-function defaultManifest(apiBase: string, authHome?: string): CompanyOsIntegrationManifest {
+export function defaultManifest(apiBase: string, authHome?: string): CompanyOsIntegrationManifest {
   return {
     schema: "hsm.company_os.integration.v1",
     version: 1,
@@ -80,7 +80,7 @@ function defaultManifest(apiBase: string, authHome?: string): CompanyOsIntegrati
   };
 }
 
-async function readRegularFile(path: string): Promise<string | undefined> {
+export async function readRegularFile(path: string): Promise<string | undefined> {
   try {
     const stat = await lstat(path);
     if (!stat.isFile() || stat.isSymbolicLink()) {
@@ -93,7 +93,7 @@ async function readRegularFile(path: string): Promise<string | undefined> {
   }
 }
 
-async function writeAtomic(path: string, content: string): Promise<void> {
+export async function writeAtomic(path: string, content: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   const existing = await readRegularFile(path);
   void existing;
@@ -150,7 +150,7 @@ function removeCodexCompanyOsSections(raw: string): string {
   return kept.join("\n").trimEnd();
 }
 
-function compileCodexConfig(existing: string, manifest: CompanyOsIntegrationManifest): string {
+export function compileCodexConfig(existing: string, manifest: CompanyOsIntegrationManifest): string {
   const base = removeCodexCompanyOsSections(existing);
   const args = manifest.mcp.args.map(tomlString).join(", ");
   const managed = [
@@ -175,7 +175,7 @@ async function compileCodex(projectDir: string, manifest: CompanyOsIntegrationMa
   return path;
 }
 
-function serverEntry(manifest: CompanyOsIntegrationManifest, withType: boolean): McpServerEntry {
+export function serverEntry(manifest: CompanyOsIntegrationManifest, withType: boolean): McpServerEntry {
   return {
     ...(withType ? { type: "stdio" as const } : {}),
     command: manifest.mcp.command,
@@ -199,6 +199,16 @@ async function compileMcpServersJson(
   withType: boolean,
 ): Promise<string> {
   const existing = await readRegularFile(path);
+  await writeAtomic(path, mergeMcpServersJson(existing, serverEntry(manifest, withType), path));
+  return path;
+}
+
+/**
+ * The config text with `mcpServers["company-os"]` set to `entry`, every other
+ * key and server kept. Throws, leaving the caller free to write nothing, when
+ * the existing text is not a JSON object with an object-valued `mcpServers`.
+ */
+export function mergeMcpServersJson(existing: string | undefined, entry: McpServerEntry, path: string): string {
   let config: Record<string, unknown> = {};
   if (existing) {
     try {
@@ -220,10 +230,9 @@ async function compileMcpServersJson(
   }
   config.mcpServers = {
     ...((existingServers as Record<string, unknown> | undefined) ?? {}),
-    "company-os": serverEntry(manifest, withType),
+    "company-os": entry,
   };
-  await writeAtomic(path, `${JSON.stringify(config, null, 2)}\n`);
-  return path;
+  return `${JSON.stringify(config, null, 2)}\n`;
 }
 
 function homeDir(): string {
