@@ -842,6 +842,9 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/trigger-subscriptions", SCOPE_CONNECTORS),
     MutationScopeRule::contains("/setup-readiness", SCOPE_CONNECTORS),
     MutationScopeRule::contains("/agent-chat", SCOPE_TOOLS),
+    // Matches the scope post_companion_history locks and revalidates; without
+    // it central admission preflights this company route as SCOPE_ANY.
+    MutationScopeRule::contains("/companion-history", SCOPE_TOOLS),
     MutationScopeRule::contains("/agent-hooks", SCOPE_TOOLS),
     MutationScopeRule::contains("/tools", SCOPE_TOOLS),
     MutationScopeRule::contains("/models", SCOPE_TOOLS),
