@@ -12,12 +12,69 @@ use serde_json::{json, Value};
 use sqlx::{types::Json as SqlxJson, Row};
 use uuid::Uuid;
 
+use super::host_model_binding::{
+    HostModelBinding, HOST_MODEL_BINDING_META_KEY, SOURCE_TERMINAL_SELECTED,
+};
 use super::run_execution_events::{append_guarded_idempotent_tx, AppendRunEventBody};
 use crate::console::ConsoleState;
 
 type ApiError = (StatusCode, Json<Value>);
 const EVENT_SCHEMA: &str = "hsm.company_os.run_capability_event.v1";
 const FINISH_SCHEMA: &str = "hsm.company_os.run_capability_finish.v1";
+
+fn terminal_finish_receipt(binding: &HostModelBinding) -> Value {
+    json!({
+        "provider": binding.provider,
+        "requested_model": binding.requested_model,
+        "effective_model": binding.effective_model,
+        "model_source": binding.source,
+        "fallback_reason": binding.fallback_reason,
+        "host_model_binding": binding,
+    })
+}
+
+/// Return the binding admitted for this terminal grant. Historical terminal
+/// runs may predate `meta.host_model_binding`; in that case the exact provider
+/// and model come only from the already-validated, server-issued grant. The
+/// grant validator also checks those claims against the run's immutable meta
+/// and issuance receipt, so current company defaults or caller-supplied finish
+/// fields never become model authority.
+fn terminal_model_binding(
+    meta: &Value,
+    provider: &str,
+    model: &str,
+    run_id: Uuid,
+    grant_id: Uuid,
+) -> Result<HostModelBinding, &'static str> {
+    if meta.get("provider").and_then(Value::as_str) != Some(provider)
+        || meta.get("model").and_then(Value::as_str) != Some(model)
+    {
+        return Err("terminal_model_binding_mismatch");
+    }
+
+    let binding = match meta.get(HOST_MODEL_BINDING_META_KEY) {
+        Some(value) => {
+            serde_json::from_value(value.clone()).map_err(|_| "terminal_model_binding_invalid")?
+        }
+        None => HostModelBinding::host_selected(
+            SOURCE_TERMINAL_SELECTED,
+            provider,
+            model,
+            &format!("companyos-terminal-run-grant:{run_id}:{grant_id}"),
+        )
+        .map_err(|_| "terminal_model_binding_invalid")?,
+    };
+    binding
+        .validate_for_event()
+        .map_err(|_| "terminal_model_binding_invalid")?;
+    if binding.source != SOURCE_TERMINAL_SELECTED
+        || binding.provider != provider
+        || binding.effective_model != model
+    {
+        return Err("terminal_model_binding_mismatch");
+    }
+    Ok(binding)
+}
 
 fn refusal(status: StatusCode, code: &str) -> ApiError {
     (status, Json(json!({"error": code})))
@@ -229,11 +286,14 @@ async fn append_event(
     if system != "companyos-terminal" {
         return Err(refusal(StatusCode::FORBIDDEN, "terminal_run_required"));
     }
-    let binding = meta
-        .0
-        .get("host_model_binding")
-        .cloned()
-        .ok_or_else(|| refusal(StatusCode::CONFLICT, "terminal_model_binding_missing"))?;
+    let binding = terminal_model_binding(
+        &meta.0,
+        &claims.provider,
+        &claims.model,
+        run_id,
+        claims.grant_id,
+    )
+    .map_err(|code| refusal(StatusCode::CONFLICT, code))?;
     if body.kind == "tool" {
         let action_id = body.action_id.unwrap();
         let name = body.name.as_deref().unwrap();
@@ -371,16 +431,27 @@ async fn finish_run(
     {
         return Err(refusal(StatusCode::FORBIDDEN, "terminal_scope_invalid"));
     }
-    let system: String =
-        sqlx::query_scalar("SELECT external_system FROM agent_runs WHERE company_id=$1 AND id=$2")
+    let run =
+        sqlx::query("SELECT external_system,meta FROM agent_runs WHERE company_id=$1 AND id=$2")
             .bind(company_id)
             .bind(run_id)
             .fetch_one(&mut *tx)
             .await
             .map_err(internal)?;
+    let system: String = run.get("external_system");
     if system != "companyos-terminal" {
         return Err(refusal(StatusCode::FORBIDDEN, "terminal_run_required"));
     }
+    let meta: SqlxJson<Value> = run.get("meta");
+    let binding = terminal_model_binding(
+        &meta.0,
+        &claims.provider,
+        &claims.model,
+        run_id,
+        claims.grant_id,
+    )
+    .map_err(|code| refusal(StatusCode::CONFLICT, code))?;
+    let receipt = terminal_finish_receipt(&binding);
     let event = AppendRunEventBody {
         event_type: "terminal_run_finished".into(),
         phase: Some(body.outcome.clone()),
@@ -390,8 +461,12 @@ async fn finish_run(
         tool_name: None,
         duration_ms: None,
         error_code: None,
-        fallback_reason: None,
-        payload: Some(json!({"grant_id":claims.grant_id,"result_digest":body.result_digest})),
+        fallback_reason: binding.fallback_reason.clone(),
+        payload: Some(json!({
+            "grant_id": claims.grant_id,
+            "result_digest": body.result_digest,
+            "receipt": receipt,
+        })),
     };
     let event = super::run_execution_events::append_guarded_tx(
         &mut tx, run_id, company_id, task_id, &event,
@@ -414,4 +489,31 @@ async fn finish_run(
     Ok(Json(
         json!({"run_id":run_id,"status":body.outcome,"receipt_event_id":receipt_id}),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{terminal_finish_receipt, HostModelBinding, SOURCE_TERMINAL_SELECTED};
+
+    #[test]
+    fn terminal_finish_receipt_preserves_the_admitted_model_authority() {
+        let binding = HostModelBinding::host_selected(
+            SOURCE_TERMINAL_SELECTED,
+            "omp",
+            "openai-codex/gpt-5.6-sol",
+            "companyos-terminal:run-1",
+        )
+        .unwrap();
+
+        let receipt = terminal_finish_receipt(&binding);
+
+        assert_eq!(receipt["provider"], "omp");
+        assert_eq!(receipt["requested_model"], "openai-codex/gpt-5.6-sol");
+        assert_eq!(receipt["effective_model"], "openai-codex/gpt-5.6-sol");
+        assert_eq!(receipt["model_source"], SOURCE_TERMINAL_SELECTED);
+        assert_eq!(
+            receipt["host_model_binding"],
+            serde_json::to_value(binding).unwrap()
+        );
+    }
 }

@@ -3312,13 +3312,14 @@ impl ToolRegistry {
                     use crate::company_os::tool_call_approvals::ToolCallApproval;
                     let admitted = tokio::time::timeout_at(
                         deadline,
-                        crate::company_os::tool_call_approvals::admit_tool_call(
+                        crate::company_os::tool_call_approvals::admit_tool_call_with_params(
                             &gateway.pool,
                             gateway.company_id,
                             gateway.run_id,
                             gateway.task_id,
                             &key,
                             &call.name,
+                            Some(&call.parameters),
                             &summary,
                         ),
                     )

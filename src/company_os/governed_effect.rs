@@ -57,6 +57,7 @@ async fn admit_external_effect_tx(
     company_id: Uuid,
     actor: &str,
     tool_key: &str,
+    effect_class: &str,
     input_digest: &str,
     args: &Value,
     caller_flow: &Value,
@@ -76,6 +77,7 @@ async fn admit_external_effect_tx(
         flow_uuid(caller_flow, "task_id"),
         &approval_key,
         tool_key,
+        effect_class,
         &summary,
     )
     .await
@@ -374,6 +376,7 @@ pub(crate) async fn prepare_catalog_effect(
             company_id,
             &actor,
             tool_key,
+            &effect_class,
             &input_digest,
             args,
             caller_flow,

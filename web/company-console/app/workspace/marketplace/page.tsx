@@ -54,11 +54,19 @@ type PublishSkillRow = {
   enabled: boolean;
 };
 
+type PublishToolRow = {
+  toolKey: string;
+  displayName: string;
+  sourceKind: string;
+  credentialReferenceCount: number;
+};
+
 type PublishSharedPackagePayload = {
   packageSlug: string;
   name: string;
   description: string;
   skillSlug: string;
+  toolKeys?: string[];
   workflowDefinitionId?: string;
   workflowVersionId?: string;
 };
@@ -103,6 +111,22 @@ function parsePublishSkill(value: JsonValue): PublishSkillRow | null {
   };
 }
 
+function parsePublishTool(value: JsonValue): PublishToolRow | null {
+  if (!isRecordValue(value) || value.active !== true || !isStringValue(value.tool_key)) return null;
+  const meta = isRecordValue(value.meta) ? value.meta : {};
+  const sourceKind = isStringValue(meta.source_kind) ? meta.source_kind : "unknown";
+  if (!["openapi_http", "openapi", "mcp", "executor_mcp", "registry_mcp"].includes(sourceKind)) return null;
+  const usesNativeOAuth = meta.connection_source === "native_oauth";
+  const bindings = Array.isArray(meta.credential_bindings) ? meta.credential_bindings.length : 0;
+  const legacyRef = isStringValue(meta.credential_key) && meta.auth_scheme !== "none" ? 1 : 0;
+  return {
+    toolKey: value.tool_key,
+    displayName: isStringValue(value.display_name) ? value.display_name : value.tool_key,
+    sourceKind,
+    credentialReferenceCount: usesNativeOAuth ? 0 : Math.max(bindings, legacyRef),
+  };
+}
+
 function isSkillStoreRow(value: JsonValue): value is SkillStoreRow {
   return isRecordValue(value) && isStringValue(value.slug);
 }
@@ -132,6 +156,7 @@ function SharedCapabilityPanel({
 }) {
   const [packages, setPackages] = useState<SharedPackageRow[]>([]);
   const [skills, setSkills] = useState<PublishSkillRow[]>([]);
+  const [tools, setTools] = useState<PublishToolRow[]>([]);
   const [workflows, setWorkflows] = useState<WorkflowDefinitionSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [publishing, setPublishing] = useState(false);
@@ -141,28 +166,34 @@ function SharedCapabilityPanel({
   const [packageDescription, setPackageDescription] = useState("");
   const [skillSlug, setSkillSlug] = useState("");
   const [workflowKey, setWorkflowKey] = useState("");
+  const [selectedToolKeys, setSelectedToolKeys] = useState<string[]>([]);
 
   const refresh = useCallback(async () => {
     if (!companyId || !postgresConfigured) {
       setPackages([]);
       setSkills([]);
+      setTools([]);
       setWorkflows([]);
       return;
     }
     setLoading(true);
     setError(null);
     try {
-      const [packagesResponse, skillsResponse, workflowRows] = await Promise.all([
+      const [packagesResponse, skillsResponse, toolsResponse, workflowRows] = await Promise.all([
         fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/shared-packages`), {
           cache: "no-store",
         }),
         fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/company-skills`), {
           cache: "no-store",
         }),
+        fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/tools`), {
+          cache: "no-store",
+        }),
         listWorkflowDefinitions(apiBase, companyId),
       ]);
       const packagesPayload: JsonValue = await packagesResponse.json().catch(() => ({}));
       const skillsPayload: JsonValue = await skillsResponse.json().catch(() => ({}));
+      const toolsPayload: JsonValue = await toolsResponse.json().catch(() => ({}));
       if (!packagesResponse.ok) {
         const message = isRecordValue(packagesPayload) && isStringValue(packagesPayload.error)
           ? packagesPayload.error
@@ -175,14 +206,24 @@ function SharedCapabilityPanel({
           : `Company skill catalog failed (${skillsResponse.status}).`;
         throw new Error(message);
       }
+      if (!toolsResponse.ok) {
+        const message = isRecordValue(toolsPayload) && isStringValue(toolsPayload.error)
+          ? toolsPayload.error
+          : `Tool catalog failed (${toolsResponse.status}).`;
+        throw new Error(message);
+      }
       const packageRows = isRecordValue(packagesPayload) && Array.isArray(packagesPayload.packages)
         ? packagesPayload.packages.map(parseSharedPackage).filter((row): row is SharedPackageRow => row !== null)
         : [];
       const skillRows = isRecordValue(skillsPayload) && Array.isArray(skillsPayload.skills)
         ? skillsPayload.skills.map(parsePublishSkill).filter((row): row is PublishSkillRow => row !== null)
         : [];
+      const toolRows = isRecordValue(toolsPayload) && Array.isArray(toolsPayload.tools)
+        ? toolsPayload.tools.map(parsePublishTool).filter((row): row is PublishToolRow => row !== null)
+        : [];
       setPackages(packageRows);
       setSkills(skillRows);
+      setTools(toolRows);
       setWorkflows(workflowRows);
       setSkillSlug((current) => current || skillRows.find((skill) => skill.lifecycle === "promoted" && skill.trusted && skill.enabled)?.slug || "");
     } catch (error) {
@@ -198,6 +239,7 @@ function SharedCapabilityPanel({
     setPackageDescription("");
     setSkillSlug("");
     setWorkflowKey("");
+    setSelectedToolKeys([]);
     void refresh();
   }, [companyId, refresh]);
 
@@ -227,6 +269,7 @@ function SharedCapabilityPanel({
         name,
         description: packageDescription.trim(),
         skillSlug: selectedSkill.slug,
+        toolKeys: selectedToolKeys,
       };
       if (selectedWorkflow) {
         payload = {
@@ -248,13 +291,14 @@ function SharedCapabilityPanel({
       setPackageSlug("");
       setPackageName("");
       setPackageDescription("");
+      setSelectedToolKeys([]);
       await refresh();
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error));
     } finally {
       setPublishing(false);
     }
-  }, [apiBase, companyId, packageDescription, packageName, packageSlug, publishableSkills, publishableWorkflows, refresh, setError, setSuccess, skillSlug, workflowKey]);
+  }, [apiBase, companyId, packageDescription, packageName, packageSlug, publishableSkills, publishableWorkflows, refresh, selectedToolKeys, setError, setSuccess, skillSlug, workflowKey]);
 
   const setEnabled = useCallback(async (packageId: string, enabled: boolean) => {
     if (!companyId) return;
@@ -348,6 +392,32 @@ function SharedCapabilityPanel({
               {publishableWorkflows.map((workflow) => <option key={workflow.id} value={`${workflow.id}:${workflow.latestVersionId}`}>{workflow.name} · v{workflow.latestVersion}</option>)}
             </select>
             {publishableWorkflows.length === 0 ? <p className="mt-1 text-[11px] text-muted-foreground">Only promoted, non-archived workflow versions can be attached.</p> : null}
+          </div>
+          <div className="mt-3">
+            <Label>Optional connector tools</Label>
+            <p className="mt-1 text-[11px] text-muted-foreground">The package pins each selected tool contract and its vault reference. Installing the package does not add agent grants.</p>
+            <div className="mt-2 max-h-40 space-y-1 overflow-y-auto rounded-md border border-admin-border p-2">
+              {tools.length === 0 ? <p className="text-[11px] text-muted-foreground">No active connector tools are available.</p> : tools.map((tool) => {
+                const checked = selectedToolKeys.includes(tool.toolKey);
+                return (
+                  <label key={tool.toolKey} className="flex cursor-pointer items-start gap-2 rounded px-1 py-1 text-xs hover:bg-white/5">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={checked}
+                      disabled={!checked && selectedToolKeys.length >= 32}
+                      onChange={(event) => setSelectedToolKeys((current) => event.target.checked
+                        ? [...current, tool.toolKey]
+                        : current.filter((key) => key !== tool.toolKey))}
+                    />
+                    <span className="min-w-0">
+                      <span className="block truncate text-foreground">{tool.displayName} · {tool.toolKey}</span>
+                      <span className="text-[10px] text-muted-foreground">{tool.sourceKind} · {tool.credentialReferenceCount} vault reference{tool.credentialReferenceCount === 1 ? "" : "s"}</span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
           </div>
           <div className="mt-3">
             <Label htmlFor="shared-package-description">Description</Label>

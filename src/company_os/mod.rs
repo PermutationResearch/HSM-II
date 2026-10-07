@@ -134,6 +134,7 @@ mod context_map_promotion;
 mod context_policy;
 mod context_repo;
 mod control_plane;
+pub(crate) mod credential_bindings;
 pub mod credential_service;
 mod customer_intake;
 pub mod cxo_insights;
@@ -275,6 +276,7 @@ pub(crate) mod process_instances;
 pub mod workspace_effect;
 /// Provider-neutral pack discovery and governed context compilation.
 pub use company_os_core::pack;
+mod approval_decisions;
 pub mod live_scoring;
 mod openapi_connector;
 pub mod operator_turn_routing;

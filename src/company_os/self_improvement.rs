@@ -1682,10 +1682,10 @@ async fn apply_proposal_core(
             .await
             .map_err(|(status, body)| SiError::Http(status, body.0))?;
     }
-    let approved_by = if let Some(headers) = http_headers {
+    let (approved_by, human_authority) = if let Some(headers) = http_headers {
         authenticate_apply_principal_tx(&mut tx, company_id, headers, approved_by, force).await?
     } else {
-        approved_by.trim().to_string()
+        (approved_by.trim().to_string(), Value::Null)
     };
 
     #[derive(sqlx::FromRow)]
@@ -1860,7 +1860,8 @@ async fn apply_proposal_core(
     .bind(&approved_by)
     .bind(SqlxJson(
         json!({"auto_apply_eligible": auto_apply_eligible, "target_surface": &target_surface,
-            "candidate_effect_eval_id":candidate_eval_id,"candidate_effect_evidence_sha256":replay_evidence.sha256}),
+            "candidate_effect_eval_id":candidate_eval_id,"candidate_effect_evidence_sha256":replay_evidence.sha256,
+            "human_authority": human_authority}),
     ))
     .bind(pre_failure_count)
     .fetch_one(&mut *tx)
@@ -1940,6 +1941,7 @@ async fn apply_proposal_core(
         "failure_class": &failure_class,
         "candidate_effect_eval_id": candidate_eval_id,
         "candidate_effect_evidence_sha256": replay_evidence.sha256,
+        "human_authority": human_authority,
         "memory_id": memory_id,
         "memory_candidate_id": memory_candidate_id,
     })))
@@ -1979,7 +1981,7 @@ async fn authenticate_apply_principal_tx(
     headers: &HeaderMap,
     claimed_approver: &str,
     force: bool,
-) -> Result<String, SiError> {
+) -> Result<(String, Value), SiError> {
     let (actor, auth) = resolve_principal_tx(
         tx,
         company_id,
@@ -2018,25 +2020,6 @@ async fn authenticate_apply_principal_tx(
             json!({"error":"delegation required","scope":SCOPE_SELF_IMPROVEMENT}),
         ));
     }
-    if force {
-        let is_admin: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS(
-                 SELECT 1 FROM company_agents
-                 WHERE company_id=$1 AND name=$2 AND status='active'
-                   AND lower(role) IN ('owner','admin') AND adapter_type IS NULL
-               )"#,
-        )
-        .bind(company_id)
-        .bind(&actor)
-        .fetch_one(&mut **tx)
-        .await?;
-        if !is_admin {
-            return Err(SiError::http(
-                StatusCode::FORBIDDEN,
-                json!({"error":"force apply requires an authenticated owner/admin"}),
-            ));
-        }
-    }
     // Approvals are decided by people: refuse before `approved_by` is written
     // when the authenticated principal is itself model-driven. (The internal
     // non-HTTP auto-cycle branch supplies its own system verifier and does not
@@ -2045,7 +2028,32 @@ async fn authenticate_apply_principal_tx(
         let (status, body) = super::agent_oversight::decider_not_human();
         return Err(SiError::Http(status, body.0));
     }
-    Ok(actor)
+    let human_authority = super::tool_call_approvals::active_human_decider_authority_tx(
+        tx,
+        company_id,
+        &actor,
+        auth.as_ref().expect("authenticated token was required"),
+    )
+    .await?
+    .ok_or_else(|| {
+        let refusal = super::tool_call_approvals::human_membership_required();
+        SiError::Http(refusal.0, refusal.1 .0)
+    })?;
+    if force && !matches!(human_authority.role.as_str(), "owner" | "admin") {
+        return Err(SiError::http(
+            StatusCode::FORBIDDEN,
+            json!({"error":"force apply requires an authenticated owner/admin human membership"}),
+        ));
+    }
+    Ok((
+        actor,
+        json!({
+            "principal_token_id": human_authority.token_id,
+            "membership_id": human_authority.membership_id,
+            "human_identity_id": human_authority.human_identity_id,
+            "role": human_authority.role,
+        }),
+    ))
 }
 
 #[derive(Serialize)]

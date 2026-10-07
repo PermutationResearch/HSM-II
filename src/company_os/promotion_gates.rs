@@ -14,7 +14,6 @@ use uuid::Uuid;
 
 use super::quality_ratchet::BoundVerdict;
 use super::separate_verifier;
-use super::work_package_governance::AuthenticatedCompanyAgent;
 
 pub const ARTIFACT_SCHEMA_VERSION: &str = "1";
 
@@ -198,9 +197,9 @@ fn meta_str(meta: &Value, keys: &[&str]) -> Option<String> {
 /// Typed ship artifact: requires kind + schema + trace/run provenance.
 pub fn validate_ship_artifact_meta(
     meta: &mut Value,
-    authenticated_verifier: Option<&AuthenticatedCompanyAgent>,
+    authenticated_verifier: Option<(&str, Uuid)>,
     recorded_proposer: Option<&str>,
-    recorded_proposer_principal_id: Option<Uuid>,
+    recorded_proposer_human_identity_id: Option<Uuid>,
 ) -> Result<(), (StatusCode, Json<Value>)> {
     // Authentication is not a validation strictness toggle. Even the local
     // escape hatch may not turn a submitted platform-operator string into an
@@ -220,13 +219,6 @@ pub fn validate_ship_artifact_meta(
                 json!({}),
             )
         })?;
-        let recorded_proposer_principal_id = recorded_proposer_principal_id.ok_or_else(|| {
-            gate_error(
-                "promotion_proposer_principal_required",
-                "Promotion requires the immutable principal ID from the proposal receipt",
-                json!({}),
-            )
-        })?;
         if !separate_verifier::actors_same(&proposer, recorded_proposer) {
             return Err((
                 StatusCode::FORBIDDEN,
@@ -238,29 +230,47 @@ pub fn validate_ship_artifact_meta(
             ));
         }
         let claimed_verifier = meta_str(meta, &["verified_by", "reviewer", "approved_by"]);
-        let verifier = authenticated_verifier.ok_or_else(|| {
-            (
-                StatusCode::UNAUTHORIZED,
+        let (verifier_actor, verifier_human_identity_id) =
+            authenticated_verifier.ok_or_else(|| {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({
+                        "error": "authenticated_promotion_verifier_required",
+                        "message": "Promotion requires an active human-membership verifier",
+                    })),
+                )
+            })?;
+        if claimed_verifier
+            .as_deref()
+            .is_some_and(|claimed| !separate_verifier::actors_same(verifier_actor, claimed))
+        {
+            return Err((
+                StatusCode::FORBIDDEN,
                 Json(json!({
-                    "error": "authenticated_promotion_verifier_required",
-                    "message": "Promotion requires an authenticated principal token",
+                    "error":"verifier_does_not_match_authenticated_principal",
+                    "context":"harness_artifact_promote",
+                    "claimed_verifier":claimed_verifier,
+                    "authenticated_verifier":verifier_actor,
                 })),
-            )
-        })?;
-        separate_verifier::require_claim_matches_authenticated_verifier(
-            verifier,
-            claimed_verifier.as_deref(),
-            "harness_artifact_promote",
-        )?;
-        separate_verifier::require_distinct_authenticated_principal(
-            verifier,
-            recorded_proposer_principal_id,
-            recorded_proposer,
-            "harness_artifact_promote",
-        )?;
+            ));
+        }
+        // A human proposer is compared by immutable human identity; an agent
+        // proposer is a different principal kind from the human verifier, and
+        // the names must still differ.
+        let same_principal = match recorded_proposer_human_identity_id {
+            Some(proposer_identity) => proposer_identity == verifier_human_identity_id,
+            None => separate_verifier::actors_same(verifier_actor, recorded_proposer),
+        };
+        if same_principal {
+            return Err(separate_verifier::separate_verifier_error(
+                "harness_artifact_promote",
+                verifier_actor,
+                recorded_proposer,
+            ));
+        }
         meta.as_object_mut().expect("object checked above").extend([
             ("proposed_by".to_string(), json!(recorded_proposer)),
-            ("verified_by".to_string(), json!(verifier.actor)),
+            ("verified_by".to_string(), json!(verifier_actor)),
         ]);
     }
 
@@ -502,12 +512,7 @@ mod tests {
         std::env::set_var("HSM_PROMOTION_GATES_STRICT", "1");
         let mut bad = json!({ "kind": "note" });
         assert!(validate_ship_artifact_meta(&mut bad, None, None, None).is_err());
-        let verifier = AuthenticatedCompanyAgent {
-            actor: "reviewer-b".to_string(),
-            principal_token_id: Uuid::nil(),
-            principal_id: Uuid::nil(),
-            principal_token: "test-token".to_string(),
-        };
+        let verifier = ("reviewer-b", Uuid::from_u128(2));
         let mut ok = json!({
             "artifact_kind": "harness_policy_delta",
             "schema_version": "1",
@@ -518,7 +523,7 @@ mod tests {
         });
         assert!(validate_ship_artifact_meta(
             &mut ok,
-            Some(&verifier),
+            Some(verifier),
             Some("worker-a"),
             Some(Uuid::from_u128(1))
         )
@@ -527,15 +532,61 @@ mod tests {
         std::env::remove_var("HSM_PROMOTION_GATES_STRICT");
     }
 
+    fn promotion(proposer: &str, verifier: &str) -> Value {
+        json!({
+            "artifact_kind": "harness_policy_delta",
+            "schema_version": "1",
+            "source_run_id": "run-1",
+            "proposed_by": proposer,
+            "promote": true,
+            "verified_by": verifier
+        })
+    }
+
+    #[test]
+    fn a_human_may_promote_an_agent_authored_proposal() {
+        let mut artifact = promotion("worker-agent", "alice");
+        assert!(validate_ship_artifact_meta(
+            &mut artifact,
+            Some(("alice", Uuid::from_u128(7))),
+            Some("worker-agent"),
+            None,
+        )
+        .is_ok());
+        assert_eq!(artifact["verified_by"], "alice");
+    }
+
+    #[test]
+    fn the_same_human_cannot_propose_and_promote_under_another_name() {
+        let mut artifact = promotion("alice-laptop", "alice-phone");
+        let refused = validate_ship_artifact_meta(
+            &mut artifact,
+            Some(("alice-phone", Uuid::from_u128(7))),
+            Some("alice-laptop"),
+            Some(Uuid::from_u128(7)),
+        );
+        assert!(
+            refused.is_err(),
+            "one human identity verified its own proposal"
+        );
+    }
+
+    #[test]
+    fn an_agent_proposal_cannot_be_promoted_by_its_own_name() {
+        let mut artifact = promotion("worker", "worker");
+        assert!(validate_ship_artifact_meta(
+            &mut artifact,
+            Some(("worker", Uuid::from_u128(9))),
+            Some("worker"),
+            None,
+        )
+        .is_err());
+    }
+
     #[test]
     fn promoted_artifact_rejects_a_forged_platform_verifier() {
         std::env::set_var("HSM_PROMOTION_GATES_STRICT", "1");
-        let verifier = AuthenticatedCompanyAgent {
-            actor: "worker-a".to_string(),
-            principal_token_id: Uuid::nil(),
-            principal_id: Uuid::nil(),
-            principal_token: "test-token".to_string(),
-        };
+        let verifier = ("worker-a", Uuid::from_u128(1));
         let mut artifact = json!({
             "artifact_kind": "harness_policy_delta",
             "schema_version": "1",
@@ -546,7 +597,7 @@ mod tests {
         });
         assert!(validate_ship_artifact_meta(
             &mut artifact,
-            Some(&verifier),
+            Some(verifier),
             Some("worker-a"),
             Some(Uuid::from_u128(1))
         )
@@ -571,7 +622,7 @@ mod tests {
         assert!(
             validate_ship_artifact_meta(
                 &mut missing_proposer,
-                Some(&verifier),
+                Some(verifier),
                 Some("worker-a"),
                 Some(Uuid::from_u128(1))
             )

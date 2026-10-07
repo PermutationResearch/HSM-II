@@ -137,6 +137,7 @@ export type CompanyOsCliCommand =
       companyId?: string;
       runId: string;
       afterSeq?: number;
+      throughSeq?: number;
       limit?: number;
       follow: boolean;
       pollMs?: number;
@@ -653,15 +654,25 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
     return { kind: "run_resume", ...shared };
   }
   if (command === "events") {
-    const parsed = parseFlags(rest, new Set(["company-id", "after-seq", "limit", "poll-ms"]));
+    const parsed = parseFlags(rest, new Set(["company-id", "after-seq", "through-seq", "limit", "poll-ms"]));
     positionalCount(parsed.positionals, 1, command);
+    const throughSeq = integer(parsed.values, "through-seq", 0, Number.MAX_SAFE_INTEGER);
+    const follow = parsed.booleans.has("follow");
+    if (follow && throughSeq !== undefined) {
+      throw new Error("--through-seq cannot be combined with --follow");
+    }
+    const limit = integer(parsed.values, "limit", 0, 200);
+    if (follow && limit === 0) {
+      throw new Error("--limit 0 cannot be combined with --follow");
+    }
     return {
       kind: "run_events",
       companyId: optional(parsed.values, "company-id"),
       runId: parsed.positionals[0],
       afterSeq: integer(parsed.values, "after-seq", 0, Number.MAX_SAFE_INTEGER),
-      limit: integer(parsed.values, "limit", 1, 200),
-      follow: parsed.booleans.has("follow"),
+      throughSeq,
+      limit,
+      follow,
       pollMs: integer(parsed.values, "poll-ms", 100, 60_000),
     };
   }
@@ -1141,6 +1152,7 @@ async function dispatchCommand(command: CompanyOsCliCommand, tools: CompanyOsToo
         company_id: command.companyId,
         run_id: command.runId,
         after_seq: command.afterSeq,
+        through_seq: command.throughSeq,
         limit: command.limit,
       });
     case "run_pause":
@@ -1401,7 +1413,7 @@ Usage:
   company-os task events TASK_ID [--after-seq N] [--limit N] [--company-id ID]
   company-os task run TASK_ID [--prompt TEXT] [--skill SLUG] [--risk LEVEL] [--backend NAME] [--worker-lane NAME] --idempotency-key KEY [--resume-if-stale] [--watch] [--company-id ID] [--confirm]
   company-os task cancel TASK_ID [--reason TEXT] [--company-id ID] [--confirm]
-  company-os events RUN_ID [--after-seq N] [--limit N] [--company-id ID] [--follow] [--poll-ms N]
+  company-os events RUN_ID [--after-seq N] [--through-seq N] [--limit N] [--company-id ID] [--follow] [--poll-ms N]
   company-os run pause RUN_ID [--reason TEXT] [--for 2h] [--idempotency-key KEY] [--company-id ID] --confirm
   company-os run resume RUN_ID [--reason TEXT] [--idempotency-key KEY] [--company-id ID] --confirm
   company-os approvals [--status STATE] [--limit N] [--offset N] [--company-id ID]

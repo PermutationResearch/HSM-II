@@ -17,6 +17,64 @@ use crate::company_os::{db_err, no_db};
 
 const SCOPE: &str = crate::company_os::work_package_governance::SCOPE_POLICY;
 
+async fn approval_has_authorized_human_decider_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    approval_id: Uuid,
+    decided_by: Option<&str>,
+    expected_action_type: &str,
+) -> Result<bool, sqlx::Error> {
+    let Some(decided_by) = decided_by else {
+        return Ok(false);
+    };
+    let receipt: Option<SqlxJson<Value>> = sqlx::query_scalar(
+        r#"SELECT payload FROM governance_events
+           WHERE company_id=$1 AND action='company_approval_decision'
+             AND subject_type='company_approval_request' AND subject_id=$2 AND actor=$3
+           ORDER BY created_at DESC,id DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(approval_id.to_string())
+    .bind(decided_by)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(receipt) = receipt.map(|receipt| receipt.0) else {
+        return Ok(false);
+    };
+    let receipt_identity = receipt
+        .pointer("/human_authority/human_identity_id")
+        .and_then(Value::as_str)
+        .and_then(|identity| Uuid::parse_str(identity).ok());
+    if receipt.get("approval_request_id").and_then(Value::as_str)
+        != Some(approval_id.to_string().as_str())
+        || receipt.get("action_type").and_then(Value::as_str) != Some(expected_action_type)
+        || receipt.get("decision").and_then(Value::as_str) != Some("approve")
+        || receipt.get("effect_class").and_then(Value::as_str)
+            != Some(crate::company_os::approval_decisions::RESILIENCE_EFFECT_CLASS)
+    {
+        return Ok(false);
+    }
+    let authority =
+        crate::company_os::tool_call_approvals::approval_decider_authority_from_receipt_tx(
+            tx,
+            company_id,
+            approval_id,
+            decided_by,
+        )
+        .await?;
+    // Re-derive the authority at activation: the decider must still hold it
+    // now, with the same human identity the decision receipt recorded.
+    Ok(authority.is_some_and(|authority| {
+        Some(authority.human_identity_id) == receipt_identity
+            && crate::company_os::agent_oversight::effect_authority_refusal(
+                crate::company_os::approval_decisions::RESILIENCE_EFFECT_CLASS,
+                &authority.role,
+                "activating a resilience policy",
+            )
+            .is_none()
+    }))
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 enum ResilienceCommand {
@@ -902,6 +960,15 @@ async fn register_overshoot_detector_policy(
         && requested_by != decided_by
         && decided_at.is_some()
         && approval_expires_at.is_none_or(|expires_at| expires_at > Utc::now());
+    let active_owner_decider = approval_has_authorized_human_decider_tx(
+        tx,
+        company_id,
+        body.approval_request_id,
+        decided_by.as_deref(),
+        "activate_overshoot_detector_policy",
+    )
+    .await
+    .map_err(|error| db_err("revalidate overshoot detector approval owner", error))?;
     // Semantic comparison, not raw serde_json::Value equality: an approval
     // that writes an equivalent timestamp format (+00:00 vs Z, different
     // precision) or an integer boundary (1 vs 1.0) must still match, the same
@@ -961,7 +1028,7 @@ async fn register_overshoot_detector_policy(
             .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
             .map(|time| time.with_timezone(&Utc))
             == Some(body.expires_at);
-    if !independently_approved || !exact_approval {
+    if !independently_approved || !active_owner_decider || !exact_approval {
         return Err((
             StatusCode::PRECONDITION_FAILED,
             Json(
@@ -1158,6 +1225,15 @@ async fn register_response_policy(
         && requested_by != decided_by
         && decided_at.is_some()
         && approval_expires_at.is_none_or(|expires_at| expires_at > Utc::now());
+    let active_owner_decider = approval_has_authorized_human_decider_tx(
+        tx,
+        company_id,
+        body.approval_request_id,
+        decided_by.as_deref(),
+        "activate_resilience_response_policy",
+    )
+    .await
+    .map_err(|error| db_err("revalidate resilience response approval owner", error))?;
     let exact_approval = approval_payload.0.get("schema").and_then(Value::as_str)
         == Some("company_resilience_response_policy_approval.v1")
         && approval_payload
@@ -1187,7 +1263,7 @@ async fn register_response_policy(
             .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
             .map(|time| time.with_timezone(&Utc))
             == Some(body.expires_at);
-    if !independently_approved || !exact_approval {
+    if !independently_approved || !active_owner_decider || !exact_approval {
         return Err((
             StatusCode::PRECONDITION_FAILED,
             Json(

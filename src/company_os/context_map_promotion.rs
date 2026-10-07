@@ -98,20 +98,56 @@ async fn verify_context_map_proposal(
     super::http_api::lock_mutation_authority_tx(
         &mut tx,
         company_id,
-        super::work_package_governance::SCOPE_CONTEXT,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
     // Verifier attribution comes from the revalidated authenticated principal
     // (matches `admission.actor`, enforced inside this call), never from the
     // client-supplied body field, so an admitted caller cannot attribute this
     // high-severity promotion to someone else.
-    let (verifier, _governance) = super::http_api::revalidate_mutation_admission_tx(
+    let (verifier, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
-        super::work_package_governance::SCOPE_CONTEXT,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
+    if body
+        .verifier
+        .as_deref()
+        .map(str::trim)
+        .filter(|claimed| !claimed.is_empty())
+        .is_some_and(|claimed| !super::separate_verifier::actors_same(claimed, &verifier))
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"verifier does not match authenticated principal"})),
+        ));
+    }
+    let Some(human_authority) = super::tool_call_approvals::active_human_decider_authority_tx(
+        &mut tx,
+        company_id,
+        &verifier,
+        &governance,
+    )
+    .await
+    .map_err(db_err)?
+    else {
+        let refusal = super::tool_call_approvals::human_membership_required();
+        drop(tx);
+        super::http_worker::record_governance_refusal(
+            &st,
+            company_id,
+            &verifier,
+            "context_map_promotion_refused",
+            "context_map_proposal",
+            proposal_id.to_string(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
+    };
     let row = sqlx::query_as::<_, Row>(
         r#"SELECT trace_id, proposed_body, proposed_edits, status, superseded_memory_id
            FROM context_map_proposals
@@ -148,6 +184,26 @@ async fn verify_context_map_proposal(
         .bind(body.notes.as_deref())
         .bind(proposal_id)
         .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        sqlx::query(
+            r#"INSERT INTO governance_events
+               (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+               VALUES($1,$2,'context_map_rejected','context_map_proposal',$3,$4,'info','system')"#,
+        )
+        .bind(company_id)
+        .bind(&verifier)
+        .bind(proposal_id.to_string())
+        .bind(SqlxJson(json!({
+            "human_authority": {
+                "principal_token_id":human_authority.token_id,
+                "membership_id":human_authority.membership_id,
+                "human_identity_id":human_authority.human_identity_id,
+                "role":human_authority.role,
+            },
+            "reason":body.notes,
+        })))
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
@@ -321,6 +377,13 @@ async fn verify_context_map_proposal(
     .bind(SqlxJson(json!({
         "trace_id": row.trace_id,
         "promoted_memory_id": memory_id,
+        "human_authority": {
+            "principal_token_id":human_authority.token_id,
+            "membership_id":human_authority.membership_id,
+            "human_identity_id":human_authority.human_identity_id,
+            "role":human_authority.role,
+        },
+        "governance":governance,
     })))
     .execute(&mut *tx)
     .await

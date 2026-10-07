@@ -3253,21 +3253,27 @@ pub(crate) async fn record_group_task_reply(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(ChannelError::Db)?;
-    let task: Option<(Option<String>, Uuid, String)> = sqlx::query_as(
-        r#"SELECT task.source_ref, run.company_agent_id, run.summary
+    // `tasks` has no source columns: a group task's provenance is the room
+    // message that created it in the same transaction, whose `group_task` ref
+    // names both the task and the agent it was addressed to.
+    let reply: Option<(Uuid, Uuid, Uuid, String)> = sqlx::query_as(
+        r#"SELECT message.channel_id, message.id, run.company_agent_id, run.summary
              FROM tasks task
              JOIN agent_runs run ON run.company_id=task.company_id AND run.task_id=task.id
+             JOIN agent_channel_messages message
+               ON message.company_id=task.company_id
+              AND message.attachment_refs @> jsonb_build_array(jsonb_build_object(
+                    'kind','group_task',
+                    'task_id',task.id::text,
+                    'agent_id',run.company_agent_id::text))
+             JOIN agent_channels channel
+               ON channel.company_id=message.company_id AND channel.id=message.channel_id
+              AND channel.kind='named' AND channel.name LIKE 'zeron-group:%'
             WHERE task.company_id=$1 AND task.id=$2 AND run.id=$3
-              AND task.source='zeron_desktop_group'
-              AND EXISTS (
-                    SELECT 1 FROM agent_channels channel
-                     WHERE channel.company_id=task.company_id
-                       AND channel.id::text=task.source_ref
-                       AND channel.kind='named' AND channel.name LIKE 'zeron-group:%'
-              )
               AND run.status='success' AND run.summary IS NOT NULL
               AND run.company_agent_id IS NOT NULL
-              AND task.owner_persona=run.company_agent_id::text"#,
+              AND task.owner_persona=run.company_agent_id::text
+            ORDER BY message.sequence DESC LIMIT 1"#,
     )
     .bind(company_id)
     .bind(task_id)
@@ -3275,28 +3281,7 @@ pub(crate) async fn record_group_task_reply(
     .fetch_optional(&mut *tx)
     .await
     .map_err(ChannelError::Db)?;
-    let Some((Some(channel_id), agent_id, summary)) = task else {
-        tx.rollback().await.map_err(ChannelError::Db)?;
-        return Ok(false);
-    };
-    let Ok(channel_id) = Uuid::parse_str(&channel_id) else {
-        tx.rollback().await.map_err(ChannelError::Db)?;
-        return Ok(false);
-    };
-    let parent_message_id: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT message.id FROM agent_channel_messages message
-            WHERE message.company_id=$1 AND message.channel_id=$2
-              AND message.attachment_refs @> jsonb_build_array(
-                    jsonb_build_object('kind','group_task','task_id',$3::text))
-            ORDER BY message.sequence DESC LIMIT 1"#,
-    )
-    .bind(company_id)
-    .bind(channel_id)
-    .bind(task_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(ChannelError::Db)?;
-    let Some(parent_message_id) = parent_message_id else {
+    let Some((channel_id, parent_message_id, agent_id, summary)) = reply else {
         tx.rollback().await.map_err(ChannelError::Db)?;
         return Ok(false);
     };
@@ -4386,6 +4371,101 @@ mod tests {
         .await
         .expect("run");
         (company_id, run_id)
+    }
+
+    /// `tasks` has no `source`/`source_ref` columns; the reply projection used
+    /// to filter on them, so every successful group run failed to post.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_successful_group_run_posts_its_reply_into_the_room(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let agent = |name: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(
+                    "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'worker','active') RETURNING id",
+                )
+                .bind(company_id)
+                .bind(name)
+                .fetch_one(&pool)
+                .await
+                .expect("agent")
+            }
+        };
+        let vera = agent("vera").await;
+        let scout = agent("scout").await;
+        let room = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named(format!("zeron-group:{}", Uuid::new_v4())),
+            "owner",
+        )
+        .await
+        .expect("group room");
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number,owner_persona) VALUES($1,'Group turn · vera','open',1,$2) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(vera.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("group task");
+        let (prompt, _) = send_message_with_reply(
+            &pool,
+            company_id,
+            room.id,
+            "owner",
+            "group-turn-1",
+            "hello room",
+            None,
+            json!([{
+                "ref": format!("company-os://tasks/{task_id}"),
+                "kind": "group_task",
+                "task_id": task_id,
+                "agent_id": vera,
+            }]),
+            &EnvelopeScope::default(),
+        )
+        .await
+        .expect("group prompt");
+        let run = |agent_id: Uuid, summary: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(
+                    r#"INSERT INTO agent_runs(company_id,task_id,company_agent_id,status,external_system,summary,meta)
+                       VALUES($1,$2,$3,'success','native',$4,'{"task_lifecycle_authority":"none"}'::jsonb) RETURNING id"#,
+                )
+                .bind(company_id)
+                .bind(task_id)
+                .bind(agent_id)
+                .bind(summary)
+                .fetch_one(&pool)
+                .await
+                .expect("run")
+            }
+        };
+        let foreign_run = run(scout, "Not my task.").await;
+        assert!(
+            !record_group_task_reply(&pool, company_id, task_id, foreign_run)
+                .await
+                .expect("foreign run lookup"),
+            "a run by an agent the task was not addressed to never speaks in the room"
+        );
+        let vera_run = run(vera, "Hi, vera here.").await;
+        assert!(
+            record_group_task_reply(&pool, company_id, task_id, vera_run)
+                .await
+                .expect("reply projection"),
+            "the addressed agent's successful run posts into the room"
+        );
+        let posted: (String, Option<Uuid>) = sqlx::query_as(
+            "SELECT sender, reply_to_message_id FROM agent_channel_messages WHERE company_id=$1 AND channel_id=$2 AND body='Hi, vera here.'",
+        )
+        .bind(company_id)
+        .bind(room.id)
+        .fetch_one(&pool)
+        .await
+        .expect("posted reply");
+        assert_eq!(posted, (vera.to_string(), Some(prompt.id)));
     }
 
     #[sqlx::test(migrations = "./migrations")]

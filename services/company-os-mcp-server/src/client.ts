@@ -1785,6 +1785,16 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       });
     },
 
+    company_os_resolve_context: (
+      params: WithCompany & { task_id?: string; query?: string; phase?: string },
+    ) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(`/api/company/companies/${encode(companyId)}/context/resolve`, {
+        query: { task_id: params.task_id, query: params.query, phase: params.phase },
+        principalCompanyId: companyId,
+      });
+    },
+
     company_os_append_memory: (
       params: WithConfirm &
         WithCompany & {
@@ -1906,11 +1916,11 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     },
 
     company_os_list_run_events: (
-      params: WithCompany & { run_id: string; after_seq?: number; limit?: number },
+      params: WithCompany & { run_id: string; after_seq?: number; through_seq?: number; limit?: number },
     ) => {
       const companyId = client.requireCompanyId(params.company_id);
       return client.get(`/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}/execution-events`, {
-        query: { after_seq: params.after_seq, limit: params.limit },
+        query: { after_seq: params.after_seq, through_seq: params.through_seq, limit: params.limit },
       });
     },
   };

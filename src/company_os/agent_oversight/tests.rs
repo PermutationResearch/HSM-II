@@ -426,30 +426,59 @@ async fn only_model_backed_agents_can_be_flagged(pool: PgPool) {
     assert_eq!(flags, 0);
 }
 
-#[sqlx::test(migrations = "./migrations")]
-async fn a_declared_owner_authority_refuses_an_admin_decider(pool: PgPool) {
-    let company_id = seed_company(&pool).await;
-    seed_agent(&pool, company_id, "owner", "owner", None).await;
-    seed_agent(&pool, company_id, "ops", "admin", None).await;
-    let reserved = json!({ REQUIRED_AUTHORITY_KEY: "owner" });
-    let mut tx = pool.begin().await.unwrap();
-    let refused = require_declared_approval_authority_tx(&mut tx, company_id, "ops", &reserved)
-        .await
-        .expect_err("an admin cannot decide an owner-reserved approval");
+#[test]
+fn an_owner_or_admin_authority_admits_admins_but_not_members() {
+    let reserved = json!({ REQUIRED_AUTHORITY_KEY: OWNER_OR_ADMIN_AUTHORITY });
+    for role in ["owner", "admin", "Admin"] {
+        assert!(
+            crate::company_os::tool_call_approvals::declared_authority_refusal(role, &reserved)
+                .is_none(),
+            "{role}"
+        );
+    }
+    let refused =
+        crate::company_os::tool_call_approvals::declared_authority_refusal("member", &reserved)
+            .expect("a member cannot decide an owner/admin approval");
     assert!(is_reserved_authority_refusal(&refused));
-    require_declared_approval_authority_tx(&mut tx, company_id, "owner", &reserved)
-        .await
-        .expect("the owner decides it");
-    require_declared_approval_authority_tx(&mut tx, company_id, "ops", &json!({}))
-        .await
-        .expect("an undeclared approval keeps its ordinary rules");
-    let unknown = require_declared_approval_authority_tx(
-        &mut tx,
-        company_id,
+}
+
+#[test]
+fn effect_class_authority_follows_the_decider_role() {
+    assert!(effect_authority_refusal("code_execution", "admin", "x").is_none());
+    assert!(effect_authority_refusal("code_execution", "member", "x").is_some());
+    assert!(effect_authority_refusal("future_unknown_effect", "admin", "x").is_some());
+    assert!(effect_authority_refusal("future_unknown_effect", "owner", "x").is_none());
+    assert!(effect_authority_refusal("workspace_mutation", "member", "x").is_none());
+}
+
+#[test]
+fn mismatch_refusals_built_with_an_error_code_are_receipted() {
+    let refusal = (
+        StatusCode::FORBIDDEN,
+        Json(json!({"error":"approval_effect_authority_mismatch","message":"x"})),
+    );
+    assert!(is_reserved_authority_refusal(&refusal));
+}
+
+#[test]
+fn a_declared_owner_authority_refuses_an_admin_decider() {
+    let reserved = json!({ REQUIRED_AUTHORITY_KEY: "owner" });
+    let refused =
+        crate::company_os::tool_call_approvals::declared_authority_refusal("admin", &reserved)
+            .expect("an admin cannot decide an owner-reserved approval");
+    assert!(is_reserved_authority_refusal(&refused));
+    assert!(
+        crate::company_os::tool_call_approvals::declared_authority_refusal("owner", &reserved)
+            .is_none()
+    );
+    assert!(
+        crate::company_os::tool_call_approvals::declared_authority_refusal("admin", &json!({}))
+            .is_none()
+    );
+    let unknown = crate::company_os::tool_call_approvals::declared_authority_refusal(
         "owner",
         &json!({ REQUIRED_AUTHORITY_KEY: "board" }),
     )
-    .await
-    .expect_err("an unknown declared authority fails closed");
+    .expect("an unknown declared authority fails closed");
     assert_eq!(unknown.1 .0["code"], "approval_authority_unknown");
 }
