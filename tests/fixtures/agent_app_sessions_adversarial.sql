@@ -1,4 +1,4 @@
--- Probes for 20261007010000__agent_app_sessions.sql. Runs in one transaction
+-- Probes for 20261007150000__agent_app_sessions.sql. Runs in one transaction
 -- and rolls back. Each check RAISEs NOTICE 'PASS …' or aborts with 'FAIL …'.
 --
 -- Run as a superuser against a database with every migration applied, e.g. a
