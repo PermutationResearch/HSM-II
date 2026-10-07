@@ -361,6 +361,12 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
     : { kind: "help" };
   const [rawCommand, ...rest] = argv;
   const command = rawCommand.replaceAll("_", "-").toLowerCase();
+  // `--help` after a command prints help and runs nothing: parseFlags accepts
+  // it as a boolean, so `login --help` used to start a browser login. `mcp`
+  // keeps its own per-command help.
+  if (command !== "mcp" && rest.some((token) => token === "--help" || token === "--help=true" || token === "-h")) {
+    return { kind: "help" };
+  }
   if (command === "login") {
     const parsed = parseFlags(rest, new Set(["console-url", "company"]));
     positionalCount(parsed.positionals, 0, command);
