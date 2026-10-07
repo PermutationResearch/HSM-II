@@ -96,8 +96,13 @@ test("company proxy refuses bearer-only mutations without an authenticated sessi
 });
 
 test("workspace family children activate their collapsed primary parent", () => {
-  for (const path of ["/workspace/issues", "/workspace/my-work", "/workspace/approvals", "/workspace/beads/abc"]) {
+  for (const path of ["/workspace/issues", "/workspace/my-work", "/workspace/approvals"]) {
     assert.equal(workspaceNavActive(path, "/workspace/issues"), true, path);
+  }
+  // Beads is its own primary sidebar item, so only it may light up for a bead route.
+  for (const path of ["/workspace/beads", "/workspace/beads/abc"]) {
+    assert.equal(workspaceNavActive(path, "/workspace/beads"), true, path);
+    assert.equal(workspaceNavActive(path, "/workspace/issues"), false, path);
   }
   for (const path of ["/workspace/quality", "/workspace/runs", "/workspace/trace/abc", "/workspace/papercuts"]) {
     assert.equal(workspaceNavActive(path, "/workspace/quality"), true, path);
