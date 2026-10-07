@@ -26,3 +26,5 @@ MODEL_ID = "claude-opus-5-5"
 COMPACTOR_MODEL_ID = "claude-sonnet-5-5"
 # Company OS API origin, e.g. https://companyos.example.com (empty: governed tools disabled).
 COMPANY_OS_API_BASE = ""
+# World steward: milliseconds between sweeps of the living-world ledger (minimum 1000, default 60000).
+WORLD_STEWARD_INTERVAL_MS = "60000"

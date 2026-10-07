@@ -9,10 +9,13 @@ interface PiEnv {
   COMPACTOR_MODEL_ID?: string;
   COMPANY_OS_API_BASE?: string;
   COMPANY_OS_BEARER_TOKEN?: string;
+  /** The agent's Company OS principal token (secret); required for principal-scoped routes. */
+  COMPANY_OS_PRINCIPAL_TOKEN?: string;
   OPERATOR_TOKEN?: string;
   ANTHROPIC_API_KEY?: string;
   OPTCHAT_NODE_BYTES?: string;
   OPTCHAT_VIEW_BYTES?: string;
+  WORLD_STEWARD_INTERVAL_MS?: string;
 }
 
 interface Env extends PiEnv {}

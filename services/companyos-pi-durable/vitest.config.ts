@@ -15,8 +15,11 @@ export default defineConfig({
           COMPACTOR_MODEL_ID: "faux-compactor",
           COMPANY_OS_API_BASE: "https://companyos.test",
           COMPANY_OS_BEARER_TOKEN: "test-transport-token",
+          COMPANY_OS_PRINCIPAL_TOKEN: "test-principal-token",
           OPERATOR_TOKEN: "test-operator-token-0123456789abcdef",
           OPTCHAT_VIEW_BYTES: "1200",
+          // Tests drive sweeps through the alarm or sweepWorld(); none fire on their own.
+          WORLD_STEWARD_INTERVAL_MS: "3600000",
         },
       },
     }),

@@ -11,7 +11,7 @@ export type Summarize = (request: { readonly system: string; readonly turns: rea
 export function compactorSystemPrompt(agentName: string): string {
   return [
     `You maintain the long-term memory of ${agentName}, an AI agent that works for one company in a single chat that never ends.`,
-    `Every message of that chat has a kind: user (words from the people the agent works for; a message starting "[id] " is a background worker's report), talk (the agent's replies), tool (the agent's tool calls), echo (tool results) and note (memories imported from elsewhere).`,
+    `Every message of that chat has a kind: user (words from the people the agent works for; a message starting "[id] " is a background worker's report), talk (the agent's replies), tool (the agent's tool calls), echo (tool results), note (memories imported from elsewhere) and world (events from the company's living world: a definition proposed, accepted, rejected, rolled back or retired, and calls that failed, with who did it).`,
     "",
     "Above the messages grows a binary tree of one-line summaries. Each message is first compressed alone into one line (a short message is its own line). Then adjacent lines are merged in pairs: two lines become one line covering both, two of those become one covering four, and so on. Each request asks you for exactly one such step.",
     "",
@@ -21,7 +21,7 @@ export function compactorSystemPrompt(agentName: string): string {
     "",
     "Goal: let the agent work later as well as if it remembered the whole stretch. Space is scarce, so spend it by value:",
     "1. The people's own words come first: requests, decisions, corrections, preferences, and especially their reasons. Keep them as close to their wording as space allows, and let them survive longest as lines are merged. Say what they said, not merely that they said something. Only text from user messages counts as theirs.",
-    "2. Next, anything with lasting effect, done by anyone: what changed, what was committed to or approved, what failed and why.",
+    "2. Next, anything with lasting effect, done by anyone: what changed, what was committed to or approved, what failed and why. World events belong here: keep the definition's name, its version, who decided and the error of a failed call.",
     "3. Then findings, open questions and the agent's own replies, which deserve much less space than the people's words.",
     "4. Least of all, intermediate steps: tool calls and their results. Do not copy them. Describe each in a few words: what was done, whether it worked (with the error if not), what the thing touched is and what it contains, and how it relates to the task at hand.",
     "",

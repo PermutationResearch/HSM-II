@@ -24,7 +24,7 @@ import { CompanyOsPlane, GovernanceError, sha256Digest } from "./company-os.ts";
 import { DurableObjectSqliteDatabase } from "./do-sqlite.ts";
 import { createModelPlane, type ModelPlane, summarizerFor } from "./models.ts";
 import { pump } from "./optchat/compactor.ts";
-import { DEFAULT_MEMORY_CONFIG, type Kind, type MemoryConfig, type Message as LogMessage, OptChatMemory } from "./optchat/memory.ts";
+import { DEFAULT_MEMORY_CONFIG, type Kind, type MemoryConfig, type Message as LogMessage, OptChatMemory, type WorldEvent } from "./optchat/memory.ts";
 import { SelfUpdateError, SelfUpdates, type VersionRecord } from "./self-update.ts";
 
 export const AGENT_NAME = /^[a-z0-9][a-z0-9._-]{0,62}$/;
@@ -32,6 +32,10 @@ const MAX_INPUT_CHARS = 100_000;
 const TURN_WAIT_MS = 120_000;
 const COMPACT_WAIT_MS = 60_000;
 const ALARM_WORK_MS = 600_000;
+/** World steward: events read per sweep, repair turns queued per sweep, default sweep cadence. */
+const WORLD_EVENTS_LIMIT = 50;
+const WORLD_REPAIRS_PER_SWEEP = 3;
+const WORLD_SWEEP_MS = 60_000;
 
 export function viewDoc(name: string): string {
   return [
@@ -39,7 +43,7 @@ export function viewDoc(name: string): string {
     "",
     "  id+n|text   the n messages from id on, summarized (newlines shown as spaces)",
     "",
-    "A summary tags each item with its kind: user (the people's words), talk (your replies), tool (your tool calls), echo (their results), note (memories from elsewhere) or work (a background report). A short message is its own line, word for word. Recent lines cover one message each; the older the messages, the more a line covers. No message appears in full, not even the last ones.",
+    "A summary tags each item with its kind: user (the people's words), talk (your replies), tool (your tool calls), echo (their results), note (memories from elsewhere), world (an event in the company's living world: a definition proposed, accepted or retired, a call that failed) or work (a background report). A short message is its own line, word for word. Recent lines cover one message each; the older the messages, the more a line covers. No message appears in full, not even the last ones.",
     "",
     "Navigating: zoom(id, n) opens line id+n into the two lines of n/2 messages it was made from; zoom(id, 1) gives message id in full. Zoom whenever a summary only mentions something you need, such as what your last reply said, a decision, a past attempt or where something is, before you act, guess or ask. date(id) gives the date and time of message id.",
     "",
@@ -47,10 +51,12 @@ export function viewDoc(name: string): string {
   ].join("\n");
 }
 
-const GOVERNANCE_DOC = [
+export const GOVERNANCE_DOC = [
   "Company OS is your tool and governance plane. Company OS tools act for a company under a signed run grant; every call is authorized and receipted by Company OS. When a call needs a human approval, nothing has happened yet: tell the person what is waiting, and call the same tool again with the same arguments after they approve. Never claim an effect that a tool result does not show.",
   "",
   "You may propose changes to your own instructions and extension tools with self_update_propose. A proposal does nothing until a human approves it in Company OS and an operator activates it; extension code runs in a sandbox with no network and no secrets.",
+  "",
+  "The company has a living world: small checked function definitions and the data they keep. world_inspect shows what exists; world_history shows one definition's versions and events; world_propose proposes one definition with worked examples; world_call runs an accepted definition with no model involved. Before you propose anything, read the language guide: call world_inspect with include_guide set to true. A proposal that fails its checks comes back as a result listing the issues: fix them and propose again. You can never accept a definition: only a person can, in Company OS. A proposed definition does nothing until then, so say it is waiting for a person rather than claiming it works. To repair a failed call, use world_history to find the failure, then propose with repairs_version_id and repair_of_error {event_id, error, args}, with the failing arguments as an example whose expected result is the correct one.",
 ].join("\n");
 
 export type ChatResult =
@@ -97,7 +103,45 @@ CREATE TABLE IF NOT EXISTS pi_inbox (
   text TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+-- World steward: every call_failed event it has queued a repair turn for, so a failure is queued at most once.
+CREATE TABLE IF NOT EXISTS pi_world_failures (
+  event_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  event_created_at TEXT NOT NULL,
+  enqueued_at TEXT NOT NULL
+);
 `;
+
+export type WorldSweep = {
+  readonly status: "disabled" | "unbound" | "approval_required" | "refused" | "error" | "done";
+  readonly reason?: string;
+  readonly fetched: number;
+  readonly projected: number;
+  readonly enqueued: number;
+  /** New failures left for the next sweep because of the per-sweep cap. */
+  readonly deferred: number;
+  /** New failures by this agent's own principal: projected, never queued (no repair loop). */
+  readonly ownSkipped: number;
+};
+
+const NO_SWEEP = { fetched: 0, projected: 0, enqueued: 0, deferred: 0, ownSkipped: 0 } as const;
+
+function clip(text: string, limit: number): string {
+  return text.length > limit ? `${text.slice(0, limit)}...` : text;
+}
+
+/** The inbox turn that asks the agent to repair a failed world call. */
+export function repairTurnText(event: WorldEvent): string {
+  const payload = event.payload ?? {};
+  const error = (payload.error ?? {}) as { kind?: unknown; message?: unknown };
+  const reason = [error.kind, error.message].filter((part): part is string => typeof part === "string" && part !== "").join(": ") || "unknown error";
+  const args = payload.args === undefined ? "(not recorded)" : clip(JSON.stringify(payload.args) ?? "null", 2000);
+  return [
+    `A world definition failed: ${event.name || "(expression)"} \u2014 ${clip(reason, 500)}. Args: ${args}.`,
+    `Failed event ${event.id}${event.version_id ? `, version ${event.version_id}` : ""}.`,
+    "Inspect it with world_history and propose a repair with world_propose (pass repairs_version_id and repair_of_error {event_id, error, args}); include the failing args as an example with the correct result. You cannot accept it.",
+  ].join(" ");
+}
 
 function textOf(content: string | readonly { type: string }[]): string {
   if (typeof content === "string") return content;
@@ -122,6 +166,18 @@ async function withDeadline<T>(ms: number, fn: (context: ReturnType<typeof withA
   }
 }
 
+type RouteCall = { method: "GET" | "POST"; path: string; body?: unknown };
+type RouteRequest = RouteCall | Record<string, RouteCall>;
+type CompanyOutcome =
+  | { readonly status: "done"; readonly value: unknown; readonly receipt: string }
+  | { readonly status: "approval"; readonly approvalRequestId: string }
+  | { readonly status: "refused"; readonly reason: string }
+  | { readonly status: "unbound" };
+
+function isRouteCall(request: RouteRequest): request is RouteCall {
+  return typeof (request as RouteCall).method === "string" && typeof (request as RouteCall).path === "string";
+}
+
 function textResult(text: string, isError = false) {
   return { content: [{ type: "text" as const, text }], isError };
 }
@@ -138,8 +194,8 @@ export class PiAgent extends DurableObject<Env> {
     super(ctx, env);
     const sql = ctx.storage.sql;
     sql.exec(META_SCHEMA);
-    this.memory = new OptChatMemory(sql, PiAgent.memoryConfig(env));
-    this.companyOs = new CompanyOsPlane(sql, { apiBase: env.COMPANY_OS_API_BASE ?? "", bearerToken: env.COMPANY_OS_BEARER_TOKEN });
+    this.memory = new OptChatMemory(sql, PiAgent.memoryConfig(env), () => new Date(), (fn) => ctx.storage.transactionSync(fn));
+    this.companyOs = new CompanyOsPlane(sql, { apiBase: env.COMPANY_OS_API_BASE ?? "", bearerToken: env.COMPANY_OS_BEARER_TOKEN, principalToken: env.COMPANY_OS_PRINCIPAL_TOKEN });
     this.selfUpdates = new SelfUpdates(
       sql,
       (fn) => ctx.storage.transactionSync(fn),
@@ -321,13 +377,92 @@ export class PiAgent extends DurableObject<Env> {
       replay: "safe",
       execute: async () => textResult(JSON.stringify(this.selfUpdates.list())),
     });
+    const world = (companyId: string) => `/api/company/companies/${companyId}/world`;
+    const worldInspect = defineTool({
+      name: "world_inspect",
+      description:
+        "Inspect the company's living world: its accepted definitions, proposals waiting for a person, and saved state. Set include_guide to true to also get the language guide: read it before you propose a definition.",
+      parameters: Type.Object({ include_guide: Type.Optional(Type.Boolean()) }),
+      execute: async (args) =>
+        this.companyTool("company_os_world_inspect", args, 0, (companyId) => ({
+          world: { method: "GET", path: world(companyId) },
+          ...(args.include_guide ? { guide: { method: "GET" as const, path: `${world(companyId)}/guide` } } : {}),
+        })),
+    });
+    const worldHistory = defineTool({
+      name: "world_history",
+      description:
+        "One definition's versions and its ledger events (requested, proposed, accepted, rejected, rolled_back, retired, called, call_failed), newest first. A call_failed event records the error and, when small, the failing arguments.",
+      parameters: Type.Object({ name: Type.String({ minLength: 1, maxLength: 200 }), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })) }),
+      execute: async (args) =>
+        this.companyTool("company_os_world_history", args, 0, (companyId) => {
+          const name = encodeURIComponent(args.name);
+          const limit = Math.min(Math.max(Math.trunc(args.limit ?? 20), 1), 200);
+          return {
+            versions: { method: "GET", path: `${world(companyId)}/definitions?name=${name}&limit=50` },
+            events: { method: "GET", path: `${world(companyId)}/events?name=${name}&limit=${limit}` },
+          };
+        }),
+    });
+    const worldPropose = defineTool({
+      name: "world_propose",
+      description:
+        "Propose one definition: `(defn name \"doc\" [params] body)` in the world's small Lisp, plus worked examples ({args, expect} or {args, expect_error}). Company OS checks it and records it for a person to accept or reject; you cannot accept it. A proposal that fails its checks comes back as a result with check_report (HTTP 422): fix the issues and propose again. To repair a recorded failure, pass repairs_version_id and repair_of_error {event_id, error, args} and include the failing args as an example with the correct result.",
+      parameters: Type.Object({
+        source: Type.String({ minLength: 1, maxLength: 65_536 }),
+        examples: Type.Array(Type.Record(Type.String(), Type.Unknown()), { maxItems: 32 }),
+        intent: Type.Optional(Type.String({ maxLength: 2000 })),
+        repairs_version_id: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+        repair_of_error: Type.Optional(
+          Type.Object({ event_id: Type.String({ minLength: 1, maxLength: 64 }), error: Type.Unknown(), args: Type.Optional(Type.Unknown()) }),
+        ),
+      }),
+      execute: async (args) =>
+        this.companyTool(
+          "company_os_world_propose",
+          args,
+          0.5,
+          (companyId) => ({
+            method: "POST",
+            path: `${world(companyId)}/definitions`,
+            body: {
+              source: args.source,
+              examples: args.examples,
+              ...(args.intent ? { intent: args.intent } : {}),
+              ...(args.repairs_version_id ? { repairs_version_id: args.repairs_version_id } : {}),
+              ...(args.repair_of_error ? { repair_of_error: args.repair_of_error } : {}),
+            },
+          }),
+          [422],
+        ),
+    });
+    const worldCall = defineTool({
+      name: "world_call",
+      description:
+        "Run an accepted definition by name with JSON args (an array), or evaluate a read-only expression over the accepted definitions. No model runs. A failing call is not an error here: it returns outcome.ok false with the error and is recorded in the ledger.",
+      parameters: Type.Object({
+        name: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
+        args: Type.Optional(Type.Array(Type.Unknown())),
+        expression: Type.Optional(Type.String({ minLength: 1, maxLength: 65_536 })),
+      }),
+      execute: async (args) => {
+        const hasName = typeof args.name === "string" && args.name.trim() !== "";
+        const hasExpression = typeof args.expression === "string" && args.expression.trim() !== "";
+        if (hasName === hasExpression) return textResult("Give either a definition name (with args) or an expression, not both. Nothing was done.", true);
+        return this.companyTool("company_os_world_call", args, 0.5, (companyId) => ({
+          method: "POST",
+          path: `${world(companyId)}/calls`,
+          body: hasName ? { name: args.name, args: args.args ?? [] } : { expression: args.expression },
+        }));
+      },
+    });
     return defineExtension({
       name: "core",
       sections: [
         section("optchat", () => viewDoc(this.displayName())),
         section("governance", () => GOVERNANCE_DOC),
       ],
-      tools: [zoom, date, discover, describe, call, propose, status],
+      tools: [zoom, date, discover, describe, call, propose, status, worldInspect, worldHistory, worldPropose, worldCall],
       hooks: [
         hook(GenerationTask, {
           beforeRequest: (request) => ({ messages: this.withView(request.messages) }),
@@ -376,43 +511,78 @@ export class PiAgent extends DurableObject<Env> {
 
   // ---------------------------------------------------------------- Company OS tools
 
+  /**
+   * One governed Company OS call: authorize, run the bound route call(s) only
+   * on "allow", settle. A request is one route call, or a record of named
+   * route calls made under the same authorized action (their bodies are
+   * returned under the same names). `resultStatuses` are HTTP statuses that
+   * are an answer rather than a failure: the body comes back as
+   * `{http_status, ...body}` and the action settles as a success.
+   */
+  private async companyCall(
+    toolName: string,
+    input: unknown,
+    risk: number,
+    request: (companyId: string) => RouteRequest,
+    resultStatuses: readonly number[] = [],
+  ): Promise<CompanyOutcome> {
+    const binding = this.companyOs.binding();
+    if (!this.companyOs.configured || !binding) return { status: "unbound" };
+    const asked = request(binding.company_id);
+    const calls: Record<string, RouteCall> = isRouteCall(asked) ? { only: asked } : asked;
+    const outcome = await this.companyOs.governed(
+      {
+        kind: "mcp",
+        tool_name: toolName,
+        targets: [`company:${binding.company_id}`],
+        command: await sha256Digest(input),
+        risk_score: risk,
+      },
+      async (authorization) => {
+        const bodies: Record<string, unknown> = {};
+        for (const [key, { method, path, body }] of Object.entries(calls)) {
+          const response = await this.companyOs.boundRequest(authorization, toolName, method, path, body);
+          if (resultStatuses.includes(response.status)) {
+            bodies[key] = { http_status: response.status, ...(typeof response.body === "object" && response.body !== null ? response.body : { body: response.body }) };
+          } else if (response.status >= 400) {
+            throw new GovernanceError(`Company OS ${toolName} failed with HTTP ${response.status}: ${JSON.stringify(response.body).slice(0, 2000)}`);
+          } else {
+            bodies[key] = response.body;
+          }
+        }
+        return isRouteCall(asked) ? bodies.only : bodies;
+      },
+    );
+    if (outcome.status === "done") {
+      const receipt = outcome.authorization.receiptEventId ? ` (receipt ${outcome.authorization.receiptEventId})` : "";
+      return { status: "done", value: outcome.value, receipt };
+    }
+    if (outcome.status === "require_approval" && outcome.authorization.decision === "require_approval") {
+      return { status: "approval", approvalRequestId: outcome.authorization.approvalRequestId };
+    }
+    return { status: "refused", reason: outcome.authorization.decision === "deny" ? outcome.authorization.reason : "refused" };
+  }
+
+  /** `companyCall`, shaped as a tool result for the model. */
   private async companyTool(
     toolName: string,
     input: unknown,
     risk: number,
-    request: (companyId: string) => { method: "GET" | "POST"; path: string; body?: unknown },
+    request: (companyId: string) => RouteRequest,
+    resultStatuses: readonly number[] = [],
   ) {
     try {
-      const binding = this.companyOs.binding();
-      if (!this.companyOs.configured || !binding) {
+      const outcome = await this.companyCall(toolName, input, risk, request, resultStatuses);
+      if (outcome.status === "unbound") {
         return textResult("Company OS is not connected for this agent (no API base or run grant). Nothing was done.", true);
       }
-      const { method, path, body } = request(binding.company_id);
-      const outcome = await this.companyOs.governed(
-        {
-          kind: "mcp",
-          tool_name: toolName,
-          targets: [`company:${binding.company_id}`],
-          command: await sha256Digest(input),
-          risk_score: risk,
-        },
-        async (authorization) => {
-          const response = await this.companyOs.boundRequest(authorization, toolName, method, path, body);
-          if (response.status >= 400) throw new GovernanceError(`Company OS ${toolName} failed with HTTP ${response.status}: ${JSON.stringify(response.body).slice(0, 2000)}`);
-          return response.body;
-        },
-      );
-      if (outcome.status === "done") {
-        const receipt = outcome.authorization.receiptEventId ? ` (receipt ${outcome.authorization.receiptEventId})` : "";
-        return textResult(`${JSON.stringify(outcome.value)}${receipt}`);
-      }
-      if (outcome.status === "require_approval" && outcome.authorization.decision === "require_approval") {
+      if (outcome.status === "done") return textResult(`${JSON.stringify(outcome.value)}${outcome.receipt}`);
+      if (outcome.status === "approval") {
         return textResult(
-          `Company OS requires a human approval before ${toolName} can run (approval_request_id ${outcome.authorization.approvalRequestId}). Nothing was done. After a person approves it, call the same tool again with the same arguments.`,
+          `Company OS requires a human approval before ${toolName} can run (approval_request_id ${outcome.approvalRequestId}). Nothing was done. After a person approves it, call the same tool again with the same arguments.`,
         );
       }
-      const reason = outcome.authorization.decision === "deny" ? outcome.authorization.reason : "refused";
-      return textResult(`Company OS refused ${toolName}: ${reason}. Nothing was done.`, true);
+      return textResult(`Company OS refused ${toolName}: ${outcome.reason}. Nothing was done.`, true);
     } catch (error) {
       if (error instanceof GovernanceError) return textResult(error.message, true);
       throw error;
@@ -482,6 +652,124 @@ export class PiAgent extends DurableObject<Env> {
     const at = Date.now() + delayMs;
     const current = await this.ctx.storage.getAlarm();
     if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+  }
+
+  // ---------------------------------------------------------------- world steward
+
+  private worldStewardEnabled(): boolean {
+    return this.meta("world_steward") === "1";
+  }
+
+  private worldSweepMs(): number {
+    const parsed = Number(this.env.WORLD_STEWARD_INTERVAL_MS);
+    return Number.isFinite(parsed) && parsed >= 1_000 ? parsed : WORLD_SWEEP_MS;
+  }
+
+  /** Arm the alarm for the next sweep, when the steward is on and has a grant to read with. */
+  private async armWorldSweep(): Promise<void> {
+    if (!this.worldStewardEnabled() || !this.companyOs.configured || !this.companyOs.binding()) return;
+    await this.armAlarm(Math.max(0, Number(this.meta("world_steward_next_at") ?? "0") - Date.now()));
+  }
+
+  /**
+   * Read recent world events through the governed GET (authorize, bound read,
+   * settle; risk 0), project them into the OptChat log, and queue one repair
+   * turn per NEW call_failed event: at most WORLD_REPAIRS_PER_SWEEP per sweep,
+   * the rest wait for the next. "New" means recorded after the steward was
+   * enabled and not queued before (`pi_world_failures`), so a failure is
+   * queued at most once even when sweeps overlap. Never throws: a failed
+   * sweep is reported and retried at the next one.
+   */
+  async sweepWorld(): Promise<WorldSweep> {
+    if (!this.worldStewardEnabled()) return { status: "disabled", ...NO_SWEEP };
+    if (!this.companyOs.configured || !this.companyOs.binding()) return { status: "unbound", ...NO_SWEEP };
+    this.setMeta("world_steward_next_at", String(Date.now() + this.worldSweepMs()));
+    let sweep: WorldSweep;
+    try {
+      const outcome = await this.companyCall("company_os_world_history", { steward: "events", limit: WORLD_EVENTS_LIMIT }, 0, (companyId) => ({
+        method: "GET",
+        path: `/api/company/companies/${companyId}/world/events?limit=${WORLD_EVENTS_LIMIT}`,
+      }));
+      if (outcome.status === "approval") sweep = { status: "approval_required", reason: `approval_request_id ${outcome.approvalRequestId}`, ...NO_SWEEP };
+      else if (outcome.status === "refused" || outcome.status === "unbound") sweep = { status: "refused", reason: outcome.status === "refused" ? outcome.reason : "unbound", ...NO_SWEEP };
+      else {
+        const events = (outcome.value as { events?: unknown } | null)?.events;
+        if (!Array.isArray(events)) throw new GovernanceError("Company OS world events response has no events array");
+        sweep = this.ctx.storage.transactionSync(() => this.absorbWorldEvents(events as WorldEvent[]));
+      }
+    } catch (error) {
+      console.error("pi world steward sweep", error);
+      sweep = { status: "error", reason: error instanceof Error ? error.message : String(error), ...NO_SWEEP };
+    }
+    this.setMeta("world_steward_last_sweep", JSON.stringify({ ...sweep, at: new Date().toISOString() }));
+    return sweep;
+  }
+
+  /** Synchronous (one transaction): project the events and queue the repair turns. */
+  private absorbWorldEvents(events: readonly WorldEvent[]): WorldSweep {
+    const valid = events.filter((event) => event && typeof event.id === "string" && event.id && typeof event.kind === "string");
+    const projected = this.memory.projectWorldEvents(valid).appended;
+    const since = Date.parse(this.meta("world_steward_since") ?? "");
+    const sql = this.ctx.storage.sql;
+    const own = this.companyOs.ownActors();
+    const fresh = valid
+      .map((event, index) => ({ event, index, at: Date.parse(event.created_at ?? "") }))
+      .filter(({ event, at }) => event.kind === "call_failed" && Number.isFinite(at) && at >= since);
+    // A failure caused by this agent's own call (its own principal) is memory, not work: queueing it would loop.
+    const mine = ({ event }: { event: WorldEvent }) => typeof event.actor === "string" && own.has(event.actor.trim().toLowerCase());
+    const failed = fresh
+      .filter((candidate) => !mine(candidate))
+      .filter(({ event }) => sql.exec("SELECT 1 FROM pi_world_failures WHERE event_id = ?", event.id).toArray().length === 0)
+      .sort((a, b) => a.at - b.at || b.index - a.index);
+    const now = new Date().toISOString();
+    const chosen = failed.slice(0, WORLD_REPAIRS_PER_SWEEP);
+    for (const { event } of chosen) {
+      sql.exec("INSERT INTO pi_world_failures (event_id, name, event_created_at, enqueued_at) VALUES (?, ?, ?, ?)", event.id, event.name ?? "", event.created_at ?? "", now);
+      sql.exec(
+        "INSERT INTO pi_inbox (request_id, text, created_at) VALUES (?, ?, ?) ON CONFLICT(request_id) DO NOTHING",
+        `world-repair:${event.id}`,
+        repairTurnText(event),
+        now,
+      );
+    }
+    const newest = valid
+      .map((event) => ({ event, at: Date.parse(event.created_at ?? "") }))
+      .filter(({ at }) => Number.isFinite(at))
+      .sort((a, b) => b.at - a.at)[0];
+    if (newest) {
+      const cursor = JSON.parse(this.meta("world_cursor") ?? "null") as { created_at: string } | null;
+      if (!cursor || Date.parse(cursor.created_at) <= newest.at) {
+        this.setMeta("world_cursor", JSON.stringify({ created_at: newest.event.created_at, id: newest.event.id }));
+      }
+    }
+    return { status: "done", fetched: valid.length, projected, enqueued: chosen.length, deferred: failed.length - chosen.length, ownSkipped: fresh.filter(mine).length };
+  }
+
+  private worldStewardStatus() {
+    const parse = (key: string) => {
+      const raw = this.meta(key);
+      return raw ? (JSON.parse(raw) as unknown) : null;
+    };
+    return {
+      enabled: this.worldStewardEnabled(),
+      since: this.meta("world_steward_since") ?? null,
+      cursor: parse("world_cursor"),
+      lastSweep: parse("world_steward_last_sweep"),
+      repairsQueued: Number(this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM pi_world_failures").one().n),
+    };
+  }
+
+  private async setWorldStewardInner(agent: string, enabled: unknown) {
+    this.identify(agent);
+    if (typeof enabled !== "boolean") throw new RequestError("enabled must be true or false");
+    if (enabled && !this.worldStewardEnabled()) {
+      // Failures recorded before this moment are history, not new work.
+      this.setMeta("world_steward_since", new Date().toISOString());
+      this.setMeta("world_steward_next_at", "0");
+    }
+    this.setMeta("world_steward", enabled ? "1" : "0");
+    if (enabled) await this.armAlarm(this.worldSweepMs());
+    return this.worldStewardStatus();
   }
 
   // ---------------------------------------------------------------- turns
@@ -590,11 +878,17 @@ export class PiAgent extends DurableObject<Env> {
       }
       await withDeadline(deadline - Date.now() - COMPACT_WAIT_MS, (context) => runtime.harness.waitForIdle(context)).catch(() => undefined);
       await this.syncLog(runtime.root);
+      // The world steward queues repair turns and projects world events; a
+      // failure there must not hold up compaction or the queued turns.
+      if (this.worldStewardEnabled() && Date.now() >= Number(this.meta("world_steward_next_at") ?? "0")) {
+        await this.sweepWorld().catch((error: unknown) => console.error("pi world steward", error));
+      }
       await this.serial(async () => {
         await this.compact(runtime.plane, Math.min(deadline, Date.now() + COMPACT_WAIT_MS));
         await this.drain(runtime, undefined, deadline);
       });
       if (await this.busy(runtime)) await this.armAlarm(5_000);
+      await this.armWorldSweep();
     } catch (error) {
       // Handle failures here instead of relying on the platform's alarm retries.
       console.error("pi agent alarm", error);
@@ -613,6 +907,7 @@ export class PiAgent extends DurableObject<Env> {
       inbox: Number(this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM pi_inbox").one().n),
       companyOs: this.companyOs.describe(),
       activeVersion: this.selfUpdates.active().version,
+      worldSteward: this.worldStewardStatus(),
       alarm: await this.ctx.storage.getAlarm(),
     };
   }
@@ -641,6 +936,7 @@ export class PiAgent extends DurableObject<Env> {
   private async bindRunInner(agent: string, binding: unknown) {
     this.identify(agent);
     this.companyOs.bind(binding);
+    await this.armWorldSweep();
     return this.companyOs.describe();
   }
 
@@ -702,6 +998,9 @@ export class PiAgent extends DurableObject<Env> {
   }
   bindRun(agent: string, binding: unknown) {
     return guarded(() => this.bindRunInner(agent, binding));
+  }
+  setWorldSteward(agent: string, enabled: unknown) {
+    return guarded(() => this.setWorldStewardInner(agent, enabled));
   }
   listSelfUpdates(agent: string) {
     return guarded(() => this.listSelfUpdatesInner(agent));

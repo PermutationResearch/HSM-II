@@ -11,8 +11,8 @@
 export const OPTCHAT_ALGORITHM = "optchat-binary-v1";
 export const UNBUILT_PLACEHOLDER = "(not summarized yet: zoom it)";
 
-export type Kind = "user" | "talk" | "tool" | "echo" | "note";
-export const KINDS: readonly Kind[] = ["user", "talk", "tool", "echo", "note"];
+export type Kind = "user" | "talk" | "tool" | "echo" | "note" | "world";
+export const KINDS: readonly Kind[] = ["user", "talk", "tool", "echo", "note", "world"];
 
 export type MemoryConfig = {
   /** Target size in UTF-8 bytes of one summary line. */
@@ -105,7 +105,7 @@ type ViewPart = Part & { size: number; built: boolean };
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS optchat_messages (
   i INTEGER PRIMARY KEY,
-  kind TEXT NOT NULL CHECK (kind IN ('user','talk','tool','echo','note')),
+  kind TEXT NOT NULL CHECK (kind IN (${KINDS.map((kind) => `'${kind}'`).join(",")})),
   text TEXT NOT NULL,
   size INTEGER NOT NULL,
   date TEXT NOT NULL,
@@ -165,6 +165,91 @@ async function sha256Hex(text: string): Promise<string> {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/** A Company OS living-world ledger event, as `GET .../world/events` returns it. */
+export type WorldEvent = {
+  readonly id: string;
+  readonly kind: string;
+  readonly name?: string | null;
+  readonly version_id?: string | null;
+  readonly actor?: string | null;
+  readonly actor_kind?: string | null;
+  readonly payload?: Record<string, unknown> | null;
+  readonly created_at?: string | null;
+};
+
+const WORLD_TEXT_LIMIT = 400;
+
+function jsonText(value: unknown, limit: number): string {
+  const text = JSON.stringify(value) ?? "null";
+  return text.length > limit ? `${text.slice(0, limit)}...` : text;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** `v2` when the event carries a version number, else a short version id. */
+function worldVersion(event: WorldEvent, key = "version", idKey?: string): string {
+  const number = event.payload?.[key];
+  if (typeof number === "number" && Number.isInteger(number)) return `v${number}`;
+  const id = idKey ? event.payload?.[idKey] : event.version_id;
+  return typeof id === "string" && id ? `version ${id.slice(0, 8)}` : "";
+}
+
+/**
+ * The text of the `world` message for a ledger event; the log line is
+ * `world: <text>`, e.g. `world: accepted invoice-total v2 by alice` or
+ * `world: invoice-total call failed: division by zero (args [10,0])`.
+ */
+export function worldEventText(event: WorldEvent): string {
+  const name = event.name?.trim() || "(expression)";
+  const by = event.actor ? ` by ${event.actor}` : "";
+  const payload = isRecord(event.payload) ? event.payload : {};
+  const version = worldVersion(event);
+  const versioned = version ? `${name} ${version}` : name;
+  let text: string;
+  switch (event.kind) {
+    case "call_failed": {
+      const error = isRecord(payload.error) ? payload.error : {};
+      const reason = typeof error.message === "string" && error.message ? error.message : typeof error.kind === "string" ? error.kind : "unknown error";
+      const args = payload.args === undefined ? "" : ` (args ${jsonText(payload.args, 120)})`;
+      text = `${name} call failed: ${reason}${args}`;
+      break;
+    }
+    case "called":
+      text = `${name} called${by}`;
+      break;
+    case "requested":
+      text = `requested${typeof payload.intent === "string" && payload.intent ? `: ${payload.intent}` : ` ${name}`}${by}`;
+      break;
+    case "proposed": {
+      const checks = payload.checks_passed === true ? "checks passed" : payload.checks_passed === false ? "checks failed" : "";
+      const repairs = typeof payload.repairs_version_id === "string" ? `, repairs ${payload.repairs_version_id.slice(0, 8)}` : "";
+      text = `proposed ${versioned}${by}${checks ? ` (${checks}${repairs})` : repairs ? ` (${repairs.slice(2)})` : ""}`;
+      break;
+    }
+    case "rolled_back": {
+      const to = typeof payload.to_version_id === "string" ? ` to version ${payload.to_version_id.slice(0, 8)}` : "";
+      text = `rolled back ${name}${to}${by}`;
+      break;
+    }
+    case "accepted":
+    case "rejected":
+    case "retired": {
+      const note = typeof payload.note === "string" && payload.note.trim() ? `: ${payload.note.trim()}` : "";
+      text = `${event.kind.replace("_", " ")} ${versioned}${by}${note}`;
+      break;
+    }
+    default:
+      text = `${event.kind.replace(/_/g, " ")} ${versioned}${by}`;
+  }
+  const line = flat(text);
+  return line.length > WORLD_TEXT_LIMIT ? `${line.slice(0, WORLD_TEXT_LIMIT)}...` : line;
+}
+
+/** Run `fn` as one atomic unit; Durable Objects pass `transactionSync`. */
+export type Atomic = <T>(fn: () => T) => T;
+
 export class OptChatMemory {
   private parts: ViewPart[] | undefined;
 
@@ -172,8 +257,54 @@ export class OptChatMemory {
     private readonly sql: SqlStorage,
     readonly config: MemoryConfig = DEFAULT_MEMORY_CONFIG,
     private readonly now: () => Date = () => new Date(),
+    atomic: Atomic = (fn) => fn(),
   ) {
+    atomic(() => {
+      this.migrateKinds();
+      this.sql.exec(SCHEMA);
+    });
+  }
+
+  /**
+   * Databases created before the `world` kind have a CHECK on `kind` that
+   * SQLite cannot alter in place. Rebuild the messages table by copy: nothing
+   * is renamed (the nodes trigger names the table), every row keeps its id and
+   * source key, and the append-only triggers are recreated by SCHEMA. Atomic:
+   * a row-count mismatch throws and rolls the rebuild back.
+   */
+  private migrateKinds(): void {
+    const existing = this.sql
+      .exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'optchat_messages'")
+      .toArray()[0];
+    if (!existing || KINDS.every((kind) => existing.sql.includes(`'${kind}'`))) return;
+    const before = Number(this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM optchat_messages").one().n);
+    this.sql.exec("DROP TABLE IF EXISTS optchat_messages_copy");
+    this.sql.exec("CREATE TABLE optchat_messages_copy AS SELECT i, kind, text, size, date, source_key FROM optchat_messages");
+    this.sql.exec("DROP TABLE optchat_messages");
     this.sql.exec(SCHEMA);
+    this.sql.exec("INSERT INTO optchat_messages (i, kind, text, size, date, source_key) SELECT i, kind, text, size, date, source_key FROM optchat_messages_copy ORDER BY i");
+    const after = Number(this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM optchat_messages").one().n);
+    if (after !== before) throw new Error(`optchat kind migration lost messages: ${before} before, ${after} after`);
+    this.sql.exec("DROP TABLE optchat_messages_copy");
+  }
+
+  /**
+   * Append one `world` message per Company OS world event, oldest first,
+   * keyed by the event id (`world:<id>`): an event already projected is
+   * skipped, so repeated or overlapping fetches never duplicate it. The
+   * message is dated by the event, not by the projection.
+   */
+  projectWorldEvents(events: readonly WorldEvent[]): { appended: number; skipped: number } {
+    const ordered = events
+      .map((event, index) => ({ event, index, at: Date.parse(event?.created_at ?? "") }))
+      .filter(({ event }) => event && typeof event.id === "string" && event.id && typeof event.kind === "string" && event.kind)
+      .sort((a, b) => (Number.isFinite(a.at) && Number.isFinite(b.at) ? a.at - b.at : 0) || b.index - a.index);
+    let appended = 0;
+    for (const { event, at } of ordered) {
+      const result = this.append("world", worldEventText(event), `world:${event.id}`, Number.isFinite(at) ? new Date(at) : undefined);
+      if (!result.duplicate) appended++;
+    }
+    return { appended, skipped: events.length - appended };
   }
 
   /** Number of messages in the log (T). */

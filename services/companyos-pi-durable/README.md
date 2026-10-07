@@ -26,7 +26,7 @@ host was called; tests use pi-ai's `faux` provider and a fake Company OS.
 
 1. `POST /agents/:name/chat {text}` reaches the agent's Durable Object.
 2. New Pi Durable transcript entries are projected into the OptChat log.
-   - Kinds: `user`, `talk`, `tool`, `echo`.
+   - Kinds: `user`, `talk`, `tool`, `echo`. World events are projected as the kind `world` (see [Living world](#living-world)).
    - Projection is idempotent: entry ids are the source keys.
    - Model thoughts are never logged.
 3. The compactor builds every summary the view still needs. If it cannot,
@@ -80,7 +80,7 @@ package does not depend on the Rust side.
 | `left_child_id`, `right_child_id` | Implicit: `(level-1, 2·idx)` and `(level-1, 2·idx+1)`. A trigger requires both. |
 | `source_digest` (sha256 hex) | `source_digest` (sha256 hex of the exact source text) |
 | `algorithm_version = 'extractive-pairwise-v1'` | `algorithm_version = 'optchat-binary-v1'`. Model-written summaries, not extractive. |
-| Unit: one user+assistant turn | Unit: one message (`user`/`talk`/`tool`/`echo`/`note`) |
+| Unit: one user+assistant turn | Unit: one message (`user`/`talk`/`tool`/`echo`/`note`/`world`) |
 
 ## Company OS governance
 
@@ -115,6 +115,52 @@ grant. On a deny, or any other response, nothing runs.
 The agent's Company OS tools are `company_os_discover_tools`,
 `company_os_describe_tool` and `company_os_call_tool`. `company_os_call_tool`
 uses `dry_run: true` by default.
+
+## Living world
+
+The agent can work in the company's [living world](../../docs/company-os/LIVING_WORLD.md):
+small checked function definitions and the data they keep. Every world call is
+a governed Company OS call, exactly like the tools above (authorize, bound route
+call, settle), under the same run grant.
+
+| Tool | Authorize `tool_name` | Risk | Route |
+|---|---|---|---|
+| `world_inspect {include_guide?}` | `company_os_world_inspect` | 0 | `GET .../world`, plus `GET .../world/guide` when `include_guide` |
+| `world_history {name, limit?}` | `company_os_world_history` | 0 | `GET .../world/definitions?name=`, `GET .../world/events?name=` |
+| `world_propose {source, examples, intent?, repairs_version_id?, repair_of_error?}` | `company_os_world_propose` | 0.5 | `POST .../world/definitions` |
+| `world_call {name, args?}` or `{expression}` | `company_os_world_call` | 0.5 | `POST .../world/calls` |
+
+- The system prompt tells the agent to read `world_inspect` with `include_guide`
+  before it proposes anything.
+- A proposal that fails its checks (HTTP 422) comes back to the model as a
+  result with the `check_report`, not as an error; the action settles as a
+  success. Other HTTP failures are errors and settle as such.
+- **Memory:** world ledger events become OptChat messages of kind `world`, one per
+  event, keyed `world:<event id>`, so projection is idempotent. For example
+  `world: accepted invoice-total v2 by alice` or
+  `world: invoice-total call failed: division by zero (args [10,0])`. They are
+  summarized, zoomable and survive compaction like any other message, and carry
+  the event's own timestamp. Existing Durable Object databases are upgraded in
+  place (the `kind` CHECK is rebuilt by copy, in one transaction, on first open).
+- **World steward** (off by default). `PUT /agents/:name/world-steward {"enabled": true}`
+  (operator token, like every route) turns on an alarm-driven sweep, one per
+  `WORLD_STEWARD_INTERVAL_MS` (default 60000). Each sweep, when a run grant is
+  bound: reads `GET .../world/events?limit=50` through the governed path (risk 0),
+  projects the events into memory, and queues one inbox turn per new
+  `call_failed` event asking the agent to inspect it and propose a repair with
+  `repairs_version_id` and `repair_of_error`, including the failing args as an
+  example. "New" means recorded after the steward was enabled and not queued
+  before (`pi_world_failures`); at most 3 turns are queued per sweep and the
+  rest wait for the next. A failure caused by the agent's own principal (the
+  principal in the grant claims, the run id, or `run:<run id>`) is projected into
+  memory but never queued, so the agent cannot loop on its own failures. Queued turns run through the normal inbox, so the
+  turn drain merges several into one turn. Status shows
+  `worldSteward {enabled, since, cursor, lastSweep, repairsQueued}`.
+- **What it cannot do:** accept, reject, roll back or retire a definition. Those
+  are human-only in Company OS and no tool here reaches them. A repair is only a
+  proposal until a person accepts it. The steward only reads and queues turns; it
+  never proposes or calls anything itself, and without a bound run grant it does
+  nothing.
 
 ## "Can hack itself": approval-gated self-modification
 
@@ -213,6 +259,7 @@ at least 32 characters; when it is missing or shorter, every request gets 401.
 | `GET /agents/:name/zoom?id=&n=` | The same as the `zoom` tool |
 | `GET /agents/:name/log?from=&limit=` | Raw log |
 | `PUT /agents/:name/run-binding` | Bind or renew the Company OS run grant |
+| `PUT /agents/:name/world-steward` `{enabled}` | Turn the world steward on or off (see [Living world](#living-world)) |
 | `GET /agents/:name/self-updates` | Versions without code, plus events |
 | `GET /agents/:name/self-updates/:n` | One version, including its source, for review |
 | `POST /agents/:name/self-updates/:n/activate` | Activate after a human approval |
@@ -228,13 +275,14 @@ npm test            # vitest run in local workerd (@cloudflare/vitest-plugin)
 npm run typecheck
 ```
 
-The suite has 56 tests:
+The suite has 80 tests:
 
 - `memory.test.ts`: log, tree and view invariants, zoom reachability, byte-limit feedback, retry.
 - `do-sqlite.test.ts`: Pi Durable storage conformance on DO SQLite.
 - `agent.test.ts`: fresh-context turns, alarm compaction, waiting for memory, eviction, steering.
 - `governance.test.ts`: authorize, settle, approval, deny, grant secrecy, HTTP auth.
 - `self-update.test.ts`: approve, reject, unapproved allow, sandbox, rollback, auto-rollback, immutability.
+- `world.test.ts`: world tools (routes, authorize/settle, risks, 422), `world` memory messages and the kind migration, the world steward (once per failure, per-sweep cap, disabled/unbound, alarm) and its operator route.
 - `models.test.ts`: the provider seam, including that the Anthropic key comes only from the secret.
 
 **macOS with `node_modules` on an external volume:** macOS re-scans native
@@ -266,6 +314,7 @@ npx wrangler login
 npx wrangler secret put OPERATOR_TOKEN          # >= 32 random characters
 npx wrangler secret put ANTHROPIC_API_KEY
 npx wrangler secret put COMPANY_OS_BEARER_TOKEN # optional transport token for the Company OS host
+npx wrangler secret put COMPANY_OS_PRINCIPAL_TOKEN # the agent's company principal token; Company OS admits route calls by it (the run grant headers are an extra check), and principal-scoped routes such as the living world refuse calls without it
 # set COMPANY_OS_API_BASE in wrangler.toml [vars] (https origin of the Company OS host)
 npx wrangler deploy --dry-run --outdir /tmp/pi-bundle   # verified locally: ~1.7 MiB, 319 KiB gzip
 npx wrangler deploy
