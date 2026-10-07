@@ -14,7 +14,8 @@ Company OS product-slice generator.
 Its source lives in **`company-os-site/`**:
 
 - `company-os-site/content.json` — canonical copy/product contract
-- `company-os-site/pages.css` — visual layer, shared with the templates, pricing, and download pages (`site.css` is the retired dark theme)
+- `company-os-site/home.css` + `home.js` — WEBSITE II visual and interaction layer
+- `company-os-site/pages.css` — light visual layer for the templates, pricing, and download pages (`site.css` is the retired dark theme)
 - `company-os-site/render.mjs` — generates `website-ii.html`
 - `company-os-site/verify.mjs` — contract/smoke check
 
