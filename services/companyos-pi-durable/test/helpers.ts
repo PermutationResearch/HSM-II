@@ -12,7 +12,7 @@ export function agentStub(name = `agent-${crypto.randomUUID().slice(0, 8)}`) {
   return { name, stub: env.PI_AGENT.get(env.PI_AGENT.idFromName(name)) };
 }
 
-type Methods = "chat" | "status" | "view" | "zoom" | "log" | "bindRun" | "listSelfUpdates" | "getSelfUpdate" | "activateSelfUpdate" | "rollbackSelfUpdate";
+type Methods = "chat" | "status" | "view" | "zoom" | "log" | "bindRun" | "setWorldSteward" | "listSelfUpdates" | "getSelfUpdate" | "activateSelfUpdate" | "rollbackSelfUpdate";
 type Value<M extends Methods> = Awaited<ReturnType<PiAgent[M]>> extends Result<infer T> ? T : never;
 
 /** Call an agent RPC method and return its ok value (throws on an error result). */
@@ -77,7 +77,18 @@ export async function scriptModels(
   });
 }
 
-export type Recorded = { method: string; path: string; headers: Record<string, string>; body: unknown };
+export type WorldEventRecord = {
+  id: string;
+  kind: string;
+  name: string;
+  version_id: string | null;
+  actor: string;
+  actor_kind: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+};
+
+export type Recorded = { method: string; path: string; query: string; headers: Record<string, string>; body: unknown };
 
 /**
  * Fake Company OS: the capability-action authorize/settle contract, the
@@ -91,6 +102,14 @@ export class FakeCompanyOs {
   /** When true, file_write actions are allowed without any approval (a misconfigured policy). */
   allowWritesWithoutApproval = false;
   toolStatus = 200;
+  /** The grant the fake accepts; tests with a decodable payload set it. */
+  grant: { payload: string; signature: string } = GRANT;
+  /** Living-world ledger, oldest first (the route answers newest first, like Company OS). */
+  readonly worldEvents: WorldEventRecord[] = [];
+  /** HTTP status of POST .../world/definitions: 201 accepts the proposal, 422 fails its checks. */
+  worldProposeStatus: 201 | 422 = 201;
+  /** HTTP status of GET .../world/events, to simulate an outage. */
+  worldEventsStatus = 200;
   private readonly approvals = new Map<string, { id: string; status: "pending" | "approved" | "rejected" | "consumed" }>();
   private readonly actions = new Map<string, { digest: string }>();
   readonly settled: { actionId: string; outcome: string; result_digest: string }[] = [];
@@ -122,9 +141,9 @@ export class FakeCompanyOs {
     });
     const text = await request.text();
     const body = text ? JSON.parse(text) : undefined;
-    this.requests.push({ method: request.method, path: url.pathname, headers, body });
+    this.requests.push({ method: request.method, path: url.pathname, query: url.search, headers, body });
     const root = `/api/company/companies/${COMPANY_ID}/agent-runs/${RUN_ID}/capability-actions`;
-    if (headers["x-hsm-run-capability-grant"] !== GRANT.payload || headers["x-hsm-run-capability-signature"] !== GRANT.signature) {
+    if (headers["x-hsm-run-capability-grant"] !== this.grant.payload || headers["x-hsm-run-capability-signature"] !== this.grant.signature) {
       return Response.json({ error: "run_capability_invalid" }, { status: 401 });
     }
     if (url.pathname === `${root}/authorize`) return this.authorize(body);
@@ -142,6 +161,51 @@ export class FakeCompanyOs {
       }
       if (this.toolStatus !== 200) return Response.json({ error: "tool failed" }, { status: this.toolStatus });
       return Response.json({ route: url.pathname.slice(tools.length), echo: body ?? null });
+    }
+    const world = `/api/company/companies/${COMPANY_ID}/world`;
+    if (url.pathname === world || url.pathname.startsWith(`${world}/`)) {
+      if (!headers["x-hsm-run-action-id"] || !this.actions.has(headers["x-hsm-run-action-id"])) {
+        return Response.json({ error: "route call is not bound to an allowed action" }, { status: 403 });
+      }
+      return this.world(request.method, url.pathname.slice(world.length), url.searchParams, body);
+    }
+    return Response.json({ error: "not found" }, { status: 404 });
+  }
+
+  /** Record a world ledger event; `at` is the event's created_at. */
+  addWorldEvent(kind: string, name: string, payload: Record<string, unknown> = {}, at: Date = new Date(), extra: Partial<WorldEventRecord> = {}): WorldEventRecord {
+    const event: WorldEventRecord = {
+      id: crypto.randomUUID(),
+      kind,
+      name,
+      version_id: null,
+      actor: "alice",
+      actor_kind: "human",
+      payload,
+      created_at: at.toISOString(),
+      ...extra,
+    };
+    this.worldEvents.push(event);
+    return event;
+  }
+
+  private world(method: string, path: string, query: URLSearchParams, body: unknown): Response {
+    if (method === "GET" && path === "") return Response.json({ definitions: [{ name: "invoice-total" }], pending_review: 1, state: {} });
+    if (method === "GET" && path === "/guide") return Response.json({ guide: "THE LANGUAGE GUIDE", builtins: ["+", "/"] });
+    if (method === "GET" && path === "/definitions") return Response.json({ versions: [{ name: query.get("name"), version: 1 }] });
+    if (method === "GET" && path === "/events") {
+      if (this.worldEventsStatus !== 200) return Response.json({ error: "world unavailable" }, { status: this.worldEventsStatus });
+      const name = query.get("name");
+      const limit = Number(query.get("limit") ?? 50);
+      const events = this.worldEvents.filter((event) => !name || event.name === name).reverse().slice(0, limit);
+      return Response.json({ events });
+    }
+    if (method === "POST" && path === "/definitions") {
+      if (this.worldProposeStatus === 422) return Response.json({ check_report: { ok: false, issues: [{ code: "example_failed", message: "example 0 expected 5, got 4" }] } }, { status: 422 });
+      return Response.json({ version: { id: crypto.randomUUID(), version: 2, status: "proposed" }, check_report: { ok: true, issues: [] } }, { status: 201 });
+    }
+    if (method === "POST" && path === "/calls") {
+      return Response.json({ name: (body as { name?: string }).name ?? null, version_id: "v-1", event_id: "e-1", outcome: { ok: true, value: 42, writes: [], fuel_used: 10, effect: "pure" } });
     }
     return Response.json({ error: "not found" }, { status: 404 });
   }

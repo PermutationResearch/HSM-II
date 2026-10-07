@@ -106,6 +106,13 @@ CREATE TABLE IF NOT EXISTS cos_action_log (
 export type CompanyOsConfig = {
   readonly apiBase: string;
   readonly bearerToken?: string;
+  /**
+   * The agent's company principal token. Company OS admits route calls by
+   * principal token; the run grant headers are an extra check on top, exactly
+   * as the Node MCP client sends both. Principal-scoped routes (the living
+   * world, any mutation) refuse a call without it.
+   */
+  readonly principalToken?: string;
   readonly fetch?: typeof fetch;
 };
 
@@ -157,6 +164,29 @@ export class CompanyOsPlane {
       .exec<RunBinding>("SELECT company_id, run_id, payload, signature FROM cos_run_binding WHERE singleton = 1")
       .toArray()[0];
     return row ? { ...row } : undefined;
+  }
+
+  /**
+   * Actor names this agent's own calls may carry in Company OS ledgers: the
+   * principal in the signed grant claims (the payload is base64url JSON), the
+   * run id, and `run:<run id>`, lowercased. The payload is opaque to this
+   * package, so when it does not decode only the run forms are returned.
+   */
+  ownActors(): ReadonlySet<string> {
+    const binding = this.binding();
+    const actors = new Set<string>();
+    if (!binding) return actors;
+    actors.add(binding.run_id.toLowerCase());
+    actors.add(`run:${binding.run_id.toLowerCase()}`);
+    try {
+      const base64 = binding.payload.replace(/-/g, "+").replace(/_/g, "/");
+      const bytes = Uint8Array.from(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "=")), (char) => char.charCodeAt(0));
+      const claims = JSON.parse(new TextDecoder().decode(bytes)) as { principal?: unknown };
+      if (typeof claims.principal === "string" && claims.principal.trim()) actors.add(claims.principal.trim().toLowerCase());
+    } catch {
+      // An undecodable payload still leaves the run-id forms.
+    }
+    return actors;
   }
 
   /** Public, secret-free description of the binding. */
@@ -329,6 +359,10 @@ export class CompanyOsPlane {
       "x-hsm-run-tool-name": toolName,
     };
     if (this.config.bearerToken) headers.authorization = `Bearer ${this.config.bearerToken}`;
+    if (this.config.principalToken) {
+      headers["x-hsm-principal-token"] = this.config.principalToken;
+      headers["x-hsm-principal-company-id"] = binding.company_id;
+    }
     if (body !== undefined) headers["content-type"] = "application/json";
     const response = await timedFetch(
       this.config.fetch ?? fetch,

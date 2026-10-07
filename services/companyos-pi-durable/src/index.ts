@@ -72,6 +72,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     return from === undefined || limit === undefined ? badInteger() : reply(await stub.log(agent, from, limit));
   }
   if (method === "PUT" && rest === "/run-binding") return reply(await stub.bindRun(agent, await body(request)));
+  if (method === "PUT" && rest === "/world-steward") return reply(await stub.setWorldSteward(agent, (await body(request)).enabled));
   if (method === "GET" && rest === "/self-updates") return reply(await stub.listSelfUpdates(agent));
   const version = /^\/self-updates\/(\d+)(\/activate)?$/.exec(rest);
   if (version && method === "GET" && !version[2]) return reply(await stub.getSelfUpdate(agent, Number(version[1])));
