@@ -48,7 +48,10 @@ const ACTOR = process.env.BR_ACTOR || "verification-harness";
 const MAX_NOTE = 900;
 
 function run(command, args) {
+  // Run in the repository root so `br` opens this checkout's ledger whatever
+  // directory the gate was invoked from.
   const result = spawnSync(command, args, {
+    cwd: REPO_ROOT,
     encoding: "utf8",
     timeout: 60_000,
     maxBuffer: 16 * 1024 * 1024,
@@ -217,7 +220,7 @@ function cmdTransfer(epic, args) {
   }
   let markdown;
   try {
-    markdown = readFileSync(planPath, "utf8");
+    markdown = readFileSync(resolve(REPO_ROOT, planPath), "utf8");
   } catch (error) {
     throw new Error(`cannot read plan ${planPath}: ${error.message}`);
   }

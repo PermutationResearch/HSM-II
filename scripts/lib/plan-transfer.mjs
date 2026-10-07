@@ -6,8 +6,9 @@
 // Contract:
 //   Plan items come from one of two extraction rules.
 //     - Headings (default): every markdown heading at the selected levels
-//       (default 2 and 3) becomes an item whose id is its slug. A heading inside
-//       a fenced code block is not an item.
+//       (default 2 and 3) becomes an item whose id is its slug; a repeated
+//       slug takes GitHub's `-1`, `-2` suffix. A heading inside a fenced code
+//       block is not an item.
 //     - Item pattern (--item-pattern <regex>): every distinct match of the
 //       regex in the plan text, outside fenced code, is an item id. Use this
 //       for plans that name work with stable ids such as G1..G11.
@@ -77,11 +78,18 @@ export function extractPlanItems(markdown, { levels = DEFAULT_LEVELS, itemPatter
       }
     });
   } else {
+    // Repeated headings get GitHub's anchor suffixes (`tests`, `tests-1`, ...)
+    // so each section needs its own Bead instead of one anchor covering all.
+    const seen = new Map();
     lines.forEach((line, index) => {
       const match = line.match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
       if (!match || !levels.includes(match[1].length)) return;
-      const id = slugify(match[2]);
-      if (id && !items.has(id)) items.set(id, { id, label: match[2], line: index + 1 });
+      const slug = slugify(match[2]);
+      if (!slug) return;
+      const count = seen.get(slug) ?? 0;
+      seen.set(slug, count + 1);
+      const id = count === 0 ? slug : `${slug}-${count}`;
+      items.set(id, { id, label: match[2], line: index + 1 });
     });
   }
   return [...items.values()].filter((item) => !excludeRe || !excludeRe.test(item.id));

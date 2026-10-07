@@ -38,6 +38,16 @@ test("heading extraction skips fenced code and honours --exclude", () => {
   );
 });
 
+test("a repeated heading becomes one item per section", () => {
+  const plan = "## Phase 1\n### Tests\n## Phase 2\n### Tests\n";
+  const items = extractPlanItems(plan);
+  assert.deepEqual(
+    items.map((item) => item.id),
+    ["phase-1", "tests", "phase-2", "tests-1"],
+    "the second Tests section must need its own anchor, as GitHub numbers it",
+  );
+});
+
 test("pattern extraction matches whole tokens only", () => {
   const items = extractPlanItems(PATTERN_PLAN, { itemPattern: "G\\d+[a-z]?" });
   assert.deepEqual(items.map((item) => item.id), ["G1", "G10", "G3b"]);
