@@ -78,6 +78,28 @@
       "cwd": ".",
       "port": 3210,
       "autoPort": false
+    },
+    {
+      "name": "video-studio",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/cno/video-studio && exec npx remotion studio src/index.ts --port 3125 --no-open"
+      ],
+      "cwd": ".",
+      "port": 3125,
+      "autoPort": false
+    },
+    {
+      "name": "crm-workspace-console",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "/private/tmp/claude-501/-Users-cno-hyper-stigmergic-morphogenesisII/dce35806-15ed-48ca-ab70-2295a776ef51/scratchpad/crm-console-start.sh"
+      ],
+      "cwd": ".",
+      "port": 3051,
+      "autoPort": false,
+      "url": "http://127.0.0.1:3051"
     }
   ]
 }
