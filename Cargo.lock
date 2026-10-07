@@ -2825,6 +2825,7 @@ dependencies = [
  "company-os-core",
  "company-os-decision-engine",
  "company-os-run-capability",
+ "company-os-world",
  "cron",
  "crossterm 0.27.0",
  "dashmap",
