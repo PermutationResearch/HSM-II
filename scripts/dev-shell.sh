@@ -18,6 +18,14 @@ if [ "${1:-}" = --agent ]; then
   shift
 fi
 
+# Shells started before Nix was installed, or that skip /etc/zshrc, lack it
+# on PATH; the multi-user install always puts it in the default profile.
+nix_profile=${HSM_NIX_DEFAULT_PROFILE:-/nix/var/nix/profiles/default}
+if ! command -v nix >/dev/null 2>&1 && [ -x "$nix_profile/bin/nix" ]; then
+  PATH="$nix_profile/bin:$PATH"
+  export PATH
+fi
+
 if ! command -v nix >/dev/null 2>&1; then
   printf '%s\n' 'dev-shell: nix is not installed.' \
     '  Install it and do the first run: docs/NIX_DEV_SHELL.md' >&2

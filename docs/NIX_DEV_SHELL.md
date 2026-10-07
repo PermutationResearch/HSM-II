@@ -1,10 +1,13 @@
 # Nix Dev Shell (pilot)
 
-Status, 2026-10-07: **pilot, not yet run.** `nix/flake.nix` has never been
-evaluated, because Nix is not installed on the machine it was written on. The
-guarded git (`scripts/agent-bin/git`) and the wrapper (`scripts/dev-shell.sh`)
-are covered by shell tests that run without Nix. Nothing in the commit or push
-hooks needs Nix; the shell is opt-in.
+Status, 2026-10-07: **pilot, verified on one Mac (aarch64-darwin, Nix
+2.35.2).** The first `dev-shell.sh` run fetched everything from
+cache.nixos.org (only Node's wrapper built locally) and put 4.7 GB in the
+store. `cargo check --lib` passed in the shell, cold, in 5 min 23 s with 2
+jobs. Both shell tests pass under macOS bash 3.2 and under the shell's bash
+5.3, and `--agent` refuses `push --force` against the shell's real git. Not
+yet tried: Linux, Intel Macs, the console tests, and agent workers running in
+the shell. Nothing in the commit or push hooks needs Nix; the shell is opt-in.
 
 The idea comes from Geoffrey Huntley's
 [post on Nix overlays](https://ghuntley.com/nix/): one pinned definition for the
@@ -34,8 +37,10 @@ asks for your password. Official instructions:
 curl -L https://nixos.org/nix/install | sh
 ```
 
-Open a new terminal, then build the shell. The first run downloads the
-toolchain (size not yet measured) and writes `nix/flake.lock`:
+Open a new terminal, then build the shell. (In a shell that started before
+the install, `dev-shell.sh` still finds Nix in
+`/nix/var/nix/profiles/default`.) The first run downloads the
+toolchain (4.7 GB on aarch64-darwin) and writes `nix/flake.lock`:
 
 ```bash
 bash scripts/dev-shell.sh rustc --version
@@ -67,6 +72,13 @@ bash scripts/dev-shell.sh bash scripts/cargo-reliable.sh check --lib
 
 ```bash
 bash scripts/dev-shell.sh npm --prefix web/company-console test
+```
+
+The verified Rust run kept build output off the internal disk and skipped the
+global sccache wrapper, whose cache would otherwise refill `~/Library/Caches`:
+
+```bash
+bash scripts/dev-shell.sh env HSM_CARGO_TARGET_DIR=/Volumes/HSMAuditBuildCache/nix-dev-shell-target CARGO_BUILD_JOBS=2 RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER= bash scripts/cargo-reliable.sh check --lib
 ```
 
 Once `scripts/check-before-commit.sh` and `scripts/check-before-push.sh` land
@@ -122,8 +134,7 @@ bash scripts/dev-shell.test.sh
 
 ## Next steps if the pilot holds
 
-1. Run the first build, commit `nix/flake.lock`, and run the Rust check and
-   console tests in the shell.
+1. Run the console tests in the shell.
 2. Start Company OS agent workers inside `dev-shell.sh --agent`, so the
    guarded git applies to them, not just to interactive sessions.
 3. Only then consider building `infrastructure/docker/Dockerfile` from the

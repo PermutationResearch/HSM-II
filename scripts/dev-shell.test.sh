@@ -56,7 +56,13 @@ out=$(with_nix bash "${ROOT}/scripts/dev-shell.sh" --agent git push --force 2>&1
 out=$(with_nix bash "${ROOT}/scripts/dev-shell.sh" --agent git status --short)
 [ "${out}" = 'ran: status --short' ] || fail "--agent should pass ordinary git commands to the next git; output: ${out}"
 
-out=$(env PATH=/usr/bin:/bin bash "${ROOT}/scripts/dev-shell.sh" true 2>&1)
+mkdir -p "${TMP_DIR}/profile/bin"
+cp "${TMP_DIR}/bin/nix" "${TMP_DIR}/profile/bin/nix"
+out=$(env PATH=/usr/bin:/bin HSM_NIX_DEFAULT_PROFILE="${TMP_DIR}/profile" FAKE_NIX_LOG="${TMP_DIR}/nix.log" \
+  bash "${ROOT}/scripts/dev-shell.sh" printf ok)
+[ "${out}" = ok ] || fail "nix missing from PATH should be found in the default profile; output: ${out}"
+
+out=$(env PATH=/usr/bin:/bin HSM_NIX_DEFAULT_PROFILE="${TMP_DIR}/no-profile" bash "${ROOT}/scripts/dev-shell.sh" true 2>&1)
 status=$?
 [ "${status}" -eq 1 ] && [[ "${out}" == *'nix is not installed'* ]] ||
   fail "without nix it should exit 1 and point at the runbook; exit ${status}, output: ${out}"
