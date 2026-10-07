@@ -86,6 +86,7 @@ Fetch the relevant slice of context instead of loading the whole company.
 - Closed dependency targets remain satisfied historical prerequisites. Use governed `repair --json` to refresh the merge anchor.
 - Use `node scripts/verify-beads-ranking-consistency.mjs` for corrected doctor/ranking diagnostics.
 - Run `node scripts/beads-verification-gates.mjs drift <bead-id>` for drift and `record|capacity|claim-check` for evidence gates. Baseline updates are deliberate reviewed actions.
+- When an epic comes from a plan document, run `node scripts/beads-verification-gates.mjs transfer <epic-id> --plan <path>` before implementation and before closing the epic. Anchor rules: `docs/company-os/GOVERNED_BEADS_OPERATIONS.md`.
 
 ## Shared Working Tree
 

@@ -15,6 +15,7 @@ Usage:
     python3 flywheel.py --since 3d      # commit-correlation window (bv syntax)
     python3 flywheel.py --json          # machine-readable bundle
     python3 flywheel.py --dir /path/to/repo
+    python3 flywheel.py --epic <id>     # reality-check evidence for one epic
 """
 
 import argparse
@@ -41,8 +42,10 @@ LEDGER_PREFIXES = (".beads/", ".recursive/", ".claude/", "tasks/")
 
 def run(cmd, cwd):
     """Run a command, return (ok, stdout, stderr). Never raises."""
+    # br/bv tracing on stderr buries the real error; see Gotchas in SKILL.md.
+    env = dict(os.environ, RUST_LOG="error")
     try:
-        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT)
+        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT, env=env)
         return p.returncode == 0, p.stdout, p.stderr
     except FileNotFoundError:
         return False, "", "%s: not on PATH" % cmd[0]
@@ -61,6 +64,10 @@ def run_json(cmd, cwd, unwrap=None, quiet=False):
     if not ok or not out.strip():
         if not quiet:
             detail = (err or "no output").strip().splitlines()
+            try:  # `br ... --json` reports errors as JSON on stdout
+                detail = [json.loads(out)["error"]["message"]]
+            except (ValueError, KeyError, TypeError):
+                pass
             WARNINGS.append("%s -> %s" % (" ".join(cmd), detail[0][:160] if detail else "no output"))
         return None
     try:
@@ -599,6 +606,160 @@ def render(d):
 
 
 # --------------------------------------------------------------------------
+# reality check: does closing every open child meet the epic's goal?
+# --------------------------------------------------------------------------
+
+LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.*\S)")
+AC_HEADING_RE = re.compile(r"^#+\s*acceptance criteria\s*$", re.I | re.M)
+PLAN_RE = re.compile(r"(?:Plan:\s*`?)?\b(docs/plans/[\w./-]+\.md)")
+
+
+def acceptance_text(issue):
+    """The epic's acceptance criteria, from the field or a description section.
+
+    Some epics carry their criteria under an '## Acceptance Criteria' heading in
+    the description instead of the dedicated field, sometimes with the newlines
+    stored as literal '\\n'.
+    """
+    text = (issue.get("acceptance_criteria") or "").strip()
+    if text:
+        return text
+    desc = (issue.get("description") or "").replace("\\n", "\n")
+    match = AC_HEADING_RE.search(desc)
+    if not match:
+        return ""
+    rest = desc[match.end():]
+    nxt = re.search(r"^#+\s", rest, re.M)
+    return (rest[: nxt.start()] if nxt else rest).strip()
+
+
+def split_criteria(text):
+    """Split acceptance text into individually checkable criteria.
+
+    List items when the text is a list; otherwise clauses split on ';' and on
+    sentence ends. Over-splitting is cheaper than under-splitting here: the
+    reader merges two clauses easily but misses a criterion hidden in a long one.
+    """
+    text = (text or "").replace("\\n", "\n").strip()
+    if not text:
+        return []
+    items = [m.group(1) for m in map(LIST_ITEM_RE.match, text.splitlines()) if m]
+    if items:
+        return items
+    flat = " ".join(text.split())
+    parts = re.split(r";\s+|(?<=[.!?])\s+(?=[A-Z`])", flat)
+    return [p.strip().rstrip(";") for p in parts if p.strip(" .;")]
+
+
+def epic_descendants(epic_id, lookup):
+    """Children through parent-child `dependents` edges, depth-first.
+
+    `lookup(id)` returns the `br show <id> --json` issue. `br list` rows carry
+    only dependency counts, not edges, so the walk goes through `br show`.
+    """
+    def child_ids(issue):
+        return [d.get("id") for d in (issue or {}).get("dependents") or []
+                if d.get("dependency_type") == "parent-child"]
+
+    seen, out, stack = {epic_id}, [], child_ids(lookup(epic_id))
+    while stack:
+        cid = stack.pop()
+        if cid in seen:
+            continue
+        seen.add(cid)
+        issue = lookup(cid)
+        if issue is None:
+            WARNINGS.append("br show %s -> could not load child" % cid)
+            continue
+        if issue.get("status") != "tombstone":
+            out.append(issue)
+        stack.extend(child_ids(issue))
+    return sorted(out, key=lambda i: [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", i["id"])])
+
+
+def collect_epic(root, epic_id):
+    cache = {}
+
+    def lookup(issue_id):
+        if issue_id not in cache:
+            shown = run_json(["br", "show", issue_id, "--json"], root)
+            rows = issues_of(shown)
+            cache[issue_id] = rows[0] if rows else None
+        return cache[issue_id]
+
+    epic = lookup(epic_id)
+    if not epic:
+        return None
+    children = []
+    for child in epic_descendants(epic_id, lookup):
+        comments = child.get("comments") or []
+        last = comments[-1] if comments else None
+        children.append({
+            "id": child["id"],
+            "title": child.get("title"),
+            "status": child.get("status"),
+            "priority": child.get("priority"),
+            "issue_type": child.get("issue_type"),
+            "acceptance_criteria": trunc(acceptance_text(child), 400),
+            "close_reason": child.get("close_reason"),
+            "last_comment": trunc(last.get("text") if last else "", 500),
+            "last_comment_at": last.get("created_at") if last else None,
+        })
+    blob = "\n".join([epic.get("description") or "", epic.get("acceptance_criteria") or ""])
+    plans = sorted({m.group(1) for m in PLAN_RE.finditer(blob)})
+    goal = (epic.get("description") or "").replace("\\n", "\n").strip()
+    ac_in_goal = AC_HEADING_RE.search(goal)
+    if ac_in_goal:  # criteria are listed separately; don't print them twice
+        goal = goal[: ac_in_goal.start()].strip()
+    open_children = [c for c in children if c["status"] != "closed"]
+    return {
+        "epic": {
+            "id": epic["id"],
+            "title": epic.get("title"),
+            "status": epic.get("status"),
+            "goal": goal,
+        },
+        "criteria": ["C%d: %s" % (n, c) for n, c in enumerate(split_criteria(acceptance_text(epic)), 1)],
+        "plans": [{"path": p, "exists": os.path.exists(os.path.join(root, p))} for p in plans],
+        "counts": {"children": len(children), "open": len(open_children),
+                   "closed": len(children) - len(open_children)},
+        "children": children,
+    }
+
+
+def render_epic(d):
+    e = d["epic"]
+    L = ["# Reality check: %s" % e["id"], "", "**%s** (%s)" % (e["title"], e["status"]), ""]
+    L += ["## Goal", "", e["goal"] or "_(no description)_", ""]
+    L += ["## Acceptance criteria", ""]
+    L += ["- %s" % c for c in d["criteria"]] or ["_(none stated: the verdict cannot be checked against criteria; say so)_"]
+    L += [""]
+    if d["plans"]:
+        L += ["## Plan", ""]
+        L += ["- `%s`%s" % (p["path"], "" if p["exists"] else " (missing on disk)") for p in d["plans"]]
+        L += [""]
+    c = d["counts"]
+    L += ["## Children (%d: %d open, %d closed)" % (c["children"], c["open"], c["closed"]), ""]
+    for status_group, rows in (("Open", [x for x in d["children"] if x["status"] != "closed"]),
+                               ("Closed", [x for x in d["children"] if x["status"] == "closed"])):
+        if not rows:
+            continue
+        L += ["### %s" % status_group, ""]
+        for x in rows:
+            L.append("- `%s` [%s, P%s] %s" % (x["id"], x["status"], x["priority"], x["title"]))
+            if x["acceptance_criteria"]:
+                L.append("  - AC: %s" % x["acceptance_criteria"])
+            if x["close_reason"]:
+                L.append("  - closed: %s" % trunc(x["close_reason"], 200))
+            if x["last_comment"]:
+                L.append("  - last note (%s): %s" % ((x["last_comment_at"] or "?")[:10], x["last_comment"]))
+        L.append("")
+    if d.get("warnings"):
+        L += ["## Collection warnings", ""] + ["- %s" % w for w in d["warnings"]] + [""]
+    return "\n".join(L)
+
+
+# --------------------------------------------------------------------------
 
 def main():
     ap = argparse.ArgumentParser(description="br/bv flywheel orientation briefing")
@@ -608,6 +769,8 @@ def main():
     ap.add_argument("--fanout-max", type=int, default=3,
                     help="a commit linked to more beads than this is treated as ledger churn")
     ap.add_argument("--json", action="store_true", help="emit the raw evidence bundle")
+    ap.add_argument("--epic", metavar="ID",
+                    help="reality-check evidence for one epic: goal, criteria, every child")
     args = ap.parse_args()
 
     root = resolve_workspace(args.dir)
@@ -620,6 +783,15 @@ def main():
     if not shutil.which("br"):
         sys.stderr.write("br is not on PATH (expected ~/.local/bin/br)\n")
         return 2
+
+    if args.epic:
+        data = collect_epic(root, args.epic)
+        if data is None:
+            sys.stderr.write("epic %s not found: %s\n" % (args.epic, "; ".join(WARNINGS) or "br show failed"))
+            return 2
+        data["warnings"] = WARNINGS
+        print(json.dumps(data, indent=2) if args.json else render_epic(data))
+        return 0
 
     data = collect(root, args.last, args.since, args.fanout_max)
     data["warnings"] = WARNINGS
