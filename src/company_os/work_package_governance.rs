@@ -1220,13 +1220,13 @@ pub async fn principal_is_active_tx(
                FROM company_human_memberships membership
                JOIN human_identities identity
                  ON identity.id=membership.human_identity_id AND identity.status='active'
-               JOIN company_device_authorizations authorization
-                 ON authorization.company_id=membership.company_id
-                AND authorization.membership_id=membership.id
-                AND authorization.status='active'
-                AND (authorization.expires_at IS NULL OR authorization.expires_at>clock_timestamp())
+               JOIN company_device_authorizations device_authorization
+                 ON device_authorization.company_id=membership.company_id
+                AND device_authorization.membership_id=membership.id
+                AND device_authorization.status='active'
+                AND (device_authorization.expires_at IS NULL OR device_authorization.expires_at>clock_timestamp())
                JOIN human_devices device
-                 ON device.id=authorization.device_id
+                 ON device.id=device_authorization.device_id
                 AND device.human_identity_id=membership.human_identity_id
                 AND device.status='active'
               WHERE membership.company_id=$1 AND membership.status='active'
