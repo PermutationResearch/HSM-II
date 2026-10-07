@@ -44,7 +44,8 @@ tools, troubleshooting.
    workspace, which the CLI-backed tools also go through). Say which part is
    down. State Company OS health only from `status()`, never from memory, an
    earlier answer, or another source. If it is not ready, offer
-   `open("start")`.
+   `open("start")`. It opens a tab that shows `companyos up` and runs it only
+   when the user types y there; say it is waiting on them, not that it ran.
 2. Answer from the guide topics and from live reads (`tasks`, `approvals`,
    `runs`, `run`, `receipts`, `verify`, `memory`, `usage`, `beads`, `tools`,
    `connectors`, `doctor`). Quote ids and states from the output; say when a
@@ -206,6 +207,9 @@ Any MCP client can work against the same company:
   (`companyos mcp connect claude`).
 - **Codex**: palette **Connect Codex to Company OS**
   (`companyos mcp connect codex`).
+- From Carly, `open("connect_omp")`, `open("connect_claude")` or
+  `open("connect_codex")` opens a tab that shows the connect command and runs
+  it only when the user types y there.
 - `tools(query)` lists the tools the CLI session exposes;
   `connectors()` lists host-owned connectors and their OAuth status.
   Console `/workspace/credentials`.
@@ -286,7 +290,7 @@ Carly's read-only tools (`plugins.companyos.*`):
 | `beads(view?, arg?)` | the Beads queue |
 | `tools(query?)`, `connectors()` | MCP tools and connectors |
 | `doctor()` | client and host diagnostics |
-| `open(target, page?)` | opens a palette view or Console page for the user |
+| `open(target, page?)` | opens a palette view or Console page for the user; `start`, `login` and `connect_*` open a tab that runs only after the user types y |
 
 Each live read returns `{ok, command, output, truncated, stderr, hint}`;
 `output` is the command's JSON, cut at about 9 KB, and a failure's reason is

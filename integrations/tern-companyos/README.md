@@ -124,8 +124,13 @@ The plugin teaches Tern's assistant, Carly, to use Company OS:
   `{ok, command, output, truncated, stderr, hint}`, with output cut at about
   9 KB. Arguments go to argv, never a shell, and a value starting with `-` is
   refused, so Carly cannot add flags such as `--confirm`.
-- **Open.** `open(target, page?)` opens one of this plugin's palette actions or
-  a Console page, so a person makes every decision.
+- **Open.** `open(target, page?)` opens a Console page or one of this plugin's
+  read-only palette actions (views, listings, the guide, AgentChat). The
+  targets that change local state (`start`, `login`, `connect_omp`,
+  `connect_claude`, `connect_codex`) never run their palette action from
+  Carly: the tab prints the `companyos` command and its directory and runs it
+  only after the user types `y` and presses Enter; anything else cancels. The
+  palette actions themselves still run directly, because the user chose them.
 
 Run `help("plugins.companyos")` in Carly to see each tool's signature. Tern
 allows 16 exports per plugin; this plugin uses all 16.
@@ -246,7 +251,8 @@ What runs, and when:
   `br stats --no-activity --json`, and the shown list (`br ready --limit 0`,
   `br list --status in_progress|open`, or `br blocked`, each `--json`) when
   it opens, when you refresh it, and when you switch lists, plus
-  `company-os map --summary --top 8` (60-second timeout) on open and refresh, plus two 5-second GETs that say which part
+  `node scripts/company-os-map.mjs --summary --top 8` (what `company-os map` runs, but
+  on the resolved Node with its directory on PATH; 60-second timeout) on open and refresh, plus two 5-second GETs that say which part
   is down: the API host's `/api/company/health` and the Console's
   `/api/agent-chat-runtime`.
 - **Carly's tools** run one read command each when Carly calls them, with a
