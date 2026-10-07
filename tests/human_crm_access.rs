@@ -114,10 +114,11 @@ async fn seed(pool: &PgPool, slug: &str, role: &str) -> Human {
     }
 }
 
-/// The person's company principal, minted exactly as the Console proxy mints it.
-async fn human_principal(app: &Router, human: &Human) -> String {
+/// A device-signed, empty-body POST to one of the company's `human-access`
+/// routes, exactly as the Console broker and the capture CLI sign it.
+async fn device_post(app: &Router, human: &Human, route: &str) -> (StatusCode, Value) {
     let path = format!(
-        "/api/company/companies/{}/human-access/principal-exchange",
+        "/api/company/companies/{}/human-access/{route}",
         human.company_id
     );
     let timestamp = chrono::Utc::now().timestamp();
@@ -141,7 +142,12 @@ async fn human_principal(app: &Router, human: &Human) -> String {
         )
         .body(Body::empty())
         .unwrap();
-    let (status, body) = send(app, request).await;
+    send(app, request).await
+}
+
+/// The person's company principal, minted exactly as the Console proxy mints it.
+async fn human_principal(app: &Router, human: &Human) -> String {
+    let (status, body) = device_post(app, human, "principal-exchange").await;
     assert_eq!(status, StatusCode::OK, "principal exchange refused: {body}");
     body["credential"].as_str().expect("credential").to_owned()
 }
@@ -468,4 +474,127 @@ async fn a_member_cannot_change_company_state_even_without_delegation_enforcemen
     .await
     .expect("refusal receipts");
     assert_eq!(receipts, 1, "the refusal is receipted");
+}
+
+/// One capture suggestion, shaped like `services/crm-email-capture` writes it.
+fn capture_suggestion(version: i64) -> Value {
+    serde_json::json!({
+        "source_system": "email-capture",
+        "source_version": version,
+        "payload": {"title": "Lead Co.", "status": "captured", "stage": "lead"},
+    })
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_owner_device_enrolls_crm_capture_without_any_token_handling(pool: PgPool) {
+    let human = seed(&pool, "crm-capture-enroll", "owner").await;
+    let app = app(&pool);
+
+    let (status, first) = device_post(&app, &human, "crm-capture-agent-exchange").await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "an owner's device enrolls capture: {first}"
+    );
+    let principal = first["principal"].as_str().expect("principal").to_owned();
+    assert!(
+        principal.starts_with("crm-email-capture-"),
+        "capture has its own worker: {principal}"
+    );
+    assert_eq!(first["scopes"], serde_json::json!(["company_os:tasks"]));
+    let token = first["credential"].as_str().expect("credential").to_owned();
+
+    let (status, body) = send(
+        &app,
+        crm_request(
+            &human,
+            &token,
+            "GET",
+            "/external-records?kind=deal&limit=200&include_deleted=true",
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "capture lists deals: {body}");
+    let (status, body) = send(
+        &app,
+        crm_request(
+            &human,
+            &token,
+            "PUT",
+            "/external-records/deal/party:lead@lead.example",
+            Some(capture_suggestion(1)),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "capture writes a suggestion: {body}"
+    );
+
+    // The next run exchanges again and stays the same worker.
+    let (status, second) = device_post(&app, &human, "crm-capture-agent-exchange").await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(
+        second["principal"],
+        principal.as_str(),
+        "one worker per device"
+    );
+    let exchanged: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='human_crm_capture_agent_exchanged'",
+    )
+    .bind(human.company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("exchange receipts");
+    assert_eq!(exchanged, 2, "every exchange is receipted");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn crm_capture_is_refused_to_members_and_lapses_with_the_device(pool: PgPool) {
+    let member = seed(&pool, "crm-capture-member", "member").await;
+    let app = app(&pool);
+    let (status, body) = device_post(&app, &member, "crm-capture-agent-exchange").await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a member cannot enroll capture: {body}"
+    );
+    let refusals: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='human_crm_capture_agent_exchange_refused'",
+    )
+    .bind(member.company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("refusal receipts");
+    assert_eq!(refusals, 1, "the refusal is receipted");
+
+    let owner = seed(&pool, "crm-capture-lapse", "owner").await;
+    let (status, body) = device_post(&app, &owner, "crm-capture-agent-exchange").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let token = body["credential"].as_str().expect("credential").to_owned();
+    sqlx::query(
+        "UPDATE company_device_authorizations SET status='revoked', revoked_at=now() WHERE membership_id=$1",
+    )
+    .bind(owner.membership_id)
+    .execute(&pool)
+    .await
+    .expect("revoke device");
+    let (status, body) = send(
+        &app,
+        crm_request(
+            &owner,
+            &token,
+            "PUT",
+            "/external-records/deal/party:lead@lead.example",
+            Some(capture_suggestion(1)),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "a revoked device's capture token is dead: {body}"
+    );
 }

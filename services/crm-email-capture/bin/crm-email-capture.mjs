@@ -2,8 +2,10 @@
 // Capture suggested CRM deals from a synced mailbox.
 //
 // Dry run (default): prints what would be suggested; writes nothing.
-// --apply: writes capture records to Company OS. Needs a Company OS principal
-// token with `company_os:tasks`, read from HSM_CRM_CAPTURE_TOKEN or --token-file.
+// --apply: writes capture records to Company OS as this Mac's capture worker.
+// The worker identity comes from the Console device session an owner or admin
+// signed in with; nobody issues or pastes a token. --token-file, --tenant-env
+// and HSM_CRM_CAPTURE_TOKEN remain as a break-glass path only.
 
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -12,6 +14,7 @@ import { parseArgs } from "node:util";
 
 import { captureDeals } from "../src/capture.mjs";
 import { assertLoopbackApi, companyMatches, createCompanyOsClient, credentialProblem, parseEnvFile, syncCaptures } from "../src/company-os-client.mjs";
+import { exchangeCaptureAgent, readDeviceIdentity, resolveCaptureCompany } from "../src/device-enrollment.mjs";
 import { readMailOpsMessages } from "../src/mailops-source.mjs";
 
 const { values } = parseArgs({
@@ -37,13 +40,15 @@ function usage(message) {
   if (message) console.error(`crm-email-capture: ${message}\n`);
   console.error(`Usage: crm-email-capture --mailops-db <path> --own-address <addr> [--own-address <addr>...]
                          [--since 2026-06-01] [--currency CAD] [--json]
-                         [--apply --expect-company <name> (--tenant-env <file> | --company-id <uuid> [--token-file <path>])
-                          [--api http://127.0.0.1:3847]]
+                         [--apply --expect-company <name> [--company-id <uuid>] [--api http://127.0.0.1:3847]]
 
---tenant-env reads HSM_COMPANY_ID and HSM_PRINCIPAL_TOKEN from a Company OS tenant file
-(~/.hsmii/company-os-tenants/<id>.env). The API bearer comes from --api-bearer-file,
-HSM_COMPANY_API_BEARER_TOKEN, or ~/.hsmii/company-os-api.bearer. --apply refuses to write unless the company's
-slug or name contains --expect-company.`);
+--apply writes as this Mac's capture worker. An owner or admin must have signed in to the Console on this
+Mac; capture exchanges that device session for a short-lived worker token, so there is no token to issue
+or paste. --expect-company picks the company (part of its name) and must match exactly one. The API bearer
+comes from --api-bearer-file, HSM_COMPANY_API_BEARER_TOKEN, or ~/.hsmii/company-os-api.bearer.
+
+Break-glass only: --token-file <path>, --tenant-env <file>, or HSM_CRM_CAPTURE_TOKEN supply a principal
+token directly instead of the device exchange.`);
   process.exit(message ? 2 : 0);
 }
 
@@ -82,27 +87,54 @@ if (!values.apply) {
 }
 
 if (!values["expect-company"]) usage("--apply needs --expect-company (part of the company's name) so captures cannot land in the wrong company");
-const tenant = values["tenant-env"] ? parseEnvFile(readFileSync(values["tenant-env"], "utf8")) : {};
-const companyId = values["company-id"] ?? tenant.HSM_COMPANY_ID ?? "";
-if (!companyId) usage("--apply needs --company-id or --tenant-env");
 if (!values["allow-remote"]) assertLoopbackApi(values.api);
-const principalToken = (
-  values["token-file"] ? readFileSync(values["token-file"], "utf8") : (tenant.HSM_PRINCIPAL_TOKEN ?? process.env.HSM_CRM_CAPTURE_TOKEN ?? "")
-).trim();
-if (!principalToken) usage("--apply needs a principal token: --tenant-env, --token-file, or HSM_CRM_CAPTURE_TOKEN");
 const defaultBearerFile = join(homedir(), ".hsmii", "company-os-api.bearer");
 // An explicit --api-bearer-file wins; an exported but empty variable does not mask the default file.
 const envBearer = process.env.HSM_COMPANY_API_BEARER_TOKEN?.trim() || null;
 const bearerFile = values["api-bearer-file"] ?? (envBearer || !existsSync(defaultBearerFile) ? null : defaultBearerFile);
 const apiBearer = (bearerFile ? readFileSync(bearerFile, "utf8") : (envBearer ?? "")).trim();
-
 // Never print a credential: report only what is wrong with its shape.
-const principalProblem = credentialProblem(principalToken);
-if (principalProblem) {
-  usage(`the principal token does not look like a token (${principalProblem}). Nothing was written. Re-copy only the one-time token value.`);
-}
 const bearerProblem = apiBearer ? credentialProblem(apiBearer) : null;
 if (bearerProblem) usage(`the API bearer does not look like a token (${bearerProblem}). Nothing was written.`);
+
+const breakGlass = Boolean(values["token-file"] || values["tenant-env"] || process.env.HSM_CRM_CAPTURE_TOKEN?.trim());
+let companyId;
+let principalToken;
+if (breakGlass) {
+  const tenant = values["tenant-env"] ? parseEnvFile(readFileSync(values["tenant-env"], "utf8")) : {};
+  companyId = values["company-id"] ?? tenant.HSM_COMPANY_ID ?? "";
+  if (!companyId) usage("a break-glass token needs --company-id or --tenant-env");
+  principalToken = (
+    values["token-file"] ? readFileSync(values["token-file"], "utf8") : (tenant.HSM_PRINCIPAL_TOKEN ?? process.env.HSM_CRM_CAPTURE_TOKEN ?? "")
+  ).trim();
+  const principalProblem = credentialProblem(principalToken);
+  if (principalProblem) usage(`the break-glass principal token does not look like a token (${principalProblem}). Nothing was written.`);
+  console.log("\nUsing a break-glass principal token instead of this Mac's capture identity.");
+} else {
+  let device;
+  try {
+    device = await readDeviceIdentity();
+  } catch (error) {
+    console.error(`${safeMessage(error)}. Nothing was written.`);
+    process.exit(1);
+  }
+  if (!device) {
+    console.error("This Mac has no Company OS device session. Sign in to the Console here as an owner or admin, then run capture again. Nothing was written.");
+    process.exit(1);
+  }
+  try {
+    companyId =
+      values["company-id"] ??
+      (await resolveCaptureCompany({ apiUrl: values.api, apiBearer, identity: device, expected: values["expect-company"] })).id;
+    const worker = await exchangeCaptureAgent({ apiUrl: values.api, apiBearer, identity: device, companyId });
+    principalToken = worker.credential;
+    console.log(`\nWriting as ${worker.principal} (this Mac's capture worker, token valid until ${worker.expiresAt})`);
+  } catch (error) {
+    console.error(`${safeMessage(error)}. Nothing was written.`);
+    console.error("Capture needs an owner or admin signed in to the Console on this Mac, with this device authorized for the company.");
+    process.exit(1);
+  }
+}
 
 const client = createCompanyOsClient({ apiUrl: values.api, apiBearer, principalToken, companyId });
 let identity;
@@ -124,12 +156,6 @@ try {
 } catch (error) {
   const message = safeMessage(error);
   console.error(`${message}. Nothing was written.`);
-  if (/company-agent principal/.test(message)) {
-    console.error(
-      "Deal records accept only a company-agent token. Register an agent (e.g. crm-email-capture), issue it a principal token,\n" +
-        "delegate company_os:tasks to it, and pass that token with --token-file. See docs/company-os/CRM_EMAIL_CAPTURE.md.",
-    );
-  }
   process.exit(1);
 }
 const failed = results.filter((result) => result.outcome === "error" || result.outcome === "conflict");

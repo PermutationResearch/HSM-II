@@ -38,6 +38,7 @@ const PRINCIPAL_TOKEN_HEADER: &str = "x-hsm-principal-token";
 const DEVICE_PROOF_MAX_SKEW_SECONDS: i64 = 300;
 const HUMAN_TOKEN_MINUTES: i64 = 15;
 const DESKTOP_AGENT_TOKEN_MINUTES: i64 = 60;
+const CAPTURE_AGENT_TOKEN_MINUTES: i64 = 60;
 
 const PATH_MEMBERSHIPS: &str = "/api/company/human-access/memberships";
 const PATH_ACCESS_REQUESTS: &str = "/api/company/human-access/access-requests";
@@ -160,6 +161,10 @@ pub(super) fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/human-access/desktop-agent-exchange",
             post(exchange_desktop_agent),
+        )
+        .route(
+            "/api/company/companies/:company_id/human-access/crm-capture-agent-exchange",
+            post(exchange_crm_capture_agent),
         )
         .route(
             "/api/company/companies/:company_id/human-access/adopt-owner-device",
@@ -709,9 +714,10 @@ async fn exchange_desktop_agent(
             "Request access to use this company on this device",
         );
         let actor = format!("human-device:{}", device.device_id);
-        return Err(refuse_desktop_agent_exchange(
+        return Err(refuse_device_worker_exchange(
             &st,
             tx,
+            "human_desktop_agent_exchange_refused",
             company_id,
             &actor,
             device.device_id,
@@ -733,9 +739,10 @@ async fn exchange_desktop_agent(
             "human-membership:{}",
             authorization.get::<Uuid, _>("membership_id")
         );
-        return Err(refuse_desktop_agent_exchange(
+        return Err(refuse_device_worker_exchange(
             &st,
             tx,
+            "human_desktop_agent_exchange_refused",
             company_id,
             &actor,
             device.device_id,
@@ -798,24 +805,171 @@ async fn exchange_desktop_agent(
     })))
 }
 
-/// Roll back a refused desktop agent exchange, then leave its reason-coded
-/// governance receipt outside the rolled-back transaction.
-async fn refuse_desktop_agent_exchange(
+/// `POST .../human-access/crm-capture-agent-exchange`: the CRM email capture
+/// worker's identity for this device. Same shape as the desktop agent
+/// exchange: the device key signs the request, an owner or admin is required,
+/// and the device authorization's own `crm-email-capture-*` worker receives a
+/// `company_os:tasks` token of at most 60 minutes. Nobody issues or pastes a
+/// token, and revoking the device or the membership revokes the worker.
+async fn exchange_crm_capture_agent(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let path =
+        format!("/api/company/companies/{company_id}/human-access/crm-capture-agent-exchange");
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|db| db_err("capture agent exchange begin", db))?;
+    let device =
+        verify_device_request_tx(&mut tx, &headers, "POST", &path, &body_digest(b"")).await?;
+    // No row lock here: the runtime role holds only SELECT on these tables and
+    // PostgreSQL requires UPDATE privilege for FOR UPDATE/FOR SHARE. The
+    // SECURITY DEFINER issuer below re-validates the authorization, expiry and
+    // owner/admin role under FOR UPDATE in this same transaction.
+    let authorization = sqlx::query(
+        r#"SELECT device_authorization.id, membership.id AS membership_id, membership.role
+             FROM company_device_authorizations device_authorization
+             JOIN company_human_memberships membership
+               ON membership.id=device_authorization.membership_id
+              AND membership.company_id=device_authorization.company_id
+              AND membership.status='active'
+             JOIN human_identities identity
+               ON identity.id=membership.human_identity_id AND identity.status='active'
+            WHERE device_authorization.company_id=$1 AND device_authorization.device_id=$2
+              AND membership.human_identity_id=$3
+              AND device_authorization.status='active'
+              AND (device_authorization.expires_at IS NULL OR device_authorization.expires_at>clock_timestamp())"#,
+    )
+    .bind(company_id)
+    .bind(device.device_id)
+    .bind(device.human_identity_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|db| db_err("capture agent exchange authorization", db))?;
+    let Some(authorization) = authorization else {
+        let refusal = error(
+            StatusCode::FORBIDDEN,
+            "device_not_authorized",
+            "Request access to use this company on this device",
+        );
+        let actor = format!("human-device:{}", device.device_id);
+        return Err(refuse_device_worker_exchange(
+            &st,
+            tx,
+            "human_crm_capture_agent_exchange_refused",
+            company_id,
+            &actor,
+            device.device_id,
+            refusal,
+        )
+        .await);
+    };
+    let authorization_id = authorization.get::<Uuid, _>("id");
+    if !matches!(
+        authorization.get::<String, _>("role").as_str(),
+        "owner" | "admin"
+    ) {
+        let refusal = error(
+            StatusCode::FORBIDDEN,
+            "not_owner_admin",
+            "Only a company owner or administrator can turn on CRM email capture on this device",
+        );
+        let actor = format!(
+            "human-membership:{}",
+            authorization.get::<Uuid, _>("membership_id")
+        );
+        return Err(refuse_device_worker_exchange(
+            &st,
+            tx,
+            "human_crm_capture_agent_exchange_refused",
+            company_id,
+            &actor,
+            device.device_id,
+            refusal,
+        )
+        .await);
+    }
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|db| db_err("capture agent exchange tenant context", db))?;
+    let credential = mint_principal_token();
+    let issued = sqlx::query(
+        "SELECT grantor,agent_id,principal,delegation_id,token_id,expires_at,created_agent FROM company_human_crm_capture_agent_token_issue($1,$2,$3,$4)",
+    )
+    .bind(company_id)
+    .bind(authorization_id)
+    .bind(hash_principal_token(&credential))
+    .bind(CAPTURE_AGENT_TOKEN_MINUTES)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|db| db_err("capture agent exchange issue", db))?;
+    let grantor = issued.get::<String, _>("grantor");
+    let agent_id = issued.get::<Uuid, _>("agent_id");
+    let principal = issued.get::<String, _>("principal");
+    let token_id = issued.get::<Uuid, _>("token_id");
+    let expires_at = issued.get::<Option<String>, _>("expires_at");
+    sqlx::query(
+        "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin) VALUES($1,$2,'human_crm_capture_agent_exchanged','principal_token',$3,$4,'system')",
+    )
+    .bind(company_id)
+    .bind(&grantor)
+    .bind(token_id.to_string())
+    .bind(sqlx::types::Json(json!({
+        "device_id": device.device_id,
+        "human_identity_id": device.human_identity_id,
+        "device_authorization_id": authorization_id,
+        "agent_id": agent_id,
+        "principal": principal,
+        "delegation_id": issued.get::<Uuid, _>("delegation_id"),
+        "created_agent": issued.get::<bool, _>("created_agent"),
+        "scope": SCOPE_TASKS,
+        "expires_at": expires_at,
+    })))
+    .execute(&mut *tx)
+    .await
+    .map_err(|db| db_err("capture agent exchange receipt", db))?;
+    tx.commit()
+        .await
+        .map_err(|db| db_err("capture agent exchange commit", db))?;
+    Ok(Json(json!({
+        "ok": true,
+        "company_id": company_id,
+        "principal": principal,
+        "granted_by": grantor,
+        "scopes": [SCOPE_TASKS],
+        "expires_at": expires_at,
+        "credential": credential,
+    })))
+}
+
+/// Roll back a refused device worker exchange (desktop agent or CRM capture),
+/// then leave its reason-coded governance receipt outside the rolled-back
+/// transaction.
+async fn refuse_device_worker_exchange(
     st: &ConsoleState,
     tx: Transaction<'_, Postgres>,
+    action: &str,
     company_id: Uuid,
     actor: &str,
     device_id: Uuid,
     refusal: (StatusCode, Json<Value>),
 ) -> (StatusCode, Json<Value>) {
     if let Err(db) = tx.rollback().await {
-        tracing::warn!(%company_id, %db, "desktop agent exchange refusal rollback failed");
+        tracing::warn!(%company_id, %db, action, "device worker exchange refusal rollback failed");
     }
     super::http_worker::record_governance_refusal(
         st,
         company_id,
         actor,
-        "human_desktop_agent_exchange_refused",
+        action,
         "device",
         device_id.to_string(),
         refusal.0,
