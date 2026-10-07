@@ -76,14 +76,16 @@ local function focused_cwd(cx: WindowCx): string?
 	return pane.cwd
 end
 
-local function open_command(cx: WindowCx, command: string, label: string, cwd: string?)
+local function open_command(cx: WindowCx, command: string, label: string, cwd: string?): boolean
 	local launch: Launch = {
 		command = command,
 		cwd = if cwd == nil then focused_cwd(cx) else cwd,
 	}
 	if cx.layout:new_tab(launch) == nil then
 		cx:toast("error", label .. " could not open")
+		return false
 	end
+	return true
 end
 
 local function companyos_repo(): string?
@@ -122,18 +124,47 @@ local function companyos_argv(arguments: { string }): { string }?
 	return argv
 end
 
--- A tab command that runs Company OS, then leaves a login shell so the output
--- stays readable after the command exits.
-local function companyos_command(arguments: { string }): string
+local COMPANYOS_UNAVAILABLE = 'printf "Company OS CLI is unavailable. Set HSM_COMPANY_OS_CLI or HSM_COMPANY_OS_REPO.\\n" >&2; exec "${SHELL:-/bin/zsh}" -l'
+
+-- The shell-quoted Company OS command line, or nil when no CLI is found.
+local function companyos_line(arguments: { string }): string?
 	local argv = companyos_argv(arguments)
 	if argv == nil then
-		return 'printf "Company OS CLI is unavailable. Set HSM_COMPANY_OS_CLI or HSM_COMPANY_OS_REPO.\\n" >&2; exec "${SHELL:-/bin/zsh}" -l'
+		return nil
 	end
 	local quoted: { string } = {}
 	for _, part in ipairs(argv) do
 		table.insert(quoted, shell_quote(part))
 	end
-	return table.concat(quoted, " ") .. '; exec "${SHELL:-/bin/zsh}" -l'
+	return table.concat(quoted, " ")
+end
+
+-- A tab command that runs Company OS, then leaves a login shell so the output
+-- stays readable after the command exits.
+local function companyos_command(arguments: { string }): string
+	local line = companyos_line(arguments)
+	if line == nil then
+		return COMPANYOS_UNAVAILABLE
+	end
+	return line .. '; exec "${SHELL:-/bin/zsh}" -l'
+end
+
+-- The same tab command, gated on the person at the keyboard: the tab prints
+-- the command and its directory and runs it only after they type y and press
+-- Enter. Anything else, Ctrl-D, or Ctrl-C runs nothing. Carly's open() uses
+-- this for every target that changes state, so text Carly reads (memory, task
+-- output, a web page) cannot start or reconfigure anything on its own.
+local function confirmed_companyos_command(arguments: { string }): string
+	local line = companyos_line(arguments)
+	if line == nil then
+		return COMPANYOS_UNAVAILABLE
+	end
+	return 'printf "Carly opened this tab to run:\\n\\n  companyos %s\\n\\nin %s\\n\\n" '
+		.. shell_quote(table.concat(arguments, " "))
+		.. ' "$PWD"; printf "Type y and press Enter to run it; anything else cancels: "; company_os_answer=""; read -r company_os_answer; '
+		.. 'if [ "$company_os_answer" = y ] || [ "$company_os_answer" = Y ]; then '
+		.. line
+		.. '; else printf "Cancelled; nothing ran.\\n"; fi; exec "${SHELL:-/bin/zsh}" -l'
 end
 
 -- HSM_COMPANY_OS_BR, else the installer's ~/.local/bin/br when it exists,
@@ -428,7 +459,7 @@ local function probe_health(call: ExportCall): any
 			console = console,
 			workspace_url = if console.ok then workspace_url("start") else nil,
 			summary = summary,
-			hint = if api.ok and console.ok then nil else "Offer open(\"start\") to start or reuse Company OS; a Console that accepts connections but never answers needs its dev server restarted.",
+			hint = if api.ok and console.ok then nil else "Offer open(\"start\"): it opens a tab where the user confirms starting or reusing Company OS. A Console that accepts connections but never answers needs its dev server restarted.",
 		}
 		if waiting then
 			call:reply(response)
@@ -463,26 +494,37 @@ local function probe_health(call: ExportCall): any
 	return call:wait(HEALTH_TIMEOUT_MS * 2)
 end
 
--- Palette actions Carly may open for the user; each one shows its command in
--- a tab or opens a read-only view, and decisions stay with the user there.
+-- Palette actions Carly may run directly for the user. Each one opens a view,
+-- the guide, a read-only listing, or AgentChat (where the user types every
+-- message); none of them changes anything by being opened.
 local OPENABLE_ACTIONS: { [string]: string } = {
 	chat = "plugin.companyos.agentchat",
 	console = "plugin.companyos.workspace",
 	cockpit = "plugin.companyos.readiness-cockpit",
-	start = "plugin.companyos.start",
 	approvals = "plugin.companyos.approvals",
 	tasks = "plugin.companyos.tasks",
 	runs = "plugin.companyos.runs",
 	receipts = "plugin.companyos.receipts",
 	usage = "plugin.companyos.usage",
 	doctor = "plugin.companyos.doctor",
-	login = "plugin.companyos.login",
 	guide = "plugin.companyos.guide",
 	beads_ready = "plugin.companyos.beads-ready",
 	beads_blocked = "plugin.companyos.beads-blocked",
-	connect_omp = "plugin.companyos.connect-omp",
-	connect_claude = "plugin.companyos.connect-claude",
-	connect_codex = "plugin.companyos.connect-codex",
+}
+
+-- Targets that change local state: `up` starts services, `login` replaces the
+-- saved login, and `mcp connect` writes a client's MCP config (Claude Code's
+-- goes to .mcp.json in the focused pane's directory). Carly never runs these
+-- through their palette actions; open() gives the user a tab that shows the
+-- command and waits for them to type y (confirmed_companyos_command). The
+-- palette actions themselves still run directly, since the user chose them.
+type ConfirmedTarget = { arguments: { string }, label: string }
+local CONFIRMED_TARGETS: { [string]: ConfirmedTarget } = {
+	start = { arguments = { "up" }, label = "Company OS start" },
+	login = { arguments = { "login" }, label = "Company OS login" },
+	connect_omp = { arguments = { "mcp", "connect", "omp" }, label = "OMP connection setup" },
+	connect_claude = { arguments = { "mcp", "connect", "claude" }, label = "Claude Code connection setup" },
+	connect_codex = { arguments = { "mcp", "connect", "codex" }, label = "Codex connection setup" },
 }
 
 local function sync_status()
@@ -1061,8 +1103,8 @@ local function register_carly()
 	end)
 
 	carly_export("open", {
-		sig = "open(target: string, page: string?) -> {ok, opened}",
-		doc = "Opens a Company OS view for the user. target: chat, console, cockpit, start, login, approvals, tasks, runs, receipts, usage, doctor, guide, beads_ready, beads_blocked, connect_omp, connect_claude or connect_codex. With target console, page picks a Console page (approvals, runs, my-work, agents, costs, search, beads, credentials, quality, recovery, ...).",
+		sig = "open(target: string, page: string?) -> {ok, opened, awaiting_user?}",
+		doc = "Opens a Company OS view for the user. target: chat, console, cockpit, approvals, tasks, runs, receipts, usage, doctor, guide, beads_ready or beads_blocked. With target console, page picks a Console page (approvals, runs, my-work, agents, costs, search, beads, credentials, quality, recovery, ...). Targets start, login, connect_omp, connect_claude and connect_codex change local state: they open a tab that shows the command and runs it only if the user types y there, so the reply says it is waiting on the user, not that it ran.",
 	}, function(...)
 		local args, cx = split_export_args(...)
 		local target = args[1]
@@ -1074,10 +1116,26 @@ local function register_carly()
 			cx:open(workspace_url(page))
 			return { ok = true, opened = workspace_url(page) }
 		end
+		local confirmed = if type(target) == "string" then CONFIRMED_TARGETS[target] else nil
+		if confirmed ~= nil then
+			local spec = confirmed :: ConfirmedTarget
+			if not open_command(cx, confirmed_companyos_command(spec.arguments), spec.label, nil) then
+				return { ok = false, error = spec.label .. " could not open" }
+			end
+			return {
+				ok = true,
+				opened = target,
+				ran = false,
+				awaiting_user = "The tab shows `companyos " .. table.concat(spec.arguments, " ") .. "` and runs it only if the user types y there. Nothing has run yet.",
+			}
+		end
 		local action = if type(target) == "string" then OPENABLE_ACTIONS[target] else nil
 		if action == nil then
 			local targets: { string } = {}
 			for name in pairs(OPENABLE_ACTIONS) do
+				table.insert(targets, name)
+			end
+			for name in pairs(CONFIRMED_TARGETS) do
 				table.insert(targets, name)
 			end
 			table.sort(targets)

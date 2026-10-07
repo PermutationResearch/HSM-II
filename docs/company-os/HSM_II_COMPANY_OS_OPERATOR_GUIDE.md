@@ -1,10 +1,20 @@
-# Run your company with **durable agents** — HSM-II, Company OS, and operator chat
+# Company OS operator handbook
 
 **Browseable docs site:** The same handbook is built with VitePress under **`docs-site/`** (`cd docs-site && npm install && npm run dev`). Edit **this file** as the canonical source; `npm run dev` / `npm run build` there runs **`sync-docs.mjs`**, which also mirrors listed docs as **`/guide/reference/…`** pages and plain **`/llm/*.md`** files (see **`docs-site/sync-manifest.json`**).
 
 This guide is written in the spirit of product docs like [Paperclip](https://docs.paperclip.ing/#/): a **control plane** for AI-assisted operations, **delegated work on tasks**, and **human-in-the-loop** where risk requires it. HSM-II is the **runtime + action layer**; **Company OS** is the **ledger and graph in Postgres**; **agent-chat** is the **operator-facing conversation surface** in the Company Console that drives the same execution paths as the rest of the system.
 
 If you only read one other file after this: **`docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md`** (one command to bring everything up).
+
+**Task guides.** This handbook explains the system and how to operate it. For step-by-step use, read:
+
+| Guide | Covers |
+|---|---|
+| [Company Console guide](./CONSOLE_GUIDE.md) | The browser workspace, page by page |
+| [Company OS desktop app](./DESKTOP_APP.md) | The desktop app, install status, connectors, computer control |
+| [Company OS command line](./CLI_REFERENCE.md) | `./company-os` and `companyos` commands |
+| [Connect agents](./CONNECT_AGENTS.md) | Codex, Claude Code, OMP, Cursor, Windsurf, Gemini, Tern, remote MCP |
+| [Approvals, receipts, and verification](./APPROVALS_AND_RECEIPTS.md) | What pauses, who decides, and how to verify a result |
 
 ## What this is, in one breath {#what-this-is-one-breath}
 
@@ -27,7 +37,7 @@ From there the natural move is **self-improvement with receipts**: the agent can
 - **Console + agent-chat share one spine**—no split-brain between “what the UI knows” and “what chat knows.”
 - **Skills and action layer**—repo **`skills/`**, **`AGENTS.md`**, **`docs/HSMII_ACTION_LAYER.md`** when you’re ready to arm agents for real side effects under policy you set.
 
-**The three names:** **HSM-II** = agent OS + tools + execution; **Company OS** = ledger + APIs + multi-company workspace; **agent-chat** = operator conversation **into** that same engine.
+**Names:** **Company OS** is the product: the ledger, APIs, multi-company workspace, Console, desktop app, and CLI. **HSM-II** is the name of this repository and its agent runtime and tool layer. **Agent chat** is the operator conversation in the Console and desktop app, driving the same engine.
 
 When someone asks “how do I run it?” → **`docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md`** and **`.env.example`**.
 
@@ -39,7 +49,7 @@ When someone asks “how do I run it?” → **`docs/company-os/COMPANY_OS_AGENT
 
 | If you are… | Do this one thing | How you know it worked |
 |-------------|-------------------|-------------------------|
-| A **human** trying the stack | Run **`curl -fsSL https://raw.githubusercontent.com/PermutationResearch/HSM-II/main/install.sh \| bash`**, then open **http://127.0.0.1:3050/workspace/start** | Console loads; **Start** shows create company, model choice, proof demo, success checklist, and trust summary |
+| A **human** trying the stack | Run **`curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os-install/main/install.sh \| bash`**, then open **http://127.0.0.1:3050/workspace/start** | Console loads; **Start** shows create company, model choice, proof demo, success checklist, and trust summary |
 | An **LLM** asked to bring up or debug the stack | Read **`docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md`** (or **`DOCS_ORIGIN/llm/COMPANY_OS_AGENT_CHAT_LAUNCH.md`** on the docs site) before inventing ports | For a normal checkout launch, your answer gives `./company-os`, waits for its one URL, and keeps ports, Postgres, and `.env` details inside the launcher unless diagnosing a failure |
 | An **LLM** changing **how agent-chat runs** | Trace **Next** `app/api/agent-chat-reply` / `stream` → **`web/company-console/app/lib/agent-chat-server.ts`** (and related) → upstream **`HSM_CONSOLE_URL`** → **`/api/company/tasks/.../execute-worker`** | You cite **routes**, **telemetry wait** env vars (see **`.env.example`**), and **`web/company-console/app/lib/operator-chat-timeouts.ts`** |
 | An **LLM** extending **tools / MCP / connectors** | Read **`docs/HSMII_ACTION_LAYER.md`** and **`docs/company-os/connectors-sessions-and-triggers.md`** | You name **Rust modules** or **HTTP routes** from those docs, not guessed APIs |
@@ -56,7 +66,7 @@ When someone asks “how do I run it?” → **`docs/company-os/COMPANY_OS_AGENT
 | Plain-language branding, elevator pitch, and ChatGPT comparison | `docs/company-os/AGENTCHAT_BRANDING_AND_MARKETING.md` |
 | Why open the repo | [Why you’d actually open the repo](#why-try-it) |
 | Orient in 60s (human or LLM) | [In 60 seconds](#in-60-seconds) |
-| Start workspace + API + chat locally | `curl -fsSL https://raw.githubusercontent.com/PermutationResearch/HSM-II/main/install.sh \| bash` — see [Launch](#bring-up-company-os-one-command) |
+| Start workspace + API + chat locally | `curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os-install/main/install.sh \| bash`, or `./company-os` from a checkout — see [Install](#install-company-os-and-desktop-one-command) |
 | Understand what HSM-II *is* as a system | [HSM-II capabilities](#what-hsm-ii-is-capabilities) |
 | Understand Company OS vs “just chat” | [Company OS](#company-os-the-control-plane) |
 | See the whole Company OS / Task OS map | `docs/company-os/TASK_OS_SYSTEM_MAP.md` |

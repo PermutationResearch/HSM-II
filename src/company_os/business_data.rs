@@ -39,6 +39,9 @@ const SYNC_MODES: &[&str] = &[
     "connector",
 ];
 const SYNC_STATUSES: &[&str] = &["queued", "running", "succeeded", "partial", "failed"];
+/// Entity lists the Console CRM shows people as account activity.
+const CRM_ACTIVITY_ENTITY_KINDS: &[&str] = &["orders", "invoices", "tickets"];
+
 const ENTITY_KINDS: &[&str] = &[
     "customers",
     "products",
@@ -973,7 +976,12 @@ async fn list_entities(
     let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| db_err("business_data.entities_begin", error))?;
-    super::http_ops::require_company_read_principal_tx(&mut tx, company_id, &headers).await?;
+    if CRM_ACTIVITY_ENTITY_KINDS.contains(&entity_kind.as_str()) {
+        super::http_ops::require_company_crm_read_principal_tx(&mut tx, company_id, &headers)
+            .await?;
+    } else {
+        super::http_ops::require_company_read_principal_tx(&mut tx, company_id, &headers).await?;
+    }
     super::enterprise_context::ensure_entity_read_permitted_tx(&mut tx, company_id, &entity_kind)
         .await?;
     let sql = match entity_kind.as_str() {

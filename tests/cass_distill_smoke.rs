@@ -20,6 +20,7 @@ fn distill_from_experiences_produces_distilled_skills() {
             timestamp: 1,
             tick: i as u64,
             embedding: None,
+            skill_ids: Vec::new(),
         })
         .collect();
     let out = bank.distill_from_experiences(&experiences, &[]);

@@ -285,16 +285,18 @@ test("fresh eval-scheduler heartbeat stays silent", () => {
   }
 });
 
-function runWithMigrations(files) {
+// changedFiles "\n" is a non-empty override that lists no files: the clean
+// tree a merge leaves behind, without depending on this checkout's git state.
+function runWithMigrations(files, { changedFiles = "target/migration-fixture-probe.txt", args = [] } = {}) {
   const dir = mkdtempSync(resolve(tmpdir(), "agent-red-squigglies-migrations-"));
   for (const name of files) writeFileSync(resolve(dir, name), "SELECT 1;\n");
   try {
-    return execFileSync("bash", [SCRIPT], {
+    return execFileSync("bash", [SCRIPT, ...args], {
       cwd: REPO,
       encoding: "utf8",
       env: {
         ...process.env,
-        AGENT_RED_SQUIGGLES_CHANGED_FILES: "target/migration-fixture-probe.txt",
+        AGENT_RED_SQUIGGLES_CHANGED_FILES: changedFiles,
         HSM_RED_SQUIGGLES_MIGRATIONS_DIR: dir,
       },
     });
@@ -352,4 +354,33 @@ test("distinct migration versions stay silent", () => {
     "20261006010000__trigger_delivery_state.sql",
   ]);
   assert.doesNotMatch(output, /duplicate migration version/);
+});
+
+test("duplicate migration version squiggles on a clean tree after a merge", () => {
+  const output = runWithMigrations(
+    ["20261001100000__human_only_decisions.sql", "20261001100000__trigger_delivery_state.sql"],
+    { changedFiles: "\n" },
+  );
+  assert.match(output, /duplicate migration version 20261001100000/);
+  assert.match(output, /1 warning/);
+});
+
+test("--strict fails a clean tree that has a duplicate migration version", () => {
+  assert.throws(
+    () =>
+      runWithMigrations(
+        ["20261001100000__human_only_decisions.sql", "20261001100000__trigger_delivery_state.sql"],
+        { changedFiles: "\n", args: ["--strict"] },
+      ),
+    (error) => error.status === 1 && /duplicate migration version/.test(error.stdout),
+  );
+});
+
+test("a clean tree with distinct migration versions still reports no changed files", () => {
+  const output = runWithMigrations(
+    ["20261001100000__human_only_decisions.sql", "20261006010000__trigger_delivery_state.sql"],
+    { changedFiles: "\n" },
+  );
+  assert.match(output, /no changed files/);
+  assert.doesNotMatch(output, /warning/);
 });

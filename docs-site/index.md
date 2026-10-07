@@ -4,38 +4,39 @@ layout: home
 hero:
   name: ~/company-os
   text: Company OS
-  tagline: A governed operating system for people and AI work.<span class="hero-tag">evidence · authority · agent traces · benchmarks</span>
+  tagline: A governed operating system for people and AI work.<span class="hero-tag">requests · authority · approvals · receipts</span>
   actions:
     - theme: brand
-      text: Get started
-      link: /guide/reference/capability-map
+      text: Start here
+      link: /guide/reference/company-os-start-here
+    - theme: alt
+      text: Install
+      link: /guide/reference/quickstart
 
 features:
   - icon: "01"
-    title: Start with the operating model
-    details: Learn how goals, tasks, memory, authority, evidence, and people fit together before you connect a single tool.
-    link: /guide/reference/company-os-start-here#what-company-os-does
-    linkText: What Company OS does
+    title: Understand the operating model
+    details: How requests, tasks, memory, authority, evidence, and people fit together, and what is available today.
+    link: /guide/reference/company-os-start-here
+    linkText: Start here
   - icon: "02"
-    title: Run governed work
-    details: Give people and agents clear assignments, bounded authority, approval rules, and durable outcomes.
-    link: /guide/reference/company-os-start-here#what-happens-after-you-press-send
-    linkText: How work flows
+    title: Work in the Console or the desktop app
+    details: Ask for work, watch it run, approve what needs a person, and come back to the outcome later.
+    link: /guide/reference/console-guide
+    linkText: Company Console guide
   - icon: "03"
-    title: Observe every run
-    details: Follow OpenTelemetry traces, tool calls, latency, spend, reviews, and the receipts behind a result.
-    link: /guide/reference/agent-quality-observability-product
-    linkText: Open the quality cockpit
+    title: Connect your agents
+    details: Run Codex, Claude Code, OMP, Cursor, Windsurf, or Gemini through Company OS, or work from the Tern terminal.
+    link: /guide/reference/connect-agents
+    linkText: Connect agents
   - icon: "04"
-    title: Prove what changed
-    details: Compare benchmarks, evaluate candidates, preserve reviewable evidence, and improve only through explicit gates.
-    link: /guide/reference/benchmark-stack
-    linkText: See the benchmark stack
+    title: Decide and verify
+    details: See what pauses for approval, who may decide, and how to verify the receipt behind a result.
+    link: /guide/reference/approvals-and-receipts
+    linkText: Approvals and receipts
 
 head:
   - - meta
     - name: description
-      content: Company OS documentation for nontechnical operators, desktop-app users, administrators, and developers.
+      content: Company OS documentation for operators, desktop-app users, administrators, and developers connecting agents.
 ---
-
-<!-- Home body below hero is optional; features render from frontmatter -->

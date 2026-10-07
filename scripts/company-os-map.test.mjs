@@ -183,3 +183,17 @@ test("--root inside a repo reports edits for files relative to that subdirectory
     },
   );
 });
+
+test("a repository with no commits yet maps its staged files with no churn", () => {
+  withTempRepo(
+    (root) => {
+      write(root, "src/new.ts", "a\nb\n");
+      git(root, "add", ".");
+    },
+    (root) => {
+      const document = map(root, "--json");
+      assert.equal(document.head ?? null, null, "an unborn HEAD has no commit");
+      assert.ok(JSON.stringify(document).includes("src/new.ts"), "staged source files are still measured");
+    },
+  );
+});

@@ -52,3 +52,65 @@ export function ownerMatchesPersona(
   const agent = rosterAgentForOwner(ref, agents);
   return agent !== null && sameText(agent.name, persona);
 }
+
+/** The owner/checkout fields of a task row that per-agent views read. */
+export type TaskOwnerFields = {
+  id: string;
+  state?: string | null;
+  owner_persona?: string | null;
+  checked_out_by?: string | null;
+  run?: { status?: string | null; updated_at?: string | null } | null;
+};
+
+function taskActivityTs(task: TaskOwnerFields): number {
+  const updated = task.run?.updated_at;
+  if (updated) {
+    const n = Date.parse(updated);
+    if (Number.isFinite(n)) return n;
+  }
+  return 0;
+}
+
+/** Whether the task is owned by, or checked out by, the agent called `persona`. */
+export function taskIsForPersona(
+  task: TaskOwnerFields,
+  persona: string,
+  agents: readonly RosterAgentRef[],
+): boolean {
+  return (
+    ownerMatchesPersona(task.owner_persona, persona, agents) ||
+    ownerMatchesPersona(task.checked_out_by, persona, agents)
+  );
+}
+
+/** The most recently active task for `persona` (owner or checkout), by run activity then id. */
+export function findBestTaskForPersona(
+  tasks: readonly TaskOwnerFields[],
+  persona: string,
+  agents: readonly RosterAgentRef[],
+): string | null {
+  if (!persona.trim()) return null;
+  const matches = tasks.filter((task) => taskIsForPersona(task, persona, agents));
+  matches.sort((a, b) => {
+    const d = taskActivityTs(b) - taskActivityTs(a);
+    if (d !== 0) return d;
+    return b.id.localeCompare(a.id);
+  });
+  return matches[0]?.id ?? null;
+}
+
+/** True when `persona` has active work: run in flight, lease, or in-progress task state. */
+export function isPersonaWorking(
+  tasks: readonly TaskOwnerFields[],
+  persona: string,
+  agents: readonly RosterAgentRef[],
+): boolean {
+  if (!persona.trim()) return false;
+  for (const task of tasks) {
+    if (!taskIsForPersona(task, persona, agents)) continue;
+    if ((task.run?.status ?? "").toLowerCase() === "running") return true;
+    if (ownerMatchesPersona(task.checked_out_by, persona, agents)) return true;
+    if (/progress|doing|in_progress|in progress/.test((task.state ?? "").toLowerCase())) return true;
+  }
+  return false;
+}
