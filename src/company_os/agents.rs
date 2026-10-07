@@ -776,6 +776,25 @@ async fn create_agent(
         ));
     }
     let privileged_role = matches!(role.to_ascii_lowercase().as_str(), "owner" | "admin");
+    // Only an owner/admin row may lack a runtime: that is a human principal.
+    // Any other agent is a model and must say which runtime runs it.
+    if !privileged_role
+        && body
+            .adapter_type
+            .as_deref()
+            .map_or(true, |adapter| adapter.trim().is_empty())
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": format!(
+                    "adapter_type is required for a {role} agent (e.g. {})",
+                    super::adapter_protocol::HSM_NATIVE_WORKER_ID
+                ),
+                "code": "adapter_type_required",
+            })),
+        ));
+    }
     // The database guard permits privileged roles only through its definer
     // routine. Insert ordinary data first, then assign an owner/admin through
     // that routine in this same transaction.
@@ -1087,8 +1106,8 @@ async fn hire_pack(
         }
         let row = sqlx::query_as::<_, CompanyAgentRow>(
             r#"INSERT INTO company_agents (
-                   company_id, name, role, title, capabilities, briefing, sort_order
-               ) VALUES ($1,$2,'worker',$3,$4,$5,$6)
+                   company_id, name, role, title, capabilities, briefing, sort_order, adapter_type
+               ) VALUES ($1,$2,'worker',$3,$4,$5,$6,$7)
                RETURNING id, company_id, name, role, title, capabilities, reports_to, adapter_type,
                          adapter_config, budget_monthly_cents, briefing, status, sort_order,
                          created_at::text, updated_at::text"#,
@@ -1099,6 +1118,7 @@ async fn hire_pack(
         .bind(&entry.capabilities)
         .bind(&entry.briefing)
         .bind(index as i32)
+        .bind(super::adapter_protocol::HSM_NATIVE_WORKER_ID)
         .fetch_one(&mut *tx)
         .await
         .map_err(|error| db_err("hire pack roster", error))?;
@@ -3107,7 +3127,9 @@ mod authority_lifecycle_tests {
             title: None,
             capabilities: None,
             reports_to: None,
-            adapter_type: None,
+            // Owner/admin rows are human; every other agent names a runtime.
+            adapter_type: (!matches!(role, "owner" | "admin"))
+                .then(|| super::super::adapter_protocol::HSM_NATIVE_WORKER_ID.to_string()),
             adapter_config: None,
             skill_refs: None,
             budget_monthly_cents: None,
@@ -3296,6 +3318,34 @@ mod authority_lifecycle_tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn a_non_owner_agent_cannot_be_created_without_a_runtime(pool: PgPool) {
+        let (state, company_id, token, admission) = builder_fixture(&pool).await;
+        for adapter_type in [None, Some("  ".to_string())] {
+            let mut body = create_body("no-runtime", "worker");
+            body.adapter_type = adapter_type;
+            let refused = create_agent(
+                State(state.clone()),
+                principal_headers(&token, company_id),
+                Path(company_id),
+                Extension(admission.clone()),
+                Json(body),
+            )
+            .await
+            .expect_err("a worker without a runtime would be classified as a human");
+            assert_eq!(refused.0, StatusCode::BAD_REQUEST);
+            assert_eq!(refused.1 .0["code"], "adapter_type_required");
+        }
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_agents WHERE company_id=$1 AND name='no-runtime'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn builder_agent_revision_fence_preserves_newer_edit_and_receipts_conflict(pool: PgPool) {
         let (state, company_id, token, admission) = builder_fixture(&pool).await;
         let (_, Json(created)) = create_agent(
@@ -3481,6 +3531,28 @@ mod authority_lifecycle_tests {
         .await
         .unwrap();
         assert!(briefing.unwrap_or_default().contains("Rin"));
+        let roster: Vec<String> = pack
+            .starter_roster
+            .iter()
+            .map(|entry| entry.template_id.clone())
+            .collect();
+        let kinds: Vec<(Option<String>, String)> = sqlx::query_as(
+            "SELECT DISTINCT adapter_type, principal_kind FROM company_agents \
+             WHERE company_id=$1 AND name = ANY($2)",
+        )
+        .bind(company_id)
+        .bind(&roster)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            kinds,
+            vec![(
+                Some(super::super::adapter_protocol::HSM_NATIVE_WORKER_ID.to_string()),
+                "model".to_string()
+            )],
+            "pack hires are model agents on the native runtime"
+        );
 
         let created_receipts: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM governance_events WHERE company_id=$1 \
