@@ -265,6 +265,35 @@ test("dismissals stick until the prospect moves past the dismissed stage; won an
   }
 });
 
+test("every closed deal status stays closed; capture never re-suggests it", () => {
+  for (const closed of ["done", "closed", "completed", "complete", "paid", "cancelled", "canceled", "resolved", "fulfilled", "void", "archived"]) {
+    const deals = parse(captureRow("party:a", "contract_returned", 40), reviewRow("party:a", closed, "contract_sent", 1, 10));
+    assert.equal(crmSuggestions(deals, NOW).length, 0, `a ${closed} deal must not be re-suggested`);
+  }
+});
+
+test("dismissing a stage change keeps the accepted deal in the pipeline and is not suggested again", () => {
+  const customers = parseCrmCustomers({ customers: [{ id: "c1", name: "Le Rodier 9", email: "board@rodier.test", status: "prospect" }] });
+  const reviewed = reviewRow("party:a", "open", "lead", 2, 10);
+  const [suggestion] = crmSuggestions(parse(captureRow("party:a", "proposal_sent", 20), reviewed), NOW);
+  assert.equal(suggestion.kind, "stage_change");
+
+  const write = buildCrmDismissWrite(suggestion);
+  assert.equal(write.body.source_version, 3);
+  assert.equal(write.body.payload.status, "open", "dismissing a stage change must not dismiss the deal");
+  assert.equal(write.body.payload.stage, "lead");
+  assert.equal(write.body.payload.owner_note, "kept");
+
+  const saved = { ...reviewed, source_version: write.body.source_version, status: write.body.payload.status, payload: write.body.payload };
+  const afterDismiss = parse(captureRow("party:a", "proposal_sent", 20), saved);
+  assert.equal(buildCrmAccounts(customers, afterDismiss, [], NOW)[0].pipeline.open, 1, "the confirmed deal stays in the pipeline");
+  assert.equal(crmSuggestions(afterDismiss, NOW).length, 0, "the declined stage is not suggested again");
+  assert.equal(crmSuggestions(parse(captureRow("party:a", "proposal_sent", 25), saved), NOW).length, 0, "new mail at the declined stage stays quiet");
+
+  const [later] = crmSuggestions(parse(captureRow("party:a", "contract_sent", 30), saved), NOW);
+  assert.equal(later.kind, "stage_change", "a later, different stage is still suggested");
+});
+
 test("unreviewed captures and dismissals stay out of the pipeline; captured emails still show as activity", () => {
   const customers = parseCrmCustomers({ customers: [{ id: "c1", name: "Le Rodier 9", email: "board@rodier.test", status: "prospect" }] });
   const unreviewed = buildCrmAccounts(customers, parse(captureRow("party:a", "proposal_sent", 10, { amount_cents: 158_400 })), [], NOW)[0];
