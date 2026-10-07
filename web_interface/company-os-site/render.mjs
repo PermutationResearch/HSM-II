@@ -95,7 +95,7 @@ function renderNav() {
   return `
   <header class="hm-header" data-nav>
     <nav class="hm-nav" aria-label="Primary">
-      <a class="hm-brand" href="index.html" aria-label="${esc(content.publicName)} home">${logo()}<span class="hm-sr">${esc(content.publicName)}</span></a>
+      <a class="hm-brand" href="#top" aria-label="${esc(content.publicName)} home">${logo()}<span class="hm-sr">${esc(content.publicName)}</span></a>
       <div class="hm-links">${content.nav.map((item) => `<a href="${esc(item.href)}"${item.keep ? ' class="hm-link-keep"' : ""}>${esc(item.label)}</a>`).join("")}</div>
       <a class="hm-btn hm-btn-light hm-btn-sm" href="${esc(pages.navCta.href)}">${icon("download")}${esc(pages.navCta.label)}</a>
     </nav>
@@ -145,13 +145,15 @@ function versioned(path) {
   return `${path}?v=${createHash("sha256").update(readFileSync(resolve(webRoot, path))).digest("hex").slice(0, 10)}`;
 }
 
+// url() inside a CSS custom property resolves against the stylesheet that uses it (company-os-site/home.css),
+// so frame posters use site-root paths; web_interface/ is the root locally (:4242) and on Vercel.
 function renderArtifact() {
   const a = content.artifact;
   const v = a.video;
   return `
     <section id="artifact" class="hm-section hm-artifact" aria-label="Verified run artifact">
       <div class="hm-wrap-wide">
-        <div class="hm-frame" data-demo style="--poster: url('${esc(versioned(v.poster))}'); --poster-portrait: url('${esc(versioned(v.portraitPoster))}')">
+        <div class="hm-frame" data-demo style="--poster: url('/${esc(versioned(v.poster))}'); --poster-portrait: url('/${esc(versioned(v.portraitPoster))}')">
           <video class="hm-frame-video" data-demo-video muted playsinline loop autoplay preload="metadata" poster="${esc(versioned(v.poster))}" data-poster-portrait="${esc(versioned(v.portraitPoster))}" aria-label="${esc(v.label)}">
             <source media="(max-width: 900px) and (orientation: portrait)" src="${esc(versioned(v.portraitSrc))}" type="video/mp4">
             <source src="${esc(versioned(v.src))}" type="video/mp4">
@@ -460,7 +462,8 @@ function renderFooter() {
   // Pricing lives on this page, so its footer link scrolls instead of leaving.
   const links = pages.footer.columns
     .flatMap((c) => c.links)
-    .filter((l, i, all) => !l.href.startsWith("website-ii.html") && all.findIndex((x) => x.href === l.href) === i)
+    // This page is the homepage (vercel.json rewrites / to it), so drop links to itself and to the old index.
+    .filter((l, i, all) => !l.href.startsWith("website-ii.html") && l.href !== "index.html" && all.findIndex((x) => x.href === l.href) === i)
     .map((l) => (l.href === "pricing.html" ? { ...l, href: "#pricing" } : l));
   return `
   <footer class="hm-footer">
