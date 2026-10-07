@@ -129,3 +129,20 @@ test("transcript entries project to log messages without reasoning", () => {
   assert.match(entryMessages(result, 20)[0].text, /^error: x{10}\n\[… 30 characters cut …\]\nx{10}$/);
   assert.deepEqual(entryMessages({ id: 11, kind: "pi.system", model: [{ role: "system", content: "" }] }, 100), []);
 });
+
+test("user text, assistant text and tool-call arguments are capped like tool results", () => {
+  const big = "z".repeat(1000);
+  const user = { id: 1, kind: "pi.user", model: [{ role: "user", timestamp: 0, content: big }] };
+  const assistant = { id: 2, kind: "pi.assistant", model: [{ role: "assistant", timestamp: 0, content: [
+    { type: "text", text: big },
+    { type: "toolCall", id: "c1", name: "write", arguments: { path: "a", content: big } },
+    { type: "text", text: big },
+  ] }] };
+  const items = [...entryMessages(user, 100), ...entryMessages(assistant, 100)];
+  assert.deepEqual(items.map(m => m.kind), ["user", "talk", "tool", "talk"]);
+  for (const item of items) {
+    assert.ok(item.text.length < 200, `${item.kind} is ${item.text.length} characters`);
+    assert.match(item.text, /\[… \d+ characters cut …\]/, `${item.kind} carries the truncation note`);
+  }
+  assert.ok(items[2].text.startsWith('write {"path":"a"'), "the tool name and the start of its arguments survive");
+});

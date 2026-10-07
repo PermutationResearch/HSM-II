@@ -66,9 +66,13 @@ async function runChat(config) {
   };
   const onEvent = (event) => {
     if (event.type === "failure") {
-      console.error(`companyos: summary ${event.i * 2 ** event.l}+${2 ** event.l} failed, retrying: ${event.error.message}`);
+      const node = `${event.i * 2 ** event.l}+${2 ** event.l}`;
+      console.error(`companyos: summary ${node} failed (attempt ${event.attempt}/${event.attempts}): ${event.error.message}`);
+    } else if (event.type === "fallback") {
+      console.error(`companyos: summary ${event.i * 2 ** event.l}+${2 ** event.l} replaced by a cut of its input after repeated failures`);
     } else if (event.type === "waiting") {
-      console.error(`companyos: summarizing ${event.pending} line(s) of memory before answering…`);
+      const failing = event.failing ? ` (${event.failing} failing, retrying)` : "";
+      console.error(`companyos: summarizing ${event.pending} line(s) of memory before answering${failing}…`);
     }
   };
 
