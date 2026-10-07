@@ -123,6 +123,17 @@ fn refresh_tokens_carry_their_company_and_reject_tampering() {
 }
 
 #[test]
+fn agent_app_access_tokens_carry_their_own_prefix() {
+    let token = mint_agent_app_access_token();
+    assert!(token.starts_with(ACCESS_PREFIX), "{token}");
+    assert!(!token.starts_with("hsmp_"), "never shaped like a CLI token");
+    assert_eq!(token.len(), ACCESS_PREFIX.len() + 64);
+    assert!(token[ACCESS_PREFIX.len()..]
+        .bytes()
+        .all(|byte| byte.is_ascii_hexdigit()));
+}
+
+#[test]
 fn pkce_inputs_are_checked_for_shape() {
     let verifier = "v".repeat(43);
     assert!(valid_code_verifier(&verifier));

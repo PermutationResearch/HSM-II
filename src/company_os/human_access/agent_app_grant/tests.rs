@@ -286,6 +286,10 @@ async fn consented_agent_app_exchanges_code_introspects_for_its_resource_and_rot
     let access = tokens["access_token"].as_str().unwrap().to_string();
     let refresh = tokens["refresh_token"].as_str().unwrap().to_string();
     assert!(refresh.starts_with("hsmar_"));
+    assert!(
+        access.starts_with("hsmaa_"),
+        "agent-app access tokens are refusable by prefix"
+    );
 
     let active = introspect(&app, approver.company_id, &access, RESOURCE).await;
     assert_eq!(active["active"], true, "{active}");
@@ -311,6 +315,7 @@ async fn consented_agent_app_exchanges_code_introspects_for_its_resource_and_rot
     assert_eq!(status, StatusCode::OK, "refresh failed: {rotated}");
     let new_access = rotated["access_token"].as_str().unwrap().to_string();
     assert_ne!(new_access, access);
+    assert!(new_access.starts_with("hsmaa_"), "rotation keeps the prefix");
     assert_eq!(
         introspect(&app, approver.company_id, &access, RESOURCE).await["active"],
         false,

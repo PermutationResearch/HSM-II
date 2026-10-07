@@ -15,7 +15,7 @@ const TASK = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const TOKEN = "z".repeat(40);
 
 /** Run one CLI request; `taskOwner` answers the task-company lookup. */
-async function call(path, { method = "GET", company = A, body, taskOwner = A } = {}) {
+async function call(path, { method = "GET", company = A, body, taskOwner = A, token = TOKEN } = {}) {
   const originalFetch = globalThis.fetch;
   const upstream = [];
   globalThis.fetch = async (input, init) => {
@@ -28,7 +28,7 @@ async function call(path, { method = "GET", company = A, body, taskOwner = A } =
   };
   try {
     const url = new URL(`http://console.test/api/cli-proxy/${path}`);
-    const headers = { authorization: `Bearer ${TOKEN}` };
+    const headers = { authorization: `Bearer ${token}` };
     if (company) headers["x-hsm-principal-company-id"] = company;
     if (body) headers["content-type"] = "application/json";
     const response = await proxy(
@@ -40,6 +40,13 @@ async function call(path, { method = "GET", company = A, body, taskOwner = A } =
     globalThis.fetch = originalFetch;
   }
 }
+
+test("an outside agent's access token is refused before Company OS sees it", async () => {
+  const result = await call(`api/company/companies/${A}/memory`, { token: `hsmaa_${"a".repeat(64)}` });
+  assert.equal(result.status, 403, "agent-app tokens are issued for the MCP bridge only");
+  assert.equal(result.json.code, "agent_app_token_refused");
+  assert.deepEqual(result.upstream, []);
+});
 
 test("a CLI request that names no company is refused before Company OS sees it", async () => {
   const result = await call(`api/company/companies/${A}/memory`, { company: null });

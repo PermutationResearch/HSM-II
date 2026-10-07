@@ -6,6 +6,8 @@ import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 
 const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/+$/, "");
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
+/** Must match `ACCESS_PREFIX` in src/company_os/agent_app_auth.rs. */
+const AGENT_APP_ACCESS_PREFIX = "hsmaa_";
 
 /** Company-agnostic reads that carry no tenant data. */
 const UNSCOPED_READS = new Set(["health", "operator-vocabulary", "operator-utilities"]);
@@ -60,6 +62,14 @@ export async function proxy(req: NextRequest, context: { params: Promise<{ path?
   const authorization = req.headers.get("authorization") ?? "";
   const accessToken = authorization.match(/^Bearer ([A-Za-z0-9_-]{32,512})$/)?.[1];
   if (!accessToken) return Response.json({ error: "A Company OS CLI access token is required" }, { status: 401 });
+  // An outside agent's access token is issued for the MCP bridge only. Its
+  // prefix is part of the hashed secret, so it cannot be stripped to pass here.
+  if (accessToken.startsWith(AGENT_APP_ACCESS_PREFIX)) {
+    return Response.json(
+      { error: "Outside-agent tokens work only through the Company OS MCP server", code: "agent_app_token_refused" },
+      { status: 403 },
+    );
+  }
   const boundCompanyId = normalizeCompanyId(req.headers.get("x-hsm-principal-company-id"));
   if (!boundCompanyId) {
     return Response.json(
