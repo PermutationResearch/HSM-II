@@ -686,7 +686,7 @@ mod tests {
                 threshold("capacity", "company.concurrent_runs", Some(0.0)),
                 threshold("quality", "quality.mean_score.", None),
             ],
-            |key, _version| {
+            |_owner, key, _version| {
                 (key == "company.concurrent_runs").then(|| json!({"crossing":"exited","key":key}))
             },
         );
@@ -721,7 +721,7 @@ mod tests {
         let operator = comparison_operator(&lower_is_better.boundary_semantics).unwrap();
         assert_eq!(operator.crossing_label(Some(false), true), "crossed_down");
         assert_eq!(operator.crossing_label(Some(true), false), "crossed_up");
-        let registry = registry(&[lower_is_better], |_key, _version| None);
+        let registry = registry(&[lower_is_better], |_owner, _key, _version| None);
         let distance = registry["entries"][0]["currentDistance"]
             .as_f64()
             .expect("lower-is-better registry distance");

@@ -21,7 +21,7 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::super::agent_app_auth::{
-    normalize_scopes, resolve_client_metadata, valid_code_challenge, validate_client_id,
+    self, normalize_scopes, resolve_client_metadata, valid_code_challenge, validate_client_id,
     validate_https_or_loopback, CODE_TTL_MINUTES, GRANT_ENVELOPE_PURPOSE,
 };
 use super::{
@@ -288,7 +288,7 @@ pub(super) async fn issue_agent_app_grant(
     }
 
     let agent_name = format!("agent-app-{}", &Uuid::new_v4().simple().to_string()[..20]);
-    let access_token = mint_principal_token();
+    let access_token = agent_app_auth::mint_agent_app_access_token();
     let refresh_token = mint_principal_token();
     let issued = sqlx::query(
         "SELECT * FROM company_human_agent_app_session_issue($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",

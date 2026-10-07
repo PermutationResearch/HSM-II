@@ -1175,7 +1175,7 @@ mod tests {
         // separator would be judged as one long low-entropy run and survive
         // untouched regardless of which redactor is used.
         p.compacted_response = format!("{} {SECRET} {}", "y".repeat(300), "z".repeat(5_000));
-        let value = bounded_pair_for_patch(&p).unwrap();
+        let value = bounded_pair_for_patch(&p, "postgres").unwrap();
         assert_eq!(
             value["dropped_spans"].as_array().unwrap().len(),
             MAX_PERSISTED_SPANS,
