@@ -24,7 +24,7 @@ const sameRef = (stored, entry) => entry !== undefined && stored.digest === entr
 /** Why `peeked` cannot belong to `conversation`, or `undefined` when it can (adopting a legacy file's binding on the way). */
 async function mismatch(conversation, peeked, context) {
   if (peeked.unreadable) return "it is not a readable memory database";
-  if (peeked.projected === 0 && peeked.count === 0) return undefined; // nothing projected yet: nothing to mix
+  if (peeked.projected === 0 && peeked.count === 0) return undefined; // nothing projected from the conversation yet: nothing to mix (count excludes world messages)
   const tail = await entryAt(conversation, peeked.projected, context);
   if (!tail) return `its cursor (entry ${peeked.projected}) is not an entry of this conversation`;
   if (peeked.anchor) {

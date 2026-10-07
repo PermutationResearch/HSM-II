@@ -64,7 +64,12 @@ export function entryMessages(entry, cap) {
   return [];
 }
 
-export function createMemoryLink({ memory, harness, conversation, onError = (error) => console.error(`companyos memory: ${error.message}`) }) {
+/**
+ * `beforeView()` (optional) runs once per run, before that run's view is built and
+ * frozen: it may append messages to the log (the living-world sync). It must not
+ * throw; a failure that does escape is reported and the run continues without it.
+ */
+export function createMemoryLink({ memory, harness, conversation, beforeView, onError = (error) => console.error(`companyos memory: ${error.message}`) }) {
   let line = Promise.resolve();
 
   /** Project entries after the cursor, up to `upTo` (inclusive) when given. Serialized. */
@@ -140,6 +145,7 @@ export function createMemoryLink({ memory, harness, conversation, onError = (err
     let parts = memory.turn(start.entry);
     if (!parts) {
       // The view covers everything before the new message, and only summaries.
+      if (beforeView) { try { await beforeView(); } catch (error) { onError(error); } }
       await catchUp(context, start.entry - 1);
       await memory.settle(api.signal);
       parts = memory.freezeTurn(start.entry);

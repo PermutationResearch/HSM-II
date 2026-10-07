@@ -121,7 +121,7 @@ is the same idea as an OMP plugin.
   the same bytes. Pi Durable's own compaction is turned off.
 - **Tools.** `zoom(id, n)` opens line `id+n` into its two halves; `zoom(id, 1)` returns
   the message whole. `date(id)` gives its time.
-- **Commands.** `/memory` prints status; `/view` prints what the model sees.
+- **Commands.** `/memory` prints status; `/view` prints what the model sees; `/world` lists accepted living-world definitions.
 
 If memory cannot build a turn's context, the run is aborted and settles unanswered:
 Pi Durable would otherwise send the unmodified request with the raw transcript.
@@ -133,6 +133,43 @@ same way. The compressor sends historical text to the configured provider.
 
 Not ported: the spec's provider cache breakpoints inside the view (§8), subagents (§9),
 and HTML export (§10).
+
+## Living world
+
+Company OS keeps an append-only ledger of its living world (small checked
+function definitions people request, accept, call, repair and roll back; see
+`docs/company-os/LIVING_WORLD.md`). The sketch can copy that ledger, read-only,
+into the memory log as messages of kind `world`, so the agent remembers what the
+world holds and why and can `zoom` into it like any other message:
+
+```text
+world: accepted invoice-total v2 by alice
+world: invoice-total call failed: division by zero (args [10,0])
+```
+
+Off by default. To turn it on:
+
+```sh
+COMPANYOS_WORLD_SYNC=1 \
+HSM_COMPANY_ID=... HSM_PRINCIPAL_TOKEN=... HSM_COMPANY_API_BEARER_TOKEN=... \
+node main.mjs          # HSM_COMPANY_API_BASE defaults to http://127.0.0.1:3847
+```
+
+Before each run builds its view, the sketch fetches the 100 most recent events
+(`GET .../world/events`) and appends the new ones. Each event becomes at most one
+message, keyed by its event id; the key is stored in the same transaction as the
+message, so restarts and overlapping windows never duplicate it. An unreachable
+Company OS, an HTTP error or a bad answer prints one short warning per outage and
+the turn continues. Credentials come from the environment only and are never
+printed or stored. A memory file written before this feature upgrades in place
+(a new `keys` table; no existing table changes).
+
+`/world` lists the accepted definitions (`GET .../world`). It needs the same three
+credentials but not `COMPANYOS_WORLD_SYNC`. The sketch only ever issues these two
+GETs: there is no Company OS governance plane here, so it cannot request, propose,
+accept or call anything in the world. Postgres stays the authority; the log is a
+view. Events older than the window that arrived while the sketch was not running
+are not backfilled.
 
 ## Pi Durable primitives
 

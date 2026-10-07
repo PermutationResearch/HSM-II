@@ -70,7 +70,11 @@ export class Memory {
           l INTEGER NOT NULL, i INTEGER NOT NULL, text TEXT NOT NULL, size INTEGER NOT NULL,
           PRIMARY KEY (l, i));
         CREATE TABLE IF NOT EXISTS turns (entry INTEGER PRIMARY KEY, parts TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
+        CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        -- Idempotency keys of externally projected messages (kind "world"). Added after
+        -- the first release: IF NOT EXISTS upgrades an existing file in place; kind
+        -- is free text, so no existing table changes.
+        CREATE TABLE IF NOT EXISTS keys (key TEXT PRIMARY KEY, i INTEGER NOT NULL);`);
       return new Memory(db, { summarize, limits, onEvent, now });
     } catch (error) { db.close(); throw error; }
   }
@@ -149,10 +153,11 @@ export class Memory {
         const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(key);
         return row ? JSON.parse(row.value) : undefined;
       };
-      const last = db.prepare("SELECT kind, text, entry FROM messages ORDER BY i DESC LIMIT 1").get();
+      // Messages without an entry (kind "world") are not projected from the conversation.
+      const last = db.prepare("SELECT kind, text, entry FROM messages WHERE entry IS NOT NULL ORDER BY i DESC LIMIT 1").get();
       return {
         projected: Number(meta("projected") ?? 0), anchor: meta("anchor"), origin: meta("origin"),
-        count: db.prepare("SELECT COUNT(*) AS n FROM messages").get().n, last,
+        count: db.prepare("SELECT COUNT(*) AS n FROM messages WHERE entry IS NOT NULL").get().n, last,
       };
     } catch { return { unreadable: true }; }
     finally { db?.close(); }
@@ -166,18 +171,35 @@ export class Memory {
   built(l, i) { return this.levels[l]?.has(i) ?? false; }
   text(l, i) { return this.levels[l]?.get(i); }
 
-  /** Append messages and advance the projection cursor (and its binding) in one transaction. */
+  /** Whether a keyed message (`item.key`) was already appended. */
+  hasKey(key) {
+    return this.db.prepare("SELECT 1 FROM keys WHERE key = ?").get(key) !== undefined;
+  }
+
+  /**
+   * Append messages and advance the projection cursor (and its binding) in one transaction.
+   * An item with a `key` is appended at most once, ever: the key is claimed in the same
+   * transaction as the row, so a crash or a replay can neither lose nor double it.
+   * Returns the indexes of the messages actually appended.
+   */
   append(items, projected, binding) {
     if (this.closed) throw new Error("Memory is closed.");
     const insert = this.db.prepare("INSERT INTO messages (i, kind, text, size, date, entry) VALUES (?, ?, ?, ?, ?, ?)");
-    const rows = items.map((item, k) => ({
-      i: this.log.length + k, kind: item.kind, text: item.text,
-      size: byteLength(`${item.kind}: ${item.text}`),
-      date: (item.date ?? this.now()).toISOString(), entry: item.entry ?? null,
-    }));
+    const claim = this.db.prepare("INSERT OR IGNORE INTO keys (key, i) VALUES (?, ?)");
+    const rows = [];
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      for (const row of rows) insert.run(row.i, row.kind, row.text, row.size, row.date, row.entry);
+      for (const item of items) {
+        const i = this.log.length + rows.length;
+        if (item.key !== undefined && Number(claim.run(item.key, i).changes) === 0) continue;
+        const row = {
+          i, kind: item.kind, text: item.text,
+          size: byteLength(`${item.kind}: ${item.text}`),
+          date: (item.date ?? this.now()).toISOString(), entry: item.entry ?? null,
+        };
+        insert.run(row.i, row.kind, row.text, row.size, row.date, row.entry);
+        rows.push(row);
+      }
       if (projected !== undefined) {
         this.db.prepare("INSERT INTO meta (key, value) VALUES ('projected', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
           .run(String(projected));
