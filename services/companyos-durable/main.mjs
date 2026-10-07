@@ -85,7 +85,7 @@ async function runChat(config) {
   try {
     const link = createMemoryLink({ memory, harness, conversation: root });
     registry.install(link.extension); // before resume(): interrupted runs also start from the view
-    if (!(await harness.inspect(ctx)).tasks.length) await link.catchUp(ctx);
+    if (!(await harness.inspect(ctx)).tasks.length) await link.project(ctx);
 
     const memoryStatus = () => {
       const s = memory.status();
@@ -122,7 +122,7 @@ async function runChat(config) {
       const sub = await root.submit({ type: "input", content }, ctx);
       const settled = await sub.wait(ctx);
       // Start summarizing the answer now, so the next turn waits less.
-      if (settled.status === "done") await link.catchUp(ctx, settled.answer);
+      if (settled.status === "done") await link.project(ctx, settled.answer);
       // Allow the final watched event to arrive before printing.
       await new Promise((r) => setTimeout(r, 50));
       return settled;

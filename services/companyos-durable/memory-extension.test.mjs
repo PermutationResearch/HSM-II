@@ -45,7 +45,7 @@ async function openChat(t, { node = 64, gate, onError } = {}) {
     await link.catchUp(ctx, settled.answer);
     return settled;
   };
-  return { memory, requests, respond, ask, compressions, root };
+  return { memory, requests, respond, ask, compressions, root, link };
 }
 
 const texts = (message) => message.content.map(block => block.text);
@@ -145,4 +145,24 @@ test("user text, assistant text and tool-call arguments are capped like tool res
     assert.match(item.text, /\[… \d+ characters cut …\]/, `${item.kind} carries the truncation note`);
   }
   assert.ok(items[2].text.startsWith('write {"path":"a"'), "the tool name and the start of its arguments survive");
+});
+
+test("a projection failure after an answer is reported and does not reject; the next run still projects", async (t) => {
+  const errors = [];
+  const { memory, requests, respond, root, link } = await openChat(t, { onError: error => errors.push(error.message) });
+  respond(fauxAssistantMessage("first answer"));
+  const settled = await (await root.submit({ type: "input", content: "first question" }, ctx)).wait(ctx);
+  assert.equal(settled.status, "done");
+
+  const append = memory.append.bind(memory);
+  memory.append = () => { throw new Error("database is locked"); };
+  assert.equal(await link.project(ctx, settled.answer), false, "the failure is reported to the caller as a value");
+  assert.deepEqual(errors, ["database is locked"]);
+  await assert.rejects(link.catchUp(ctx, settled.answer), /database is locked/, "catchUp itself stays strict");
+
+  memory.append = append;
+  requests.length = 0;
+  respond(fauxAssistantMessage("second answer"));
+  assert.equal((await (await root.submit({ type: "input", content: "second question" }, ctx)).wait(ctx)).status, "done");
+  assert.match(texts(requests[0][1])[0], /user: first question\n1\+1\|talk: first answer/, "the failed projection was retried before the next run");
 });
