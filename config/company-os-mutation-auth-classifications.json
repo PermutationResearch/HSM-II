@@ -82,6 +82,54 @@
     },
     {
       "method": "POST",
+      "path": "/api/company/agent-app-auth/client-metadata",
+      "handler": "client_metadata",
+      "classification": "specialized_auth",
+      "reason": "Consent preview for outside-agent OAuth. It runs before any principal or company is selected and writes nothing to the database: it fetches the client's Client ID Metadata Document through the reviewed SSRF-pinned public client (vetted public address, no redirects, 64 KiB, 5 s) and checks the redirect URI by exact match. It returns only the client's self-declared name and redirect host; authority is granted later by the separately device-signed human-access/agent-app-grants route, which re-fetches the document itself.",
+      "evidence": [
+        "resolve_client_metadata(&body.client_id)",
+        "metadata.allows_redirect(&body.redirect_uri)",
+        "\"loopback_redirect\": is_loopback_redirect(&body.redirect_uri)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/agent-app-auth/token",
+      "handler": "token",
+      "classification": "specialized_auth",
+      "reason": "The outside-agent OAuth token endpoint authenticates the grant itself, not a principal header. An authorization code is single use, bound to the client_id, redirect URI, resource and PKCE S256 challenge recorded at device-signed consent, and a replayed code revokes the session it minted through a SECURITY DEFINER routine that acts only on that redeemed exchange. A refresh token is verified through the refresh-purpose verifier in a tenant transaction, must belong to an active agent-app worker of the same client, and is rotated through the same dedicated lifecycle routines as CLI sessions after the previous access tokens are revoked.",
+      "evidence": [
+        "validate_client_id(&body.client_id).is_err()",
+        "\"authorization_code\" => exchange_code(pool, &body).await",
+        "\"refresh_token\" => rotate_refresh(pool, &body).await"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/agent-app-auth/revoke",
+      "handler": "revoke",
+      "classification": "specialized_auth",
+      "reason": "RFC 7009 revocation for outside-agent sessions. Only a refresh-purpose credential of an active agent-app worker for the presenting client can act, verified in the handler's tenant transaction; it revokes that one session's tokens (refresh last) through the dedicated refresh-authenticated routine and retires the worker. Unknown tokens get the RFC's 200 without any write.",
+      "evidence": [
+        "decode_refresh_token(&body.token)",
+        "session.client_id == body.client_id",
+        "end_session_tx(&mut tx, company_id, &session, refresh_id, raw)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/agent-app-auth/introspect",
+      "handler": "introspect",
+      "classification": "specialized_auth",
+      "reason": "Read-only token check for the remote MCP bridge, behind the Company API transport bearer. It authenticates the presented access token through company_authenticate_principal_token (which excludes refresh-purpose credentials) in a tenant transaction and answers active only for a live agent-app worker whose recorded resource equals the bridge's resource, with its live delegated scopes. It changes no state.",
+      "evidence": [
+        "company_authenticate_principal_token($1,$2,FALSE)",
+        "agent.adapter_type='agent-app'",
+        "body.resource.as_str()"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/company/cli-auth/session",
       "handler": "status",
       "classification": "specialized_auth",
@@ -163,6 +211,19 @@
         "verify_device_request_tx(",
         "FOR UPDATE OF device_authorization,membership,identity",
         "membership_inactive"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/agent-app-grants",
+      "handler": "issue_agent_app_grant",
+      "classification": "specialized_auth",
+      "reason": "Approving an outside agent (agent app) is authorised by the human's enrolled device exactly like a CLI grant: the handler verifies the device-signed request whose proof binds the client_id, redirect URI, resource, normalized scopes and PKCE challenge (verify_device_request_tx), locks the active device authorization, membership and identity FOR UPDATE, refuses inactive memberships and non-owner/admin roles, and re-fetches the client's metadata document server-side before company_human_agent_app_session_issue creates the isolated agent-app worker for only the approved subset of the seven human-delegable scopes. There is no principal token for the generic resolver to find.",
+      "evidence": [
+        "verify_device_request_tx(",
+        "FOR UPDATE OF device_authorization,membership,identity",
+        "membership_inactive",
+        "company_human_agent_app_session_issue($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)"
       ]
     },
     {

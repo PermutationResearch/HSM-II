@@ -27,6 +27,7 @@ use super::work_package_governance::{
 };
 use super::{bad_request, db_err, no_db, not_found, verify_company};
 
+mod agent_app_grant;
 mod outbox_worker;
 
 const DEVICE_ID_HEADER: &str = "x-hsm-device-id";
@@ -167,6 +168,10 @@ pub(super) fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/human-access/cli-grants",
             post(issue_cli_grant),
+        )
+        .route(
+            "/api/company/companies/:company_id/human-access/agent-app-grants",
+            post(agent_app_grant::issue_agent_app_grant),
         )
         .route(
             "/api/company/companies/:company_id/human-access/proxy-refusals",

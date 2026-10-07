@@ -51,6 +51,7 @@ pub mod capability_home;
 mod capability_integrity;
 pub(crate) mod ccir_registry;
 pub(crate) mod claim_preparation;
+mod agent_app_auth;
 mod cli_auth;
 mod customer_agent_access;
 pub mod code_mode_driver;

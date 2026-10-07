@@ -1522,6 +1522,9 @@ const guardBypassed = (path) =>
   // their own handler transaction from a keychain-held rotating token, so they never open a
   // guard transaction to hold.
   || path.startsWith('/api/company/cli-auth/')
+  // Outside-agent OAuth authenticates PKCE-bound single-use codes and rotating refresh tokens
+  // of an isolated `agent-app-*` principal inside its own handler transaction.
+  || path.startsWith('/api/company/agent-app-auth/')
   // Human-access routes authenticate a server-held device key inside their own
   // handler transaction (owner-only routes additionally verify a live company
   // principal there), so they never open a guard transaction to hold.
@@ -1550,6 +1553,7 @@ const EXPECTED_BYPASS_LITERALS = [
   '/api/company/onboarding/draft', '/api/company/passports', '/api/company/passports/', '/evidence',
   '/api/company/task-handoffs/actions/verify', '/api/company/telemetry/v1/ingest',
   '/api/company/cli-auth/',
+  '/api/company/agent-app-auth/',
   '/api/company/human-access/', '/human-access/',
   '/api/company/companies/', '/customer-agent/',
   '/api/company/webhooks/triggers/',

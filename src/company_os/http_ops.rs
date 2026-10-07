@@ -722,6 +722,12 @@ fn specialized_or_bootstrap_mutation(path: &str) -> bool {
         // They remain behind the transport bearer and cannot accept browser
         // cookies, root authority, or an arbitrary company principal.
         || path.starts_with("/api/company/cli-auth/")
+        // Outside-agent OAuth (`agent_app_auth`): the token endpoint is
+        // authenticated by PKCE-bound single-use codes and rotating refresh
+        // tokens of an isolated `agent-app-*` principal, introspection and
+        // client-metadata are read-only, and revoke ends only the presented
+        // session. Same lane and transport-bearer boundary as `/cli-auth/`.
+        || path.starts_with("/api/company/agent-app-auth/")
         // Human-access routes authenticate a server-held device key inside the
         // handler; owner-only invitation/decision routes additionally verify a
         // live company principal there. Principal exchange cannot present the
@@ -1049,6 +1055,8 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/tool-call-approvals", SCOPE_TOOLS),
     MutationScopeRule::contains("/external-effect-approvals", SCOPE_TOOLS),
     MutationScopeRule::contains("/cli-auth/", SCOPE_POLICY),
+    // Outside-agent OAuth mints and rotates principal tokens like `/cli-auth/`.
+    MutationScopeRule::contains("/agent-app-auth/", SCOPE_POLICY),
     // Human-access routes are a specialised identity lane like `/cli-auth/`:
     // the handler authenticates a server-held device key (and mints principal
     // tokens) in its own transaction and never opens the central guard, so the

@@ -84,6 +84,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(canonical_promotion::router())
         .merge(capability_home::router())
         .merge(cli_auth::router())
+        .merge(agent_app_auth::router())
         .merge(human_access::router())
         .merge(customer_agent_access::router())
         .merge(tool_catalog::router())
