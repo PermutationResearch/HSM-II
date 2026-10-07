@@ -3193,8 +3193,11 @@ impl Tool for CompanyDelegateSubagentTool {
          means the tree budget or depth cap is exhausted — do not retry with a new wording. \
          `parent_run_id` defaults to the current task's running run. Set `dispatch: false` to \
          prepare the child without executing it. Retrying the same role+directive is idempotent. \
-         Set `wait_for_completion: true` to wait for the child run to finish and return its summary; \
-         the bounded wait defaults to 300 seconds and may be set with `wait_timeout_s`. \
+         Set `wait_for_completion: true` to wait for the child run to finish and return its summary \
+         plus a `log_reference` with the exact captured event high-water mark; use \
+         `company_os_list_run_events` with that `run_id`, `after_seq`, and `through_seq` to inspect \
+         the supporting child events. The bounded wait defaults to 300 seconds and may be set with \
+         `wait_timeout_s`. \
          Dispatched children receive a deterministic, digest-verified copy-on-write workspace \
          and a signed grant narrowed to that one isolated root; missing managed parent workspace \
          evidence fails closed before provider or tool execution. \
@@ -3543,6 +3546,80 @@ impl Tool for CompanyDelegateSubagentTool {
                         .map(str::trim)
                         .filter(|value| !value.is_empty())
                         .unwrap_or(&role);
+                    // Capture the child's append-only ledger boundary after
+                    // completion. limit=0 returns only run/high-water metadata,
+                    // so provider output is neither copied into this parent
+                    // call nor exposed to the orchestration context.
+                    let history_url = format!(
+                        "{base}/api/company/companies/{company_id}/agent-runs/{run_id}/execution-events?limit=0"
+                    );
+                    let history_response = match apply_company_bearer(self.client.get(&history_url))
+                        .send()
+                        .await
+                    {
+                        Ok(response) => response,
+                        Err(error) => {
+                            return ToolOutput::error(format!(
+                                "company_delegate_subagent: child run {run_id} completed, but its log boundary lookup failed: {error}"
+                            ))
+                            .with_metadata(json!({
+                                "child_run_id": run_id,
+                                "summary": summary,
+                                "completed": true,
+                                "log_reference_available": false,
+                            }));
+                        }
+                    };
+                    let history_status = history_response.status();
+                    let history_body = match response_text_limited(
+                        history_response,
+                        MAX_COMPANY_PROVIDER_BODY_BYTES,
+                    )
+                    .await
+                    {
+                        Ok(body) if history_status.is_success() => body,
+                        Ok(body) => {
+                            return ToolOutput::error(format!(
+                                "company_delegate_subagent: child run {run_id} completed, but its log boundary returned HTTP {}: {}",
+                                history_status.as_u16(),
+                                body.chars().take(600).collect::<String>()
+                            ))
+                            .with_metadata(json!({
+                                "child_run_id": run_id,
+                                "summary": summary,
+                                "completed": true,
+                                "log_reference_available": false,
+                            }));
+                        }
+                        Err(error) => {
+                            return ToolOutput::error(format!(
+                                "company_delegate_subagent: child run {run_id} log boundary body failed: {error}"
+                            ));
+                        }
+                    };
+                    let history_snapshot: Value = match serde_json::from_str(&history_body) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            return ToolOutput::error(format!(
+                                "company_delegate_subagent: child run {run_id} returned invalid log boundary JSON: {error}"
+                            ));
+                        }
+                    };
+                    let Some(high_water_seq) = history_snapshot
+                        .get("high_water_seq")
+                        .and_then(Value::as_i64)
+                        .filter(|value| *value >= 0)
+                    else {
+                        return ToolOutput::error(format!(
+                            "company_delegate_subagent: child run {run_id} completed, but its log boundary is unavailable"
+                        ))
+                        .with_metadata(json!({
+                            "child_run_id": run_id,
+                            "summary": summary,
+                            "completed": true,
+                            "log_reference_available": false,
+                        }));
+                    };
                     // Keep the receipt machine-readable. company_tools_batch
                     // projects a nested tool's result string, so prose here
                     // would force the orchestrator to reconstruct IDs and the
@@ -3556,6 +3633,14 @@ impl Tool for CompanyDelegateSubagentTool {
                         "task_id": child_task_id,
                         "run_id": run_id,
                         "summary": summary,
+                        "log_reference": {
+                            "schema": "hsm.company_os.run_log_reference.v1",
+                            "company_id": company_id,
+                            "run_id": run_id,
+                            "source": "run_execution_events",
+                            "after_seq": 0,
+                            "through_seq": high_water_seq,
+                        },
                     });
                     return ToolOutput::success(
                         serde_json::to_string(&receipt).unwrap_or_else(|_| "{}".to_string()),
