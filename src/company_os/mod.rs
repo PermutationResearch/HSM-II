@@ -152,6 +152,7 @@ pub(crate) mod decision_evidence;
 mod decision_outcomes_http;
 pub mod desktop_control;
 pub mod detached_work;
+mod dev_session_leases;
 mod diagnostics_store;
 pub mod dialogue_api;
 pub mod dialogue_continuation;

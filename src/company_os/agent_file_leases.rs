@@ -627,6 +627,37 @@ pub async fn release(pool: &PgPool, company_id: Uuid, fence: &str) -> Result<()>
     Ok(())
 }
 
+/// Releases every active lease `agent_id` holds in the company, in one
+/// transaction, receipting each like [`release`]. Scoped to the holder's own
+/// rows, so it cannot touch another agent's lease. Returns how many it
+/// released (0 when the holder had none, which is not an error).
+pub async fn release_agent(pool: &PgPool, company_id: Uuid, agent_id: &str) -> Result<usize> {
+    let mut tx = pool.begin().await?;
+    let released: Vec<(Uuid, String)> = sqlx::query_as(
+        "UPDATE company_os_agent_file_leases SET released_at = now()
+         WHERE company_id = $1 AND agent_id = $2 AND released_at IS NULL
+         RETURNING id, path",
+    )
+    .bind(company_id)
+    .bind(agent_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (id, path) in &released {
+        receipt(
+            &mut tx,
+            company_id,
+            Some(*id),
+            path,
+            agent_id,
+            "release",
+            json!({ "reason": "holder released all" }),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(released.len())
+}
+
 /// The caller's active, unexpired lease on `path`, if any.
 pub async fn active_lease(
     pool: &PgPool,

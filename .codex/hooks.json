@@ -28,7 +28,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ./.codex/hooks/company_os_governance_hook.py post"
+            "command": "python3 ./.codex/hooks/company_os_governance_hook.py post --harness codex"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./.codex/hooks/company_os_governance_hook.py session-end --harness codex"
           }
         ]
       }

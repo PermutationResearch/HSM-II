@@ -38,7 +38,9 @@ const WORKSPACE_MUTATION_LEASE_TTL_SECONDS: i64 = 15 * 60;
 const WORKSPACE_MUTATION_SUBJECT: &str = "workspace_path";
 type WorkspaceApiError = (StatusCode, Json<Value>);
 
-async fn authorize_workspace_mutation_tx(
+/// Principal + `SCOPE_WORKSPACE_FILES` governance check shared by workspace
+/// mutations and dev-session leases (`dev_session_leases`).
+pub(super) async fn authorize_workspace_mutation_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     headers: &HeaderMap,
