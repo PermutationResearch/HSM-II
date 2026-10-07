@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  AREA_COLORS,
+  areaPalette,
   buildCodeTree,
+  LOOSE_FILE_COLOR,
+  OTHER_AREA_COLOR,
   churnColor,
   churnRatio,
   CHURN_STOPS,
@@ -108,4 +112,57 @@ test("churn scale runs from the coldest to the hottest stop", () => {
   assert.equal(churnColor(0), CHURN_STOPS[0]);
   assert.equal(churnColor(1), CHURN_STOPS[CHURN_STOPS.length - 1]);
   assert.match(churnColor(0.5), /^#[0-9a-f]{6}$/);
+});
+
+function areaFiles(count) {
+  const files = Array.from({ length: count }, (_, index) => ({
+    path: `area${String(index).padStart(2, "0")}/file.ts`,
+    lines: 1000 - index,
+    test: false,
+    edits: 0,
+  }));
+  files.push({ path: "loose.ts", lines: 5, test: false, edits: 0 });
+  return files;
+}
+
+test("areaPalette gives each area its own color and lists areas only, not loose files", () => {
+  const tree = buildCodeTree(areaFiles(3), "", { includeTests: true });
+  const palette = areaPalette(tree.children);
+  assert.deepEqual(
+    palette.legend.map((entry) => entry.name),
+    ["area00", "area01", "area02"],
+    "the root-level file is not an area",
+  );
+  assert.equal(new Set(palette.legend.map((entry) => entry.color)).size, 3);
+  assert.equal(palette.colors.has("loose.ts"), false);
+  assert.notEqual(LOOSE_FILE_COLOR, OTHER_AREA_COLOR);
+});
+
+test("areaPalette groups areas beyond the palette as one neutral Other entry", () => {
+  const count = AREA_COLORS.length + 5;
+  const tree = buildCodeTree(areaFiles(count), "", { includeTests: true });
+  const palette = areaPalette(tree.children);
+
+  const named = palette.legend.slice(0, -1);
+  assert.equal(named.length, AREA_COLORS.length);
+  assert.deepEqual(palette.legend.at(-1), { name: "Other", color: OTHER_AREA_COLOR });
+  assert.equal(
+    new Set(palette.legend.map((entry) => entry.color)).size,
+    palette.legend.length,
+    "every legend entry has a color no other entry shares",
+  );
+  assert.equal(AREA_COLORS.includes(OTHER_AREA_COLOR), false, "Other must not reuse a palette color");
+
+  const overflowAreas = tree.children.slice(AREA_COLORS.length).filter((child) => child.file === null);
+  assert.equal(overflowAreas.length, 5);
+  for (const area of overflowAreas) assert.equal(palette.colors.get(area.path), OTHER_AREA_COLOR, area.path);
+  const first = tree.children.find((child) => child.file === null);
+  assert.equal(palette.colors.get(first.path), AREA_COLORS[0]);
+});
+
+test("areaPalette has no Other entry when every area fits the palette", () => {
+  const tree = buildCodeTree(areaFiles(AREA_COLORS.length), "", { includeTests: true });
+  const palette = areaPalette(tree.children);
+  assert.equal(palette.legend.some((entry) => entry.name === "Other"), false);
+  assert.equal(palette.legend.length, AREA_COLORS.length);
 });

@@ -3,17 +3,30 @@
 import { useQuery } from "@tanstack/react-query";
 import * as d3 from "d3";
 import { RefreshCw } from "lucide-react";
-import { useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type RefObject,
+} from "react";
 
 import {
-  AREA_COLORS,
+  areaPalette,
   buildCodeTree,
   CHURN_STOPS,
   churnColor,
   churnRatio,
   hottestFiles,
   isKnownScope,
+  LOOSE_FILE_COLOR,
   maxEdits,
+  OTHER_AREA_COLOR,
   parentScope,
   parseCodeMapDocument,
   prefersDarkText,
@@ -33,7 +46,7 @@ const HOT_LIMIT = 8;
 const HEADER_PX = 16;
 
 type ColorBy = "churn" | "area";
-type Hover = { file: CodeMapFile; x: number; y: number };
+type Point = { x: number; y: number };
 type LaidOut = d3.HierarchyRectangularNode<CodeMapNode>;
 
 const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 2 });
@@ -89,6 +102,139 @@ function layoutTree(tree: CodeMapNode, width: number, height: number): LaidOut[]
   return laidOut.descendants().slice(1);
 }
 
+/** Fill of every drawn node, computed once per layout and color mode. */
+function computeFills(
+  nodes: readonly LaidOut[],
+  colorBy: ColorBy,
+  globalMax: number,
+  areaColors: ReadonlyMap<string, string>,
+): Map<string, string> {
+  const fills = new Map<string, string>();
+  for (const node of nodes) {
+    if (!node.data.file) continue;
+    if (colorBy === "churn") {
+      fills.set(node.data.path, churnColor(churnRatio(node.data.edits, globalMax)));
+      continue;
+    }
+    let area: LaidOut = node;
+    while (area.depth > 1 && area.parent) area = area.parent;
+    fills.set(node.data.path, area.data.file ? LOOSE_FILE_COLOR : (areaColors.get(area.data.path) ?? OTHER_AREA_COLOR));
+  }
+  return fills;
+}
+
+/**
+ * The treemap boxes. Memoized on its props, none of which change while the
+ * pointer moves, so a mousemove never reconciles these thousands of elements.
+ */
+const TreemapNodes = memo(function TreemapNodes({
+  nodes,
+  fills,
+  scope,
+  onZoom,
+  onHoverFile,
+}: {
+  nodes: readonly LaidOut[];
+  fills: ReadonlyMap<string, string>;
+  scope: string;
+  onZoom: (path: string) => void;
+  onHoverFile: (file: CodeMapFile) => void;
+}) {
+  return (
+    <>
+      {nodes.map((node) => {
+        const w = node.x1 - node.x0;
+        const h = node.y1 - node.y0;
+        if (w < 1 || h < 1) return null;
+        const file = node.data.file;
+        if (!file) {
+          if (node.depth !== 1) return null;
+          return (
+            <g key={node.data.path} onClick={() => onZoom(node.data.path)} className="cursor-zoom-in">
+              <rect x={node.x0} y={node.y0} width={w} height={h} className="fill-muted" />
+              {w > 28 ? (
+                <svg x={node.x0} y={node.y0} width={w} height={HEADER_PX} overflow="hidden">
+                  <text x={3} y={12} fontSize={11} className="fill-muted-foreground font-mono">
+                    {node.data.name}/
+                  </text>
+                </svg>
+              ) : null}
+            </g>
+          );
+        }
+        const fill = fills.get(file.path) ?? OTHER_AREA_COLOR;
+        const zoomTarget = zoomTargetFor(scope, file.path);
+        const textFill = prefersDarkText(fill) ? "#111827" : "#f8fafc";
+        return (
+          <g
+            key={file.path}
+            onMouseMove={() => onHoverFile(file)}
+            onClick={() => zoomTarget && onZoom(zoomTarget)}
+            className={zoomTarget ? "cursor-zoom-in" : undefined}
+          >
+            <rect x={node.x0} y={node.y0} width={w} height={h} fill={fill} />
+            {w > 56 && h > 28 ? (
+              <svg x={node.x0} y={node.y0} width={w} height={h} overflow="hidden" pointerEvents="none">
+                <text x={4} y={13} fontSize={11} fill={textFill}>
+                  {node.data.name}
+                </text>
+                <text x={4} y={26} fontSize={10} fill={textFill} opacity={0.7}>
+                  {grouped.format(file.lines)} lines
+                </text>
+              </svg>
+            ) : null}
+          </g>
+        );
+      })}
+    </>
+  );
+});
+
+/**
+ * Tooltip for the hovered file. Its position follows the pointer through a
+ * ref the parent writes to directly, so pointer movement re-renders nothing.
+ */
+function HoverTooltip({
+  file,
+  days,
+  pointer,
+  width,
+  height,
+  elementRef,
+}: {
+  file: CodeMapFile;
+  days: number;
+  pointer: { readonly current: Point };
+  width: number;
+  height: number;
+  elementRef: RefObject<HTMLDivElement>;
+}) {
+  useLayoutEffect(() => placeTooltip(elementRef.current, pointer.current, width, height), [file, pointer, width, height, elementRef]);
+  const cut = file.path.lastIndexOf("/") + 1;
+  return (
+    <div
+      ref={elementRef}
+      role="tooltip"
+      className="pointer-events-none absolute z-10 max-w-[22rem] rounded-md border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md"
+    >
+      <p className="break-all font-mono">
+        <span className="text-muted-foreground">{file.path.slice(0, cut)}</span>
+        {file.path.slice(cut)}
+      </p>
+      <p className="mt-1">
+        {grouped.format(file.lines)} lines · <span className="font-semibold">{file.edits}</span>{" "}
+        {file.edits === 1 ? "edit" : "edits"} in {days}d{file.test ? " · test" : ""}
+      </p>
+    </div>
+  );
+}
+
+function placeTooltip(element: HTMLDivElement | null, point: Point, width: number, height: number) {
+  if (!element) return;
+  element.style.left = `${Math.min(point.x + 14, Math.max(0, width - 300))}px`;
+  element.style.top = `${point.y + 18 > height - 56 ? point.y - 56 : point.y + 18}px`;
+}
+
 function Stat({ value, label }: { value: string; label: string }) {
   return (
     <div className="min-w-0">
@@ -119,7 +265,9 @@ export function CodeMapPanel() {
   const [scope, setScope] = useState("");
   const [colorBy, setColorBy] = useState<ColorBy>("churn");
   const [includeTests, setIncludeTests] = useState(true);
-  const [hover, setHover] = useState<Hover | null>(null);
+  const [hover, setHover] = useState<CodeMapFile | null>(null);
+  const pointer = useRef<Point>({ x: 0, y: 0 });
+  const tooltipRef = useRef<HTMLDivElement>(null);
   const [mapRef, mapElement, width] = useElementWidth();
   const height = Math.round(Math.min(620, Math.max(360, width * 0.62)));
 
@@ -127,7 +275,15 @@ export function CodeMapPanel() {
   const globalMax = useMemo(() => maxEdits(files), [files]);
   const tree = useMemo(() => buildCodeTree(files, scope, { includeTests }), [files, scope, includeTests]);
   const nodes = useMemo(() => layoutTree(tree, width, height), [tree, width, height]);
-  const areaIndex = useMemo(() => new Map(tree.children.map((child, index) => [child.name, index])), [tree]);
+  const palette = useMemo(() => areaPalette(tree.children), [tree]);
+  const fills = useMemo(
+    () => computeFills(nodes, colorBy, globalMax, palette.colors),
+    [nodes, colorBy, globalMax, palette],
+  );
+  const hoveredNode = useMemo(
+    () => (hover ? (nodes.find((node) => node.data.file?.path === hover.path) ?? null) : null),
+    [nodes, hover],
+  );
   const totals = useMemo(() => scopeTotals(files, scope), [files, scope]);
   const hottest = useMemo(
     () => hottestFiles(files, scope, { includeTests, limit: HOT_LIMIT }),
@@ -139,6 +295,8 @@ export function CodeMapPanel() {
   }, [data, scope]);
 
   useEffect(() => setHover(null), [scope, includeTests]);
+
+  const hoverFile = useCallback((file: CodeMapFile) => setHover(file), []);
 
   if (isLoading) {
     return <p className="py-5 text-sm text-muted-foreground">Measuring source files and recent commits…</p>;
@@ -160,16 +318,11 @@ export function CodeMapPanel() {
   const scopePrefix = scope === "" ? "" : `${scope}/`;
   const hotMax = hottest[0]?.edits ?? 0;
 
-  function fillFor(node: LaidOut): string {
-    if (colorBy === "churn") return churnColor(churnRatio(node.data.edits, globalMax));
-    const area = node.ancestors().find((ancestor) => ancestor.depth === 1) ?? node;
-    return AREA_COLORS[(areaIndex.get(area.data.name) ?? 0) % AREA_COLORS.length];
-  }
-
-  function trackHover(event: MouseEvent, file: CodeMapFile) {
+  function trackPointer(event: MouseEvent) {
     const bounds = mapElement?.getBoundingClientRect();
     if (!bounds) return;
-    setHover({ file, x: event.clientX - bounds.left, y: event.clientY - bounds.top });
+    pointer.current = { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+    placeTooltip(tooltipRef.current, pointer.current, width, height);
   }
 
   function zoomOut(event?: MouseEvent) {
@@ -251,6 +404,7 @@ export function CodeMapPanel() {
           tabIndex={0}
           onKeyDown={onMapKey}
           onContextMenu={scope === "" ? undefined : zoomOut}
+          onMouseMove={trackPointer}
           onMouseLeave={() => setHover(null)}
           className="relative overflow-hidden rounded-sm bg-muted/40 outline-none focus-visible:ring-1 focus-visible:ring-ring"
           style={{ height }}
@@ -266,78 +420,30 @@ export function CodeMapPanel() {
               role="img"
               aria-label={`Treemap of ${scope || repoName}: box size is lines of code, color is ${colorBy === "churn" ? `edits in the last ${data.days} days` : "top-level area"}.`}
             >
-              {nodes.map((node) => {
-                const w = node.x1 - node.x0;
-                const h = node.y1 - node.y0;
-                if (w < 1 || h < 1) return null;
-                const file = node.data.file;
-                if (!file) {
-                  if (node.depth !== 1) return null;
-                  return (
-                    <g key={node.data.path} onClick={() => setScope(node.data.path)} className="cursor-zoom-in">
-                      <rect x={node.x0} y={node.y0} width={w} height={h} className="fill-muted" />
-                      {w > 28 ? (
-                        <svg x={node.x0} y={node.y0} width={w} height={HEADER_PX} overflow="hidden">
-                          <text x={3} y={12} fontSize={11} className="fill-muted-foreground font-mono">
-                            {node.data.name}/
-                          </text>
-                        </svg>
-                      ) : null}
-                    </g>
-                  );
-                }
-                const fill = fillFor(node);
-                const zoomTarget = zoomTargetFor(scope, file.path);
-                const textFill = prefersDarkText(fill) ? "#111827" : "#f8fafc";
-                return (
-                  <g
-                    key={file.path}
-                    onMouseMove={(event) => trackHover(event, file)}
-                    onClick={() => zoomTarget && setScope(zoomTarget)}
-                    className={zoomTarget ? "cursor-zoom-in" : undefined}
-                  >
-                    <rect
-                      x={node.x0}
-                      y={node.y0}
-                      width={w}
-                      height={h}
-                      fill={fill}
-                      stroke={hover?.file.path === file.path ? "#f8fafc" : "none"}
-                      strokeWidth={1.5}
-                    />
-                    {w > 56 && h > 28 ? (
-                      <svg x={node.x0} y={node.y0} width={w} height={h} overflow="hidden" pointerEvents="none">
-                        <text x={4} y={13} fontSize={11} fill={textFill}>
-                          {node.data.name}
-                        </text>
-                        <text x={4} y={26} fontSize={10} fill={textFill} opacity={0.7}>
-                          {grouped.format(file.lines)} lines
-                        </text>
-                      </svg>
-                    ) : null}
-                  </g>
-                );
-              })}
+              <TreemapNodes nodes={nodes} fills={fills} scope={scope} onZoom={setScope} onHoverFile={hoverFile} />
+              {hoveredNode ? (
+                <rect
+                  x={hoveredNode.x0}
+                  y={hoveredNode.y0}
+                  width={hoveredNode.x1 - hoveredNode.x0}
+                  height={hoveredNode.y1 - hoveredNode.y0}
+                  fill="none"
+                  stroke="#f8fafc"
+                  strokeWidth={1.5}
+                  pointerEvents="none"
+                />
+              ) : null}
             </svg>
           )}
           {hover ? (
-            <div
-              role="tooltip"
-              className="pointer-events-none absolute z-10 max-w-[22rem] rounded-md border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md"
-              style={{
-                left: Math.min(hover.x + 14, Math.max(0, width - 300)),
-                top: hover.y + 18 > height - 56 ? hover.y - 56 : hover.y + 18,
-              }}
-            >
-              <p className="break-all font-mono">
-                <span className="text-muted-foreground">{hover.file.path.slice(0, hover.file.path.lastIndexOf("/") + 1)}</span>
-                {hover.file.path.slice(hover.file.path.lastIndexOf("/") + 1)}
-              </p>
-              <p className="mt-1">
-                {grouped.format(hover.file.lines)} lines · <span className="font-semibold">{hover.file.edits}</span>{" "}
-                {hover.file.edits === 1 ? "edit" : "edits"} in {data.days}d{hover.file.test ? " · test" : ""}
-              </p>
-            </div>
+            <HoverTooltip
+              file={hover}
+              days={data.days}
+              pointer={pointer}
+              width={width}
+              height={height}
+              elementRef={tooltipRef}
+            />
           ) : null}
         </div>
 
@@ -356,10 +462,10 @@ export function CodeMapPanel() {
             </div>
           ) : (
             <ul className="flex flex-wrap gap-x-3 gap-y-1">
-              {tree.children.slice(0, AREA_COLORS.length).map((child, index) => (
-                <li key={child.path} className="flex items-center gap-1">
-                  <span aria-hidden="true" className="size-2 rounded-sm" style={{ background: AREA_COLORS[index] }} />
-                  <span className="font-mono">{child.name}</span>
+              {palette.legend.map((entry) => (
+                <li key={entry.name} className="flex items-center gap-1">
+                  <span aria-hidden="true" className="size-2 rounded-sm" style={{ background: entry.color }} />
+                  <span className="font-mono">{entry.name}</span>
                 </li>
               ))}
             </ul>
