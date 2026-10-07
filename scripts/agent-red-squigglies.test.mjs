@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 
 const REPO = resolve(import.meta.dirname, "..");
 const SCRIPT = resolve(REPO, "scripts/agent-red-squigglies.sh");
@@ -309,6 +309,41 @@ test("duplicate migration version squiggles even when migrations/ is not in the 
     "20261001100000__trigger_delivery_state.sql",
   ]);
   assert.match(output, /duplicate migration version 20261001100000/);
+});
+
+function runBeadCitationCheck(noteText, citeBody, strict = false) {
+  const dir = mkdtempSync(resolve(tmpdir(), "agent-red-squigglies-cite-"));
+  const note = resolve(dir, "lessons.md");
+  const fake = resolve(dir, "bead-cite");
+  writeFileSync(note, noteText);
+  writeFileSync(fake, `#!/usr/bin/env bash\n${citeBody}\n`);
+  chmodSync(fake, 0o700);
+  try {
+    return spawnSync("bash", [SCRIPT, ...(strict ? ["--strict"] : [])], {
+      cwd: REPO,
+      encoding: "utf8",
+      env: { ...process.env, AGENT_RED_SQUIGGLES_CHANGED_FILES: note, HSM_RED_SQUIGGLES_BEAD_CITE: fake },
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("a stale Bead citation in a changed note is a warning, and fails only under --strict", () => {
+  const stale = 'echo "lessons.md:3: stale bead:hsm-x@0123456789ab — now bead:hsm-x@ba9876543210 (open)"; exit 1';
+  const note = "- **Source bead:** bead:hsm-x@0123456789ab\n";
+
+  const relaxed = runBeadCitationCheck(note, stale);
+  assert.equal(relaxed.status, 0, relaxed.stderr);
+  assert.match(relaxed.stdout, /Cited Bead changed since the citation.*stale bead:hsm-x@0123456789ab/);
+
+  const strict = runBeadCitationCheck(note, stale, true);
+  assert.equal(strict.status, 1);
+});
+
+test("notes without Bead citations never invoke the citation check", () => {
+  const result = runBeadCitationCheck("No citations here.\n", "echo invoked; exit 2");
+  assert.doesNotMatch(result.stdout, /citation/i);
 });
 
 test("distinct migration versions stay silent", () => {

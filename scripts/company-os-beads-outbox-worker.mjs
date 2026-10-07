@@ -7,6 +7,8 @@ import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { issueFromShow, revisionFingerprint } from "./lib/bead-fingerprint.mjs";
+
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, "..");
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -81,13 +83,7 @@ function digest(value) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-function normalizeIssue(payload) {
-  if (Array.isArray(payload)) return payload[0] ?? null;
-  if (payload && typeof payload === "object" && payload.issue && typeof payload.issue === "object") {
-    return payload.issue;
-  }
-  return payload && typeof payload === "object" ? payload : null;
-}
+const normalizeIssue = issueFromShow;
 
 function parseCommandJson(result) {
   if (result.status !== 0) return null;
@@ -124,9 +120,12 @@ function canonicalRead(config, operation, command) {
   const secondIssue = normalizeIssue(parseCommandJson(secondRead));
   const firstStatus = typeof firstIssue?.status === "string" ? firstIssue.status : null;
   const secondStatus = typeof secondIssue?.status === "string" ? secondIssue.status : null;
+  const firstRevision = firstIssue?.id === operation.bead_id ? revisionFingerprint(firstIssue) : null;
+  const secondRevision = secondIssue?.id === operation.bead_id ? revisionFingerprint(secondIssue) : null;
   return {
     stable: firstRead.status === 0 && secondRead.status === 0 && firstStatus != null && firstStatus === secondStatus,
     status: firstStatus === secondStatus ? firstStatus : null,
+    revision: firstRevision === secondRevision ? firstRevision : null,
     resultDigest: digest({
       schema: "company_os.bead_outbox_readback.v1",
       bead_id: operation.bead_id,
@@ -226,7 +225,52 @@ function failingGates(payload) {
   return rows.filter((row) => row && typeof row === "object" && !["pass", "passed", "success"].includes(String(row.status || row.verdict || "").toLowerCase()));
 }
 
+function closeReason(operation) {
+  return `Company OS terminal settlement ${operation.id}`;
+}
+
+// Reads the Bead the operation will mutate. `missing` is only br's explicit
+// not-found answer; any other failure is `unreadable` and leaves the operation
+// prepared for the next drain.
+function readBefore(config, operation, command) {
+  const shown = command(config, ["show", operation.bead_id, "--json"]);
+  let payload = null;
+  try {
+    payload = JSON.parse(shown.stdout || "null");
+  } catch {
+    return { state: "unreadable" };
+  }
+  const issue = normalizeIssue(payload);
+  if (shown.status === 0 && issue?.id === operation.bead_id) {
+    return { state: "present", issue, revision: revisionFingerprint(issue) };
+  }
+  return issue?.error?.code === "ISSUE_NOT_FOUND" ? { state: "missing" } : { state: "unreadable" };
+}
+
+// The exact revision this operation's own write produces, derived from br's
+// observed field changes: a claim sets status and assignee, a close sets
+// status and close_reason. Anything else differing afterwards was not ours.
+function expectedAfter(config, operation, issue) {
+  const next = operation.operation === "claim"
+    ? { ...issue, status: "in_progress", assignee: config.actor }
+    : { ...issue, status: "closed", close_reason: closeReason(operation) };
+  return revisionFingerprint(next);
+}
+
+function revisionConflict(result) {
+  if (result.status !== 5) return null;
+  for (const line of (result.stderr || "").split("\n")) {
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed?.schema === "hsm.br_governed.revision_conflict.v1") return parsed;
+    } catch {}
+  }
+  return null;
+}
+
 async function executePrepared(config, operation, request, command) {
+  const before = readBefore(config, operation, command);
+  if (before.state === "unreadable") return { operation_id: operation.id, outcome: "before_read_unavailable" };
   const executionKey = digest({ schema: "company_os.bead_outbox.execution_key.v1", operation_id: operation.id, request_hash: operation.request_hash });
   const begun = await request(config, operationPath(config, operation, "begin"), {
     method: "POST",
@@ -237,6 +281,16 @@ async function executePrepared(config, operation, request, command) {
       return { operation_id: operation.id, outcome: `already_${begun.operation_status}` };
     }
     return settleFromReadback(config, operation, request, command, "observe");
+  }
+
+  if (before.state === "missing") {
+    await observe(config, operation, {
+      classification: "refused",
+      external_status: "missing",
+      exit_code: null,
+      result_digest: digest({ schema: "company_os.bead_outbox_missing.v1", bead_id: operation.bead_id }),
+    }, request);
+    return { operation_id: operation.id, outcome: "refused_missing" };
   }
 
   let gateDigest = null;
@@ -257,27 +311,40 @@ async function executePrepared(config, operation, request, command) {
     }
   }
 
+  const revisions = {
+    expected_before: before.revision,
+    expected_after: expectedAfter(config, operation, before.issue),
+  };
+  const guard = ["--if-revision", before.revision];
   const args = operation.operation === "claim"
-    ? ["update", operation.bead_id, "--claim", "--actor", config.actor, "--json"]
-    : ["close", operation.bead_id, "--actor", config.actor, "--json", "--reason", `Company OS terminal settlement ${operation.id}`];
+    ? ["update", operation.bead_id, "--claim", "--actor", config.actor, "--json", ...guard]
+    : ["close", operation.bead_id, "--actor", config.actor, "--json", "--reason", closeReason(operation), ...guard];
   const result = command(config, args);
+  const conflict = revisionConflict(result);
   const readback = canonicalRead(config, operation, command);
-  const applied = readback.stable && expectedApplied(operation, readback.status);
-  const classification = applied ? "applied" : result.status == null || !readback.stable ? "ambiguous" : "command_failed";
+  revisions.observed = readback.revision;
+  const reachedStatus = readback.stable && expectedApplied(operation, readback.status);
+  // A conflict means the guarded write was refused before br ran: the Bead
+  // changed after this worker read it, so the prepared intent is stale.
+  const classification = conflict ? "stale_claim"
+    : reachedStatus && readback.revision === revisions.expected_after ? "applied"
+    : reachedStatus || result.status == null || !readback.stable ? "ambiguous"
+    : "command_failed";
   await observe(config, operation, {
     classification,
     external_status: readback.stable ? readback.status : "unknown",
     exit_code: result.status,
     result_digest: digest({
-      schema: "company_os.bead_outbox_command_result.v1",
+      schema: "company_os.bead_outbox_command_result.v2",
       exit: result.status,
       stdout_sha256: digest(result.stdout),
       stderr_sha256: digest(result.stderr),
       readback_digest: readback.resultDigest,
+      ...revisions,
     }),
     ...(gateDigest ? { gate_evidence_digest: gateDigest } : {}),
   }, request);
-  return { operation_id: operation.id, outcome: classification };
+  return { operation_id: operation.id, outcome: conflict ? "revision_conflict" : classification, revisions };
 }
 
 async function listOperations(config, status, request) {

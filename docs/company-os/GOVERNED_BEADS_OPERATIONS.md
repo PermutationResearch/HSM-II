@@ -33,6 +33,42 @@ fallbacks, explicit database switching, closed blocking dependencies, new
 cycles, and concurrent governed mutation. It refreshes the merge anchor only
 after the ledger is converged.
 
+### Guard a write against concurrent edits
+
+br has no version tokens, so the wrapper uses a content fingerprint instead
+(`scripts/lib/bead-fingerprint.mjs`, revision field set: wording, status,
+assignment, labels, dependency edges, and comment count; no timestamps). Pass
+the fingerprint you read to refuse the write if the Bead changed since:
+
+```bash
+node scripts/br-governed.mjs update <bead-id> --claim --if-revision <sha256>
+```
+
+The target Bead must come right after the command (`update <id>`,
+`comments add <id>`). A mismatch, including a Bead that no longer exists, exits
+5 and writes a `hsm.br_governed.revision_conflict.v1` JSON line to stderr; the
+write never reaches br. Re-read and decide. `--unconditional` states that a
+write knowingly skips the guard; the two flags are mutually exclusive.
+
+The Company OS Beads outbox worker always guards its claims and closes this
+way. A conflict settles the operation as `stale_claim`. The worker also
+predicts the exact post-write fingerprint, and settles `applied` only when the
+readback matches it.
+
+### Cite the Bead version a lesson or verdict came from
+
+```bash
+node scripts/bead-cite.mjs cite <bead-id>      # → bead:<id>@<12 hex>
+node scripts/bead-cite.mjs check [files…]       # default tasks/lessons.md
+```
+
+Citations use the narrower citation field set (title, description, design,
+acceptance criteria, type, status, close reason), so comments and reassignment
+do not invalidate them. `check` reads the main checkout's ledger even from a
+worktree. `beads-verification-gates.mjs` prefixes every recorded gate note with
+the citation of the Bead it judged, and `agent-red-squigglies.sh` warns about
+stale or missing citations in changed Markdown.
+
 Use the dedicated repair when the database and JSONL need a governed anchor
 refresh:
 

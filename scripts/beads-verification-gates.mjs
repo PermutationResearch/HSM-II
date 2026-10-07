@@ -40,6 +40,7 @@ import { readFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { citationToken, issueFromShow } from "./lib/bead-fingerprint.mjs";
 import { auditTransfer, descendantsOf, extractPlanItems } from "./lib/plan-transfer.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -47,11 +48,14 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ACTOR = process.env.BR_ACTOR || "verification-harness";
 const MAX_NOTE = 900;
 
+// HSM_BEAD_LEDGER_DIR selects another ledger (shared with bead-cite.mjs).
+const LEDGER_DIR = process.env.HSM_BEAD_LEDGER_DIR?.trim() ? resolve(process.env.HSM_BEAD_LEDGER_DIR.trim()) : REPO_ROOT;
+
 function run(command, args) {
-  // Run in the repository root so `br` opens this checkout's ledger whatever
+  // Run in the ledger directory so `br` opens this checkout's ledger whatever
   // directory the gate was invoked from.
   const result = spawnSync(command, args, {
-    cwd: REPO_ROOT,
+    cwd: LEDGER_DIR,
     encoding: "utf8",
     timeout: 60_000,
     maxBuffer: 16 * 1024 * 1024,
@@ -83,8 +87,24 @@ function flag(args, name) {
   return index >= 0 && index + 1 < args.length ? args[index + 1] : null;
 }
 
+// Every verdict names the Bead version it judged (`bead:<id>@<fingerprint>`),
+// so `bead-cite.mjs check` can tell when the wording or acceptance criteria
+// moved after the gate passed.
+function citeBead(bead) {
+  const shown = run("br", ["show", bead, "--json"]);
+  let issue = null;
+  try {
+    issue = issueFromShow(JSON.parse(shown.stdout));
+  } catch {}
+  if (shown.status !== 0 || issue?.id !== bead) {
+    throw new Error(`cannot cite ${bead} for its gate record: ${shown.stderr || shown.stdout || shown.error}`);
+  }
+  return citationToken(issue);
+}
+
 function reportGate({ bead, gate, provider, passed, note }) {
-  const bounded = note.length > MAX_NOTE ? `${note.slice(0, MAX_NOTE)}…` : note;
+  const cited = `${citeBead(bead)} | ${note}`;
+  const bounded = cited.length > MAX_NOTE ? `${cited.slice(0, MAX_NOTE)}…` : cited;
   const result = run("br", [
     "gate", "report", bead,
     "--gate", gate,
