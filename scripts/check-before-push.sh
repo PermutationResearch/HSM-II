@@ -1,0 +1,75 @@
+#!/bin/sh
+# The commit hooks over everything this branch changed, plus checks too slow
+# for every commit. .githooks/pre-push runs it; run it by hand any time:
+#
+#   bash scripts/check-before-push.sh          # hooks + secrets + TypeScript typechecks
+#   bash scripts/check-before-push.sh --rust   # also cargo check --lib (gated)
+#
+# HSM_PUSH_BASE overrides the comparison base (default origin/main).
+
+run_rust=0
+for argument do
+  case "$argument" in
+    --rust) run_rust=1 ;;
+    *) printf 'check-before-push: unknown argument %s\n' "$argument" >&2; exit 2 ;;
+  esac
+done
+
+root=$(git rev-parse --show-toplevel) || exit 1
+cd "$root" || exit 1
+
+base_ref=${HSM_PUSH_BASE:-origin/main}
+base=$(git merge-base HEAD "$base_ref") || {
+  printf 'check-before-push: no merge-base between HEAD and %s\n' "$base_ref" >&2
+  exit 1
+}
+
+status=0
+step() { printf '\n== %s\n' "$1"; }
+
+step "pre-commit hooks on files changed since $base_ref"
+sh scripts/check-before-commit.sh --range "$base" || status=1
+
+step "gitleaks on commits since $base_ref"
+gitleaks git --log-opts="$base..HEAD" --redact --no-banner || status=1
+
+if [ -n "$(git diff --name-only "$base" HEAD -- web/company-console)" ]; then
+  step "console typecheck (tsc --noEmit)"
+  (cd web/company-console && node node_modules/typescript/bin/tsc --noEmit) || status=1
+fi
+
+for service_dir in services/*/; do
+  service=${service_dir%/}
+  [ -f "$service/tsconfig.json" ] || continue
+  [ -n "$(git diff --name-only "$base" HEAD -- "$service")" ] || continue
+  step "$service typecheck (tsc --noEmit)"
+  if [ ! -f "$service/node_modules/typescript/bin/tsc" ]; then
+    printf '%s has no node_modules. Install it: npm --prefix %s ci\n' "$service" "$service" >&2
+    status=1
+    continue
+  fi
+  (cd "$service" && node node_modules/typescript/bin/tsc --noEmit) || status=1
+done
+
+if [ "$run_rust" = 1 ]; then
+  step "cargo check --lib"
+  # One Rust build at a time, and only with 4 GiB free: concurrent builds have
+  # pushed swap onto / and wedged every session on this machine.
+  free_kib=$(df -k / | awk 'NR == 2 { print $4 }')
+  if pgrep -f 'rustc --crate-name' >/dev/null 2>&1; then
+    printf 'Skipped: another Rust build is running. Re-run when it finishes.\n' >&2
+    status=1
+  elif [ "$free_kib" -lt 4194304 ]; then
+    printf 'Skipped: %s MiB free on /, need 4096.\n' "$((free_kib / 1024))" >&2
+    status=1
+  else
+    CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2} bash scripts/cargo-reliable.sh check --lib || status=1
+  fi
+fi
+
+if [ "$status" -ne 0 ]; then
+  printf '\ncheck-before-push: FAILED (see above)\n' >&2
+else
+  printf '\ncheck-before-push: all checks passed\n'
+fi
+exit "$status"

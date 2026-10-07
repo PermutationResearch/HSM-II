@@ -1,17 +1,26 @@
 #!/bin/sh
 
 repository_root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+cd "$repository_root" || exit 0
 
 # Blocking: two migrations with one version break every sqlx test and every
 # migrated database. Reads only the index, so it costs milliseconds.
 node "$repository_root/scripts/migration-version-guard.mjs" --index || exit 1
 
+# Blocking checks from .pre-commit-config.yaml on the staged files. The wrapper
+# never lets pre-commit stash this shared checkout's unstaged edits.
+sh "$repository_root/scripts/check-before-commit.sh" || exit 1
+
 node "$repository_root/scripts/complexity-signal.mjs" || {
   printf '%s\n' '[complexity signal] Advisory hook failed unexpectedly; commit remains unblocked.' >&2
 }
 
-node "$repository_root/scripts/rust-complexity-signal.mjs" || {
-  printf '%s\n' '[rust complexity signal] Advisory hook failed unexpectedly; commit remains unblocked.' >&2
-}
+# The Rust signal runs Clippy, which compiles. In a worktree it cold-builds every
+# dependency into <worktree>/target and has filled the disk, so it is opt-in.
+if [ "${HSM_RUST_COMPLEXITY_SIGNAL:-0}" = "1" ]; then
+  node "$repository_root/scripts/rust-complexity-signal.mjs" || {
+    printf '%s\n' '[rust complexity signal] Advisory hook failed unexpectedly; commit remains unblocked.' >&2
+  }
+fi
 
 exit 0

@@ -1,0 +1,9 @@
+#!/bin/sh
+# Blocking pre-push gate. Rust compilation is opt-in:
+#   HSM_PRE_PUSH_RUST=1 git push
+repository_root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+
+if [ "${HSM_PRE_PUSH_RUST:-0}" = "1" ]; then
+  exec sh "$repository_root/scripts/check-before-push.sh" --rust
+fi
+exec sh "$repository_root/scripts/check-before-push.sh"
