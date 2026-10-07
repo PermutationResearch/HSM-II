@@ -241,12 +241,12 @@ export default function WorkspaceCrmPage() {
     // Targeted searches instead of a capped list: a saturated search could hide the
     // existing account, so "none" is only trusted when every search came back short.
     const found = await Promise.all(
-      crmCaptureLookupQueries(suggestion.capture).map(async (q) => {
+      crmCaptureLookupQueries(suggestion.capture, edits.title).map(async (q) => {
         const params = new URLSearchParams({ limit: String(CRM_CUSTOMER_LOOKUP_LIMIT), q });
         return parseCrmCustomers(await getJson(companyOsUrl(apiBase, `${base}/customers?${params}`)));
       }),
     );
-    const lookup = resolveCrmCaptureAccount(suggestion.capture, found);
+    const lookup = resolveCrmCaptureAccount(suggestion.capture, found, CRM_CUSTOMER_LOOKUP_LIMIT, edits.title);
     if (lookup.status === "unverified") throw new Error(lookup.message);
     let account = lookup.status === "found" ? lookup.account : null;
     if (!account) {

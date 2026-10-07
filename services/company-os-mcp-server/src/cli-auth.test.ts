@@ -3,6 +3,7 @@ import {
   chmodSync,
   mkdtempSync,
   mkdirSync,
+  readFileSync,
   readdirSync,
   rmSync,
   statSync,
@@ -907,6 +908,43 @@ test("the refresh lock waits for a live holder in another process and recovers a
     await withFileLock(lockPath, async () => { ran = true; }, { timeoutMs: 2_000 });
     assert.equal(ran, true, "a crashed holder's lock is recovered");
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("stale-lock recovery never removes a live lock a peer took after the stale verdict", async () => {
+  const root = mkdtempSync(join(tmpdir(), "companyos-cli-lock-race-"));
+  const lockPath = join(root, "refresh.lock");
+  const deadPid = 2_147_483_000;
+  const stale = JSON.stringify({ pid: deadPid, host: lockHost(), nonce: "stale" });
+  const live = JSON.stringify({ pid: process.pid, host: lockHost(), nonce: "live" });
+  writeFileSync(lockPath, stale, { mode: 0o600 });
+  const realKill = process.kill;
+  let peerTookLock = false;
+  // Checking the dead owner's pid is the moment between this waiter's stale
+  // verdict and its recovery. A peer waiter recovers the same stale lock and
+  // takes a fresh one there; ext4 reuses the freed inode number at once, which
+  // rewriting the file in place reproduces deterministically.
+  process.kill = ((pid: number, signal?: string | number) => {
+    if (pid !== deadPid) return realKill.call(process, pid, signal);
+    if (!peerTookLock) {
+      peerTookLock = true;
+      writeFileSync(lockPath, live);
+    }
+    throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+  }) as typeof process.kill;
+  try {
+    let ran = false;
+    await assert.rejects(
+      withFileLock(lockPath, async () => { ran = true; }, { timeoutMs: 300 }),
+      /Timed out waiting for another Company OS CLI process/,
+    );
+    assert.equal(peerTookLock, true, "the race window was exercised");
+    assert.equal(ran, false, "the waiter must not enter while the peer holds the lock");
+    assert.equal(readFileSync(lockPath, "utf8"), live, "the peer's live lock survives");
+    assert.deepEqual(readdirSync(root), ["refresh.lock"], "no tombstone or candidate is left behind");
+  } finally {
+    process.kill = realKill;
     rmSync(root, { recursive: true, force: true });
   }
 });

@@ -147,6 +147,21 @@ local function node_path(): string
 	return node
 end
 
+-- The environment for a process that runs Node: the resolved Node's directory
+-- ahead of the minimal desktop PATH, so a script started with a bare `node`
+-- (or that spawns one) finds the same Node. host.luau's code map uses it too.
+local function node_env(): { [string]: string }
+	local node_dir = string.match(node_path(), "^(.*)/[^/]+$")
+	return {
+		PATH = (if node_dir ~= nil then node_dir .. ":" else "") .. "/usr/bin:/bin:/usr/sbin:/sbin",
+		NO_COLOR = "1",
+		RUST_LOG = "error",
+	}
+end
+
+ops.node_path = node_path
+ops.node_env = node_env
+
 -- The CLI's stored refresh token is single use and every command exchanges
 -- it. Two commands at once both present the same token; the server rotates it
 -- for the first, answers the second "revoked", and the CLI then deletes the
@@ -178,20 +193,14 @@ local function run_cli_now(context: Context, arguments: { string }, done: (paylo
 		done(nil, "The operator CLI is not built: npm --prefix services/company-os-mcp-server run build")
 		return
 	end
-	local node = node_path()
-	local node_dir = string.match(node, "^(.*)/[^/]+$")
-	local argv = { node, cli }
+	local argv = { node_path(), cli }
 	for _, argument in ipairs(arguments) do
 		table.insert(argv, argument)
 	end
 	local options: ProcessOptions = {
 		cwd = repo,
 		timeout_ms = CLI_TIMEOUT_MS,
-		env = {
-			PATH = (if node_dir ~= nil then node_dir .. ":" else "") .. "/usr/bin:/bin:/usr/sbin:/sbin",
-			NO_COLOR = "1",
-			RUST_LOG = "error",
-		},
+		env = node_env(),
 	}
 	local started, failure = pcall(tern.process.run, argv, options, function(result: ProcessResult)
 		if result.timed_out then

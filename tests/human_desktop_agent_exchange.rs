@@ -12,6 +12,9 @@ use axum::{
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use ed25519_dalek::{Signer, SigningKey};
+use hyper_stigmergy::company_os::host_model_binding::{
+    HostModelBinding, HOST_MODEL_BINDING_META_KEY, SOURCE_ZERON_SELECTED,
+};
 use hyper_stigmergy::console::{console_router, ConsoleState};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -21,6 +24,7 @@ use uuid::Uuid;
 
 const TRANSPORT_TOKEN: &str = "human-desktop-agent-exchange-transport-token";
 const DESKTOP_PREFIX: &str = "zeron-desktop-";
+const RUN_CAPABILITY_SIGNING_KEY: &str = "base64:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
 
 struct Human {
     company_id: Uuid,
@@ -31,8 +35,10 @@ struct Human {
 }
 
 fn app(pool: &PgPool) -> Router {
-    // Every test in this binary uses the same value, so concurrent tests agree.
+    // Every test in this binary uses the same values, so concurrent tests agree.
     std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", TRANSPORT_TOKEN);
+    // Admitting a run signs its run-capability grant.
+    std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", RUN_CAPABILITY_SIGNING_KEY);
     console_router(ConsoleState::new(
         std::path::PathBuf::from("/tmp/hsm-human-desktop-agent-exchange"),
         Some(pool.clone()),
@@ -140,9 +146,19 @@ fn device_post(human: &Human, route: &str) -> Request<Body> {
         .unwrap()
 }
 
-/// The desktop's governed run admission, reduced to the fields the route
-/// needs: a principal token, its company binding, and an external run id.
+/// The desktop's governed run admission: a principal token, its company
+/// binding, an external run id, the Zeron-selected model binding a
+/// `zeron-desktop` run must carry (`host_model_binding_required` otherwise),
+/// and the exact workspace root governed admission requires.
 fn admit_run(company_id: Uuid, principal_token: &str) -> Request<Body> {
+    let external_run_id = format!("zeron-desktop:{}", Uuid::new_v4());
+    let binding = HostModelBinding::host_selected(
+        SOURCE_ZERON_SELECTED,
+        "omp",
+        "openrouter/stealth/ox-alpha",
+        &external_run_id,
+    )
+    .expect("host model binding");
     Request::builder()
         .method("POST")
         .uri(format!("/api/company/companies/{company_id}/agent-runs"))
@@ -152,8 +168,15 @@ fn admit_run(company_id: Uuid, principal_token: &str) -> Request<Body> {
         .header("x-hsm-principal-company-id", company_id.to_string())
         .body(Body::from(
             json!({
-                "external_run_id": format!("zeron-desktop:{}", Uuid::new_v4()),
+                "external_run_id": external_run_id,
                 "external_system": "zeron-desktop",
+                "meta": {
+                    "execution_mode": "worker",
+                    "provider": "omp",
+                    "model": "openrouter/stealth/ox-alpha",
+                    "requested_workspace_roots": ["/workspace/project"],
+                    HOST_MODEL_BINDING_META_KEY: binding,
+                },
             })
             .to_string(),
         ))
@@ -182,6 +205,18 @@ async fn resolved_scope_count(pool: &PgPool, company_id: Uuid, actor: &str, scop
         .unwrap()
 }
 
+/// Reason-coded refusal receipts the route left for this company.
+async fn refusal_receipts(pool: &PgPool, company_id: Uuid, code: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='human_desktop_agent_exchange_refused' AND payload->'detail'->>'code'=$2",
+    )
+    .bind(company_id)
+    .bind(code)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 async fn live_desktop_workers(pool: &PgPool, company_id: Uuid) -> i64 {
     sqlx::query_scalar(
         "SELECT count(*) FROM company_agents WHERE company_id=$1 AND adapter_type='zeron-desktop' AND status='active'",
@@ -198,7 +233,11 @@ async fn desktop_agent_admits_a_run_the_human_principal_cannot(pool: PgPool) {
     let app = app(&pool);
 
     let (status, exchanged) = send(&app, device_post(&human, "principal-exchange")).await;
-    assert_eq!(status, StatusCode::OK, "human exchange refused: {exchanged}");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "human exchange refused: {exchanged}"
+    );
     let human_token = exchanged["credential"].as_str().expect("human credential");
     let (status, refused) = send(&app, admit_run(human.company_id, human_token)).await;
     assert_eq!(
@@ -208,7 +247,11 @@ async fn desktop_agent_admits_a_run_the_human_principal_cannot(pool: PgPool) {
     );
 
     let (status, desktop) = send(&app, device_post(&human, "desktop-agent-exchange")).await;
-    assert_eq!(status, StatusCode::OK, "desktop exchange refused: {desktop}");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "desktop exchange refused: {desktop}"
+    );
     let principal = desktop["principal"].as_str().expect("principal");
     assert!(principal.starts_with(DESKTOP_PREFIX), "{principal}");
     assert_eq!(
@@ -239,7 +282,10 @@ async fn desktop_agent_admits_a_run_the_human_principal_cannot(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(live_delegations, 1, "renewal must reuse the live delegation");
+    assert_eq!(
+        live_delegations, 1,
+        "renewal must reuse the live delegation"
+    );
 
     // Least privilege: tasks only.
     assert_eq!(
@@ -263,7 +309,10 @@ async fn desktop_agent_admits_a_run_the_human_principal_cannot(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .expect("receipt");
-    assert!(!receipt.contains(agent_token), "receipt leaked the credential");
+    assert!(
+        !receipt.contains(agent_token),
+        "receipt leaked the credential"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -301,7 +350,10 @@ async fn desktop_exchange_leaves_the_terminal_cli_session_signed_in(pool: PgPool
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(live_cli, 1, "a desktop exchange must not lapse the CLI session");
+    assert_eq!(
+        live_cli, 1,
+        "a desktop exchange must not lapse the CLI session"
+    );
     assert_eq!(
         resolved_scope_count(
             &pool,
@@ -322,6 +374,11 @@ async fn member_role_gets_not_owner_admin(pool: PgPool) {
     assert_eq!(body["code"], "not_owner_admin", "{body}");
     assert!(body.get("credential").is_none(), "{body}");
     assert_eq!(live_desktop_workers(&pool, human.company_id).await, 0);
+    assert_eq!(
+        refusal_receipts(&pool, human.company_id, "not_owner_admin").await,
+        1,
+        "the refusal must leave a reason-coded receipt"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -351,6 +408,11 @@ async fn lapsed_device_authorization_voids_the_desktop_agent(pool: PgPool) {
     let (status, refused) = send(&app, device_post(&human, "desktop-agent-exchange")).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
     assert!(refused.get("credential").is_none(), "{refused}");
+    assert_eq!(
+        refusal_receipts(&pool, human.company_id, "device_not_authorized").await,
+        1,
+        "the refusal must leave a reason-coded receipt"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -379,7 +441,10 @@ async fn a_desktop_root_cannot_carry_another_scope_or_another_worker(pool: PgPoo
     .bind(worker_id)
     .execute(&pool)
     .await;
-    assert!(wider.is_err(), "CHECK accepted a desktop root wider than tasks");
+    assert!(
+        wider.is_err(),
+        "CHECK accepted a desktop root wider than tasks"
+    );
 
     // A correctly shaped desktop root is ignored unless its grantee is the
     // device authorization's zeron-desktop worker.

@@ -19,8 +19,9 @@ import { Button } from "@/app/components/ui/button";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import type { HsmTaskRow } from "@/app/lib/hsm-api-types";
-import { useCompanyTasks } from "@/app/lib/hsm-queries";
+import { useCompanyAgents, useCompanyTasks } from "@/app/lib/hsm-queries";
 import { isRecordValue, isStringValue } from "@/app/lib/json-value";
+import { ownerDisplayName, type RosterAgentRef } from "@/app/lib/task-owner";
 import { cn } from "@/app/lib/utils";
 
 type WorkStage = "review" | "moving" | "next" | "finished";
@@ -40,8 +41,9 @@ function stageForTask(task: HsmTaskRow): WorkStage {
   return "next";
 }
 
-function friendlyOwner(task: HsmTaskRow): string {
-  const owner = (task.checked_out_by ?? task.owner_persona ?? "").trim();
+function friendlyOwner(task: HsmTaskRow, agents: readonly RosterAgentRef[]): string {
+  // owner_persona may be a roster agent ID; show that agent's name instead.
+  const owner = ownerDisplayName(task.checked_out_by ?? task.owner_persona, agents) ?? "";
   if (!owner) return "Unassigned";
   return owner
     .replaceAll("_", " ")
@@ -53,7 +55,15 @@ function emptyTaskList(): HsmTaskRow[] {
   return [];
 }
 
-function TaskRow({ task, onOpen }: { task: HsmTaskRow; onOpen: () => void }) {
+function TaskRow({
+  task,
+  agents,
+  onOpen,
+}: {
+  task: HsmTaskRow;
+  agents: readonly RosterAgentRef[];
+  onOpen: () => void;
+}) {
   const stage = stageForTask(task);
   return (
     <button
@@ -81,7 +91,7 @@ function TaskRow({ task, onOpen }: { task: HsmTaskRow; onOpen: () => void }) {
           {task.title}
         </span>
         <span className="mt-0.5 block truncate text-[12px] text-[color:var(--apple-tertiary-label)]">
-          {stage === "next" ? "Ready when you are" : friendlyOwner(task)}
+          {stage === "next" ? "Ready when you are" : friendlyOwner(task, agents)}
         </span>
       </span>
       <span className="shrink-0 text-[12px] font-medium text-[color:var(--apple-tertiary-label)] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
@@ -496,6 +506,7 @@ function NoProjectState() {
 function TogetherWorkspace() {
   const { apiBase, companyId, companies, setPropertiesSelection } = useWorkspace();
   const { data: tasks = [], isLoading } = useCompanyTasks(apiBase, companyId);
+  const { data: agents = [] } = useCompanyAgents(apiBase, companyId);
   const company = companies.find((item) => item.id === companyId);
   const grouped = useMemo(() => {
     const initial = {
@@ -551,7 +562,7 @@ function TogetherWorkspace() {
                 <div className="space-y-3 py-2"><Skeleton className="h-14 w-full" /><Skeleton className="h-14 w-4/5" /></div>
               ) : grouped[stage.id].length ? (
                 grouped[stage.id].map((task) => (
-                  <TaskRow key={task.id} task={task} onOpen={() => setPropertiesSelection({ kind: "task", id: task.id, title: task.title })} />
+                  <TaskRow key={task.id} task={task} agents={agents} onOpen={() => setPropertiesSelection({ kind: "task", id: task.id, title: task.title })} />
                 ))
               ) : (
                 <p className="border-t border-[color:var(--apple-separator)] py-5 text-[13px] text-[color:var(--apple-tertiary-label)]">{stage.empty}</p>
