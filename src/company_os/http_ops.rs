@@ -733,10 +733,18 @@ fn specialized_or_bootstrap_mutation(path: &str) -> bool {
         || (path.contains("/runtime/daemons/")
             && (path.ends_with("/heartbeat") || path.ends_with("/deregister")))
         || path.ends_with("/runtime/daemons/register")
+        // The Beads executor lane authenticates the host executor credential in
+        // each handler. The enrolled outbox worker holds no delegations
+        // (hsm-r1bi), so its liveness ping and its own enrollment and refresh
+        // calls cannot pass the delegation-scoped guard and must not need to.
         || (path.contains("/beads/outbox/")
             && (path.ends_with("/begin")
                 || path.ends_with("/observe")
-                || path.ends_with("/reconcile")))
+                || path.ends_with("/reconcile")
+                || path.ends_with("/beads/outbox/heartbeat")
+                || path.ends_with("/beads/outbox/enrollment/request")
+                || path.ends_with("/beads/outbox/enrollment/redeem")
+                || path.ends_with("/beads/outbox/enrollment/refresh")))
 }
 
 #[derive(Clone, Copy)]

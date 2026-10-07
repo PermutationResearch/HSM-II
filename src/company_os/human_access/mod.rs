@@ -27,6 +27,8 @@ use super::work_package_governance::{
 };
 use super::{bad_request, db_err, no_db, not_found, verify_company};
 
+mod outbox_worker;
+
 const DEVICE_ID_HEADER: &str = "x-hsm-device-id";
 const DEVICE_TIME_HEADER: &str = "x-hsm-device-timestamp";
 const DEVICE_NONCE_HEADER: &str = "x-hsm-device-nonce";
@@ -126,6 +128,14 @@ struct AccessDecisionBody {
 
 pub(super) fn router() -> Router<ConsoleState> {
     Router::new()
+        .route(
+            "/api/company/companies/:company_id/human-access/outbox-worker-enrollments",
+            get(outbox_worker::list_outbox_worker_enrollments),
+        )
+        .route(
+            "/api/company/companies/:company_id/human-access/outbox-worker-enrollments/approve",
+            post(outbox_worker::approve_outbox_worker_enrollment),
+        )
         .route(
             "/api/company/human-access/devices/register",
             post(register_device),

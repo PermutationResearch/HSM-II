@@ -366,3 +366,38 @@ export async function issueCliGrant(
   const body = await readJson(response).catch((): JsonObject => ({}));
   return { status: response.status, body };
 }
+
+export type HostOutboxWorkerResult = { status: number; body: JsonObject };
+
+function outboxWorkerEnrollmentsPath(companyIdInput: string): string {
+  const companyId = companyIdInput.trim().toLowerCase();
+  if (!COMPANY_ID.test(companyId)) throw new Error("Company selection is invalid");
+  return `/api/company/companies/${companyId}/human-access/outbox-worker-enrollments`;
+}
+
+/** Pending Beads outbox worker enrollment requests and the live worker, read with this device's proof. */
+export async function listOutboxWorkerEnrollments(
+  identity: DeviceIdentity,
+  companyId: string,
+): Promise<HostOutboxWorkerResult> {
+  const response = await signedFetch(identity, "GET", outboxWorkerEnrollmentsPath(companyId));
+  return { status: response.status, body: await readJson(response).catch((): JsonObject => ({})) };
+}
+
+/**
+ * Approve the outbox worker's enrollment request. The device proof binds the
+ * enrollment id and the code the worker printed; no credential passes through
+ * the browser or this server.
+ */
+export async function approveOutboxWorkerEnrollment(
+  identity: DeviceIdentity,
+  companyId: string,
+  enrollmentId: string,
+  userCode: string,
+): Promise<HostOutboxWorkerResult> {
+  const path = `${outboxWorkerEnrollmentsPath(companyId)}/approve`;
+  const bodyText = JSON.stringify({ enrollment_id: enrollmentId, user_code: userCode });
+  const proofBodyText = canonicalProofBody("hsm.company_os.outbox_worker_approve.v1", [enrollmentId, userCode]);
+  const response = await signedFetch(identity, "POST", path, bodyText, undefined, { proofBodyText });
+  return { status: response.status, body: await readJson(response).catch((): JsonObject => ({})) };
+}

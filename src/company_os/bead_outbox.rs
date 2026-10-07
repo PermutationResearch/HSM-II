@@ -27,6 +27,8 @@ use super::{
 };
 use crate::console::ConsoleState;
 
+mod enrollment;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
     Claim,
@@ -877,11 +879,18 @@ async fn require_operator(
             "authenticated owner/admin principal required",
         ));
     }
+    // The enrolled outbox worker reads its own queue, but only on the executor
+    // lane: its token alone, without the host executor credential, reads nothing.
+    let executor_lane = trusted_executor_for_company(headers, company_id);
     let authorized: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
+        r#"SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active'
+             AND ((lower(role) IN ('owner','admin') AND adapter_type IS NULL)
+                  OR ($3 AND role='worker' AND adapter_type=$4)))"#,
     )
     .bind(company_id)
     .bind(&principal)
+    .bind(executor_lane)
+    .bind(enrollment::WORKER_ADAPTER)
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
@@ -1037,6 +1046,7 @@ async fn get_operation_detail(
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
+        .merge(enrollment::router())
         .route(
             "/api/company/companies/:company_id/beads/outbox",
             get(get_operations),

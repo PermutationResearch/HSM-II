@@ -6,6 +6,7 @@ import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { Label } from "@/app/components/ui/label";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
+import { OutboxWorkerEnrollmentCard } from "@/app/components/workspace/OutboxWorkerEnrollmentCard";
 import {
   GovernancePolicySaveControl,
   GovernanceTokenActions,
@@ -167,6 +168,8 @@ export function GovernanceAdminPanel() {
         <h1 className="text-3xl font-semibold tracking-tight text-foreground">Governance</h1>
         <p className="text-sm leading-6 text-muted-foreground">Set the authority boundary, mint principal credentials, and review every active delegation from one company-scoped ledger.</p>
       </header>
+
+      <OutboxWorkerEnrollmentCard companyId={companyId} />
 
       {revealedToken ? (
         <section aria-labelledby="one-time-token" className="border border-amber-500/40 bg-amber-500/[0.06] p-5">

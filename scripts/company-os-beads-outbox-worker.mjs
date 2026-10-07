@@ -8,6 +8,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { issueFromShow, revisionFingerprint } from "./lib/bead-fingerprint.mjs";
+import { createWorkerIdentity } from "./lib/beads-outbox-worker-identity.mjs";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, "..");
@@ -37,11 +38,11 @@ export function resolveWorkerConfig(env = process.env, repoRoot = REPO_ROOT) {
     resolve(env.HSM_COMPANY_OS_AUTH_HOME || env.HSMII_HOME || resolve(homedir(), ".hsmii"), "company-os-api.bearer"),
   ]);
   const companyId = first([env.HSM_BEADS_OUTBOX_EXECUTOR_COMPANY_ID, env.HSM_COMPANY_ID, binding.HSM_COMPANY_ID]);
-  const principalToken = first([
-    env.HSM_BEADS_OUTBOX_EXECUTOR_PRINCIPAL_TOKEN,
-    env.HSM_PRINCIPAL_TOKEN,
-    binding.HSM_PRINCIPAL_TOKEN,
-  ]);
+  // Break-glass only. The worker normally enrolls its own identity
+  // (scripts/lib/beads-outbox-worker-identity.mjs); it no longer borrows the
+  // binding file's HSM_PRINCIPAL_TOKEN.
+  const principalToken = first([env.HSM_BEADS_OUTBOX_EXECUTOR_PRINCIPAL_TOKEN]);
+  const authHome = env.HSM_COMPANY_OS_AUTH_HOME || env.HSMII_HOME || resolve(homedir(), ".hsmii");
   const executorToken = first([env.HSM_BEADS_OUTBOX_EXECUTOR_TOKEN, binding.HSM_BEADS_OUTBOX_EXECUTOR_TOKEN]);
   const bearerToken = first([
     env.HSM_COMPANY_API_BEARER_TOKEN,
@@ -52,7 +53,6 @@ export function resolveWorkerConfig(env = process.env, repoRoot = REPO_ROOT) {
   const limit = Number.parseInt(env.HSM_BEADS_OUTBOX_WORKER_BATCH_SIZE || "25", 10);
   const reconcileGraceMs = Number.parseInt(env.HSM_BEADS_OUTBOX_RECONCILE_GRACE_MS || "10000", 10);
   if (!UUID_RE.test(companyId)) throw new Error("a valid company-bound Beads executor company id is required");
-  if (!principalToken) throw new Error("a company-bound Beads executor principal token is required");
   if (!executorToken) throw new Error("HSM_BEADS_OUTBOX_EXECUTOR_TOKEN is required");
   if (!Number.isInteger(intervalMs) || intervalMs < 250 || intervalMs > 300_000) {
     throw new Error("HSM_BEADS_OUTBOX_WORKER_INTERVAL_MS must be between 250 and 300000");
@@ -73,6 +73,15 @@ export function resolveWorkerConfig(env = process.env, repoRoot = REPO_ROOT) {
     actor: first([env.HSM_BEADS_OUTBOX_EXECUTOR_ACTOR, "company-os-beads-executor"]),
     version: first([env.HSM_BEADS_OUTBOX_EXECUTOR_VERSION, "v1"]),
     instanceId: first([env.HSM_BEADS_OUTBOX_WORKER_INSTANCE_ID, randomUUID()]),
+    storePath: first([
+      env.HSM_BEADS_OUTBOX_WORKER_IDENTITY_FILE,
+      resolve(authHome, "beads-outbox-worker", `${companyId}.json`),
+    ]),
+    consoleUrl: first([
+      env.HSM_COMPANY_CONSOLE_URL,
+      `http://127.0.0.1:${env.HSM_COMPANY_CONSOLE_PORT || "3050"}`,
+    ]).replace(/\/+$/, ""),
+    hostLabel: first([env.HSM_BEADS_OUTBOX_WORKER_HOST_LABEL]),
     intervalMs,
     limit,
     reconcileGraceMs,
@@ -137,14 +146,14 @@ function canonicalRead(config, operation, command) {
   };
 }
 
-export async function apiRequest(config, path, { method = "GET", body, fetchImpl = fetch } = {}) {
+async function send(config, path, { method = "GET", body, fetchImpl = fetch, principalToken = null } = {}) {
   const prefix = `/api/company/companies/${encodeURIComponent(config.companyId)}/`;
   if (!path.startsWith(prefix)) throw new Error("refused cross-company Beads executor request");
   const headers = {
     accept: "application/json",
-    "x-hsm-principal-token": config.principalToken,
     "x-hsm-beads-outbox-executor": config.executorToken,
   };
+  if (principalToken) headers["x-hsm-principal-token"] = principalToken;
   if (config.bearerToken) headers.authorization = `Bearer ${config.bearerToken}`;
   if (body !== undefined) headers["content-type"] = "application/json";
   const response = await fetchImpl(`${config.apiBase}${path}`, {
@@ -157,8 +166,40 @@ export async function apiRequest(config, path, { method = "GET", body, fetchImpl
   const text = await response.text();
   let value = null;
   try { value = text ? JSON.parse(text) : null; } catch { value = { error: text }; }
-  if (!response.ok) throw new Error(`${method} ${path} returned HTTP ${response.status}: ${value?.error ?? text}`);
-  return value;
+  return { status: response.status, ok: response.ok, body: value, text };
+}
+
+export async function apiRequest(config, path, { method = "GET", body, fetchImpl = fetch, principalToken = config.principalToken } = {}) {
+  const response = await send(config, path, { method, body, fetchImpl, principalToken });
+  if (!response.ok) {
+    const error = new Error(`${method} ${path} returned HTTP ${response.status}: ${response.body?.error ?? response.text}`);
+    error.status = response.status;
+    throw error;
+  }
+  return response.body;
+}
+
+/** Executor-lane POST for the identity's own enrollment calls: no principal token, status returned not thrown. */
+export function executorCall(config, path, body, fetchImpl = fetch) {
+  return send(config, path, { method: "POST", body, fetchImpl });
+}
+
+class EnrollmentRequired extends Error {}
+
+// Every queue call carries the worker's current access token. A 401 renews the
+// token once and retries; a refused renewal means the enrollment is gone.
+function authorizedRequest(identity, fetchImpl) {
+  return async (config, path, options = {}) => {
+    for (let attempt = 0; ; attempt += 1) {
+      const principalToken = await identity.accessToken({ force: attempt > 0 });
+      if (!principalToken) throw new EnrollmentRequired("outbox worker enrollment required");
+      try {
+        return await apiRequest(config, path, { fetchImpl, ...options, principalToken });
+      } catch (error) {
+        if (error?.status !== 401 || attempt > 0 || config.principalToken) throw error;
+      }
+    }
+  };
 }
 
 function operationPath(config, operation, suffix) {
@@ -354,8 +395,26 @@ async function listOperations(config, status, request) {
 }
 
 export async function drainOnce(config, dependencies = {}) {
-  const request = dependencies.request ?? apiRequest;
+  const identity = dependencies.identity ?? createWorkerIdentity({
+    config,
+    call: (cfg, path, body) => executorCall(cfg, path, body, dependencies.fetchImpl),
+    log: dependencies.log,
+  });
+  const standing = await identity.ensure();
+  if (standing.state !== "enrolled") {
+    return [{ operation_id: null, outcome: standing.state, user_code: standing.user_code }];
+  }
+  const request = dependencies.request ?? authorizedRequest(identity, dependencies.fetchImpl);
   const command = dependencies.command ?? runGoverned;
+  try {
+    return await drainQueue(config, request, command);
+  } catch (error) {
+    if (error instanceof EnrollmentRequired) return [{ operation_id: null, outcome: "enrollment_required" }];
+    throw error;
+  }
+}
+
+async function drainQueue(config, request, command) {
   const results = [];
   await request(
     config,
@@ -376,13 +435,33 @@ export async function drainOnce(config, dependencies = {}) {
   return results;
 }
 
+// The server asks enrollment pollers to wait at least this long between polls.
+const ENROLLMENT_POLL_MS = 5_000;
+
 export async function watch(config, dependencies = {}) {
   const delay = dependencies.delay ?? ((ms) => new Promise((resolveDelay) => setTimeout(resolveDelay, ms)));
+  let lastStanding = null;
   for (;;) {
     const results = await drainOnce(config, dependencies);
-    for (const result of results) process.stdout.write(`${JSON.stringify({ schema: "company_os.bead_outbox_worker.v1", ...result })}\n`);
-    await delay(config.intervalMs);
+    const standing = results.length === 1 && results[0].operation_id === null ? results[0] : null;
+    for (const result of results) {
+      // Print an unchanged enrollment state once, not every poll.
+      if (standing && JSON.stringify(standing) === JSON.stringify(lastStanding)) continue;
+      process.stdout.write(`${JSON.stringify({ schema: "company_os.bead_outbox_worker.v1", ...result })}\n`);
+    }
+    lastStanding = standing;
+    await delay(standing ? Math.max(config.intervalMs, ENROLLMENT_POLL_MS) : config.intervalMs);
   }
+}
+
+function identityStanding(config) {
+  if (config.principalToken) return "break_glass_principal_token";
+  try {
+    const store = JSON.parse(readFileSync(config.storePath, "utf8"));
+    if (store?.credentials) return "enrolled";
+    if (store?.pending) return "enrollment_pending";
+  } catch {}
+  return "not_enrolled";
 }
 
 async function main() {
@@ -396,7 +475,8 @@ async function main() {
       interval_ms: config.intervalMs,
       batch_size: config.limit,
       reconcile_grace_ms: config.reconcileGraceMs,
-      principal_token_present: true,
+      identity: identityStanding(config),
+      identity_file: config.storePath,
       executor_token_present: true,
       bearer_token_present: Boolean(config.bearerToken),
     })}\n`);
