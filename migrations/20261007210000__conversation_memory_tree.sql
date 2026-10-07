@@ -250,10 +250,12 @@ INSERT INTO public.company_journal_tables(table_name, added_by_migration)
 VALUES ('conversation_memory_log', '20261007210000'),
        ('conversation_memory_nodes', '20261007210000');
 
-CREATE TRIGGER company_journal_enqueue_conversation_memory_log
+-- tests/company_journal.rs requires this exact trigger name on every
+-- journaled table.
+CREATE TRIGGER company_journal_enqueue
     AFTER INSERT ON public.conversation_memory_log
     FOR EACH ROW EXECUTE FUNCTION public.company_journal_enqueue();
-CREATE TRIGGER company_journal_enqueue_conversation_memory_nodes
+CREATE TRIGGER company_journal_enqueue
     AFTER INSERT ON public.conversation_memory_nodes
     FOR EACH ROW EXECUTE FUNCTION public.company_journal_enqueue();
 
