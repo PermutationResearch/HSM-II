@@ -125,6 +125,12 @@ lock; pure and reading calls are not.
 - World definitions do not yet back Console pages or surfaces directly; people
   run them from the World page and agents from tools.
 
+## How it connects
+
+[LIVING_WORLD_INTEGRATION.md](LIVING_WORLD_INTEGRATION.md) maps the world onto
+the Zeron desktop app, Pi Durable's governed self-update, and the OptChat
+memory implementations, with the work and decisions still open.
+
 ## Verification
 
 Commands, from the repository root:
