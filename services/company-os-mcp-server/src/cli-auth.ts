@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { isIP } from "node:net";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 export const DEFAULT_CLI_SCOPES = [
@@ -32,6 +32,66 @@ export interface CredentialStore {
   get(): Promise<string | undefined>;
   set(value: string): Promise<void>;
   delete(): Promise<void>;
+  /**
+   * Run `work` while no other process can read-rotate-write this credential.
+   * The server rotates refresh tokens single-use, so two CLI commands that
+   * refresh from the same stored token race and one of them loses.
+   */
+  exclusive?<T>(work: () => Promise<T>): Promise<T>;
+}
+
+/** A lock older than any refresh round trip (30 s request timeout) is abandoned. */
+const CREDENTIAL_LOCK_STALE_MS = 120_000;
+const CREDENTIAL_LOCK_TIMEOUT_MS = 180_000;
+
+function processIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function releaseCredentialLock(lockPath: string, inode: number): void {
+  try {
+    if (lstatSync(lockPath).ino === inode) unlinkSync(lockPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+function removeStaleCredentialLock(lockPath: string): void {
+  let stat;
+  try {
+    stat = lstatSync(lockPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  let owner: number | undefined;
+  try {
+    const value = JSON.parse(readFileSync(lockPath, "utf8")) as unknown;
+    if (isRecord(value) && typeof value.pid === "number") owner = value.pid;
+  } catch {
+    // The owner may still be writing its lock; only age can expire it.
+  }
+  const orphaned = owner !== undefined && !processIsAlive(owner);
+  if (!orphaned && Date.now() - stat.mtimeMs <= CREDENTIAL_LOCK_STALE_MS) return;
+  const moved = `${lockPath}.${process.pid}.${randomBytes(8).toString("hex")}.stale`;
+  try {
+    renameSync(lockPath, moved);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  if (lstatSync(moved).ino !== stat.ino) {
+    // Another command replaced the stale lock first; put its live lock back.
+    try { linkSync(moved, lockPath); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
+  unlinkSync(moved);
 }
 
 /** macOS CLI auth store that never invokes Keychain UI or prompts. */
@@ -41,6 +101,38 @@ export class PrivateFileCredentialStore implements CredentialStore {
 
   constructor(path = join(homedir(), "Library", "Application Support", "Company OS", "cli-refresh.json")) {
     this.path = path;
+  }
+
+  async exclusive<T>(work: () => Promise<T>): Promise<T> {
+    const lockPath = `${this.path}.lock`;
+    const deadline = Date.now() + CREDENTIAL_LOCK_TIMEOUT_MS;
+    let inode: number | undefined;
+    for (;;) {
+      try {
+        writeFileSync(lockPath, JSON.stringify({ pid: process.pid, acquired_at: new Date().toISOString() }), {
+          encoding: "utf8",
+          mode: 0o600,
+          flag: "wx",
+        });
+        inode = lstatSync(lockPath).ino;
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        // No credential directory means no stored credential to race on.
+        if (code === "ENOENT") break;
+        if (code !== "EEXIST") throw error;
+      }
+      removeStaleCredentialLock(lockPath);
+      if (Date.now() > deadline) {
+        throw new Error(`Timed out waiting for another Company OS command to finish refreshing the CLI session (${lockPath})`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20 + Math.floor(Math.random() * 30)));
+    }
+    try {
+      return await work();
+    } finally {
+      if (inode !== undefined) releaseCredentialLock(lockPath, inode);
+    }
   }
 
   async get(): Promise<string | undefined> {
@@ -377,7 +469,28 @@ type RefreshEnvelope = {
   scopes: string[];
   refresh_token: string;
   refresh_expires_at: string;
+  /**
+   * Every refresh revokes the session's other access tokens, so concurrent
+   * commands share this one instead of each refreshing. It is no more
+   * sensitive than the refresh token it sits beside.
+   */
+  cached_access?: CachedAccess;
 };
+
+type CachedAccess = {
+  token: string;
+  expires_at: string;
+  api_base: string;
+};
+
+/** Reuse a cached access token only while it outlives a long command. */
+const ACCESS_REUSE_MIN_REMAINING_MS = 10 * 60_000;
+/** Reads of a credential that another command rotated mid-request. */
+const ROTATED_CREDENTIAL_ATTEMPTS = 3;
+
+function concurrentRotationError(): Error {
+  return new Error("Another Company OS command kept rotating the CLI session; try again.");
+}
 
 export type CliAuthOptions = {
   credentialStore: CredentialStore;
@@ -451,6 +564,7 @@ function parseRefreshEnvelope(raw: string): RefreshEnvelope {
   if (!Array.isArray(scopes) || scopes.some((scope) => typeof scope !== "string")) {
     throw new Error("Company OS CLI credential has invalid scopes");
   }
+  const cachedAccess = parseCachedAccess(value.cached_access);
   return {
     schema: "hsm.company_os.cli_refresh.v1",
     console_url: consoleOrigin(stringField(value, "console_url")),
@@ -461,7 +575,17 @@ function parseRefreshEnvelope(raw: string): RefreshEnvelope {
     scopes: scopes as string[],
     refresh_token: stringField(value, "refresh_token"),
     refresh_expires_at: stringField(value, "refresh_expires_at"),
+    ...(cachedAccess ? { cached_access: cachedAccess } : {}),
   };
+}
+
+/** A malformed cache is ignored; the refresh token still works. */
+function parseCachedAccess(value: unknown): CachedAccess | undefined {
+  if (!isRecord(value)) return undefined;
+  const { token, expires_at: expiresAt, api_base: apiBase } = value;
+  if (typeof token !== "string" || !token || typeof apiBase !== "string" || !apiBase) return undefined;
+  if (typeof expiresAt !== "string" || Number.isNaN(Date.parse(expiresAt))) return undefined;
+  return { token, expires_at: expiresAt, api_base: apiBase };
 }
 
 async function jsonRequest(
@@ -511,6 +635,21 @@ export class CompanyOsCliAuth {
     this.onDeviceCode = options.onDeviceCode ?? (() => {});
   }
 
+  private async exclusive<T>(work: () => Promise<T>): Promise<T> {
+    return this.credentialStore.exclusive ? await this.credentialStore.exclusive(work) : await work();
+  }
+
+  /**
+   * A 401 for a refresh token proves only that this token ended. If another
+   * command already stored a rotated one, deleting it would sign the user out.
+   * Returns whether the ended credential was removed.
+   */
+  private async clearIfStill(raw: string): Promise<boolean> {
+    if (await this.credentialStore.get() !== raw) return false;
+    await this.credentialStore.delete();
+    return true;
+  }
+
   /**
    * Flow D: before opening a browser, ask the console whether the stored CLI
    * session for this console and company is still live. Only the CLI holds
@@ -556,6 +695,10 @@ export class CompanyOsCliAuth {
    * reported. The new session is stored even if that revoke fails.
    */
   private async storeReplacingPrevious(envelope: RefreshEnvelope): Promise<PreviousSessionOutcome | undefined> {
+    return await this.exclusive(async () => await this.storeReplacingPreviousLocked(envelope));
+  }
+
+  private async storeReplacingPreviousLocked(envelope: RefreshEnvelope): Promise<PreviousSessionOutcome | undefined> {
     const raw = await this.credentialStore.get();
     let previous: RefreshEnvelope | undefined;
     try {
@@ -716,123 +859,158 @@ export class CompanyOsCliAuth {
   }
 
   async status(): Promise<Record<string, unknown>> {
-    const raw = await this.credentialStore.get();
-    if (!raw) return { authenticated: false, credential_store: this.credentialStoreType };
-    const credential = parseRefreshEnvelope(raw);
-    try {
-      return parseSessionStatus(await jsonRequest(this.fetchImpl, `${credential.console_url}/api/cli-auth/session`, {
-        company_id: credential.company_id,
-        refresh_token: credential.refresh_token,
-      }), this.credentialStoreType);
-    } catch (error) {
-      if (isEndedSessionError(error)) {
-        await this.credentialStore.delete();
-        return endedSessionStatus(credential, this.credentialStoreType);
+    return await this.exclusive(async () => {
+      for (let attempt = 1; ; attempt += 1) {
+        const raw = await this.credentialStore.get();
+        if (!raw) return { authenticated: false, credential_store: this.credentialStoreType };
+        const credential = parseRefreshEnvelope(raw);
+        try {
+          return parseSessionStatus(await jsonRequest(this.fetchImpl, `${credential.console_url}/api/cli-auth/session`, {
+            company_id: credential.company_id,
+            refresh_token: credential.refresh_token,
+          }), this.credentialStoreType);
+        } catch (error) {
+          if (isEndedSessionError(error)) {
+            if (await this.clearIfStill(raw)) return endedSessionStatus(credential, this.credentialStoreType);
+            if (attempt < ROTATED_CREDENTIAL_ATTEMPTS) continue;
+            throw concurrentRotationError();
+          }
+          if (error instanceof CliAuthResponseError && (error.status === 401 || error.status === 403)) {
+            throw sessionAuthorizationError(error, "validate");
+          }
+          throw error;
+        }
       }
-      if (error instanceof CliAuthResponseError && (error.status === 401 || error.status === 403)) {
-        throw sessionAuthorizationError(error, "validate");
-      }
-      throw error;
-    }
+    });
   }
 
   async logout(): Promise<Record<string, unknown>> {
-    const raw = await this.credentialStore.get();
-    if (!raw) return { authenticated: false, revoked: false, credential_store: this.credentialStoreType };
-    const credential = parseRefreshEnvelope(raw);
-    let value: unknown;
-    try {
-      value = await jsonRequest(this.fetchImpl, `${credential.console_url}/api/cli-auth/revoke`, {
-        company_id: credential.company_id,
-        refresh_token: credential.refresh_token,
-      });
-    } catch (error) {
-      if (isEndedSessionError(error)) {
+    return await this.exclusive(async () => {
+      for (let attempt = 1; ; attempt += 1) {
+        const raw = await this.credentialStore.get();
+        if (!raw) return { authenticated: false, revoked: false, credential_store: this.credentialStoreType };
+        const credential = parseRefreshEnvelope(raw);
+        let value: unknown;
+        try {
+          value = await jsonRequest(this.fetchImpl, `${credential.console_url}/api/cli-auth/revoke`, {
+            company_id: credential.company_id,
+            refresh_token: credential.refresh_token,
+          });
+        } catch (error) {
+          if (isEndedSessionError(error)) {
+            if (await this.clearIfStill(raw)) {
+              return {
+                authenticated: false,
+                revoked: false,
+                already_ended: true,
+                credential_store: this.credentialStoreType,
+                message: "The Company OS session was already expired or revoked; removed the saved credential.",
+              };
+            }
+            if (attempt < ROTATED_CREDENTIAL_ATTEMPTS) continue;
+            throw concurrentRotationError();
+          }
+          if (error instanceof CliAuthResponseError && (error.status === 401 || error.status === 403)) {
+            throw sessionAuthorizationError(error, "revoke");
+          }
+          throw error;
+        }
+        if (!isRecord(value) || value.revoked !== true) {
+          throw new Error("Company OS did not confirm CLI session revocation");
+        }
         await this.credentialStore.delete();
-        return {
-          authenticated: false,
-          revoked: false,
-          already_ended: true,
-          credential_store: this.credentialStoreType,
-          message: "The Company OS session was already expired or revoked; removed the saved credential.",
-        };
+        return { authenticated: false, revoked: true, credential_store: this.credentialStoreType };
       }
-      if (error instanceof CliAuthResponseError && (error.status === 401 || error.status === 403)) {
-        throw sessionAuthorizationError(error, "revoke");
-      }
-      throw error;
-    }
-    if (!isRecord(value) || value.revoked !== true) {
-      throw new Error("Company OS did not confirm CLI session revocation");
-    }
-    await this.credentialStore.delete();
-    return { authenticated: false, revoked: true, credential_store: this.credentialStoreType };
+    });
   }
 
   async access(options: {
     requireRemote?: boolean;
     localHost?: () => { apiBase: string; bearerToken: string };
   } = {}): Promise<{ accessToken: string; apiBase: string; companyId: string; principal: string; scopes: string[] }> {
-    const raw = await this.credentialStore.get();
-    if (!raw) throw new Error("Not logged in. Run `companyos login` first.");
-    const credential = parseRefreshEnvelope(raw);
-    const localConsole = isLoopbackHostname(new URL(credential.console_url).hostname);
-    if (options.requireRemote) {
-      if (localConsole) {
-        throw new Error("Terminal chat requires a non-loopback Company OS endpoint. Set COMPANY_OS_CONSOLE_URL and run `company-os login` again.");
+    return await this.exclusive(async () => {
+      for (let attempt = 1; ; attempt += 1) {
+        const raw = await this.credentialStore.get();
+        if (!raw) throw new Error("Not logged in. Run `companyos login` first.");
+        const credential = parseRefreshEnvelope(raw);
+        const localConsole = isLoopbackHostname(new URL(credential.console_url).hostname);
+        if (options.requireRemote) {
+          if (localConsole) {
+            throw new Error("Terminal chat requires a non-loopback Company OS endpoint. Set COMPANY_OS_CONSOLE_URL and run `company-os login` again.");
+          }
+        }
+        const localHost = localConsole && options.localHost ? options.localHost() : undefined;
+        if (localHost && !isLoopbackHostname(new URL(localHost.apiBase).hostname)) {
+          throw new Error("Local CLI refresh requires a loopback Company OS host");
+        }
+        const apiBase = localHost?.apiBase ?? `${credential.console_url}/api/cli-proxy`;
+        const cached = credential.cached_access;
+        if (cached && cached.api_base === apiBase && Date.parse(cached.expires_at) - Date.now() >= ACCESS_REUSE_MIN_REMAINING_MS) {
+          return {
+            accessToken: cached.token,
+            apiBase,
+            companyId: credential.company_id,
+            principal: credential.principal,
+            scopes: credential.scopes,
+          };
+        }
+        let tokenResponse: unknown;
+        try {
+          tokenResponse = await jsonRequest(
+            this.fetchImpl,
+            localHost ? `${localHost.apiBase}/api/company/cli-auth/refresh` : `${credential.console_url}/api/cli-auth/token`,
+            localHost
+              ? { company_id: credential.company_id, refresh_token: credential.refresh_token }
+              : {
+                  grant_type: "refresh_token",
+                  company_id: credential.company_id,
+                  refresh_token: credential.refresh_token,
+                  client_id: "companyos-cli",
+                },
+            localHost ? { authorization: `Bearer ${localHost.bearerToken}` } : {},
+          );
+        } catch (error) {
+          if (isEndedSessionError(error)) {
+            if (await this.clearIfStill(raw)) {
+              throw new Error("The Company OS session has expired or was revoked. Run `companyos login` to sign in again.");
+            }
+            if (attempt < ROTATED_CREDENTIAL_ATTEMPTS) continue;
+            throw concurrentRotationError();
+          }
+          if (error instanceof CliAuthResponseError && (error.status === 401 || error.status === 403)) {
+            throw sessionAuthorizationError(error, "refresh");
+          }
+          throw error;
+        }
+        const token = parseTokenResponse(tokenResponse);
+        if (token.session_id !== credential.session_id || token.company_id !== credential.company_id) {
+          throw new Error("Company OS refresh response changed the bound CLI session");
+        }
+        const rotated: RefreshEnvelope = {
+          schema: "hsm.company_os.cli_refresh.v1",
+          console_url: credential.console_url,
+          session_id: token.session_id,
+          company_id: token.company_id,
+          company_slug: token.company_slug,
+          principal: token.principal,
+          scopes: token.scopes,
+          refresh_token: token.refresh_token,
+          refresh_expires_at: token.refresh_expires_at,
+          cached_access: {
+            token: token.access_token,
+            expires_at: new Date(Date.now() + token.expires_in * 1000).toISOString(),
+            api_base: apiBase,
+          },
+        };
+        await this.credentialStore.set(JSON.stringify(rotated));
+        return {
+          accessToken: token.access_token,
+          apiBase,
+          companyId: token.company_id,
+          principal: token.principal,
+          scopes: token.scopes,
+        };
       }
-    }
-    const localHost = localConsole && options.localHost ? options.localHost() : undefined;
-    if (localHost && !isLoopbackHostname(new URL(localHost.apiBase).hostname)) {
-      throw new Error("Local CLI refresh requires a loopback Company OS host");
-    }
-    let tokenResponse: unknown;
-    try {
-      tokenResponse = await jsonRequest(
-        this.fetchImpl,
-        localHost ? `${localHost.apiBase}/api/company/cli-auth/refresh` : `${credential.console_url}/api/cli-auth/token`,
-        localHost
-          ? { company_id: credential.company_id, refresh_token: credential.refresh_token }
-          : {
-              grant_type: "refresh_token",
-              company_id: credential.company_id,
-              refresh_token: credential.refresh_token,
-              client_id: "companyos-cli",
-            },
-        localHost ? { authorization: `Bearer ${localHost.bearerToken}` } : {},
-      );
-    } catch (error) {
-      if (isEndedSessionError(error)) {
-        await this.credentialStore.delete();
-        throw new Error("The Company OS session has expired or was revoked. Run `companyos login` to sign in again.");
-      }
-      if (error instanceof CliAuthResponseError && (error.status === 401 || error.status === 403)) {
-        throw sessionAuthorizationError(error, "refresh");
-      }
-      throw error;
-    }
-    const token = parseTokenResponse(tokenResponse);
-    if (token.session_id !== credential.session_id || token.company_id !== credential.company_id) {
-      throw new Error("Company OS refresh response changed the bound CLI session");
-    }
-    const rotated: RefreshEnvelope = {
-      schema: "hsm.company_os.cli_refresh.v1",
-      console_url: credential.console_url,
-      session_id: token.session_id,
-      company_id: token.company_id,
-      company_slug: token.company_slug,
-      principal: token.principal,
-      scopes: token.scopes,
-      refresh_token: token.refresh_token,
-      refresh_expires_at: token.refresh_expires_at,
-    };
-    await this.credentialStore.set(JSON.stringify(rotated));
-    return {
-      accessToken: token.access_token,
-      apiBase: localHost?.apiBase ?? `${credential.console_url}/api/cli-proxy`,
-      companyId: token.company_id,
-      principal: token.principal,
-      scopes: token.scopes,
-    };
+    });
   }
 }
