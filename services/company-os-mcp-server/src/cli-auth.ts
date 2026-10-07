@@ -4,7 +4,19 @@ import { createServer } from "node:http";
 import { isIP } from "node:net";
 import { homedir, hostname, userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  fstatSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { fileURLToPath } from "node:url";
 
 export const DEFAULT_CLI_SCOPES = [
@@ -72,26 +84,64 @@ function processIsGone(pid: number): boolean {
   }
 }
 
-/** True when the lock at `path` (inode `ino`) belongs to a dead process or is older than `staleMs`. */
-function lockIsStale(path: string, staleMs: number): { stale: boolean; ino?: number } {
-  let stat;
+/**
+ * Judge the lock at `path`. A stale verdict carries the lock's exact content,
+ * which names its owner by a unique nonce; recovery removes only that owner.
+ */
+function lockIsStale(path: string, staleMs: number): { stale: false } | { stale: true; content: string } {
+  let fd: number;
   try {
-    stat = lstatSync(path);
+    fd = openSync(path, "r");
   } catch (error) {
     if (errorCode(error) === "ENOENT") return { stale: false };
     throw error;
   }
-  if (Date.now() - stat.mtimeMs > staleMs) return { stale: true, ino: stat.ino };
+  // Age and owner come from one open file, so they describe the same lock.
+  let stat;
+  let content: string;
+  try {
+    stat = fstatSync(fd);
+    content = readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+  if (Date.now() - stat.mtimeMs > staleMs) return { stale: true, content };
   let owner: unknown;
   try {
-    owner = JSON.parse(readFileSync(path, "utf8"));
+    owner = JSON.parse(content);
   } catch {
-    // A holder that has created but not yet written its lock is still live.
+    // Not written by this protocol; only age can prove it abandoned.
     return { stale: false };
   }
   const pid = isRecord(owner) && typeof owner.pid === "number" ? owner.pid : 0;
   const sameHost = isRecord(owner) && owner.host === hostLabel();
-  return { stale: sameHost && processIsGone(pid), ino: stat.ino };
+  return sameHost && processIsGone(pid) ? { stale: true, content } : { stale: false };
+}
+
+/**
+ * Remove the lock at `lockPath` only if it is still the owner judged stale.
+ * Inode numbers are reused at once, so identity is the content (its nonce):
+ * the lock is first moved aside atomically, then the moved lock is checked.
+ * A live lock a peer took meanwhile is put back without clobbering any other.
+ */
+function removeStaleLock(lockPath: string, staleContent: string): void {
+  const tombstone = `${lockPath}.stale-${randomBytes(8).toString("hex")}`;
+  try {
+    renameSync(lockPath, tombstone);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return;
+    throw error;
+  }
+  try {
+    if (readFileSync(tombstone, "utf8") === staleContent) return;
+    try {
+      linkSync(tombstone, lockPath);
+    } catch (error) {
+      if (errorCode(error) !== "EEXIST") throw error;
+    }
+  } finally {
+    unlinkSync(tombstone);
+  }
 }
 
 function hostLabel(): string {
@@ -116,27 +166,30 @@ export async function withFileLock<T>(
     nonce: randomBytes(12).toString("hex"),
     acquired_at: new Date().toISOString(),
   });
-  for (;;) {
-    try {
-      writeFileSync(lockPath, owner, { encoding: "utf8", mode: 0o600, flag: "wx" });
-      break;
-    } catch (error) {
-      if (errorCode(error) !== "EEXIST") throw error;
-    }
-    const { stale, ino } = lockIsStale(lockPath, staleMs);
-    if (stale) {
+  // The lock appears with its owner already written (link is an atomic,
+  // exclusive create), so every lock this protocol makes is identifiable.
+  const candidate = `${lockPath}.${randomBytes(8).toString("hex")}.tmp`;
+  writeFileSync(candidate, owner, { encoding: "utf8", mode: 0o600, flag: "wx" });
+  try {
+    for (;;) {
       try {
-        // Only remove the exact abandoned lock, never one a peer just took.
-        if (lstatSync(lockPath).ino === ino) unlinkSync(lockPath);
+        linkSync(candidate, lockPath);
+        break;
       } catch (error) {
-        if (errorCode(error) !== "ENOENT") throw error;
+        if (errorCode(error) !== "EEXIST") throw error;
       }
-      continue;
+      const verdict = lockIsStale(lockPath, staleMs);
+      if (verdict.stale) {
+        removeStaleLock(lockPath, verdict.content);
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`Timed out waiting for another Company OS CLI process to finish refreshing the session (${lockPath})`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, LOCK_POLL_MS));
     }
-    if (Date.now() >= deadline) {
-      throw new Error(`Timed out waiting for another Company OS CLI process to finish refreshing the session (${lockPath})`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, LOCK_POLL_MS));
+  } finally {
+    unlinkSync(candidate);
   }
   try {
     return await action();

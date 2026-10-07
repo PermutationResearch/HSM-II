@@ -1467,7 +1467,11 @@ function revokingHost(current: { token: string }) {
     const token = new Headers(init?.headers).get("x-hsm-principal-token") ?? "";
     presented.push(token);
     if (token !== current.token) {
-      return Response.json({ error: "invalid principal token" }, { status: 401 });
+      // The host's presented-principal gate (principal_presentation.rs).
+      return Response.json(
+        { error: "invalid, expired, revoked, or inactive principal token", code: "principal_token_invalid" },
+        { status: 401 },
+      );
     }
     return Response.json({ ok: true });
   };
@@ -1525,4 +1529,45 @@ test("a 401 is surfaced when reauthorization has nothing newer", async () => {
   );
   assert.equal(calls, 1);
   assert.deepEqual(presented, ["access-1"], "no retry with the same rejected credential");
+});
+
+test("a 401 that does not reject the principal token never rotates the shared session", async () => {
+  const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  // Host shapes from run_capability_actions.rs and the CLI proxy: the access
+  // token is valid, something else about the request was refused.
+  const refusals = [
+    { error: "run_capability_invalid", message: "run capability grant expired" },
+    { error: "run_capability_not_issued", message: "signed grant has no matching server issuance receipt" },
+    { error: "run_capability_principal_inactive", message: "invalid principal token for this run role" },
+    { error: "A Company OS CLI request must name its company", code: "cli_company_binding_required" },
+  ];
+  for (const refusal of refusals) {
+    const presented: string[] = [];
+    const client = new CompanyOsMcpClient({
+      apiBase: "https://console.example/api/cli-proxy",
+      bearerToken: "access-1",
+      principalToken: "access-1",
+      principalCompanyId: companyId,
+      defaultCompanyId: companyId,
+      fetchImpl: async (_input, init) => {
+        presented.push(new Headers(init?.headers).get("x-hsm-principal-token") ?? "");
+        return Response.json(refusal, { status: 401 });
+      },
+    });
+    client.bindGovernedRunAction({ grant: "grant", signature: "signature", actionId: "action", toolName: "bash" });
+    let reauthorizations = 0;
+    client.reauthorize = async () => {
+      reauthorizations += 1;
+      return { bearerToken: "access-2", principalToken: "access-2" };
+    };
+    await assert.rejects(
+      client.post(`/api/company/companies/${companyId}/tools/bash/call`, { args: {} }),
+      (error) => error instanceof CompanyOsMcpApiError && error.status === 401 &&
+        error.message === `Company OS API error 401: ${refusal.error}` && JSON.stringify(error.body) === JSON.stringify(refusal),
+      `${refusal.error} is surfaced unchanged`,
+    );
+    assert.equal(reauthorizations, 0, `${refusal.error} must not refresh the CLI session`);
+    assert.deepEqual(presented, ["access-1"], `${refusal.error} is not retried`);
+    assert.equal(client.principalToken, "access-1");
+  }
 });
