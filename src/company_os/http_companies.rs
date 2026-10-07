@@ -639,40 +639,80 @@ struct ListCompaniesQuery {
     include_fixtures: bool,
 }
 
+/// List only the companies visible to the caller (review R1).
+///
+/// The transport bearer alone sees none. The configured platform principal
+/// sees every company; a company principal sees only its bound company.
 async fn list_companies(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Query(q): Query<ListCompaniesQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let db_error = |e: sqlx::Error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    };
+    if platform_read_principal(&headers).is_some() {
+        let rows = sqlx::query_as::<_, CompanyRow>(
+            r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
+                      context_markdown, webhook_url, attractor_definition,
+                      minimum_viable_operating_set, created_at::text
+               FROM companies
+               WHERE $1::boolean OR lifecycle = 'production'
+               ORDER BY display_name"#,
+        )
+        .bind(q.include_fixtures)
+        .fetch_all(pool)
+        .await
+        .map_err(db_error)?;
+        return Ok(Json(json!({ "companies": rows, "visibility": "platform" })));
+    }
+    let bound_company = headers
+        .get(PRINCIPAL_COMPANY_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| Uuid::parse_str(value.trim()).ok())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "error": "listing companies requires a principal bound to a company or the platform principal",
+                    "code": "company_list_principal_required",
+                    "human_devices": "/api/company/human-access/memberships",
+                })),
+            )
+        })?;
+    require_company_member_read_principal(pool, bound_company, &headers).await?;
+    // The caller is bound to this company, so fixture lifecycle does not hide it.
     let rows = sqlx::query_as::<_, CompanyRow>(
         r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
                   context_markdown, webhook_url, attractor_definition,
                   minimum_viable_operating_set, created_at::text
            FROM companies
-           WHERE $1::boolean OR lifecycle = 'production'
-           ORDER BY display_name"#,
+           WHERE id = $1"#,
     )
-    .bind(q.include_fixtures)
+    .bind(bound_company)
     .fetch_all(pool)
     .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    Ok(Json(json!({ "companies": rows })))
+    .map_err(db_error)?;
+    Ok(Json(
+        json!({ "companies": rows, "visibility": "principal_company" }),
+    ))
 }
 
 async fn get_company(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    require_company_member_read_principal(pool, company_id, &headers).await?;
     let row = sqlx::query_as::<_, CompanyRow>(
         r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
                   context_markdown, webhook_url, attractor_definition,
@@ -2304,6 +2344,7 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/session", "summary": "Canonical read-only session identity, resume/checkpoint state, model binding, fork lineage, and receipt references" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/workflow-approvals", "summary": "Authenticated approval inbox with decision envelopes and receipts" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workflow-approvals/{approval_id}/decision", "summary": "Apply an authenticated approval decision bound to the current decision envelope" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/approval-requests/{approval_id}/decision", "summary": "Owner/admin human decision for resilience policy activation requests" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/operator/{utility}", "summary": "Read-only operator utilities: doctor, status, usage, cost, mcp, context (with run_id), and stats" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/mcp/connectors", "summary": "Redacted MCP connector lifecycle, capabilities, OAuth, resources, prompts, and elicitation status" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/mcp/connectors/{connector_id}", "summary": "Redacted MCP connector status and capabilities" },

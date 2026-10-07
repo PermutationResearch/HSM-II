@@ -3008,6 +3008,13 @@ mod tests {
         assert_eq!(executions().await, 0, "no claim before a human decides");
         let approval_key = pending.1 .0["approval_key"].as_str().unwrap().to_string();
 
+        let human = super::super::tool_call_approvals::seed_test_human_decision_authority(
+            &pool,
+            company_id,
+            "operator:alice",
+            "owner",
+        )
+        .await;
         let mut tx = pool.begin().await.unwrap();
         super::super::tool_call_approvals::decide_tool_call_approval_tx(
             &mut tx,
@@ -3016,7 +3023,7 @@ mod tests {
             "operator:alice",
             "approve",
             None,
-            &json!({}),
+            &human.governance,
         )
         .await
         .expect("a person approves");

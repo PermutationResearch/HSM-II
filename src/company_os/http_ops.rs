@@ -269,6 +269,43 @@ pub(crate) async fn require_company_read_principal(
     Ok(actor)
 }
 
+/// Authenticate a reader of a company's own record.
+///
+/// The transport bearer alone never binds a read to a company. Accepted
+/// callers are the configured platform principal and an active principal
+/// token issued for exactly this company, including a device-authorized
+/// human membership. Sensitive projections continue to use the narrower
+/// agent-only read boundary above.
+pub(crate) async fn require_company_member_read_principal(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    if let Some(platform) = verified_platform_principal(headers) {
+        return Ok(platform);
+    }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| db_err("company member read admission", error))?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| db_err("company member read tenant context", error))?;
+    let actor = require_company_read_principal_kind_tx(&mut tx, company_id, headers, true).await?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("company member read admission commit", error))?;
+    Ok(actor)
+}
+
+/// The configured host platform principal, when the request presents it.
+/// Listing every company is the only cross-company read this unlocks.
+pub(crate) fn platform_read_principal(headers: &HeaderMap) -> Option<String> {
+    verified_platform_principal(headers)
+}
+
 /// Verify the company-bound read principal inside an already established
 /// tenant transaction. Sensitive multi-query projections use this variant so
 /// authentication and evidence share one database snapshot.
@@ -640,6 +677,16 @@ async fn revalidate_mutation_principal_tx(
             }),
         ));
     }
+    if scope == HUMAN_APPROVAL_SCOPE {
+        return require_human_approval_principal_tx(
+            tx,
+            admission.company_id,
+            headers,
+            &admission.actor,
+            "",
+        )
+        .await;
+    }
     // Revalidation, not first authentication: `admit_company_mutation_guard`
     // already authenticated this request and stamped the token's usage. Stamping
     // again appends a second principal-token authority event carrying the same
@@ -659,6 +706,61 @@ async fn revalidate_mutation_principal_tx(
             Json(json!({"error":"principal identity changed after admission"})),
         ));
     }
+    Ok((actor, governance))
+}
+
+fn human_approval_governance(token_id: Uuid, actor: &str) -> Value {
+    json!({
+        "auth_mode":"principal_token",
+        "principal_token_id":token_id,
+        "authenticated_principal":actor,
+        "scope":HUMAN_APPROVAL_SCOPE,
+        "delegation":{"mode":"human_approval"},
+    })
+}
+
+/// Authenticate a human bearer for one of the exact pending-decision routes.
+/// Ordinary scope delegation is intentionally skipped here; the active,
+/// device-authorized membership check is the route's authority and must run in
+/// the same transaction as its decision write.
+pub(crate) async fn require_human_approval_principal_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    claimed_actor: &str,
+    default_actor: &str,
+) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    let (actor, auth) = super::work_package_governance::resolve_principal_read_only_tx(
+        tx,
+        company_id,
+        headers,
+        claimed_actor,
+        default_actor,
+    )
+    .await?;
+    let token_id = auth
+        .as_ref()
+        .and_then(|governance| governance.get("principal_token_id"))
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error":"a human membership principal token is required"})),
+            )
+        })?;
+    let governance = human_approval_governance(token_id, &actor);
+    let Some(_) = super::tool_call_approvals::active_human_decider_authority_tx(
+        tx,
+        company_id,
+        &actor,
+        &governance,
+    )
+    .await
+    .map_err(|error| db_err("human approval identity", error))?
+    else {
+        return Err(super::tool_call_approvals::human_membership_required());
+    };
     Ok((actor, governance))
 }
 
@@ -805,6 +907,73 @@ use super::work_package_governance::{
     SCOPE_TASKS, SCOPE_TOOLS, SCOPE_TRACE_PROMOTION, SCOPE_VALIDATION, SCOPE_WORKFLOW,
     SCOPE_WORKSPACE_FILES,
 };
+
+/// Internal admission scope for the exact human-decision routes listed in
+/// [`human_approval_mutation_path`]. It is deliberately absent from
+/// `known_scopes`: tenants cannot mint a general delegation for this lane.
+pub(crate) const HUMAN_APPROVAL_SCOPE: &str = "company_os:human_approval";
+
+/// The exact pending-decision routes. Human memberships may reach only these
+/// route shapes without a per-domain delegation; each handler must revalidate
+/// the same device-authorized human in its write transaction before applying
+/// the decision. `*` is exactly one non-empty path segment, so a caller-chosen
+/// identifier can never steer another route into this lane.
+const HUMAN_APPROVAL_ROUTES: &[&str] = &[
+    "api/company/companies/*/tool-call-approvals/decision",
+    "api/company/companies/*/native-action-approvals/*/decision",
+    "api/company/companies/*/approval-requests/*/decision",
+    "api/company/companies/*/workflow-approvals/*/decision",
+    "api/company/companies/*/navigator/actions/*/approve",
+    "api/company/companies/*/intelligence/outcome-radar/*/decision",
+    "api/company/tasks/*/decision",
+    "api/company/companies/*/hitl/preferences/*/learned-flip/decision",
+    "api/company/email/operator-queue/*/decision",
+    "api/company/companies/*/dsh-adaptations/*/promote",
+    "api/company/companies/*/trace-skill-promotions/*/verify",
+    "api/company/companies/*/runtime-policy/deltas/*/review",
+    "api/company/companies/*/runtime-policy/deltas/*/verify",
+    "api/company/companies/*/runtime-policy/deltas/*/activate",
+    "api/company/companies/*/context-map-proposals/*/verify",
+    "api/company/companies/*/extensions/effects/approval/finish",
+];
+
+/// Decisions an active `member` may take. Tool and native-action approvals
+/// still apply the effect-class authority (owner/admin for consequential
+/// classes) in their handlers; a learned HITL flip is decided by the human
+/// who owns that preference. Every other human-approval route requires an
+/// owner or admin.
+const MEMBER_DECIDABLE_ROUTES: &[&str] = &[
+    "api/company/companies/*/tool-call-approvals/decision",
+    "api/company/companies/*/native-action-approvals/*/decision",
+    "api/company/companies/*/hitl/preferences/*/learned-flip/decision",
+];
+
+fn route_template_matches(template: &str, path: &str) -> bool {
+    let Some(path) = path.strip_prefix('/') else {
+        return false;
+    };
+    let mut segments = path.split('/');
+    for expected in template.split('/') {
+        match segments.next() {
+            Some(segment) if expected == "*" && !segment.is_empty() => {}
+            Some(segment) if segment == expected => {}
+            _ => return false,
+        }
+    }
+    segments.next().is_none()
+}
+
+fn human_approval_mutation_path(path: &str) -> bool {
+    HUMAN_APPROVAL_ROUTES
+        .iter()
+        .any(|template| route_template_matches(template, path))
+}
+
+fn member_may_decide(path: &str) -> bool {
+    MEMBER_DECIDABLE_ROUTES
+        .iter()
+        .any(|template| route_template_matches(template, path))
+}
 
 const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // First: an external_ref is caller-chosen text and must never select
@@ -1026,6 +1195,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/gateway/outbox", SCOPE_TOOLS),
     MutationScopeRule::contains("/native-action-approvals", SCOPE_TASKS),
     MutationScopeRule::contains("/tool-call-approvals", SCOPE_TOOLS),
+    MutationScopeRule::contains("/approval-requests/", SCOPE_POLICY),
     MutationScopeRule::contains("/external-effect-approvals", SCOPE_TOOLS),
     MutationScopeRule::contains("/cli-auth/", SCOPE_POLICY),
     // Human-access routes are a specialised identity lane like `/cli-auth/`:
@@ -1040,6 +1210,9 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
 ];
 
 fn mutation_scope(path: &str) -> &'static str {
+    if human_approval_mutation_path(path) {
+        return HUMAN_APPROVAL_SCOPE;
+    }
     MUTATION_SCOPE_RULES
         .iter()
         .copied()
@@ -1226,10 +1399,11 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/messages"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/group-turns"),
     MutationRoutePattern::template("/api/company/companies/*/external-adapter/wake"),
-    // Workflow frames own one transaction from the canonical SCOPE_TASKS lock
-    // through exact admission revalidation, frame/approval DML, wake intent,
-    // and commit. Registering them releases the central connection before the
-    // handler asks the same pool for that transaction.
+    // Workflow frames own one transaction from the canonical lock through
+    // exact admission revalidation, frame/approval DML, wake intent, and
+    // commit. The approval decision route takes HUMAN_APPROVAL_SCOPE; frame
+    // admission stays on SCOPE_TASKS. Registering them releases the central
+    // connection before the handler asks the same pool for that transaction.
     MutationRoutePattern::template(
         "/api/company/companies/*/agent-runs/*/workflow-frames/admit-next",
     ),
@@ -1328,6 +1502,9 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // order canonical -> rows everywhere.
     MutationRoutePattern::exact("/api/company/hitl/preferences"),
     MutationRoutePattern::template("/api/company/hitl/preferences/*"),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/hitl/preferences/*/learned-flip/decision",
+    ),
     MutationRoutePattern::exact("/api/company/hitl/record-override"),
     MutationRoutePattern::template("/api/company/companies/*/hitl/record-override"),
     MutationRoutePattern::exact("/api/company/context-policies"),
@@ -1948,6 +2125,12 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // The tool-call approval decision: SCOPE_TOOLS lock and revalidation, then
     // the decision and its governed receipt, in one transaction.
     MutationRoutePattern::template("/api/company/companies/*/tool-call-approvals/decision"),
+    // Resilience policy approvals are owner-only and revalidate the human
+    // membership on the same policy transaction as the decision receipt.
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/approval-requests/*/decision",
+    ),
     // An external service's request for one exact effect: SCOPE_TOOLS lock and
     // revalidation, then grant consumption or a pending request, one
     // transaction. The decision stays on the route above.
@@ -2500,6 +2683,57 @@ async fn admit_company_mutation_guard(
                 "code": "viewer_read_only",
             })),
         ));
+    }
+    if scope == HUMAN_APPROVAL_SCOPE {
+        let governance = human_approval_governance(principal_token_id, &actor);
+        let authority = super::tool_call_approvals::active_human_decider_authority_tx(
+            &mut tx,
+            company_id,
+            &actor,
+            &governance,
+        )
+        .await
+        .map_err(|error| db_err("human approval mutation admission", error))?;
+        let refusal = match &authority {
+            None => Some(super::tool_call_approvals::human_membership_required()),
+            Some(authority)
+                if !member_may_decide(path)
+                    && !super::agent_oversight::role_is_owner_or_admin(&authority.role) =>
+            {
+                Some((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": "an owner or admin human membership is required for this decision",
+                        "code": "approval_owner_or_admin_required",
+                        "reason_code": "approval_owner_or_admin_required",
+                    })),
+                ))
+            }
+            Some(_) => None,
+        };
+        if let Some(refusal) = refusal {
+            drop(tx);
+            super::http_worker::record_governance_refusal(
+                state,
+                company_id,
+                &actor,
+                "human_approval_admission_refused",
+                "http_route",
+                path.to_string(),
+                refusal.0,
+                &refusal.1 .0,
+            )
+            .await;
+            return Err(refusal);
+        }
+        return Ok(Some((
+            VerifiedMutationAdmission {
+                company_id,
+                actor,
+                platform_authority: false,
+            },
+            tx,
+        )));
     }
     let governance = super::work_package_governance::governance_context_preflight_tx(
         &mut tx,
@@ -5598,6 +5832,30 @@ async fn decide_improvement_run(
         super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
     )
     .await?;
+    let Some(human_authority) = super::tool_call_approvals::active_human_decider_authority_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        &governance,
+    )
+    .await
+    .map_err(|error| db_err("improvement run human decider lookup failed", error))?
+    else {
+        let refusal = super::tool_call_approvals::human_membership_required();
+        drop(tx);
+        super::http_worker::record_governance_refusal(
+            &st,
+            company_id,
+            &actor,
+            "improvement_decision_refused",
+            "improvement_run",
+            run_id.to_string(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
+    };
     let current = sqlx::query_as::<_, ImprovementRunRow>(
         r#"SELECT id, company_id, title, scope, baseline_meta, candidate_meta, gate_contract, metrics_meta, status,
                   decision_reason, decided_by, decided_at, created_at::text, updated_at::text
@@ -5795,7 +6053,16 @@ async fn decide_improvement_run(
         ));
     };
     let receipt_payload = super::work_package_governance::with_governance(
-        json!({ "status": &run.status, "reason": &run.decision_reason }),
+        json!({
+            "status": &run.status,
+            "reason": &run.decision_reason,
+            "human_authority": {
+                "principal_token_id":human_authority.token_id,
+                "membership_id":human_authority.membership_id,
+                "human_identity_id":human_authority.human_identity_id,
+                "role":human_authority.role,
+            },
+        }),
         &governance,
     );
     sqlx::query(
@@ -8400,6 +8667,15 @@ mod centralized_mutation_admission_tests {
     }
 
     #[test]
+    fn resilience_approval_decisions_use_handler_owned_policy_admission() {
+        let path = "/api/company/companies/11111111-1111-1111-1111-111111111111/approval-requests/22222222-2222-4222-8222-222222222222/decision";
+
+        assert_eq!(mutation_scope(path), HUMAN_APPROVAL_SCOPE);
+        assert!(handler_owns_admission("POST", path));
+        assert!(!handler_owns_admission("GET", path));
+    }
+
+    #[test]
     fn hire_pack_route_uses_tenant_policy_admission() {
         let path = "/api/company/companies/11111111-1111-1111-1111-111111111111/hire-pack";
 
@@ -8408,11 +8684,59 @@ mod centralized_mutation_admission_tests {
     }
 
     #[test]
-    fn outcome_radar_decisions_use_handler_owned_task_admission() {
+    fn outcome_radar_decisions_use_the_human_approval_lane() {
         let path = "/api/company/companies/11111111-1111-1111-1111-111111111111/intelligence/outcome-radar/signal%3A22222222-2222-4222-8222-222222222222/decision";
 
-        assert_eq!(mutation_scope(path), SCOPE_TASKS);
+        assert_eq!(mutation_scope(path), HUMAN_APPROVAL_SCOPE);
         assert!(handler_owns_admission("POST", path));
+        assert!(!member_may_decide(path));
+    }
+
+    #[test]
+    fn human_approval_lane_matches_only_exact_decision_routes() {
+        let company = "11111111-1111-1111-1111-111111111111";
+        for path in [
+            format!("/api/company/companies/{company}/tool-call-approvals/decision"),
+            format!("/api/company/companies/{company}/native-action-approvals/a1/decision"),
+            format!("/api/company/companies/{company}/dsh-adaptations/a1/promote"),
+            format!("/api/company/companies/{company}/hitl/preferences/p1/learned-flip/decision"),
+            "/api/company/tasks/t1/decision".to_string(),
+            "/api/company/email/operator-queue/i1/decision".to_string(),
+        ] {
+            assert!(human_approval_mutation_path(&path), "{path}");
+        }
+        for decoy in [
+            // A caller-chosen segment that spells another route's suffix.
+            format!("/api/company/companies/{company}/connectors/registry/dsh-adaptations/tools/x/promote"),
+            format!("/api/company/companies/{company}/external-records/tool-call-approvals/decision"),
+            format!("/api/company/companies/{company}/tasks/t1/notes/decision"),
+            "/api/company/tasks/t1/subtasks/t2/decision".to_string(),
+            "/api/company/tasks//decision".to_string(),
+            format!("/api/company/companies/{company}/dsh-adaptations/a1/prepare"),
+            format!("/api/company/companies/{company}/native-action-approvals/a1/decision/extra"),
+        ] {
+            assert!(!human_approval_mutation_path(&decoy), "{decoy}");
+            assert_ne!(mutation_scope(&decoy), HUMAN_APPROVAL_SCOPE, "{decoy}");
+        }
+    }
+
+    #[test]
+    fn members_decide_only_tool_and_their_own_preference_approvals() {
+        let company = "11111111-1111-1111-1111-111111111111";
+        assert!(member_may_decide(&format!(
+            "/api/company/companies/{company}/tool-call-approvals/decision"
+        )));
+        assert!(member_may_decide(&format!(
+            "/api/company/companies/{company}/hitl/preferences/p1/learned-flip/decision"
+        )));
+        for path in [
+            format!("/api/company/companies/{company}/runtime-policy/deltas/d1/activate"),
+            format!("/api/company/companies/{company}/context-map-proposals/c1/verify"),
+            format!("/api/company/companies/{company}/approval-requests/a1/decision"),
+            "/api/company/tasks/t1/decision".to_string(),
+        ] {
+            assert!(!member_may_decide(&path), "{path}");
+        }
     }
 
     #[sqlx::test(migrations = "./migrations")]

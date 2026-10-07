@@ -4520,16 +4520,62 @@ async fn decide_email_reply(
     super::http_api::lock_mutation_authority_tx(
         &mut tx,
         company_id,
-        super::work_package_governance::SCOPE_CONNECTORS,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
     let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
-        super::work_package_governance::SCOPE_CONNECTORS,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
+    let Some(human_authority) = super::tool_call_approvals::active_human_decider_authority_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        &governance,
+    )
+    .await
+    .map_err(|error| db_err("email decision human authority", &error))?
+    else {
+        let refusal = super::tool_call_approvals::human_membership_required();
+        drop(tx);
+        super::http_worker::record_governance_refusal(
+            &st,
+            company_id,
+            &actor,
+            "email_reply_decision_refused",
+            "email_operator_item",
+            item_id.to_string(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
+    };
+    let effect_class = "communication_effect";
+    let required_authority =
+        super::agent_oversight::required_authority_for_effect_class(effect_class);
+    if let Some(refusal) = super::agent_oversight::effect_authority_refusal(
+        effect_class,
+        &human_authority.role,
+        "approving an email reply",
+    ) {
+        drop(tx);
+        super::http_worker::record_governance_refusal(
+            &st,
+            company_id,
+            &actor,
+            "email_reply_decision_refused",
+            "email_operator_item",
+            item_id.to_string(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
+    }
     let existing = sqlx::query_as::<_, EmailOperatorQueueRow>(
             r#"SELECT id, company_id, connector_key, mailbox, thread_id, message_id, from_address, subject, body_text,
                       suggested_reply, suggested_by_agent, status, owner_decision, decided_by, decided_at, sent_at, metadata,
@@ -4627,6 +4673,14 @@ async fn decide_email_reply(
             "status":next_status,
             "delivery_executed":false,
             "reason":reason,
+            "effect_class":effect_class,
+            "required_authority":required_authority,
+            "human_authority": {
+                "principal_token_id": human_authority.token_id,
+                "membership_id": human_authority.membership_id,
+                "human_identity_id": human_authority.human_identity_id,
+                "role": human_authority.role,
+            },
             "approval_payload":approval_payload,
             "webauthn":webauthn_assertion
                 .as_ref()

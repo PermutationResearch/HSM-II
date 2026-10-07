@@ -272,6 +272,7 @@ pub(crate) mod process_instances;
 pub mod workspace_effect;
 /// Provider-neutral pack discovery and governed context compilation.
 pub use company_os_core::pack;
+mod approval_decisions;
 pub mod live_scoring;
 mod openapi_connector;
 pub mod operator_turn_routing;

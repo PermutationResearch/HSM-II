@@ -2,7 +2,10 @@
 //!
 //! These routes sit behind the authenticated Company Console proxy. Sessions
 //! intentionally precede `company_id`; commissioning later binds the immutable
-//! receipt chain to the newly created tenant.
+//! receipt chain to the newly created tenant. Import review is a pre-company
+//! session-capability decision, not a tenant human approval: its receipt is
+//! non-authoritative and cannot substitute for the owner principal established
+//! during commissioning.
 
 use std::{io::Cursor, path::Path as FilePath};
 

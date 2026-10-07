@@ -845,6 +845,7 @@ async fn post_outbound(
             Some(body.task_id),
             &approval_key,
             OUTBOUND_APPROVAL_TOOL,
+            "communication_effect",
             &summary,
         )
         .await
@@ -1820,6 +1821,13 @@ mod tests {
         assert_eq!(self_approval.0, StatusCode::FORBIDDEN);
         drop(tx);
 
+        let human = super::super::tool_call_approvals::seed_test_human_decision_authority(
+            &pool,
+            company_id,
+            "human:owner",
+            "owner",
+        )
+        .await;
         let mut tx = pool.begin().await.unwrap();
         super::super::tool_call_approvals::decide_tool_call_approval_tx(
             &mut tx,
@@ -1828,7 +1836,7 @@ mod tests {
             "human:owner",
             "approve",
             None,
-            &governance,
+            &human.governance,
         )
         .await
         .expect("a separate human approves");

@@ -69,6 +69,30 @@ async fn trace_mutation_guard_tx(
     Ok((actor, auth, governance))
 }
 
+async fn trace_human_approval_guard_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    claimed_actor: &str,
+    default_actor: &str,
+) -> Result<(String, Option<Value>, Value), (StatusCode, Json<Value>)> {
+    super::http_api::lock_mutation_authority_tx(
+        tx,
+        company_id,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::require_human_approval_principal_tx(
+        tx,
+        company_id,
+        headers,
+        claimed_actor,
+        default_actor,
+    )
+    .await?;
+    Ok((actor, Some(governance.clone()), governance))
+}
+
 async fn trace_rerun_admission_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     company_id: Uuid,
@@ -966,7 +990,7 @@ async fn verify_trace_skill_promotion_inner(
 
     let mut tx = pool.begin().await.map_err(db_err)?;
     let (verifier, auth, governance) =
-        trace_mutation_guard_tx(&mut tx, company_id, &headers, &claimed_verifier, "operator")
+        trace_human_approval_guard_tx(&mut tx, company_id, &headers, &claimed_verifier, "operator")
             .await?;
     if auth.is_none() {
         return Err((
@@ -976,22 +1000,23 @@ async fn verify_trace_skill_promotion_inner(
             ),
         ));
     }
+    let Some(human_authority) = super::tool_call_approvals::active_human_decider_authority_tx(
+        &mut tx,
+        company_id,
+        &verifier,
+        auth.as_ref().expect("authenticated token was required"),
+    )
+    .await
+    .map_err(db_err)?
+    else {
+        return Err(super::tool_call_approvals::human_membership_required());
+    };
     let delegated_approval = governance
         .get("delegation")
         .and_then(|value| value.get("mode"))
         .and_then(Value::as_str)
         == Some("delegated");
-    let administrative_verifier: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(SELECT 1 FROM company_agents
-                          WHERE company_id=$1 AND name=$2 AND status='active'
-                            AND lower(role) IN ('owner','admin')
-                            AND adapter_type IS NULL)"#,
-    )
-    .bind(company_id)
-    .bind(&verifier)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db_err)?;
+    let administrative_verifier = matches!(human_authority.role.as_str(), "owner" | "admin");
     if !(administrative_verifier || delegated_approval) {
         return Err((
             StatusCode::FORBIDDEN,
@@ -1068,7 +1093,15 @@ async fn verify_trace_skill_promotion_inner(
             &verifier,
             promotion_id,
             "trace_skill_rejected",
-            json!({ "trace_id": row.trace_id }),
+            json!({
+                "trace_id": row.trace_id,
+                "human_authority": {
+                    "principal_token_id":human_authority.token_id,
+                    "membership_id":human_authority.membership_id,
+                    "human_identity_id":human_authority.human_identity_id,
+                    "role":human_authority.role,
+                },
+            }),
             &governance,
         )
         .await?;
@@ -1091,9 +1124,10 @@ async fn verify_trace_skill_promotion_inner(
                     "code":"trace_skill_verifier_principal_id_required",
                 })),
             )
-        })?;
+    })?;
     let principal_ids = sqlx::query_as::<_, (Uuid, Uuid)>(
-        r#"SELECT proposer_token.principal_id, verifier_token.principal_id
+        r#"SELECT COALESCE(proposer_membership.human_identity_id,proposer_token.principal_id),
+                  verifier_membership.human_identity_id
              FROM governance_events proposal_receipt
              JOIN company_principal_tokens proposer_token
                ON proposer_token.company_id=proposal_receipt.company_id
@@ -1101,6 +1135,14 @@ async fn verify_trace_skill_promotion_inner(
              JOIN company_principal_tokens verifier_token
                ON verifier_token.company_id=proposal_receipt.company_id
               AND verifier_token.id=$4
+             LEFT JOIN company_human_memberships proposer_membership
+               ON proposer_token.principal_kind='human_membership'
+              AND proposer_membership.company_id=proposer_token.company_id
+              AND proposer_membership.id=proposer_token.principal_id
+             JOIN company_human_memberships verifier_membership
+               ON verifier_token.principal_kind='human_membership'
+              AND verifier_membership.company_id=verifier_token.company_id
+              AND verifier_membership.id=verifier_token.principal_id
             WHERE proposal_receipt.company_id=$1
               AND proposal_receipt.action='trace_skill_proposed'
               AND proposal_receipt.subject_type='trace_skill_promotion'
@@ -1128,7 +1170,9 @@ async fn verify_trace_skill_promotion_inner(
         )
     })?;
     let (proposer_principal_id, verifier_principal_id) = principal_ids;
-    if proposer_principal_id == verifier_principal_id {
+    if proposer_principal_id == verifier_principal_id
+        || verifier_principal_id != human_authority.human_identity_id
+    {
         return Err((
             StatusCode::FORBIDDEN,
             Json(json!({
@@ -1570,6 +1614,12 @@ async fn verify_trace_skill_promotion_inner(
         "trace_skill_promoted",
         json!({
             "trace_id": row.trace_id,
+            "human_authority": {
+                "principal_token_id":human_authority.token_id,
+                "membership_id":human_authority.membership_id,
+                "human_identity_id":human_authority.human_identity_id,
+                "role":human_authority.role,
+            },
             "self_improvement_proposal_id": row.self_improvement_proposal_id,
             "trace_skill_promotion_id": promotion_id,
             "skill_id": skill_id,

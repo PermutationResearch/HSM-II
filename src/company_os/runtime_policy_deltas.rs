@@ -305,22 +305,46 @@ async fn verify_runtime_policy_delta(
         .begin()
         .await
         .map_err(|e| db_err("runtime_policy_deltas", e))?;
-    // zwzy D1 (agent-principal class): take the canonical authority lock inside
-    // the handler's own transaction, before the class revalidation, so this route
-    // can be registered handler-owned and the central guard hands its connection
-    // back before the handler runs.
+    // Verification is a person-level review step. Revalidate the human
+    // membership inside the write transaction before recording its identity.
     super::http_api::lock_mutation_authority_tx(
         &mut tx,
         company_id,
-        super::work_package_governance::SCOPE_POLICY,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
-    let authenticated = require_company_agent_principal_tx(&mut tx, company_id, &headers).await?;
-    let verifier = separate_verifier::require_claim_matches_authenticated_verifier(
-        &authenticated,
-        body.verifier.as_deref(),
-        "runtime_policy_delta_verify",
-    )?;
+    let (verifier, governance) = super::http_api::require_human_approval_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        body.verifier.as_deref().unwrap_or("operator"),
+        "operator",
+    )
+    .await?;
+    let Some(human_authority) = super::tool_call_approvals::active_human_decider_authority_tx(
+        &mut tx,
+        company_id,
+        &verifier,
+        &governance,
+    )
+    .await
+    .map_err(|error| db_err("runtime policy verifier identity", error))?
+    else {
+        let refusal = super::tool_call_approvals::human_membership_required();
+        drop(tx);
+        super::http_worker::record_governance_refusal(
+            &st,
+            company_id,
+            &verifier,
+            "runtime_policy_delta_verify_refused",
+            "runtime_policy_delta",
+            delta_id.to_string(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
+    };
 
     let row: Option<(String, String, Option<Uuid>)> = sqlx::query_as(
         r#"SELECT delta.status, delta.proposed_by,
@@ -357,18 +381,21 @@ async fn verify_runtime_policy_delta(
         ));
     }
 
-    let proposed_by_principal_id = proposed_by_principal_id.ok_or_else(|| {
-        (
+    // Proposals are authored by an authenticated company agent; the verifier
+    // is a human membership, a different principal class. The recorded agent
+    // principal proves provenance, and the name fence keeps a visible actor
+    // from verifying its own proposal.
+    if proposed_by_principal_id.is_none() {
+        return Err((
             StatusCode::CONFLICT,
             Json(json!({
                 "error":"runtime_policy_proposer_principal_missing",
                 "message":"Runtime policy verification requires authenticated proposer provenance",
             })),
-        )
-    })?;
-    separate_verifier::require_distinct_authenticated_principal(
-        &authenticated,
-        proposed_by_principal_id,
+        ));
+    }
+    separate_verifier::require_distinct_verifier(
+        &verifier,
         &proposed_by,
         "runtime_policy_delta_verify",
     )?;
@@ -394,7 +421,7 @@ async fn verify_runtime_policy_delta(
            SET verifier = $1, verified_at = now(), verifier_notes = $2, updated_at = now()
            WHERE id = $3 AND company_id = $4 AND status = 'pending_review'"#,
     )
-    .bind(verifier)
+    .bind(&verifier)
     .bind(body.notes.as_deref())
     .bind(delta_id)
     .bind(company_id)
@@ -419,8 +446,10 @@ async fn verify_runtime_policy_delta(
     .bind(delta_id.to_string())
     .bind(SqlxJson(json!({
         "activation": "none",
-        "verifier_principal_id": authenticated.principal_id,
-        "verifier_token_id": authenticated.principal_token_id,
+        "verifier_principal_id": human_authority.membership_id,
+        "verifier_token_id": human_authority.token_id,
+        "human_identity_id": human_authority.human_identity_id,
+        "governance": governance,
     })))
     .execute(&mut *tx)
     .await
@@ -464,22 +493,60 @@ async fn review_runtime_policy_delta(
         .begin()
         .await
         .map_err(|e| db_err("runtime_policy_deltas", e))?;
-    // zwzy D1 (agent-principal class): take the canonical authority lock inside
-    // the handler's own transaction, before the class revalidation, so this route
-    // can be registered handler-owned and the central guard hands its connection
-    // back before the handler runs.
+    // Review changes who may activate a runtime policy delta, so decisions are
+    // made by a live device-authorized human in this write transaction.
     super::http_api::lock_mutation_authority_tx(
         &mut tx,
         company_id,
-        super::work_package_governance::SCOPE_POLICY,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
-    let authenticated = require_company_agent_principal_tx(&mut tx, company_id, &headers).await?;
-    let reviewed_by = separate_verifier::require_claim_matches_authenticated_verifier(
-        &authenticated,
-        body.reviewed_by.as_deref(),
-        "runtime_policy_delta_review",
-    )?;
+    let (reviewed_by, governance) = super::http_api::require_human_approval_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        body.reviewed_by.as_deref().unwrap_or("operator"),
+        "operator",
+    )
+    .await?;
+    let Some(human_authority) = super::tool_call_approvals::active_human_decider_authority_tx(
+        &mut tx,
+        company_id,
+        &reviewed_by,
+        &governance,
+    )
+    .await
+    .map_err(|error| db_err("runtime policy human reviewer", error))?
+    else {
+        return Err(super::tool_call_approvals::human_membership_required());
+    };
+    let effect_class = "identity_or_permission_change";
+    let required_authority =
+        super::agent_oversight::required_authority_for_effect_class(effect_class);
+    let authority_refusal = (decision == "approve")
+        .then(|| {
+            super::agent_oversight::effect_authority_refusal(
+                effect_class,
+                &human_authority.role,
+                "approving a runtime policy delta",
+            )
+        })
+        .flatten();
+    if let Some(refusal) = authority_refusal {
+        drop(tx);
+        super::http_worker::record_governance_refusal(
+            &st,
+            company_id,
+            &reviewed_by,
+            "runtime_policy_delta_review_refused",
+            "runtime_policy_delta",
+            delta_id.to_string(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
+    }
     let current: Option<(
         String,
         Option<chrono::DateTime<chrono::Utc>>,
@@ -520,22 +587,15 @@ async fn review_runtime_policy_delta(
         ));
     }
 
-    if let Some(proposer_principal_id) = proposed_by_principal_id {
-        separate_verifier::require_distinct_authenticated_principal(
-            &authenticated,
-            proposer_principal_id,
-            &proposed_by,
-            "runtime_policy_delta_review",
-        )?;
-    } else {
-        // Older proposals may lack immutable principal provenance. Preserve the
-        // separate-review rule by comparing the authenticated display identity.
-        separate_verifier::require_distinct_verifier(
-            reviewed_by,
-            &proposed_by,
-            "runtime_policy_delta_review",
-        )?;
-    }
+    // Proposals are authored by a company agent and reviewed by a human
+    // membership (a distinct principal class); older proposals may lack the
+    // agent principal ID. Either way the visible actors must differ.
+    let _ = proposed_by_principal_id;
+    separate_verifier::require_distinct_verifier(
+        &reviewed_by,
+        &proposed_by,
+        "runtime_policy_delta_review",
+    )?;
 
     if decision == "approve" && verified_at.is_none() {
         return Err((
@@ -558,7 +618,7 @@ async fn review_runtime_policy_delta(
     )
     .bind(next_status)
     .bind(decision)
-    .bind(reviewed_by)
+    .bind(&reviewed_by)
     .bind(body.notes.as_deref())
     .bind(delta_id)
     .bind(company_id)
@@ -585,8 +645,11 @@ async fn review_runtime_policy_delta(
         "decision": decision,
         "status": next_status,
         "activation": "none",
-        "reviewer_principal_id": authenticated.principal_id,
-        "reviewer_token_id": authenticated.principal_token_id,
+        "effect_class":effect_class,
+        "required_authority":required_authority,
+        "reviewer_membership_id":human_authority.membership_id,
+        "reviewer_human_identity_id":human_authority.human_identity_id,
+        "reviewer_token_id":human_authority.token_id,
     })))
     .execute(&mut *tx)
     .await
