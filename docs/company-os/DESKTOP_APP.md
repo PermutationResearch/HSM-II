@@ -65,6 +65,32 @@ preview, "not a verified public App Store or notarized-download release". The
 release evidence procedure is in
 [Desktop release runbook](./DESKTOP_RELEASE_RUNBOOK.md).
 
+### Release blockers (2026-10-07 review)
+
+Until each of these is fixed and proven on a clean machine, do not describe the
+desktop as working out of the box:
+
+- **Packaged (Docker) install cannot connect.** The installer keeps the API
+  bearer only in `~/.hsm-ii/.env`. It writes neither the bearer nor the
+  run-capability verifying key to the desktop's credentials home, and the
+  compose stack configures no run-capability signing key. Console device
+  enrolment outside macOS is development-only.
+- **The updater accepts unsigned manifests.** The desktop's updater accepts
+  unsigned v1 manifests (`ACCEPT_UNSIGNED_V1_MANIFEST = true`) from a default
+  cleartext feed on the console port, and its only pinned key is
+  development-only.
+- **The server's identity is never checked.** The person's bearer and
+  principal go to whatever answers the API port, and redirects are followed.
+- **Credentials are plain files with full authority.** The person's credentials
+  are plain files with full authority, and one master RPC token guards the local
+  engine. Any same-user agent can act, including deciding approvals, as the
+  person.
+
+The source-checkout connect path (one credentials home, desktop-agent run
+admission, recovery messages that say what is actually wrong) is fixed on the
+desktop's `claude/nifty-lamport-bnjuci` branch. A live connection has not been
+verified yet. See the fork's `COMPANY_OS_FORK.md` → "Connecting to a company".
+
 ### Run it from a source checkout
 
 ```bash
