@@ -10,6 +10,13 @@ pub enum PolicyDecision {
     Deny,
 }
 
+impl PolicyDecision {
+    /// Only an explicit `Allow` may execute; `ReviewRequired` must wait for review.
+    pub fn allows_execution(&self) -> bool {
+        matches!(self, PolicyDecision::Allow)
+    }
+}
+
 /// Full policy verdict with concrete reasons.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PolicyVerdict {
@@ -188,5 +195,15 @@ mod tests {
             },
         );
         assert_eq!(verdict.decision, PolicyDecision::ReviewRequired);
+    }
+
+    #[test]
+    fn allows_execution_only_for_allow() {
+        assert!(PolicyDecision::Allow.allows_execution());
+        assert!(
+            !PolicyDecision::ReviewRequired.allows_execution(),
+            "ReviewRequired must not execute before review"
+        );
+        assert!(!PolicyDecision::Deny.allows_execution());
     }
 }

@@ -2,7 +2,7 @@ use clap::Parser;
 use hyper_stigmergy::agent::Role;
 use hyper_stigmergy::council::CouncilMember;
 use hyper_stigmergy::ouroboros_compat::phase1_policy::{
-    ConstitutionConfig, PolicyContext, PolicyDecision, PolicyEngine, ReleaseState,
+    ConstitutionConfig, PolicyContext, PolicyEngine, ReleaseState,
 };
 use hyper_stigmergy::ouroboros_compat::phase2_risk_gate::{RiskGate, RiskGateConfig};
 use hyper_stigmergy::ouroboros_compat::phase3_council_bridge::{
@@ -148,7 +148,7 @@ fn main() -> anyhow::Result<()> {
         &RuntimeThresholds::default(),
     );
 
-    let policy_allows_execution = !matches!(policy.decision, PolicyDecision::Deny);
+    let policy_allows_execution = policy.decision.allows_execution();
     let approved = bridge.should_approve(
         args.council_confidence,
         evidence.coverage,
