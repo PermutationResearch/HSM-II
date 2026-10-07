@@ -27,13 +27,15 @@ function options(argv) {
   let selectedModel = model;
   let company = process.env.HSM_COMPANY_ID || null;
   let prompt = null;
+  let start = null;
   for (let i = 0; i < argv.length; i++) {
     const item = argv[i];
     if (item === "--model" && argv[i + 1]) selectedModel = argv[++i];
     else if (item === "--company" && argv[i + 1]) company = argv[++i];
     else if (item === "--prompt" && argv[i + 1]) prompt = argv[++i];
+    else if (item === "--start" && argv[i + 1]) start = argv[++i];
     else if (item === "--help" || item === "-h") {
-      console.log("Usage: companyos chat [--company ID] [--model MODEL] [--prompt TEXT]\nStarts a host-governed OMP TUI. --prompt runs one noninteractive turn.");
+      console.log("Usage: companyos chat [--company ID] [--model MODEL] [--prompt TEXT | --start TEXT]\nStarts a host-governed OMP TUI. --prompt runs one noninteractive turn; --start opens the TUI with TEXT as its first message.");
       process.exit(0);
     } else throw new Error("Unknown chat option: " + item);
   }
@@ -41,7 +43,8 @@ function options(argv) {
     throw new Error("Invalid OMP model identity.");
   }
   if (company && !UUID.test(company)) throw new Error("Invalid company ID.");
-  return { selectedModel, company, prompt };
+  if (prompt !== null && start !== null) throw new Error("Use --prompt or --start, not both.");
+  return { selectedModel, company, prompt, start };
 }
 
 function hostBinding(selectedModel, reference) {
@@ -55,7 +58,7 @@ function hostBinding(selectedModel, reference) {
 }
 
 async function run() {
-  const { selectedModel, company, prompt } = options(process.argv.slice(2));
+  const { selectedModel, company, prompt, start } = options(process.argv.slice(2));
   const auth = defaultCliAuth(false);
   const authHome = resolve(process.env.HSM_COMPANY_OS_AUTH_HOME
     ?? process.env.HSMII_HOME
@@ -152,6 +155,7 @@ async function run() {
       COMPANY_OS_BROKER_HOST_MODEL_BINDING_FALLBACK_POLICY: binding.fallback_policy,
       COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL: binding.effective_model,
       COMPANY_OS_TUI_PROMPT: prompt ?? "",
+      COMPANY_OS_TUI_START: start ?? "",
       COMPANY_OS_CLI_CREDENTIAL_FILE: join(homedir(), "Library", "Application Support", "Company OS", "cli-refresh.json"),
       },
     });

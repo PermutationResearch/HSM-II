@@ -2491,6 +2491,10 @@ case "$provider" in
       args+=(--extension "$ROOT/tools/omp-extensions/extensions/company-os-run-evidence.ts" --cwd "$grant_workspace_root" --max-time 55m --no-session)
       if [[ -n "${COMPANY_OS_TUI_PROMPT:-}" ]]; then
         args+=(--print "$COMPANY_OS_TUI_PROMPT")
+      elif [[ -n "${COMPANY_OS_TUI_START:-}" ]]; then
+        # OMP's positional message: the interactive TUI opens and sends it as
+        # the first turn (companyos chat --start).
+        args+=("$COMPANY_OS_TUI_START")
       fi
     else
       args+=(acp)
@@ -2662,7 +2666,7 @@ else
     HSM_RUN_CAPABILITY_SIGNING_KEY HSM_RUN_CAPABILITY_SIGNING_KEY_FILE \
     HSM_RUN_CAPABILITY_VERIFYING_KEY HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE
 fi
-unset COMPANY_OS_TUI_PROMPT
+unset COMPANY_OS_TUI_PROMPT COMPANY_OS_TUI_START
 
 if [[ "$provider" == "omp" && -n "$omp_launch_dir" && -d "$omp_launch_dir" ]]; then
   cd -- "$omp_launch_dir" || fail 'could not enter the governed OMP launch directory'

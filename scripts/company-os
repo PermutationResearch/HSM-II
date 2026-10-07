@@ -75,6 +75,11 @@ case "${1:-up}" in
   login|logout|connect|mcp)
     run_operator_cli "$@"
     ;;
+  # The operator CLI's read and governed verbs. `doctor` and `status` stay with
+  # the launcher's own checks, and `run` below keeps its run dump.
+  company|completions|vocabulary|utilities|operator-status|usage|cost|stats|context|memory|task|events|approvals|approval|receipt|verify|ps|inspect|what|why|timeline|diff|preview|rewind|replay|steer|prepare-fork|select-winner)
+    run_operator_cli "$@"
+    ;;
   desktop)
     shift
     exec bash "$DESKTOP_LAUNCHER" "$@"
@@ -88,6 +93,9 @@ case "${1:-up}" in
     run_web --status "$@"
     ;;
   run)
+    if [[ "${2:-}" == "pause" || "${2:-}" == "resume" ]]; then
+      run_operator_cli "$@"
+    fi
     shift
     exec node "$ROOT/scripts/company-os-run-dump.mjs" "$@"
     ;;

@@ -165,6 +165,22 @@ mcp_help_output="$("$ROOT/company-os" mcp --help)"
   exit 1
 }
 
+# Operator verbs reach the operator CLI: its own usage error, not the
+# launcher's "unknown command". Neither call needs a running host.
+set +e
+task_output="$("$ROOT/company-os" task bogus 2>&1)"
+task_status=$?
+run_pause_output="$("$ROOT/company-os" run pause 2>&1)"
+set -e
+[[ "$task_status" == "1" && "$task_output" == *"task expects list, show"* ]] || {
+  printf 'public launcher did not forward task to the operator CLI (%s): %s\n' "$task_status" "$task_output" >&2
+  exit 1
+}
+[[ "$run_pause_output" == *"run pause expects 1 positional argument"* ]] || {
+  printf 'public launcher did not forward run pause to the operator CLI: %s\n' "$run_pause_output" >&2
+  exit 1
+}
+
 set +e
 unknown_output="$(HSM_AGENTCHAT_STACK_LOG="$fixture/unknown.log" "$ROOT/company-os" unknown 2>&1)"
 unknown_status=$?
