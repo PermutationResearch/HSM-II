@@ -19,6 +19,27 @@ with suggestions, and people confirm them in the Console at `/workspace/crm`.
   `source_system = "crm"` records. The worker can never overwrite a human
   decision.
 
+## Authority
+
+People use the CRM from the Console signed in on an authorized device. Nobody
+issues or pastes a principal token for that: the Console exchanges the device
+session for a short-lived `human_membership` credential
+(`human-access/principal-exchange`) and sends it on every call.
+
+| Surface | Company agent | Owner or admin (device) | Member | Viewer |
+|---|---|---|---|---|
+| Read accounts (`GET /customers`) and requests (`GET /customer-requests`) | yes | yes | yes | yes |
+| Read deals (`GET /external-records?kind=deal`) | yes | yes | no | no |
+| Read orders, invoices, tickets (`GET /intelligence/business-data/entities/{orders,invoices,tickets}`) | yes | yes | no | no |
+| Create or edit accounts (`POST /customers`) | yes, with `company_os:customers` | yes | no | no |
+| Accept, edit, or dismiss deals (`PUT /external-records/deal/:ref`) | yes, with `company_os:tasks` | yes | no | no |
+
+Owners and admins hold root authority, so they need no delegation. Every
+other external-record kind, unfiltered external-record listings, and the other
+business-data entity lists stay agent-only reads. A member's or viewer's
+refused write returns 403 (`human_owner_or_admin_required` or
+`viewer_read_only`) and records a `company_mutation_refused` governance event.
+
 ## Records
 
 Both records for a prospect share one `external_ref`: `party:<prospect email>`.
@@ -77,9 +98,9 @@ passed. Re-running is safe: versions already in Company OS are skipped.
 
 ### Capture identity
 
-Deal records accept only a **company-agent** principal; a person's
-(`human_membership`) token gets 403. Set capture up once per company, as an
-owner or admin in the Console:
+The capture worker is headless, so it writes as its own **company-agent**
+identity, never with a person's Console session. Set capture up once per
+company, as an owner or admin in the Console:
 
 1. **Agents:** add an active agent named `crm-email-capture` (no adapter).
 2. **Governance → Principal tokens:** issue a token for `crm-email-capture` and

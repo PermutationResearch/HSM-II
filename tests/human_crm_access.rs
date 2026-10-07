@@ -2,8 +2,10 @@
 //!
 //! The Console proxy authenticates people with the `human_membership` principal
 //! minted by `human-access/principal-exchange`, so every route the CRM page
-//! calls must accept that principal. These tests serve the real
-//! `console_router` against a migrated database.
+//! calls must accept that principal for an owner or admin. Members and viewers
+//! read customers and requests but not deals or account activity, and never
+//! change company state. These tests serve the real `console_router` against a
+//! migrated database.
 
 use axum::{
     body::Body,
@@ -23,6 +25,7 @@ const TRANSPORT_TOKEN: &str = "human-crm-access-transport-token";
 
 struct Human {
     company_id: Uuid,
+    membership_id: Uuid,
     device_id: Uuid,
     signing_key: SigningKey,
 }
@@ -74,7 +77,12 @@ async fn seed(pool: &PgPool, slug: &str, role: &str) -> Human {
     .fetch_one(pool)
     .await
     .expect("membership");
-    let signing_key = SigningKey::from_bytes(&[37; 32]);
+    // One key per seeded person: several people can share a test database.
+    let key_seed: [u8; 32] = Sha256::digest(slug.as_bytes())
+        .as_slice()
+        .try_into()
+        .expect("32-byte key seed");
+    let signing_key = SigningKey::from_bytes(&key_seed);
     let public_key = signing_key.verifying_key().to_bytes();
     let device_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO human_devices(human_identity_id,display_name,public_key_base64,key_thumbprint)
@@ -100,6 +108,7 @@ async fn seed(pool: &PgPool, slug: &str, role: &str) -> Human {
     .expect("device authorization");
     Human {
         company_id,
+        membership_id,
         device_id,
         signing_key,
     }
@@ -184,32 +193,67 @@ const CRM_READS: &[&str] = &[
     "/customer-requests?limit=500",
 ];
 
-#[sqlx::test(migrations = "./migrations")]
-async fn a_person_can_load_the_crm(pool: PgPool) {
-    let human = seed(&pool, "crm-person-reads", "member").await;
-    let app = app(&pool);
-    let token = human_principal(&app, &human).await;
-
-    let refused: Vec<String> = {
-        let mut refused = Vec::new();
-        for route in CRM_READS {
-            let (status, body) = send(&app, crm_request(&human, &token, "GET", route, None)).await;
-            if !status.is_success() {
-                refused.push(format!("GET {route} -> {status} {body}"));
-            }
+async fn refused_crm_reads(app: &Router, human: &Human, token: &str) -> Vec<String> {
+    let mut refused = Vec::new();
+    for route in CRM_READS {
+        let (status, body) = send(app, crm_request(human, token, "GET", route, None)).await;
+        if !status.is_success() {
+            refused.push(format!("GET {route} -> {status} {body}"));
         }
-        refused
-    };
-    assert!(
-        refused.is_empty(),
-        "the CRM page must load for a person:\n{}",
-        refused.join("\n")
-    );
+    }
+    refused
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_owner_or_admin_can_load_the_crm(pool: PgPool) {
+    for role in ["owner", "admin"] {
+        let human = seed(&pool, &format!("crm-person-reads-{role}"), role).await;
+        let app = app(&pool);
+        let token = human_principal(&app, &human).await;
+
+        let refused = refused_crm_reads(&app, &human, &token).await;
+        assert!(
+            refused.is_empty(),
+            "the CRM page must load for an {role}:\n{}",
+            refused.join("\n")
+        );
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_member_or_viewer_reads_accounts_but_not_deals_or_activity(pool: PgPool) {
+    for role in ["member", "viewer"] {
+        let human = seed(&pool, &format!("crm-person-narrow-{role}"), role).await;
+        let app = app(&pool);
+        let token = human_principal(&app, &human).await;
+
+        for route in ["/customers?limit=200", "/customer-requests?limit=500"] {
+            let (status, body) = send(&app, crm_request(&human, &token, "GET", route, None)).await;
+            assert!(
+                status.is_success(),
+                "a {role} still reads GET {route}: {status} {body}"
+            );
+        }
+        for route in [
+            "/external-records?kind=deal&limit=200",
+            "/intelligence/business-data/entities/orders",
+            "/intelligence/business-data/entities/invoices",
+            "/intelligence/business-data/entities/tickets",
+        ] {
+            let (status, body) = send(&app, crm_request(&human, &token, "GET", route, None)).await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "GET {route} is for owners and admins, not a {role}: {body}"
+            );
+        }
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_person_reads_only_what_the_crm_shows(pool: PgPool) {
-    let human = seed(&pool, "crm-person-boundary", "member").await;
+    // Even an owner's Console session stays out of the agent-only reads.
+    let human = seed(&pool, "crm-person-boundary", "owner").await;
     let app = app(&pool);
     let token = human_principal(&app, &human).await;
 
@@ -229,4 +273,199 @@ async fn a_person_reads_only_what_the_crm_shows(pool: PgPool) {
             "GET {route} must stay agent-only: {body}"
         );
     }
+}
+
+/// The rows `company_find_active_principal_token` returns for a credential:
+/// `(company_id, principal, principal_kind)`. Mutation admission requires
+/// exactly one.
+async fn discovered(pool: &PgPool, credential: &str) -> Vec<(Uuid, String, String)> {
+    sqlx::query_as(
+        "SELECT company_id,principal,principal_kind FROM company_find_active_principal_token($1)",
+    )
+    .bind(sha256_hex(credential.trim().as_bytes()))
+    .fetch_all(pool)
+    .await
+    .expect("principal discovery")
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_exchanged_console_credential_is_exactly_one_findable_principal(pool: PgPool) {
+    let human = seed(&pool, "crm-exchange-discovery", "owner").await;
+    let app = app(&pool);
+    let first = human_principal(&app, &human).await;
+    let second = human_principal(&app, &human).await;
+    assert_ne!(first, second, "every exchange mints a fresh credential");
+
+    let expected = vec![(
+        human.company_id,
+        format!("human-membership:{}", human.membership_id),
+        "human_membership".to_owned(),
+    )];
+    // Each exchange stores one active, device-bound row under a unique hash,
+    // so two live sessions for one membership never make either ambiguous.
+    for credential in [&first, &second] {
+        let stored: (i64, String, bool) = sqlx::query_as(
+            r#"SELECT count(*), min(status), bool_and(device_authorization_id IS NOT NULL AND expires_at IS NOT NULL)
+                 FROM company_principal_tokens WHERE token_hash=$1"#,
+        )
+        .bind(sha256_hex(credential.as_bytes()))
+        .fetch_one(&pool)
+        .await
+        .expect("stored credential");
+        assert_eq!(
+            stored,
+            (1, "active".to_owned(), true),
+            "one active device-bound row"
+        );
+        assert_eq!(
+            discovered(&pool, credential).await,
+            expected,
+            "mutation admission must discover the person's credential exactly once"
+        );
+    }
+
+    // A credential outlives nothing that authentication would refuse: a
+    // membership authorization change or a revoked device drops it.
+    sqlx::query("UPDATE company_human_memberships SET authorization_version=authorization_version+1 WHERE id=$1")
+        .bind(human.membership_id)
+        .execute(&pool)
+        .await
+        .expect("bump authorization version");
+    assert!(
+        discovered(&pool, &first).await.is_empty(),
+        "a stale authorization version is not discoverable"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_owner_creates_and_edits_crm_accounts_and_deals(pool: PgPool) {
+    let human = seed(&pool, "crm-owner-writes", "owner").await;
+    let app = app(&pool);
+    let token = human_principal(&app, &human).await;
+
+    let account = serde_json::json!({
+        "external_ref": "crm:acme",
+        "name": "Acme Inc.",
+        "email": "ops@acme.example",
+        "status": "prospect",
+    });
+    let (status, body) = send(
+        &app,
+        crm_request(&human, &token, "POST", "/customers", Some(account)),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "an owner creates an account: {body}"
+    );
+    let customer_id = body["customer"]["id"]
+        .as_str()
+        .expect("customer id")
+        .to_owned();
+
+    let edit = serde_json::json!({
+        "external_ref": "crm:acme",
+        "name": "Acme Incorporated",
+        "email": "ops@acme.example",
+        "status": "active",
+    });
+    let (status, body) = send(
+        &app,
+        crm_request(&human, &token, "POST", "/customers", Some(edit)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "an owner edits the account: {body}");
+    assert_eq!(
+        body["customer"]["id"],
+        customer_id.as_str(),
+        "the edit updates the same account"
+    );
+    assert_eq!(body["customer"]["name"], "Acme Incorporated");
+
+    let deal = serde_json::json!({
+        "source_system": "crm",
+        "source_version": 1,
+        "payload": {"title": "Acme renewal", "status": "open", "counterparty": "Acme Incorporated"},
+    });
+    let (status, body) = send(
+        &app,
+        crm_request(
+            &human,
+            &token,
+            "PUT",
+            "/external-records/deal/crm-acme-renewal",
+            Some(deal),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "an owner records a deal: {body}"
+    );
+
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance_events WHERE company_id=$1 AND actor=$2 AND action='customer_upserted'",
+    )
+    .bind(human.company_id)
+    .bind(format!("human-membership:{}", human.membership_id))
+    .fetch_one(&pool)
+    .await
+    .expect("account receipts");
+    assert_eq!(receipts, 2, "each account write is receipted to the person");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_member_cannot_change_company_state_even_without_delegation_enforcement(pool: PgPool) {
+    let human = seed(&pool, "crm-member-writes", "member").await;
+    // With enforcement off the delegation gate admits any principal, so only
+    // the Console role check stands between a member and a write.
+    sqlx::query(
+        r#"UPDATE companies
+              SET metadata=jsonb_set(COALESCE(metadata,'{}'::jsonb),'{work_package_policy}',
+                                     '{"enforce_delegation":"false"}'::jsonb)
+            WHERE id=$1"#,
+    )
+    .bind(human.company_id)
+    .execute(&pool)
+    .await
+    .expect("disable delegation enforcement");
+    let app = app(&pool);
+    let token = human_principal(&app, &human).await;
+
+    let (status, body) = send(
+        &app,
+        crm_request(
+            &human,
+            &token,
+            "POST",
+            "/customers",
+            Some(serde_json::json!({"name": "Member Co."})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a member does not create accounts: {body}"
+    );
+    assert_eq!(body["code"], "human_owner_or_admin_required", "{body}");
+
+    let created: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM company_customers WHERE company_id=$1")
+            .bind(human.company_id)
+            .fetch_one(&pool)
+            .await
+            .expect("customers");
+    assert_eq!(created, 0, "the refused write left no account");
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance_events WHERE company_id=$1 AND actor=$2 AND action='company_mutation_refused'",
+    )
+    .bind(human.company_id)
+    .bind(format!("human-membership:{}", human.membership_id))
+    .fetch_one(&pool)
+    .await
+    .expect("refusal receipts");
+    assert_eq!(receipts, 1, "the refusal is receipted");
 }

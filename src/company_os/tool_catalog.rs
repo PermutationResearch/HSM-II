@@ -270,12 +270,9 @@ async fn require_governed_principal_inner_tx(
         // rejects them — and because the delegation-grant route revalidates
         // through here too, a company with enforcement on and no policy
         // delegation could never mint one again (authority deadlock).
-        let is_owner_or_admin: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
+        let is_owner_or_admin = super::http_ops::principal_holds_owner_authority_tx(
+            tx, company_id, token_id, &principal,
         )
-        .bind(company_id)
-        .bind(&principal)
-        .fetch_one(&mut **tx)
         .await
         .map_err(|e| db_err("tool governance", e))?;
         if !is_owner_or_admin {
