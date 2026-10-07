@@ -1101,6 +1101,14 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   // Continuation revalidates the sealed original principal/delegation under
   // the tools authority lock; it grants no new scope to a queued input.
   ['revalidate_tx', ['src/company_os/agent_chat_continuation.rs']],
+  // Detached-tool delivery sweep, not route-reachable: takes the tools lock
+  // before its agent_runs FOR UPDATE, in the HTTP handlers' order, so the sweep
+  // cannot deadlock against a handler. It has no principal to revalidate.
+  ['prepare', ['src/company_os/agent_chat_completion.rs']],
+  // Write-free preflight for post_export_traces: lock + revalidate + commit.
+  // The handler repeats the lock and revalidation in the transaction that
+  // records its governed receipt, so authority is current at the write.
+  ['verify_trace_export_authority', ['src/company_os/trace_router.rs']],
 ])
 for (const [name, expectedSites] of REVIEWED_LOCKING_HELPER_SITES) {
   const actualSites = [...(discoveredLockingHelperSites.get(name) ?? [])].sort()
