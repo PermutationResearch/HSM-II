@@ -1,3 +1,4 @@
+import { sessionStorageStatus, warnLegacySessions } from './session_storage.js';
 import * as http from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import {
@@ -44,13 +45,33 @@ async function writeNdjson(
     ...(companyId ? { company_id: event.company_id ?? companyId } : {}),
     ...(runId ? { run_id: event.run_id ?? runId } : {}),
   };
-  if (taskId) await mirrorExecutionEvent(taskId, enriched, companyId);
+  if (taskId && event.source !== 'company_os') {
+    await mirrorExecutionEvent(taskId, enriched, companyId);
+  }
   res.write(JSON.stringify(enriched) + '\n');
 }
 
 function json(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(body));
+}
+
+export function buildHealthResponse(): Record<string, unknown> {
+  return {
+    status: 'ok',
+    service: 'claude-harness',
+    ...sessionStorageStatus(),
+    port: PORT,
+    executor: process.env['HSM_EXECUTOR_URL'] ?? null,
+    ax_llm: true,
+    endpoints: {
+      'POST /run': 'Claude Code CLI stream-json harness',
+      'POST /run-ax': '@ax-llm/ax typed turn (ax_runner.ts)',
+      'POST /optimize-ax': 'AxGEPA optimize',
+      'POST /v1/chat/completions':
+        'OpenAI-compatible single-turn completion (claude models only)',
+    },
+  };
 }
 
 function controlAuthorized(authorization: string | undefined): boolean {
@@ -456,20 +477,7 @@ export function startServer(): http.Server {
         await handleResumeInteraction(taskId, req, res);
 
       } else if (method === 'GET' && url === '/health') {
-        json(res, 200, {
-          status: 'ok',
-          service: 'claude-harness',
-          port: PORT,
-          executor: process.env['HSM_EXECUTOR_URL'] ?? null,
-          ax_llm: true,
-          endpoints: {
-            'POST /run': 'Claude Code CLI stream-json harness',
-            'POST /run-ax': '@ax-llm/ax typed turn (ax_runner.ts)',
-            'POST /optimize-ax': 'AxGEPA optimize',
-            'POST /v1/chat/completions':
-              'OpenAI-compatible single-turn completion (claude models only)',
-          },
-        });
+        json(res, 200, buildHealthResponse());
 
       } else {
         res.writeHead(404, { 'Content-Type': 'text/plain' });
@@ -485,6 +493,7 @@ export function startServer(): http.Server {
   });
 
   server.listen(PORT, HOST, () => {
+    warnLegacySessions();
     console.log(
       `[claude-harness] listening on http://${HOST}:${PORT}  (pid ${process.pid})`,
     );
