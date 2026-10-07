@@ -205,6 +205,15 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
     if (principalToken && boundCompanyId && legacyRequestCompanyId === boundCompanyId) {
       safeHeaders.set("x-hsm-principal-token", principalToken);
     }
+    // Listing companies has no company in its path; the host lists only the
+    // company the principal is bound to, so forward that binding with it.
+    const companyListRead = req.method === "GET"
+      && pathSegments.length === 1
+      && pathSegments[0] === "companies";
+    if (principalToken && boundCompanyId && companyListRead) {
+      safeHeaders.set("x-hsm-principal-token", principalToken);
+      safeHeaders.set("x-hsm-principal-company-id", boundCompanyId);
+    }
     // Fail closed: a mutation reaching this fallback without an effective
     // principal would be forwarded with the bare transport bearer. Refuse it
     // at the proxy instead of letting a bearer-only mutation reach the host.
