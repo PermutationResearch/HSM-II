@@ -70,7 +70,7 @@ impl MemoryScope {
                           COALESCE(agent.name, message.sender) || ': ' || message.body AS text,
                           message.created_at AS at
                      FROM conversation_memory_log AS entry
-                     JOIN agent_channel_messages AS message
+                     JOIN agent_channel_messages_stored AS message
                        ON message.company_id = entry.company_id
                       AND message.id = entry.channel_message_id
                      LEFT JOIN company_agents AS agent
@@ -426,10 +426,13 @@ async fn project_fresh(
         }
         MemoryScope::Room(channel_id) => {
             // A bot member speaks as `talk`; people, as `user`. Undelivered
-            // (delayed) messages wait until they are visible to the room.
+            // (delayed) messages wait until they are visible to the room. The
+            // stored rows are read, not the retention-filtering view, so a
+            // message that later passes retention keeps its log position and
+            // is hidden by the tree's visibility instead.
             sqlx::query_as(
                 r#"SELECT message.id, CASE WHEN agent.id IS NULL THEN 'user' ELSE 'talk' END
-                     FROM agent_channel_messages AS message
+                     FROM agent_channel_messages_stored AS message
                      LEFT JOIN company_agents AS agent
                        ON agent.company_id = message.company_id
                       AND agent.id::text = message.sender

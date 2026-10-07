@@ -3,7 +3,10 @@
 --
 -- One memory per conversation scope:
 --   'thread'  an AgentChat or bot (companion) thread; source chat_thread_messages
---   'room'    a bot-team room;                        source agent_channel_messages
+--   'room'    a bot-team room;                        source agent_channel_messages_stored
+--             (the stored rows behind the retention-filtering agent_channel_messages
+--             view; a message hidden by retention keeps its place in the log and
+--             readers hide it, so sequence numbers never shift)
 --
 -- The source tables stay the conversation's authority. These two tables are
 -- derived, append-only, and cascade with the thread/room and its messages, so
@@ -45,7 +48,7 @@ CREATE TABLE public.conversation_memory_log (
         REFERENCES public.agent_channels(company_id, id) ON DELETE CASCADE,
     CONSTRAINT conversation_memory_log_channel_message_fk
         FOREIGN KEY (company_id, channel_message_id)
-        REFERENCES public.agent_channel_messages(company_id, id) ON DELETE CASCADE,
+        REFERENCES public.agent_channel_messages_stored(company_id, id) ON DELETE CASCADE,
     CONSTRAINT conversation_memory_log_seq_chk CHECK (seq >= 0),
     CONSTRAINT conversation_memory_log_kind_chk CHECK (kind IN ('user', 'talk')),
     CONSTRAINT conversation_memory_log_seq_uq UNIQUE (scope_kind, scope_id, seq)
@@ -126,7 +129,7 @@ BEGIN
          WHERE message.id = NEW.thread_message_id AND message.thread_id = NEW.thread_id;
     ELSE
         SELECT TRUE INTO source_ok
-          FROM public.agent_channel_messages AS message
+          FROM public.agent_channel_messages_stored AS message
          WHERE message.company_id = NEW.company_id
            AND message.id = NEW.channel_message_id
            AND message.channel_id = NEW.channel_id;
@@ -170,7 +173,7 @@ BEGIN
           FROM public.conversation_memory_log AS entry
           LEFT JOIN public.chat_thread_messages AS thread_message
             ON thread_message.id = entry.thread_message_id
-          LEFT JOIN public.agent_channel_messages AS channel_message
+          LEFT JOIN public.agent_channel_messages_stored AS channel_message
             ON channel_message.company_id = entry.company_id
            AND channel_message.id = entry.channel_message_id
          WHERE entry.scope_kind = NEW.scope_kind AND entry.scope_id = NEW.scope_id
