@@ -13,9 +13,10 @@
 //!    operator is willing to grant. stdio is what a local MCP server should
 //!    normally be: a child process over pipes, with no listening port to start,
 //!    supervise, or leave running. No secret value crosses this boundary:
-//!    `credential_ref` and `env_refs` name environment variables, resolved at
-//!    connect time by the same explicit step the MCP transport already
-//!    requires.
+//!    `credential_ref` and `env_refs` name the child's environment variables;
+//!    each value is resolved at connect time from the company credential
+//!    vault ([`resolve_credential_reference`]), never from the host process
+//!    environment.
 //!
 //! 3. **Discovery and promotion** — `tools/list` against the registered server
 //!    writes `company_mcp_connector_tools` rows that start `unvetted` and
