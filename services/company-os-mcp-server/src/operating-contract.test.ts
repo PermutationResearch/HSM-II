@@ -49,6 +49,9 @@ test("MCP initialization instructions carry the complete Company OS operator loo
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /For read-only questions/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /If no commissioned company exists/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_get_document_profile/);
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /\/workspace\/crm/);
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /instead of building or installing a separate CRM application/);
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /never accept, dismiss, or mark them won or lost on a person's behalf/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /Never infer either confirmation/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_quality_pack/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_quality_context/);

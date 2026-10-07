@@ -733,10 +733,18 @@ fn specialized_or_bootstrap_mutation(path: &str) -> bool {
         || (path.contains("/runtime/daemons/")
             && (path.ends_with("/heartbeat") || path.ends_with("/deregister")))
         || path.ends_with("/runtime/daemons/register")
+        // The Beads executor lane authenticates the host executor credential in
+        // each handler. The enrolled outbox worker holds no delegations
+        // (hsm-r1bi), so its liveness ping and its own enrollment and refresh
+        // calls cannot pass the delegation-scoped guard and must not need to.
         || (path.contains("/beads/outbox/")
             && (path.ends_with("/begin")
                 || path.ends_with("/observe")
-                || path.ends_with("/reconcile")))
+                || path.ends_with("/reconcile")
+                || path.ends_with("/beads/outbox/heartbeat")
+                || path.ends_with("/beads/outbox/enrollment/request")
+                || path.ends_with("/beads/outbox/enrollment/redeem")
+                || path.ends_with("/beads/outbox/enrollment/refresh")))
 }
 
 #[derive(Clone, Copy)]
@@ -842,6 +850,9 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/trigger-subscriptions", SCOPE_CONNECTORS),
     MutationScopeRule::contains("/setup-readiness", SCOPE_CONNECTORS),
     MutationScopeRule::contains("/agent-chat", SCOPE_TOOLS),
+    // Matches the scope post_companion_history locks and revalidates; without
+    // it central admission preflights this company route as SCOPE_ANY.
+    MutationScopeRule::contains("/companion-history", SCOPE_TOOLS),
     MutationScopeRule::contains("/agent-hooks", SCOPE_TOOLS),
     MutationScopeRule::contains("/tools", SCOPE_TOOLS),
     MutationScopeRule::contains("/models", SCOPE_TOOLS),
@@ -3300,9 +3311,11 @@ async fn automation_tick(pool: &PgPool, state: &ConsoleState) -> Result<(), sqlx
             tracing::warn!(target: "hsm.eval_packs", "kill-criteria tick failed: {e}");
         }
     }
-    // Closed self-improvement loop: drain run_failure_events into
-    // generate → replay → apply(auto-eligible) → effectiveness-sweep every tick,
-    // so applied fixes and rollbacks happen without a human POST.
+    // Self-improvement loop: drain run_failure_events into
+    // generate → replay → approval doorbell → effectiveness-sweep every tick.
+    // The tick never applies a proposal; an authenticated principal distinct
+    // from the proposer applies it via the HTTP route. Effectiveness checks
+    // and rollbacks of already-applied fixes do run unattended.
     if let Err(e) = self_improvement::run_self_improvement_cycle(pool).await {
         tracing::warn!(target: "hsm.self_improvement", "auto-cycle failed: {e}");
     }

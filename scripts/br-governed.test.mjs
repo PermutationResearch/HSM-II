@@ -5,6 +5,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
+import { issueFromShow, revisionFingerprint } from "./lib/bead-fingerprint.mjs";
+
 const REPO = resolve(import.meta.dirname, "..");
 const WRAPPER = resolve(REPO, "scripts/br-governed.mjs");
 
@@ -249,6 +251,89 @@ test("read-only commands do not mutate dependency history", () => {
     assert.equal(result.status, 0, result.stderr || result.stdout);
     assert.equal(dependencies(cwd, dependent).length, 1);
     assert.throws(() => readFileSync(resolve(cwd, ".beads/beads.base.jsonl")));
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+function showIssue(cwd, id) {
+  return issueFromShow(JSON.parse(br(cwd, ["show", id, "--json"])));
+}
+
+test("--if-revision applies a write when the Bead still has the read revision", () => {
+  const cwd = createWorkspace();
+  try {
+    const issue = createIssue(cwd, "guarded");
+    const revision = revisionFingerprint(showIssue(cwd, issue));
+
+    const result = wrapper(cwd, ["update", issue, "--claim", "--actor", "exec", "--if-revision", revision, "--json"]);
+
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const after = showIssue(cwd, issue);
+    assert.equal(after.status, "in_progress");
+    assert.equal(after.assignee, "exec");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("--if-revision refuses a write after a concurrent edit and reports the conflict", () => {
+  const cwd = createWorkspace();
+  try {
+    const issue = createIssue(cwd, "guarded");
+    const revision = revisionFingerprint(showIssue(cwd, issue));
+    br(cwd, ["comments", "add", issue, "landed first"]);
+
+    const result = wrapper(cwd, ["update", issue, "--claim", "--actor", "exec", "--if-revision", revision, "--json"]);
+
+    assert.equal(result.status, 5, result.stderr || result.stdout);
+    const conflict = JSON.parse(result.stderr.split("\n").find((line) => line.includes("revision_conflict")));
+    assert.equal(conflict.bead_id, issue);
+    assert.equal(conflict.expected, revision);
+    assert.equal(conflict.actual, revisionFingerprint(showIssue(cwd, issue)));
+    assert.equal(showIssue(cwd, issue).status, "open", "the refused claim must not land");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("--if-revision on a missing Bead is a conflict, not a wrapper error", () => {
+  const cwd = createWorkspace();
+  try {
+    const result = wrapper(cwd, ["close", "guard-missing", "--reason", "x", "--if-revision", "0".repeat(64), "--json"]);
+
+    assert.equal(result.status, 5, result.stderr || result.stdout);
+    assert.match(result.stderr, /"actual":null/);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("revision guard flags are validated and never reach br", () => {
+  const cwd = createWorkspace();
+  try {
+    const issue = createIssue(cwd, "guarded");
+    const revision = revisionFingerprint(showIssue(cwd, issue));
+
+    const both = wrapper(cwd, ["update", issue, "--claim", "--if-revision", revision, "--unconditional"]);
+    assert.equal(both.status, 4);
+    assert.match(both.stderr, /mutually exclusive/);
+
+    const malformed = wrapper(cwd, ["update", issue, "--claim", "--if-revision", "abc"]);
+    assert.equal(malformed.status, 4);
+    assert.match(malformed.stderr, /SHA-256/);
+
+    const onRead = wrapper(cwd, ["show", issue, "--if-revision", revision]);
+    assert.equal(onRead.status, 4);
+    assert.match(onRead.stderr, /only to governed mutations/);
+
+    const misplaced = wrapper(cwd, ["update", "--claim", issue, "--if-revision", revision]);
+    assert.equal(misplaced.status, 4);
+    assert.match(misplaced.stderr, /immediately after/);
+
+    const explicit = wrapper(cwd, ["update", issue, "--claim", "--actor", "exec", "--unconditional", "--json"]);
+    assert.equal(explicit.status, 0, explicit.stderr || explicit.stdout);
+    assert.equal(showIssue(cwd, issue).status, "in_progress");
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

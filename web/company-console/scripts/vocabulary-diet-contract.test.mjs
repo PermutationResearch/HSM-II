@@ -77,6 +77,7 @@ test("every de-listed surface stays reachable via the Operate directory or a fam
     "/workspace/governance",
     "/workspace/agents",
     "/workspace/business-data",
+    "/workspace/crm",
     "/workspace/settings",
   ];
   for (const href of reachable) {

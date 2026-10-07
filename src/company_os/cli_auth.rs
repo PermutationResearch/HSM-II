@@ -98,7 +98,7 @@ pub(super) fn new_authorization_code() -> String {
     opaque_cli_code(32)
 }
 
-fn new_user_code() -> String {
+pub(crate) fn new_user_code() -> String {
     use rand::RngCore;
     const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let mut random = [0; 8];

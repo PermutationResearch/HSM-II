@@ -23,9 +23,11 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::work_package_governance::{
-    hash_principal_token, mint_principal_token, verify_principal_token_tx,
+    hash_principal_token, mint_principal_token, verify_principal_token_tx, SCOPE_TASKS,
 };
 use super::{bad_request, db_err, no_db, not_found, verify_company};
+
+mod outbox_worker;
 
 const DEVICE_ID_HEADER: &str = "x-hsm-device-id";
 const DEVICE_TIME_HEADER: &str = "x-hsm-device-timestamp";
@@ -34,6 +36,7 @@ const DEVICE_SIGNATURE_HEADER: &str = "x-hsm-device-signature";
 const PRINCIPAL_TOKEN_HEADER: &str = "x-hsm-principal-token";
 const DEVICE_PROOF_MAX_SKEW_SECONDS: i64 = 300;
 const HUMAN_TOKEN_MINUTES: i64 = 15;
+const DESKTOP_AGENT_TOKEN_MINUTES: i64 = 60;
 
 const PATH_MEMBERSHIPS: &str = "/api/company/human-access/memberships";
 const PATH_ACCESS_REQUESTS: &str = "/api/company/human-access/access-requests";
@@ -126,6 +129,14 @@ struct AccessDecisionBody {
 pub(super) fn router() -> Router<ConsoleState> {
     Router::new()
         .route(
+            "/api/company/companies/:company_id/human-access/outbox-worker-enrollments",
+            get(outbox_worker::list_outbox_worker_enrollments),
+        )
+        .route(
+            "/api/company/companies/:company_id/human-access/outbox-worker-enrollments/approve",
+            post(outbox_worker::approve_outbox_worker_enrollment),
+        )
+        .route(
             "/api/company/human-access/devices/register",
             post(register_device),
         )
@@ -144,6 +155,10 @@ pub(super) fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/human-access/principal-exchange",
             post(exchange_principal),
+        )
+        .route(
+            "/api/company/companies/:company_id/human-access/desktop-agent-exchange",
+            post(exchange_desktop_agent),
         )
         .route(
             "/api/company/companies/:company_id/human-access/adopt-owner-device",
@@ -633,6 +648,121 @@ async fn exchange_principal(
         "principal": issued.get::<String,_>("principal"),
         "role": issued.get::<String,_>("role"),
         "expires_at": issued.get::<Option<String>,_>("expires_at"),
+        "credential": credential,
+    })))
+}
+
+/// Mint a short-lived company-agent credential for this device's Zeron desktop
+/// worker. The human principal from `exchange_principal` reads and answers
+/// human-only decisions; the mutation guard admits only agent principals, so
+/// governed run admission needs this second identity. One worker per device
+/// authorization, `company_os:tasks` only, and CLI sessions are never touched.
+async fn exchange_desktop_agent(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let path = format!("/api/company/companies/{company_id}/human-access/desktop-agent-exchange");
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|db| db_err("desktop agent exchange begin", db))?;
+    let device =
+        verify_device_request_tx(&mut tx, &headers, "POST", &path, &body_digest(b"")).await?;
+    let authorization = sqlx::query(
+        r#"SELECT device_authorization.id, membership.role
+             FROM company_device_authorizations device_authorization
+             JOIN company_human_memberships membership
+               ON membership.id=device_authorization.membership_id
+              AND membership.company_id=device_authorization.company_id
+              AND membership.status='active'
+             JOIN human_identities identity
+               ON identity.id=membership.human_identity_id AND identity.status='active'
+            WHERE device_authorization.company_id=$1 AND device_authorization.device_id=$2
+              AND membership.human_identity_id=$3
+              AND device_authorization.status='active'
+              AND (device_authorization.expires_at IS NULL OR device_authorization.expires_at>clock_timestamp())
+            FOR UPDATE OF device_authorization,membership"#,
+    )
+    .bind(company_id)
+    .bind(device.device_id)
+    .bind(device.human_identity_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|db| db_err("desktop agent exchange authorization", db))?
+    .ok_or_else(|| {
+        error(
+            StatusCode::FORBIDDEN,
+            "device_not_authorized",
+            "Request access to use this company on this device",
+        )
+    })?;
+    let authorization_id = authorization.get::<Uuid, _>("id");
+    if !matches!(
+        authorization.get::<String, _>("role").as_str(),
+        "owner" | "admin"
+    ) {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "not_owner_admin",
+            "Only a company owner or administrator can run governed agents from the desktop",
+        ));
+    }
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|db| db_err("desktop agent exchange tenant context", db))?;
+    let credential = mint_principal_token();
+    let issued = sqlx::query(
+        "SELECT grantor,agent_id,principal,delegation_id,token_id,expires_at,created_agent FROM company_human_desktop_agent_token_issue($1,$2,$3,$4)",
+    )
+    .bind(company_id)
+    .bind(authorization_id)
+    .bind(hash_principal_token(&credential))
+    .bind(DESKTOP_AGENT_TOKEN_MINUTES)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|db| db_err("desktop agent exchange issue", db))?;
+    let grantor = issued.get::<String, _>("grantor");
+    let agent_id = issued.get::<Uuid, _>("agent_id");
+    let principal = issued.get::<String, _>("principal");
+    let token_id = issued.get::<Uuid, _>("token_id");
+    let expires_at = issued.get::<Option<String>, _>("expires_at");
+    sqlx::query(
+        "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin) VALUES($1,$2,'human_desktop_agent_exchanged','principal_token',$3,$4,'system')",
+    )
+    .bind(company_id)
+    .bind(&grantor)
+    .bind(token_id.to_string())
+    .bind(sqlx::types::Json(json!({
+        "device_id": device.device_id,
+        "human_identity_id": device.human_identity_id,
+        "device_authorization_id": authorization_id,
+        "agent_id": agent_id,
+        "principal": principal,
+        "delegation_id": issued.get::<Uuid, _>("delegation_id"),
+        "created_agent": issued.get::<bool, _>("created_agent"),
+        "scope": SCOPE_TASKS,
+        "expires_at": expires_at,
+    })))
+    .execute(&mut *tx)
+    .await
+    .map_err(|db| db_err("desktop agent exchange receipt", db))?;
+    tx.commit()
+        .await
+        .map_err(|db| db_err("desktop agent exchange commit", db))?;
+    Ok(Json(json!({
+        "ok": true,
+        "company_id": company_id,
+        "principal": principal,
+        "granted_by": grantor,
+        "scopes": [SCOPE_TASKS],
+        "expires_at": expires_at,
         "credential": credential,
     })))
 }

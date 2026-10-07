@@ -155,6 +155,7 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
     heading: "Data & memory",
     blurb: "What the company knows.",
     entries: [
+      { href: "/workspace/crm", label: "CRM", title: "Accounts, pipeline health, and activity from company customers and deals" },
       { href: "/workspace/business-data", label: "Business Data", title: "Business entities, definitions, quality, and analytics" },
       { href: "/workspace/sync", label: "Sync", title: "Import, export, and local-cloud activation" },
       { href: "/workspace/graph", label: "Map", title: "How knowledge connects" },
@@ -177,6 +178,7 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
       { href: "/workspace/fleet", label: "Fleet", title: "Opted-in installs reporting health telemetry to this collector" },
       { href: "/workspace/architecture", label: "Blueprint", title: "Advanced architecture and configuration" },
       { href: "/workspace/~architecture", label: "Architecture map", title: "Isometric map of the Company OS spine, measured from the tree" },
+      { href: "/workspace/map", label: "Code map", title: "Source lines and recent edits for every file in this checkout" },
       { href: "/workspace/settings", label: "Settings", title: "Console preferences" },
     ],
   },
@@ -334,6 +336,7 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/my-work")) return [root, { label: "Work", href: "/workspace/issues" }, { label: "Your tasks", href: null }];
   if (pathname.startsWith("/workspace/files")) return [root, { label: "Files", href: null }];
   if (pathname.startsWith("/workspace/web-clone")) return [root, { label: "Website Studio", href: null }];
+  if (pathname.startsWith("/workspace/crm")) return [root, { label: "CRM", href: null }];
   if (pathname.startsWith("/workspace/openvid")) return [root, { label: "Openvid Studio", href: null }];
   if (pathname.startsWith("/workspace/search")) return [root, { label: "Search", href: null }];
   if (pathname.startsWith("/workspace/voice")) return [root, { label: "Voice", href: null }];
@@ -350,6 +353,7 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/hire")) return [root, { label: "Hire", href: null }];
   if (pathname.startsWith("/workspace/runtime")) return [root, { label: "System Health", href: null }];
   if (pathname.startsWith("/workspace/rust-space")) return [root, { label: "Build & disk", href: null }];
+  if (pathname === "/workspace/map" || pathname.startsWith("/workspace/map/")) return [root, { label: "Code map", href: null }];
   if (pathname.startsWith("/workspace/trace")) return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Trace explorer", href: null }];
   if (pathname.startsWith("/workspace/dead-star")) return [root, { label: "Dead Star", href: null }];
   return [root];
