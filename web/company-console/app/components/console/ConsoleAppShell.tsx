@@ -177,6 +177,7 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
       { href: "/workspace/fleet", label: "Fleet", title: "Opted-in installs reporting health telemetry to this collector" },
       { href: "/workspace/architecture", label: "Blueprint", title: "Advanced architecture and configuration" },
       { href: "/workspace/~architecture", label: "Architecture map", title: "Isometric map of the Company OS spine, measured from the tree" },
+      { href: "/workspace/map", label: "Code map", title: "Source lines and recent edits for every file in this checkout" },
       { href: "/workspace/settings", label: "Settings", title: "Console preferences" },
     ],
   },
@@ -350,6 +351,7 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/hire")) return [root, { label: "Hire", href: null }];
   if (pathname.startsWith("/workspace/runtime")) return [root, { label: "System Health", href: null }];
   if (pathname.startsWith("/workspace/rust-space")) return [root, { label: "Build & disk", href: null }];
+  if (pathname === "/workspace/map" || pathname.startsWith("/workspace/map/")) return [root, { label: "Code map", href: null }];
   if (pathname.startsWith("/workspace/trace")) return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Trace explorer", href: null }];
   if (pathname.startsWith("/workspace/dead-star")) return [root, { label: "Dead Star", href: null }];
   return [root];
