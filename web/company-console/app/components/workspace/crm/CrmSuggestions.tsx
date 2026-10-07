@@ -226,10 +226,21 @@ function SuggestionRow({ suggestion, onAccept, onDismiss }: { suggestion: CrmSug
   );
 }
 
-export function CrmSuggestionsPanel({ suggestions, onAccept, onDismiss }: { suggestions: CrmSuggestion[] } & Handlers) {
+export function CrmSuggestionsPanel({
+  suggestions,
+  notice = null,
+  onAccept,
+  onDismiss,
+}: { suggestions: CrmSuggestion[]; notice?: string | null } & Handlers) {
   const [acceptingAll, setAcceptingAll] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  if (suggestions.length === 0) return null;
+  if (suggestions.length === 0) {
+    return notice ? (
+      <p className="rounded-md border border-admin-border px-3 py-2 text-xs text-destructive" role="alert" data-testid="crm-suggestions-notice">
+        {notice}
+      </p>
+    ) : null;
+  }
 
   const acceptAll = async () => {
     setAcceptingAll(true);
@@ -257,6 +268,11 @@ export function CrmSuggestionsPanel({ suggestions, onAccept, onDismiss }: { sugg
           Accept all
         </Button>
       </div>
+      {notice ? (
+        <p className="border-b border-admin-border px-3 py-2 text-xs text-destructive" role="alert" data-testid="crm-suggestions-notice">
+          {notice}
+        </p>
+      ) : null}
       {error ? (
         <p className="px-3 pt-2 text-xs text-destructive" role="alert">
           {error}
