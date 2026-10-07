@@ -266,6 +266,40 @@ async fn desktop_agent_admits_a_run_the_human_principal_cannot(pool: PgPool) {
     assert!(!receipt.contains(agent_token), "receipt leaked the credential");
 }
 
+/// A pool whose every connection has assumed the runtime role, i.e. what the
+/// served `hsm_console` actually runs as. The `sqlx::test` pool is a
+/// superuser, which hides missing grants.
+async fn runtime_role_pool(pool: &PgPool) -> PgPool {
+    use sqlx::Executor as _;
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                conn.execute("SET ROLE hsm_company_runtime").await?;
+                Ok(())
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("runtime-role pool")
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn desktop_exchange_works_as_the_runtime_role(pool: PgPool) {
+    let human = seed(&pool, "desktop-agent-runtime-role", "owner").await;
+    let app = app(&runtime_role_pool(&pool).await);
+
+    let (status, desktop) = send(&app, device_post(&human, "desktop-agent-exchange")).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the runtime role must be able to exchange a desktop agent: {desktop}"
+    );
+    assert!(desktop["principal"]
+        .as_str()
+        .is_some_and(|principal| principal.starts_with(DESKTOP_PREFIX)));
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn desktop_exchange_leaves_the_terminal_cli_session_signed_in(pool: PgPool) {
     let human = seed(&pool, "desktop-agent-cli", "owner").await;

@@ -663,6 +663,10 @@ async fn exchange_desktop_agent(
         .map_err(|db| db_err("desktop agent exchange begin", db))?;
     let device =
         verify_device_request_tx(&mut tx, &headers, "POST", &path, &body_digest(b"")).await?;
+    // No row lock here: the runtime role holds only SELECT on these tables and
+    // PostgreSQL requires UPDATE privilege for FOR UPDATE/FOR SHARE. The
+    // SECURITY DEFINER issuer below re-validates the authorization, expiry and
+    // owner/admin role under FOR UPDATE in this same transaction.
     let authorization = sqlx::query(
         r#"SELECT device_authorization.id, membership.role
              FROM company_device_authorizations device_authorization
@@ -675,8 +679,7 @@ async fn exchange_desktop_agent(
             WHERE device_authorization.company_id=$1 AND device_authorization.device_id=$2
               AND membership.human_identity_id=$3
               AND device_authorization.status='active'
-              AND (device_authorization.expires_at IS NULL OR device_authorization.expires_at>clock_timestamp())
-            FOR UPDATE OF device_authorization,membership"#,
+              AND (device_authorization.expires_at IS NULL OR device_authorization.expires_at>clock_timestamp())"#,
     )
     .bind(company_id)
     .bind(device.device_id)
