@@ -81,14 +81,22 @@ Victor Taelin's [OptChat specification](https://gist.github.com/VictorTaelin/918
 is the same idea as an OMP plugin.
 
 - **Log.** Every user message, reply (`talk`), tool call (`tool`) and tool result
-  (`echo`, head and tail capped at 30,000 characters) is appended to
+  (`echo`) is appended, each capped at 30,000 characters (head and tail, with a
+  `[… N characters cut …]` note), to
   `companyos.memory.sqlite` beside the conversation, under the same ownership lock.
   Reasoning is not logged. The log is a projection of the Pi Durable transcript with a
   cursor committed in the same transaction, so a crash is caught up on the next turn.
 - **Tree.** A background compressor builds a binary tree of ≤512-byte summaries:
   each message, then each adjacent pair, and so on. Short messages and pairs that fit
   are kept verbatim, without a model call. Messages are compressed one at a time, in
-  order, with the view so far as context. Failures retry every 10 seconds.
+  order, with the view so far as context. A failed node retries every 10 seconds and
+  reports each failure with its attempt count. Summaries are insert-only and every
+  turn waits for all of them, so after 10 failed attempts the node is resolved without
+  the compressor: a deterministic cut of its input (head of both halves for a merge,
+  ending in `[cut: the compressor kept failing]`). The trade-off: a provider outage
+  longer than about 100 seconds degrades the summaries it spans instead of blocking
+  the chat; `zoom` still opens the verbatim log (itself capped as above). A summary
+  over the 512-byte limit after the compressor's retries is cut to the limit.
 - **View.** A 128,000-byte list of tree lines covering the whole chat: recent messages
   one per line, older ones coarser. It only appends and merges the most due pair, so its
   start stays stable between turns.

@@ -21,7 +21,12 @@ export const MEMORY_SETTINGS = Object.freeze({ compaction: { enabled: false } })
 const textOf = (content) => typeof content === "string" ? content
   : content.map(block => block.type === "text" ? block.text : `[${block.type}]`).join("");
 
-/** The log messages one transcript entry contributes. Reasoning is never logged. */
+/**
+ * The log messages one transcript entry contributes. Reasoning is never logged.
+ * Every message is capped (head and tail, with a note of what was cut), not only
+ * tool results: one oversized user paste or `write` call must not become a message
+ * the compressor cannot ingest.
+ */
 export function entryMessages(entry, cap) {
   const message = entry.model?.[0];
   if (!message) return [];
@@ -29,7 +34,7 @@ export function entryMessages(entry, cap) {
   const item = (kind, text) => ({ kind, text, date, entry: entry.id });
   if (entry.kind === "pi.user") {
     const text = textOf(message.content);
-    return text.trim() ? [item("user", text)] : [];
+    return text.trim() ? [item("user", capText(text, cap))] : [];
   }
   if (entry.kind === "pi.assistant") {
     const items = [];
@@ -37,12 +42,12 @@ export function entryMessages(entry, cap) {
     for (const block of message.content) {
       if (block.type === "text") talk += block.text;
       else if (block.type === "toolCall") {
-        if (talk.trim()) items.push(item("talk", talk));
+        if (talk.trim()) items.push(item("talk", capText(talk, cap)));
         talk = "";
-        items.push(item("tool", `${block.name} ${JSON.stringify(block.arguments)}`));
+        items.push(item("tool", capText(`${block.name} ${JSON.stringify(block.arguments)}`, cap)));
       }
     }
-    if (talk.trim()) items.push(item("talk", talk));
+    if (talk.trim()) items.push(item("talk", capText(talk, cap)));
     return items;
   }
   if (entry.kind === "pi.tool-result") {

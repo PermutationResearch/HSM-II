@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { byteLength, capText, cutBytes, Memory, PLACEHOLDER } from "./memory.mjs";
+import { byteLength, capText, cutBytes, FALLBACK_MARK, Memory, PLACEHOLDER } from "./memory.mjs";
 import { NODE_BYTES, SCALE } from "./prompts.mjs";
 
 async function tempPath(t) {
@@ -65,7 +65,7 @@ test("long messages are compressed one at a time, in order, with bare context an
   assert.equal(compressions[0].systemPrompt.startsWith("You write the memory of companyos"), true);
 });
 
-test("an oversized line gets cut-at-limit feedback and the shortest try is kept", async (t) => {
+test("an oversized line gets cut-at-limit feedback; the shortest try is kept, cut to the limit", async (t) => {
   const conversations = [];
   const lines = ["a".repeat(90), "b".repeat(80), "c".repeat(85)];
   const summarize = async (request) => { conversations.push(request.messages); return reply(lines[request.messages.length >> 1]); };
@@ -73,14 +73,24 @@ test("an oversized line gets cut-at-limit feedback and the shortest try is kept"
   t.after(() => memory.close());
   memory.append([{ kind: "user", text: long("big") }]);
   await memory.settle();
-  assert.equal(memory.text(0, 0), "b".repeat(80));
+  assert.equal(memory.text(0, 0), "b".repeat(64), "the shortest try (80 bytes) is cut to the 64-byte limit");
   assert.equal(conversations.length, 3, "stops after `tries` attempts");
   const feedback = conversations[1].at(-1).content[0].text;
   assert.equal(feedback, `That line is 90 bytes; the limit is 64. It must end where it is cut here:\n${"a".repeat(64)}| ← LIMIT`);
   assert.equal(conversations[1][1].role, "assistant", "the retry continues the same conversation");
 });
 
-test("a failing node is reported once and retried until it succeeds", async (t) => {
+test("a node still over the limit after every try is cut at a character boundary", async (t) => {
+  const summarize = async () => reply("€".repeat(40)); // 120 bytes, 3 per character
+  const memory = Memory.open(await tempPath(t), { summarize, limits: { node: 64, tries: 2 } });
+  t.after(() => memory.close());
+  memory.append([{ kind: "user", text: long("big") }]);
+  await memory.settle();
+  assert.equal(memory.text(0, 0), "€".repeat(21), "63 bytes: the 22nd character would cross the limit");
+  assert.ok(byteLength(memory.text(0, 0)) <= 64);
+});
+
+test("a failing node is reported on every failed attempt and retried until it succeeds", async (t) => {
   let attempts = 0;
   const events = [];
   const summarize = async () => { if (++attempts < 3) throw new Error("provider down"); return reply("recovered"); };
@@ -90,7 +100,63 @@ test("a failing node is reported once and retried until it succeeds", async (t) 
   await memory.settle();
   assert.equal(memory.text(0, 0), "recovered");
   assert.equal(attempts, 3);
-  assert.deepEqual(events.filter(e => e.type === "failure").map(e => e.error.message), ["provider down"]);
+  assert.deepEqual(events.filter(e => e.type === "failure").map(e => `${e.error.message} ${e.attempt}/${e.attempts}`),
+    ["provider down 1/10", "provider down 2/10"], "each failure carries its attempt count");
+  assert.deepEqual(events.filter(e => e.type === "fallback"), [], "a node that recovers needs no fallback");
+});
+
+/** Fail the test instead of hanging when a settle never resolves. */
+const within = (ms, promise, what) => Promise.race([promise,
+  new Promise((_, reject) => setTimeout(() => reject(new Error(`${what} did not settle within ${ms} ms`)), ms).unref())]);
+
+test("a node the compressor can never ingest is resolved after `attempts` failures and no longer blocks the chat", async (t) => {
+  const events = [];
+  const summarize = async (request) => {
+    if (stepOf(request).includes("POISON")) throw new Error("context length exceeded");
+    return reply("fine");
+  };
+  const memory = Memory.open(await tempPath(t), {
+    summarize, limits: { node: 128, retryMs: 1, attempts: 3 }, onEvent: e => events.push(e),
+  });
+  t.after(() => memory.close());
+  memory.append([{ kind: "user", text: long("POISON", 400) }, { kind: "talk", text: long("after", 400) }]);
+  await within(2000, memory.settle(), "settle");
+  const poisoned = memory.text(0, 0);
+  assert.ok(poisoned.startsWith("user: POISON x"), "the fallback is a cut of the input's head");
+  assert.ok(poisoned.endsWith(FALLBACK_MARK), "the fallback is marked as cut");
+  assert.ok(byteLength(poisoned) <= 128, `fallback is ${byteLength(poisoned)} bytes`);
+  assert.equal(memory.text(0, 1), "fine", "later messages are summarized normally");
+  assert.deepEqual(events.filter(e => e.type === "failure").map(e => e.attempt), [1, 2, 3]);
+  assert.equal(events.filter(e => e.type === "fallback").length, 1);
+  assert.equal(memory.status().failing, 0, "a resolved node is no longer failing");
+});
+
+test("a merge of two lines that cannot be merged falls back to the head of both halves", async (t) => {
+  const summarize = async (request) => {
+    if (stepOf(request).includes("Merge these two lines")) throw new Error("merge refused");
+    return reply(request.messages[0].content[1].text.includes("left") ? `left ${"l".repeat(60)}` : `right ${"r".repeat(60)}`);
+  };
+  const memory = Memory.open(await tempPath(t), { summarize, limits: { node: 100, retryMs: 1, attempts: 2 } });
+  t.after(() => memory.close());
+  memory.append([{ kind: "user", text: long("left", 200) }, { kind: "user", text: long("right", 200) }]);
+  await within(2000, memory.settle(), "settle");
+  await within(2000, memory.idle(), "idle");
+  const merged = memory.text(1, 0);
+  assert.match(merged, /^left l+ right r+ \[cut:/, "both halves survive in the cut");
+  assert.ok(byteLength(merged) <= 100, `fallback is ${byteLength(merged)} bytes`);
+});
+
+test("an oversized message reaches the compressor capped, with a note of what was cut", async (t) => {
+  const requests = [];
+  const summarize = async (request) => { requests.push(stepOf(request)); return reply("summary"); };
+  const memory = Memory.open(await tempPath(t), { summarize, limits: { node: 64, cap: 1000 } });
+  t.after(() => memory.close());
+  memory.append([{ kind: "tool", text: `write ${"y".repeat(500_000)}` }]);
+  await within(2000, memory.settle(), "settle");
+  assert.equal(requests.length, 1);
+  assert.ok(requests[0].length < 3000, `the compressor request is ${requests[0].length} characters`);
+  assert.match(requests[0], /\[… 499\d{3} characters cut …\]/);
+  assert.equal(memory.zoom(0, 1).length > 500_000, true, "the log itself still holds the message whole");
 });
 
 test("the view stays under budget, tiles the whole log, and only appends and coarsens", async (t) => {

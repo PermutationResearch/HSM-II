@@ -20,10 +20,12 @@ export const DEFAULT_LIMITS = Object.freeze({
   jobs: 8,          // compressor calls at once
   tries: 5,         // attempts per node to get under `node`
   retryMs: 10_000,  // fixed wait before retrying a failed node; the next turn waits on it
-  cap: 30_000,      // characters of one tool result kept in the log (head and tail)
+  attempts: 10,     // failed builds of one node before it is resolved without the compressor
+  cap: 30_000,      // characters of one message kept in the log and sent to the compressor (head and tail)
 });
 
 export const PLACEHOLDER = "(not summarized yet: zoom it)";
+export const FALLBACK_MARK = " [cut: the compressor kept failing]";
 
 export const byteLength = (text) => Buffer.byteLength(text, "utf8");
 const flat = (text) => text.replace(/\r?\n/g, " ");
@@ -50,8 +52,10 @@ export class Memory {
   /**
    * `summarize({ systemPrompt, messages })` performs one compressor request and
    * resolves with the assistant message. `onEvent` receives status events:
-   * `{ type: "failure", l, i, error }` once per failing node and
-   * `{ type: "waiting", pending }` when a turn waits for summaries.
+   * `{ type: "failure", l, i, error, attempt, attempts }` after every failed build
+   * of a node (at most `limits.attempts` per node), `{ type: "fallback", l, i, error }`
+   * when a node is resolved without the compressor, and
+   * `{ type: "waiting", pending, failing }` when a turn waits for summaries.
    */
   static open(path, { summarize, limits, onEvent, now } = {}) {
     const db = new DatabaseSync(path);
@@ -81,7 +85,7 @@ export class Memory {
     this.low = [];        // low[l]: no unbuilt node at level l below this index
     this.view = [];       // parts { l, i }, oldest first
     this.busy = new Set();
-    this.failed = new Set();
+    this.failed = new Map(); // key -> failed builds so far
     this.timers = new Set();
     this.waiters = [];
     this.idlers = [];
@@ -193,10 +197,18 @@ export class Memory {
         this.save(l, i, text);
       } catch (error) {
         if (this.closed) return;
-        if (!this.failed.has(k)) { this.failed.add(k); this.onEvent({ type: "failure", l, i, error }); }
-        const timer = setTimeout(() => { this.timers.delete(timer); this.busy.delete(k); this.pump(); }, this.limits.retryMs);
-        this.timers.add(timer);
-        return;
+        const attempt = (this.failed.get(k) ?? 0) + 1;
+        this.failed.set(k, attempt);
+        this.onEvent({ type: "failure", l, i, error, attempt, attempts: this.limits.attempts });
+        if (attempt < this.limits.attempts) {
+          const timer = setTimeout(() => { this.timers.delete(timer); this.busy.delete(k); this.pump(); }, this.limits.retryMs);
+          this.timers.add(timer);
+          return;
+        }
+        // Summaries are insert-only and every turn waits for every node, so a node
+        // that cannot be built must still be resolved: a deterministic cut of its input.
+        this.onEvent({ type: "fallback", l, i, error });
+        this.save(l, i, this.fallbackText(l, i));
       }
       this.busy.delete(k);
       this.failed.delete(k);
@@ -215,6 +227,14 @@ export class Memory {
     return new Promise(resolve => this.idlers.push(resolve));
   }
 
+  /** A node's input cut to fit `node` bytes, marked as cut. A merge keeps the head of both halves. */
+  fallbackText(l, i) {
+    const room = this.limits.node - byteLength(FALLBACK_MARK);
+    if (l === 0) return `${cutBytes(flat(`${this.log[i].kind}: ${this.log[i].text}`), room)}${FALLBACK_MARK}`;
+    const half = Math.floor(room / 2) - 1;
+    return `${cutBytes(flat(this.text(l - 1, 2 * i)), half)} ${cutBytes(flat(this.text(l - 1, 2 * i + 1)), half)}${FALLBACK_MARK}`;
+  }
+
   /** The view's lines before the node's end, bare: no ids, one per line. */
   contextFor(l, i) {
     const end = l === 0 ? i : (i + 1) * 2 ** l;
@@ -224,7 +244,7 @@ export class Memory {
   async build(l, i) {
     const context = this.contextFor(l, i);
     const step = l === 0
-      ? compressStep(this.log[i].kind, this.log[i].text)
+      ? compressStep(this.log[i].kind, capText(this.log[i].text, this.limits.cap))
       : mergeStep(flat(this.text(l - 1, 2 * i)), flat(this.text(l - 1, 2 * i + 1)));
     const timestamp = this.now().getTime();
     const messages = [{ role: "user", timestamp, content: [
@@ -243,7 +263,8 @@ export class Memory {
         { type: "text", text: overLimit(size, this.limits.node, cutBytes(line, this.limits.node)) },
       ] });
     }
-    return tries.reduce((best, line) => (byteLength(line) < byteLength(best) ? line : best));
+    const best = tries.reduce((shortest, line) => (byteLength(line) < byteLength(shortest) ? line : shortest));
+    return cutBytes(best, this.limits.node); // after `tries` attempts the shortest may still be over the limit
   }
 
   save(l, i, text) {
@@ -293,7 +314,7 @@ export class Memory {
     const pending = this.pending();
     if (pending === 0 || this.closed) return Promise.resolve();
     signal?.throwIfAborted();
-    this.onEvent({ type: "waiting", pending });
+    this.onEvent({ type: "waiting", pending, failing: this.failed.size });
     return new Promise((resolve, reject) => {
       const done = () => { signal?.removeEventListener("abort", onAbort); resolve(); };
       const onAbort = () => {
