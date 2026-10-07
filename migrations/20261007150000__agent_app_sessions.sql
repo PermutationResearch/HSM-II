@@ -590,6 +590,66 @@ COMMENT ON TABLE public.host_agent_app_auth_exchanges IS
     'Host-owned single-use OAuth authorization codes for outside agent sessions; codes are hashed and credential responses are encrypted.';
 REVOKE ALL ON public.host_agent_app_auth_exchanges FROM PUBLIC;
 
+-- OAuth 2.1 §4.1.3: a second presentation of a redeemed authorization code
+-- means the code leaked, so the session it minted is revoked. The session's
+-- refresh token may already have rotated, so this cannot rely on the refresh-
+-- authenticated routines. It acts only on an already-redeemed exchange and
+-- only on the one worker that exchange created. Returns workers deactivated.
+CREATE OR REPLACE FUNCTION public.company_agent_app_code_replay_revoke(p_exchange_id UUID)
+RETURNS INTEGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public AS $$
+DECLARE
+    exchange RECORD;
+    worker RECORD;
+    deactivated INTEGER;
+BEGIN
+    SELECT e.company_id, e.session_id, e.exchanged_at, e.client_id INTO exchange
+      FROM public.host_agent_app_auth_exchanges e
+     WHERE e.id=p_exchange_id
+     FOR UPDATE;
+    IF NOT FOUND OR exchange.exchanged_at IS NULL THEN
+        RAISE EXCEPTION 'only a redeemed authorization code can be revoked as replayed'
+            USING ERRCODE='42501';
+    END IF;
+    SELECT agent.id, agent.adapter_config->>'granted_by' AS granted_by INTO worker
+      FROM public.company_agents agent
+     WHERE agent.company_id=exchange.company_id
+       AND agent.id=exchange.session_id
+       AND agent.adapter_type='agent-app'
+       AND agent.role='worker'
+       AND agent.adapter_config->>'client_id'=exchange.client_id
+     FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN 0;
+    END IF;
+    PERFORM set_config('hsm.agent_event_actor', coalesce(worker.granted_by,'agent-app-replay'), TRUE);
+    UPDATE public.company_delegations delegation
+       SET status='revoked', revoked_at=clock_timestamp(),
+           revoked_by='agent-app-code-replay', revocation_reason='agent_app_code_replayed'
+     WHERE delegation.company_id=exchange.company_id
+       AND delegation.status='active'
+       AND delegation.grantee_kind='company_agent'
+       AND delegation.grantee_id=worker.id;
+    UPDATE public.company_principal_tokens token
+       SET status='revoked', revoked_at=clock_timestamp(),
+           revoked_by='agent-app-code-replay', revocation_reason='agent_app_code_replayed'
+     WHERE token.company_id=exchange.company_id
+       AND token.status='active'
+       AND token.principal_kind='company_agent'
+       AND token.principal_id=worker.id;
+    UPDATE public.company_agents agent
+       SET status='inactive', updated_at=clock_timestamp()
+     WHERE agent.company_id=exchange.company_id
+       AND agent.id=worker.id
+       AND agent.status='active';
+    GET DIAGNOSTICS deactivated = ROW_COUNT;
+    RETURN deactivated;
+END
+$$;
+
+REVOKE ALL ON FUNCTION public.company_agent_app_code_replay_revoke(UUID) FROM PUBLIC;
+
 -- 7. Refresh, access and revoke routines from 20261002010000, copied verbatim
 -- except that the worker-shape predicates accept adapter_type agent-app
 -- (name agent-app-<20 hex>) as well as companyos-cli. CREATE OR REPLACE keeps
@@ -920,6 +980,8 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='hsm_company_runtime') THEN
         GRANT SELECT,INSERT,UPDATE,DELETE ON public.host_agent_app_auth_exchanges TO hsm_company_runtime;
         GRANT EXECUTE ON FUNCTION public.company_human_agent_app_session_issue(UUID,UUID,TEXT,UUID,TEXT,TEXT,TEXT,TEXT,TEXT[],TEXT,TEXT)
+            TO hsm_company_runtime;
+        GRANT EXECUTE ON FUNCTION public.company_agent_app_code_replay_revoke(UUID)
             TO hsm_company_runtime;
     END IF;
 END

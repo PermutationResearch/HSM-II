@@ -177,6 +177,32 @@ BEGIN
     PERFORM pg_temp.ok(EXISTS(SELECT 1 FROM company_cli_authenticate_refresh_token(c, pg_temp.h('hsmp_refresh_c2'), false)), 'P9 rotated refresh token authenticates');
 END $$;
 
+-- P12 replaying a redeemed code revokes exactly the session it minted.
+DO $$
+DECLARE r RECORD; keep RECORD; ex UUID; c UUID := (SELECT v FROM seed WHERE k='company');
+BEGIN
+    SELECT * INTO r FROM pg_temp.issue('agent-app-00000000000000000012',
+        '00000000-0000-0000-0000-000000000012', 'https://replay.example/client', ARRAY['company_os:tasks'], 'r12');
+    SELECT * INTO keep FROM pg_temp.issue('agent-app-00000000000000000013',
+        '00000000-0000-0000-0000-000000000013', 'https://bystander.example/client', ARRAY['company_os:tasks'], 'r13');
+    INSERT INTO host_agent_app_auth_exchanges(client_id,redirect_uri,resource,code_hash,code_challenge,scopes,company_id,
+        device_authorization_id,grant_idempotency_key,session_id,grant_receipt_id,grant_envelope,expires_at)
+    VALUES('https://replay.example/client','http://127.0.0.1:1/cb','https://mcp.example.test/mcp',repeat('f',64),repeat('A',43),
+        ARRAY['company_os:tasks'],c,(SELECT v FROM seed WHERE k='dauth'),gen_random_uuid(),r.agent_id,gen_random_uuid(),'enc:v2:x',
+        clock_timestamp()+interval '5 minutes') RETURNING id INTO ex;
+    BEGIN
+        PERFORM company_agent_app_code_replay_revoke(ex);
+        RAISE EXCEPTION 'FAIL P12 unredeemed code must not be revocable as replayed';
+    EXCEPTION WHEN insufficient_privilege THEN
+        RAISE NOTICE 'PASS P12 unredeemed code is not revocable as replayed (42501)';
+    END;
+    UPDATE host_agent_app_auth_exchanges SET exchanged_at=clock_timestamp() WHERE id=ex;
+    PERFORM pg_temp.ok(company_agent_app_code_replay_revoke(ex) = 1, 'P12 replay revokes one worker');
+    PERFORM pg_temp.ok((SELECT status FROM company_agents WHERE id=r.agent_id)='inactive', 'P12 replayed session deactivated');
+    PERFORM pg_temp.ok(NOT EXISTS(SELECT 1 FROM company_principal_tokens WHERE principal_id=r.agent_id AND status='active'), 'P12 replayed session tokens revoked');
+    PERFORM pg_temp.ok((SELECT status FROM company_agents WHERE id=keep.agent_id)='active', 'P12 other sessions untouched');
+END $$;
+
 -- P10 demoting the approver lapses agent-app, CLI and desktop sessions.
 DO $$
 DECLARE c UUID := (SELECT v FROM seed WHERE k='company'); desktop RECORD;
