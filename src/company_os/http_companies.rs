@@ -5086,6 +5086,8 @@ fn agent_chat_tool_names(registry: &crate::tools::ToolRegistry, prompt: &str) ->
         "present",
         "read_image",
         "background_job",
+        "chat_zoom",
+        "chat_date",
     ];
     let mut selected = Vec::new();
     let mut admit = |name: &str| {
@@ -5680,42 +5682,36 @@ async fn run_admitted_agent_chat_inner(
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    // Load the most recent 20 prior turns as context, oldest first. Ordering
-    // ascending before the LIMIT would select the earliest 20 rows of a long
-    // thread and drop the turns the reply is actually answering.
-    #[derive(sqlx::FromRow)]
-    struct ThreadMsg {
-        role: String,
-        content: String,
-    }
-    let prior = sqlx::query_as::<_, ThreadMsg>(
-        r#"SELECT role, content FROM (
-               SELECT role, content, created_at, id FROM chat_thread_messages
-               WHERE thread_id=$1 ORDER BY created_at DESC, id DESC LIMIT 20
-           ) recent ORDER BY created_at ASC, id ASC"#,
-    )
-    .bind(thread_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_else(|error| {
-        // Best-effort context enrichment: aborting the whole turn just
-        // because prior-turn history failed to load would be worse than
-        // degrading gracefully, so log the failure and continue with an
-        // empty history instead of silently discarding it.
-        tracing::warn!(
-            target: "hsm_agent_chat",
-            company_id = %company_id,
-            thread_id = %thread_id,
-            error = %error,
-            "failed to load prior thread messages for chat context"
-        );
-        Vec::new()
-    });
-    let agent_history: Vec<(String, String)> = prior
-        .iter()
-        .filter(|message| message.role == "user" || message.role == "assistant")
-        .map(|message| (message.role.clone(), message.content.clone()))
-        .collect();
+    // The thread's whole history reaches the model as its summary-tree view
+    // (chat_memory.rs), not as a window of recent turns: every user/assistant
+    // message is projected into the thread's memory log and the view tiles all
+    // of it. A turn that cannot build its view is refused rather than run
+    // without its history.
+    let thread_memory =
+        match super::chat_memory_store::ThreadMemory::open(pool, company_id, thread_id).await {
+            Ok(memory) => memory,
+            Err(error) => {
+                tracing::warn!(
+                    target: "hsm_chat_memory",
+                    company_id = %company_id,
+                    thread_id = %thread_id,
+                    error = %error,
+                    "chat memory could not be opened; refusing the turn"
+                );
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error": "chat_memory_unavailable",
+                        "message": error.to_string(),
+                        "thread_id": thread_id,
+                    })),
+                )
+                    .into_response();
+            }
+        };
+    // Advisory skill routing still reads the latest raw messages; model
+    // context is the view.
+    let agent_history: Vec<(String, String)> = thread_memory.recent_messages(6);
 
     // Queue-only writes deliberately return before this point. Responding and
     // obtaining turns first ask the bounded, advisory selector which trusted
@@ -5825,7 +5821,14 @@ async fn run_admitted_agent_chat_inner(
     }
 
     let prompt_raw = format!("{context}\n---\n\n## Message from {actor}\n\n{message}");
-    let (prompt, controller_stats) = apply_typed_combinator_controller(&prompt_raw);
+    let (reduced_prompt, controller_stats) = apply_typed_combinator_controller(&prompt_raw);
+    // The view goes in after the typed controller, which keeps only a few
+    // keyword-matched chunks of a long prompt and would shred it.
+    let prompt = format!(
+        "{}\n\n{}\n\n---\n\n{reduced_prompt}",
+        super::chat_memory::VIEW_DOC,
+        thread_memory.render()
+    );
     tracing::info!(
         target: "hsm_typed_controller",
         company_id = %company_id,
@@ -5868,7 +5871,7 @@ async fn run_admitted_agent_chat_inner(
         thread_id,
         &actor,
         &prompt,
-        &agent_history,
+        &[],
         &host_model_binding,
         Some(&turn_context),
     )
@@ -5988,6 +5991,12 @@ async fn run_admitted_agent_chat_inner(
             &st.home,
         )));
         crate::tools::register_all_tools(&mut registry);
+        crate::tools::chat_memory_tool::register_for_thread(
+            &mut registry,
+            (*pool).clone(),
+            company_id,
+            thread_id,
+        );
         let mut harness_context = crate::harness::HarnessRunEnvelope::lead_thread(format!(
             "company-chat-{company_id}-{thread_id}"
         ));
@@ -6078,16 +6087,6 @@ async fn run_admitted_agent_chat_inner(
             )
             .map_err(|error| error.to_string())?,
         );
-        let transcript = agent_history
-            .iter()
-            .filter_map(|(role, content)| match role.as_str() {
-                "user" => Some(hsm_agent_context::TranscriptItem::user(content.clone())),
-                "assistant" => Some(hsm_agent_context::TranscriptItem::assistant(
-                    content.clone(),
-                )),
-                _ => None,
-            })
-            .collect();
         let guardrail_contract = gateway.guardrail_contract.clone();
         // The sealed contract owns the tool-disclosure mode. Reading it here keeps
         // `require_deferred_tool_discovery` authoritative instead of inert: the
@@ -6098,8 +6097,13 @@ async fn run_admitted_agent_chat_inner(
             super::effective_guardrails::observation_projection_policy_from_contract(
                 &guardrail_contract,
             );
-        let deferred_compaction =
-            super::effective_guardrails::live_deferred_compaction_lane(run_id)?;
+        let compressor = super::chat_memory_store::GatewayCompressor::new(
+            (*pool).clone(),
+            company_id,
+            run_id,
+            transport_config.clone(),
+            gateway.clone(),
+        )?;
         let service = super::agent_transport_adapter::HttpChatService::with_company_gateway(
             transport_config,
             dispatch_journal,
@@ -6120,8 +6124,10 @@ async fn run_admitted_agent_chat_inner(
             company_id.to_string(),
             run_id.to_string(),
         ))
+        // No restored transcript: the turn's history is the memory view in its
+        // prompt. No compaction lane and no microcompaction either; the
+        // context manager keeps only its receipted per-output truncation.
         .context_config(gateway.context_config.clone())
-        .restored_transcript(transcript)
         .tools(tools)
         .deferred_tool_discovery(require_deferred_tool_discovery)
         .tool_policy(move |name: &str, _arguments: &Value| {
@@ -6134,7 +6140,6 @@ async fn run_admitted_agent_chat_inner(
         )
         .observation_projection_policy(observation_projection)
         .evidence_reducer(Arc::new(hsm_agent_transport::DeterministicEvidenceReducer))
-        .deferred_compaction(deferred_compaction)
         // Detach/undetach controls and landed results are keyed by the same
         // session id this executor runs under; the host outlives the executor.
         .detach_host(Arc::new(super::detached_work::DurableDetachHost::new(
@@ -6142,10 +6147,7 @@ async fn run_admitted_agent_chat_inner(
             company_id,
             run_id,
             None,
-        )))
-        // Read-only tool outputs older than the newest turns are stubbed
-        // before each model call (their annotations declare them re-runnable).
-        .microcompaction(hsm_agent_context::MicrocompactionPolicy::default());
+        )));
 
         let timeout = std::time::Duration::from_secs(operator_worker_timeout_secs());
         // The turn ends at its timeout or when its run is cancelled, whichever
@@ -6154,6 +6156,9 @@ async fn run_admitted_agent_chat_inner(
         // company kill switch reaches a turn already in flight.
         let durable_cancel =
             super::run_cancellation::durable_cancel_requested(pool.clone(), company_id, run_id);
+        let memory_pool = (*pool).clone();
+        let mut thread_memory = thread_memory;
+        let compress_budget = super::chat_memory_store::turn_budget(timeout);
         self::model_gateway::with_company_llm_scope(
             gateway,
             super::model_gateway::with_host_model_binding(host_model_binding.clone(), async move {
@@ -6174,11 +6179,38 @@ async fn run_admitted_agent_chat_inner(
                         () = durable_cancel => {}
                     }
                 };
-                match runtime
-                    .run_turn_with_cancel(prompt, |_| Ok(()), cancel)
-                    .await
-                    .map_err(|error| error.to_string())?
-                {
+                // The compressor summarizes what the view still shows raw,
+                // alongside the turn and under the same run gateway, for the
+                // turns after this one. It starts no call once the turn ends.
+                let turn_done = std::sync::atomic::AtomicBool::new(false);
+                let turn = async {
+                    let outcome = runtime.run_turn_with_cancel(prompt, |_| Ok(()), cancel).await;
+                    turn_done.store(true, std::sync::atomic::Ordering::SeqCst);
+                    outcome
+                };
+                let compression = super::chat_memory_store::compress(
+                    &mut thread_memory,
+                    &memory_pool,
+                    &compressor,
+                    compress_budget,
+                    &turn_done,
+                );
+                let (outcome, report) = tokio::join!(turn, compression);
+                tracing::info!(
+                    target: "hsm_chat_memory",
+                    company_id = %company_id,
+                    thread_id = %thread_id,
+                    run_id = %run_id,
+                    calls = report.calls,
+                    compressed = report.compressed,
+                    verbatim = report.verbatim,
+                    fallbacks = report.fallbacks,
+                    failures = report.failures,
+                    pending_after = report.pending_after,
+                    error = report.error.as_deref().unwrap_or(""),
+                    "chat memory compression pass"
+                );
+                match outcome.map_err(|error| error.to_string())? {
                     hsm_agent_runtime::RuntimeTerminal::Completed(turn) => Ok(turn.final_message),
                     hsm_agent_runtime::RuntimeTerminal::Failed(error) => Err(error.to_string()),
                 }

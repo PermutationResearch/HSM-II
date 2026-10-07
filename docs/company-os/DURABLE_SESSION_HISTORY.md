@@ -82,6 +82,11 @@ user data: directories/files are private, and backups and deliberate retention
 remain separate operations. This does not protect against loss of the user's
 entire data directory, nor does it restore uncommitted workspace files.
 
+AgentChat threads keep their summary-tree memory in Postgres beside the
+transcript (`chat_thread_memory_log`, `chat_thread_memory_nodes`), so it shares
+the thread's tenant, erasure and retention and never depends on a checkout; see
+[CHAT_MEMORY.md](CHAT_MEMORY.md).
+
 Report-and-zoom references use stable company/run identity and precise event
 boundaries, not a worktree path. Hierarchical summaries remain derived views over
 retained evidence; the canonical execution-event ledger stays authoritative.

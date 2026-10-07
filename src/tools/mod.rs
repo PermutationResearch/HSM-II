@@ -88,6 +88,8 @@ pub mod agent_tools_facade;
 pub mod api_tools;
 pub mod apple_container_tool;
 pub mod background_job_tool;
+/// `chat_zoom` / `chat_date` over an AgentChat thread's summary-tree memory.
+pub mod chat_memory_tool;
 pub mod browser_tools;
 pub mod browser_use_tool;
 pub mod calculation_tools;
@@ -510,6 +512,9 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_sql_query"
         | "company_schema_evolution"
         | "company_validation_claims_list"
+        // The run's own thread memory, scoped by the host.
+        | "chat_zoom"
+        | "chat_date"
         // Compute-only: returns a DecisionProof with proposed, unexecuted actions.
         | "company_decision_solve" => "read_only",
         "env" => {

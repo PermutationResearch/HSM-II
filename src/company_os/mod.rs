@@ -31,6 +31,8 @@ pub mod asupersync_region;
 #[cfg(unix)]
 pub mod attended_session;
 pub mod chat_history;
+pub mod chat_memory;
+pub mod chat_memory_store;
 mod human_preferences;
 mod run_capability_actions;
 mod run_capability_evidence;
