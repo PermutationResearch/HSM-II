@@ -5,12 +5,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Check,
+  CirclePlay,
   Clipboard,
   FileVideo,
   LoaderCircle,
+  Layers3,
   Mic2,
   MonitorUp,
+  Sparkles,
   ShieldCheck,
+  Trash2,
   UploadCloud,
   Video,
   X,
@@ -24,11 +28,17 @@ import { useCompanyTasks } from "@/app/lib/hsm-queries";
 import { isNumberValue } from "@/app/lib/json-value";
 import {
   buildOpenvidBrief,
+  formatOpenvidDuration,
   formatOpenvidBytes,
   getOpenvidUploadPlan,
   getOpenvidUploadDir,
+  GSS_DOCS_URL,
+  GSS_PLAYGROUND_URL,
   OPENVID_MAX_UPLOAD_BYTES,
   OPENVID_STUDIO_URL,
+  SHADERS_DESIGN_EDITOR_URL,
+  SHADERS_REACT_GUIDE_URL,
+  type OpenvidVisualSource,
   validateOpenvidVideo,
 } from "@/app/lib/openvid-studio-model";
 import { uploadWorkspaceDocument, type WorkspaceUploadResult } from "@/app/lib/workspace-documents";
@@ -41,6 +51,22 @@ type ImportStatus = {
 };
 
 type CopyToken = "brief" | "path";
+type VideoMetadata = { duration: number; width: number; height: number };
+
+const AUDIENCE_OPTIONS = ["Company leadership", "Internal team", "Customers", "Partners", "Technical audience"];
+const DELIVERY_OPTIONS = ["Clear and direct", "Warm and conversational", "Confident and persuasive"];
+const DURATION_OPTIONS = [
+  { value: 30, label: "30 seconds" },
+  { value: 60, label: "1 minute" },
+  { value: 90, label: "90 seconds" },
+  { value: 180, label: "3 minutes" },
+] as const;
+
+const VISUAL_SOURCES: Array<{ id: OpenvidVisualSource; label: string; icon: typeof Sparkles }> = [
+  { id: "shader-effects", label: "Shader Effects", icon: Sparkles },
+  { id: "gss", label: "GSS 3D", icon: Layers3 },
+  { id: "slides", label: "Slides / screen", icon: MonitorUp },
+];
 
 function taskIsClosed(task: HsmTaskRow): boolean {
   const state = task.state.trim().toLowerCase();
@@ -72,6 +98,14 @@ export function OpenvidStudioPanel() {
   const inputRef = useRef<HTMLInputElement>(null);
   const [selectedTaskId, setSelectedTaskId] = useState("");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [videoPreviewUrl, setVideoPreviewUrl] = useState<string | null>(null);
+  const [videoMetadata, setVideoMetadata] = useState<VideoMetadata | null>(null);
+  const [videoPreviewFailed, setVideoPreviewFailed] = useState(false);
+  const [audience, setAudience] = useState(AUDIENCE_OPTIONS[0]);
+  const [delivery, setDelivery] = useState(DELIVERY_OPTIONS[0]);
+  const [durationSeconds, setDurationSeconds] = useState<30 | 60 | 90 | 180>(60);
+  const [visualSource, setVisualSource] = useState<OpenvidVisualSource>("shader-effects");
+  const [studioRequested, setStudioRequested] = useState(false);
   const [hasOpenedOpenvid, setHasOpenedOpenvid] = useState(false);
   const [studioLoaded, setStudioLoaded] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -95,7 +129,52 @@ export function OpenvidStudioPanel() {
     () => tasks.find((task) => task.id === selectedTaskId),
     [selectedTaskId, tasks],
   );
-  const selectedBrief = selectedTask ? buildOpenvidBrief(selectedTask) : "";
+  const selectedBrief = selectedTask
+    ? buildOpenvidBrief(selectedTask, { audience, durationSeconds, delivery, visualSource })
+    : "";
+  const visualSourceContent = {
+    "shader-effects": {
+      description: "Build layered WebGPU effects—gradients, glass, noise, light, and transitions—in a visual editor. Keep the editor open as a separate tab, then choose it in Openvid’s screen-share picker.",
+      captureNote: "This is a live visual source, not an Openvid plug-in. React or JavaScript exports need a host page; you can record the design editor tab directly without setting up a code project.",
+      primaryHref: SHADERS_DESIGN_EDITOR_URL,
+      primaryLabel: "Open Shader Effects",
+      secondaryHref: SHADERS_REACT_GUIDE_URL,
+      secondaryLabel: "React / JS export guide",
+      support: "WebGPU is required for the live effects. Design and code export are free; HD export from their platform is a Pro feature.",
+    },
+    gss: {
+      description: "Build a ray-marched 3D scene with GPU Style Sheets. Open the playground separately, then choose that browser tab when Openvid asks what to capture.",
+      captureNote: "GSS renders in its own playground tab. Openvid’s share picker captures the tab you choose; this workspace does not inject the scene or start capture for you.",
+      primaryHref: GSS_PLAYGROUND_URL,
+      primaryLabel: "Open GSS playground",
+      secondaryHref: GSS_DOCS_URL,
+      secondaryLabel: "Read GSS docs",
+      support: "Choose GSS for a spatial 3D scene; choose Shader Effects for layered motion and material treatments.",
+    },
+    slides: {
+      description: "Record a deck, browser view, or product walkthrough as the visual layer. Keep one window focused and close unrelated tabs before sharing.",
+      captureNote: "Openvid asks you to choose a tab, window, or screen. Company OS never begins capture automatically.",
+      primaryHref: "#openvid-editor",
+      primaryLabel: "Go to recording room",
+      secondaryHref: null,
+      secondaryLabel: null,
+      support: "A steady screen and a clear narration usually read better than adding motion for its own sake.",
+    },
+  }[visualSource];
+
+  useEffect(() => {
+    if (!selectedFile) {
+      setVideoPreviewUrl(null);
+      setVideoMetadata(null);
+      setVideoPreviewFailed(false);
+      return;
+    }
+    const url = URL.createObjectURL(selectedFile);
+    setVideoPreviewUrl(url);
+    setVideoMetadata(null);
+    setVideoPreviewFailed(false);
+    return () => URL.revokeObjectURL(url);
+  }, [selectedFile]);
 
   useEffect(() => {
     if (selectedTaskId && !tasks.some((task) => task.id === selectedTaskId)) {
@@ -119,6 +198,11 @@ export function OpenvidStudioPanel() {
       kind: "idle",
       message: taskId ? "Choose the exported video when you are ready." : "Choose a task before importing a presentation.",
     });
+  }, []);
+
+  const clearSelectedFile = useCallback(() => {
+    setSelectedFile(null);
+    setImportStatus({ kind: "idle", message: "No export selected." });
   }, []);
 
   const chooseFile = useCallback(
@@ -222,12 +306,12 @@ export function OpenvidStudioPanel() {
         : tasksError
           ? "The task ledger could not be loaded. Check system health and try again."
           : !selectedTask
-            ? "Choose the work this presentation belongs to, then open Openvid in a separate browser tab."
+            ? "Choose a task to prepare its timed brief, recording room, and import destination."
             : importStatus.kind === "success"
               ? `The recording is ready in the workspace for ${taskOptionLabel(selectedTask)}.`
-              : `${taskOptionLabel(selectedTask)} · ${taskStateLabel(selectedTask)}. Openvid handles capture and editing in its own tab.`,
+              : `${taskOptionLabel(selectedTask)} · ${taskStateLabel(selectedTask)}. Shape the story and visual layer here, then capture with Openvid.`,
     primaryAction: {
-      label: !companyId ? "Select company" : selectedTask ? "Open Openvid" : "Choose a task",
+      label: !companyId ? "Select company" : selectedTask ? "Go to recording room" : "Choose a task",
       href: !companyId ? "/workspace/dashboard" : selectedTask ? "#openvid-editor" : "#openvid-task",
       disabledReason: !companyId
         ? "Select a company in the workspace header first."
@@ -279,38 +363,70 @@ export function OpenvidStudioPanel() {
 
   return (
     <WorkspacePagePattern
-      eyebrow="Presentation studio"
-      title="Openvid Studio"
-      description="Record a presentation, edit the take in Openvid, and bring the finished export back into the company workspace with a task-scoped path."
+      eyebrow="Production workspace"
+      title="Video Studio"
+      description="Shape the story, choose a visual language, record with Openvid, and file the finished video under its task."
       routeState={routeState}
     >
       <div className="openvid-studio space-y-6" data-openvid-studio="">
-        <div className="openvid-studio__workspace grid overflow-hidden border-y border-[color:var(--apple-separator)] lg:grid-cols-[minmax(0,1fr)_18rem]">
+        <div className="openvid-studio__workspace grid overflow-hidden border-y border-[color:var(--apple-separator)] lg:grid-cols-[minmax(0,1fr)_20rem]">
           <section id="openvid-editor" className="openvid-studio__editor p-3 sm:p-4" aria-label="Openvid video editor">
             <div className="flex items-center justify-between gap-3 border-b border-[color:var(--apple-separator)] px-1 pb-3 font-mono text-[9px] uppercase tracking-[0.14em] text-[color:var(--apple-tertiary-label)]">
               <span className="flex items-center gap-2">
                 <span className="openvid-studio__signal size-1.5 rounded-full bg-primary" aria-hidden />
-                Openvid / video editor
+                Recording room / Openvid
               </span>
-              <span>{studioLoaded ? "Studio loaded" : "Loading studio…"}</span>
+              <span>{studioLoaded ? "Editor ready" : studioRequested ? "Opening editor…" : selectedTask ? "Ready when you are" : "Task required"}</span>
             </div>
 
             <div className="openvid-studio__embed mt-3 overflow-hidden rounded-xl border border-[color:var(--apple-separator)] bg-black" data-testid="openvid-editor-embed">
-              <iframe
-                title="Openvid video editor"
-                src={OPENVID_STUDIO_URL}
-                className="h-full min-h-[520px] w-full border-0"
-                allow="camera https://openvid.dev; microphone https://openvid.dev; display-capture https://openvid.dev; fullscreen https://openvid.dev"
-                allowFullScreen
-                referrerPolicy="strict-origin-when-cross-origin"
-                onLoad={() => setStudioLoaded(true)}
-              />
+              {studioRequested ? (
+                <iframe
+                  title="Openvid video editor"
+                  src={OPENVID_STUDIO_URL}
+                  className="h-full min-h-[520px] w-full border-0"
+                  allow="camera https://openvid.dev; microphone https://openvid.dev; display-capture https://openvid.dev; fullscreen https://openvid.dev"
+                  allowFullScreen
+                  referrerPolicy="strict-origin-when-cross-origin"
+                  onLoad={() => setStudioLoaded(true)}
+                />
+              ) : (
+                <div
+                  className="relative flex min-h-[520px] flex-col justify-between overflow-hidden px-6 py-6 text-[#e7ece8] sm:px-9 sm:py-8"
+                  role="group"
+                  aria-label="Recording room preview"
+                  style={{
+                    backgroundColor: "#101718",
+                    backgroundImage: "radial-gradient(ellipse at 76% 32%, rgba(91,155,246,.17), transparent 35%), linear-gradient(rgba(193,209,197,.045) 1px, transparent 1px), linear-gradient(90deg, rgba(193,209,197,.045) 1px, transparent 1px)",
+                    backgroundSize: "auto, 34px 34px, 34px 34px",
+                  }}
+                >
+                  <div className="flex items-start justify-between gap-4 font-mono text-[9px] uppercase tracking-[0.16em] text-[#a5b1ac]">
+                    <span>Take 01 · 16:9</span>
+                    <span className="flex items-center gap-2"><span className="size-1.5 rounded-full bg-[#78bd96]" aria-hidden /> Local setup</span>
+                  </div>
+                  <div className="relative z-10 max-w-xl py-12">
+                    <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#9fbcad]">A clear story starts here</p>
+                    <h2 className="mt-4 max-w-lg font-sans text-3xl font-medium leading-[1.06] tracking-[-0.045em] text-[#f0f2ee] sm:text-4xl">One idea, well framed.</h2>
+                    <p className="mt-4 max-w-md text-sm leading-relaxed text-[#b3bfba]">Choose the task and visual source first. Openvid stays unloaded until you ask to open the recording room.</p>
+                    <Button type="button" className="mt-6" disabled={!companyId || !selectedTask || tasksLoading || !!tasksError} onClick={() => setStudioRequested(true)}>
+                      <CirclePlay className="size-4" aria-hidden />
+                      Open recording room
+                    </Button>
+                    {!selectedTask ? <p className="mt-3 text-[11px] text-[#9ca9a3]">Choose a presentation task to unlock the room.</p> : null}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-4 font-mono text-[9px] uppercase tracking-[0.12em] text-[#9ca9a3]">
+                    <span>Capture and microphone access stay in Openvid</span>
+                    <span>Share only when you choose</span>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="flex flex-col gap-3 px-1 pt-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0">
-                <p className="font-mono text-[10px] uppercase tracking-[0.1em] text-[color:var(--apple-tertiary-label)]">Actual Openvid editor</p>
-                <p className="mt-1 text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">Record, upload, add camera/audio, edit zooms and layers, then export from the embedded Openvid studio.</p>
+                <p className="font-mono text-[10px] uppercase tracking-[0.1em] text-[color:var(--apple-tertiary-label)]">Powered by Openvid</p>
+                <p className="mt-1 text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">Record or upload a take, add camera and audio, edit zooms and layers, then export the finished video.</p>
               </div>
               <Button asChild size="sm" variant="outline" className="shrink-0" data-testid="openvid-new-tab-button">
                 <a
@@ -330,9 +446,9 @@ export function OpenvidStudioPanel() {
             <section id="openvid-task" className="border-b border-[color:var(--apple-separator)] p-5">
               <div className="flex items-center gap-2">
                 <span className="font-mono text-[10px] text-primary">01</span>
-                <h2 className="font-sans text-sm font-semibold tracking-[-0.02em] text-[color:var(--apple-label)]">Set the room</h2>
+                <h2 className="font-sans text-sm font-semibold tracking-[-0.02em] text-[color:var(--apple-label)]">Choose the task</h2>
               </div>
-              <p className="mt-2 text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">Give the recording a home in the task ledger before you open the studio.</p>
+              <p className="mt-2 text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">Tie the story brief, recording, and finished file to one piece of work.</p>
               <label htmlFor="openvid-task-select" className="mt-4 block font-mono text-[9px] uppercase tracking-[0.1em] text-[color:var(--apple-tertiary-label)]">Presentation task</label>
               <select
                 id="openvid-task-select"
@@ -353,13 +469,55 @@ export function OpenvidStudioPanel() {
               ) : null}
             </section>
 
-            <section className="border-b border-[color:var(--apple-separator)] p-5">
+            <section className="border-b border-[color:var(--apple-separator)] p-5" aria-labelledby="openvid-visuals-heading">
               <div className="flex items-center gap-2">
                 <span className="font-mono text-[10px] text-primary">02</span>
+                <Sparkles className="size-3.5 text-[color:var(--apple-tertiary-label)]" aria-hidden />
+                <h2 id="openvid-visuals-heading" className="font-sans text-sm font-semibold tracking-[-0.02em] text-[color:var(--apple-label)]">Choose a visual source</h2>
+              </div>
+              <div className="mt-4 grid grid-cols-3 gap-1 rounded-lg border border-[color:var(--apple-separator)] bg-[color:var(--apple-surface-3)] p-1" role="group" aria-label="Visual source">
+                {VISUAL_SOURCES.map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={visualSource === id}
+                    onClick={() => setVisualSource(id)}
+                    className={`flex min-h-9 items-center justify-center gap-1 rounded-md px-1.5 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 ${visualSource === id ? "bg-background text-[color:var(--apple-label)] shadow-sm" : "text-[color:var(--apple-tertiary-label)] hover:text-[color:var(--apple-label)]"}`}
+                  >
+                    <Icon className="size-3" aria-hidden />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+              <p className="mt-3 text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">{visualSourceContent.description}</p>
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <Button asChild size="sm" variant="outline" className="h-8 text-[11px]" data-testid={visualSource === "gss" ? "gss-playground-button" : visualSource === "shader-effects" ? "shader-effects-button" : "slides-recording-button"}>
+                  <a
+                    href={visualSourceContent.primaryHref}
+                    target={visualSource === "slides" ? undefined : "_blank"}
+                    rel={visualSource === "slides" ? undefined : "noopener noreferrer"}
+                  >
+                    {visualSource === "slides" ? <MonitorUp className="size-3.5" aria-hidden /> : <ArrowUpRight className="size-3.5" aria-hidden />}
+                    {visualSourceContent.primaryLabel}
+                  </a>
+                </Button>
+                {visualSourceContent.secondaryHref && visualSourceContent.secondaryLabel ? (
+                  <Button asChild size="sm" variant="ghost" className="h-8 px-2 text-[11px]">
+                    <a href={visualSourceContent.secondaryHref} target="_blank" rel="noopener noreferrer">{visualSourceContent.secondaryLabel}</a>
+                  </Button>
+                ) : null}
+              </div>
+              <p className="mt-3 border-t border-[color:var(--apple-separator)] pt-3 text-[10px] leading-relaxed text-[color:var(--apple-tertiary-label)]">{visualSourceContent.captureNote}</p>
+              <p className="mt-2 font-mono text-[9px] leading-relaxed text-[color:var(--apple-tertiary-label)]">{visualSourceContent.support}</p>
+            </section>
+
+            <section className="border-b border-[color:var(--apple-separator)] p-5">
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-[10px] text-primary">03</span>
                 <h2 className="font-sans text-sm font-semibold tracking-[-0.02em] text-[color:var(--apple-label)]">Capture by choice</h2>
               </div>
               <ul className="mt-4 space-y-3">
-                <li className="flex items-start gap-2.5"><MonitorUp className="mt-0.5 size-3.5 shrink-0 text-[color:var(--apple-tertiary-label)]" aria-hidden /><span className="text-xs text-[color:var(--apple-secondary-label)]">Share a tab, window, or screen from Openvid.</span></li>
+                <li className="flex items-start gap-2.5"><MonitorUp className="mt-0.5 size-3.5 shrink-0 text-[color:var(--apple-tertiary-label)]" aria-hidden /><span className="text-xs text-[color:var(--apple-secondary-label)]">Choose the {visualSource === "shader-effects" ? "Shader Effects" : visualSource === "gss" ? "GSS" : "slides or product"} tab in Openvid’s share picker and keep the scene visible for the take.</span></li>
                 <li className="flex items-start gap-2.5"><Video className="mt-0.5 size-3.5 shrink-0 text-[color:var(--apple-tertiary-label)]" aria-hidden /><span className="text-xs text-[color:var(--apple-secondary-label)]">Add your camera only if it helps the audience.</span></li>
                 <li className="flex items-start gap-2.5"><Mic2 className="mt-0.5 size-3.5 shrink-0 text-[color:var(--apple-tertiary-label)]" aria-hidden /><span className="text-xs text-[color:var(--apple-secondary-label)]">Allow microphone access and edit the take before export.</span></li>
               </ul>
@@ -369,8 +527,8 @@ export function OpenvidStudioPanel() {
             <section className="p-5">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
-                  <span className="font-mono text-[10px] text-primary">03</span>
-                  <h2 className="font-sans text-sm font-semibold tracking-[-0.02em] text-[color:var(--apple-label)]">Speaker brief</h2>
+                  <span className="font-mono text-[10px] text-primary">04</span>
+                  <h2 className="font-sans text-sm font-semibold tracking-[-0.02em] text-[color:var(--apple-label)]">Production brief</h2>
                 </div>
                 {selectedTask ? (
                   <Button
@@ -379,15 +537,44 @@ export function OpenvidStudioPanel() {
                     size="xs"
                     className="h-7 px-2 text-[11px] text-[color:var(--apple-secondary-label)]"
                     onClick={() => void copyToClipboard(selectedBrief, "brief")}
-                    aria-label="Copy speaker brief"
+                    aria-label="Copy production brief"
                   >
                     {copied === "brief" ? <Check className="size-3" aria-hidden /> : <Clipboard className="size-3" aria-hidden />}
                     {copied === "brief" ? "Copied" : "Copy"}
                   </Button>
                 ) : null}
               </div>
-              <p className="mt-2 text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">Copy the task context into your notes or opening line inside Openvid.</p>
-              <pre className="mt-3 max-h-28 overflow-auto whitespace-pre-wrap rounded-lg bg-[color:var(--apple-surface-3)] p-3 font-mono text-[10px] leading-relaxed text-[color:var(--apple-secondary-label)]">{selectedBrief || "Choose a task to generate a short presentation brief."}</pre>
+              <p className="mt-2 text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">Set the audience and runtime, then copy a timed story outline into Openvid.</p>
+              <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2.5">
+                <label className="col-span-2 block font-mono text-[9px] uppercase tracking-[0.1em] text-[color:var(--apple-tertiary-label)]" htmlFor="openvid-audience">Audience</label>
+                <select
+                  id="openvid-audience"
+                  value={audience}
+                  onChange={(event) => setAudience(event.target.value)}
+                  className="col-span-2 h-9 rounded-lg border border-[color:var(--apple-separator)] bg-background px-2.5 text-xs text-[color:var(--apple-label)] outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20"
+                >
+                  {AUDIENCE_OPTIONS.map((option) => <option key={option} value={option}>{option}</option>)}
+                </select>
+                <label className="block font-mono text-[9px] uppercase tracking-[0.1em] text-[color:var(--apple-tertiary-label)]" htmlFor="openvid-duration">Length</label>
+                <label className="block font-mono text-[9px] uppercase tracking-[0.1em] text-[color:var(--apple-tertiary-label)]" htmlFor="openvid-delivery">Delivery</label>
+                <select
+                  id="openvid-duration"
+                  value={durationSeconds}
+                  onChange={(event) => setDurationSeconds(Number(event.target.value) as 30 | 60 | 90 | 180)}
+                  className="h-9 min-w-0 rounded-lg border border-[color:var(--apple-separator)] bg-background px-2 text-xs text-[color:var(--apple-label)] outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20"
+                >
+                  {DURATION_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </select>
+                <select
+                  id="openvid-delivery"
+                  value={delivery}
+                  onChange={(event) => setDelivery(event.target.value)}
+                  className="h-9 min-w-0 rounded-lg border border-[color:var(--apple-separator)] bg-background px-2 text-xs text-[color:var(--apple-label)] outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20"
+                >
+                  {DELIVERY_OPTIONS.map((option) => <option key={option} value={option}>{option}</option>)}
+                </select>
+              </div>
+              <pre className="mt-3 max-h-44 overflow-auto whitespace-pre-wrap rounded-lg bg-[color:var(--apple-surface-3)] p-3 font-mono text-[10px] leading-relaxed text-[color:var(--apple-secondary-label)]">{selectedBrief || "Choose a task to generate a timed presentation outline."}</pre>
             </section>
           </aside>
         </div>
@@ -398,16 +585,18 @@ export function OpenvidStudioPanel() {
           <div className="flex flex-col gap-3 border-b border-[color:var(--apple-separator)] px-4 py-4 sm:flex-row sm:items-end sm:justify-between sm:px-5">
             <div>
               <p className="font-mono text-[10px] uppercase tracking-[0.1em] text-primary">After the take</p>
-              <h2 id="openvid-import-heading" className="mt-1 font-sans text-lg font-semibold tracking-[-0.035em] text-[color:var(--apple-label)]">Bring the finished video back</h2>
-              <p className="mt-1 max-w-2xl text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">Export from Openvid, then import one edited video into a governed, task-scoped workspace path.</p>
+              <h2 id="openvid-import-heading" className="mt-1 font-sans text-lg font-semibold tracking-[-0.035em] text-[color:var(--apple-label)]">Review and file your export</h2>
+              <p className="mt-1 max-w-2xl text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">Preview the local file, confirm the destination, then send one finished video into the task workspace.</p>
             </div>
             <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.08em] text-[color:var(--apple-tertiary-label)]">MP4 / WebM / MOV · max {formatOpenvidBytes(OPENVID_MAX_UPLOAD_BYTES)}</span>
           </div>
 
           <div className="grid lg:grid-cols-[minmax(0,1fr)_18rem]">
             <div
-              className={`m-4 flex min-h-44 flex-col items-center justify-center rounded-xl border border-dashed px-5 py-7 text-center transition-colors sm:m-5 ${dragOver ? "border-primary bg-primary/[0.05]" : "border-[color:var(--apple-separator)] bg-[color:var(--apple-surface-2)]"} ${!selectedTask ? "opacity-60" : ""}`}
+              className={`m-4 flex min-h-44 flex-col justify-center rounded-xl border border-dashed px-5 py-6 text-center transition-colors sm:m-5 ${dragOver ? "border-primary bg-primary/[0.05]" : "border-[color:var(--apple-separator)] bg-[color:var(--apple-surface-2)]"} ${!selectedTask ? "opacity-60" : ""}`}
               data-testid="openvid-upload-dropzone"
+              role="group"
+              aria-label="Video export selection"
               onDragOver={(event) => {
                 event.preventDefault();
                 setDragOver(true);
@@ -429,11 +618,54 @@ export function OpenvidStudioPanel() {
                   event.target.value = "";
                 }}
               />
-              <span className="flex size-10 items-center justify-center rounded-full bg-[color:var(--apple-fill-primary)] text-primary"><UploadCloud className="size-5" strokeWidth={1.6} aria-hidden /></span>
-              <p className="mt-3 text-sm font-medium text-[color:var(--apple-label)]">{selectedTask ? "Drop your edited export here" : "Choose a task to unlock import"}</p>
-              <p className="mt-1 max-w-sm text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">Your local export stays on this device until you explicitly choose to send it to the Company OS workspace.</p>
-              <Button type="button" variant="outline" size="sm" className="mt-4" disabled={!selectedTask || importStatus.kind === "uploading"} onClick={() => inputRef.current?.click()}>
-                <FileVideo className="size-3.5" aria-hidden /> Choose video export
+              {selectedFile && videoPreviewUrl ? (
+                <div className="w-full text-left">
+                  <div className="overflow-hidden rounded-lg border border-[color:var(--apple-separator)] bg-[#101718]">
+                    {videoPreviewFailed ? (
+                      <div className="flex aspect-video flex-col items-center justify-center px-4 text-center text-[#c1cbc6]">
+                        <FileVideo className="size-6 text-[#91a49a]" aria-hidden />
+                        <p className="mt-3 text-xs font-medium">Preview unavailable in this browser</p>
+                        <p className="mt-1 max-w-sm text-[10px] leading-relaxed text-[#99a7a0]">The export can still be imported. Some MOV codecs cannot play in every browser.</p>
+                      </div>
+                    ) : (
+                      <video
+                        key={videoPreviewUrl}
+                        className="aspect-video w-full bg-[#101718] object-contain"
+                        src={videoPreviewUrl}
+                        controls
+                        playsInline
+                        preload="metadata"
+                        aria-label={`Preview of ${selectedFile.name}`}
+                        onLoadedMetadata={(event) => {
+                          const video = event.currentTarget;
+                          setVideoMetadata({ duration: video.duration, width: video.videoWidth, height: video.videoHeight });
+                        }}
+                        onError={() => setVideoPreviewFailed(true)}
+                      />
+                    )}
+                  </div>
+                  <div className="mt-3 flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-medium text-[color:var(--apple-label)]">{selectedFile.name}</p>
+                      <p className="mt-1 font-mono text-[10px] text-[color:var(--apple-tertiary-label)]">
+                        {videoMetadata ? `${formatOpenvidDuration(videoMetadata.duration)} · ${videoMetadata.width} × ${videoMetadata.height} · ` : "Previewing local file · "}
+                        {formatOpenvidBytes(selectedFile.size)}
+                      </p>
+                    </div>
+                    <Button type="button" variant="ghost" size="xs" className="h-7 shrink-0 px-2 text-[10px]" disabled={importStatus.kind === "uploading"} onClick={clearSelectedFile}>
+                      <Trash2 className="size-3" aria-hidden /> Remove
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <span className="mx-auto flex size-10 items-center justify-center rounded-full bg-[color:var(--apple-fill-primary)] text-primary"><UploadCloud className="size-5" strokeWidth={1.6} aria-hidden /></span>
+                  <p className="mt-3 text-sm font-medium text-[color:var(--apple-label)]">{selectedTask ? "Drop your edited export here" : "Choose a task to unlock import"}</p>
+                  <p className="mt-1 max-w-sm self-center text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">Your local export stays on this device until you explicitly choose to send it to the Company OS workspace.</p>
+                </>
+              )}
+              <Button type="button" variant="outline" size="sm" className={selectedFile ? "mt-3 self-start" : "mt-4 self-center"} disabled={!selectedTask || importStatus.kind === "uploading"} onClick={() => inputRef.current?.click()}>
+                <FileVideo className="size-3.5" aria-hidden /> {selectedFile ? "Choose a different video" : "Choose video export"}
               </Button>
             </div>
 
@@ -441,7 +673,7 @@ export function OpenvidStudioPanel() {
               <p className="font-mono text-[10px] uppercase tracking-[0.1em] text-[color:var(--apple-tertiary-label)]">Import target</p>
               <code className="mt-2 block break-all text-[11px] leading-relaxed text-[color:var(--apple-secondary-label)]">{selectedTask ? getOpenvidUploadDir(selectedTask.id) : "presentations/openvid/<task-id>"}</code>
               <div className="mt-4 border-t border-[color:var(--apple-separator)] pt-4">
-                <p className="text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">The upload is recorded by the existing workspace mutation lane. Video is stored as a file, not sent to text-memory indexing.</p>
+                <p className="text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">Importing saves the video to a governed, task-scoped workspace path. It is not sent to text-memory indexing, and it stays local until you import it.</p>
                 <Button type="button" size="sm" className="mt-4 w-full" disabled={!selectedTask || !selectedFile || importStatus.kind === "uploading"} onClick={() => void importVideo()}>
                   {importStatus.kind === "uploading" ? <LoaderCircle className="size-3.5 animate-spin" aria-hidden /> : <UploadCloud className="size-3.5" aria-hidden />}
                   {importStatus.kind === "uploading" ? "Importing…" : "Import to Company OS"}
