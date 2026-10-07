@@ -1459,3 +1459,57 @@ test("tool catalog call preserves discover-describe flow and dry-run defaults", 
     dry_run: true,
   });
 });
+
+test("a rejected credential is renewed once and the request is resent with it", async () => {
+  const requests: Array<{ authorization: string | null; principal: string | null }> = [];
+  const rejected: unknown[] = [];
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    bearerToken: "expired-access",
+    principalToken: "expired-access",
+    principalCompanyId: "acme",
+    fetchImpl: async (_input, init) => {
+      const headers = new Headers(init?.headers);
+      requests.push({ authorization: headers.get("authorization"), principal: headers.get("x-hsm-principal-token") });
+      return headers.get("authorization") === "Bearer renewed-access"
+        ? Response.json({ tasks: [] })
+        : Response.json({ error: "principal_token_invalid" }, { status: 401 });
+    },
+    renewAuth: async (credentials) => {
+      rejected.push(credentials);
+      return { bearerToken: "renewed-access", principalToken: "renewed-access" };
+    },
+  });
+
+  assert.deepEqual(await client.get("/api/company/companies/acme/tasks"), { tasks: [] });
+  assert.deepEqual(rejected, [{ bearerToken: "expired-access", principalToken: "expired-access" }]);
+  assert.deepEqual(requests, [
+    { authorization: "Bearer expired-access", principal: "expired-access" },
+    { authorization: "Bearer renewed-access", principal: "renewed-access" },
+  ]);
+  assert.equal(client.principalToken, "renewed-access", "later requests keep the renewed credential");
+});
+
+test("a request refused again after renewal fails instead of renewing in a loop", async () => {
+  let requests = 0;
+  let renewals = 0;
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    bearerToken: "expired-access",
+    fetchImpl: async () => {
+      requests += 1;
+      return Response.json({ error: "principal_token_invalid" }, { status: 401 });
+    },
+    renewAuth: async () => {
+      renewals += 1;
+      return { bearerToken: `renewed-access-${renewals}` };
+    },
+  });
+
+  await assert.rejects(
+    client.get("/api/company/companies/acme/tasks"),
+    (error: unknown) => error instanceof CompanyOsMcpApiError && error.status === 401,
+  );
+  assert.equal(renewals, 1);
+  assert.equal(requests, 2);
+});

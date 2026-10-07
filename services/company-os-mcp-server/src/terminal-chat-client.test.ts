@@ -169,3 +169,45 @@ test("terminal chat explains how to recover an expired selected principal", asyn
   });
   await assert.rejects(() => verifyTerminalChatCompany(client, companyId), /signed-in owner or admin on an approved device/);
 });
+
+test("a long local chat renews its principal on a 401 and keeps the host transport bearer", async () => {
+  const authHome = mkdtempSync(join(tmpdir(), "company-os-terminal-renew-"));
+  const env = { HSM_COMPANY_OS_AUTH_HOME: authHome };
+  writeFileSync(join(authHome, "company-os-api.bearer"), "local-transport-bearer\n", { mode: 0o600 });
+  const refused: Array<string | undefined> = [];
+  const auth: CliAuthService = {
+    ...noSavedSession(),
+    access: async (options) => {
+      refused.push(options?.rejectAccessToken);
+      const host = options?.localHost?.();
+      assert.ok(host, "renewal must refresh against the same local host");
+      return {
+        accessToken: options?.rejectAccessToken ? "renewed-principal" : "first-principal",
+        apiBase: host.apiBase,
+        companyId,
+        principal: "companyos-cli-test",
+        scopes: ["company_os:tools"],
+      };
+    },
+  };
+  const presented: Array<[string | null, string | null]> = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_input, init) => {
+    const headers = new Headers(init?.headers);
+    presented.push([headers.get("authorization"), headers.get("x-hsm-principal-token")]);
+    return headers.get("x-hsm-principal-token") === "renewed-principal"
+      ? Response.json({ company: { id: companyId, display_name: "Call It" } })
+      : Response.json({ error: "principal_token_invalid" }, { status: 401 });
+  };
+  try {
+    const { client } = await resolveTerminalChatClient(auth, env);
+    assert.equal(await verifyTerminalChatCompany(client, companyId), "Call It");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.deepEqual(refused, [undefined, "first-principal"]);
+  assert.deepEqual(presented, [
+    ["Bearer local-transport-bearer", "first-principal"],
+    ["Bearer local-transport-bearer", "renewed-principal"],
+  ]);
+});

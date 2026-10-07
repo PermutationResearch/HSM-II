@@ -16,6 +16,7 @@ export interface CliAuthService {
   access(options?: {
     requireRemote?: boolean;
     localHost?: () => { apiBase: string; bearerToken: string };
+    rejectAccessToken?: string;
   }): Promise<{ accessToken: string; apiBase: string; companyId: string; principal: string; scopes?: string[] }>;
 }
 
@@ -77,6 +78,13 @@ export async function resolveCliClient(
       principalCompanyId: access.companyId,
       defaultCompanyId: access.companyId,
       actor: access.principal,
+      renewAuth: async (rejected) => {
+        const renewed = await authService.access({ rejectAccessToken: rejected.principalToken });
+        if (renewed.companyId !== access.companyId || renewed.apiBase !== access.apiBase) {
+          throw new Error("The Company OS CLI session changed during this command; run it again.");
+        }
+        return { bearerToken: renewed.accessToken, principalToken: renewed.accessToken };
+      },
     });
   } catch (error) {
     if (!(error instanceof Error) || error.message !== "Not logged in. Run `companyos login` first.") {

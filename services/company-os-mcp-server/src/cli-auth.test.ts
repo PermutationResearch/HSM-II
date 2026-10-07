@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -460,6 +460,72 @@ test("a cached access token close to expiry is replaced by a refresh", async () 
 
   assert.equal((await auth.access()).accessToken, "access-after");
   assert.equal(refreshes, 1);
+});
+
+test("a refused access token is never handed out again from the cache", async () => {
+  const store = new MemoryCredentialStore();
+  storedSession(store, {
+    cached_access: {
+      token: "replaced-access",
+      expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
+      api_base: "https://console.example/api/cli-proxy",
+    },
+  });
+  const auth = new CompanyOsCliAuth({
+    credentialStore: store,
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl: async () => Response.json(rotatedToken("refresh-after", "access-after")),
+  });
+
+  assert.equal((await auth.access({ rejectAccessToken: "replaced-access" })).accessToken, "access-after");
+  assert.equal(JSON.parse(store.value ?? "").cached_access.token, "access-after");
+});
+
+test("concurrent commands on an OS keychain credential refresh once and stay signed in", async () => {
+  const root = mkdtempSync(join(tmpdir(), "companyos-cli-keychain-"));
+  const lockPath = join(root, "state", "companyos", "cli-keychain.lock");
+  // One secret-tool item shared by both commands.
+  let item: string | undefined;
+  const runner: CommandRunner = {
+    run: async (_file, args, input) => {
+      if (args[0] === "lookup") return item === undefined ? { stdout: "", stderr: "", code: 1 } : { stdout: item, stderr: "", code: 0 };
+      if (args[0] === "store") item = input;
+      if (args[0] === "clear") item = undefined;
+      return { stdout: "", stderr: "", code: 0 };
+    },
+  };
+  const seed = new MemoryCredentialStore();
+  storedSession(seed);
+  item = seed.value;
+  let current = "rotating-refresh";
+  let issued = 0;
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    if (JSON.parse(String(init?.body)).refresh_token !== current) return Response.json(ENDED_SESSION, { status: 401 });
+    issued += 1;
+    current = `refresh-${issued}`;
+    const token = rotatedToken(current, `access-${issued}`);
+    // The winner's reply lands after an unserialized loser's 401.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    return Response.json(token);
+  };
+  const command = () => new CompanyOsCliAuth({
+    credentialStore: new SystemKeychainCredentialStore({ platform: "linux", runner, account: "operator", lockPath }),
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl,
+  }).access();
+  try {
+    const results = await Promise.allSettled([command(), command()]);
+
+    assert.deepEqual(
+      results.map((result) => result.status === "fulfilled" ? result.value.accessToken : String(result.reason)),
+      ["access-1", "access-1"],
+    );
+    assert.equal(JSON.parse(item ?? "{}").refresh_token, current, "the keychain must hold the live rotated refresh token");
+    assert.equal(statSync(dirname(lockPath)).mode & 0o777, 0o700);
+    assert.deepEqual(readdirSync(dirname(lockPath)), [], "the refresh lock must be released");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("refreshing a forbidden session keeps the credential and explains recovery", async () => {

@@ -94,6 +94,66 @@ function removeStaleCredentialLock(lockPath: string): void {
   unlinkSync(moved);
 }
 
+/**
+ * Hold an O_EXCL lock file while `work` runs. A file store skips the lock
+ * when its directory is missing (nothing is stored to race on); a keychain
+ * store creates a private directory for its lock instead.
+ */
+async function withCredentialLock<T>(
+  lockPath: string,
+  work: () => Promise<T>,
+  options: { lockless?: "when_directory_missing" } = {},
+): Promise<T> {
+  if (options.lockless === undefined) ensurePrivateLockDirectory(dirname(lockPath));
+  const deadline = Date.now() + CREDENTIAL_LOCK_TIMEOUT_MS;
+  let inode: number | undefined;
+  for (;;) {
+    try {
+      writeFileSync(lockPath, JSON.stringify({ pid: process.pid, acquired_at: new Date().toISOString() }), {
+        encoding: "utf8",
+        mode: 0o600,
+        flag: "wx",
+      });
+      inode = lstatSync(lockPath).ino;
+      break;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" && options.lockless === "when_directory_missing") break;
+      if (code !== "EEXIST") throw error;
+    }
+    removeStaleCredentialLock(lockPath);
+    if (Date.now() > deadline) {
+      throw new Error(`Timed out waiting for another Company OS command to finish refreshing the CLI session (${lockPath})`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20 + Math.floor(Math.random() * 30)));
+  }
+  try {
+    return await work();
+  } finally {
+    if (inode !== undefined) releaseCredentialLock(lockPath, inode);
+  }
+}
+
+function ensurePrivateLockDirectory(directory: string): void {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const stat = lstatSync(directory);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) {
+    throw new Error(`Company OS CLI lock directory must be a real directory: ${directory}`);
+  }
+  if (typeof process.getuid === "function" && stat.uid !== process.getuid()) {
+    throw new Error(`Company OS CLI lock directory must be owned by the current user: ${directory}`);
+  }
+}
+
+/** Per-user location for the keychain store's refresh lock. */
+function defaultKeychainLockPath(platform: NodeJS.Platform): string {
+  if (platform === "darwin") return join(homedir(), "Library", "Application Support", "Company OS", "cli-keychain.lock");
+  if (platform === "win32") {
+    return join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "Company OS", "cli-keychain.lock");
+  }
+  return join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "companyos", "cli-keychain.lock");
+}
+
 /** macOS CLI auth store that never invokes Keychain UI or prompts. */
 export class PrivateFileCredentialStore implements CredentialStore {
   readonly storageType = "private_file";
@@ -104,35 +164,8 @@ export class PrivateFileCredentialStore implements CredentialStore {
   }
 
   async exclusive<T>(work: () => Promise<T>): Promise<T> {
-    const lockPath = `${this.path}.lock`;
-    const deadline = Date.now() + CREDENTIAL_LOCK_TIMEOUT_MS;
-    let inode: number | undefined;
-    for (;;) {
-      try {
-        writeFileSync(lockPath, JSON.stringify({ pid: process.pid, acquired_at: new Date().toISOString() }), {
-          encoding: "utf8",
-          mode: 0o600,
-          flag: "wx",
-        });
-        inode = lstatSync(lockPath).ino;
-        break;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        // No credential directory means no stored credential to race on.
-        if (code === "ENOENT") break;
-        if (code !== "EEXIST") throw error;
-      }
-      removeStaleCredentialLock(lockPath);
-      if (Date.now() > deadline) {
-        throw new Error(`Timed out waiting for another Company OS command to finish refreshing the CLI session (${lockPath})`);
-      }
-      await new Promise((resolve) => setTimeout(resolve, 20 + Math.floor(Math.random() * 30)));
-    }
-    try {
-      return await work();
-    } finally {
-      if (inode !== undefined) releaseCredentialLock(lockPath, inode);
-    }
+    // No credential directory means no stored credential to race on.
+    return await withCredentialLock(`${this.path}.lock`, work, { lockless: "when_directory_missing" });
   }
 
   async get(): Promise<string | undefined> {
@@ -235,11 +268,17 @@ export class SystemKeychainCredentialStore implements CredentialStore {
   private readonly platform: NodeJS.Platform;
   private readonly runner: CommandRunner;
   private readonly account: string;
+  private readonly lockPath: string;
 
-  constructor(options: { platform?: NodeJS.Platform; runner?: CommandRunner; account?: string } = {}) {
+  constructor(options: { platform?: NodeJS.Platform; runner?: CommandRunner; account?: string; lockPath?: string } = {}) {
     this.platform = options.platform ?? process.platform;
     this.runner = options.runner ?? new SpawnCommandRunner();
     this.account = options.account ?? userInfo().username;
+    this.lockPath = options.lockPath ?? defaultKeychainLockPath(this.platform);
+  }
+
+  async exclusive<T>(work: () => Promise<T>): Promise<T> {
+    return await withCredentialLock(this.lockPath, work);
   }
 
   private command(operation: "get" | "set" | "delete"): { file: string; args: string[] } {
@@ -927,6 +966,8 @@ export class CompanyOsCliAuth {
   async access(options: {
     requireRemote?: boolean;
     localHost?: () => { apiBase: string; bearerToken: string };
+    /** An access token the server refused; never hand it out again from the cache. */
+    rejectAccessToken?: string;
   } = {}): Promise<{ accessToken: string; apiBase: string; companyId: string; principal: string; scopes: string[] }> {
     return await this.exclusive(async () => {
       for (let attempt = 1; ; attempt += 1) {
@@ -945,7 +986,8 @@ export class CompanyOsCliAuth {
         }
         const apiBase = localHost?.apiBase ?? `${credential.console_url}/api/cli-proxy`;
         const cached = credential.cached_access;
-        if (cached && cached.api_base === apiBase && Date.parse(cached.expires_at) - Date.now() >= ACCESS_REUSE_MIN_REMAINING_MS) {
+        if (cached && cached.api_base === apiBase && cached.token !== options.rejectAccessToken
+            && Date.parse(cached.expires_at) - Date.now() >= ACCESS_REUSE_MIN_REMAINING_MS) {
           return {
             accessToken: cached.token,
             apiBase,

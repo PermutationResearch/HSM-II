@@ -87,3 +87,36 @@ test("CLI client resolution falls back to keychain access when no auth files exi
   assert.equal(client.apiBase, "https://console.example/api/cli-proxy");
   assert.equal(client.defaultCompanyId, "44444444-4444-4444-8444-444444444444");
 });
+
+test("a CLI-session client renews a refused access token without being handed it again", async () => {
+  const refused: Array<string | undefined> = [];
+  const auth: CliAuthService = {
+    ...stubAuth(async () => { throw new Error("unused"); }),
+    access: async (options) => {
+      refused.push(options?.rejectAccessToken);
+      return {
+        accessToken: options?.rejectAccessToken === "first-access" ? "second-access" : "first-access",
+        apiBase: "https://console.example/api/cli-proxy",
+        companyId: "44444444-4444-4444-8444-444444444444",
+        principal: "operator@acme",
+      };
+    },
+  };
+  const presented: Array<string | null> = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_input, init) => {
+    const authorization = new Headers(init?.headers).get("authorization");
+    presented.push(authorization);
+    return authorization === "Bearer second-access"
+      ? Response.json({ ok: true })
+      : Response.json({ error: "access token replaced" }, { status: 401 });
+  };
+  try {
+    const client = await resolveCliClient(auth, {});
+    assert.deepEqual(await client.get("/api/company/health"), { ok: true });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.deepEqual(refused, [undefined, "first-access"]);
+  assert.deepEqual(presented, ["Bearer first-access", "Bearer second-access"]);
+});

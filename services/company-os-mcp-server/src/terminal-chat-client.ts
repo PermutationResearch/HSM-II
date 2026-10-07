@@ -56,15 +56,16 @@ export async function resolveTerminalChatClient(
   };
   const binding = options.requireCliSession ? null : readActiveCompanyBinding(localEnv);
   let localBearer: string | undefined;
+  const accessOptions = {
+    localHost: () => {
+      const apiBase = localHostOrigin(env);
+      localBearer = localTransportBearer(env, activeCompanyAuthHome(localEnv), options.requireCliSession);
+      return { apiBase, bearerToken: localBearer };
+    },
+  };
   let access: Awaited<ReturnType<CliAuthService["access"]>> | undefined;
   try {
-    access = await authService.access({
-      localHost: () => {
-        const apiBase = localHostOrigin(env);
-        localBearer = localTransportBearer(env, activeCompanyAuthHome(localEnv), options.requireCliSession);
-        return { apiBase, bearerToken: localBearer };
-      },
-    });
+    access = await authService.access(accessOptions);
   } catch (error) {
     if (options.requireCliSession || !(error instanceof Error) || error.message !== "Not logged in. Run `companyos login` first.") {
       throw error;
@@ -77,6 +78,7 @@ export async function resolveTerminalChatClient(
     if (localBearer && binding && access.companyId !== binding.companyId) {
       throw new Error("The local CLI session belongs to a different company than Zeron's active company");
     }
+    const bound = access;
     return {
       companyId: access.companyId,
       session: { principal: access.principal, scopes: access.scopes },
@@ -87,6 +89,14 @@ export async function resolveTerminalChatClient(
         principalCompanyId: access.companyId,
         defaultCompanyId: access.companyId,
         actor: access.principal,
+        // A chat outlives one access token; renew it in place on a 401.
+        renewAuth: async (rejected) => {
+          const renewed = await authService.access({ ...accessOptions, rejectAccessToken: rejected.principalToken });
+          if (renewed.companyId !== bound.companyId || renewed.apiBase !== bound.apiBase) {
+            throw new Error("The Company OS CLI session changed during this chat; start the chat again.");
+          }
+          return { bearerToken: localBearer ?? renewed.accessToken, principalToken: renewed.accessToken };
+        },
       }),
     };
   }

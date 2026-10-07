@@ -32,9 +32,17 @@ export type CompanyOsMcpConfig = {
   approvalMode: ApprovalMode;
 };
 
+export type ClientCredentials = { bearerToken?: string; principalToken?: string };
+
 export type ClientOptions = Partial<CompanyOsMcpConfig> & {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  /**
+   * Called when Company OS answers 401 to this client's credentials, e.g. a
+   * CLI access token that expired or was replaced during a long command.
+   * The request is resent once with what it returns.
+   */
+  renewAuth?: (rejected: ClientCredentials) => Promise<ClientCredentials>;
 };
 
 export type RequestOptions = {
@@ -215,6 +223,7 @@ export class CompanyOsMcpClient {
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
   private readonly apiOrigin: string;
+  private readonly renewAuth?: (rejected: ClientCredentials) => Promise<ClientCredentials>;
   private successfulCompanyOsRoundTrips = 0;
 
   constructor(options: ClientOptions = {}) {
@@ -229,6 +238,7 @@ export class CompanyOsMcpClient {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = options.timeoutMs ?? 120_000;
     this.apiOrigin = new URL(this.apiBase).origin;
+    this.renewAuth = options.renewAuth;
   }
 
   reloadAuthFromEnv(env: Env = process.env): void {
@@ -384,6 +394,22 @@ export class CompanyOsMcpClient {
     if (this.approvalMode === "bound" && method !== "GET") {
       await this.verifyBoundApproval(`${method} ${path}`);
     }
+    try {
+      return await this.send<T>(method, path, options);
+    } catch (error) {
+      if (!(error instanceof CompanyOsMcpApiError) || error.status !== 401 || !this.renewAuth) throw error;
+      const rejected = { bearerToken: this.bearerToken, principalToken: this.principalToken };
+      const renewed = await this.renewAuth(rejected);
+      if (renewed.bearerToken === rejected.bearerToken && renewed.principalToken === rejected.principalToken) throw error;
+      this.bearerToken = renewed.bearerToken;
+      this.principalToken = renewed.principalToken;
+      // A 401 is refused authentication, so the request has not taken effect.
+      return await this.send<T>(method, path, options);
+    }
+  }
+
+  /** One authenticated round trip with the current credentials. */
+  private async send<T>(method: string, path: string, options: RequestOptions): Promise<T> {
     const url = this.url(path, options.query);
     const headers = new Headers({ Accept: "application/json", ...(options.headers ?? {}) });
     headers.delete("x-hsm-principal-token");
