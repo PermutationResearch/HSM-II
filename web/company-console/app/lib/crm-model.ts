@@ -750,6 +750,8 @@ export function crmSuggestions(deals: CrmDeal[], now: number, options: { reviewC
         capture.capture?.lastDirection === "outbound" && lastAt !== null ? Math.max(0, Math.floor((now - lastAt) / DAY)) : null;
       if (!existing) return [{ capture, existing, kind: "new", daysWaiting }];
       if (!isOpenCrmDeal(existing)) return [];
+      // The reviewer already answered this capture version, possibly at a lower stage.
+      if (existing.acknowledgedCaptureVersion !== null && capture.sourceVersion <= existing.acknowledgedCaptureVersion) return [];
       if (crmStageRank(capture.stage) <= crmStageRank(existing.stage)) return [];
       const declined = text(existing.payload.dismissed_stage);
       if (declined !== null && crmStageRank(capture.stage) <= crmStageRank(declined)) return [];
@@ -869,13 +871,14 @@ export const CRM_CUSTOMER_LOOKUP_LIMIT = 500;
  * surfaces "Acme Corp"). Each search is a substring match; the exact matching
  * stays in `findCrmAccountForCapture`.
  */
-export function crmCaptureLookupQueries(capture: CrmDeal): string[] {
+export function crmCaptureLookupQueries(capture: CrmDeal, accountName?: string): string[] {
   const address = capture.capture?.partyAddress ?? null;
   const name = (capture.counterparty ?? capture.title ?? "").trim();
   const longestWord = crmMatchKey(name)
     .split(" ")
     .reduce((best, word) => (word.length > best.length ? word : best), "");
-  const queries = [address, name, longestWord].map((query) => query?.trim() ?? "").filter(Boolean);
+  // The reviewer may accept under a different account name than the capture's.
+  const queries = [address, name, longestWord, accountName].map((query) => query?.trim() ?? "").filter(Boolean);
   return [...new Set(queries.map((query) => query.toLowerCase()))];
 }
 
@@ -894,8 +897,9 @@ export function resolveCrmCaptureAccount(
   capture: CrmDeal,
   results: CrmCustomer[][],
   limit: number = CRM_CUSTOMER_LOOKUP_LIMIT,
+  accountName?: string,
 ): CrmCaptureAccountLookup {
-  const account = findCrmAccountForCapture(results.flat(), capture);
+  const account = findCrmAccountForCapture(results.flat(), capture, accountName);
   if (account) return { status: "found", account };
   if (results.some((rows) => rows.length >= limit)) {
     return {
@@ -906,13 +910,19 @@ export function resolveCrmCaptureAccount(
   return { status: "none" };
 }
 
-/** The existing account a capture belongs to: same email, or same name. */
-export function findCrmAccountForCapture(customers: CrmCustomer[], capture: CrmDeal): CrmCustomer | null {
+/** The existing account a capture belongs to: same email, same name, or the name the reviewer accepted under. */
+export function findCrmAccountForCapture(customers: CrmCustomer[], capture: CrmDeal, accountName?: string): CrmCustomer | null {
   const address = capture.capture?.partyAddress ?? null;
-  const key = crmMatchKey(capture.counterparty ?? capture.title);
+  const byName = (name: string | null | undefined) => {
+    const key = crmMatchKey(name);
+    return key
+      ? customers.find((customer) => crmMatchKey(customer.name) === key || crmMatchKey(customer.organization) === key) ?? null
+      : null;
+  };
   return (
     customers.find((customer) => !!address && customer.email?.toLowerCase() === address) ??
-    customers.find((customer) => !!key && (crmMatchKey(customer.name) === key || crmMatchKey(customer.organization) === key)) ??
+    byName(capture.counterparty ?? capture.title) ??
+    byName(accountName) ??
     null
   );
 }
