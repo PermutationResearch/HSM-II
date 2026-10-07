@@ -1271,12 +1271,13 @@ the installed empty, typing and multiline states alongside the Home reference.
 - **Guardrail:** bind the console listener before slow startup so early
   connections queue in the kernel backlog, and keep `CatchPanicLayer` in
   `compose_console` so a panic is an HTTP 500 (`code=handler_panicked`), never
-  a dropped connection. Clients must still retry `is_connect()` failures after
-  a readiness probe and print the error source chain by walking `source()`,
-  since a crash or a KeepAlive restart gap still refuses connections. On a raw
-  `reqwest::Error`, `{e:#}` prints only "error sending request for url (...)";
-  the "Connection refused" cause exists only in the chain. Drop-in module:
-  `docs/company-os/zeron-admission-retry/`.
+  a dropped connection. The same bare text also covers the desktop's 8 s
+  client timeout ("operation timed out" in the chain); since `verify()` already
+  waits out startup, a slow admission is the likeliest live cause. The desktop
+  (`external/company-os-desktop`, `crates/harness/src/admission_retry.rs`) now
+  resends the identical idempotent admission after a health probe and prints
+  the error source chain by walking `source()`. On a raw `reqwest::Error`,
+  `{e:#}` prints only "error sending request for url (...)".
 - **Verification:** `bash scripts/cargo-reliable.sh check --bin hsm_console --lib`
   passes. `console::handler_panic_tests` is the regression test, but in the
   15 GiB cloud container both `cargo test --lib` and `cargo check --lib --tests`
