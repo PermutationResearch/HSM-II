@@ -862,6 +862,51 @@ fn select_native_worker_execution_context(
 const MAX_STATE_FIRST_MODEL_CONTEXT_BYTES: usize = 128 * 1024;
 const MAX_STATE_FIRST_PROPOSAL_BYTES: usize = 256 * 1024;
 
+/// Build missing summaries of a bot-team room's memory alongside a member's
+/// turn. Runs inside the member run's gateway scope and host model binding, so
+/// its model calls are that run's; failures only leave lines unsummarized.
+async fn compress_group_room(
+    pool: &PgPool,
+    company_id: Uuid,
+    task_id: Uuid,
+    room: Option<Uuid>,
+    turn_timeout: std::time::Duration,
+    turn_done: &std::sync::atomic::AtomicBool,
+) {
+    let Some(channel_id) = room else { return };
+    let scope = super::chat_memory_store::MemoryScope::Room(channel_id);
+    let budget = super::chat_memory_store::turn_budget(turn_timeout);
+    let compressor = match super::chat_memory_store::LlmClientCompressor::from_environment() {
+        Ok(compressor) => compressor,
+        Err(error) => {
+            tracing::warn!(target: "hsm_chat_memory", %task_id, %error, "room memory compressor unavailable");
+            return;
+        }
+    };
+    let mut memory =
+        match super::chat_memory_store::ConversationMemory::open(pool, company_id, scope).await {
+            Ok(memory) => memory,
+            Err(error) => {
+                tracing::warn!(target: "hsm_chat_memory", %task_id, %error, "room memory could not be opened");
+                return;
+            }
+        };
+    let report =
+        super::chat_memory_store::compress(&mut memory, pool, &compressor, budget, turn_done).await;
+    tracing::info!(
+        target: "hsm_chat_memory",
+        %task_id,
+        %channel_id,
+        calls = report.calls,
+        compressed = report.compressed,
+        verbatim = report.verbatim,
+        failures = report.failures,
+        pending_after = report.pending_after,
+        error = report.error.as_deref().unwrap_or(""),
+        "room memory compression pass"
+    );
+}
+
 fn compose_state_first_worker_prompt(
     base_prompt: &str,
     model_context: &Value,
@@ -6675,6 +6720,35 @@ async fn execute_worker_inner_for_surface_timed(
                                     .tool_registry
                                     .set_principal_scope_enforcement(context.enforce_scopes);
                             }
+                            // A bot-team member reads its room through the room's
+                            // conversation memory (the view in its task) and can
+                            // open any line of it.
+                            let group_room = match super::agent_channel::group_task_room(
+                                &pool_bg,
+                                task_company_id,
+                                task_id,
+                            )
+                            .await
+                            {
+                                Ok(room) => room,
+                                Err(error) => {
+                                    tracing::warn!(
+                                        target: "hsm_chat_memory",
+                                        %task_id,
+                                        %error,
+                                        "group room lookup failed; the run has no room memory tools"
+                                    );
+                                    None
+                                }
+                            };
+                            if let Some(channel_id) = group_room {
+                                crate::tools::chat_memory_tool::register_for_conversation(
+                                    &mut agent.tool_registry,
+                                    pool_bg.clone(),
+                                    task_company_id,
+                                    super::chat_memory_store::MemoryScope::Room(channel_id),
+                                );
+                            }
                             super::trace_router::apply_frontier_model_to_agent(
                                 &mut agent,
                                 &trace_route_bg,
@@ -6793,6 +6867,38 @@ async fn execute_worker_inner_for_surface_timed(
                                 return;
                             }
 
+                            // A bot-team member's context is its room's memory view,
+                            // rendered now so it includes every reply that already
+                            // landed; the task itself carries only the latest message.
+                            let iter_prompt = match group_room {
+                                Some(channel_id) => {
+                                    match super::chat_memory_store::ConversationMemory::open(
+                                        &pool_bg,
+                                        task_company_id,
+                                        super::chat_memory_store::MemoryScope::Room(channel_id),
+                                    )
+                                    .await
+                                    {
+                                        Ok(memory) => format!(
+                                            "{}\n\n{}\n\n---\n\n{iter_prompt}",
+                                            super::chat_memory::ROOM_VIEW_DOC,
+                                            memory.render()
+                                        ),
+                                        Err(error) => {
+                                            tracing::warn!(
+                                                target: "hsm_chat_memory",
+                                                %task_id,
+                                                %error,
+                                                "room memory could not be rendered for this run"
+                                            );
+                                            format!(
+                                                "(The room's memory could not be loaded for this run; reply only to the latest message.)\n\n{iter_prompt}"
+                                            )
+                                        }
+                                    }
+                                }
+                                None => iter_prompt,
+                            };
                             let msg = Message {
                                 id: format!("task-{task_id}-r{ralph_iter}"),
                                 platform: Platform::Web,
@@ -6821,9 +6927,23 @@ async fn execute_worker_inner_for_surface_timed(
                                 .as_deref()
                                 .map(std::path::PathBuf::from);
                             let worker_timeout_secs = operator_worker_timeout_secs();
+                            // The first iteration summarizes what the room view
+                            // still shows raw, alongside the turn, under this run's
+                            // gateway and host model binding.
+                            let room_to_compress = if ralph_iter == 0 { group_room } else { None };
                             let native_turn = super::model_gateway::with_host_model_binding(
                             host_model_binding_typed_bg.clone(),
                             async {
+                                let turn_done = std::sync::atomic::AtomicBool::new(false);
+                                let room_compression = compress_group_room(
+                                    &pool_bg,
+                                    task_company_id,
+                                    task_id,
+                                    room_to_compress,
+                                    std::time::Duration::from_secs(worker_timeout_secs),
+                                    &turn_done,
+                                );
+                                let turn = async {
                                 let native_turn =
                                     super::native_runtime_adapter::run_native_worker_turn(
                                         agent,
@@ -6845,7 +6965,7 @@ async fn execute_worker_inner_for_surface_timed(
                                         native_turn.await
                                     }
                                 };
-                                if let Some(principal) = channel_principal_bg
+                                let outcome = if let Some(principal) = channel_principal_bg
                                     .as_ref()
                                     .map(|principal| principal.principal_ref())
                                 {
@@ -6856,7 +6976,12 @@ async fn execute_worker_inner_for_surface_timed(
                                     .await
                                 } else {
                                     native_turn.await
-                                }
+                                };
+                                turn_done.store(true, std::sync::atomic::Ordering::SeqCst);
+                                outcome
+                                };
+                                let (outcome, ()) = tokio::join!(turn, room_compression);
+                                outcome
                             },
                         )
                         .await;

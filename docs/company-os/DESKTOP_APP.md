@@ -117,9 +117,14 @@ Home opens on "What needs you today?" with the tabs **Today**, **Bots**,
   model you choose in the model picker. It uses the same run pipeline as a new
   chat from the composer.
 - **Bots** lists Company OS bots. Its bottom bar has **Bots**, **AgentChat**,
-  **Sessions**, and **Tasks**. Chatting with a bot opens a durable local 1:1
-  chat. In group rooms, each visible agent reply comes from a Company OS task run
-  for that room member.
+  **Sessions**, and **Tasks**. Chatting with a bot currently opens a local 1:1
+  model chat that writes no Company OS history. The server side now offers the
+  durable path: a governed AgentChat turn on the person's thread with that bot
+  (`/agent-chat` with `companion_agent_id`), remembered through the company's
+  conversation memory. The desktop client still has to switch to it. In group
+  rooms, each visible agent reply comes from a Company OS task run for that room
+  member, which reads the room's memory. See
+  [CHAT_MEMORY.md](CHAT_MEMORY.md#desktop-client-contract).
 - **Beads** and **Traces** show the task graph and the tenant-scoped trace
   explorer (flight-recorder table, span drill-down, and fleet questions).
 

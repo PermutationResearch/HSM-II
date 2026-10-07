@@ -1,30 +1,30 @@
-//! `chat_zoom` and `chat_date`: the model's way into its own thread memory.
+//! `chat_zoom` and `chat_date`: the model's way into its conversation memory.
 //!
-//! An AgentChat turn sees its thread only as the summary-tree view
-//! (`crate::company_os::chat_memory`). These tools open a view line into the
-//! two lines it was made from, down to a message in full, and date a message.
-//! Company and thread are constructor-owned scope, never read from model
-//! arguments; reads go through a tenant transaction and honour the company's
-//! message retention.
+//! An AgentChat or bot turn sees its thread, and a bot-team member sees its
+//! room, only as the summary-tree view (`crate::company_os::chat_memory`).
+//! These tools open a view line into the two lines it was made from, down to
+//! a message in full, and date a message. Company and conversation are
+//! constructor-owned scope, never read from model arguments; reads go through
+//! a tenant transaction and honour retention and room moderation.
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::company_os::chat_memory_store::ThreadMemory;
+use crate::company_os::chat_memory_store::{ConversationMemory, MemoryScope};
 use crate::tools::{Tool, ToolOutput, ToolRegistry};
 
 #[derive(Clone)]
 struct Scope {
     pool: PgPool,
     company_id: Uuid,
-    thread_id: Uuid,
+    conversation: MemoryScope,
 }
 
 impl Scope {
-    async fn memory(&self) -> Result<ThreadMemory, ToolOutput> {
-        ThreadMemory::read(&self.pool, self.company_id, self.thread_id)
+    async fn memory(&self) -> Result<ConversationMemory, ToolOutput> {
+        ConversationMemory::read(&self.pool, self.company_id, self.conversation)
             .await
             .map_err(|error| ToolOutput::error(format!("chat memory is unavailable: {error}")))
     }
@@ -116,12 +116,17 @@ impl Tool for ChatDateTool {
     }
 }
 
-/// Registers both tools into one AgentChat run's registry, bound to its thread.
-pub fn register_for_thread(registry: &mut ToolRegistry, pool: PgPool, company_id: Uuid, thread_id: Uuid) {
+/// Registers both tools into one run's registry, bound to its conversation.
+pub fn register_for_conversation(
+    registry: &mut ToolRegistry,
+    pool: PgPool,
+    company_id: Uuid,
+    conversation: MemoryScope,
+) {
     let scope = Scope {
         pool,
         company_id,
-        thread_id,
+        conversation,
     };
     registry.register(std::sync::Arc::new(ChatZoomTool {
         scope: scope.clone(),

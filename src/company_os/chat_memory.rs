@@ -18,7 +18,7 @@
 //! nothing resolves the node with the deterministic cut immediately, and a
 //! compressor request carries at most [`Limits::context_bytes`] of the view.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 
@@ -190,7 +190,7 @@ pub enum Zoom {
     Lines(String),
     /// The message at this sequence, whole; the caller reads its text.
     Message(u64),
-    /// Not a line of this view, or past retention.
+    /// Not a line of this view, or not visible (retention, moderation).
     Refused(String),
 }
 
@@ -199,6 +199,10 @@ pub struct Tree {
     nodes: HashMap<Part, Node>,
     view: Vec<Part>,
     limits: Limits,
+    /// Messages at or before this time are past retention.
+    cutoff: Option<DateTime<Utc>>,
+    /// Messages moderation hid or expired.
+    hidden: BTreeSet<u64>,
 }
 
 impl Tree {
@@ -210,11 +214,24 @@ impl Tree {
             nodes,
             view: Vec::new(),
             limits,
+            cutoff: None,
+            hidden: BTreeSet::new(),
         };
         for entry in log {
             tree.push(entry);
         }
         tree
+    }
+
+    /// What the model may see: nothing at or before `cutoff` (retention) and
+    /// no line covering a `hidden` message (moderation). Summaries are
+    /// insert-only, so hiding happens here, at every read; and nothing new is
+    /// summarized over an invisible message.
+    #[must_use]
+    pub fn with_visibility(mut self, cutoff: Option<DateTime<Utc>>, hidden: BTreeSet<u64>) -> Self {
+        self.cutoff = cutoff;
+        self.hidden = hidden;
+        self
     }
 
     /// Append one message to the log and the view.
@@ -330,11 +347,12 @@ impl Tree {
         }
     }
 
-    /// First message whose view line is not built yet.
+    /// First message whose visible view line is not built yet. Invisible
+    /// lines are never built, so they must not hold back the ones after them.
     fn first_unbuilt(&self) -> u64 {
         self.view
             .iter()
-            .find(|part| !self.built(**part))
+            .find(|part| !self.built(**part) && self.visible(**part))
             .map_or(self.len(), |part| part.start())
     }
 
@@ -404,7 +422,11 @@ impl Tree {
                         break;
                     }
                     index += 1;
-                    if self.built(part) || skip.contains(&part) || !self.ready(part) {
+                    if self.built(part)
+                        || skip.contains(&part)
+                        || !self.visible(part)
+                        || !self.ready(part)
+                    {
                         continue;
                     }
                     if let Some(text) = self.verbatim_text(part) {
@@ -448,7 +470,7 @@ impl Tree {
         for line in self
             .view
             .iter()
-            .filter(|view_part| view_part.start() < end)
+            .filter(|view_part| view_part.start() < end && self.visible(**view_part))
             .rev()
             .map(|view_part| flat(&self.part_text(*view_part)))
         {
@@ -523,22 +545,32 @@ impl Tree {
         self.fit();
     }
 
-    fn visible(&self, part: Part, cutoff: Option<DateTime<Utc>>) -> bool {
-        match (cutoff, self.oldest_at(part)) {
+    fn visible(&self, part: Part) -> bool {
+        let end = part.start() + part.span();
+        if self.hidden.range(part.start()..end).next().is_some() {
+            return false;
+        }
+        match (self.cutoff, self.oldest_at(part)) {
             (Some(cutoff), Some(oldest)) => oldest > cutoff,
             _ => true,
         }
     }
 
-    /// The view as the model sees it. Lines whose oldest message is past
-    /// `retention_cutoff` are left out; so are the oldest lines while the view
-    /// is over budget because their parents are not built yet.
+    /// Whether message `seq` may be shown.
     #[must_use]
-    pub fn render(&self, retention_cutoff: Option<DateTime<Utc>>) -> String {
+    pub fn message_visible(&self, seq: u64) -> bool {
+        seq < self.len() && self.visible(Part { level: 0, index: seq })
+    }
+
+    /// The view as the model sees it. Invisible lines (retention, moderation)
+    /// are left out; so are the oldest lines while the view is over budget
+    /// because their parents are not built yet.
+    #[must_use]
+    pub fn render(&self) -> String {
         let lines: Vec<(Part, String)> = self
             .view
             .iter()
-            .filter(|part| self.visible(**part, retention_cutoff))
+            .filter(|part| self.visible(**part))
             .map(|part| {
                 (
                     *part,
@@ -546,7 +578,7 @@ impl Tree {
                 )
             })
             .collect();
-        let expired = self.view.len() - lines.len();
+        let invisible = self.view.len() - lines.len();
         let mut used = 0;
         let mut kept = 0;
         for (_, line) in lines.iter().rev() {
@@ -558,9 +590,9 @@ impl Tree {
         }
         let omitted = &lines[..lines.len() - kept];
         let mut out = String::from("<chat>\n");
-        if expired > 0 {
+        if invisible > 0 {
             out.push_str(
-                "(older messages are past this company's retention window and are not shown)\n",
+                "(some messages are not shown: past this company's retention window or removed by moderation)\n",
             );
         }
         if let Some((last, _)) = omitted.last() {
@@ -580,7 +612,7 @@ impl Tree {
     /// Open line `id+n` into its two halves; `n = 1` asks for the message
     /// whole, which the caller reads.
     #[must_use]
-    pub fn zoom(&self, id: u64, n: u64, retention_cutoff: Option<DateTime<Utc>>) -> Zoom {
+    pub fn zoom(&self, id: u64, n: u64) -> Zoom {
         let valid =
             n >= 1 && n.is_power_of_two() && id % n == 0 && id.checked_add(n).is_some_and(|end| end <= self.len());
         if !valid {
@@ -591,9 +623,9 @@ impl Tree {
             level,
             index: id / n,
         };
-        if !self.visible(part, retention_cutoff) {
+        if !self.visible(part) {
             return Zoom::Refused(format!(
-                "Line {id}+{n} is past this company's retention window."
+                "Line {id}+{n} is not visible: past this company's retention window or removed by moderation."
             ));
         }
         if n == 1 {
@@ -606,6 +638,9 @@ impl Tree {
                     level: level - 1,
                     index,
                 };
+                if !self.visible(child) {
+                    return format!("{}+{}|(not visible)", child.start(), child.span());
+                }
                 format!(
                     "{}+{}|{}",
                     child.start(),
@@ -753,6 +788,25 @@ only mentions something you need, such as what your last reply said, a
 decision, a past attempt or where a file is, before you act, guess or ask.
 chat_date(id) gives the date and time of message id.";
 
+/// How a bot-team member reads its room's view; precedes it in the member's
+/// task.
+pub const ROOM_VIEW_DOC: &str = "## Room memory
+
+This room's whole history before the latest message is the view below, oldest
+first, inside <chat> tags, as one-line summaries. Each line is
+
+  id+n|text   the n messages from id on, summarized (newlines shown as spaces)
+
+Each message names its speaker. A summary tags each item with its kind: user
+(a person's words) or talk (a bot member's message, yours or another's). A
+short message is its own line, word for word. Recent lines cover one message
+each; the older the messages, the more a line covers.
+
+chat_zoom(id, n) opens line id+n into the two lines of n/2 messages it was made
+from; chat_zoom(id, 1) gives message id in full. chat_date(id) gives its date
+and time. Zoom whenever a summary only mentions something you need before you
+act, guess or ask.";
+
 #[must_use]
 pub fn compress_step(kind: &str, text: &str) -> String {
     format!(
@@ -862,7 +916,7 @@ mod tests {
     #[test]
     fn an_unsummarized_leaf_shows_a_marked_cut_of_its_message() {
         let tree = Tree::new(vec![message(0, 500)], HashMap::new(), small());
-        let view = tree.render(None);
+        let view = tree.render();
         assert!(view.contains("0+1|user: m0 xxx"), "{view}");
         assert!(view.contains(UNSUMMARIZED_MARK), "{view}");
     }
@@ -876,7 +930,7 @@ mod tests {
         }
         let top = *tree.view().first().unwrap();
         assert!(top.level >= 2, "{top:?}");
-        match tree.zoom(top.start(), top.span(), None) {
+        match tree.zoom(top.start(), top.span()) {
             Zoom::Lines(lines) => {
                 let half = top.span() / 2;
                 let lines: Vec<&str> = lines.lines().collect();
@@ -897,24 +951,40 @@ mod tests {
             }
             other => panic!("expected lines, got {other:?}"),
         }
-        assert_eq!(tree.zoom(5, 1, None), Zoom::Message(5));
-        assert!(matches!(tree.zoom(3, 2, None), Zoom::Refused(_)), "unaligned line");
-        assert!(matches!(tree.zoom(0, 3, None), Zoom::Refused(_)), "not a power of two");
-        assert!(matches!(tree.zoom(64, 1, None), Zoom::Refused(_)), "past the log");
+        assert_eq!(tree.zoom(5, 1), Zoom::Message(5));
+        assert!(matches!(tree.zoom(3, 2), Zoom::Refused(_)), "unaligned line");
+        assert!(matches!(tree.zoom(0, 3), Zoom::Refused(_)), "not a power of two");
+        assert!(matches!(tree.zoom(64, 1), Zoom::Refused(_)), "past the log");
     }
 
     #[test]
     fn lines_past_retention_are_neither_shown_nor_zoomable() {
         let log = (0..4).map(|i| message(i, 10)).collect();
-        let tree = Tree::new(log, HashMap::new(), small());
-        let cutoff = Some(at(1));
-        let view = tree.render(cutoff);
+        let tree = Tree::new(log, HashMap::new(), small()).with_visibility(Some(at(1)), BTreeSet::new());
+        let view = tree.render();
         assert!(!view.contains("m0") && !view.contains("m1"), "{view}");
         assert!(view.contains("m2") && view.contains("m3"), "{view}");
         assert!(view.contains("retention"), "{view}");
-        assert!(matches!(tree.zoom(0, 1, cutoff), Zoom::Refused(_)));
-        assert!(matches!(tree.zoom(0, 2, cutoff), Zoom::Refused(_)));
-        assert_eq!(tree.zoom(2, 1, cutoff), Zoom::Message(2));
+        assert!(matches!(tree.zoom(0, 1), Zoom::Refused(_)));
+        assert!(matches!(tree.zoom(0, 2), Zoom::Refused(_)));
+        assert_eq!(tree.zoom(2, 1), Zoom::Message(2));
+    }
+
+    #[test]
+    fn moderated_messages_hide_every_line_over_them_and_are_never_summarized() {
+        let log = (0..4).map(|i| message(i, 200)).collect();
+        let mut tree = Tree::new(log, HashMap::new(), small()).with_visibility(None, BTreeSet::from([1]));
+        let plan = tree.plan(8, &HashSet::new());
+        assert_eq!(plan.build, vec![Part { level: 0, index: 0 }]);
+        tree.resolve(plan.build[0], "user: kept".into(), NodeSource::Compressor);
+        let plan = tree.plan(8, &HashSet::new());
+        assert_eq!(plan.build, vec![Part { level: 0, index: 2 }], "the hidden leaf is skipped, not waited on");
+        let view = tree.render();
+        assert!(!view.contains("m1 "), "{view}");
+        assert!(view.contains("removed by moderation"), "{view}");
+        assert!(matches!(tree.zoom(1, 1), Zoom::Refused(_)));
+        assert!(matches!(tree.zoom(0, 2), Zoom::Refused(_)), "a line over a hidden message is hidden");
+        assert!(!tree.message_visible(1) && tree.message_visible(0));
     }
 
     #[test]
@@ -953,7 +1023,7 @@ mod tests {
         };
         let log = (0..20).map(|i| message(i, 400)).collect();
         let tree = Tree::new(log, HashMap::new(), limits);
-        let view = tree.render(None);
+        let view = tree.render();
         assert!(view.len() <= 2_300, "{}", view.len());
         assert!(view.contains("19+1|"), "the newest message must stay visible");
         assert!(!view.contains("\n0+1|"), "the oldest line must be dropped");

@@ -1,17 +1,19 @@
-//! Postgres side of the AgentChat summary-tree memory ([`chat_memory`]).
+//! Postgres side of the Company OS conversation memory ([`chat_memory`]).
 //!
-//! `chat_thread_messages` stays the conversation's authority. Before a turn,
-//! [`ThreadMemory::open`] projects every user/assistant message not yet in
-//! `chat_thread_memory_log` onto the next dense sequence numbers (under the
-//! thread lock, in one transaction), then loads the log and the stored
-//! summaries into a [`Tree`]. The turn renders its view from summaries already
-//! stored, so it never waits on the compressor; [`compress`] builds the
-//! missing ones alongside the turn, through the run's own governed model
-//! gateway, for the turns that follow.
+//! One memory per conversation [`MemoryScope`]: an AgentChat or bot thread
+//! (`chat_thread_messages`) or a bot-team room (`agent_channel_messages`).
+//! The source table stays the conversation's authority. Before a turn,
+//! [`ConversationMemory::open`] projects every message not yet in
+//! `conversation_memory_log` onto the next dense sequence numbers (under the
+//! scope's row lock, in one transaction), then loads the log and the stored
+//! summaries into a [`Tree`] with what retention and moderation hide. The turn
+//! renders its view from summaries already stored, so it never waits on the
+//! compressor; [`compress`] builds the missing ones alongside the turn,
+//! through the run's own governed model gateway, for the turns that follow.
 //!
 //! [`chat_memory`]: super::chat_memory
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -19,7 +21,7 @@ use std::time::Instant;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use hsm_agent_transport::tower::Service;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::chat_memory::{
@@ -27,23 +29,71 @@ use super::chat_memory::{
     NodeSource, Part, ResolvedNode, Tree, Zoom, ALGORITHM, MESSAGE_CAP_CHARS,
 };
 
-/// Newest messages whose text is always loaded, for [`ThreadMemory::recent_messages`].
+/// Newest messages whose text is always loaded, for [`ConversationMemory::recent_messages`].
 const RECENT_TEXT: usize = 6;
 
-/// One AgentChat thread's memory, loaded for a turn.
-pub struct ThreadMemory {
+/// Which conversation a memory belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryScope {
+    /// An AgentChat thread, including a person's 1:1 thread with a bot.
+    Thread(Uuid),
+    /// A bot-team room (`agent_channels`).
+    Room(Uuid),
+}
+
+impl MemoryScope {
+    const fn kind(self) -> &'static str {
+        match self {
+            Self::Thread(_) => "thread",
+            Self::Room(_) => "room",
+        }
+    }
+
+    const fn id(self) -> Uuid {
+        match self {
+            Self::Thread(id) | Self::Room(id) => id,
+        }
+    }
+
+    /// The scope's log as `(seq, kind, text, at)` rows; `$1` is the scope id.
+    /// A room message reads as `speaker: body`, so the tree knows who spoke.
+    const fn source_sql(self) -> &'static str {
+        match self {
+            Self::Thread(_) => {
+                r#"SELECT entry.seq, entry.kind, message.content AS text, message.created_at AS at
+                     FROM conversation_memory_log AS entry
+                     JOIN chat_thread_messages AS message ON message.id = entry.thread_message_id
+                    WHERE entry.scope_kind = 'thread' AND entry.scope_id = $1"#
+            }
+            Self::Room(_) => {
+                r#"SELECT entry.seq, entry.kind,
+                          COALESCE(agent.name, message.sender) || ': ' || message.body AS text,
+                          message.created_at AS at
+                     FROM conversation_memory_log AS entry
+                     JOIN agent_channel_messages AS message
+                       ON message.company_id = entry.company_id
+                      AND message.id = entry.channel_message_id
+                     LEFT JOIN company_agents AS agent
+                       ON agent.company_id = message.company_id
+                      AND agent.id::text = message.sender
+                    WHERE entry.scope_kind = 'room' AND entry.scope_id = $1"#
+            }
+        }
+    }
+}
+
+/// One conversation's memory, loaded for a turn.
+pub struct ConversationMemory {
     pub company_id: Uuid,
-    pub thread_id: Uuid,
+    pub scope: MemoryScope,
     pub tree: Tree,
-    /// Messages older than this are past the company's retention window.
-    pub retention_cutoff: Option<DateTime<Utc>>,
 }
 
 #[derive(sqlx::FromRow)]
 struct LogRow {
     seq: i64,
     kind: String,
-    content_bytes: i32,
+    text_bytes: i32,
     at: DateTime<Utc>,
 }
 
@@ -55,133 +105,140 @@ struct NodeRow {
     source_oldest_at: DateTime<Utc>,
 }
 
-impl ThreadMemory {
-    /// Project new messages into the log and load the tree. `NotFound` when
-    /// the thread is not this company's.
-    pub async fn open(pool: &PgPool, company_id: Uuid, thread_id: Uuid) -> Result<Self, sqlx::Error> {
-        Self::load(pool, company_id, thread_id, true).await
+impl ConversationMemory {
+    /// Project new messages into the log and load the tree. `RowNotFound`
+    /// when the scope is not this company's.
+    pub async fn open(pool: &PgPool, company_id: Uuid, scope: MemoryScope) -> Result<Self, sqlx::Error> {
+        let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+        let memory = Self::open_in(&mut tx, company_id, scope).await?;
+        tx.commit().await?;
+        Ok(memory)
+    }
+
+    /// [`Self::open`] inside a caller's tenant transaction (which may already
+    /// hold the scope's row lock).
+    pub async fn open_in(
+        tx: &mut Transaction<'_, Postgres>,
+        company_id: Uuid,
+        scope: MemoryScope,
+    ) -> Result<Self, sqlx::Error> {
+        Self::load(tx, company_id, scope, true).await
     }
 
     /// Load the tree without projecting (for read-only tools).
-    pub async fn read(pool: &PgPool, company_id: Uuid, thread_id: Uuid) -> Result<Self, sqlx::Error> {
-        Self::load(pool, company_id, thread_id, false).await
+    pub async fn read(pool: &PgPool, company_id: Uuid, scope: MemoryScope) -> Result<Self, sqlx::Error> {
+        let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+        let memory = Self::load(&mut tx, company_id, scope, false).await?;
+        tx.commit().await?;
+        Ok(memory)
     }
 
     async fn load(
-        pool: &PgPool,
+        tx: &mut Transaction<'_, Postgres>,
         company_id: Uuid,
-        thread_id: Uuid,
+        scope: MemoryScope,
         project: bool,
     ) -> Result<Self, sqlx::Error> {
-        let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+        let table = match scope {
+            MemoryScope::Thread(_) => "chat_threads",
+            MemoryScope::Room(_) => "agent_channels",
+        };
         let lock = if project { " FOR UPDATE" } else { "" };
         sqlx::query_scalar::<_, Uuid>(&format!(
-            "SELECT id FROM chat_threads WHERE company_id=$1 AND id=$2{lock}"
+            "SELECT id FROM {table} WHERE company_id=$1 AND id=$2{lock}"
         ))
         .bind(company_id)
-        .bind(thread_id)
-        .fetch_optional(&mut *tx)
+        .bind(scope.id())
+        .fetch_optional(&mut **tx)
         .await?
         .ok_or(sqlx::Error::RowNotFound)?;
 
         if project {
-            let mut next: i64 = sqlx::query_scalar(
-                "SELECT COALESCE(max(seq) + 1, 0) FROM chat_thread_memory_log WHERE thread_id=$1",
-            )
-            .bind(thread_id)
-            .fetch_one(&mut *tx)
-            .await?;
-            // Projection order, not timestamps, fixes a message's sequence: a
-            // row committed late with an early created_at takes the next number.
-            let fresh: Vec<(Uuid, String)> = sqlx::query_as(
-                r#"SELECT message.id, message.role
-                     FROM chat_thread_messages AS message
-                    WHERE message.thread_id=$1 AND message.role IN ('user','assistant')
-                      AND NOT EXISTS (
-                          SELECT 1 FROM chat_thread_memory_log AS entry
-                           WHERE entry.message_id = message.id)
-                    ORDER BY message.created_at, message.id"#,
-            )
-            .bind(thread_id)
-            .fetch_all(&mut *tx)
-            .await?;
-            for (message_id, role) in fresh {
-                let kind = MessageKind::from_role(&role).map_or("talk", MessageKind::tag);
-                sqlx::query(
-                    "INSERT INTO chat_thread_memory_log(company_id, thread_id, seq, message_id, kind)
-                     VALUES($1,$2,$3,$4,$5)",
-                )
-                .bind(company_id)
-                .bind(thread_id)
-                .bind(next)
-                .bind(message_id)
-                .bind(kind)
-                .execute(&mut *tx)
-                .await?;
-                next += 1;
-            }
+            project_fresh(tx, company_id, scope).await?;
         }
 
-        let rows: Vec<LogRow> = sqlx::query_as(
-            r#"SELECT entry.seq, entry.kind, octet_length(message.content) AS content_bytes,
-                      message.created_at AS at
-                 FROM chat_thread_memory_log AS entry
-                 JOIN chat_thread_messages AS message ON message.id = entry.message_id
-                WHERE entry.thread_id=$1
-                ORDER BY entry.seq"#,
-        )
-        .bind(thread_id)
-        .fetch_all(&mut *tx)
+        let source = scope.source_sql();
+        let rows: Vec<LogRow> = sqlx::query_as(&format!(
+            "SELECT seq, kind, octet_length(text) AS text_bytes, at FROM ({source}) AS log ORDER BY seq"
+        ))
+        .bind(scope.id())
+        .fetch_all(&mut **tx)
         .await?;
         let nodes: Vec<NodeRow> = sqlx::query_as(
             r#"SELECT level, idx, summary_text, source_oldest_at
-                 FROM chat_thread_memory_nodes
-                WHERE thread_id=$1 AND algorithm_version=$2"#,
+                 FROM conversation_memory_nodes
+                WHERE scope_kind=$1 AND scope_id=$2 AND algorithm_version=$3"#,
         )
-        .bind(thread_id)
+        .bind(scope.kind())
+        .bind(scope.id())
         .bind(ALGORITHM)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await?;
         // Text is needed where no leaf summary exists yet, and for the newest
         // few messages (`recent_messages`).
-        let unsummarized: HashMap<i64, String> = sqlx::query_as::<_, (i64, String)>(
-            r#"SELECT entry.seq, message.content
-                 FROM chat_thread_memory_log AS entry
-                 JOIN chat_thread_messages AS message ON message.id = entry.message_id
-                WHERE entry.thread_id=$1
-                  AND (entry.seq >= $3 OR NOT EXISTS (
-                      SELECT 1 FROM chat_thread_memory_nodes AS node
-                       WHERE node.thread_id = entry.thread_id AND node.level = 0
-                         AND node.idx = entry.seq AND node.algorithm_version = $2))"#,
-        )
-        .bind(thread_id)
+        let mut text: HashMap<i64, String> = sqlx::query_as::<_, (i64, String)>(&format!(
+            r#"SELECT log.seq, log.text FROM ({source}) AS log
+                WHERE log.seq >= $3 OR NOT EXISTS (
+                      SELECT 1 FROM conversation_memory_nodes AS node
+                       WHERE node.scope_kind = $4 AND node.scope_id = $1 AND node.level = 0
+                         AND node.idx = log.seq AND node.algorithm_version = $2)"#
+        ))
+        .bind(scope.id())
         .bind(ALGORITHM)
         .bind(rows.len() as i64 - RECENT_TEXT as i64)
-        .fetch_all(&mut *tx)
+        .bind(scope.kind())
+        .fetch_all(&mut **tx)
         .await?
         .into_iter()
         .collect();
-        let retention_cutoff: Option<DateTime<Utc>> =
-            sqlx::query_scalar("SELECT public.company_retention_cutoff($1, 'messages')")
-                .bind(company_id)
-                .fetch_one(&mut *tx)
-                .await?;
-        tx.commit().await?;
+        // Retention: the company's policy and any reclamation already run.
+        let cutoff: Option<DateTime<Utc>> = sqlx::query_scalar(
+            r#"SELECT GREATEST(
+                   public.company_retention_cutoff($1, 'messages'),
+                   (SELECT max((retention.payload->>'cutoff')::timestamptz)
+                      FROM public.governance_events_stored AS retention
+                     WHERE retention.company_id = $1
+                       AND retention.action = 'retention_reclaimed'
+                       AND retention.payload->>'subject_type' = 'messages'))"#,
+        )
+        .bind(company_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        let hidden: BTreeSet<u64> = match scope {
+            MemoryScope::Thread(_) => BTreeSet::new(),
+            MemoryScope::Room(channel_id) => sqlx::query_scalar::<_, i64>(
+                r#"SELECT entry.seq
+                     FROM conversation_memory_log AS entry
+                     JOIN LATERAL (
+                         SELECT action FROM agent_channel_moderation_events AS event
+                          WHERE event.company_id = entry.company_id
+                            AND event.message_id = entry.channel_message_id
+                          ORDER BY event.sequence DESC LIMIT 1
+                     ) AS moderation ON true
+                    WHERE entry.scope_kind = 'room' AND entry.scope_id = $1
+                      AND moderation.action IN ('hide', 'expire')"#,
+            )
+            .bind(channel_id)
+            .fetch_all(&mut **tx)
+            .await?
+            .into_iter()
+            .filter_map(|seq| u64::try_from(seq).ok())
+            .collect(),
+        };
 
-        let mut text = unsummarized;
         let log = rows
             .into_iter()
             .enumerate()
             .map(|(position, row)| {
                 if row.seq != position as i64 {
                     return Err(sqlx::Error::Protocol(format!(
-                        "chat memory log is missing message {position}; refusing to renumber"
+                        "conversation memory log is missing message {position}; refusing to renumber"
                     )));
                 }
                 let kind = MessageKind::from_tag(&row.kind).unwrap_or(MessageKind::Talk);
                 Ok(LogEntry {
                     kind,
-                    bytes: kind.tag().len() + 2 + usize::try_from(row.content_bytes).unwrap_or(0),
+                    bytes: kind.tag().len() + 2 + usize::try_from(row.text_bytes).unwrap_or(0),
                     at: row.at,
                     text: text.remove(&row.seq),
                 })
@@ -204,27 +261,26 @@ impl ThreadMemory {
             .collect();
         Ok(Self {
             company_id,
-            thread_id,
-            tree: Tree::new(log, nodes, Limits::default()),
-            retention_cutoff,
+            scope,
+            tree: Tree::new(log, nodes, Limits::default()).with_visibility(cutoff, hidden),
         })
     }
 
     /// The view as the model sees it this turn.
     #[must_use]
     pub fn render(&self) -> String {
-        self.tree.render(self.retention_cutoff)
+        self.tree.render()
     }
 
-    /// The newest `n` (at most six) messages, oldest first, as
+    /// The newest `n` (at most six) visible messages, oldest first, as
     /// `(role, content)` for advisory consumers such as skill routing. Not
     /// model context: the view is.
     #[must_use]
     pub fn recent_messages(&self, n: usize) -> Vec<(String, String)> {
         let mut recent: Vec<(String, String)> = (0..self.tree.len())
             .rev()
+            .filter(|seq| self.tree.message_visible(*seq))
             .filter_map(|seq| self.tree.entry(seq))
-            .filter(|entry| self.retention_cutoff.is_none_or(|cutoff| entry.at > cutoff))
             .filter_map(|entry| {
                 let role = match entry.kind {
                     MessageKind::User => "user",
@@ -249,22 +305,29 @@ impl ThreadMemory {
         if resolved.is_empty() {
             return Ok(stored);
         }
+        let (thread_id, channel_id) = match self.scope {
+            MemoryScope::Thread(id) => (Some(id), None),
+            MemoryScope::Room(id) => (None, Some(id)),
+        };
         let mut tx =
             company_os_core::database::begin_tenant_transaction(pool, self.company_id).await?;
         for item in resolved {
             let level = i16::try_from(item.part.level)
-                .map_err(|_| sqlx::Error::Protocol("chat memory level overflow".into()))?;
+                .map_err(|_| sqlx::Error::Protocol("conversation memory level overflow".into()))?;
             let idx = i64::try_from(item.part.index)
-                .map_err(|_| sqlx::Error::Protocol("chat memory index overflow".into()))?;
+                .map_err(|_| sqlx::Error::Protocol("conversation memory index overflow".into()))?;
             sqlx::query(
-                r#"INSERT INTO chat_thread_memory_nodes(
-                       company_id, thread_id, level, idx, summary_text, source,
-                       algorithm_version, source_oldest_at
-                   ) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
-                   ON CONFLICT (thread_id, level, idx) DO NOTHING"#,
+                r#"INSERT INTO conversation_memory_nodes(
+                       company_id, scope_kind, scope_id, thread_id, channel_id, level, idx,
+                       summary_text, source, algorithm_version, source_oldest_at
+                   ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+                   ON CONFLICT (scope_kind, scope_id, level, idx) DO NOTHING"#,
             )
             .bind(self.company_id)
-            .bind(self.thread_id)
+            .bind(self.scope.kind())
+            .bind(self.scope.id())
+            .bind(thread_id)
+            .bind(channel_id)
             .bind(level)
             .bind(idx)
             .bind(&item.node.text)
@@ -275,10 +338,11 @@ impl ThreadMemory {
             .execute(&mut *tx)
             .await?;
             let (text, oldest_at): (String, DateTime<Utc>) = sqlx::query_as(
-                "SELECT summary_text, source_oldest_at FROM chat_thread_memory_nodes
-                  WHERE thread_id=$1 AND level=$2 AND idx=$3",
+                "SELECT summary_text, source_oldest_at FROM conversation_memory_nodes
+                  WHERE scope_kind=$1 AND scope_id=$2 AND level=$3 AND idx=$4",
             )
-            .bind(self.thread_id)
+            .bind(self.scope.kind())
+            .bind(self.scope.id())
             .bind(level)
             .bind(idx)
             .fetch_one(&mut *tx)
@@ -291,20 +355,18 @@ impl ThreadMemory {
 
     /// Answer `chat_zoom(id, n)`.
     pub async fn zoom(&self, pool: &PgPool, id: u64, n: u64) -> Result<String, sqlx::Error> {
-        match self.tree.zoom(id, n, self.retention_cutoff) {
+        match self.tree.zoom(id, n) {
             Zoom::Lines(lines) => Ok(lines),
             Zoom::Refused(reason) => Ok(reason),
             Zoom::Message(seq) => {
                 let mut tx =
                     company_os_core::database::begin_tenant_transaction(pool, self.company_id)
                         .await?;
-                let content: String = sqlx::query_scalar(
-                    r#"SELECT message.content
-                         FROM chat_thread_memory_log AS entry
-                         JOIN chat_thread_messages AS message ON message.id = entry.message_id
-                        WHERE entry.thread_id=$1 AND entry.seq=$2"#,
-                )
-                .bind(self.thread_id)
+                let content: String = sqlx::query_scalar(&format!(
+                    "SELECT log.text FROM ({}) AS log WHERE log.seq = $2",
+                    self.scope.source_sql()
+                ))
+                .bind(self.scope.id())
                 .bind(i64::try_from(seq).unwrap_or(i64::MAX))
                 .fetch_one(&mut *tx)
                 .await?;
@@ -322,13 +384,97 @@ impl ThreadMemory {
     #[must_use]
     pub fn date(&self, id: u64) -> String {
         match self.tree.date(id) {
-            Some(at) if self.retention_cutoff.is_none_or(|cutoff| at > cutoff) => {
-                format!("{id}: {}", at.to_rfc2822())
-            }
-            Some(_) => format!("Message {id} is past this company's retention window."),
+            Some(at) if self.tree.message_visible(id) => format!("{id}: {}", at.to_rfc2822()),
+            Some(_) => format!(
+                "Message {id} is not visible: past this company's retention window or removed by moderation."
+            ),
             None => format!("No message {id}."),
         }
     }
+}
+
+/// Give every new source message of `scope` the next log number.
+async fn project_fresh(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    scope: MemoryScope,
+) -> Result<(), sqlx::Error> {
+    let mut next: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(max(seq) + 1, 0) FROM conversation_memory_log WHERE scope_kind=$1 AND scope_id=$2",
+    )
+    .bind(scope.kind())
+    .bind(scope.id())
+    .fetch_one(&mut **tx)
+    .await?;
+    // Projection order, not timestamps, fixes a message's sequence: a row
+    // committed late with an early created_at (or a delayed room delivery)
+    // takes the next number.
+    let fresh: Vec<(Uuid, String)> = match scope {
+        MemoryScope::Thread(thread_id) => {
+            sqlx::query_as(
+                r#"SELECT message.id, CASE message.role WHEN 'user' THEN 'user' ELSE 'talk' END
+                     FROM chat_thread_messages AS message
+                    WHERE message.thread_id=$1 AND message.role IN ('user','assistant')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM conversation_memory_log AS entry
+                           WHERE entry.thread_message_id = message.id)
+                    ORDER BY message.created_at, message.id"#,
+            )
+            .bind(thread_id)
+            .fetch_all(&mut **tx)
+            .await?
+        }
+        MemoryScope::Room(channel_id) => {
+            // A bot member speaks as `talk`; people, as `user`. Undelivered
+            // (delayed) messages wait until they are visible to the room.
+            sqlx::query_as(
+                r#"SELECT message.id, CASE WHEN agent.id IS NULL THEN 'user' ELSE 'talk' END
+                     FROM agent_channel_messages AS message
+                     LEFT JOIN company_agents AS agent
+                       ON agent.company_id = message.company_id
+                      AND agent.id::text = message.sender
+                    WHERE message.company_id=$1 AND message.channel_id=$2
+                      AND message.deliver_at <= clock_timestamp()
+                      AND NOT EXISTS (
+                          SELECT 1 FROM conversation_memory_log AS entry
+                           WHERE entry.channel_message_id = message.id)
+                    ORDER BY message.sequence"#,
+            )
+            .bind(company_id)
+            .bind(channel_id)
+            .fetch_all(&mut **tx)
+            .await?
+        }
+    };
+    let (thread_id, channel_id) = match scope {
+        MemoryScope::Thread(id) => (Some(id), None),
+        MemoryScope::Room(id) => (None, Some(id)),
+    };
+    for (message_id, kind) in fresh {
+        let (thread_message_id, channel_message_id) = match scope {
+            MemoryScope::Thread(_) => (Some(message_id), None),
+            MemoryScope::Room(_) => (None, Some(message_id)),
+        };
+        sqlx::query(
+            r#"INSERT INTO conversation_memory_log(
+                   company_id, scope_kind, scope_id, thread_id, channel_id, seq,
+                   thread_message_id, channel_message_id, kind
+               ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)"#,
+        )
+        .bind(company_id)
+        .bind(scope.kind())
+        .bind(scope.id())
+        .bind(thread_id)
+        .bind(channel_id)
+        .bind(next)
+        .bind(thread_message_id)
+        .bind(channel_message_id)
+        .bind(kind)
+        .execute(&mut **tx)
+        .await?;
+        next += 1;
+    }
+    Ok(())
 }
 
 /// One message of a compressor conversation.
@@ -373,7 +519,7 @@ pub struct CompressReport {
 /// Build missing summaries until nothing is buildable, the budget runs out,
 /// or `stop` is set. A failed call leaves its node unbuilt for a later turn.
 pub async fn compress(
-    memory: &mut ThreadMemory,
+    memory: &mut ConversationMemory,
     pool: &PgPool,
     compressor: &dyn Compressor,
     budget: CompressBudget,
@@ -427,7 +573,7 @@ pub async fn compress(
                     skip.insert(part);
                     tracing::warn!(
                         target: "hsm_chat_memory",
-                        thread_id = %memory.thread_id,
+                        scope = ?memory.scope,
                         level = part.level,
                         index = part.index,
                         %error,
@@ -446,7 +592,7 @@ pub async fn compress(
 }
 
 async fn adopt_stored(
-    memory: &mut ThreadMemory,
+    memory: &mut ConversationMemory,
     pool: &PgPool,
     resolved: &[ResolvedNode],
     report: &mut CompressReport,
@@ -593,6 +739,47 @@ impl Compressor for GatewayCompressor {
     }
 }
 
+/// The compressor of a task-worker run (bot-team members): the worker's own
+/// `LlmClient`, which inside the run's gateway scope uses the run's host
+/// model binding, provider capacity and budget like the worker's turn.
+pub struct LlmClientCompressor {
+    client: crate::llm::client::LlmClient,
+}
+
+impl LlmClientCompressor {
+    pub fn from_environment() -> Result<Self, String> {
+        crate::llm::client::LlmClient::new()
+            .map(|client| Self { client })
+            .map_err(|error| error.to_string())
+    }
+}
+
+#[async_trait]
+impl Compressor for LlmClientCompressor {
+    async fn complete(&self, system: &str, turns: &[CompressorTurn]) -> Result<String, String> {
+        use crate::llm::client::{LlmRequest, Message};
+        let mut messages = Vec::with_capacity(turns.len() + 1);
+        messages.push(Message::system(system));
+        for item in turns {
+            messages.push(match item {
+                CompressorTurn::User(text) => Message::user(text.clone()),
+                CompressorTurn::Assistant(text) => Message::assistant(text.clone()),
+            });
+        }
+        let request = LlmRequest {
+            messages,
+            temperature: 0.2,
+            max_tokens: Some(400),
+            ..Default::default()
+        };
+        self.client
+            .chat(request)
+            .await
+            .map(|response| response.content)
+            .map_err(|error| error.to_string())
+    }
+}
+
 /// Per-turn compressor limits; deployment overrides are bounded.
 #[must_use]
 pub fn turn_budget(turn_timeout: std::time::Duration) -> CompressBudget {
@@ -693,7 +880,7 @@ mod tests {
         }
         say(&pool, thread_id, "system", "[typed-controller] diagnostic").await;
 
-        let memory = ThreadMemory::open(&pool, company_id, thread_id).await.unwrap();
+        let memory = ConversationMemory::open(&pool, company_id, MemoryScope::Thread(thread_id)).await.unwrap();
         assert_eq!(memory.tree.len(), 62, "system rows are not conversation");
         let view = memory.render();
         assert!(view.contains("0+1|user: the launch codename is BLUE HERON"), "{view}");
@@ -704,13 +891,13 @@ mod tests {
     async fn projection_keeps_sequences_stable_across_turns(pool: PgPool) {
         let (company_id, thread_id) = seed(&pool).await;
         say(&pool, thread_id, "user", "first").await;
-        ThreadMemory::open(&pool, company_id, thread_id).await.unwrap();
+        ConversationMemory::open(&pool, company_id, MemoryScope::Thread(thread_id)).await.unwrap();
         say(&pool, thread_id, "assistant", "second").await;
-        let memory = ThreadMemory::open(&pool, company_id, thread_id).await.unwrap();
+        let memory = ConversationMemory::open(&pool, company_id, MemoryScope::Thread(thread_id)).await.unwrap();
         assert_eq!(memory.tree.len(), 2);
         assert_eq!(memory.zoom(&pool, 0, 1).await.unwrap(), "0+0|user: first");
         assert_eq!(memory.zoom(&pool, 1, 1).await.unwrap(), "1+0|talk: second");
-        let again = ThreadMemory::open(&pool, company_id, thread_id).await.unwrap();
+        let again = ConversationMemory::open(&pool, company_id, MemoryScope::Thread(thread_id)).await.unwrap();
         assert_eq!(again.tree.len(), 2, "reopening must not project twice");
     }
 
@@ -721,7 +908,7 @@ mod tests {
             say(&pool, thread_id, "user", &format!("long question {turn} {}", "q".repeat(700))).await;
             say(&pool, thread_id, "assistant", &format!("long answer {turn} {}", "a".repeat(700))).await;
         }
-        let mut memory = ThreadMemory::open(&pool, company_id, thread_id).await.unwrap();
+        let mut memory = ConversationMemory::open(&pool, company_id, MemoryScope::Thread(thread_id)).await.unwrap();
         let compressor = Scripted { asked: Mutex::new(Vec::new()), fail: false };
         let report = compress(&mut memory, &pool, &compressor, budget(), &AtomicBool::new(false)).await;
         assert_eq!(report.error, None);
@@ -731,7 +918,7 @@ mod tests {
         assert!(asked[0].starts_with("<chat>\n\n</chat>"), "the first leaf has no context: {}", asked[0]);
         assert!(asked[1].starts_with("<chat>\nsummary 1:"), "the next leaf sees the view so far: {}", asked[1]);
 
-        let next = ThreadMemory::open(&pool, company_id, thread_id).await.unwrap();
+        let next = ConversationMemory::open(&pool, company_id, MemoryScope::Thread(thread_id)).await.unwrap();
         let view = next.render();
         assert!(view.contains("summary 1:"), "{view}");
         assert!(!view.contains("not summarized yet"), "{view}");
@@ -739,7 +926,7 @@ mod tests {
         assert_eq!(recent.len(), 2, "summarized messages still feed skill routing");
         assert!(recent[1].0 == "assistant" && recent[1].1.starts_with("long answer 3"), "{recent:?}");
         let stored: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM chat_thread_memory_nodes WHERE thread_id=$1",
+            "SELECT count(*) FROM conversation_memory_nodes WHERE thread_id=$1",
         )
         .bind(thread_id)
         .fetch_one(&pool)
@@ -752,7 +939,7 @@ mod tests {
     async fn a_failing_compressor_leaves_nodes_unbuilt_without_failing_the_turn(pool: PgPool) {
         let (company_id, thread_id) = seed(&pool).await;
         say(&pool, thread_id, "user", &"long ".repeat(200)).await;
-        let mut memory = ThreadMemory::open(&pool, company_id, thread_id).await.unwrap();
+        let mut memory = ConversationMemory::open(&pool, company_id, MemoryScope::Thread(thread_id)).await.unwrap();
         let compressor = Scripted { asked: Mutex::new(Vec::new()), fail: true };
         let report = compress(&mut memory, &pool, &compressor, budget(), &AtomicBool::new(false)).await;
         assert_eq!(report.failures, 1, "{report:?}");
@@ -771,8 +958,9 @@ mod tests {
                 .await
                 .unwrap();
         let gap = sqlx::query(
-            "INSERT INTO chat_thread_memory_log(company_id, thread_id, seq, message_id, kind)
-             VALUES($1,$2,5,$3,'user')",
+            "INSERT INTO conversation_memory_log(company_id, scope_kind, scope_id, thread_id, seq,
+                 thread_message_id, kind)
+             VALUES($1,'thread',$2,$2,5,$3,'user')",
         )
         .bind(company_id)
         .bind(thread_id)
@@ -781,14 +969,79 @@ mod tests {
         .await;
         assert!(gap.is_err(), "a sequence gap must be refused");
         let orphan = sqlx::query(
-            "INSERT INTO chat_thread_memory_nodes(company_id, thread_id, level, idx, summary_text,
-                 source, algorithm_version, source_oldest_at)
-             VALUES($1,$2,1,0,'x','compressor','optchat-v1',now())",
+            "INSERT INTO conversation_memory_nodes(company_id, scope_kind, scope_id, thread_id, level,
+                 idx, summary_text, source, algorithm_version, source_oldest_at)
+             VALUES($1,'thread',$2,$2,1,0,'x','compressor','optchat-v1',now())",
         )
         .bind(company_id)
         .bind(thread_id)
         .execute(&pool)
         .await;
         assert!(orphan.is_err(), "a merge without children must be refused");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_room_memory_names_speakers_and_honours_moderation(pool: PgPool) {
+        let (company_id, _) = seed(&pool).await;
+        let channel_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_channels(company_id, kind, name, created_by)
+             VALUES($1, 'named', 'zeron-group:launch', 'owner') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("room");
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id, name, role, status)
+             VALUES($1, 'Ana', 'worker', 'active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("agent");
+        let mut ids = Vec::new();
+        for (sequence, (sender, body)) in [
+            ("owner".to_owned(), "ship it Friday"),
+            (agent_id.to_string(), "on it"),
+            ("owner".to_owned(), "my card number is 4111"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id: Uuid = sqlx::query_scalar(
+                "INSERT INTO agent_channel_messages(company_id, channel_id, sequence, sender,
+                     idempotency_key, body, attachment_refs)
+                 VALUES($1,$2,$3,$4,$5,$6,'[]'::jsonb) RETURNING id",
+            )
+            .bind(company_id)
+            .bind(channel_id)
+            .bind(sequence as i64)
+            .bind(&sender)
+            .bind(format!("room-{sequence}"))
+            .bind(body)
+            .fetch_one(&pool)
+            .await
+            .expect("room message");
+            ids.push(id);
+        }
+        sqlx::query(
+            "INSERT INTO agent_channel_moderation_events(company_id, message_id, sequence, action, actor, reason)
+             VALUES($1,$2,0,'hide','owner','pasted a secret')",
+        )
+        .bind(company_id)
+        .bind(ids[2])
+        .execute(&pool)
+        .await
+        .expect("moderation");
+
+        let memory = ConversationMemory::open(&pool, company_id, MemoryScope::Room(channel_id))
+            .await
+            .unwrap();
+        let view = memory.render();
+        assert!(view.contains("0+1|user: owner: ship it Friday"), "{view}");
+        assert!(view.contains("1+1|talk: Ana: on it"), "the bot speaks as talk, by name: {view}");
+        assert!(!view.contains("4111"), "a hidden message never reaches the view: {view}");
+        assert!(memory.zoom(&pool, 2, 1).await.unwrap().contains("not visible"));
+        assert_eq!(memory.zoom(&pool, 1, 1).await.unwrap(), "1+0|talk: Ana: on it");
     }
 }

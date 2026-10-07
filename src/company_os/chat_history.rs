@@ -1,26 +1,21 @@
-//! Company-scoped companion transcripts and bounded binary history composition.
+//! Company-scoped companion (bot 1:1) transcripts.
 //!
-//! Raw turns live in the append-only `chat_thread_messages` transcript. Summary
-//! nodes are extractive derived artifacts over aligned binary ranges; they do
-//! not replace or mutate their source messages.
+//! Raw turns live in the append-only `chat_thread_messages` transcript. Model
+//! history comes from the thread's conversation memory (`chat_memory_store`),
+//! the same OptChat summary tree AgentChat uses; this module no longer builds
+//! the old extractive pairwise tree. Its stored nodes stay readable through
+//! `zoom_summary` for ranges summarized before the cutover.
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::summary_tree::{
-    digest_children, first_sentence_excerpt, summary_char_limit, truncate_utf8, SUMMARY_ALGORITHM,
-};
+use super::summary_tree::SUMMARY_ALGORITHM;
 const MAX_USER_MESSAGE_BYTES: usize = 16 * 1024;
 const MAX_ASSISTANT_MESSAGE_BYTES: usize = 128 * 1024;
 const RECENT_TURN_COUNT: i64 = 8;
 const RECENT_HISTORY_BYTES: usize = 8 * 1024;
 const DISPLAY_HISTORY_BYTES: usize = 256 * 1024;
-const SUMMARY_CONTEXT_BYTES: usize = 6 * 1024;
-const MAX_RECALL_BYTES: usize = 2 * 1024;
-const SUMMARY_TREE_BYTES: usize = 3 * 1024;
-const MAX_RECALL_MESSAGES: usize = 3;
 
 #[derive(Debug)]
 pub enum ChatHistoryError {
@@ -53,8 +48,9 @@ impl From<sqlx::Error> for ChatHistoryError {
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct TranscriptMessage {
     pub message_id: Uuid,
-    pub turn_id: Uuid,
-    pub turn_seq: i64,
+    /// `None` for a message written by an AgentChat bot turn on this thread.
+    pub turn_id: Option<Uuid>,
+    pub turn_seq: Option<i64>,
     pub role: String,
     pub actor: String,
     pub text: String,
@@ -119,20 +115,34 @@ struct ExistingMessage {
 
 #[derive(Debug, sqlx::FromRow)]
 struct SummaryNode {
-    id: Uuid,
     level: i16,
     start_turn_seq: i64,
     end_turn_seq: i64,
-    source_digest: String,
-    summary_text: String,
 }
 
-#[derive(Debug, sqlx::FromRow)]
-struct RawSummaryMessage {
-    id: Uuid,
-    turn_seq: i64,
-    role: String,
-    content: String,
+/// The company identity row and stable internal user id of `actor`, as
+/// companion (bot 1:1) threads key their owner. Idempotent.
+pub(crate) async fn companion_owner(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: &str,
+) -> Result<(Uuid, Uuid), ChatHistoryError> {
+    let (provider, provider_user_id) = crate::company_os::identity::parse_actor(actor);
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+    let owner = sqlx::query_as::<_, (Uuid, Uuid)>(
+        r#"INSERT INTO user_identities (company_id, provider, provider_user_id)
+           VALUES ($1,$2,$3)
+           ON CONFLICT (company_id, provider, provider_user_id) DO UPDATE
+             SET updated_at=now()
+           RETURNING id, internal_user_id"#,
+    )
+    .bind(company_id)
+    .bind(provider)
+    .bind(provider_user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(owner)
 }
 
 /// Create or resolve the single thread for a company user and roster companion.
@@ -344,9 +354,6 @@ pub(crate) async fn append_message_tx(
     .fetch_one(&mut **tx)
     .await?;
 
-    if role == "assistant" {
-        append_pairwise_summaries_tx(tx, company_id, thread_id, turn_seq).await?;
-    }
     Ok(AppendedMessage {
         message_id,
         turn_id,
@@ -356,15 +363,17 @@ pub(crate) async fn append_message_tx(
     })
 }
 
-/// Return the recent verbatim turns, a bounded binary summary of older turns,
-/// and a small exact-text recall set for the current operator query.
+/// Return the thread's recent and displayable messages. `summary_context` is
+/// left empty for the caller to fill with the conversation memory view, which
+/// covers the whole thread (the old keyword recall is gone; `_query` is kept
+/// for wire compatibility).
 pub async fn load_context(
     pool: &PgPool,
     company_id: Uuid,
     companion_user_id: Uuid,
     companion_agent_id: Uuid,
     thread_id: Uuid,
-    query: &str,
+    _query: &str,
 ) -> Result<TranscriptContext, ChatHistoryError> {
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
     let context = load_context_tx(
@@ -373,7 +382,7 @@ pub async fn load_context(
         companion_user_id,
         companion_agent_id,
         thread_id,
-        query,
+        _query,
     )
     .await?;
     tx.commit().await?;
@@ -386,7 +395,7 @@ pub(crate) async fn load_context_tx(
     companion_user_id: Uuid,
     companion_agent_id: Uuid,
     thread_id: Uuid,
-    query: &str,
+    _query: &str,
 ) -> Result<TranscriptContext, ChatHistoryError> {
     let companion_key = companion_key(companion_agent_id);
     let thread_state: Option<(i64, String)> = sqlx::query_as(
@@ -408,31 +417,8 @@ pub(crate) async fn load_context_tx(
         return Err(ChatHistoryError::NotFound);
     };
 
-    let recent_start = (max_turn_seq - RECENT_TURN_COUNT + 1).max(1);
-    let recent = sqlx::query_as::<_, TranscriptMessage>(
-        r#"SELECT message.id AS message_id,
-                  message.turn_id,
-                  message.turn_seq,
-                  message.role,
-                  CASE WHEN message.role='user' THEN 'operator' ELSE $3 END AS actor,
-                  message.content AS text,
-                  message.created_at::text AS at
-             FROM chat_thread_messages AS message
-            WHERE message.thread_id=$1 AND message.turn_seq BETWEEN $2 AND $4
-              AND message.role IN ('user','assistant')
-              AND COALESCE(message.created_at > public.company_retention_cutoff($5, 'messages'), TRUE)
-            ORDER BY message.turn_seq ASC,
-                     CASE message.role WHEN 'user' THEN 0 ELSE 1 END,
-                     message.created_at ASC, message.id ASC"#,
-    )
-    .bind(thread_id)
-    .bind(recent_start)
-    .bind(&companion_name)
-    .bind(max_turn_seq)
-    .bind(company_id)
-    .fetch_all(&mut **tx)
-    .await?;
-
+    // Every user/assistant message of the thread, whichever surface wrote it
+    // (Console companion turns carry turn ids; AgentChat bot turns do not).
     let display_messages = sqlx::query_as::<_, TranscriptMessage>(
         r#"SELECT message.id AS message_id,
                   message.turn_id,
@@ -443,43 +429,32 @@ pub(crate) async fn load_context_tx(
                   message.created_at::text AS at
              FROM (
                  SELECT * FROM chat_thread_messages
-                  WHERE thread_id=$1 AND turn_seq IS NOT NULL
-                    AND role IN ('user','assistant')
+                  WHERE thread_id=$1 AND role IN ('user','assistant')
                     AND COALESCE(created_at > public.company_retention_cutoff($3, 'messages'), TRUE)
-                  ORDER BY turn_seq DESC,
-                           CASE role WHEN 'assistant' THEN 0 ELSE 1 END,
-                           created_at DESC, id DESC
+                  ORDER BY created_at DESC, id DESC
                   LIMIT 160
              ) AS message
-            ORDER BY message.turn_seq ASC,
-                     CASE message.role WHEN 'user' THEN 0 ELSE 1 END,
-                     message.created_at ASC, message.id ASC"#,
+            ORDER BY message.created_at ASC, message.id ASC"#,
     )
     .bind(thread_id)
     .bind(&companion_name)
     .bind(company_id)
     .fetch_all(&mut **tx)
     .await?;
+    let recent_count = usize::try_from(RECENT_TURN_COUNT * 2).unwrap_or(16);
+    let recent = display_messages
+        .iter()
+        .skip(display_messages.len().saturating_sub(recent_count))
+        .cloned()
+        .collect::<Vec<_>>();
     let display_messages = fit_display_messages(display_messages);
-
     let messages = fit_recent_messages(recent);
-    let mut summary_context =
-        load_binary_summary_context(tx, company_id, thread_id, recent_start - 1).await?;
-    append_recalled_messages(
-        tx,
-        company_id,
-        thread_id,
-        recent_start,
-        query,
-        &mut summary_context,
-    )
-    .await?;
-    let summary_nodes_used = summary_context.matches("[summary turns ").count();
     Ok(TranscriptContext {
         thread_id,
         max_turn_seq,
-        summary_context,
-        summary_nodes_used,
+        // Filled by the caller from the thread's conversation memory view.
+        summary_context: String::new(),
+        summary_nodes_used: 0,
         messages,
         display_messages,
     })
@@ -532,7 +507,7 @@ pub(crate) async fn zoom_summary_tx(
     .await?;
 
     let node = sqlx::query_as::<_, SummaryNode>(
-        r#"SELECT id, level, start_turn_seq, end_turn_seq, source_digest, summary_text
+        r#"SELECT level, start_turn_seq, end_turn_seq
              FROM chat_thread_summary_nodes
             WHERE company_id=$1 AND thread_id=$2 AND start_turn_seq=$3 AND end_turn_seq=$4
               AND algorithm_version=$5
@@ -643,252 +618,6 @@ async fn require_owned_thread(
     owned.map(|_| ()).ok_or(ChatHistoryError::NotFound)
 }
 
-async fn append_pairwise_summaries_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    company_id: Uuid,
-    thread_id: Uuid,
-    completed_turn_seq: i64,
-) -> Result<(), ChatHistoryError> {
-    for level in 1_i16..=32 {
-        let span = 1_i64 << level;
-        // A reply can finish after a later turn. Try the aligned range that
-        // contains this newly completed turn so a previously incomplete pair
-        // (for example turns 1-2) is summarized as soon as its last reply lands.
-        let remainder = completed_turn_seq % span;
-        let end_turn_seq = if remainder == 0 {
-            completed_turn_seq
-        } else {
-            let Some(end) = completed_turn_seq.checked_add(span - remainder) else {
-                break;
-            };
-            end
-        };
-        let start_turn_seq = end_turn_seq - span + 1;
-        let (summary_text, source_digest, left_child_id, right_child_id) = if level == 1 {
-            let source = sqlx::query_as::<_, RawSummaryMessage>(
-                r#"SELECT id, turn_seq, role, content
-                     FROM chat_thread_messages
-                    WHERE thread_id=$1 AND turn_seq BETWEEN $2 AND $3
-                      AND role IN ('user','assistant')
-                    ORDER BY turn_seq,
-                             CASE role WHEN 'user' THEN 0 ELSE 1 END,
-                             created_at, id"#,
-            )
-            .bind(thread_id)
-            .bind(start_turn_seq)
-            .bind(end_turn_seq)
-            .fetch_all(&mut **tx)
-            .await?;
-            if source.len() != 4 {
-                break;
-            }
-            let digest = digest_raw_messages(&source);
-            let summary = summarize_raw_pair(start_turn_seq, &source);
-            (summary, digest, None, None)
-        } else {
-            let half = span / 2;
-            let left_start = start_turn_seq;
-            let left_end = left_start + half - 1;
-            let right_start = left_end + 1;
-            let left = sqlx::query_as::<_, SummaryNode>(
-                r#"SELECT id, level, start_turn_seq, end_turn_seq, source_digest, summary_text
-                     FROM chat_thread_summary_nodes
-                    WHERE company_id=$1 AND thread_id=$2 AND level=$3
-                      AND start_turn_seq=$4 AND end_turn_seq=$5
-                      AND algorithm_version=$6"#,
-            )
-            .bind(company_id)
-            .bind(thread_id)
-            .bind(level - 1)
-            .bind(left_start)
-            .bind(left_end)
-            .bind(SUMMARY_ALGORITHM)
-            .fetch_optional(&mut **tx)
-            .await?;
-            let right = sqlx::query_as::<_, SummaryNode>(
-                r#"SELECT id, level, start_turn_seq, end_turn_seq, source_digest, summary_text
-                     FROM chat_thread_summary_nodes
-                    WHERE company_id=$1 AND thread_id=$2 AND level=$3
-                      AND start_turn_seq=$4 AND end_turn_seq=$5
-                      AND algorithm_version=$6"#,
-            )
-            .bind(company_id)
-            .bind(thread_id)
-            .bind(level - 1)
-            .bind(right_start)
-            .bind(end_turn_seq)
-            .bind(SUMMARY_ALGORITHM)
-            .fetch_optional(&mut **tx)
-            .await?;
-            let (Some(left), Some(right)) = (left, right) else {
-                break;
-            };
-            let digest =
-                digest_children(left.id, &left.source_digest, right.id, &right.source_digest);
-            let summary = summarize_child_pair(start_turn_seq, end_turn_seq, level, &left, &right);
-            (summary, digest, Some(left.id), Some(right.id))
-        };
-
-        sqlx::query(
-            r#"INSERT INTO chat_thread_summary_nodes(
-                   company_id, thread_id, level, start_turn_seq, end_turn_seq,
-                   left_child_id, right_child_id, source_digest, summary_text, algorithm_version
-               ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-               ON CONFLICT DO NOTHING"#,
-        )
-        .bind(company_id)
-        .bind(thread_id)
-        .bind(level)
-        .bind(start_turn_seq)
-        .bind(end_turn_seq)
-        .bind(left_child_id)
-        .bind(right_child_id)
-        .bind(source_digest)
-        .bind(summary_text)
-        .bind(SUMMARY_ALGORITHM)
-        .execute(&mut **tx)
-        .await?;
-    }
-    Ok(())
-}
-
-async fn load_binary_summary_context(
-    tx: &mut Transaction<'_, Postgres>,
-    company_id: Uuid,
-    thread_id: Uuid,
-    old_end_turn_seq: i64,
-) -> Result<String, ChatHistoryError> {
-    if old_end_turn_seq <= 0 {
-        return Ok(String::new());
-    }
-    let mut selected = Vec::new();
-    let mut cursor = old_end_turn_seq;
-    let mut used_bytes = 0usize;
-    while cursor > 0 {
-        let candidate = sqlx::query_as::<_, SummaryNode>(
-            r#"SELECT id, level, start_turn_seq, end_turn_seq, source_digest, summary_text
-                 FROM chat_thread_summary_nodes
-                WHERE company_id=$1 AND thread_id=$2 AND end_turn_seq=$3
-                  AND start_turn_seq <= $3 AND algorithm_version=$4
-                  AND COALESCE(created_at > public.company_retention_cutoff(company_id, 'messages'), TRUE)
-                ORDER BY level DESC, start_turn_seq ASC
-                LIMIT 1"#,
-        )
-        .bind(company_id)
-        .bind(thread_id)
-        .bind(cursor)
-        .bind(SUMMARY_ALGORITHM)
-        .fetch_optional(&mut **tx)
-        .await?;
-        if let Some(node) = candidate {
-            let line = format!(
-                "[summary turns {}-{}; level {}] {}",
-                node.start_turn_seq, node.end_turn_seq, node.level, node.summary_text
-            );
-            if used_bytes + line.len() > SUMMARY_TREE_BYTES && !selected.is_empty() {
-                break;
-            }
-            used_bytes += line.len();
-            selected.push(line);
-            cursor = node.start_turn_seq - 1;
-            continue;
-        }
-
-        // Legacy/imported or still-incomplete ranges remain retrievable as raw
-        // messages. Include only a tiny extractive fallback at the edge.
-        let fallback = sqlx::query_as::<_, RawSummaryMessage>(
-            r#"SELECT id, turn_seq, role, content FROM chat_thread_messages
-                WHERE thread_id=$1 AND turn_seq=$2 AND role IN ('user','assistant')
-                  AND COALESCE(created_at > public.company_retention_cutoff($3, 'messages'), TRUE)
-                ORDER BY CASE role WHEN 'user' THEN 0 ELSE 1 END, created_at, id"#,
-        )
-        .bind(thread_id)
-        .bind(cursor)
-        .bind(company_id)
-        .fetch_all(&mut **tx)
-        .await?;
-        if !fallback.is_empty() {
-            let line = summarize_raw_messages(cursor, cursor, &fallback);
-            let line = format!("[older turn {cursor}; raw summary fallback] {line}");
-            if used_bytes + line.len() > SUMMARY_TREE_BYTES && !selected.is_empty() {
-                break;
-            }
-            used_bytes += line.len();
-            selected.push(line);
-        }
-        cursor -= 1;
-    }
-    selected.reverse();
-    if selected.is_empty() {
-        return Ok(String::new());
-    }
-    let mut context = String::from(
-        "## Earlier companion history\nThese are progressively compressed, source-linked summaries. They may omit details; exact original turns remain in the Company OS transcript. Use the retrieved excerpts below when they match the current question.\n\n",
-    );
-    context.push_str(&selected.join("\n\n"));
-    Ok(truncate_utf8(&context, SUMMARY_CONTEXT_BYTES))
-}
-
-async fn append_recalled_messages(
-    tx: &mut Transaction<'_, Postgres>,
-    company_id: Uuid,
-    thread_id: Uuid,
-    recent_start: i64,
-    query: &str,
-    summary_context: &mut String,
-) -> Result<(), ChatHistoryError> {
-    let query = truncate_utf8(query.trim(), 1000);
-    if query.split_whitespace().count() < 2 || recent_start <= 1 {
-        return Ok(());
-    }
-    let recalled = sqlx::query_as::<_, RawSummaryMessage>(
-        r#"SELECT message.id, message.turn_seq, message.role, message.content
-             FROM chat_thread_messages AS message
-            WHERE message.thread_id=$1 AND message.turn_seq < $2
-              AND message.role IN ('user','assistant')
-              AND COALESCE(message.created_at > public.company_retention_cutoff($5, 'messages'), TRUE)
-              AND to_tsvector('simple', message.content) @@ websearch_to_tsquery('simple', $3)
-            ORDER BY ts_rank_cd(
-                         to_tsvector('simple', message.content),
-                         websearch_to_tsquery('simple', $3)
-                     ) DESC,
-                     message.turn_seq DESC, message.id DESC
-            LIMIT $4"#,
-    )
-    .bind(thread_id)
-    .bind(recent_start)
-    .bind(&query)
-    .bind(MAX_RECALL_MESSAGES as i64)
-    .bind(company_id)
-    .fetch_all(&mut **tx)
-    .await?;
-    if recalled.is_empty() {
-        return Ok(());
-    }
-
-    let mut block = String::from("\n\n### Exact older transcript matches\n");
-    for message in recalled {
-        let actor = if message.role == "user" {
-            "operator"
-        } else {
-            "companion"
-        };
-        let line = format!(
-            "\n- Turn {} ({actor}): {}",
-            message.turn_seq,
-            truncate_utf8(&message.content, 700)
-        );
-        if block.len() + line.len() > MAX_RECALL_BYTES && block.len() > 32 {
-            break;
-        }
-        block.push_str(&line);
-    }
-    if summary_context.len() + block.len() <= SUMMARY_CONTEXT_BYTES {
-        summary_context.push_str(&block);
-    }
-    Ok(())
-}
-
 fn fit_recent_messages(messages: Vec<TranscriptMessage>) -> Vec<TranscriptMessage> {
     let mut selected = Vec::new();
     let mut used = 0usize;
@@ -920,76 +649,6 @@ fn fit_display_messages(messages: Vec<TranscriptMessage>) -> Vec<TranscriptMessa
     }
     selected.reverse();
     selected
-}
-
-fn summarize_raw_pair(start_turn_seq: i64, messages: &[RawSummaryMessage]) -> String {
-    summarize_raw_messages(start_turn_seq, start_turn_seq + 1, messages)
-}
-
-fn summarize_raw_messages(
-    start_turn_seq: i64,
-    end_turn_seq: i64,
-    messages: &[RawSummaryMessage],
-) -> String {
-    let mut lines = Vec::new();
-    for message in messages {
-        let actor = if message.role == "user" {
-            "operator"
-        } else {
-            "companion"
-        };
-        lines.push(format!(
-            "turn {} {actor}: {}",
-            message.turn_seq,
-            first_sentence_excerpt(&message.content, 260)
-        ));
-    }
-    truncate_utf8(
-        &format!(
-            "Turns {start_turn_seq}-{end_turn_seq}: {}",
-            lines.join("; ")
-        ),
-        summary_char_limit(1),
-    )
-}
-
-fn summarize_child_pair(
-    start_turn_seq: i64,
-    end_turn_seq: i64,
-    level: i16,
-    left: &SummaryNode,
-    right: &SummaryNode,
-) -> String {
-    let budget = summary_char_limit(level);
-    let child_budget = budget.saturating_sub(80) / 2;
-    let left_text = truncate_utf8(&left.summary_text, child_budget);
-    let right_text = truncate_utf8(&right.summary_text, child_budget);
-    truncate_utf8(
-        &format!(
-            "Turns {start_turn_seq}-{end_turn_seq}: earlier [{}-{}] {}; later [{}-{}] {}",
-            left.start_turn_seq,
-            left.end_turn_seq,
-            left_text,
-            right.start_turn_seq,
-            right.end_turn_seq,
-            right_text
-        ),
-        budget,
-    )
-}
-
-fn digest_raw_messages(messages: &[RawSummaryMessage]) -> String {
-    let mut digest = Sha256::new();
-    digest.update(SUMMARY_ALGORITHM.as_bytes());
-    for message in messages {
-        digest.update(message.id.as_bytes());
-        digest.update(message.turn_seq.to_be_bytes());
-        digest.update((message.role.len() as u64).to_be_bytes());
-        digest.update(message.role.as_bytes());
-        digest.update((message.content.len() as u64).to_be_bytes());
-        digest.update(message.content.as_bytes());
-    }
-    format!("{:x}", digest.finalize())
 }
 
 fn companion_key(companion_agent_id: Uuid) -> String {
@@ -1044,144 +703,95 @@ mod tests {
         (company_id, agent_id, companion_user_id, thread_id)
     }
 
-    #[sqlx::test(migrations = "./migrations")]
-    async fn zoom_recovers_exact_messages_from_a_leaf_summary(pool: PgPool) {
-        let (company_id, agent_id, companion_user_id, thread_id) = seed(&pool).await;
-
-        let turn_a = Uuid::new_v4();
-        let turn_b = Uuid::new_v4();
-        append_message(
-            &pool,
-            company_id,
-            companion_user_id,
-            agent_id,
-            thread_id,
-            turn_a,
-            "user",
-            "what is due Friday?",
-            "seed-1",
-        )
-        .await
-        .unwrap();
-        append_message(
-            &pool,
-            company_id,
-            companion_user_id,
-            agent_id,
-            thread_id,
-            turn_a,
-            "assistant",
-            "the Dupont invoice",
-            "seed-2",
-        )
-        .await
-        .unwrap();
-        append_message(
-            &pool,
-            company_id,
-            companion_user_id,
-            agent_id,
-            thread_id,
-            turn_b,
-            "user",
-            "who owns it?",
-            "seed-3",
-        )
-        .await
-        .unwrap();
-        append_message(
-            &pool,
-            company_id,
-            companion_user_id,
-            agent_id,
-            thread_id,
-            turn_b,
-            "assistant",
-            "finance",
-            "seed-4",
-        )
-        .await
-        .unwrap();
-
-        let zoom = zoom_summary(
-            &pool,
-            company_id,
-            companion_user_id,
-            agent_id,
-            thread_id,
-            1,
-            2,
-        )
-        .await
-        .unwrap();
-        assert_eq!(zoom.level, Some(1));
-        assert!(zoom.children.is_empty());
-        assert_eq!(zoom.messages.len(), 4);
-        assert!(zoom
-            .messages
-            .iter()
-            .any(|m| m.role == "user" && m.content == "what is due Friday?"));
-        assert!(zoom
-            .messages
-            .iter()
-            .any(|m| m.role == "assistant" && m.content == "finance"));
+    async fn append_turns(
+        pool: &PgPool,
+        (company_id, agent_id, companion_user_id, thread_id): (Uuid, Uuid, Uuid, Uuid),
+        turns: i64,
+    ) {
+        for turn in 1..=turns {
+            let turn_id = Uuid::new_v4();
+            for (role, text) in [("user", format!("question {turn}")), ("assistant", format!("answer {turn}"))] {
+                append_message(
+                    pool,
+                    company_id,
+                    companion_user_id,
+                    agent_id,
+                    thread_id,
+                    turn_id,
+                    role,
+                    &text,
+                    &format!("{role}-{turn}"),
+                )
+                .await
+                .unwrap();
+            }
+        }
     }
 
     #[sqlx::test(migrations = "./migrations")]
-    async fn zoom_returns_children_for_a_higher_level_node(pool: PgPool) {
-        let (company_id, agent_id, companion_user_id, thread_id) = seed(&pool).await;
-
-        for turn in 1..=4_i64 {
-            let turn_id = Uuid::new_v4();
-            append_message(
-                &pool,
-                company_id,
-                companion_user_id,
-                agent_id,
-                thread_id,
-                turn_id,
-                "user",
-                &format!("question {turn}"),
-                &format!("u-{turn}"),
-            )
-            .await
-            .unwrap();
-            append_message(
-                &pool,
-                company_id,
-                companion_user_id,
-                agent_id,
-                thread_id,
-                turn_id,
-                "assistant",
-                &format!("answer {turn}"),
-                &format!("a-{turn}"),
-            )
-            .await
-            .unwrap();
-        }
-
-        let zoom = zoom_summary(
-            &pool,
-            company_id,
-            companion_user_id,
-            agent_id,
-            thread_id,
-            1,
-            4,
+    async fn appends_no_longer_grow_the_extractive_tree_and_zoom_reads_the_transcript(pool: PgPool) {
+        let seeded = seed(&pool).await;
+        let (company_id, agent_id, companion_user_id, thread_id) = seeded;
+        append_turns(&pool, seeded, 2).await;
+        let nodes: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM chat_thread_summary_nodes WHERE thread_id=$1",
         )
+        .bind(thread_id)
+        .fetch_one(&pool)
         .await
         .unwrap();
+        assert_eq!(nodes, 0, "the extractive tree is frozen");
+        let zoom = zoom_summary(&pool, company_id, companion_user_id, agent_id, thread_id, 1, 2)
+            .await
+            .unwrap();
+        assert_eq!(zoom.level, None);
+        assert_eq!(zoom.messages.len(), 4);
+        assert!(zoom.messages.iter().any(|m| m.role == "assistant" && m.content == "answer 2"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn legacy_summary_nodes_still_expand_into_their_children(pool: PgPool) {
+        let seeded = seed(&pool).await;
+        let (company_id, agent_id, companion_user_id, thread_id) = seeded;
+        append_turns(&pool, seeded, 4).await;
+        // Nodes written by the retired extractive tree before the cutover.
+        let mut children = Vec::new();
+        for start in [1_i64, 3] {
+            let id: Uuid = sqlx::query_scalar(
+                r#"INSERT INTO chat_thread_summary_nodes(company_id, thread_id, level,
+                       start_turn_seq, end_turn_seq, source_digest, summary_text, algorithm_version)
+                   VALUES($1,$2,1,$3,$4,repeat('a',64),$5,'extractive-pairwise-v1') RETURNING id"#,
+            )
+            .bind(company_id)
+            .bind(thread_id)
+            .bind(start)
+            .bind(start + 1)
+            .bind(format!("turns {start}-{}", start + 1))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            children.push(id);
+        }
+        sqlx::query(
+            r#"INSERT INTO chat_thread_summary_nodes(company_id, thread_id, level, start_turn_seq,
+                   end_turn_seq, left_child_id, right_child_id, source_digest, summary_text,
+                   algorithm_version)
+               VALUES($1,$2,2,1,4,$3,$4,repeat('b',64),'turns 1-4','extractive-pairwise-v1')"#,
+        )
+        .bind(company_id)
+        .bind(thread_id)
+        .bind(children[0])
+        .bind(children[1])
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let zoom = zoom_summary(&pool, company_id, companion_user_id, agent_id, thread_id, 1, 4)
+            .await
+            .unwrap();
         assert_eq!(zoom.level, Some(2));
         assert_eq!(zoom.children.len(), 2);
-        assert!(zoom
-            .children
-            .iter()
-            .any(|c| c.start_turn_seq == 1 && c.end_turn_seq == 2));
-        assert!(zoom
-            .children
-            .iter()
-            .any(|c| c.start_turn_seq == 3 && c.end_turn_seq == 4));
+        assert!(zoom.children.iter().any(|c| c.start_turn_seq == 3 && c.end_turn_seq == 4));
     }
 
     #[sqlx::test(migrations = "./migrations")]
