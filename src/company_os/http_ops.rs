@@ -306,6 +306,18 @@ pub(crate) async fn require_company_surface_read_principal_tx(
     require_company_read_principal_kind_tx(tx, company_id, headers, true).await
 }
 
+/// The Console CRM is shared with device-authorized humans, like customers and
+/// customer requests: deal records and the order, invoice and ticket activity
+/// lists. Only those reads use this helper; the generic sensitive-read
+/// boundary remains agent-only.
+pub(crate) async fn require_company_crm_read_principal_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    require_company_read_principal_kind_tx(tx, company_id, headers, true).await
+}
+
 async fn require_company_read_principal_kind_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
