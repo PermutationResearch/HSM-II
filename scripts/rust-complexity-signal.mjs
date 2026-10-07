@@ -1,16 +1,31 @@
 #!/usr/bin/env node
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { constants } from "node:os";
 import { dirname, relative, resolve, sep } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const cargoWrapper = resolve(repositoryRoot, "scripts/cargo-reliable.sh");
+// The override exists so tests can stand in a fixture for Cargo.
+const cargoWrapper = process.env.HSM_RUST_COMPLEXITY_CARGO_WRAPPER
+  || resolve(repositoryRoot, "scripts/cargo-reliable.sh");
 const arguments_ = process.argv.slice(2);
 const dryRun = arguments_.includes("--dry-run");
-const totalBudgetMilliseconds = 30_000;
+const totalBudgetMilliseconds = integerFromEnvironment("HSM_RUST_COMPLEXITY_BUDGET_MS", 30_000);
+// Repository rule: Rust builds start only with at least 4 GiB free on `/`.
+const minimumFreeKibibytes = integerFromEnvironment("HSM_RUST_COMPLEXITY_MIN_FREE_KIB", 4 * 1024 * 1024);
+// Repository rule: one Rust build at a time. Every rustc job, including one
+// behind sccache or clippy-driver, shows `rustc --crate-name` in its command.
+const busyBuildPattern = new RegExp(process.env.HSM_RUST_COMPLEXITY_BUSY_PATTERN || String.raw`rustc\s+--crate-name`, "u");
+const stopGraceMilliseconds = 5_000;
 const excludedPrefixes = [".claude/", "external/", "target/", "third_party/", "tools/"];
+
+function integerFromEnvironment(name, fallback) {
+  const value = process.env[name];
+  return value && /^\d+$/u.test(value) ? Number(value) : fallback;
+}
 
 function stagedPaths() {
   const result = spawnSync(
@@ -163,6 +178,140 @@ if (!existsSync(cargoWrapper)) {
   process.exit(0);
 }
 
+// A worktree's own target/ is cold, so Clippy there rebuilds every dependency.
+// Share the main checkout's target unless the caller chose one.
+function cargoTargetDirectory() {
+  if (process.env.HSM_CARGO_TARGET_DIR) return process.env.HSM_CARGO_TARGET_DIR;
+  const result = spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+    cwd: repositoryRoot,
+    encoding: "utf8",
+  });
+  const commonDirectory = result.status === 0 ? result.stdout.trim() : "";
+  const mainCheckout = commonDirectory.endsWith(`${sep}.git`) ? dirname(commonDirectory) : repositoryRoot;
+  return resolve(mainCheckout, "target");
+}
+
+function nearestExistingDirectory(path) {
+  let directory = path;
+  while (!existsSync(directory) && dirname(directory) !== directory) directory = dirname(directory);
+  return directory;
+}
+
+function freeKibibytes(targetDirectory) {
+  const result = spawnSync("df", ["-Pk", "/", nearestExistingDirectory(targetDirectory)], { encoding: "utf8" });
+  if (result.status !== 0) return null;
+  const available = result.stdout.trim().split("\n").slice(1).map((line) => Number(line.trim().split(/\s+/u)[3]));
+  return available.length > 0 && available.every(Number.isFinite) ? Math.min(...available) : null;
+}
+
+function runningRustBuild() {
+  const result = spawnSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" });
+  if (result.status !== 0) return "process list unavailable";
+  return result.stdout.split("\n").find((line) => busyBuildPattern.test(line))?.trim() ?? null;
+}
+
+function buildGateRefusal(targetDirectory) {
+  const busy = runningRustBuild();
+  if (busy) return `another Rust build is running (${busy.slice(0, 160)})`;
+  const free = freeKibibytes(targetDirectory);
+  if (free === null) return "free disk space could not be measured";
+  if (free < minimumFreeKibibytes) {
+    return `${(free / 1024 / 1024).toFixed(1)} GiB free is below the ${(minimumFreeKibibytes / 1024 / 1024).toFixed(1)} GiB build floor`;
+  }
+  return null;
+}
+
+function processGroupAlive(groupId) {
+  try {
+    process.kill(-groupId, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+
+function signalProcessGroup(groupId, signal) {
+  try {
+    process.kill(-groupId, signal);
+  } catch {
+    // The group is already gone.
+  }
+}
+
+// `cargo clippy` execs cargo-clippy, which starts `cargo check` as a child, and
+// that starts rustc. Signalling only the spawned pid orphans the rest, so the
+// scan runs in its own process group and every stop path ends the whole group.
+async function stopProcessGroup(groupId) {
+  for (const [signal, waitMilliseconds] of [["SIGTERM", stopGraceMilliseconds], ["SIGKILL", stopGraceMilliseconds]]) {
+    signalProcessGroup(groupId, signal);
+    const deadline = Date.now() + waitMilliseconds;
+    while (Date.now() < deadline) {
+      if (!processGroupAlive(groupId)) return true;
+      await sleep(100);
+    }
+  }
+  return !processGroupAlive(groupId);
+}
+
+// The scan's group is not the terminal's foreground group, so Ctrl-C reaches
+// only this hook; it forwards the stop to the running scan.
+let interruptedBy = null;
+let stopActiveScan = null;
+
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.once(signal, () => {
+    interruptedBy = signal;
+    if (stopActiveScan) stopActiveScan(`the hook received ${signal}`);
+    else process.exit(128 + constants.signals[signal]);
+  });
+}
+
+async function runScope(cargoArguments, budgetMilliseconds, targetDirectory) {
+  const child = spawn(cargoWrapper, cargoArguments, {
+    cwd: repositoryRoot,
+    detached: true,
+    env: { ...process.env, HSM_CARGO_TARGET_DIR: targetDirectory },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stdout.on("data", (chunk) => process.stdout.write(chunk));
+  child.stderr.on("data", (chunk) => process.stderr.write(chunk));
+
+  const exited = new Promise((resolveExit) => {
+    child.once("error", (error) => resolveExit({ error }));
+    child.once("exit", (status, signal) => resolveExit({ status, signal }));
+  });
+  if (child.pid === undefined) return { ...(await exited), stopped: null };
+
+  let stopped = null;
+  let requestStop;
+  const stopRequested = new Promise((resolveStop) => {
+    requestStop = (reason) => {
+      stopped ??= reason;
+      resolveStop();
+    };
+  });
+  stopActiveScan = requestStop;
+  const timer = setTimeout(() => requestStop("the advisory time budget expired"), budgetMilliseconds);
+  const watchdog = setInterval(() => {
+    const free = freeKibibytes(targetDirectory);
+    if (free !== null && free < minimumFreeKibibytes) requestStop("free disk space fell below the build floor");
+  }, 2_000);
+
+  const finished = await Promise.race([exited, stopRequested]);
+  clearTimeout(timer);
+  clearInterval(watchdog);
+
+  // Cargo waits for its jobs before a normal exit, and the group may hold a
+  // daemon such as an sccache server that other builds share, so it is
+  // cleared only after a stop or when the wrapper itself died by a signal.
+  const cleared = stopped || finished?.signal ? await stopProcessGroup(child.pid) : true;
+  stopActiveScan = null;
+  return { ...(await exited), groupId: child.pid, stopped, cleared };
+}
+
+const targetDirectory = cargoTargetDirectory();
+if (!dryRun) console.warn(`[rust complexity signal] Cargo target: ${targetDirectory}`);
+
 const deadline = Date.now() + totalBudgetMilliseconds;
 for (const scope of scopes.values()) {
   const manifest = relative(repositoryRoot, scope.manifest);
@@ -189,23 +338,28 @@ for (const scope of scopes.values()) {
 
   const remainingBudget = deadline - Date.now();
   if (remainingBudget <= 0) {
-    console.warn("[rust complexity signal] The 30-second advisory budget is exhausted; remaining scopes were skipped and the commit remains unblocked.");
+    console.warn("[rust complexity signal] The advisory time budget is exhausted; remaining scopes were skipped and the commit remains unblocked.");
     break;
   }
 
-  const result = spawnSync(cargoWrapper, cargoArguments, {
-    cwd: repositoryRoot,
-    encoding: "utf8",
-    timeout: remainingBudget,
-  });
+  const refusal = buildGateRefusal(targetDirectory);
+  if (refusal) {
+    console.warn(`[rust complexity signal] Skipped: ${refusal}. The commit remains unblocked.`);
+    break;
+  }
 
-  if (result.stdout.trim()) process.stdout.write(result.stdout);
-  if (result.stderr.trim()) process.stderr.write(result.stderr);
-
+  const result = await runScope(cargoArguments, remainingBudget, targetDirectory);
+  if (result.cleared === false) {
+    console.warn(`[rust complexity signal] Could not stop Cargo process group ${result.groupId}; check \`ps -eo pid,ppid,command | grep cargo\`.`);
+  }
+  if (interruptedBy) process.exit(128 + constants.signals[interruptedBy]);
+  if (result.stopped) {
+    console.warn(`[rust complexity signal] Stopped Clippy because ${result.stopped}; the commit remains unblocked.`);
+    break;
+  }
   if (result.error || result.status !== 0) {
-    const detail = result.error?.message ?? `Clippy exited ${result.status ?? "without a status"}`;
+    const detail = result.error?.message ?? `Clippy exited ${result.status ?? `on ${result.signal}`}`;
     console.warn(`[rust complexity signal] Advisory scan could not complete (${detail}); commit remains unblocked.`);
-    if (result.error?.code === "ETIMEDOUT") break;
   }
 }
 
