@@ -1,6 +1,6 @@
 ---
 name: flywheel-review
-description: Produce a real status update on br/bv flywheel work — where the project stands, what the last few beads actually did, and where it is heading. Use when asked for a status update, situation report, standup, orientation, or "catch me up"; what landed or shipped recently; what the recent beads did; where the project is at or where it is going; or to re-orient on a beads-tracked codebase after time away. Reads the beads ledger and the code, mutates nothing.
+description: Produce a real status update on br/bv flywheel work — where the project stands, what the last few beads actually did, and where it is heading. Use when asked for a status update, situation report, standup, orientation, or "catch me up"; what landed or shipped recently; what the recent beads did; where the project is at or where it is going; or to re-orient on a beads-tracked codebase after time away. Also runs a reality check on one epic: "reality check <epic>", "will closing these beads finish the epic", "are we actually converging", "is the swarm drifting". Reads the beads ledger and the code, mutates nothing.
 ---
 
 # Flywheel review
@@ -84,6 +84,60 @@ the most valuable thing in the report.
 
 For "what should I claim next" rather than "where are we", use the
 `br-coordinate` skill instead; this one never touches claims.
+
+## Reality check — one epic
+
+Asks one question: **if every open child of this epic closes as written, is
+the epic's goal met?** A busy ledger can close beads all week and still miss
+the goal, because nobody owns the criterion that fell between two beads. This
+check catches that drift. It is the flywheel guide's "reality check" prompt,
+grounded in the ledger. Run it before a swarm starts on an epic, when work looks
+busy but the goal isn't closing, and before closing the epic.
+
+```bash
+python3 .claude/skills/flywheel-review/flywheel.py --epic <epic-id>
+```
+
+The output contains:
+- the epic's goal;
+- its acceptance criteria, numbered `C1..Cn` (taken from the field, or from an
+  `## Acceptance Criteria` section in the description);
+- linked plan files;
+- every descendant, open and closed, with its own acceptance criteria and its
+  latest note.
+
+`--json` emits the same bundle.
+
+The script does not judge coverage. You do, in four steps:
+
+1. **Map each criterion to children.** For each `Cn`, name the open or closed
+   children whose acceptance criteria would make it true. A criterion covered
+   only by a closed child counts only if that child's closing note shows the
+   evidence. A criterion that names a verification step (a test, a gate, a
+   record), and that no child's acceptance criteria require, is uncovered.
+2. **Map each open child back.** List any open child that no criterion needs.
+   These are scope-creep candidates, not errors. They may be legitimate
+   preconditions; say which.
+3. **Read the plan, when one is linked.** For a plan with stable item ids, run
+   `node scripts/beads-verification-gates.mjs transfer <epic> --plan <path> --report-only`
+   (add `--item-pattern` when the plan names items by id). Its uncovered items
+   are evidence for step 1.
+4. **Write the verdict** in this shape:
+
+```text
+Reality check: <epic-id> — <closes the gap | does not close the gap>
+Uncovered criteria:  Cn <why>, ...            (or: none)
+Scope-creep candidates: <child> <why>, ...    (or: none)
+Missing work, as proposed beads:
+  - <title> — covers Cn — <one-line acceptance>
+```
+
+**Read-only.** Proposed beads stay proposals in your answer. Create one only
+after the operator approves it, through `node scripts/br-governed.mjs create`.
+Do not comment on the epic to record the check; a comment resets `updated_at`
+and hides staleness (see `br-coordinate`). If the epic has no acceptance
+criteria, the verdict is "cannot be checked". Say so, and propose criteria
+rather than guessing.
 
 ## Gotchas
 
