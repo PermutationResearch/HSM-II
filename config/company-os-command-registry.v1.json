@@ -8,7 +8,7 @@
       "company_os",
       "companyos"
     ],
-    "expected_count": 230
+    "expected_count": 231
   },
   "verification_profiles": [
     {
@@ -4046,6 +4046,49 @@
       "id": "script:scripts/company-os-provider-broker.test.sh",
       "version": "1.0.0",
       "path": "scripts/company-os-provider-broker.test.sh",
+      "capability": "integrations-adapters",
+      "classification": "contract-verifier-test",
+      "owner": "hsm-agent-tools",
+      "inputs": [
+        "declared test fixtures and environment"
+      ],
+      "outputs": [
+        "exit status and diagnostic output"
+      ],
+      "side_effects": [
+        "none"
+      ],
+      "authority": "not-applicable",
+      "approval_class": "not-applicable",
+      "timeout": {
+        "mode": "fixed",
+        "seconds": 120
+      },
+      "retry_policy": {
+        "strategy": "not-applicable",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "inherent",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "contract",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "test-only",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-provider-history.test.sh",
+      "version": "1.0.0",
+      "path": "scripts/company-os-provider-history.test.sh",
       "capability": "integrations-adapters",
       "classification": "contract-verifier-test",
       "owner": "hsm-agent-tools",

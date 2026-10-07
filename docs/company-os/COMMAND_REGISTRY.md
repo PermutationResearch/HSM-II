@@ -19,7 +19,7 @@ Registry v1 recursively discovers files under `scripts/` whose **basename** begi
 - `company_os`
 - `companyos`
 
-The registry currently checks in all 230 matching files (`inventory.expected_count` in `config/company-os-command-registry.v1.json`). It intentionally does not guess semantic relatedness from arbitrary path substrings. A new file matching the rule must be registered in the same change.
+The registry currently checks in all 231 matching files (`inventory.expected_count` in `config/company-os-command-registry.v1.json`). It intentionally does not guess semantic relatedness from arbitrary path substrings. A new file matching the rule must be registered in the same change.
 
 The current classification is:
 
@@ -29,7 +29,7 @@ The current classification is:
 | Compatibility wrapper | 10 |
 | Reusable library | 9 |
 | Side-effect adapter | 14 |
-| Contract/verifier test | 96 |
+| Contract/verifier test | 97 |
 | Integration/e2e test | 24 |
 | One-off migration tool | 2 |
 
@@ -43,7 +43,7 @@ Every entry belongs to exactly one capability:
 | Governance/admission | 36 |
 | Ledger/evidence/receipts | 34 |
 | Evaluation/meta-harness | 45 |
-| Integrations/adapters | 24 |
+| Integrations/adapters | 25 |
 | Distribution/operations | 46 |
 
 ## Required command contract
