@@ -19,6 +19,7 @@ members = [
     "crates/company-os-run-capability",
     "crates/company-os-remote-exec",
     "crates/company-os-decision-engine",
+    "crates/company-os-world",
     "crates/companyos-device",
     "crates/companyos-ida-broker",
     "external_integrations/hermes/hermes-bridge",

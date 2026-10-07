@@ -1015,6 +1015,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "company-os-world"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "company_os_native"
 version = "0.1.0"
 dependencies = [
