@@ -7479,3 +7479,7 @@ async fn run_news_digest(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "http_companies_companion_tests.rs"]
+mod companion_history_receipt_tests;
