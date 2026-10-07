@@ -91,8 +91,10 @@ const principalToken = (
 ).trim();
 if (!principalToken) usage("--apply needs a principal token: --tenant-env, --token-file, or HSM_CRM_CAPTURE_TOKEN");
 const defaultBearerFile = join(homedir(), ".hsmii", "company-os-api.bearer");
-const bearerFile = values["api-bearer-file"] ?? (existsSync(defaultBearerFile) ? defaultBearerFile : null);
-const apiBearer = (process.env.HSM_COMPANY_API_BEARER_TOKEN ?? (bearerFile ? readFileSync(bearerFile, "utf8") : "")).trim();
+// An explicit --api-bearer-file wins; an exported but empty variable does not mask the default file.
+const envBearer = process.env.HSM_COMPANY_API_BEARER_TOKEN?.trim() || null;
+const bearerFile = values["api-bearer-file"] ?? (envBearer || !existsSync(defaultBearerFile) ? null : defaultBearerFile);
+const apiBearer = (bearerFile ? readFileSync(bearerFile, "utf8") : (envBearer ?? "")).trim();
 
 // Never print a credential: report only what is wrong with its shape.
 const principalProblem = credentialProblem(principalToken);
