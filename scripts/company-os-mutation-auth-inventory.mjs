@@ -1527,6 +1527,9 @@ const guardBypassed = (path) =>
   // principal there), so they never open a guard transaction to hold.
   || path.startsWith('/api/company/human-access/')
   || path.includes('/human-access/')
+  // Customer personal-agent routes authenticate inside their own handler transaction: an
+  // owner/admin principal for `/admin/*`, the OAuth secrets themselves for `/oauth/*`.
+  || (path.startsWith('/api/company/companies/') && path.includes('/customer-agent/'))
   || path.startsWith('/api/company/webhooks/triggers/')
   || (path.includes('/runtime/daemons/')
       && (path.endsWith('/heartbeat') || path.endsWith('/deregister')))
@@ -1548,6 +1551,7 @@ const EXPECTED_BYPASS_LITERALS = [
   '/api/company/task-handoffs/actions/verify', '/api/company/telemetry/v1/ingest',
   '/api/company/cli-auth/',
   '/api/company/human-access/', '/human-access/',
+  '/api/company/companies/', '/customer-agent/',
   '/api/company/webhooks/triggers/',
   '/runtime/daemons/', '/heartbeat', '/deregister', '/runtime/daemons/register',
   '/beads/outbox/', '/begin', '/observe', '/reconcile',

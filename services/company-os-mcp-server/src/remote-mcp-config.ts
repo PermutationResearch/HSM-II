@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 
 import { resolveConfig, type Env } from "./client.js";
+import type { CustomerAgentMcpConfig } from "./customer-agent-mcp.js";
 import { COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES } from "./tool-definitions.js";
 import { parseCompanyOsMcpToolScope } from "./tool-scope.js";
 
@@ -58,6 +59,8 @@ export type CompanyOsRemoteMcpConfig = {
   allowMutations: boolean;
   allowedHosts: string[];
   allowedOrigins: string[];
+  /** Customer personal-agent endpoint; absent unless its issuer is configured. */
+  customerAgent?: CustomerAgentMcpConfig;
 };
 
 function firstEnv(env: Env, keys: string[]): string | undefined {
@@ -102,6 +105,53 @@ function isTruthy(raw: string | undefined): boolean {
 
 function normalizeCompanyId(value: string): string {
   return value.trim().toLowerCase();
+}
+
+/**
+ * The customer personal-agent endpoint is opt-in: it exists only when the
+ * company's Console OAuth issuer and this server's public URL are configured,
+ * and the issuer must name the same company this bridge is bound to.
+ */
+function resolveCustomerAgentConfig(
+  env: Env,
+  companyId: string,
+  path: string,
+): CustomerAgentMcpConfig | undefined {
+  const issuerRaw = firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_CUSTOMER_AGENT_ISSUER"]);
+  if (!issuerRaw) return undefined;
+  const publicUrl = requiredEnv(
+    firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL"]),
+    "HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL (required with HSM_COMPANY_OS_REMOTE_MCP_CUSTOMER_AGENT_ISSUER)",
+  );
+  const secureUrl = (raw: string, label: string): URL => {
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      throw new Error(`${label} must be an absolute URL`);
+    }
+    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname);
+    if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) {
+      throw new Error(`${label} must use https (http only for loopback)`);
+    }
+    if (parsed.search || parsed.hash || parsed.username || parsed.password) {
+      throw new Error(`${label} must not carry a query, fragment, or credentials`);
+    }
+    return parsed;
+  };
+  const issuer = secureUrl(issuerRaw, "HSM_COMPANY_OS_REMOTE_MCP_CUSTOMER_AGENT_ISSUER");
+  const expectedIssuerPath = `/oauth/${normalizeCompanyId(companyId)}`;
+  if (issuer.pathname.replace(/\/+$/, "").toLowerCase() !== expectedIssuerPath) {
+    throw new Error(
+      `HSM_COMPANY_OS_REMOTE_MCP_CUSTOMER_AGENT_ISSUER must be the Console issuer for this company (…${expectedIssuerPath})`,
+    );
+  }
+  const customerPath = `${path.replace(/\/+$/, "")}/customer`;
+  return {
+    issuer: issuer.toString().replace(/\/+$/, ""),
+    resource: new URL(customerPath, secureUrl(publicUrl, "HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL")).toString(),
+    path: customerPath,
+  };
 }
 
 export function resolveCompanyOsRemoteMcpConfig(env: Env = process.env): CompanyOsRemoteMcpConfig {
@@ -208,6 +258,7 @@ export function resolveCompanyOsRemoteMcpConfig(env: Env = process.env): Company
     allowMutations,
     allowedHosts,
     allowedOrigins,
+    customerAgent: resolveCustomerAgentConfig(env, companyId, path),
   };
 }
 

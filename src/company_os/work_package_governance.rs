@@ -110,7 +110,7 @@ const REDACT_KEY_NEEDLES: [&str; 23] = [
     "database_password",
 ];
 
-const REDACT_VALUE_PREFIXES: [&str; 15] = [
+const REDACT_VALUE_PREFIXES: [&str; 19] = [
     "sk-",
     "sk_live_",
     "sk_test_",
@@ -123,6 +123,11 @@ const REDACT_VALUE_PREFIXES: [&str; 15] = [
     "xoxp-",
     "AKIA",
     "hsmp_",
+    // Customer personal-agent access, refresh, invite, and authorization codes.
+    "hsmca_",
+    "hsmcr_",
+    "hsmci_",
+    "hsmcc_",
     "eyJ",
     "ya29.",
     "AIza",
