@@ -1114,7 +1114,7 @@ impl Tool for CompanyToolDiscoverTool {
     }
 
     fn description(&self) -> &str {
-        "Search unified company tool catalog by intent. Calls POST /api/company/companies/{company_id}/tools/discover."
+        "Find company tools for a task or intent phrase (for example, find a work email). Returns ranked capability matches with input schemas and declared cost metadata. Calls POST /api/company/companies/{company_id}/tools/discover."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -1122,7 +1122,7 @@ impl Tool for CompanyToolDiscoverTool {
             "type":"object",
             "properties":{
                 "company_id":{"type":"string","description":"Company UUID (or set HSM_COMPANY_ID)."},
-                "query":{"type":"string","description":"Intent query to match tool capabilities."},
+                "query":{"type":"string","description":"Natural-language task or intent to match tool names, descriptions, capabilities, and input fields."},
                 "limit":{"type":"integer","description":"Max matches (default 8)."}
             },
             "required":["query"]

@@ -1,21 +1,21 @@
 //! Durable, company-scoped semantic Surface publication and readback.
 
 use axum::{
-    Json, Router,
     extract::{DefaultBodyLimit, Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::sse::{Event as SseEvent, KeepAlive, Sse},
     routing::get,
+    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use hsm_api_contract::surface::{
-    MAX_SURFACE_REQUEST_BYTES, SurfaceDocument, SurfaceDraft, SurfaceInteraction,
-    SurfaceInteractionType, SurfaceLifecycle, SurfaceProvenance, SurfaceProvenanceKind,
+    SurfaceDocument, SurfaceDraft, SurfaceInteraction, SurfaceInteractionType, SurfaceLifecycle,
+    SurfaceProvenance, SurfaceProvenanceKind, MAX_SURFACE_REQUEST_BYTES,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, PgPool, Postgres, Transaction, types::Json as SqlxJson};
+use sqlx::{types::Json as SqlxJson, FromRow, PgPool, Postgres, Transaction};
 use std::{convert::Infallible, time::Duration};
 use uuid::Uuid;
 

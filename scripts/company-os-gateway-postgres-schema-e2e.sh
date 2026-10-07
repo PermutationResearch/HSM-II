@@ -63,3 +63,6 @@ done
 
 "$PG_BIN/psql" "$COMPANY_OS_SUPERUSER_URL" -X -q \
   -f "$ROOT/tests/fixtures/company_os_browser_artifact_e2e.sql"
+
+"$PG_BIN/psql" "$COMPANY_OS_SUPERUSER_URL" -X -q \
+  -f "$ROOT/tests/fixtures/company_os_surface_runtime_live_e2e.sql"

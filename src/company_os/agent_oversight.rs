@@ -43,6 +43,86 @@ pub(crate) const REASON_DECIDER_NOT_HUMAN: &str = "approval_decider_not_human";
 /// Approval request payload key a producer sets to reserve the decision.
 pub(crate) const REQUIRED_AUTHORITY_KEY: &str = "required_authority";
 
+/// Required authority value: an active human owner or admin.
+pub(crate) const OWNER_OR_ADMIN_AUTHORITY: &str = "owner_or_admin";
+
+/// Whether a stored `required_authority` value is one this server enforces.
+pub(crate) fn is_known_required_authority(value: &str) -> bool {
+    value.eq_ignore_ascii_case("owner") || value.eq_ignore_ascii_case(OWNER_OR_ADMIN_AUTHORITY)
+}
+
+/// Authority required to decide an approval for a server-derived effect class.
+///
+/// Consequential classes already require a human gate in the tool and
+/// extension contracts; deciding them takes an owner or admin. Lower-impact
+/// local/database edits may be approved by any active human member when
+/// another policy asks for review. A class this server does not recognize
+/// fails closed to owner-only.
+pub(crate) fn required_authority_for_effect_class(effect_class: &str) -> Option<&'static str> {
+    match effect_class.trim().to_ascii_lowercase().as_str() {
+        "pure" | "read_only" | "network_request" | "local_artifact" | "database_mutation"
+        | "workspace_mutation" | "file_modification" => None,
+        "external_mutation"
+        | "financial_effect"
+        | "communication_effect"
+        | "identity_or_permission_change"
+        | "destructive_effect"
+        | "code_execution"
+        | "notification"
+        | "unclassified_mutation" => Some(OWNER_OR_ADMIN_AUTHORITY),
+        _ => Some("owner"),
+    }
+}
+
+#[cfg(test)]
+mod effect_authority_tests {
+    use super::{required_authority_for_effect_class, OWNER_OR_ADMIN_AUTHORITY};
+
+    #[test]
+    fn consequential_effect_classes_need_an_owner_or_admin() {
+        for effect in [
+            "external_mutation",
+            "financial_effect",
+            "communication_effect",
+            "identity_or_permission_change",
+            "destructive_effect",
+            "code_execution",
+            "notification",
+            "unclassified_mutation",
+        ] {
+            assert_eq!(
+                required_authority_for_effect_class(effect),
+                Some(OWNER_OR_ADMIN_AUTHORITY),
+                "{effect}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_effect_classes_fail_closed_to_owner() {
+        assert_eq!(
+            required_authority_for_effect_class("future_unknown_effect"),
+            Some("owner")
+        );
+        assert_eq!(required_authority_for_effect_class(""), Some("owner"));
+    }
+
+    #[test]
+    fn bounded_local_effects_do_not_gain_reserved_authority() {
+        for effect in [
+            "pure",
+            "read_only",
+            "network_request",
+            "local_artifact",
+            "database_mutation",
+            "workspace_mutation",
+            "file_modification",
+        ] {
+            assert_eq!(required_authority_for_effect_class(effect), None);
+        }
+    }
+}
+
 const REASON_MAX_CHARS: usize = 2_000;
 
 /// Why a model-driven principal is suspended.
@@ -256,6 +336,33 @@ pub(crate) async fn is_active_human_owner_tx(
 }
 
 /// 403 for a member-reserved action taken without owner authority.
+/// Refusal for an owner/admin-reserved decision taken by another role.
+pub(crate) fn owner_or_admin_required(action: &str) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "error": format!("an owner or admin must take this action: {action}"),
+            "code": "approval_owner_or_admin_required",
+            "reason_code": "approval_owner_or_admin_required",
+        })),
+    )
+}
+
+/// Apply [`required_authority_for_effect_class`] to a human decider's role.
+pub(crate) fn effect_authority_refusal(
+    effect_class: &str,
+    role: &str,
+    action: &str,
+) -> Option<(StatusCode, Json<Value>)> {
+    match required_authority_for_effect_class(effect_class) {
+        None => None,
+        Some(OWNER_OR_ADMIN_AUTHORITY) => {
+            (!role_is_owner_or_admin(role)).then(|| owner_or_admin_required(action))
+        }
+        Some(_) => (!is_owner(role)).then(|| owner_required(action)),
+    }
+}
+
 pub(crate) fn owner_required(reserved_action: &str) -> (StatusCode, Json<Value>) {
     (
         StatusCode::FORBIDDEN,
@@ -268,46 +375,27 @@ pub(crate) fn owner_required(reserved_action: &str) -> (StatusCode, Json<Value>)
     )
 }
 
-/// True for a refusal produced by [`require_declared_approval_authority_tx`],
-/// which the decide handlers receipt after rolling back.
+/// True for a reserved-authority refusal that decision handlers should receipt
+/// after rolling back the attempted mutation.
 pub(crate) fn is_reserved_authority_refusal(refusal: &(StatusCode, Json<Value>)) -> bool {
+    // Decision handlers build refusals two ways: `{"code": ..}` and
+    // `{"error": <code>, "message": ..}`.
+    let body = &refusal.1 .0;
+    let code = body
+        .get("code")
+        .and_then(Value::as_str)
+        .or_else(|| body.get("error").and_then(Value::as_str));
     matches!(
-        refusal.1 .0.get("code").and_then(Value::as_str),
-        Some(REASON_OWNER_REQUIRED | REASON_DECIDER_NOT_HUMAN | "approval_authority_unknown")
+        code,
+        Some(
+            REASON_OWNER_REQUIRED
+                | REASON_DECIDER_NOT_HUMAN
+                | "approval_human_membership_required"
+                | "approval_authority_unknown"
+                | "approval_owner_or_admin_required"
+                | "approval_effect_authority_mismatch"
+        )
     )
-}
-
-/// Enforce an approval request's declared decision authority. Absent means
-/// the approval's ordinary rules apply; an unknown declaration refuses.
-pub(crate) async fn require_declared_approval_authority_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    company_id: Uuid,
-    actor: &str,
-    request_payload: &Value,
-) -> Result<(), (StatusCode, Json<Value>)> {
-    let Some(declared) = request_payload.get(REQUIRED_AUTHORITY_KEY) else {
-        return Ok(());
-    };
-    match declared.as_str().map(str::trim) {
-        Some(authority) if authority.eq_ignore_ascii_case("owner") => {
-            let owner = is_active_human_owner_tx(tx, company_id, actor)
-                .await
-                .map_err(|error| db_err("approval authority", error))?;
-            if owner {
-                Ok(())
-            } else {
-                Err(owner_required("deciding this approval"))
-            }
-        }
-        _ => Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({
-                "error": "approval declares an unknown required authority",
-                "code": "approval_authority_unknown",
-                "reason_code": "approval_authority_unknown",
-            })),
-        )),
-    }
 }
 
 /// A member-reserved change to an agent row.
@@ -342,6 +430,11 @@ pub(crate) struct AgentStanding<'a> {
 
 fn is_privileged(role: &str) -> bool {
     matches!(role.trim().to_ascii_lowercase().as_str(), "owner" | "admin")
+}
+
+/// Whether a human membership role carries owner/admin authority.
+pub(crate) fn role_is_owner_or_admin(role: &str) -> bool {
+    is_privileged(role)
 }
 
 fn is_owner(role: &str) -> bool {

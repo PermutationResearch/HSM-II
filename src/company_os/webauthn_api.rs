@@ -191,15 +191,30 @@ async fn require_owner_or_admin(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     actor: &str,
+    governance: &Value,
 ) -> Result<(), (StatusCode, Json<Value>)> {
-    let allowed: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
+    // Enrollment is admitted by a signing-key delegation, which only operator
+    // principals can hold; a device-authorized human membership is accepted
+    // too. Either way the role must be owner/admin and never model-backed.
+    let allowed = match super::tool_call_approvals::active_human_decider_authority_tx(
+        tx,
+        company_id,
+        actor,
+        governance,
     )
-    .bind(company_id)
-    .bind(actor)
-    .fetch_one(&mut **tx)
     .await
-    .map_err(|error| db_err("webauthn owner/admin guard", error))?;
+    .map_err(|error| db_err("webauthn owner/admin guard", error))?
+    {
+        Some(authority) => super::agent_oversight::role_is_owner_or_admin(&authority.role),
+        None => sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
+        )
+        .bind(company_id)
+        .bind(actor)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|error| db_err("webauthn owner/admin guard", error))?,
+    };
     if !allowed {
         return Err((
             StatusCode::FORBIDDEN,
@@ -650,7 +665,7 @@ async fn registration_start(
     super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_SIGNING_KEYS).await?;
     let (actor, governance) =
         require_governed_principal_tx(&mut tx, company_id, &headers, SCOPE_SIGNING_KEYS).await?;
-    if let Err(refusal) = require_owner_or_admin(&mut tx, company_id, &actor).await {
+    if let Err(refusal) = require_owner_or_admin(&mut tx, company_id, &actor, &governance).await {
         return Err(
             record_registration_authority_refusal(&st, tx, company_id, &actor, refusal).await,
         );
@@ -735,7 +750,7 @@ async fn registration_finish(
     super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_SIGNING_KEYS).await?;
     let (actor, governance) =
         require_governed_principal_tx(&mut tx, company_id, &headers, SCOPE_SIGNING_KEYS).await?;
-    if let Err(refusal) = require_owner_or_admin(&mut tx, company_id, &actor).await {
+    if let Err(refusal) = require_owner_or_admin(&mut tx, company_id, &actor, &governance).await {
         return Err(
             record_registration_authority_refusal(&st, tx, company_id, &actor, refusal).await,
         );
@@ -918,27 +933,90 @@ async fn extension_effect_approval_finish(
         .begin()
         .await
         .map_err(|error| db_err("extension effect approval principal", error))?;
-    super::http_api::lock_mutation_authority_tx(&mut actor_tx, company_id, SCOPE_POLICY).await?;
-    let (actor, _governance) =
-        require_governed_principal_tx(&mut actor_tx, company_id, &headers, SCOPE_POLICY).await?;
-    actor_tx
-        .rollback()
-        .await
-        .map_err(|error| db_err("extension effect approval principal rollback", error))?;
-    let (principal_id, task_id, run_id): (Uuid, Option<Uuid>, Option<Uuid>) = sqlx::query_as(
-        "SELECT principal_id,task_id,run_id FROM company_extension_effect_policy_challenges WHERE company_id=$1 AND challenge_id=$2",
+    super::http_api::lock_mutation_authority_tx(
+        &mut actor_tx,
+        company_id,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::require_human_approval_principal_tx(
+        &mut actor_tx,
+        company_id,
+        &headers,
+        "",
+        "operator",
+    )
+    .await?;
+    let Some(human_authority) = super::tool_call_approvals::active_human_decider_authority_tx(
+        &mut actor_tx,
+        company_id,
+        &actor,
+        &governance,
+    )
+    .await
+    .map_err(|error| db_err("extension effect human approver", error))?
+    else {
+        let refusal = super::tool_call_approvals::human_membership_required();
+        actor_tx
+            .rollback()
+            .await
+            .map_err(|error| db_err("extension effect approval refusal rollback", error))?;
+        super::http_worker::record_governance_refusal(
+            &st,
+            company_id,
+            &actor,
+            "extension_effect_approval_refused",
+            "extension_effect_challenge",
+            body.challenge_id.to_string(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
+    };
+    let challenge: Option<(Uuid, Option<Uuid>, Option<Uuid>, String)> = sqlx::query_as(
+        "SELECT principal_id,task_id,run_id,effect FROM company_extension_effect_policy_challenges WHERE company_id=$1 AND challenge_id=$2",
     )
     .bind(company_id)
     .bind(body.challenge_id)
-    .fetch_optional(runtime_pool)
+    .fetch_optional(&mut *actor_tx)
     .await
     .map_err(|error| db_err("extension effect approval challenge", error))?
-    .ok_or_else(|| {
-        (
+    ;
+    let Some((principal_id, task_id, run_id, effect_class)) = challenge else {
+        actor_tx
+            .rollback()
+            .await
+            .map_err(|error| db_err("extension effect missing challenge rollback", error))?;
+        return Err((
             StatusCode::NOT_FOUND,
             Json(json!({"error":"extension effect challenge not found"})),
+        ));
+    };
+    let required_authority =
+        super::agent_oversight::required_authority_for_effect_class(&effect_class);
+    if let Some(refusal) = super::agent_oversight::effect_authority_refusal(
+        &effect_class,
+        &human_authority.role,
+        "approving an extension effect",
+    ) {
+        actor_tx
+            .rollback()
+            .await
+            .map_err(|error| db_err("extension effect authority refusal rollback", error))?;
+        super::http_worker::record_governance_refusal(
+            &st,
+            company_id,
+            &actor,
+            "extension_effect_approval_refused",
+            "extension_effect_challenge",
+            body.challenge_id.to_string(),
+            refusal.0,
+            &refusal.1 .0,
         )
-    })?;
+        .await;
+        return Err(refusal);
+    }
     let context = super::extension_trust::CapabilityTokenContext {
         company_id,
         principal_id,
@@ -961,11 +1039,18 @@ async fn extension_effect_approval_finish(
             Json(json!({"error":error.to_string()})),
         )
     })?;
+    actor_tx
+        .rollback()
+        .await
+        .map_err(|error| db_err("extension effect approval principal rollback", error))?;
     Ok(Json(json!({
         "ok": true,
         "schema": "hsm.company_os.extension_effect_approval_result.v1",
         "approval_id": approval_id,
         "challenge_id": body.challenge_id,
+        "effect_class": effect_class,
+        "required_authority": required_authority,
+        "human_identity_id": human_authority.human_identity_id,
         "decision": match body.decision.trim().to_ascii_lowercase().as_str() {
             "approve" | "approved" => "approved",
             _ => "denied",
@@ -1381,12 +1466,16 @@ mod tests {
         .await
         .unwrap();
 
-        // Before any adapter wiring, the admin-titled agent clears the guard
-        // exactly like a human admin would.
+        // An admin job title does not establish a human membership identity.
         let mut tx = pool.begin().await.unwrap();
-        require_owner_or_admin(&mut tx, company_id, "model-admin")
-            .await
-            .expect("an active admin-titled agent must pass before it is wired to a model adapter");
+        let ordinary_agent_refusal =
+            require_owner_or_admin(&mut tx, company_id, "model-admin", &Value::Null)
+                .await
+                .expect_err("an ordinary admin-titled agent is not a human membership");
+        assert_eq!(
+            ordinary_agent_refusal.1 .0["code"],
+            "approval_human_membership_required"
+        );
         tx.rollback().await.unwrap();
 
         sqlx::query(
@@ -1398,7 +1487,7 @@ mod tests {
         .unwrap();
 
         let mut tx = pool.begin().await.unwrap();
-        let error = require_owner_or_admin(&mut tx, company_id, "model-admin")
+        let error = require_owner_or_admin(&mut tx, company_id, "model-admin", &Value::Null)
             .await
             .expect_err("a model-backed admin carries no WebAuthn enrollment authority");
         let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
@@ -1408,7 +1497,7 @@ mod tests {
         assert_eq!(error.0, StatusCode::FORBIDDEN);
         assert_eq!(
             error.1 .0["error"],
-            "active owner/admin principal required for WebAuthn enrollment"
+            "this approval requires an active, device-authorized human membership"
         );
         let reason: String = sqlx::query_scalar(
             "SELECT payload->>'reason' FROM governance_events
@@ -1420,21 +1509,25 @@ mod tests {
         .fetch_one(&pool)
         .await
         .expect("WebAuthn registration refusal receipt");
-        assert_eq!(reason, "owner_admin_authority_required");
+        assert_eq!(reason, "approval_human_membership_required");
 
-        // Positive control: strip the adapter wiring and the identical
-        // admin-titled principal clears the gate again.
-        sqlx::query(
-            "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'",
+        // Positive control: an active, device-authorized human admin passes.
+        let human_admin = super::super::tool_call_approvals::seed_test_human_decision_authority(
+            &pool,
+            company_id,
+            "human-admin",
+            "admin",
         )
-        .bind(company_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
         let mut tx = pool.begin().await.unwrap();
-        require_owner_or_admin(&mut tx, company_id, "model-admin")
-            .await
-            .expect("a human admin without a model adapter clears the WebAuthn enrollment guard");
+        require_owner_or_admin(
+            &mut tx,
+            company_id,
+            &human_admin.actor,
+            &human_admin.governance,
+        )
+        .await
+        .expect("an active human membership clears the WebAuthn enrollment guard");
         tx.rollback().await.unwrap();
     }
 

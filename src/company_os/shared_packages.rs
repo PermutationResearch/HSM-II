@@ -44,6 +44,21 @@ pub(crate) struct SharedWorkflowRef {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct SharedToolRef {
+    pub tool_key: String,
+    pub contract_hash: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credential_provider_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credential_bindings: Vec<super::credential_bindings::CredentialBinding>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct SharedPackageManifest {
     pub schema: String,
     pub package_slug: String,
@@ -51,6 +66,8 @@ pub(crate) struct SharedPackageManifest {
     pub description: String,
     pub version: i32,
     pub skill: SharedSkillRef,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<SharedToolRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow: Option<SharedWorkflowRef>,
 }
@@ -93,6 +110,8 @@ struct PublishBody {
     #[serde(default)]
     description: String,
     skill_slug: String,
+    #[serde(default)]
+    tool_keys: Vec<String>,
     #[serde(default)]
     workflow_definition_id: Option<Uuid>,
     #[serde(default)]
@@ -158,6 +177,157 @@ fn manifest_hash(manifest: &SharedPackageManifest) -> Result<String, serde_json:
         "sha256:{:x}",
         Sha256::digest(serde_json::to_vec(manifest)?)
     ))
+}
+
+fn tool_contract_hash(tool_key: &str, schema: &Value, meta: &Value) -> String {
+    let contract = json!({"tool_key":tool_key,"schema":schema,"meta":meta});
+    format!(
+        "sha256:{:x}",
+        Sha256::digest(serde_json::to_vec(&contract).unwrap_or_default())
+    )
+}
+
+fn tool_credential_contract(
+    meta: &Value,
+) -> Result<
+    (
+        Vec<String>,
+        Vec<super::credential_bindings::CredentialBinding>,
+    ),
+    String,
+> {
+    if meta.get("connection_source").and_then(Value::as_str) == Some("native_oauth") {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let mut bindings =
+        match meta.get("credential_bindings") {
+            None => Vec::new(),
+            Some(value) => serde_json::from_value::<
+                Vec<super::credential_bindings::CredentialBinding>,
+            >(value.clone())
+            .map_err(|_| "tool credential bindings are invalid".to_string())?
+            .into_iter()
+            .map(super::credential_bindings::CredentialBinding::normalized)
+            .collect(),
+        };
+    let mut provider_keys = bindings
+        .iter()
+        .map(|binding| binding.credential_provider_key.clone())
+        .collect::<Vec<_>>();
+    if bindings.is_empty() {
+        let provider_key = meta
+            .get("credential_key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_ascii_lowercase);
+        let auth_scheme = meta
+            .get("auth_scheme")
+            .and_then(Value::as_str)
+            .unwrap_or("none");
+        if let Some(provider_key) = provider_key.filter(|_| auth_scheme != "none") {
+            provider_keys.push(provider_key.clone());
+            let target = match auth_scheme {
+                "bearer" => Some(
+                    super::credential_bindings::CredentialBindingTarget::Header {
+                        name: "Authorization".into(),
+                        prefix: Some("Bearer ".into()),
+                    },
+                ),
+                "api_key_header" => Some(
+                    super::credential_bindings::CredentialBindingTarget::Header {
+                        name: meta
+                            .get("api_key_header")
+                            .and_then(Value::as_str)
+                            .unwrap_or("X-API-Key")
+                            .to_string(),
+                        prefix: None,
+                    },
+                ),
+                "api_key_query" => {
+                    Some(super::credential_bindings::CredentialBindingTarget::Query {
+                        name: meta
+                            .get("api_key_param")
+                            .and_then(Value::as_str)
+                            .unwrap_or("api_key")
+                            .to_string(),
+                    })
+                }
+                _ => None,
+            };
+            if let Some(target) = target {
+                bindings.push(super::credential_bindings::CredentialBinding {
+                    credential_provider_key: provider_key,
+                    target,
+                });
+            }
+        }
+    }
+    super::credential_bindings::validate_bindings(&bindings)?;
+    provider_keys.sort_unstable();
+    provider_keys.dedup();
+    Ok((provider_keys, bindings))
+}
+
+async fn validate_credential_reference_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    provider_key: &str,
+    outbound_url: Option<&str>,
+) -> Result<bool, sqlx::Error> {
+    let origin = outbound_url.and_then(super::openapi_connector::canonical_origin);
+    let exists: bool = if let Some(origin) = origin {
+        sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                 SELECT 1 FROM connector_accounts
+                  WHERE company_id=$1
+                    AND (lower(provider)=$2 OR lower(credential_provider_key)=$2)
+                    AND status='active'
+                    AND config_meta->>'connection_source' IS DISTINCT FROM 'native_oauth'
+                    AND COALESCE(config_meta->'allowed_origins','[]'::jsonb) ? $3
+               )"#,
+        )
+        .bind(company_id)
+        .bind(provider_key)
+        .bind(origin)
+        .fetch_one(&mut **tx)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                 SELECT 1 FROM connector_accounts
+                  WHERE company_id=$1
+                    AND (lower(provider)=$2 OR lower(credential_provider_key)=$2)
+                    AND status='active'
+                    AND config_meta->>'connection_source' IS DISTINCT FROM 'native_oauth'
+               )"#,
+        )
+        .bind(company_id)
+        .bind(provider_key)
+        .fetch_one(&mut **tx)
+        .await?
+    };
+    Ok(exists)
+}
+
+fn tool_cost(meta: &Value) -> Option<Value> {
+    meta.get("cost").filter(|value| !value.is_null()).cloned()
+}
+
+fn tool_capabilities(meta: &Value) -> Vec<String> {
+    let mut capabilities = meta
+        .get("capabilities")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 120)
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    capabilities.sort_unstable();
+    capabilities.dedup();
+    capabilities
 }
 
 fn resolution_error_response(error: SharedPackageResolutionError) -> (StatusCode, Json<Value>) {
@@ -282,6 +452,58 @@ async fn resolve_row_tx(
             "shared_package_manifest_hash_mismatch",
             "shared package manifest hash does not match its immutable catalog row",
         ));
+    }
+
+    let mut seen_tools = std::collections::HashSet::new();
+    for tool_ref in &manifest.tools {
+        if !seen_tools.insert(tool_ref.tool_key.as_str()) {
+            return Err(refused(
+                "shared_package_tool_duplicate",
+                "shared package manifest contains duplicate tool references",
+            ));
+        }
+        let current: Option<(SqlxJson<Value>, SqlxJson<Value>)> = sqlx::query_as(
+            r#"SELECT schema,meta FROM company_tool_catalog
+                WHERE company_id=$1 AND tool_key=$2 AND active=true"#,
+        )
+        .bind(company_id)
+        .bind(&tool_ref.tool_key)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let Some((schema, meta)) = current else {
+            return Err(refused(
+                "shared_package_tool_missing",
+                "a shared package tool is no longer active in this company",
+            ));
+        };
+        if tool_contract_hash(&tool_ref.tool_key, &schema.0, &meta.0) != tool_ref.contract_hash {
+            return Err(refused(
+                "shared_package_tool_drift",
+                "a shared package tool contract changed after publication",
+            ));
+        }
+        let (credential_provider_keys, credential_bindings) = tool_credential_contract(&meta.0)
+            .map_err(|message| refused("shared_package_tool_credentials_invalid", message))?;
+        if credential_provider_keys != tool_ref.credential_provider_keys
+            || credential_bindings != tool_ref.credential_bindings
+            || tool_capabilities(&meta.0) != tool_ref.capabilities
+            || tool_cost(&meta.0) != tool_ref.cost
+        {
+            return Err(refused(
+                "shared_package_tool_drift",
+                "a shared package tool's credential, capability, or cost declaration changed",
+            ));
+        }
+        let outbound_url = meta.0.get("base_url").and_then(Value::as_str);
+        for provider_key in &tool_ref.credential_provider_keys {
+            if !validate_credential_reference_tx(tx, company_id, provider_key, outbound_url).await?
+            {
+                return Err(refused(
+                    "shared_package_credential_missing",
+                    "a shared package vault reference is missing or no longer authorized for its connector",
+                ));
+            }
+        }
     }
 
     let skill: Option<(String, String, String, String, SqlxJson<Value>)> = sqlx::query_as(
@@ -540,6 +762,33 @@ async fn publish_package(
             ),
         ));
     }
+    if body.tool_keys.len() > 32
+        || body.tool_keys.iter().any(|tool_key| {
+            tool_key.trim().is_empty()
+                || tool_key.len() > 256
+                || tool_key.chars().any(char::is_control)
+        })
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"toolKeys must contain at most 32 nonempty tool keys"})),
+        ));
+    }
+    let mut requested_tool_keys = body
+        .tool_keys
+        .iter()
+        .map(|tool_key| tool_key.trim().to_string())
+        .collect::<Vec<_>>();
+    requested_tool_keys.sort_unstable();
+    if requested_tool_keys
+        .windows(2)
+        .any(|pair| pair[0] == pair[1])
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"toolKeys must not contain duplicates"})),
+        ));
+    }
     let Some(pool) = st.company_db.as_ref() else {
         return Err(no_db());
     };
@@ -644,6 +893,57 @@ async fn publish_package(
         None
     };
 
+    let mut tools = Vec::with_capacity(requested_tool_keys.len());
+    for tool_key in &requested_tool_keys {
+        let current: Option<(SqlxJson<Value>, SqlxJson<Value>)> = sqlx::query_as(
+            r#"SELECT schema,meta FROM company_tool_catalog
+                WHERE company_id=$1 AND tool_key=$2 AND active=true"#,
+        )
+        .bind(company_id)
+        .bind(tool_key)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| db_err("publish shared package tool lookup", error))?;
+        let Some((schema, meta)) = current else {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(
+                    json!({"error":format!("tool {tool_key} is not active in this company"),"code":"shared_package_tool_missing"}),
+                ),
+            ));
+        };
+        let (credential_provider_keys, credential_bindings) = tool_credential_contract(&meta.0)
+            .map_err(|message| {
+                (
+                    StatusCode::CONFLICT,
+                    Json(json!({"error":message,"code":"shared_package_tool_credentials_invalid"})),
+                )
+            })?;
+        let outbound_url = meta.0.get("base_url").and_then(Value::as_str);
+        for provider_key in &credential_provider_keys {
+            let exists =
+                validate_credential_reference_tx(&mut tx, company_id, provider_key, outbound_url)
+                    .await
+                    .map_err(|error| db_err("publish shared package credential lookup", error))?;
+            if !exists {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(
+                        json!({"error":format!("vault reference {provider_key} is missing or not authorized for this connector"),"code":"shared_package_credential_missing"}),
+                    ),
+                ));
+            }
+        }
+        tools.push(SharedToolRef {
+            tool_key: tool_key.clone(),
+            contract_hash: tool_contract_hash(tool_key, &schema.0, &meta.0),
+            capabilities: tool_capabilities(&meta.0),
+            cost: tool_cost(&meta.0),
+            credential_provider_keys,
+            credential_bindings,
+        });
+    }
+
     let next_version: i32 = sqlx::query_scalar(
         "SELECT COALESCE(max(version),0)+1 FROM company_shared_package_versions WHERE company_id=$1 AND slug=$2",
     )
@@ -664,6 +964,7 @@ async fn publish_package(
             declared_version: skill_version,
             content_hash: skill_hash,
         },
+        tools,
         workflow,
     };
     let hash = manifest_hash(&manifest).map_err(|error| {
@@ -852,6 +1153,7 @@ mod tests {
                 declared_version: "1.0.0".into(),
                 content_hash: "sha256:".to_owned() + &"a".repeat(64),
             },
+            tools: Vec::new(),
             workflow: None,
         }
     }
@@ -999,6 +1301,7 @@ mod db_tests {
                 declared_version: "1.0.0".into(),
                 content_hash: SKILL_HASH.into(),
             },
+            tools: Vec::new(),
             workflow,
         }
     }

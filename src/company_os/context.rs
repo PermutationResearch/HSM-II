@@ -1,8 +1,8 @@
 //! Unified context resolution — one entry point that composes the already-layered
 //! context pieces under a single budget enforcer.
 //!
-//! Authorization happens upstream (admission resolves the actor); this module
-//! only assembles what an already-authorized actor may see. Budgets
+//! The HTTP entry point authenticates the company agent and checks the relevant
+//! delegation scopes before this module assembles context. Budgets
 //! (`keep_top_k`, `chunk_chars`) are policy, enforced exactly once by
 //! [`context_policy::apply_policy_to_text`]; `resolve` never returns context that
 //! has not passed through it. `max_tokens` is surfaced for the caller, not
@@ -189,15 +189,7 @@ async fn resolve_context(
     // Resolve the authenticated principal and derive the agent role, so the
     // policy budget is bound to the caller's real authority — never a
     // caller-supplied role, which would let a caller inflate its budget.
-    let mut tx = pool.begin().await.map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": error.to_string()})),
-        )
-    })?;
-    sqlx::query("SELECT company_set_tenant_context($1)")
-        .bind(company_id)
-        .execute(&mut *tx)
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| {
             (
@@ -205,10 +197,82 @@ async fn resolve_context(
                 Json(json!({"error": error.to_string()})),
             )
         })?;
-    let (_actor, governance) = super::work_package_governance::resolve_principal_read_only_tx(
-        &mut tx, company_id, &headers, "", "agent",
-    )
-    .await?;
+    let authority: Result<String, (StatusCode, Json<Value>)> = async {
+        let actor =
+            super::http_ops::require_company_read_principal_tx(&mut tx, company_id, &headers)
+                .await?;
+        if params.task_id.is_some() {
+            // A task projection also includes the company's shared-memory index.
+            for scope in [
+                super::work_package_governance::SCOPE_TASKS,
+                super::work_package_governance::SCOPE_MEMORY,
+            ] {
+                super::tool_catalog::require_governed_principal_read_only_tx(
+                    &mut tx, company_id, &headers, scope,
+                )
+                .await?;
+            }
+        } else if params
+            .query
+            .as_deref()
+            .is_some_and(|query| !query.trim().is_empty())
+        {
+            super::tool_catalog::require_governed_principal_read_only_tx(
+                &mut tx,
+                company_id,
+                &headers,
+                super::work_package_governance::SCOPE_MEMORY,
+            )
+            .await?;
+        }
+        let role: String = sqlx::query_scalar(
+            "SELECT role FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active'",
+        )
+        .bind(company_id)
+        .bind(&actor)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": error.to_string()})),
+            )
+        })?
+        .ok_or_else(|| {
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "active company-agent principal required",
+                    "actor": actor,
+                })),
+            )
+        })?;
+        Ok(role)
+    }
+    .await;
+    let role = match authority {
+        Ok(authority) => authority,
+        Err(refusal) => {
+            if refusal.0.is_client_error() {
+                let actor = refusal.1 .0["actor"].as_str().unwrap_or("unknown");
+                if let Err(error) = tx.rollback().await {
+                    tracing::warn!(%company_id, %error, "context authorization refusal rollback failed");
+                }
+                super::http_worker::record_governance_refusal(
+                    &st,
+                    company_id,
+                    actor,
+                    "context_resolution_refused",
+                    "company_context",
+                    company_id.to_string(),
+                    refusal.0,
+                    &refusal.1 .0,
+                )
+                .await;
+            }
+            return Err(refusal);
+        }
+    };
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -216,13 +280,6 @@ async fn resolve_context(
         )
     })?;
 
-    let role = governance
-        .as_ref()
-        .and_then(|g| g.get("identity"))
-        .and_then(|identity| identity.get("role"))
-        .and_then(|role| role.as_str())
-        .unwrap_or("worker")
-        .to_string();
     let phase = params.phase.as_deref().unwrap_or("*");
 
     resolve(
@@ -246,6 +303,11 @@ async fn resolve_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{
+        body::{to_bytes, Body},
+        http::Request,
+    };
+    use tower::ServiceExt;
 
     fn test_policy(keep_top_k: i32, chunk_chars: i32) -> PolicyRow {
         PolicyRow {
@@ -316,5 +378,159 @@ mod tests {
         let (bounded, surviving) = enforce_budget("", Vec::new(), None);
         assert!(bounded.is_empty());
         assert!(surviving.is_empty());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn context_route_requires_live_scoped_agent_authority(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('context-access','Context access') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let other_company: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('context-access-other','Other') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'Scoped task',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let owner_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'context-owner','owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let worker_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'context-worker','analyst','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let token = "hsm_principal_context_access_worker";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) \
+             VALUES($1,'context-worker',$2,'context-owner','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(token))
+        .bind(worker_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let service =
+            router().with_state(ConsoleState::new(std::env::temp_dir(), Some(pool.clone())));
+        let task_path =
+            format!("/api/company/companies/{company_id}/context/resolve?task_id={task_id}");
+        let query_path =
+            format!("/api/company/companies/{company_id}/context/resolve?query=needle");
+        let request = |path: &str, credential: Option<&str>| {
+            let mut builder = Request::builder().uri(path);
+            if let Some(credential) = credential {
+                builder = builder.header(
+                    super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                    credential,
+                );
+            }
+            builder.body(Body::empty()).unwrap()
+        };
+
+        assert_eq!(
+            service
+                .clone()
+                .oneshot(request(&task_path, None))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED,
+            "transport access alone must not disclose task context",
+        );
+        assert_eq!(
+            service
+                .clone()
+                .oneshot(request(&query_path, Some(token)))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN,
+            "a live token without memory delegation must not retrieve memory",
+        );
+        let grant = |scope: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                "INSERT INTO company_delegations(company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id) \
+                 VALUES($1,'context-owner','context-worker',$2,now()+interval '1 hour','company_agent',$3,'company_agent',$4)",
+                )
+                .bind(company_id)
+                .bind(scope)
+                .bind(owner_id)
+                .bind(worker_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+        grant(super::super::work_package_governance::SCOPE_MEMORY).await;
+        assert_eq!(
+            service
+                .clone()
+                .oneshot(request(&task_path, Some(token)))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN,
+            "task projection also requires task delegation",
+        );
+        grant(super::super::work_package_governance::SCOPE_TASKS).await;
+        let allowed = service
+            .clone()
+            .oneshot(request(&task_path, Some(token)))
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(allowed.into_body(), 256 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(
+            body["actor_role"], "analyst",
+            "budget role must come from the authenticated agent"
+        );
+        assert!(body["text"].as_str().unwrap().contains("Scoped task"));
+
+        let cross_company =
+            format!("/api/company/companies/{other_company}/context/resolve?task_id={task_id}");
+        assert_eq!(
+            service
+                .clone()
+                .oneshot(request(&cross_company, Some(token)))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED,
+            "a token for one company must not open another",
+        );
+        sqlx::query("UPDATE company_principal_tokens SET status='revoked' WHERE company_id=$1 AND principal='context-worker'")
+            .bind(company_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            service
+                .oneshot(request(&task_path, Some(token)))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED,
+            "revocation must take effect on the next request",
+        );
     }
 }

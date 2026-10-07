@@ -99,8 +99,14 @@ struct IngestBody {
     spec_url: String,
     /// Human-readable name for this connector (e.g. "GitHub", "Stripe")
     connector_name: String,
-    /// Vault provider key used to look up credentials at execution time
-    credential_key: String,
+    /// Legacy single vault reference. New connectors should declare targets in
+    /// `credential_bindings` instead.
+    #[serde(default)]
+    credential_key: Option<String>,
+    /// Vault references and their request targets. Secret values are never
+    /// accepted in this contract.
+    #[serde(default)]
+    credential_bindings: Vec<super::credential_bindings::CredentialBinding>,
     /// How the credential is injected: bearer | api_key_header | api_key_query | basic | none
     #[serde(default = "default_auth_scheme")]
     auth_scheme: String,
@@ -156,14 +162,33 @@ async fn ingest_openapi_spec(
 
     let spec_url = body.spec_url.trim().to_string();
     let connector_name = body.connector_name.trim().to_string();
-    let credential_key = body.credential_key.trim().to_ascii_lowercase();
+    let credential_key = body
+        .credential_key
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let bindings = body
+        .credential_bindings
+        .into_iter()
+        .map(super::credential_bindings::CredentialBinding::normalized)
+        .collect::<Vec<_>>();
+    let has_bindings = !bindings.is_empty();
+    let auth_scheme = if has_bindings {
+        "bindings".to_string()
+    } else {
+        body.auth_scheme.clone()
+    };
     if spec_url.is_empty()
         || connector_name.is_empty()
-        || (body.auth_scheme != "none" && credential_key.is_empty())
+        || (!has_bindings && auth_scheme != "none" && credential_key.is_empty())
+        || (has_bindings && !credential_key.is_empty())
     {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "spec_url, connector_name, and credential_key are required" })),
+            Json(
+                json!({ "error": "spec_url, connector_name, and either credential_key or credential_bindings are required for authenticated sources" }),
+            ),
         ));
     }
 
@@ -188,8 +213,13 @@ async fn ingest_openapi_spec(
     }
 
     // Validate auth_scheme
-    validate_auth_scheme(&body.auth_scheme)?;
-    if body.auth_scheme == "api_key_header" {
+    if has_bindings {
+        super::credential_bindings::validate_bindings(&bindings)
+            .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({"error":error}))))?;
+    } else {
+        validate_auth_scheme(&auth_scheme)?;
+    }
+    if auth_scheme == "api_key_header" {
         let header = body.api_key_header.as_deref().unwrap_or("X-API-Key");
         let normalized = header.trim().to_ascii_lowercase();
         if normalized.parse::<reqwest::header::HeaderName>().is_err()
@@ -260,7 +290,17 @@ async fn ingest_openapi_spec(
             )
         })?;
     }
-    if body.auth_scheme != "none" {
+    let credential_keys = if has_bindings {
+        bindings
+            .iter()
+            .map(|binding| binding.credential_provider_key.clone())
+            .collect::<Vec<_>>()
+    } else if auth_scheme != "none" {
+        vec![credential_key.clone()]
+    } else {
+        Vec::new()
+    };
+    if !credential_keys.is_empty() {
         if url::Url::parse(&base_url)
             .ok()
             .map(|url| url.scheme().to_string())
@@ -278,31 +318,33 @@ async fn ingest_openapi_spec(
                 Json(json!({"error":"authenticated OpenAPI source requires an absolute base URL"})),
             )
         })?;
-        let authorized_ref: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS(SELECT 1 FROM connector_accounts
+        for provider_key in &credential_keys {
+            let authorized_ref: bool = sqlx::query_scalar(
+                r#"SELECT EXISTS(SELECT 1 FROM connector_accounts
                WHERE company_id=$1 AND status='active'
                  AND config_meta->>'connection_source' IS DISTINCT FROM 'native_oauth'
                  AND (lower(provider)=$2 OR lower(credential_provider_key)=$2)
                  AND COALESCE(config_meta->'allowed_origins','[]'::jsonb) ? $3)"#,
-        )
-        .bind(company_id)
-        .bind(&credential_key)
-        .bind(origin)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":e.to_string()})),
             )
-        })?;
-        if !authorized_ref {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "error":"company credential reference is missing or not authorized for the OpenAPI host"
-                })),
-            ));
+            .bind(company_id)
+            .bind(provider_key)
+            .bind(origin.clone())
+            .fetch_one(pool)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":e.to_string()})),
+                )
+            })?;
+            if !authorized_ref {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error":"company credential reference is missing or not authorized for the OpenAPI host"
+                    })),
+                ));
+            }
         }
     }
 
@@ -314,7 +356,12 @@ async fn ingest_openapi_spec(
         .collect();
     let hard_limit = body.limit.unwrap_or(0);
 
-    let operations = extract_operations(&spec, &filter_tags);
+    let operations = extract_operations(&spec, &filter_tags).map_err(|error| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error":error})),
+        )
+    })?;
     let operations: Vec<_> = if hard_limit > 0 {
         operations.into_iter().take(hard_limit).collect()
     } else {
@@ -359,7 +406,8 @@ async fn ingest_openapi_spec(
     .bind(&spec_url)
     .bind(SqlxJson(json!({
         "credential_key": credential_key,
-        "auth_scheme": body.auth_scheme,
+        "credential_bindings": bindings,
+        "auth_scheme": auth_scheme,
         "api_key_header": body.api_key_header,
         "api_key_param": body.api_key_param,
         "base_url": base_url,
@@ -380,9 +428,41 @@ async fn ingest_openapi_spec(
 
     let mut ingested = 0usize;
     for op in &operations {
+        let operation_bindings = if has_bindings && matches!(op.method.as_str(), "GET" | "DELETE") {
+            bindings
+                .iter()
+                .filter(|binding| {
+                    !matches!(
+                        &binding.target,
+                        super::credential_bindings::CredentialBindingTarget::JsonField { .. }
+                    )
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        } else {
+            bindings.clone()
+        };
+        let operation_auth_scheme = if has_bindings {
+            if operation_bindings.is_empty() {
+                "none".to_string()
+            } else {
+                "bindings".to_string()
+            }
+        } else {
+            auth_scheme.clone()
+        };
+        let input_schema = super::credential_bindings::schema_without_binding_inputs(
+            &op.schema,
+            &operation_bindings,
+        );
+        let tool_identity = credential_keys
+            .first()
+            .map(String::as_str)
+            .filter(|key| !key.is_empty())
+            .unwrap_or(&connector_name);
         let tool_key = sanitize_tool_key(&format!(
             "{}_{}_{}",
-            credential_key,
+            tool_identity,
             op.method.to_ascii_lowercase(),
             op.operation_id
                 .as_deref()
@@ -393,7 +473,8 @@ async fn ingest_openapi_spec(
             "source_kind": "openapi_http",
             "connector_name": connector_name,
             "credential_key": credential_key,
-            "auth_scheme": body.auth_scheme,
+            "credential_bindings": operation_bindings,
+            "auth_scheme": operation_auth_scheme,
             "api_key_header": body.api_key_header,
             "api_key_param": body.api_key_param,
             "base_url": base_url,
@@ -403,6 +484,8 @@ async fn ingest_openapi_spec(
             "content_type": op.content_type,
             "path_params": op.path_params,
             "query_params": op.query_params,
+            "capabilities": op.capabilities,
+            "cost": op.cost,
         });
 
         let result = sqlx::query(
@@ -424,7 +507,7 @@ async fn ingest_openapi_spec(
         .bind(&tool_key)
         .bind(op.display_name.as_deref().unwrap_or(&tool_key))
         .bind(op.description.as_deref())
-        .bind(SqlxJson(op.schema.clone()))
+        .bind(SqlxJson(input_schema))
         .bind(SqlxJson(meta))
         .execute(&mut *tx)
         .await
@@ -639,6 +722,47 @@ pub(super) async fn execute_prepared_governed_http_tool(
         .and_then(|v| v.as_str())
         .unwrap_or("bearer")
         .to_string();
+    let credential_bindings = match meta.get("credential_bindings") {
+        None => Vec::new(),
+        Some(value) => match serde_json::from_value::<
+            Vec<super::credential_bindings::CredentialBinding>,
+        >(value.clone())
+        {
+            Ok(bindings) => bindings
+                .into_iter()
+                .map(super::credential_bindings::CredentialBinding::normalized)
+                .collect::<Vec<_>>(),
+            Err(_) => {
+                super::integration_executor::reject_prepared_openapi_effect(
+                    pool,
+                    prepared,
+                    "credential binding metadata is invalid",
+                )
+                .await?;
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error":"credential binding metadata is invalid"})),
+                ));
+            }
+        },
+    };
+    if let Err(message) = super::credential_bindings::validate_bindings(&credential_bindings) {
+        super::integration_executor::reject_prepared_openapi_effect(pool, prepared, &message)
+            .await?;
+        return Err((StatusCode::BAD_REQUEST, Json(json!({"error":message}))));
+    }
+    if auth_scheme == "bindings" && credential_bindings.is_empty() {
+        super::integration_executor::reject_prepared_openapi_effect(
+            pool,
+            prepared,
+            "credential bindings are missing",
+        )
+        .await?;
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"credential bindings are missing"})),
+        ));
+    }
     let api_key_header = meta
         .get("api_key_header")
         .and_then(|v| v.as_str())
@@ -670,7 +794,7 @@ pub(super) async fn execute_prepared_governed_http_tool(
     // effect. Only the provider request omits the native account selector.
     let ProviderHttpRequest {
         mut url,
-        body: body_obj,
+        body: mut body_obj,
         native_account,
     } = match provider_http_request(meta, &args) {
         Ok(request) => request,
@@ -731,13 +855,23 @@ pub(super) async fn execute_prepared_governed_http_tool(
             ));
         }
     };
-    if auth_scheme != "none" {
+    if auth_scheme != "none" || !credential_bindings.is_empty() {
         let authorized = match native_account.as_ref() {
             Some(account) => {
                 native_connector_account_authorized_for_agent(
                     pool,
                     company_id,
                     account.account_id,
+                    executing_agent_id,
+                )
+                .await
+            }
+            None if !credential_bindings.is_empty() => {
+                credential_bindings_authorized_for_agent(
+                    pool,
+                    company_id,
+                    &credential_bindings,
+                    &url,
                     executing_agent_id,
                 )
                 .await
@@ -798,6 +932,7 @@ pub(super) async fn execute_prepared_governed_http_tool(
                     })
                 })
         }
+        None if !credential_bindings.is_empty() || auth_scheme == "none" => Ok(None),
         None => {
             resolve_credential(pool, company_id, &credential_key, &url, executing_agent_id).await
         }
@@ -824,7 +959,7 @@ pub(super) async fn execute_prepared_governed_http_tool(
             ));
         }
     };
-    if auth_scheme != "none" && secret.is_none() {
+    if credential_bindings.is_empty() && auth_scheme != "none" && secret.is_none() {
         super::integration_executor::reject_prepared_openapi_effect(
             pool,
             prepared,
@@ -852,6 +987,105 @@ pub(super) async fn execute_prepared_governed_http_tool(
         }
     };
 
+    let mut binding_headers = Vec::new();
+    let mut resolved_secrets = Vec::new();
+    if !credential_bindings.is_empty() {
+        if matches!(method.as_str(), "GET" | "DELETE")
+            && credential_bindings.iter().any(|binding| {
+                matches!(
+                    &binding.target,
+                    super::credential_bindings::CredentialBindingTarget::JsonField { .. }
+                )
+            })
+        {
+            super::integration_executor::reject_prepared_openapi_effect(
+                pool,
+                prepared,
+                "JSON credential fields require a request body",
+            )
+            .await?;
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"JSON credential fields require a request body"})),
+            ));
+        }
+        if !content_type.contains("json")
+            && credential_bindings.iter().any(|binding| {
+                matches!(
+                    &binding.target,
+                    super::credential_bindings::CredentialBindingTarget::JsonField { .. }
+                )
+            })
+        {
+            super::integration_executor::reject_prepared_openapi_effect(
+                pool,
+                prepared,
+                "JSON credential fields require a JSON request body",
+            )
+            .await?;
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"JSON credential fields require a JSON request body"})),
+            ));
+        }
+        let mut request_body = Value::Object(body_obj.clone());
+        for binding in &credential_bindings {
+            let value = match resolve_credential(
+                pool,
+                company_id,
+                &binding.credential_provider_key,
+                &url,
+                executing_agent_id,
+            )
+            .await
+            {
+                Ok(Some(value)) => value,
+                Ok(None) => {
+                    super::integration_executor::reject_prepared_openapi_effect(
+                        pool,
+                        prepared,
+                        "company credential binding is missing or not authorized for this host",
+                    )
+                    .await?;
+                    return Err((
+                        StatusCode::UNAUTHORIZED,
+                        Json(
+                            json!({"error":"company credential binding is missing or not authorized for this host"}),
+                        ),
+                    ));
+                }
+                Err(error) => {
+                    tracing::warn!(target:"hsm.openapi_connector",%company_id,tool_key,%error,"credential binding lookup failed");
+                    super::integration_executor::reject_prepared_openapi_effect(
+                        pool,
+                        prepared,
+                        "credential binding lookup failed",
+                    )
+                    .await?;
+                    return Err((
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error":"credential binding lookup failed"})),
+                    ));
+                }
+            };
+            resolved_secrets.push(value.clone());
+            if let Err(message) = super::credential_bindings::apply_binding_value(
+                binding,
+                &value,
+                &mut url,
+                &mut request_body,
+                &mut binding_headers,
+            ) {
+                super::integration_executor::reject_prepared_openapi_effect(
+                    pool, prepared, &message,
+                )
+                .await?;
+                return Err((StatusCode::BAD_REQUEST, Json(json!({"error":message}))));
+            }
+        }
+        body_obj = request_body.as_object().cloned().unwrap_or_default();
+    }
+
     let mut req = match method.as_str() {
         "GET" => client.get(&url),
         "POST" => client.post(&url),
@@ -868,6 +1102,7 @@ pub(super) async fn execute_prepared_governed_http_tool(
 
     // Inject credential — never log the secret itself
     if let Some(ref secret_val) = secret {
+        resolved_secrets.push(secret_val.clone());
         match auth_scheme.as_str() {
             "bearer" => {
                 req = req.header("Authorization", format!("Bearer {secret_val}"));
@@ -894,6 +1129,9 @@ pub(super) async fn execute_prepared_governed_http_tool(
             }
             _ => {} // "none" or unknown — no credential injection
         }
+    }
+    for (name, value) in binding_headers {
+        req = req.header(name, value);
     }
 
     // Reviewed account APIs require provider-specific protocol headers. The
@@ -1073,6 +1311,10 @@ pub(super) async fn execute_prepared_governed_http_tool(
         }
     }
 
+    let safe_response_text = super::credential_bindings::redact_bound_secrets(
+        &super::work_package_governance::redact_secret_text(&resp_text),
+        &resolved_secrets,
+    );
     super::provider_cassette::record_best_effort(
         tool_key,
         &method,
@@ -1081,12 +1323,12 @@ pub(super) async fn execute_prepared_governed_http_tool(
         idempotency_key.is_some(),
         http_status.as_u16(),
         cassette_headers,
-        &resp_text,
+        &safe_response_text,
     )
     .await;
 
-    let result: Value =
-        serde_json::from_str(&resp_text).unwrap_or_else(|_| json!({ "raw": resp_text }));
+    let result: Value = serde_json::from_str(&safe_response_text)
+        .unwrap_or_else(|_| json!({ "raw": safe_response_text }));
     super::integration_executor::settle_terminal(
         pool,
         prepared,
@@ -1113,6 +1355,107 @@ struct Operation {
     path_params: Vec<String>,
     query_params: Vec<String>,
     schema: Value,
+    capabilities: Vec<String>,
+    cost: Option<Value>,
+}
+
+fn parse_declared_cost(extension: Option<&Value>) -> Result<Option<Value>, String> {
+    let Some(extension) = extension else {
+        return Ok(None);
+    };
+    let object = extension
+        .as_object()
+        .ok_or_else(|| "must be an object".to_string())?;
+    let kind = object
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "kind must be fixed_per_call or provider_metered".to_string())?;
+    match kind {
+        "fixed_per_call" => {
+            let amount = object
+                .get("amount")
+                .and_then(Value::as_f64)
+                .filter(|amount| amount.is_finite() && *amount >= 0.0)
+                .ok_or_else(|| "amount must be a finite non-negative number".to_string())?;
+            let currency = object
+                .get("currency")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|currency| {
+                    currency.len() == 3 && currency.bytes().all(|byte| byte.is_ascii_alphabetic())
+                })
+                .ok_or_else(|| "currency must be a three-letter code".to_string())?
+                .to_ascii_uppercase();
+            let unit = object
+                .get("unit")
+                .and_then(Value::as_str)
+                .unwrap_or("request")
+                .trim();
+            if unit.is_empty() || unit.len() > 64 || unit.chars().any(char::is_control) {
+                return Err("unit must be a printable string of at most 64 bytes".into());
+            }
+            Ok(Some(json!({
+                "kind":"fixed_per_call",
+                "amount":amount,
+                "currency":currency,
+                "unit":unit,
+            })))
+        }
+        "provider_metered" => {
+            let note = object
+                .get("note")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|note| !note.is_empty());
+            if note.is_some_and(|note| note.len() > 256 || note.chars().any(char::is_control)) {
+                return Err("note must be printable and at most 256 bytes".into());
+            }
+            Ok(Some(json!({
+                "kind":"provider_metered",
+                "note":note,
+            })))
+        }
+        _ => Err("kind must be fixed_per_call or provider_metered".into()),
+    }
+}
+
+fn parse_declared_capabilities(operation: &Value) -> Result<Vec<String>, String> {
+    let mut capabilities = match operation.get("x-hsm-capabilities") {
+        None => Vec::new(),
+        Some(Value::Array(values)) if values.len() <= 32 => values
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|value| {
+                        !value.is_empty()
+                            && value.len() <= 120
+                            && !value.chars().any(char::is_control)
+                    })
+                    .map(str::to_string)
+                    .ok_or_else(|| {
+                        "capabilities must be printable strings of at most 120 bytes".to_string()
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(Value::Array(_)) => return Err("at most 32 capabilities may be declared".into()),
+        Some(_) => return Err("must be an array of strings".into()),
+    };
+    capabilities.extend(
+        operation
+            .get("tags")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && value.len() <= 120)
+            .map(str::to_string),
+    );
+    capabilities.sort_unstable();
+    capabilities.dedup();
+    Ok(capabilities)
 }
 
 fn resolve_base_url(spec: &Value) -> Option<String> {
@@ -1141,10 +1484,10 @@ fn resolve_base_url(spec: &Value) -> Option<String> {
 fn extract_operations(
     spec: &Value,
     filter_tags: &std::collections::HashSet<String>,
-) -> Vec<Operation> {
+) -> Result<Vec<Operation>, String> {
     let paths = match spec.get("paths").and_then(|p| p.as_object()) {
         Some(p) => p,
-        None => return vec![],
+        None => return Ok(vec![]),
     };
 
     let mut ops = Vec::new();
@@ -1185,6 +1528,13 @@ fn extract_operations(
                 .and_then(|v| v.as_str())
                 .or_else(|| op_obj.get("summary").and_then(|v| v.as_str()))
                 .map(str::to_string);
+            let operation_name = operation_id.as_deref().unwrap_or(path);
+            let capabilities = parse_declared_capabilities(op_obj).map_err(|error| {
+                format!("invalid x-hsm-capabilities for operation {operation_name}: {error}")
+            })?;
+            let cost = parse_declared_cost(op_obj.get("x-hsm-cost")).map_err(|error| {
+                format!("invalid x-hsm-cost for operation {operation_name}: {error}")
+            })?;
 
             // Build JSON schema from parameters
             let mut properties = serde_json::Map::new();
@@ -1275,11 +1625,13 @@ fn extract_operations(
                 path_params,
                 query_params,
                 schema,
+                capabilities,
+                cost,
             });
         }
     }
 
-    ops
+    Ok(ops)
 }
 
 // ── Credential resolution ─────────────────────────────────────────────────────
@@ -1394,6 +1746,29 @@ pub(super) async fn generic_connector_credential_authorized_for_agent(
     .await?;
     tx.commit().await?;
     Ok(authorized)
+}
+
+async fn credential_bindings_authorized_for_agent(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    bindings: &[super::credential_bindings::CredentialBinding],
+    outbound_url: &str,
+    agent_id: Option<Uuid>,
+) -> Result<bool, sqlx::Error> {
+    for binding in bindings {
+        if !generic_connector_credential_authorized_for_agent(
+            pool,
+            company_id,
+            &binding.credential_provider_key,
+            outbound_url,
+            agent_id,
+        )
+        .await?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 #[derive(Debug)]

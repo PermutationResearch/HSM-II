@@ -1186,7 +1186,7 @@ async fn concurrent_run_refusal_is_reason_coded(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn repeated_reclaim_refusals_dead_letter_the_run_and_hand_the_task_to_a_human(pool: PgPool) {
     use super::super::{
-        ExpiredNativeWorkerCandidate, ReclaimRefusalOutcome, note_native_worker_reclaim_refusal,
+        note_native_worker_reclaim_refusal, ExpiredNativeWorkerCandidate, ReclaimRefusalOutcome,
     };
 
     let (company_id, task_id) = seed_scheduler_task(&pool, "reclaim-dead-letter").await;

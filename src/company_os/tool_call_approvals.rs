@@ -28,6 +28,105 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+mod authority;
+pub(crate) use authority::{
+    active_human_decider_authority_tx, approval_decider_authority_from_receipt_tx,
+    declared_authority_refusal, human_membership_required,
+    native_action_decider_authority_from_receipt_tx,
+};
+
+#[cfg(test)]
+pub(crate) struct TestHumanDecisionAuthority {
+    pub actor: String,
+    pub governance: Value,
+    pub principal_token: String,
+    pub membership_id: Uuid,
+}
+
+#[cfg(test)]
+pub(crate) async fn seed_test_human_decision_authority(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: &str,
+    role: &str,
+) -> TestHumanDecisionAuthority {
+    let identity_id = Uuid::new_v4();
+    let membership_id = Uuid::new_v4();
+    let device_id = Uuid::new_v4();
+    let authorization_id = Uuid::new_v4();
+    let token_id = Uuid::new_v4();
+    let token = format!("hsmp_test_human_{}", Uuid::new_v4().simple());
+    let token_hash = super::work_package_governance::hash_principal_token(&token);
+    let thumbprint = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+
+    sqlx::query("INSERT INTO human_identities(id,display_name) VALUES($1,$2)")
+        .bind(identity_id)
+        .bind(format!("Test {actor}"))
+        .execute(pool)
+        .await
+        .expect("seed human identity");
+    sqlx::query(
+        "INSERT INTO company_human_memberships(id,company_id,human_identity_id,role,approved_by_principal_kind,approved_by_principal_id) VALUES($1,$2,$3,$4,'company_agent',$5)",
+    )
+    .bind(membership_id)
+    .bind(company_id)
+    .bind(identity_id)
+    .bind(role)
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await
+    .expect("seed human membership");
+    sqlx::query(
+        "INSERT INTO human_devices(id,human_identity_id,display_name,public_key_base64,key_thumbprint) VALUES($1,$2,'test device','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',$3)",
+    )
+    .bind(device_id)
+    .bind(identity_id)
+    .bind(thumbprint)
+    .execute(pool)
+    .await
+    .expect("seed human device");
+    sqlx::query(
+        "INSERT INTO company_device_authorizations(id,company_id,membership_id,device_id,approved_by_principal_kind,approved_by_principal_id,approval_source) VALUES($1,$2,$3,$4,'company_agent',$5,'owner_approval')",
+    )
+    .bind(authorization_id)
+    .bind(company_id)
+    .bind(membership_id)
+    .bind(device_id)
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await
+    .expect("seed device authorization");
+    sqlx::query(
+        r#"INSERT INTO company_principal_tokens
+             (id,company_id,principal,token_hash,created_by,principal_kind,principal_id,
+              device_authorization_id,authorization_version)
+           VALUES($1,$2,$3,$4,'test','human_membership',$5,$6,1)"#,
+    )
+    .bind(token_id)
+    .bind(company_id)
+    .bind(actor)
+    .bind(token_hash)
+    .bind(membership_id)
+    .bind(authorization_id)
+    .execute(pool)
+    .await
+    .expect("seed human principal token");
+
+    TestHumanDecisionAuthority {
+        actor: actor.to_string(),
+        governance: json!({
+            "auth_mode":"principal_token",
+            "principal_token_id":token_id,
+            "authenticated_principal":actor,
+        }),
+        principal_token: token,
+        membership_id,
+    }
+}
+
+#[cfg(test)]
+mod authority_tests;
+
 const REQUEST_SCHEMA: &str = "hsm.company_os.tool_call_approval_request.v1";
 const DECISION_SCHEMA: &str = "hsm.company_os.tool_call_approval_decision.v1";
 const PENDING_TTL_SECONDS: i64 = 86_400;
@@ -94,7 +193,9 @@ fn bounded(text: &str, max_chars: usize) -> String {
 }
 
 /// Decide whether the exact call `approval_key` may run now, recording a
-/// pending request when no human has decided it yet. Never waits.
+/// pending request when no human has decided it yet. Never waits. Production
+/// callers pass the call's parameters through `admit_tool_call_with_params`.
+#[cfg(test)]
 pub async fn admit_tool_call(
     pool: &PgPool,
     company_id: Uuid,
@@ -104,7 +205,34 @@ pub async fn admit_tool_call(
     tool_name: &str,
     summary: &str,
 ) -> Result<ToolCallApproval, sqlx::Error> {
+    admit_tool_call_with_params(
+        pool,
+        company_id,
+        run_id,
+        task_id,
+        approval_key,
+        tool_name,
+        None,
+        summary,
+    )
+    .await
+}
+
+/// Like admit_tool_call, with the exact server-observed arguments used to
+/// classify parameter-sensitive tools. Callers that do not possess the full
+/// argument object use the conservative no-arguments path above.
+pub async fn admit_tool_call_with_params(
+    pool: &PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+    task_id: Option<Uuid>,
+    approval_key: &str,
+    tool_name: &str,
+    params: Option<&Value>,
+    summary: &str,
+) -> Result<ToolCallApproval, sqlx::Error> {
     let requester = run_requester(run_id);
+    let effect_class = tool_call_effect_class(tool_name, params);
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
     let outcome = admit_approval_tx(
         &mut tx,
@@ -114,11 +242,26 @@ pub async fn admit_tool_call(
         task_id,
         approval_key,
         tool_name,
+        &effect_class,
         summary,
     )
     .await?;
     tx.commit().await?;
     Ok(outcome)
+}
+
+fn tool_call_effect_class(tool_name: &str, params: Option<&Value>) -> String {
+    let dynamic = matches!(
+        tool_name.trim().to_ascii_lowercase().as_str(),
+        "http" | "fetch" | "curl" | "http_request" | "env"
+    );
+    if dynamic && params.is_none() {
+        return "unclassified_mutation".to_string();
+    }
+    let empty = Value::Object(serde_json::Map::new());
+    crate::tools::ToolAnnotations::for_tool(tool_name, params.unwrap_or(&empty))
+        .effect
+        .unwrap_or_else(|| "unclassified_mutation".to_string())
 }
 
 /// Transaction core of [`admit_tool_call`] for callers that must consume the
@@ -134,6 +277,7 @@ pub(crate) async fn admit_approval_tx(
     task_id: Option<Uuid>,
     approval_key: &str,
     tool_name: &str,
+    effect_class: &str,
     summary: &str,
 ) -> Result<ToolCallApproval, sqlx::Error> {
     lock_subject(tx, company_id, approval_key).await?;
@@ -149,7 +293,7 @@ pub(crate) async fn admit_approval_tx(
     };
     let tainted_at = super::run_untrusted_ingest::earliest_seen(&untrusted_sources);
 
-    let grant = sqlx::query(
+    let mut grant = sqlx::query(
         r#"SELECT id, decided_by, decided_at, request_payload FROM company_approval_requests
            WHERE company_id=$1 AND action_type='tool_call' AND subject_id=$2
              AND status='approved' AND decided_by IS NOT NULL
@@ -163,6 +307,33 @@ pub(crate) async fn admit_approval_tx(
     .bind(requester)
     .fetch_optional(&mut **tx)
     .await?;
+    let inherited_required_authority = grant.as_ref().and_then(|approved| {
+        approved
+            .get::<SqlxJson<Value>, _>("request_payload")
+            .0
+            .get(super::agent_oversight::REQUIRED_AUTHORITY_KEY)
+            .and_then(Value::as_str)
+            .filter(|authority| super::agent_oversight::is_known_required_authority(authority))
+            .map(|authority| Value::String(authority.to_ascii_lowercase()))
+    });
+    let derived_required_authority =
+        super::agent_oversight::required_authority_for_effect_class(effect_class)
+            .map(|authority| Value::String(authority.to_string()));
+    let required_authority = derived_required_authority.or(inherited_required_authority);
+    if let Some(approved) = grant.as_ref() {
+        if !authority::revalidate_grant_tx(
+            tx,
+            company_id,
+            requester,
+            approval_key,
+            effect_class,
+            approved,
+        )
+        .await?
+        {
+            grant = None;
+        }
+    }
     // A grant is stale for a tainted run when it was decided before the run
     // first read untrusted content, or when the request the person decided
     // never showed the taint (the run did not retry between reading the
@@ -338,6 +509,21 @@ pub(crate) async fn admit_approval_tx(
                 .execute(&mut **tx)
                 .await?;
             }
+            let mut effect_authority = json!({"effect_class": effect_class});
+            if let Some(required) = required_authority.as_ref() {
+                effect_authority[super::agent_oversight::REQUIRED_AUTHORITY_KEY] = required.clone();
+            }
+            sqlx::query(
+                r#"UPDATE company_approval_requests
+                   SET request_payload=request_payload || $3::jsonb,
+                       updated_at=clock_timestamp()
+                   WHERE company_id=$1 AND id=$2 AND status='pending'"#,
+            )
+            .bind(company_id)
+            .bind(id)
+            .bind(SqlxJson(effect_authority))
+            .execute(&mut **tx)
+            .await?;
             id
         }
         None => {
@@ -348,7 +534,12 @@ pub(crate) async fn admit_approval_tx(
                 "summary": bounded(&summary, SUMMARY_MAX_CHARS),
                 "run_id": run_id,
                 "task_id": task_id,
+                "effect_class": effect_class,
             });
+            if let Some(required_authority) = required_authority {
+                request_payload[super::agent_oversight::REQUIRED_AUTHORITY_KEY] =
+                    required_authority;
+            }
             if let Some(untrusted_sources) = untrusted_payload {
                 request_payload["untrusted_input"] = json!(true);
                 request_payload["untrusted_sources"] = untrusted_sources;
@@ -467,23 +658,75 @@ pub(crate) async fn decide_tool_call_approval_tx(
             "the requesting run cannot decide its own tool call",
         ));
     }
-    // Separation by name alone let one agent approve another agent's send.
-    // A decision is a human act: model-driven principals are refused whatever
-    // scope they hold.
-    if super::agent_oversight::principal_is_model_driven_tx(tx, company_id, actor)
-        .await
-        .map_err(db_error("tool_call_approval_decider_lookup_failed"))?
-    {
-        return Err(super::agent_oversight::decider_not_human());
-    }
+    // A negative check for model-backed agents still admits unbound agent
+    // rows and ordinary API tokens. Bind the decision to a live human
+    // membership token and recheck that same membership when consuming it.
+    let Some(human_authority) =
+        authority::active_human_decider_authority_tx(tx, company_id, actor, governance)
+            .await
+            .map_err(db_error(
+                "tool_call_approval_human_membership_lookup_failed",
+            ))?
+    else {
+        return Err(authority::human_membership_required());
+    };
     let request_payload: SqlxJson<Value> = row.get("request_payload");
-    super::agent_oversight::require_declared_approval_authority_tx(
-        tx,
-        company_id,
-        actor,
-        &request_payload.0,
-    )
-    .await?;
+    let effect_class = request_payload
+        .0
+        .get("effect_class")
+        .and_then(Value::as_str)
+        .unwrap_or("unclassified_mutation");
+    let derived_required_authority =
+        super::agent_oversight::required_authority_for_effect_class(effect_class);
+    let mut effective_payload = request_payload.0.clone();
+    let declared_required_authority = effective_payload
+        .get(super::agent_oversight::REQUIRED_AUTHORITY_KEY)
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if declared_required_authority
+        .as_deref()
+        .is_some_and(|declared| !super::agent_oversight::is_known_required_authority(declared))
+    {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "approval_authority_unknown",
+            "approval declares an unknown required authority",
+        ));
+    }
+    if derived_required_authority.is_some_and(|derived| {
+        declared_required_authority
+            .as_deref()
+            .is_some_and(|declared| !declared.eq_ignore_ascii_case(derived))
+    }) {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "approval_effect_authority_mismatch",
+            "approval authority does not match its effect class",
+        ));
+    }
+    let required_authority = derived_required_authority.or(declared_required_authority.as_deref());
+    match required_authority {
+        Some(required) => {
+            effective_payload[super::agent_oversight::REQUIRED_AUTHORITY_KEY] = json!(required);
+        }
+        None => {
+            if effective_payload
+                .get(super::agent_oversight::REQUIRED_AUTHORITY_KEY)
+                .is_some()
+            {
+                return Err(error(
+                    StatusCode::FORBIDDEN,
+                    "approval_effect_authority_mismatch",
+                    "approval authority does not match its effect class",
+                ));
+            }
+        }
+    }
+    if let Some(refusal) =
+        authority::declared_authority_refusal(&human_authority.role, &effective_payload)
+    {
+        return Err(refusal);
+    }
     sqlx::query(
         r#"UPDATE company_approval_requests
            SET status=$3, decided_by=$4, decided_at=clock_timestamp(),
@@ -514,6 +757,14 @@ pub(crate) async fn decide_tool_call_approval_tx(
             "decision": status_value,
             "decided_by": actor,
             "requested_by": requested_by,
+            "effect_class": effect_class,
+            "required_authority": required_authority,
+            "human_authority": {
+                "principal_token_id": human_authority.token_id,
+                "membership_id": human_authority.membership_id,
+                "human_identity_id": human_authority.human_identity_id,
+                "role": human_authority.role,
+            },
             "reason": reason,
             "one_shot": true,
             "grant_ttl_seconds": grant_ttl,
@@ -576,14 +827,14 @@ async fn decide_tool_call_approval(
     super::http_api::lock_mutation_authority_tx(
         &mut tx,
         company_id,
-        super::work_package_governance::SCOPE_TOOLS,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
     let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
-        super::work_package_governance::SCOPE_TOOLS,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
     let receipt = match decide_tool_call_approval_tx(
@@ -734,6 +985,7 @@ async fn request_external_effect_approval(
         None,
         approval_key,
         &tool_name,
+        "external_mutation",
         &summary,
     )
     .await
@@ -822,6 +1074,14 @@ mod tests {
         actor: &str,
         decision: &str,
     ) -> Result<Value, StatusCode> {
+        let governance = if matches!(actor, "sales-bot") || actor.starts_with("run:") {
+            json!({})
+        } else {
+            let role = if actor == "ops" { "admin" } else { "owner" };
+            seed_test_human_decision_authority(pool, company_id, actor, role)
+                .await
+                .governance
+        };
         let mut tx = pool.begin().await.expect("begin");
         let result = decide_tool_call_approval_tx(
             &mut tx,
@@ -830,7 +1090,7 @@ mod tests {
             actor,
             decision,
             None,
-            &json!({}),
+            &governance,
         )
         .await
         .map_err(|(status, _)| status);
@@ -1060,30 +1320,11 @@ mod tests {
         .await
         .expect("reserve the decision");
 
-        let ops_id: Uuid =
-            sqlx::query_scalar("SELECT id FROM company_agents WHERE company_id=$1 AND name='ops'")
-                .bind(company_id)
-                .fetch_one(&pool)
-                .await
-                .expect("load admin");
-        let ops_token = "hsmp_owner_reserved_approval_admin";
-        sqlx::query(
-            r#"INSERT INTO company_principal_tokens
-               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
-               VALUES($1,'ops',$2,'owner','company_agent',$3)"#,
-        )
-        .bind(company_id)
-        .bind(super::super::work_package_governance::hash_principal_token(
-            ops_token,
-        ))
-        .bind(ops_id)
-        .execute(&pool)
-        .await
-        .expect("seed admin token");
+        let ops = seed_test_human_decision_authority(&pool, company_id, "ops", "admin").await;
         let mut headers = HeaderMap::new();
         headers.insert(
             super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
-            ops_token.parse().unwrap(),
+            ops.principal_token.parse().unwrap(),
         );
         let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
         let (status, _) = decide_tool_call_approval(
@@ -1092,7 +1333,7 @@ mod tests {
             headers,
             Extension(super::super::http_api::VerifiedMutationAdmission {
                 company_id,
-                actor: "ops".into(),
+                actor: ops.actor,
                 platform_authority: false,
             }),
             Json(DecisionBody {

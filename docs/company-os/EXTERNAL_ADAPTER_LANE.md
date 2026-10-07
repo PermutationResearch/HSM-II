@@ -200,6 +200,16 @@ The run mutation and its runner receipt are one transaction and require the
 exact company-bound external run to still be `running`; terminal replay and
 late progress cannot rewrite a completed result.
 
+An operator stop (run interrupt, agent pause, or the company kill switch)
+stamps `cancel_requested_at` but leaves the run `running` so dispatched work can
+settle. After a stop, `claim` is refused with `409`
+`external_adapter_claim_cancel_requested` and a refusal receipt. `progress` and
+`complete` are still accepted, and every accepted runner event response carries
+`cancel_requested`. A runner that reads `cancel_requested: true` should start
+no new work and finish with `complete --status cancelled` (or the real outcome
+of work already in flight). Company OS cannot recall an effect the runner has
+already performed.
+
 ## Bridged Recovery API
 
 Bridged runs can be swept explicitly:

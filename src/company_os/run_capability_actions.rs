@@ -424,6 +424,42 @@ fn risk_band(risk: f64) -> &'static str {
     }
 }
 
+/// Derive the approval authority from the native effect, never from a field
+/// supplied by the run. Unclassified MCP tools use the fail-closed class.
+fn native_action_effect_class(kind: &str, tool_name: &str, command: Option<&str>) -> String {
+    match kind {
+        "file_read" => "read_only".to_string(),
+        "file_write" => "file_modification".to_string(),
+        "shell" => {
+            let read_only = command.is_some_and(|command| {
+                company_os_run_capability::shell_effect::classify(command).effect
+                    == company_os_run_capability::shell_effect::ShellEffect::ReadOnly
+            });
+            if read_only {
+                "read_only".to_string()
+            } else {
+                "code_execution".to_string()
+            }
+        }
+        "browser" => "network_request".to_string(),
+        // This signed native-action envelope carries a tool name but no MCP
+        // argument object. Dynamic tools must stay fail-closed here: an empty
+        // object makes http_request look like GET and env look read-only.
+        "mcp"
+            if matches!(
+                tool_name.trim().to_ascii_lowercase().as_str(),
+                "http" | "fetch" | "curl" | "http_request" | "env"
+            ) =>
+        {
+            "unclassified_mutation".to_string()
+        }
+        "mcp" => crate::tools::ToolAnnotations::for_tool(tool_name, &json!({}))
+            .effect
+            .unwrap_or_else(|| "unclassified_mutation".to_string()),
+        _ => "unclassified_mutation".to_string(),
+    }
+}
+
 async fn explicit_preference_decision(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     company_id: Uuid,
@@ -547,6 +583,80 @@ async fn consume_one_shot_grant(
         return Ok(None);
     }
     let approval_request_id: Uuid = grant.get("id");
+    let request_payload = grant.get::<SqlxJson<Value>, _>("request_payload").0;
+    let effect_class =
+        native_action_effect_class(&eligible.kind, &body.tool_name, body.command.as_deref());
+    let recorded_effect_class = request_payload.get("effect_class").and_then(Value::as_str);
+    let derived_authority =
+        super::agent_oversight::required_authority_for_effect_class(&effect_class);
+    let recorded_authority = request_payload
+        .get(super::agent_oversight::REQUIRED_AUTHORITY_KEY)
+        .and_then(Value::as_str);
+    let class_matches = recorded_effect_class == Some(effect_class.as_str())
+        && derived_authority.is_none_or(|required| {
+            recorded_authority.is_some_and(|declared| declared.eq_ignore_ascii_case(required))
+        });
+    let mut authority_payload = request_payload.clone();
+    if let Some(required) = derived_authority {
+        authority_payload[super::agent_oversight::REQUIRED_AUTHORITY_KEY] = json!(required);
+    }
+    let human_authority = if class_matches {
+        super::tool_call_approvals::native_action_decider_authority_from_receipt_tx(
+            tx,
+            company_id,
+            approval_request_id,
+            &decided_by,
+        )
+        .await
+        .map_err(|error_value| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "native_action_grant_authority_lookup_failed",
+                error_value.to_string(),
+            )
+        })?
+    } else {
+        None
+    };
+    let authority_refusal = human_authority.as_ref().and_then(|authority| {
+        super::tool_call_approvals::declared_authority_refusal(&authority.role, &authority_payload)
+    });
+    if !class_matches || human_authority.is_none() || authority_refusal.is_some() {
+        sqlx::query(
+            r#"UPDATE company_approval_requests
+               SET status='expired',updated_at=clock_timestamp()
+               WHERE company_id=$1 AND id=$2 AND status='approved'"#,
+        )
+        .bind(company_id)
+        .bind(approval_request_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error_value| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "native_action_grant_authority_expire_failed",
+                error_value.to_string(),
+            )
+        })?;
+        insert_run_capability_action_receipt(
+            tx,
+            company_id,
+            actor,
+            "native_action_grant_refused_authority",
+            body.action_id,
+            json!({
+                "schema":DOORBELL_DECISION_SCHEMA,
+                "approval_request_id":approval_request_id,
+                "semantic_digest":semantic_digest,
+                "decided_by":decided_by,
+                "reason":if !class_matches { "effect_authority_changed" } else if human_authority.is_none() { "human_membership_revoked_or_receipt_missing" } else { "required_authority_lost" },
+                "requires_fresh_approval":true,
+            }),
+            "warning",
+        )
+        .await?;
+        return Ok(None);
+    }
     // For a tainted run, a grant is stale when it was decided before the run
     // first read untrusted content, or when the doorbell the person decided
     // never showed the taint. Expire it with a receipt so the action returns
@@ -620,6 +730,12 @@ async fn consume_one_shot_grant(
     payload["approval"] = json!({
         "approval_request_id": approval_request_id,
         "decided_by": decided_by,
+        "human_authority": {
+            "principal_token_id": human_authority.as_ref().expect("checked above").token_id,
+            "membership_id": human_authority.as_ref().expect("checked above").membership_id,
+            "human_identity_id": human_authority.as_ref().expect("checked above").human_identity_id,
+            "role": human_authority.as_ref().expect("checked above").role,
+        },
         "source": "native_action_doorbell",
         "one_shot": true,
         "semantic_digest": semantic_digest,
@@ -706,7 +822,9 @@ async fn upsert_pending_doorbell(
         .take(16)
         .map(|target| bounded_display(target, 512))
         .collect();
-    let request_payload = json!({
+    let effect_class =
+        native_action_effect_class(&eligible.kind, &body.tool_name, body.command.as_deref());
+    let mut request_payload = json!({
         "schema": DOORBELL_SCHEMA,
         "company_id": company_id,
         "run_id": claims.run_id,
@@ -725,14 +843,19 @@ async fn upsert_pending_doorbell(
         "egress_domain": body.egress_domain.as_deref().map(str::trim),
         "risk_score": eligible.effective_risk,
         "risk_band": risk_band(eligible.effective_risk),
+        "effect_class": effect_class,
         "ask_reason": reason,
     });
+    if let Some(required_authority) =
+        super::agent_oversight::required_authority_for_effect_class(&effect_class)
+    {
+        request_payload[super::agent_oversight::REQUIRED_AUTHORITY_KEY] = json!(required_authority);
+    }
     // The person deciding sees whether the run has read untrusted content.
     // Derived from the server ledger only, never from the caller.
     let sources = super::run_untrusted_ingest::untrusted_sources_tx(tx, company_id, claims.run_id)
         .await
         .map_err(doorbell_error("native_action_doorbell_taint_lookup_failed"))?;
-    let mut request_payload = request_payload;
     if !sources.is_empty() {
         let untrusted_sources = super::run_untrusted_ingest::sources_payload(&sources);
         request_payload["untrusted_input"] = json!(true);
@@ -874,29 +997,57 @@ pub(crate) async fn decide_native_action_approval_tx(
             "the requesting principal cannot decide its own approval",
         ));
     }
-    // A decision is a human act. The human-only-decider trigger would refuse
-    // the write below too, but as a 500; refuse here as a governed 403 the
-    // decide handler receipts.
-    if super::agent_oversight::principal_is_model_driven_tx(tx, company_id, actor)
-        .await
-        .map_err(|error_value| {
-            error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "native_action_approval_decider_lookup_failed",
-                error_value.to_string(),
-            )
-        })?
-    {
-        return Err(super::agent_oversight::decider_not_human());
-    }
-    let request_payload: SqlxJson<Value> = row.get("request_payload");
-    super::agent_oversight::require_declared_approval_authority_tx(
+    let Some(human_authority) = super::tool_call_approvals::active_human_decider_authority_tx(
         tx,
         company_id,
         actor,
-        &request_payload.0,
+        &governance,
     )
-    .await?;
+    .await
+    .map_err(|error_value| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "native_action_approval_decider_lookup_failed",
+            error_value.to_string(),
+        )
+    })?
+    else {
+        return Err(super::tool_call_approvals::human_membership_required());
+    };
+    let request_payload: SqlxJson<Value> = row.get("request_payload");
+    let effect_class = request_payload
+        .0
+        .get("effect_class")
+        .and_then(Value::as_str)
+        .unwrap_or("unclassified_mutation");
+    let derived_authority =
+        super::agent_oversight::required_authority_for_effect_class(effect_class);
+    let declared_authority = request_payload
+        .0
+        .get(super::agent_oversight::REQUIRED_AUTHORITY_KEY)
+        .and_then(Value::as_str);
+    if declared_authority
+        .is_some_and(|declared| !super::agent_oversight::is_known_required_authority(declared))
+        || derived_authority.is_some_and(|required| {
+            declared_authority.is_some_and(|declared| !declared.eq_ignore_ascii_case(required))
+        })
+    {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "approval_effect_authority_mismatch",
+            "approval authority does not match its effect class",
+        ));
+    }
+    let mut effective_payload = request_payload.0.clone();
+    if let Some(required) = derived_authority {
+        effective_payload[super::agent_oversight::REQUIRED_AUTHORITY_KEY] = json!(required);
+    }
+    if let Some(refusal) = super::tool_call_approvals::declared_authority_refusal(
+        &human_authority.role,
+        &effective_payload,
+    ) {
+        return Err(refusal);
+    }
     let (status_value, event_action, severity, grant_ttl) = match decision {
         "approve" => (
             "approved",
@@ -913,11 +1064,16 @@ pub(crate) async fn decide_native_action_approval_tx(
             ));
         }
     };
+    let mut authority_metadata = json!({"effect_class":effect_class});
+    if let Some(required) = derived_authority {
+        authority_metadata[super::agent_oversight::REQUIRED_AUTHORITY_KEY] = json!(required);
+    }
     sqlx::query(
         r#"UPDATE company_approval_requests
            SET status=$3,decided_by=$4,decided_at=clock_timestamp(),
                expires_at=CASE WHEN $5::bigint IS NULL THEN expires_at
                                ELSE clock_timestamp()+($5::bigint*interval '1 second') END,
+               request_payload=request_payload || $6::jsonb,
                updated_at=clock_timestamp()
            WHERE company_id=$1 AND id=$2"#,
     )
@@ -926,6 +1082,7 @@ pub(crate) async fn decide_native_action_approval_tx(
     .bind(status_value)
     .bind(actor)
     .bind(grant_ttl)
+    .bind(SqlxJson(authority_metadata))
     .execute(&mut **tx)
     .await
     .map_err(|error_value| {
@@ -955,6 +1112,14 @@ pub(crate) async fn decide_native_action_approval_tx(
             "decision": status_value,
             "decided_by": actor,
             "requested_by": requested_by,
+            "effect_class": effect_class,
+            "required_authority": derived_authority,
+            "human_authority": {
+                "principal_token_id": human_authority.token_id,
+                "membership_id": human_authority.membership_id,
+                "human_identity_id": human_authority.human_identity_id,
+                "role": human_authority.role,
+            },
             "reason": reason,
             "one_shot": true,
             "grant_ttl_seconds": grant_ttl,
@@ -1024,14 +1189,14 @@ async fn decide_native_action_approval(
     super::http_api::lock_mutation_authority_tx(
         &mut tx,
         company_id,
-        super::work_package_governance::SCOPE_TASKS,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
     let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
-        super::work_package_governance::SCOPE_TASKS,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
     let receipt = match decide_native_action_approval_tx(
@@ -2605,7 +2770,7 @@ mod tests {
             "approve",
             &semantic_digest,
             None,
-            json!({"source": "test"}),
+            human_operator_governance(&pool, fixture.company_id).await,
         )
         .await
         .expect("a person decides the doorbell");
@@ -2803,7 +2968,7 @@ mod tests {
             "approve",
             &semantic_digest,
             Some("bounded change reviewed"),
-            json!({"source": "test"}),
+            human_operator_governance(&pool, fixture.company_id).await,
         )
         .await
         .unwrap();
@@ -2909,7 +3074,7 @@ mod tests {
             "approve",
             &semantic_digest,
             None,
-            json!({"source": "test"}),
+            human_operator_governance(&pool, fixture.company_id).await,
         )
         .await
         .unwrap();
@@ -2984,7 +3149,7 @@ mod tests {
             "approve",
             &semantic_digest,
             None,
-            json!({"source": "test"}),
+            human_operator_governance(&pool, fixture.company_id).await,
         )
         .await
         .unwrap_err();
@@ -3390,6 +3555,19 @@ mod tests {
         tx.commit().await.unwrap();
     }
 
+    /// Governance of a live, device-authorized owner human named
+    /// `human-operator`, the decider the native-action tests approve with.
+    async fn human_operator_governance(pool: &sqlx::PgPool, company_id: Uuid) -> Value {
+        crate::company_os::tool_call_approvals::seed_test_human_decision_authority(
+            pool,
+            company_id,
+            "human-operator",
+            "owner",
+        )
+        .await
+        .governance
+    }
+
     async fn seed_human_membership_principal(
         pool: &sqlx::PgPool,
         company_id: Uuid,
@@ -3562,7 +3740,7 @@ mod tests {
             "approve",
             &semantic_digest,
             None,
-            json!({"source": "test"}),
+            human_operator_governance(&pool, fixture.company_id).await,
         )
         .await
         .expect("a person approves before the taint");
@@ -3765,6 +3943,14 @@ mod tests {
         let mut tx = company_os_core::database::begin_tenant_transaction(&pool, fixture.company_id)
             .await
             .unwrap();
+        let human_token_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_principal_tokens WHERE company_id=$1 AND principal=$2 AND principal_kind='human_membership'",
+        )
+        .bind(fixture.company_id)
+        .bind(&human)
+        .fetch_one(&pool)
+        .await
+        .expect("human membership token");
         let decided = decide_native_action_approval_tx(
             &mut tx,
             fixture.company_id,
@@ -3773,7 +3959,11 @@ mod tests {
             "approve",
             &semantic_digest,
             None,
-            json!({"source": "test"}),
+            json!({
+                "auth_mode": "principal_token",
+                "principal_token_id": human_token_id,
+                "authenticated_principal": human,
+            }),
         )
         .await
         .expect("a human membership principal decides");

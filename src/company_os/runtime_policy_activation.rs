@@ -602,16 +602,51 @@ async fn activate_runtime_policy_delta(
     super::http_api::lock_mutation_authority_tx(
         &mut tx,
         company_id,
-        super::work_package_governance::SCOPE_POLICY,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
     let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
-        super::work_package_governance::SCOPE_POLICY,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
+    let human_authority = super::tool_call_approvals::active_human_decider_authority_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        &governance,
+    )
+    .await
+    .map_err(db_err)?;
+    let effect_class = "identity_or_permission_change";
+    let refusal = match &human_authority {
+        None => Some(super::tool_call_approvals::human_membership_required()),
+        Some(authority) => super::agent_oversight::effect_authority_refusal(
+            effect_class,
+            &authority.role,
+            "activating a runtime policy delta",
+        ),
+    };
+    if let Some(refusal) = refusal {
+        drop(tx);
+        super::http_worker::record_governance_refusal(
+            &st,
+            company_id,
+            &actor,
+            "runtime_policy_activation_refused",
+            "runtime_policy_delta",
+            delta_id.to_string(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
+    }
+    let human_authority = human_authority.expect("refused above when absent");
+    let required_authority =
+        super::agent_oversight::required_authority_for_effect_class(effect_class);
     if body
         .activated_by
         .as_deref()
@@ -844,6 +879,14 @@ async fn activate_runtime_policy_delta(
     )?;
     let activation_evidence = json!({
         "schema":"hsm.company_os.runtime_policy_activation.v1",
+        "effect_class":effect_class,
+        "required_authority":required_authority,
+        "human_authority":{
+            "principal_token_id":human_authority.token_id,
+            "membership_id":human_authority.membership_id,
+            "human_identity_id":human_authority.human_identity_id,
+            "role":human_authority.role,
+        },
         "proposal_evidence":delta.proposal_evidence.0,
         "gate":gate_verdict,
         "proposal_receipt_id":proposal_receipt_id,
