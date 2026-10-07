@@ -766,4 +766,11 @@ function ops.connectors_url(context: Context): string
 	return context.console_base .. "/workspace/credentials"
 end
 
+-- A PATH that finds Node. GUI-launched Tern inherits only the system dirs, and
+-- the launcher's Node verbs (`map`, `chat`, …) run a bare `node`.
+function ops.node_search_path(): string
+	local node_dir = string.match(node_path(), "^(.*)/[^/]+$")
+	return (if node_dir ~= nil then node_dir .. ":" else "") .. "/usr/bin:/bin:/usr/sbin:/sbin"
+end
+
 return ops
