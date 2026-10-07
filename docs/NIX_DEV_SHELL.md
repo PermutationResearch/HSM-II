@@ -164,5 +164,23 @@ bash scripts/dev-shell.test.sh
 2. Start unattended coding-agent sessions (Claude Code, Codex) inside
    `dev-shell.sh --agent`. Keep the Company OS runtime outside it, for the
    reasons above.
-3. Only then consider building `infrastructure/docker/Dockerfile` from the
+3. To close the `/usr/bin/git` bypass, replace the wrapper with a git built
+   with a patch, and leave the agent shell no other git. **Do not patch it
+   with an overlay** (`git = prev.git.overrideAttrs …`). An overlay replaces
+   `git` for the whole package set, so every package that uses git while it
+   builds, LLVM and rustc among them, gets a new hash. cache.nixos.org has
+   no builds for those, so Nix compiles them all locally: hours of work and
+   far more disk than this Mac has free. Define the patched git as its own
+   package and use it only in the agent shell:
+
+   ```nix
+   agentGit = pkgs.git.overrideAttrs (old: {
+     patches = (old.patches or [ ]) ++ [ ./git-no-force-push.patch ];
+   });
+   ```
+
+   Before committing, run `nix build --dry-run` on the shell. Its "will be
+   built" list should name only the patched git. `git-minimal` is a smaller
+   base if build time matters.
+4. Only then consider building `infrastructure/docker/Dockerfile` from the
    same flake (`dockerTools.buildLayeredImage`).
