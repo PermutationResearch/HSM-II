@@ -2,10 +2,10 @@ schema = 1
 id = "companyos"
 name = "Company OS"
 version = "0.1.0"
-description = "Governed Company OS AgentChat, Console, readiness, and OMP actions for Tern."
+description = "Company OS health and Beads work queue, with governed AgentChat, Console, and OMP actions for Tern."
 window = "window.luau"
 host = "host.luau"
 
 [[blocks]]
 id = "readiness"
-title = "Company OS readiness"
+title = "Company OS cockpit"

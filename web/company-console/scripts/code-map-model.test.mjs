@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  buildCodeTree,
+  churnColor,
+  churnRatio,
+  CHURN_STOPS,
+  hottestFiles,
+  isKnownScope,
+  parentScope,
+  parseCodeMapDocument,
+  scopeSegments,
+  scopeTotals,
+  zoomTargetFor,
+} from "../app/lib/code-map-model.ts";
+
+const FILES = [
+  { path: "apps/server/src/auth/Session.ts", lines: 1000, test: false, edits: 3 },
+  { path: "apps/server/src/auth/Session.test.ts", lines: 700, test: true, edits: 1 },
+  { path: "apps/server/src/http.ts", lines: 500, test: false, edits: 17 },
+  { path: "apps/web/Chat.tsx", lines: 300, test: false, edits: 0 },
+  { path: "README.ts", lines: 10, test: false, edits: 2 },
+];
+
+test("parseCodeMapDocument accepts the CLI document and rejects other shapes", () => {
+  const document = parseCodeMapDocument({
+    schema: "hsm.company_os.code_map.v1",
+    root: "/repo",
+    head: "abc",
+    generatedAt: "2026-10-06T00:00:00.000Z",
+    days: 60,
+    totals: {},
+    files: FILES,
+  });
+  assert.equal(document?.files.length, 5);
+  assert.deepEqual(document?.totals, { files: 5, lines: 2510, testLines: 700, edits: 23 });
+  assert.equal(parseCodeMapDocument({ schema: "other", files: [] }), null);
+  assert.equal(
+    parseCodeMapDocument({ schema: "hsm.company_os.code_map.v1", days: 60, generatedAt: "x", files: [{ path: 1 }] }),
+    null,
+    "a malformed file entry must reject the document",
+  );
+});
+
+test("buildCodeTree rolls lines and edits up the directories in scope", () => {
+  const tree = buildCodeTree(FILES, "apps/server", { includeTests: true });
+  assert.equal(tree.path, "apps/server");
+  assert.equal(tree.lines, 2200);
+  assert.equal(tree.edits, 21);
+  const src = tree.children[0];
+  assert.equal(src?.path, "apps/server/src");
+  assert.deepEqual(
+    src?.children.map((child) => [child.path, child.lines, child.file === null]),
+    [
+      ["apps/server/src/auth", 1700, true],
+      ["apps/server/src/http.ts", 500, false],
+    ],
+    "children are sorted largest first and only leaves carry a file",
+  );
+});
+
+test("buildCodeTree drops tests when they are turned off", () => {
+  const tree = buildCodeTree(FILES, "", { includeTests: false });
+  assert.equal(tree.lines, 1810);
+  assert.equal(tree.edits, 22);
+});
+
+test("scopeTotals counts only files under the scope directory, not prefix siblings", () => {
+  const files = [...FILES, { path: "apps/serverless/x.ts", lines: 5, test: false, edits: 9 }];
+  assert.deepEqual(scopeTotals(files, "apps/server"), { files: 3, lines: 2200, testLines: 700, edits: 21 });
+});
+
+test("scope navigation: segments, parent, zoom target, known scopes", () => {
+  assert.deepEqual(scopeSegments("apps/server/src"), [
+    { label: "apps", path: "apps" },
+    { label: "server", path: "apps/server" },
+    { label: "src", path: "apps/server/src" },
+  ]);
+  assert.deepEqual(scopeSegments(""), []);
+  assert.equal(parentScope("apps/server"), "apps");
+  assert.equal(parentScope("apps"), "");
+  assert.equal(zoomTargetFor("", "apps/server/src/http.ts"), "apps");
+  assert.equal(zoomTargetFor("apps", "apps/server/src/http.ts"), "apps/server");
+  assert.equal(zoomTargetFor("apps/server/src", "apps/server/src/http.ts"), null);
+  assert.equal(zoomTargetFor("apps/web", "apps/server/src/http.ts"), null);
+  assert.equal(isKnownScope(FILES, "apps/server"), true);
+  assert.equal(isKnownScope(FILES, "apps/gone"), false);
+});
+
+test("hottestFiles ranks edited files in scope and honors the tests toggle", () => {
+  assert.deepEqual(
+    hottestFiles(FILES, "apps", { includeTests: true, limit: 3 }).map((file) => file.path),
+    ["apps/server/src/http.ts", "apps/server/src/auth/Session.ts", "apps/server/src/auth/Session.test.ts"],
+  );
+  assert.deepEqual(
+    hottestFiles(FILES, "apps", { includeTests: false, limit: 5 }).map((file) => file.path),
+    ["apps/server/src/http.ts", "apps/server/src/auth/Session.ts"],
+    "unedited files never rank",
+  );
+});
+
+test("churn scale runs from the coldest to the hottest stop", () => {
+  assert.equal(churnRatio(0, 10), 0);
+  assert.equal(churnRatio(10, 10), 1);
+  assert.equal(churnRatio(5, 0), 0);
+  assert.ok(churnRatio(1, 100) > 0.05, "square-root scaling keeps rarely edited files off the coldest color");
+  assert.equal(churnColor(0), CHURN_STOPS[0]);
+  assert.equal(churnColor(1), CHURN_STOPS[CHURN_STOPS.length - 1]);
+  assert.match(churnColor(0.5), /^#[0-9a-f]{6}$/);
+});

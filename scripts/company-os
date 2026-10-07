@@ -24,6 +24,7 @@ Usage:
   company-os status               Print the workspace URL when it is ready.
   company-os down                 Stop local services started from this checkout.
   company-os run <run_id>         Print everything recorded about one agent run as JSON.
+  company-os map [--summary]      Measure source lines, tests, and recent edits as JSON.
 
 The ready output is exactly one workspace URL. `company-os` daemonizes its
 local services; use `company-os down` to stop them. `company-os desktop`
@@ -89,6 +90,10 @@ case "${1:-up}" in
   run)
     shift
     exec node "$ROOT/scripts/company-os-run-dump.mjs" "$@"
+    ;;
+  map)
+    shift
+    exec node "$ROOT/scripts/company-os-map.mjs" "$@"
     ;;
   -h|--help|help)
     usage

@@ -36,3 +36,9 @@ The SDK contract and OMP source are available. OMP already supplies the handshak
 ## Do not do early
 
 Do not build a render backend abstraction around the dormant ratatui files for this integration. OMP already owns its terminal renderer, and the Company OS-specific surface can use Tern's plugin API directly.
+
+## Status line follow-up — 2026-10-06
+
+- The `status` hook disabled on 2026-10-05 is back as a pure formatter over an in-memory cache. That does not keep it inside the 4 ms budget under memory pressure: Tern's log (`~/Library/Logs/Tern/tern.log`) shows overruns at 20:50, 21:01 and 22:41 on 2026-10-05 for the earlier formatter, and one more at 05:20:04 on 2026-10-06 for the cache-only formatter (machine load average about 10). A disabled formatter hides the segment until reload. The formatter now only indexes segment tables built at load, the cheapest form available; no formatter can avoid overruns while the UI thread itself is stalled.
+- The window-half poller that fed it ran `company-os status` from a `tern.timer` callback. Tern disabled that `timer` hook for exceeding 50 ms at 01:09, 02:02 and 02:13 on 2026-10-06, which stopped polling and froze the segment until reload. The window `load` hook also exceeded 50 ms at 02:34–02:36, so under memory pressure any window-side work can lose its hook.
+- Polling now runs in the host half and publishes `{phase, seq}` through `tern.kv`; the window re-reads it from its timer and from `focus` and `command_finished` events, and shows "status stale" after three missed polls. In an isolated Tern 0.5.0 daemon the host published `error` for a not-ready workspace (matching `company-os status`, exit 1) and `ready` with an incremented `seq` for a CLI that reported a URL. The window half was not run live: `tern shot` does not load user plugins.
