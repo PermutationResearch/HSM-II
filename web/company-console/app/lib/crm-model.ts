@@ -178,14 +178,44 @@ export type CrmAccount = {
   health: CrmHealth;
 };
 
+export const CRM_SORTS = ["pipeline", "stage", "open_deals", "last_activity", "name"] as const;
+export type CrmSort = (typeof CRM_SORTS)[number];
+
+export const CRM_SORT_LABELS = {
+  pipeline: "Pipeline value",
+  stage: "Stage progress",
+  open_deals: "Open deals",
+  last_activity: "Last activity",
+  name: "Account name",
+} satisfies Record<CrmSort, string>;
+
+/** Last-activity windows offered by the toolbar, in days. */
+export const CRM_ACTIVITY_WINDOWS = [7, 30, 60, 90] as const;
+
 export type CrmFilters = {
   query: string;
   status: CrmStatus | "all";
   segment: string | "all";
   health: CrmHealthLevel | "all";
+  /** Owner of the account's most recent open deal. */
+  owner: string | "all";
+  /** Stage of any open deal on the account. */
+  stage: CrmDealStage | "all";
+  /** Keep accounts with activity in the last N days; null keeps everyone. */
+  activityDays: number | null;
+  sort: CrmSort;
 };
 
-export const EMPTY_CRM_FILTERS: CrmFilters = { query: "", status: "all", segment: "all", health: "all" };
+export const EMPTY_CRM_FILTERS: CrmFilters = {
+  query: "",
+  status: "all",
+  segment: "all",
+  health: "all",
+  owner: "all",
+  stage: "all",
+  activityDays: null,
+  sort: "pipeline",
+};
 
 function text(value: JsonValue | undefined): string | null {
   return isStringValue(value) && value.trim() ? value.trim() : null;
@@ -582,12 +612,19 @@ export function crmSegments(accounts: CrmAccount[]): string[] {
   );
 }
 
-export function filterCrmAccounts(accounts: CrmAccount[], filters: CrmFilters): CrmAccount[] {
+export function filterCrmAccounts(accounts: CrmAccount[], filters: CrmFilters, now: number = Date.now()): CrmAccount[] {
   const needle = crmMatchKey(filters.query);
-  return accounts.filter(({ customer, health }) => {
+  return accounts.filter((account) => {
+    const { customer, health } = account;
     if (filters.status !== "all" && customer.status !== filters.status) return false;
     if (filters.segment !== "all" && customer.segment !== filters.segment) return false;
     if (filters.health !== "all" && health.level !== filters.health) return false;
+    if (filters.owner !== "all" && crmAccountOwner(account) !== filters.owner) return false;
+    if (filters.stage !== "all" && !account.deals.some((deal) => isOpenCrmDeal(deal) && deal.stage === filters.stage)) return false;
+    if (filters.activityDays !== null) {
+      const lastAt = timestamp(account.lastActivityAt);
+      if (lastAt === null || now - lastAt > filters.activityDays * DAY_MS) return false;
+    }
     if (!needle) return true;
     const haystack = crmMatchKey([customer.name, customer.organization, customer.email, customer.segment].filter(Boolean).join(" "));
     return haystack.includes(needle);
@@ -942,4 +979,151 @@ export function buildCrmCaptureAccountPayload(capture: CrmDeal, name: string): C
     ok: true,
     payload: { ...validation.payload, properties: { created_from: "email-capture", capture_ref: capture.externalRef } },
   };
+}
+
+// ── Table view: owner, stage, sparkline, sort ────────────────────────────────
+
+export const CRM_ACTIVITY_KIND_LABELS = {
+  order: "Order",
+  invoice: "Invoice",
+  ticket: "Ticket",
+  request: "Request",
+  email: "Email",
+} satisfies Record<CrmActivityKind, string>;
+
+/** Weeks shown in the table sparkline, oldest first. */
+export const CRM_SPARK_WEEKS = 14;
+
+function byNewest(a: string | null, b: string | null): number {
+  return (timestamp(b) ?? -Infinity) - (timestamp(a) ?? -Infinity);
+}
+
+/** Owner of the most recently updated open deal, falling back to any deal with an owner. */
+export function crmAccountOwner(account: Pick<CrmAccount, "deals">): string | null {
+  const withOwner = account.deals.filter((deal) => deal.owner).sort((a, b) => byNewest(a.updatedAt, b.updatedAt));
+  return (withOwner.find(isOpenCrmDeal) ?? withOwner[0])?.owner ?? null;
+}
+
+/** The furthest stage reached by any open deal on the account. */
+export function crmAccountStage(account: Pick<CrmAccount, "deals">): CrmDealStage | null {
+  let best: CrmDealStage | null = null;
+  for (const deal of account.deals) {
+    if (!isOpenCrmDeal(deal) || !isCrmDealStage(deal.stage)) continue;
+    if (best === null || crmStageRank(deal.stage) > crmStageRank(best)) best = deal.stage;
+  }
+  return best;
+}
+
+/** Stage position as steps reached out of all stages; null when no open deal carries a stage. */
+export function crmStageProgress(stage: CrmDealStage | null): { step: number; of: number } | null {
+  return stage === null ? null : { step: crmStageRank(stage) + 1, of: CRM_DEAL_STAGES.length };
+}
+
+/** Activity count per 7-day window ending at `now`, oldest first. */
+export function crmWeeklyActivity(activity: Array<Pick<CrmActivity, "at">>, now: number, weeks = CRM_SPARK_WEEKS): number[] {
+  const buckets = Array.from({ length: weeks }, () => 0);
+  for (const item of activity) {
+    const at = timestamp(item.at);
+    if (at === null || at > now) continue;
+    const offset = Math.floor((now - at) / (7 * DAY_MS));
+    if (offset < weeks) buckets[weeks - 1 - offset] += 1;
+  }
+  return buckets;
+}
+
+export type CrmInteraction = { at: string; label: string };
+
+/** The latest linked record or deal update, with what kind it was. */
+export function crmLastInteraction(account: Pick<CrmAccount, "deals" | "activity">): CrmInteraction | null {
+  const candidates: CrmInteraction[] = [
+    ...account.activity.flatMap((item) => (item.at ? [{ at: item.at, label: CRM_ACTIVITY_KIND_LABELS[item.kind] }] : [])),
+    ...account.deals.flatMap((deal) => (deal.updatedAt ? [{ at: deal.updatedAt, label: "Deal update" }] : [])),
+  ].filter((candidate) => timestamp(candidate.at) !== null);
+  candidates.sort((a, b) => byNewest(a.at, b.at));
+  return candidates[0] ?? null;
+}
+
+export function crmOwners(accounts: CrmAccount[]): string[] {
+  return [...new Set(accounts.map(crmAccountOwner).filter((owner): owner is string => !!owner))].sort((a, b) => a.localeCompare(b));
+}
+
+/** Largest single-currency open value; used only to order rows, never displayed as a sum. */
+function sortableValue(account: CrmAccount): number {
+  return Math.max(0, ...Object.values(account.pipeline.openValueCents));
+}
+
+/** Numbers sort descending, names ascending; ties fall back to name. */
+export function sortCrmAccounts(accounts: CrmAccount[], sort: CrmSort): CrmAccount[] {
+  const byName = (a: CrmAccount, b: CrmAccount) => a.customer.name.localeCompare(b.customer.name);
+  const key = {
+    pipeline: sortableValue,
+    stage: (account) => crmStageRank(crmAccountStage(account)),
+    open_deals: (account) => account.pipeline.open,
+    last_activity: (account) => timestamp(account.lastActivityAt) ?? -Infinity,
+    name: () => 0,
+  } satisfies Record<CrmSort, (account: CrmAccount) => number>;
+  return [...accounts].sort((a, b) => (sort === "name" ? 0 : key[sort](b) - key[sort](a)) || byName(a, b));
+}
+
+export type CrmActivityBreakdown = { total: number; byKind: Record<CrmActivityKind, number> };
+
+/** Linked records in the last `days` days, by kind. */
+export function crmActivityBreakdown(activity: CrmActivity[], now: number, days: number): CrmActivityBreakdown {
+  const byKind = { order: 0, invoice: 0, ticket: 0, request: 0, email: 0 } satisfies Record<CrmActivityKind, number>;
+  let total = 0;
+  for (const item of activity) {
+    const at = timestamp(item.at);
+    if (at === null || at > now || now - at > days * DAY_MS) continue;
+    byKind[item.kind] += 1;
+    total += 1;
+  }
+  return { total, byKind };
+}
+
+/** Open deals per stage; deals without a known stage count as `unstaged`. */
+export type CrmStageCounts = { byStage: Record<CrmDealStage, number>; unstaged: number };
+
+export function crmOpenStageCounts(deals: CrmDeal[]): CrmStageCounts {
+  const byStage = { lead: 0, in_discussion: 0, proposal_sent: 0, contract_sent: 0, contract_returned: 0 } satisfies Record<CrmDealStage, number>;
+  let unstaged = 0;
+  for (const deal of deals) {
+    if (!isOpenCrmDeal(deal)) continue;
+    if (isCrmDealStage(deal.stage)) byStage[deal.stage] += 1;
+    else unstaged += 1;
+  }
+  return { byStage, unstaged };
+}
+
+/** Open deals and open value per currency across the given accounts. */
+export type CrmPipelineTotals = { open: number; openValueCents: Record<string, number> };
+
+export function crmPipelineTotals(accounts: CrmAccount[]): CrmPipelineTotals {
+  const openValueCents: Record<string, number> = {};
+  let open = 0;
+  for (const { pipeline } of accounts) {
+    open += pipeline.open;
+    for (const [currency, cents] of Object.entries(pipeline.openValueCents)) {
+      openValueCents[currency] = (openValueCents[currency] ?? 0) + cents;
+    }
+  }
+  return { open, openValueCents };
+}
+
+export type CrmDealRow = { deal: CrmDeal; accountId: string | null; accountName: string | null };
+
+/** Confirmed deals with the account they joined, open first, furthest stage first, then newest. */
+export function crmDealRows(deals: CrmDeal[], accounts: CrmAccount[]): CrmDealRow[] {
+  const owners = new Map<string, CrmAccount>();
+  for (const account of accounts) for (const deal of account.deals) owners.set(deal.id, account);
+  return confirmedCrmDeals(deals)
+    .map((deal) => {
+      const account = owners.get(deal.id) ?? null;
+      return { deal, accountId: account?.customer.id ?? null, accountName: account?.customer.name ?? null };
+    })
+    .sort(
+      (a, b) =>
+        Number(isOpenCrmDeal(b.deal)) - Number(isOpenCrmDeal(a.deal)) ||
+        crmStageRank(b.deal.stage) - crmStageRank(a.deal.stage) ||
+        byNewest(a.deal.updatedAt, b.deal.updatedAt),
+    );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { AlertTriangle, Loader2 } from "lucide-react";
+import { AlertTriangle, Building2, FileText, Loader2, Mail, MessageSquare, ShoppingBag } from "lucide-react";
 
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
@@ -11,11 +11,25 @@ import { Label } from "@/app/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/app/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/app/components/ui/sheet";
 import {
+  CrmMonogram,
+  CrmSparkline,
+  CrmStageTag,
+  CrmStatusTag,
+  CrmTag,
+  formatCrmShortDate,
+} from "@/app/components/workspace/crm/CrmTable";
+import {
+  CRM_ACTIVITY_KIND_LABELS,
+  CRM_DEAL_STAGES,
   CRM_HEALTH_LABELS,
+  CRM_SPARK_WEEKS,
+  CRM_STAGE_LABELS,
   CRM_STATUSES,
-  CRM_TREND_MONTHS,
   buildCrmNewAccountPayload,
-  crmStageLabel,
+  crmAccountOwner,
+  crmActivityBreakdown,
+  crmOpenStageCounts,
+  crmWeeklyActivity,
   findCrmDuplicates,
   formatCrmMoney,
   isOpenCrmDeal,
@@ -38,147 +52,237 @@ export function formatCrmDate(value: string | null): string {
   return Number.isNaN(at.getTime()) ? "—" : at.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
-function trendMonthLabels(now: Date): string[] {
-  return Array.from({ length: CRM_TREND_MONTHS }, (_, index) => {
-    const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (CRM_TREND_MONTHS - 1 - index), 1));
-    return month.toLocaleDateString("en-US", { month: "short", timeZone: "UTC" });
-  });
-}
+const ACTIVITY_WINDOWS = [7, 30, 90] as const;
 
-export function CrmTrendBars({ trend, compact = false }: { trend: number[]; compact?: boolean }) {
-  const max = Math.max(1, ...trend);
-  const labels = trendMonthLabels(new Date());
-  const summary = trend.map((count, index) => `${labels[index]} ${count}`).join(", ");
+function SectionTitle({ id, children, aside }: { id: string; children: React.ReactNode; aside?: React.ReactNode }) {
   return (
-    <div role="img" aria-label={`Activity per month: ${summary}`} className={compact ? "flex h-5 items-end gap-0.5" : "space-y-1"}>
-      <div className={compact ? "contents" : "flex h-16 items-end gap-1.5"}>
-        {trend.map((count, index) => (
-          <span
-            key={labels[index]}
-            className={`${compact ? "w-1.5" : "flex-1"} rounded-sm ${count ? "bg-foreground/70" : "bg-muted-foreground/20"}`}
-            style={{ height: `${Math.max(count ? 18 : 8, (count / max) * 100)}%` }}
-          />
-        ))}
-      </div>
-      {compact ? null : (
-        <div className="flex gap-1.5 font-mono text-[10px] text-muted-foreground">
-          {labels.map((label, index) => (
-            <span key={label} className="flex-1 text-center">
-              {label}
-              <span className="block text-foreground/80">{trend[index]}</span>
-            </span>
-          ))}
-        </div>
-      )}
+    <div className="flex items-center justify-between gap-2">
+      <h3 id={id} className="text-sm font-semibold">
+        {children}
+      </h3>
+      {aside}
     </div>
   );
 }
 
-function Stat({ label, value, tone }: { label: string; value: string | number; tone?: "danger" }) {
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="rounded-md border border-admin-border bg-background/55 px-3 py-2">
-      <p className="font-mono text-[10px] uppercase tracking-[0.08em] text-muted-foreground">{label}</p>
-      <p className={`mt-0.5 text-lg font-semibold tabular-nums ${tone === "danger" ? "text-destructive" : ""}`}>{value}</p>
+    <div className="min-w-0">
+      <dt className="text-[11px] text-muted-foreground">{label}</dt>
+      <dd className="mt-0.5 truncate text-[13px]">{children}</dd>
+    </div>
+  );
+}
+
+function Tile({ icon, label, value }: { icon: React.ReactNode; label: string; value: number }) {
+  return (
+    <div className="rounded-lg border border-admin-border bg-muted/30 px-3 py-2.5">
+      <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+        {icon}
+        {label}
+      </p>
+      <p className="mt-1 text-lg font-semibold tabular-nums">{value}</p>
+    </div>
+  );
+}
+
+/** One row per stage: a segment per open deal at that stage. */
+function StageRows({ account }: { account: CrmAccount }) {
+  const { byStage, unstaged } = crmOpenStageCounts(account.deals);
+  const max = Math.max(1, unstaged, ...Object.values(byStage));
+  const rows: Array<{ key: string; label: string; count: number }> = [
+    ...CRM_DEAL_STAGES.map((stage) => ({ key: stage, label: CRM_STAGE_LABELS[stage], count: byStage[stage] })),
+    ...(unstaged ? [{ key: "unstaged", label: "No stage", count: unstaged }] : []),
+  ];
+  return (
+    <ul className="space-y-1.5">
+      {rows.map((row) => (
+        <li key={row.key} className="grid grid-cols-[112px_1fr_24px] items-center gap-3 text-xs">
+          <span className="truncate text-muted-foreground">{row.label}</span>
+          <span className="flex h-2.5 gap-[2px]" aria-hidden>
+            {Array.from({ length: max }, (_, index) => (
+              <span key={index} className={`flex-1 rounded-[1px] ${index < row.count ? "bg-primary" : "bg-muted-foreground/15"}`} />
+            ))}
+          </span>
+          <span className="text-right tabular-nums">{row.count}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function AccountDetail({ account }: { account: CrmAccount }) {
+  const [windowDays, setWindowDays] = useState<(typeof ACTIVITY_WINDOWS)[number]>(30);
+  const now = Date.now();
+  const owner = crmAccountOwner(account);
+  const breakdown = crmActivityBreakdown(account.activity, now, windowDays);
+  const { customer, pipeline } = account;
+
+  return (
+    <div className="space-y-6 px-5 pb-6">
+      <div className="flex items-start gap-3">
+        <CrmMonogram name={customer.name} size="lg" />
+        <div className="min-w-0 space-y-1.5">
+          <SheetTitle className="truncate text-lg">{customer.name}</SheetTitle>
+          <div className="flex flex-wrap gap-1">
+            <CrmStatusTag status={customer.status} />
+            {customer.segment ? <CrmTag>{customer.segment}</CrmTag> : null}
+            <Badge variant={crmHealthVariant(account.health.level)} className="h-5 rounded-full px-2 text-[11px]">
+              {CRM_HEALTH_LABELS[account.health.level]}
+            </Badge>
+          </div>
+        </div>
+      </div>
+
+      <section aria-labelledby="crm-summary-heading" className="space-y-2">
+        <SectionTitle id="crm-summary-heading">Account summary</SectionTitle>
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-3 rounded-lg border border-admin-border p-3">
+          <Field label="Owner">{owner ?? <span className="text-muted-foreground">Unassigned</span>}</Field>
+          <Field label="Email">
+            {customer.email ? (
+              <a href={`mailto:${customer.email}`} className="underline-offset-2 hover:underline">
+                {customer.email}
+              </a>
+            ) : (
+              <span className="text-muted-foreground">—</span>
+            )}
+          </Field>
+          <Field label="Organization">{customer.organization ?? <span className="text-muted-foreground">—</span>}</Field>
+          <Field label="Customer since">{formatCrmDate(customer.createdAt)}</Field>
+        </dl>
+      </section>
+
+      <section aria-labelledby="crm-pipeline-heading" className="space-y-3">
+        <SectionTitle id="crm-pipeline-heading">Pipeline</SectionTitle>
+        <div>
+          <p className="text-[28px] font-semibold leading-none tabular-nums">{formatCrmMoney(pipeline.openValueCents)}</p>
+          <p className="mt-1.5 text-xs text-muted-foreground">
+            {pipeline.open} open
+            {pipeline.overdue ? <span className="text-destructive"> · {pipeline.overdue} past due</span> : null} · {pipeline.won} won · {pipeline.lost} lost
+          </p>
+        </div>
+        <StageRows account={account} />
+        {account.deals.length ? (
+          <ul className="divide-y divide-admin-border rounded-lg border border-admin-border text-[13px]">
+            {account.deals.map((deal) => {
+              const open = isOpenCrmDeal(deal);
+              const overdue = open && deal.dueAt !== null && Date.parse(deal.dueAt) < now;
+              return (
+                <li key={deal.id} className="flex items-center justify-between gap-3 px-3 py-2">
+                  <div className="min-w-0">
+                    <p className="truncate font-medium">{deal.title}</p>
+                    <p className="truncate text-xs text-muted-foreground">
+                      {[deal.owner, deal.nextAction ? `Next: ${deal.nextAction}` : null, deal.dueAt ? `due ${formatCrmShortDate(deal.dueAt)}` : null]
+                        .filter(Boolean)
+                        .join(" · ") || "No next action"}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {deal.amountCents !== null ? (
+                      <span className="tabular-nums text-muted-foreground">{formatCrmMoney({ [deal.currency ?? "—"]: deal.amountCents })}</span>
+                    ) : null}
+                    {overdue ? (
+                      <CrmTag tone="border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300">past due</CrmTag>
+                    ) : open ? (
+                      <CrmStageTag stage={deal.stage} />
+                    ) : (
+                      <CrmTag>{deal.status ?? "closed"}</CrmTag>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="text-sm text-muted-foreground">No deals name this account as counterparty.</p>
+        )}
+      </section>
+
+      <section aria-labelledby="crm-activity-heading" className="space-y-3">
+        <SectionTitle
+          id="crm-activity-heading"
+          aside={
+            <div role="tablist" aria-label="Activity window" className="flex rounded-md border border-admin-border p-0.5">
+              {ACTIVITY_WINDOWS.map((days) => (
+                <button
+                  key={days}
+                  type="button"
+                  role="tab"
+                  aria-selected={windowDays === days}
+                  onClick={() => setWindowDays(days)}
+                  className={`rounded px-2 py-0.5 text-[11px] ${windowDays === days ? "bg-muted font-medium text-foreground" : "text-muted-foreground"}`}
+                >
+                  {days}d
+                </button>
+              ))}
+            </div>
+          }
+        >
+          Activity
+        </SectionTitle>
+        <div className="flex items-end justify-between gap-4">
+          <div>
+            <p className="text-2xl font-semibold leading-none tabular-nums">{breakdown.total}</p>
+            <p className="mt-1 text-xs text-muted-foreground">linked records, last {windowDays} days</p>
+          </div>
+          <CrmSparkline counts={crmWeeklyActivity(account.activity, now)} tall />
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <Tile icon={<Mail className="size-3.5" />} label="Emails" value={breakdown.byKind.email} />
+          <Tile icon={<ShoppingBag className="size-3.5" />} label="Orders" value={breakdown.byKind.order} />
+          <Tile icon={<FileText className="size-3.5" />} label="Invoices" value={breakdown.byKind.invoice} />
+          <Tile icon={<MessageSquare className="size-3.5" />} label="Tickets & requests" value={breakdown.byKind.ticket + breakdown.byKind.request} />
+        </div>
+        {account.activity.length ? (
+          <ul className="divide-y divide-admin-border rounded-lg border border-admin-border text-[13px]">
+            {account.activity.slice(0, 10).map((item) => (
+              <li key={item.id} className="flex items-center justify-between gap-3 px-3 py-2">
+                <span className="flex min-w-0 items-center gap-2">
+                  <CrmTag>{CRM_ACTIVITY_KIND_LABELS[item.kind]}</CrmTag>
+                  <span className="truncate">{item.label}</span>
+                </span>
+                <span className="shrink-0 text-xs text-muted-foreground">{formatCrmShortDate(item.at)}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-muted-foreground">No emails, orders, invoices, tickets, or requests linked to this account.</p>
+        )}
+        <p className="text-[11px] text-muted-foreground">Bars: linked records per week, last {CRM_SPARK_WEEKS} weeks.</p>
+      </section>
+
+      <section aria-labelledby="crm-health-heading" className="space-y-2">
+        <SectionTitle id="crm-health-heading">Why it is {CRM_HEALTH_LABELS[account.health.level].toLowerCase()}</SectionTitle>
+        <ul className="list-disc space-y-0.5 pl-5 text-sm text-muted-foreground">
+          {account.health.reasons.map((reason) => (
+            <li key={reason}>{reason}</li>
+          ))}
+        </ul>
+      </section>
+
+      <p className="font-mono text-[10px] text-muted-foreground">
+        customer {customer.id} · updated {formatCrmDate(customer.updatedAt)}
+      </p>
     </div>
   );
 }
 
 export function CrmAccountSheet({ account, onOpenChange }: { account: CrmAccount | null; onOpenChange: (open: boolean) => void }) {
-  const now = Date.now();
   return (
     <Sheet open={!!account} onOpenChange={onOpenChange}>
-      <SheetContent className="w-full overflow-y-auto sm:max-w-lg" data-testid="crm-account-sheet">
+      <SheetContent className="w-full gap-0 overflow-y-auto p-0 sm:max-w-[560px]" data-testid="crm-account-sheet">
+        <SheetHeader className="border-b border-admin-border px-5 py-3">
+          <p className="flex items-center gap-2 text-[13px] font-medium">
+            <Building2 className="size-4 text-muted-foreground" />
+            Account detail
+          </p>
+          <SheetDescription className="sr-only">Pipeline, activity, and health for this account.</SheetDescription>
+        </SheetHeader>
         {account ? (
-          <>
-            <SheetHeader>
-              <SheetTitle className="pr-8">{account.customer.name}</SheetTitle>
-              <SheetDescription>
-                {[account.customer.organization, account.customer.email, account.customer.segment].filter(Boolean).join(" · ") || "No contact details yet"}
-              </SheetDescription>
-            </SheetHeader>
-            <div className="space-y-5 px-4 pb-6">
-              <section aria-labelledby="crm-health-heading" className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 id="crm-health-heading" className="text-sm font-semibold">Account health</h3>
-                  <div className="flex gap-1.5">
-                    <Badge variant="outline" className="font-mono text-[10px]">{account.customer.status}</Badge>
-                    <Badge variant={crmHealthVariant(account.health.level)} className="font-mono text-[10px]">
-                      {CRM_HEALTH_LABELS[account.health.level]}
-                    </Badge>
-                  </div>
-                </div>
-                <ul className="list-disc space-y-0.5 pl-5 text-sm text-muted-foreground">
-                  {account.health.reasons.map((reason) => (
-                    <li key={reason}>{reason}</li>
-                  ))}
-                </ul>
-              </section>
-
-              <section aria-labelledby="crm-pipeline-heading" className="space-y-2">
-                <h3 id="crm-pipeline-heading" className="text-sm font-semibold">Pipeline</h3>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  <Stat label="Open" value={account.pipeline.open} />
-                  <Stat label="Past due" value={account.pipeline.overdue} tone={account.pipeline.overdue ? "danger" : undefined} />
-                  <Stat label="Won" value={account.pipeline.won} />
-                  <Stat label="Lost" value={account.pipeline.lost} />
-                </div>
-                <p className="text-sm text-muted-foreground">Open value: <span className="text-foreground">{formatCrmMoney(account.pipeline.openValueCents)}</span></p>
-                {account.deals.length ? (
-                  <ul className="divide-y divide-admin-border rounded-md border border-admin-border text-sm">
-                    {account.deals.map((deal) => {
-                      const overdue = isOpenCrmDeal(deal) && deal.dueAt !== null && Date.parse(deal.dueAt) < now;
-                      return (
-                        <li key={deal.id} className="flex items-center justify-between gap-3 px-3 py-2">
-                          <div className="min-w-0">
-                            <p className="truncate">{deal.title}</p>
-                            <p className="text-xs text-muted-foreground">
-                              {[deal.owner, deal.nextAction ? `Next: ${deal.nextAction}` : null, deal.dueAt ? `due ${formatCrmDate(deal.dueAt)}` : null]
-                                .filter(Boolean)
-                                .join(" · ") || "No next action"}
-                            </p>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-2">
-                            {deal.amountCents !== null ? (
-                              <span className="tabular-nums text-muted-foreground">{formatCrmMoney({ [deal.currency ?? "—"]: deal.amountCents })}</span>
-                            ) : null}
-                            <Badge variant={overdue ? "destructive" : "outline"} className="font-mono text-[10px]">
-                              {overdue ? "past due" : deal.stage ? crmStageLabel(deal.stage) : (deal.status ?? "open")}
-                            </Badge>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                ) : (
-                  <p className="text-sm text-muted-foreground">No deals name this account as counterparty.</p>
-                )}
-              </section>
-
-              <section aria-labelledby="crm-activity-heading" className="space-y-2">
-                <h3 id="crm-activity-heading" className="text-sm font-semibold">Activity, last {CRM_TREND_MONTHS} months</h3>
-                <CrmTrendBars trend={account.trend} />
-                {account.activity.length ? (
-                  <ul className="divide-y divide-admin-border rounded-md border border-admin-border text-sm">
-                    {account.activity.slice(0, 12).map((item) => (
-                      <li key={item.id} className="flex items-center justify-between gap-3 px-3 py-2">
-                        <span className="min-w-0 truncate">
-                          <span className="mr-2 font-mono text-[10px] uppercase text-muted-foreground">{item.kind}</span>
-                          {item.label}
-                        </span>
-                        <span className="shrink-0 text-xs text-muted-foreground">{formatCrmDate(item.at)}</span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="text-sm text-muted-foreground">No emails, orders, invoices, tickets, or requests linked to this account.</p>
-                )}
-              </section>
-
-              <p className="font-mono text-[10px] text-muted-foreground">
-                customer {account.customer.id} · updated {formatCrmDate(account.customer.updatedAt)}
-              </p>
-            </div>
-          </>
+          <div className="pt-5">
+            {/* Keyed so the activity window resets per account. */}
+            <AccountDetail key={account.customer.id} account={account} />
+          </div>
         ) : null}
       </SheetContent>
     </Sheet>
