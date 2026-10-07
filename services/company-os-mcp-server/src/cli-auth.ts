@@ -15,6 +15,7 @@ import {
   readFileSync,
   renameSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -173,6 +174,10 @@ export async function withFileLock<T>(
   try {
     for (;;) {
       try {
+        // link() keeps the candidate's mtime, so restamp it first: the lock's
+        // age must start at acquisition, not when this process began waiting.
+        const now = new Date();
+        utimesSync(candidate, now, now);
         linkSync(candidate, lockPath);
         break;
       } catch (error) {
