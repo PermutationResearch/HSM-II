@@ -217,6 +217,44 @@ export const AREA_COLORS = [
   "#3b6ea8", "#2a8f84", "#7a5aa8", "#b0703a", "#4f8a3c", "#a8486a", "#5a6f8a", "#8a7a2e",
 ] as const;
 
+/** Shared by every area beyond the palette, so the legend can name them as one group. */
+export const OTHER_AREA_COLOR = "#6b7280";
+/** Files that sit directly in the scope belong to no area. */
+export const LOOSE_FILE_COLOR = "#374151";
+
+export type AreaLegendEntry = { name: string; color: string };
+export type AreaPalette = {
+  /** Areas that own a distinct color, in tree order, plus "Other" when areas overflow the palette. */
+  legend: AreaLegendEntry[];
+  /** Color of each directory directly under the scope, by path. Overflow areas map to OTHER_AREA_COLOR. */
+  colors: ReadonlyMap<string, string>;
+};
+
+/**
+ * Assigns the categorical colors to the directories directly under the scope.
+ * Only directories are areas. Once they outnumber the palette, the overflow
+ * shares one neutral color and a single "Other" legend entry, so no two
+ * differently-labelled legend entries ever share a color.
+ */
+export function areaPalette(children: readonly CodeMapNode[]): AreaPalette {
+  const legend: AreaLegendEntry[] = [];
+  const colors = new Map<string, string>();
+  let overflow = false;
+  for (const child of children) {
+    if (child.file) continue;
+    if (legend.length < AREA_COLORS.length) {
+      const color = AREA_COLORS[legend.length];
+      legend.push({ name: child.name, color });
+      colors.set(child.path, color);
+    } else {
+      overflow = true;
+      colors.set(child.path, OTHER_AREA_COLOR);
+    }
+  }
+  if (overflow) legend.push({ name: "Other", color: OTHER_AREA_COLOR });
+  return { legend, colors };
+}
+
 /** Whether dark text reads better than light text on `hex`. */
 export function prefersDarkText(hex: string): boolean {
   const luminance = (0.299 * channel(hex, 1) + 0.587 * channel(hex, 3) + 0.114 * channel(hex, 5)) / 255;
