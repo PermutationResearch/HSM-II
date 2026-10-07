@@ -52,6 +52,7 @@ mod capability_integrity;
 pub(crate) mod ccir_registry;
 pub(crate) mod claim_preparation;
 mod cli_auth;
+mod customer_agent_access;
 pub mod code_mode_driver;
 pub mod code_mode_receipts;
 pub mod code_mode_session;

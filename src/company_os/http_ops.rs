@@ -729,6 +729,12 @@ fn specialized_or_bootstrap_mutation(path: &str) -> bool {
         // principal gate would make the secure flow unreachable.
         || path.starts_with("/api/company/human-access/")
         || path.contains("/human-access/")
+        // Customer personal-agent routes own their authentication: `/admin/*`
+        // verifies a live owner/admin principal in the handler, and `/oauth/*`
+        // is the OAuth flow itself, authenticated by single-use invite codes,
+        // PKCE-bound authorization codes, and rotating refresh tokens. None of
+        // them accepts or mints a company principal.
+        || (path.starts_with("/api/company/companies/") && path.contains("/customer-agent/"))
         || path.starts_with("/api/company/webhooks/triggers/")
         || (path.contains("/runtime/daemons/")
             && (path.ends_with("/heartbeat") || path.ends_with("/deregister")))
@@ -1049,6 +1055,12 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // rule states the lane the way the cli-auth bootstrap rule above does
     // instead of letting the family fall through to the SCOPE_ANY wildcard.
     MutationScopeRule::contains("/human-access/", SCOPE_POLICY),
+    // Customer personal-agent routes register agent clients, issue customer
+    // consent invites, and run the OAuth flow that grants an external agent
+    // read access to one customer's records: the customers lane, stated here
+    // rather than inherited from the company-root wildcard. The handlers own
+    // their authentication and never open the central guard.
+    MutationScopeRule::contains("/customer-agent/", SCOPE_CUSTOMERS),
     MutationScopeRule::contains("/operator/canary", SCOPE_POLICY),
     MutationScopeRule::contains("/risk-posture", SCOPE_POLICY),
     MutationScopeRule::company_root(SCOPE_ANY),

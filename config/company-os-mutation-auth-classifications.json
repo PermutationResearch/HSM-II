@@ -1033,6 +1033,113 @@
         "demo_session_token(&headers)?",
         "hash_secret(&token)"
       ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/customer-agent/admin/clients",
+      "handler": "register_client",
+      "classification": "specialized_auth",
+      "reason": "Registers an external personal-agent OAuth client (display name, exact-match https or loopback redirect URIs, customer scopes). Owner/admin authority is verified inside the handler's tenant transaction by admin(), which calls authenticated_company_admin to require a live owner/admin human membership or owner/admin company agent principal token and records refusals through record_admin_refusal. The route mints no company principal and writes a governance_events receipt.",
+      "evidence": [
+        "admin(&st, pool, company_id, &headers)",
+        "validate_redirect_uri(raw)",
+        "customer_agent_client_registered"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/customer-agent/admin/clients/:client_row_id/revoke",
+      "handler": "revoke_client",
+      "classification": "specialized_auth",
+      "reason": "Revokes a personal-agent client and ends every active consent and token issued under it. Owner/admin authority is verified inside the handler's tenant transaction by admin(), which calls authenticated_company_admin to require a live owner/admin human membership or owner/admin company agent principal token and records refusals through record_admin_refusal. The route mints no company principal and writes a governance_events receipt.",
+      "evidence": [
+        "admin(&st, pool, company_id, &headers)",
+        "revoke_consent_tx(",
+        "customer_agent_client_revoked"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/customer-agent/admin/invites",
+      "handler": "issue_invite",
+      "classification": "specialized_auth",
+      "reason": "Issues a single-use, at most 72-hour customer consent invite for one active customer record; only the SHA-256 digest is stored and the code is returned once. Owner/admin authority is verified inside the handler's tenant transaction by admin(), which calls authenticated_company_admin to require a live owner/admin human membership or owner/admin company agent principal token and records refusals through record_admin_refusal. The route mints no company principal and writes a governance_events receipt.",
+      "evidence": [
+        "admin(&st, pool, company_id, &headers)",
+        "hash_principal_token(&code)",
+        "customer_agent_invite_issued"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/customer-agent/admin/consents/:consent_id/revoke",
+      "handler": "revoke_consent",
+      "classification": "specialized_auth",
+      "reason": "Revokes one customer consent and every token minted under it. Owner/admin authority is verified inside the handler's tenant transaction by admin(), which calls authenticated_company_admin to require a live owner/admin human membership or owner/admin company agent principal token and records refusals through record_admin_refusal. The route mints no company principal and writes a governance_events receipt.",
+      "evidence": [
+        "admin(&st, pool, company_id, &headers)",
+        "revoke_consent_tx(",
+        "customer_agent_consent_revoked"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/customer-agent/oauth/client-preview",
+      "handler": "client_preview",
+      "classification": "specialized_auth",
+      "reason": "Validates an OAuth authorization request (registered active client, exact redirect URI, allowed scope) before the Console renders consent or redirects. It runs behind the Company API transport bearer, reads only, and grants nothing; no principal exists yet in an OAuth authorization request.",
+      "evidence": [
+        "match_client_tx(",
+        "commit(tx)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/customer-agent/oauth/invite-check",
+      "handler": "invite_check",
+      "classification": "specialized_auth",
+      "reason": "Checks that a customer consent invite is pending and unexpired by its SHA-256 digest so the Console consent page can show the customer and company names. It runs behind the transport bearer, reads only, and consumes nothing; the invite code is the customer's credential.",
+      "evidence": [
+        "plausible_secret(code, INVITE_PREFIX)",
+        "invite.status='pending'"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/customer-agent/oauth/authorize",
+      "handler": "authorize",
+      "classification": "specialized_auth",
+      "reason": "The customer's OAuth approval. Authority is the single-use invite an owner/admin issued for that customer: the handler locks the pending, unexpired invite FOR UPDATE by digest, consumes it, records the consent for the matched registered client, and mints a five-minute authorization code bound to an S256 PKCE challenge and the exact redirect URI. It issues no company principal.",
+      "evidence": [
+        "code_challenge_method != \"S256\"",
+        "match_client_tx(",
+        "FOR UPDATE",
+        "status='consumed'"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/customer-agent/oauth/token",
+      "handler": "token",
+      "classification": "specialized_auth",
+      "reason": "OAuth token endpoint for public PKCE clients. exchange_code verifies a single-use, unexpired authorization code by digest, the client id, the exact redirect URI and the S256 code_verifier, and revokes the grant's tokens on code replay; rotate_refresh rotates refresh tokens and ends the consent on reuse. Issued tokens are customer-agent tokens in their own table, accepted only by the customer-agent resource routes, never company principals.",
+      "evidence": [
+        "exchange_code(pool, company_id, body)",
+        "rotate_refresh(pool, company_id, body)",
+        "unsupported_grant_type"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/customer-agent/oauth/revoke",
+      "handler": "revoke_token",
+      "classification": "specialized_auth",
+      "reason": "RFC 7009 token revocation for customer-agent tokens. The presented token's digest must belong to the named client; revoking a refresh token ends the consent and its tokens. It always answers 200 and never reveals whether a token existed.",
+      "evidence": [
+        "client.client_id=$3",
+        "revoke_consent_tx(",
+        "client_disconnected"
+      ]
     }
   ]
 }
