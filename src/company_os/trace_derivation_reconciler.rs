@@ -7,7 +7,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -154,7 +154,7 @@ async fn derive_claimed_trace(
     .await?;
 
     let skill_snapshot = reconstruct_skill_snapshot(row.5, row.6, row.7, row.8, row.9, row.10)?;
-    let policy = serde_json::from_value::<TraceDerivationPolicy>(row.12.0)
+    let policy = serde_json::from_value::<TraceDerivationPolicy>(row.12 .0)
         .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
     let header = TraceHeader {
         run_id: row.0,
@@ -347,7 +347,7 @@ async fn record_failure(
            SET attempt_count = attempt_count + 1,
                last_error = $3,
                available_at = now()
-                   + LEAST(300, (1 << LEAST(attempt_count, 8))) * interval '1 second'
+                   + LEAST(300, (1 << LEAST(attempt_count, 9))) * interval '1 second'
            WHERE company_id = $1
              AND trace_id = $2
              AND status = 'pending'"#,

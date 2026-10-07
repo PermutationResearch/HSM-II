@@ -13,12 +13,12 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
-use crate::skill_markdown::{SkillMdCatalog, collect_skill_roots, enumerate_skill_md_under_root};
+use crate::skill_markdown::{collect_skill_roots, enumerate_skill_md_under_root, SkillMdCatalog};
 
 const SCHEMA: &str = "hsm.company_skill_library.v1";
 const MAX_DOCUMENT_BYTES: usize = 128 * 1024;
@@ -403,11 +403,9 @@ mod tests {
             SkillLibrary::discover(&[first.path().to_path_buf(), second.path().to_path_buf()])
                 .unwrap();
         assert_eq!(library.entries.len(), 1);
-        assert!(
-            library.entries["weekly-update"]
-                .body
-                .contains("First approved version.")
-        );
+        assert!(library.entries["weekly-update"]
+            .body
+            .contains("First approved version."));
     }
 
     #[cfg(unix)]
@@ -457,9 +455,9 @@ mod tests {
             assert!(!valid_slug(slug), "invalid slug must not resolve: {slug}");
         }
         assert!(valid_slug("hermes-main/research/weekly-update"));
-        assert!(
-            serde_json::from_value::<EntryQuery>(json!({"slug":"weekly-update","path":"/private"}))
-                .is_err()
-        );
+        assert!(serde_json::from_value::<EntryQuery>(
+            json!({"slug":"weekly-update","path":"/private"})
+        )
+        .is_err());
     }
 }

@@ -15,7 +15,7 @@ pub mod context;
 pub mod embedding;
 pub mod semantic_graph;
 
-pub use context::{ContextManager, ContextSnapshot, RelevanceScorer};
+pub use context::{ContextManager, ContextSnapshot};
 pub use embedding::{EmbeddingEngine, SimilarityMetric, SkillEmbedding};
 pub use semantic_graph::{EdgeType, SemanticGraph, SkillNode};
 
@@ -75,8 +75,11 @@ impl CASS {
             .await
             .unwrap_or_default();
 
-        // Score all skills
-        let mut scored: Vec<(String, f64)> = Vec::new();
+        // Score all skills. Each entry is (skill_id, combined ranking score,
+        // raw semantic similarity) — kept separate so the final match can
+        // report the true semantic similarity rather than the blended score
+        // used only to rank candidates against each other.
+        let mut scored: Vec<(String, f64, f64)> = Vec::new();
 
         for (skill_id, skill_embedding) in &self.embedding_cache {
             // Semantic similarity
@@ -90,27 +93,27 @@ impl CASS {
                 0.5 // Neutral if no context
             };
 
-            // Graph proximity (skills related to previously successful ones)
+            // Graph proximity: PageRank-style centrality over embedding similarities.
             let graph_score = self.semantic_graph.centrality_score(skill_id);
 
-            // Combined score
+            // Combined score used only for ranking
             let combined = semantic_score * 0.6 + context_score * 0.3 + graph_score * 0.1;
-            scored.push((skill_id.clone(), combined));
+            scored.push((skill_id.clone(), combined, semantic_score));
         }
 
-        // Sort by score and take top_k
-        scored.retain(|(_, score)| score.is_finite());
+        // Sort by combined score and take top_k
+        scored.retain(|(_, combined, _)| combined.is_finite());
         scored.sort_by(|a, b| b.1.total_cmp(&a.1));
 
         scored
             .into_iter()
             .take(top_k)
-            .filter_map(|(id, score)| {
+            .filter_map(|(id, _combined, semantic_score)| {
                 self.skill_bank
                     .get_skill(&id)
                     .map(|skill| SemanticSkillMatch {
                         skill: skill.clone(),
-                        semantic_score: score,
+                        semantic_score,
                         context_relevance: context
                             .as_ref()
                             .map(|ctx| self.context_manager.relevance_score(&id, ctx))
@@ -203,62 +206,6 @@ impl CASS {
     pub fn record_usage(&mut self, skill_id: &str, success: bool, context: ContextSnapshot) {
         self.context_manager
             .record_usage(skill_id, success, context);
-        if success {
-            self.semantic_graph.boost_skill(skill_id);
-        }
-    }
-
-    /// Persist CASS state to RooDB
-    #[cfg(feature = "legacy-roodb")]
-    pub async fn persist(&self, db: &crate::database::RooDb) -> anyhow::Result<()> {
-        // Persist embedding cache
-        for (skill_id, embedding) in &self.embedding_cache {
-            let skill_id_sql = sql_string_literal(skill_id);
-            let embedding_sql = sql_string_literal(&serde_json::to_string(&embedding.vector)?);
-            let sql = format!(
-                "INSERT INTO cass_embeddings (skill_id, embedding, updated_at) 
-                 VALUES ({}, {}, {})
-                 ON DUPLICATE KEY UPDATE 
-                 embedding = VALUES(embedding), updated_at = VALUES(updated_at)",
-                skill_id_sql,
-                embedding_sql,
-                current_timestamp()
-            );
-            db.execute(&sql).await?;
-        }
-
-        // Persist semantic graph edges
-        self.semantic_graph.persist(db).await?;
-
-        Ok(())
-    }
-
-    /// Initialize CASS database schema
-    #[cfg(feature = "legacy-roodb")]
-    pub async fn init_schema(db: &crate::database::RooDb) -> anyhow::Result<()> {
-        let sql = r#"
-            CREATE TABLE IF NOT EXISTS cass_embeddings (
-                id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                skill_id VARCHAR(255) NOT NULL UNIQUE,
-                embedding TEXT NOT NULL,
-                updated_at BIGINT NOT NULL,
-                INDEX idx_skill (skill_id)
-            );
-            
-            CREATE TABLE IF NOT EXISTS cass_graph_edges (
-                id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                source_skill VARCHAR(255) NOT NULL,
-                target_skill VARCHAR(255) NOT NULL,
-                edge_type VARCHAR(50) NOT NULL,
-                weight DOUBLE NOT NULL,
-                created_at BIGINT NOT NULL,
-                UNIQUE KEY unique_edge (source_skill, target_skill, edge_type),
-                INDEX idx_source (source_skill),
-                INDEX idx_target (target_skill)
-            )
-        "#;
-        db.execute(sql).await?;
-        Ok(())
     }
 }
 
@@ -287,18 +234,9 @@ pub struct RelatedSkill {
     pub strength: f64,
 }
 
-#[cfg(any(feature = "legacy-roodb", test))]
+#[cfg(test)]
 pub(crate) fn sql_string_literal(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
-}
-
-#[cfg(feature = "legacy-roodb")]
-fn current_timestamp() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 #[cfg(test)]

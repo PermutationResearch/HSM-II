@@ -48,6 +48,18 @@ is_changed() {
   return 1
 }
 
+# TypeScript escape hatches are a hard CI failure and a local post-edit warning.
+# The checker uses the Company Console's pinned TypeScript parser so its scan
+# does not depend on whichever package an agent happened to edit.
+TYPESCRIPT_CHANGED_PATTERN='^(services/.*\.(ts|tsx)|web/company-console/.*\.(ts|tsx)|web/company-console-desktop/.*\.(ts|tsx)|company-os-sdk/typescript/src/.*\.(ts|tsx)|.*/tsconfig(\.[^.]+)?\.json)$'
+if is_changed "$TYPESCRIPT_CHANGED_PATTERN"; then
+  if [[ -f "web/company-console/node_modules/typescript/package.json" ]]; then
+    node scripts/company-os-typescript-safety.mjs || warn "Company OS TypeScript safety gate failed; remove explicit any and unsafe compiler suppressions."
+  else
+    warn "Company OS TypeScript safety gate was skipped because web/company-console dependencies are not installed."
+  fi
+fi
+
 # --- NUL bytes in changed text files (bead hsm-invariant-grep-ratchets-sqeo) ---
 # Write/Edit tooling has intermittently emitted 0x00 where a space belongs. It
 # corrupted a SQL migration (Postgres 08P01), silently breaks content hashes,
@@ -62,6 +74,16 @@ for f in "${CHANGED_FILES[@]}"; do
       ;;
   esac
 done
+
+# --- duplicate migration versions ---
+# Checked on every run, not only when migrations/ changed: a merge or rebase
+# brings in another branch's migration without it ever appearing in this diff.
+# One directory listing; see scripts/migration-version-guard.mjs for why a
+# duplicate takes down every sqlx test and every migrated database.
+MIGRATIONS_DIR="${HSM_RED_SQUIGGLES_MIGRATIONS_DIR:-migrations}"
+if ! migration_guard_output="$(node scripts/migration-version-guard.mjs --dir "$MIGRATIONS_DIR" 2>&1)"; then
+  warn "${migration_guard_output%%$'\n'*} — renumber the migration that is not on origin/main."
+fi
 
 # --- eval-scheduler heartbeat staleness (bead hsm-scheduled-workflow-health-alarm-1ss) ---
 # GitHub Actions cannot see this machine's cron; the scheduler stamps a local
@@ -181,6 +203,32 @@ for f in "${CHANGED_FILES[@]}"; do
 done
 if [[ "$SOURCE_CHANGED" == "1" && "$TEST_CHANGED" == "0" ]]; then
   warn "Source changed without a nearby test change. Check the repo's test mirror convention before declaring done."
+fi
+
+# Console type errors. No local gate ran tsc for the Console, so a TS2531 in
+# app/lib/hsm-queries.ts reached main (b73a67a6, fixed in 20068b00). Runs only
+# when a file tsc reads changed. tsconfig is incremental: a warm run takes a
+# few seconds, a cold one (no tsconfig.tsbuildinfo yet) roughly 30-40s.
+CONSOLE_TYPECHECK_PATTERN='^web/company-console/(.*\.(ts|tsx)|tsconfig\.json|package(-lock)?\.json)$'
+if is_changed "$CONSOLE_TYPECHECK_PATTERN"; then
+  CONSOLE_TYPECHECK_CMD=()
+  if [[ -n "${HSM_RED_SQUIGGLES_CONSOLE_TYPECHECK:-}" ]]; then
+    CONSOLE_TYPECHECK_CMD=("$HSM_RED_SQUIGGLES_CONSOLE_TYPECHECK")
+  elif [[ -f web/company-console/node_modules/typescript/bin/tsc ]]; then
+    CONSOLE_TYPECHECK_CMD=(npm --prefix web/company-console run --silent typecheck)
+  fi
+  if [[ "${#CONSOLE_TYPECHECK_CMD[@]}" -eq 0 ]]; then
+    warn "Console TypeScript changed but the typecheck could not run: web/company-console/node_modules is missing. Install it, then run npm --prefix web/company-console run typecheck."
+  elif ! CONSOLE_TYPECHECK_OUTPUT="$("${CONSOLE_TYPECHECK_CMD[@]}" 2>&1)"; then
+    warn "Console typecheck failed (npm --prefix web/company-console run typecheck):"
+    # Here-strings, not pipes: under pipefail an early-exiting reader would
+    # SIGPIPE the writer and abort the script.
+    if grep -q 'error TS' <<< "$CONSOLE_TYPECHECK_OUTPUT"; then
+      grep -m 20 'error TS' <<< "$CONSOLE_TYPECHECK_OUTPUT" | sed 's/^/  /'
+    else
+      tail -20 <<< "$CONSOLE_TYPECHECK_OUTPUT" | sed 's/^/  /'
+    fi
+  fi
 fi
 
 # Generated files should be regenerated from source inputs.

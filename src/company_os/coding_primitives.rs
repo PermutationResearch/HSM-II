@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 pub const COMPANY_URI_RESOLUTION_SCHEMA: &str = "company_os.uri_resolution.v1";
 pub const LSP_BRIDGE_SCHEMA: &str = "company_os.lsp_bridge_request.v1";
@@ -38,34 +38,55 @@ pub fn resolve_company_uri(uri: &str) -> Result<CompanyUriResolution, String> {
     if resource_id.is_empty() {
         return Err("Company OS URI resource id is empty".to_string());
     }
-    let (route, label) = match scheme {
+    if resource_id.contains('/')
+        || resource_id.contains('\\')
+        || matches!(resource_id, "." | "..")
+    {
+        return Err("Company OS URI resource id must be a single safe path segment".to_string());
+    }
+    // Percent-encode before interpolating into a route: an unencoded id can
+    // carry `/`/`..` (path traversal into a path segment, e.g. `run://../../settings`)
+    // or `&`/`#` (query-parameter injection, e.g. `evidence://x&tab=other`).
+    // `.`/`-`/`_`/`~`/alphanumerics survive unencoded (RFC 3986 unreserved set),
+    // so ordinary ids render unchanged.
+    let safe_id = urlencoding::encode(resource_id);
+    // Only routes the console actually reads the identifying param/segment from
+    // are marked accepted; the rest land on a generic page that ignores it.
+    let (route, label, consumed_by_console) = match scheme {
         "task" | "bead" => (
-            format!("/workspace/issues?focus={resource_id}"),
+            format!("/workspace/issues?focus={safe_id}"),
             format!("Task / bead {resource_id}"),
+            true,
         ),
         "run" => (
-            format!("/workspace/runs/{resource_id}"),
+            format!("/workspace/runs/{safe_id}"),
             format!("Run {resource_id}"),
+            true,
         ),
         "trace" => (
-            format!("/workspace/trace?focus={resource_id}"),
+            format!("/workspace/trace?focus={safe_id}"),
             format!("Trace {resource_id}"),
+            false,
         ),
         "evidence" => (
-            format!("/workspace/files?focus={resource_id}&tab=evidence"),
+            format!("/workspace/files?focus={safe_id}&tab=evidence"),
             format!("Evidence {resource_id}"),
+            false,
         ),
         "skill" => (
-            format!("/workspace/playbooks?skill={resource_id}"),
+            format!("/workspace/playbooks?skill={safe_id}"),
             format!("Skill {resource_id}"),
+            false,
         ),
         "customer" => (
-            format!("/workspace/agents?customer={resource_id}"),
+            format!("/workspace/agents?customer={safe_id}"),
             format!("Customer {resource_id}"),
+            false,
         ),
         "conflict" => (
-            format!("/workspace/review?conflict={resource_id}"),
+            format!("/workspace/review?conflict={safe_id}"),
             format!("Conflict {resource_id}"),
+            false,
         ),
         other => {
             return Err(format!(
@@ -82,7 +103,7 @@ pub fn resolve_company_uri(uri: &str) -> Result<CompanyUriResolution, String> {
         route,
         evidence_ref: format!("{scheme}://{resource_id}"),
         human_label: label,
-        accepted_by_agentchat: true,
+        accepted_by_agentchat: consumed_by_console,
     })
 }
 
@@ -92,27 +113,42 @@ pub fn lsp_bridge_request(
     action: &str,
     file: Option<&str>,
 ) -> Value {
+    let action_supported = matches!(action, "start" | "status" | "stop");
     json!({
         "schema": LSP_BRIDGE_SCHEMA,
         "workspace": workspace,
         "language": language,
         "action": action,
         "file": file,
-        "supportedActions": ["start", "status", "stop", "diagnostics", "hover", "references", "definition", "rename_preview", "code_action"],
+        "actionStatus": if action_supported { "available" } else { "unavailable" },
+        // Only start/status/stop drive a real managed language-server process
+        // (see LspBridgeRequestTool::execute); diagnostics/hover/references/
+        // definition/rename_preview/code_action have no JSON-RPC implementation
+        // and must not be advertised as supported until one exists.
+        "supportedActions": ["start", "status", "stop"],
+        "plannedActions": ["diagnostics", "hover", "references", "definition", "rename_preview", "code_action"],
         "evidenceKinds": ["diagnostics", "symbol_resolution", "safe_edit_preconditions"],
-        "agentchatUtility": "Use before code edits so AgentChat can cite language-server diagnostics instead of only grep output.",
+        "agentchatUtility": "Use start/status/stop to manage a language-server process. Diagnostics/hover/references citation is not implemented yet; do not claim it happened.",
     })
 }
 
 pub fn dap_bridge_request(workspace: &str, adapter: &str, action: &str) -> Value {
+    let action_supported = matches!(action, "start" | "status" | "stop");
     json!({
         "schema": DAP_BRIDGE_SCHEMA,
         "workspace": workspace,
         "adapter": adapter,
         "action": action,
-        "supportedActions": ["start", "status", "stop", "launch", "attach", "set_breakpoint", "stack_trace", "scopes", "variables", "continue", "step_over", "evaluate"],
+        "actionStatus": if action_supported { "available" } else { "unavailable" },
+        // Only start/status/stop drive a real managed debug-adapter process
+        // (see DapBridgeRequestTool::execute); launch/attach/set_breakpoint/
+        // stack_trace/scopes/variables/continue/step_over/evaluate have no
+        // debug-adapter-protocol implementation and must not be advertised as
+        // supported until one exists.
+        "supportedActions": ["start", "status", "stop"],
+        "plannedActions": ["launch", "attach", "set_breakpoint", "stack_trace", "scopes", "variables", "continue", "step_over", "evaluate"],
         "evidenceKinds": ["breakpoint", "stack", "variables", "runtime_probe"],
-        "agentchatUtility": "Use after a failing run or reproduction to inspect live state before claiming self-healing.",
+        "agentchatUtility": "Use start/status/stop to manage a debug-adapter process. Breakpoint/stack/variable inspection is not implemented yet; do not claim self-healing was verified this way.",
     })
 }
 
@@ -140,14 +176,26 @@ pub fn worktree_swarm_plan(task_id: &str, workers: &[String], base_branch: &str)
     })
 }
 
+const MEMORY_CHECKPOINT_ALLOWED_ACTIONS: [&str; 4] = ["checkpoint", "rewind", "retain", "recall"];
+
+/// Builds a memory-checkpoint action descriptor.
+///
+/// No checkpoint/rewind/retain/recall backend is wired up anywhere in this
+/// crate: this only echoes and validates the requested inputs into a typed
+/// descriptor. `recognizedAction` and `executed` are explicit so a caller
+/// cannot mistake the descriptor for proof the action ran.
 pub fn memory_checkpoint_action(action: &str, subject: &str, note: &str) -> Value {
+    let recognized_action = MEMORY_CHECKPOINT_ALLOWED_ACTIONS.contains(&action);
     json!({
         "schema": MEMORY_CHECKPOINT_SCHEMA,
         "action": action,
         "subject": subject,
         "note": note,
-        "allowedActions": ["checkpoint", "rewind", "retain", "recall"],
-        "agentchatUtility": "Expose memory controls as user-visible actions instead of hidden context compaction.",
+        "allowedActions": MEMORY_CHECKPOINT_ALLOWED_ACTIONS,
+        "recognizedAction": recognized_action,
+        "status": "unavailable",
+        "executed": false,
+        "agentchatUtility": "Describes a requested memory action as a user-visible surface for the operator; it does not itself checkpoint, rewind, retain, or recall anything.",
     })
 }
 
@@ -176,11 +224,10 @@ mod tests {
             plan.get("schema").and_then(Value::as_str),
             Some(WORKTREE_SWARM_SCHEMA)
         );
-        assert!(
-            plan.get("hierarchyPolicy")
-                .and_then(Value::as_str)
-                .unwrap()
-                .contains("flat_bead_routes_first")
-        );
+        assert!(plan
+            .get("hierarchyPolicy")
+            .and_then(Value::as_str)
+            .unwrap()
+            .contains("flat_bead_routes_first"));
     }
 }

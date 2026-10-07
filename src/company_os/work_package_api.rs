@@ -741,6 +741,17 @@ async fn replace_daemon_trigger_subscriptions_tx(
     let mut persisted = Vec::new();
     for trigger in value_array(plan, "trigger_subscriptions") {
         let raw_kind = value_str(trigger, "trigger_kind").unwrap_or("manual");
+        let mut filter_spec = json!({
+            "daemon_id": daemon_id,
+            "source": plan.get("source"),
+            "trigger": trigger,
+            "daemon_content": content,
+        });
+        if let Some(check) = trigger.get("check").filter(|check| !check.is_null()) {
+            filter_spec["check"] = check.clone();
+            super::operator_notice::validate_subscription_check_tx(&mut *tx, company_id, &filter_spec)
+                .await?;
+        }
         let row = sqlx::query(
             r#"INSERT INTO company_trigger_subscriptions
                (company_id, connector_key, provider_key, account_ref, event_type, trigger_kind,
@@ -756,12 +767,7 @@ async fn replace_daemon_trigger_subscriptions_tx(
         // `daemon_content` is the (already redacted) DAEMON.md this subscription
         // was installed from. The daemon scheduler needs it to rebuild the wake
         // receipt when a schedule-kind subscription comes due.
-        .bind(SqlxJson(json!({
-            "daemon_id": daemon_id,
-            "source": plan.get("source"),
-            "trigger": trigger,
-            "daemon_content": content,
-        })))
+        .bind(SqlxJson(filter_spec))
         .bind(SqlxJson(json!({ "daemon_id": daemon_id, "source": plan.get("source"), "receipt": RECEIPT_DAEMON_WAKE })))
         .bind(actor)
         .fetch_one(&mut **tx)
@@ -1935,8 +1941,7 @@ async fn create_delegation(
                     .await
                     .map_err(|e| db_err("work_package_api.delegation.owner", e))?;
             if !grantor_owner {
-                let refusal =
-                    super::agent_oversight::owner_required("granting a root delegation");
+                let refusal = super::agent_oversight::owner_required("granting a root delegation");
                 drop(tx);
                 super::http_worker::record_governance_refusal(
                     &st,
@@ -2831,10 +2836,19 @@ async fn register_signing_key_route(
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": format!("unusable key material: {what}") })),
         ),
-        super::event_signatures::SignatureError::Db(db) => (
-            StatusCode::CONFLICT,
-            Json(json!({ "error": format!("signing key rejected: {db}") })),
-        ),
+        super::event_signatures::SignatureError::Db(db) => {
+            if db
+                .as_database_error()
+                .is_some_and(|d| d.is_unique_violation())
+            {
+                (
+                    StatusCode::CONFLICT,
+                    Json(json!({ "error": "signing key rejected: already registered" })),
+                )
+            } else {
+                db_err("work_package_api.signing_key.register", db)
+            }
+        }
         other => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": other.to_string() })),
@@ -3040,7 +3054,10 @@ async fn revoke_principal_token(
         &mut tx,
         company_id,
         &actor,
-        "work_packages:principal_tokens",
+        // Match the scope actually enforced by lock_mutation_authority_tx
+        // above (SCOPE_POLICY): a scope outside known_scopes() can never have
+        // a real delegation, which permanently degenerates this field.
+        SCOPE_POLICY,
         auth_ref(&auth),
     )
     .await
@@ -3133,7 +3150,10 @@ async fn rotate_principal_token(
         &mut tx,
         company_id,
         &actor,
-        "work_packages:principal_tokens",
+        // Match the scope actually enforced by lock_mutation_authority_tx
+        // above (SCOPE_POLICY): a scope outside known_scopes() can never have
+        // a real delegation, which permanently degenerates this field.
+        SCOPE_POLICY,
         auth_ref(&auth),
     )
     .await
@@ -3246,7 +3266,8 @@ async fn revoke_delegation(
 /// usable now without hiding revoked or expired authority from operators.
 /// Like `company_active_delegation`, it never counts a model-backed grantor
 /// as owner/admin (review finding AG-3), and it honours a human root only
-/// through `company_human_cli_delegation_root_is_live`.
+/// through `company_human_cli_delegation_root_is_live` or
+/// `company_human_desktop_delegation_root_is_live`.
 async fn list_delegations(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -3264,7 +3285,8 @@ async fn list_delegations(
         r#"SELECT id, grantor, grantee, action_scope, status,
                   (status='active' AND expires_at > now()
                    AND ((grantor_kind='company_agent' AND EXISTS (SELECT 1 FROM company_agents ga WHERE ga.id=d.grantor_id AND ga.company_id=d.company_id AND ga.status='active' AND lower(ga.role) IN ('owner','admin') AND ga.adapter_type IS NULL))
-                     OR company_human_cli_delegation_root_is_live(d.company_id, d.id))
+                     OR company_human_cli_delegation_root_is_live(d.company_id, d.id)
+                     OR company_human_desktop_delegation_root_is_live(d.company_id, d.id))
                   AND ((grantee_kind='company_agent' AND EXISTS (SELECT 1 FROM company_agents ge WHERE ge.id=d.grantee_id AND ge.company_id=d.company_id AND ge.status='active'))
                      OR (grantee_kind='agent_binding' AND EXISTS (SELECT 1 FROM agent_bindings gb WHERE gb.id=d.grantee_id AND gb.company_id=d.company_id AND gb.status='active'))
                      OR (grantee_kind='human_membership' AND EXISTS (
@@ -7705,6 +7727,7 @@ mod org_chart_authority_tests {
 
         let mut parent = d2;
         let mut below = builder;
+        let mut below_name = "builder".to_string();
         let mut depth: i16 = 3;
         let mut last_ok = None;
         while depth <= 5 {
@@ -7727,7 +7750,7 @@ mod org_chart_authority_tests {
             let issued = grant(
                 &pool,
                 company_id,
-                (if depth == 3 { "builder" } else { "deeper" }, below),
+                (below_name.as_str(), below),
                 (name.as_str(), id),
                 SCOPE_TASKS,
                 8 - i64::from(depth),
@@ -7742,6 +7765,7 @@ mod org_chart_authority_tests {
                 last_ok = Some(issued);
                 parent = issued;
                 below = id;
+                below_name = name;
             } else {
                 assert!(issued.is_err(), "depth 5 must be refused");
             }

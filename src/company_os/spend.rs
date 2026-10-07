@@ -2,8 +2,8 @@
 
 use super::model_gateway;
 use serde_json::json;
-use sqlx::Executor;
 use sqlx::postgres::PgPoolOptions;
+use sqlx::Executor;
 use uuid::Uuid;
 
 /// Record one LLM spend event.

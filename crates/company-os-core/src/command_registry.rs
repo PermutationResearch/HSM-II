@@ -182,6 +182,7 @@ pub enum StdioMode {
     #[default]
     Captured,
     Streaming,
+    Interactive,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -582,12 +583,14 @@ impl CommandRegistry {
                         "{operation_label}: executable operation cannot delegate authority or approval"
                     ));
                 }
-                if operation.stdio == StdioMode::Streaming
-                    && (operation.retry_policy.strategy != RetryStrategy::None
-                        || operation.retry_policy.max_attempts != 1)
+                if matches!(
+                    operation.stdio,
+                    StdioMode::Streaming | StdioMode::Interactive
+                ) && (operation.retry_policy.strategy != RetryStrategy::None
+                    || operation.retry_policy.max_attempts != 1)
                 {
                     errors.push(format!(
-                        "{operation_label}: streaming stdio requires a single non-retried attempt"
+                        "{operation_label}: streaming or interactive stdio requires a single non-retried attempt"
                     ));
                 }
                 if command.migration.status != MigrationStatus::TypedImplementation {

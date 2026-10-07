@@ -116,7 +116,35 @@ async fn run() -> anyhow::Result<()> {
         }
     }
     // Optional: `.env` in the current working directory (only fills vars still unset).
-    let _ = dotenvy::dotenv();
+    // A missing file is expected and silent; a malformed one is not — warn the
+    // same way the contract env-files loop above does, so it doesn't just
+    // leave vars unset with no signal.
+    if let Err(e) = dotenvy::dotenv() {
+        if !e.not_found() {
+            tracing::warn!(error = %e, "failed to parse .env in current working directory");
+        }
+    }
+
+    let args = Args::parse();
+
+    // Diagnostic-only: report configuration resolution and exit before any
+    // database, migration, HTTP, or credential-boundary work. This has to run
+    // ahead of the credential-boundary validation below — it is the
+    // diagnostic meant for exactly a misconfigured boundary, so it must stay
+    // reachable even when the boundary itself would refuse to validate, and
+    // clap's own --help handling needs `Args::parse()` to run before anything
+    // that can abort the process.
+    if args.config_check {
+        use hyper_stigmergy::company_os::config_contract;
+        let reports = config_contract::resolve(repo_root);
+        print!(
+            "{}",
+            config_contract::render_report(&reports, &config_contract::env_files(repo_root))
+        );
+        let unsatisfied = reports.iter().filter(|r| r.is_unsatisfied()).count();
+        // Non-zero exit so a launcher or CI step can gate on this.
+        std::process::exit(if unsatisfied == 0 { 0 } else { 1 });
+    }
 
     // Validate the credential boundary before policy, worker, router, or
     // provider setup can acquire any authority. The pure core config also
@@ -131,46 +159,6 @@ async fn run() -> anyhow::Result<()> {
     hyper_stigmergy::policy_config::ensure_loaded();
     hyper_stigmergy::telemetry::init_from_env();
     let _telemetry_session = hyper_stigmergy::telemetry::start_session_guard();
-
-    let args = Args::parse();
-
-    // Diagnostic-only: report configuration resolution and exit before any
-    // database, migration, or HTTP work.
-    if args.config_check {
-        use hyper_stigmergy::company_os::config_contract;
-        let reports = config_contract::resolve(repo_root);
-        print!(
-            "{}",
-            config_contract::render_report(&reports, &config_contract::env_files(repo_root))
-        );
-        let unsatisfied = reports.iter().filter(|r| r.is_unsatisfied()).count();
-        // Non-zero exit so a launcher or CI step can gate on this.
-        std::process::exit(if unsatisfied == 0 { 0 } else { 1 });
-    }
-
-    if !args.migrate_only {
-        let has_transport_bearer = std::env::var("HSM_COMPANY_API_BEARER_TOKEN")
-            .ok()
-            .or_else(|| std::env::var("HSM_COMPANY_API_TOKEN").ok())
-            .is_some_and(|value| !value.trim().is_empty());
-        let explicit_test_no_auth = [
-            "HSM_COMPANY_API_ALLOW_NO_AUTH",
-            "HSM_COMPANY_OS_TEST_ALLOW_NO_AUTH",
-        ]
-        .into_iter()
-        .all(|name| {
-            std::env::var(name).ok().is_some_and(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            })
-        });
-        anyhow::ensure!(
-            has_transport_bearer || explicit_test_no_auth,
-            "Company OS refuses to start without HSM_COMPANY_API_BEARER_TOKEN (use HSM_COMPANY_OS_TEST_ALLOW_NO_AUTH=1 only for explicit test mode)"
-        );
-    }
 
     if args.dump_composition {
         let snapshot = hyper_stigmergy::company_os::runtime_composition::current();
@@ -248,6 +236,41 @@ async fn run() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    // The bearer requirement runs after the diagnostic-only exits above
+    // (--config-check, --dump-composition, --dump-profile, --profile-diff
+    // never serve HTTP or touch the database) so those diagnostics stay
+    // usable without a configured transport bearer.
+    if !args.migrate_only {
+        let has_transport_bearer = std::env::var("HSM_COMPANY_API_BEARER_TOKEN")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                std::env::var("HSM_COMPANY_API_TOKEN")
+                    .ok()
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty())
+            })
+            .is_some();
+        let explicit_test_no_auth = [
+            "HSM_COMPANY_API_ALLOW_NO_AUTH",
+            "HSM_COMPANY_OS_TEST_ALLOW_NO_AUTH",
+        ]
+        .into_iter()
+        .all(|name| {
+            std::env::var(name).ok().is_some_and(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+        });
+        anyhow::ensure!(
+            has_transport_bearer || explicit_test_no_auth,
+            "Company OS refuses to start without HSM_COMPANY_API_BEARER_TOKEN (use HSM_COMPANY_API_ALLOW_NO_AUTH=1 together with HSM_COMPANY_OS_TEST_ALLOW_NO_AUTH=1 only for explicit test mode)"
+        );
+    }
+
     let home = resolve_hsmii_home(args.config, args.hsm_profile.as_deref());
 
     if args.migrate_only {
@@ -299,9 +322,14 @@ async fn run() -> anyhow::Result<()> {
         // requirement — a wake published with no loop parked is held as a
         // permit — but it keeps the boot window free of avoidable backstop
         // waits.
-        unattended_workers.retain(hyper_stigmergy::company_os::work_wake::start_wake_listener(
-            pool.clone(),
-        ));
+        let work_wake_listener =
+            hyper_stigmergy::company_os::work_wake::start_wake_listener(pool.clone());
+        if work_wake_listener.is_some() {
+            tracing::info!(
+                "Company OS work-wake listener started (HSM_WORK_WAKE=0 disables; loops fall back to their backstop intervals)"
+            );
+        }
+        unattended_workers.retain(work_wake_listener);
         // Ledger -> OpenTelemetry span projection (HSM_OTEL_LEDGER_PROJECTION=1).
         // Detached on purpose: it is a lossy view over the ledger and its
         // failure must never hold up or restart the governed runtime.
@@ -322,16 +350,17 @@ async fn run() -> anyhow::Result<()> {
         if hyper_stigmergy::company_os::fleet_telemetry::spawn_heartbeat(pool.clone()).is_some() {
             tracing::info!("Company OS fleet heartbeat started");
         }
-        tracing::info!(
-            "Company OS work-wake listener started (HSM_WORK_WAKE=0 disables; loops fall back to their backstop intervals)"
-        );
-        unattended_workers.retain(hyper_stigmergy::company_os::start_automation_worker(
-            state.clone(),
-        ));
-        unattended_workers.retain(hyper_stigmergy::company_os::agent_chat_completion::start(
-            state.clone(),
-        ));
-        tracing::info!("Company OS automation worker started");
+        let automation_worker = hyper_stigmergy::company_os::start_automation_worker(state.clone());
+        if automation_worker.is_some() {
+            tracing::info!("Company OS automation worker started");
+        }
+        unattended_workers.retain(automation_worker);
+        let agent_chat_completion_worker =
+            hyper_stigmergy::company_os::agent_chat_completion::start(state.clone());
+        if agent_chat_completion_worker.is_some() {
+            tracing::info!("Company OS AgentChat completion delivery worker started");
+        }
+        unattended_workers.retain(agent_chat_completion_worker);
         let native_worker_reclaimer =
             hyper_stigmergy::company_os::start_native_worker_reclaimer(state.clone()).await;
         if native_worker_reclaimer.is_some() {
@@ -355,46 +384,61 @@ async fn run() -> anyhow::Result<()> {
         tracing::info!(
             "Company OS OAuth token refresh worker evaluated (HSM_OAUTH_REFRESH_WORKER=0 disables)"
         );
-        unattended_workers.retain(hyper_stigmergy::company_os::reputation_outbox::start(
-            pool.clone(),
-        ));
-        tracing::info!("Company OS verified reputation-outcome dispatcher started");
-        unattended_workers.retain(hyper_stigmergy::company_os::start_daemon_scheduler(
-            pool.clone(),
-        ));
-        tracing::info!(
-            "Company OS daemon scheduler started (supervised; 60-s interval; HSM_DAEMON_SCHEDULER=0 disables)"
-        );
-        unattended_workers.retain(hyper_stigmergy::company_os::replanner::start_replanner(
-            pool.clone(),
-        ));
-        tracing::info!("Company OS replanner started (120-s interval; HSM_REPLANNER=0 disables)");
-        unattended_workers.retain(
+        let reputation_outbox_dispatcher =
+            hyper_stigmergy::company_os::reputation_outbox::start(pool.clone());
+        if reputation_outbox_dispatcher.is_some() {
+            tracing::info!("Company OS verified reputation-outcome dispatcher started");
+        }
+        unattended_workers.retain(reputation_outbox_dispatcher);
+        let daemon_scheduler = hyper_stigmergy::company_os::start_daemon_scheduler(pool.clone());
+        if daemon_scheduler.is_some() {
+            tracing::info!(
+                "Company OS daemon scheduler started (supervised; 60-s interval; HSM_DAEMON_SCHEDULER=0 disables)"
+            );
+        }
+        unattended_workers.retain(daemon_scheduler);
+        let replanner = hyper_stigmergy::company_os::replanner::start_replanner(pool.clone());
+        if replanner.is_some() {
+            tracing::info!(
+                "Company OS replanner started (120-s interval; HSM_REPLANNER=0 disables)"
+            );
+        }
+        unattended_workers.retain(replanner);
+        let retention_collector =
             hyper_stigmergy::company_os::retention_collector::start_retention_collector(
                 pool.clone(),
-            ),
-        );
-        tracing::info!(
-            "Company OS retention collector started (1-h interval; HSM_RETENTION_COLLECTOR=0 disables)"
-        );
+            );
+        if retention_collector.is_some() {
+            tracing::info!(
+                "Company OS retention collector started (1-h interval; HSM_RETENTION_COLLECTOR=0 disables)"
+            );
+        }
+        unattended_workers.retain(retention_collector);
         unattended_workers.retain(hyper_stigmergy::company_os::memory_source_watch::start(
             pool.clone(),
         ));
         tracing::info!(
             "Company OS memory source watcher evaluated (HSM_MEMORY_SOURCE_WATCHER=0 disables)"
         );
-        unattended_workers.retain(
-            hyper_stigmergy::company_os::control_liveness::start_canary_daemon(pool.clone()),
-        );
-        tracing::info!(
-            "Company OS governance canary daemon started (6-h interval; HSM_GOVERNANCE_CANARY=0 disables)"
-        );
-        unattended_workers.retain(hyper_stigmergy::company_os::wait_poller::start_wait_poller(
+        unattended_workers.retain(hyper_stigmergy::company_os::memory_consolidation::start(
             pool.clone(),
         ));
-        tracing::info!(
-            "Company OS sensor poller started (wakes on park, else sleeps to the next due condition, 15-s backstop; HSM_WAIT_POLLER=0 disables)"
-        );
+        let governance_canary_daemon =
+            hyper_stigmergy::company_os::control_liveness::start_canary_daemon(pool.clone());
+        if governance_canary_daemon.is_some() {
+            tracing::info!(
+                "Company OS governance canary daemon started (6-h interval; HSM_GOVERNANCE_CANARY=0 disables)"
+            );
+        }
+        unattended_workers.retain(governance_canary_daemon);
+        let sensor_poller =
+            hyper_stigmergy::company_os::wait_poller::start_wait_poller(pool.clone());
+        if sensor_poller.is_some() {
+            tracing::info!(
+                "Company OS sensor poller started (wakes on park, else sleeps to the next due condition, 15-s backstop; HSM_WAIT_POLLER=0 disables)"
+            );
+        }
+        unattended_workers.retain(sensor_poller);
         // Both reconcilers belong to plugin-ring families; the pool is only
         // read when at least one of them is compiled in.
         #[cfg_attr(
@@ -407,25 +451,29 @@ async fn run() -> anyhow::Result<()> {
             .unwrap_or_else(|| pool.clone());
         #[cfg(feature = "external-adapters")]
         {
-            unattended_workers.retain(
+            let external_adapter_reconciler =
                 hyper_stigmergy::company_os::external_adapter::start_external_adapter_reconciler(
                     reconciliation_pool.clone(),
-                ),
-            );
-            tracing::info!(
-                "External adapter reconciler started (30-s interval; HSM_EXTERNAL_ADAPTER_RECONCILE=0 disables)"
-            );
+                );
+            if external_adapter_reconciler.is_some() {
+                tracing::info!(
+                    "External adapter reconciler started (30-s interval; HSM_EXTERNAL_ADAPTER_RECONCILE=0 disables)"
+                );
+            }
+            unattended_workers.retain(external_adapter_reconciler);
         }
         #[cfg(feature = "beads-bridge")]
         {
-            unattended_workers.retain(
+            let bead_correlation_reconciler =
                 hyper_stigmergy::company_os::bead_correlation::start_correlation_reconciler(
                     reconciliation_pool,
-                ),
-            );
-            tracing::info!(
-                "Bead correlation reconciler started (120-s interval; HSM_BEAD_CORRELATION_RECONCILE=0 disables)"
-            );
+                );
+            if bead_correlation_reconciler.is_some() {
+                tracing::info!(
+                    "Bead correlation reconciler started (120-s interval; HSM_BEAD_CORRELATION_RECONCILE=0 disables)"
+                );
+            }
+            unattended_workers.retain(bead_correlation_reconciler);
         }
     }
     tracing::info!(

@@ -120,13 +120,25 @@ impl DistillationRouter {
         let tier = self.select_tier(confidence, complexity);
 
         match &tier {
-            ModelTier::Local { .. } => {
+            // `select_tier` only ever returns `Local` or `Frontier`; `Auto`
+            // is kept in the enum for API stability (it is publicly
+            // re-exported) but is unreachable from this router, so it is
+            // handled the same way as `Local` here rather than duplicated.
+            ModelTier::Local { .. } | ModelTier::Auto => {
                 debug!(
                     "Routing to local model (confidence={:.2}, complexity={:.2})",
                     confidence, complexity
                 );
                 let result = local_llm.generate(prompt).await;
-                Ok((result.text, tier))
+                if result.timed_out {
+                    return Err(anyhow::anyhow!("Local model call timed out"));
+                }
+                Ok((
+                    result.text,
+                    ModelTier::Local {
+                        model: self.local_model.clone(),
+                    },
+                ))
             }
             ModelTier::Frontier {
                 provider,
@@ -147,6 +159,12 @@ impl DistillationRouter {
                     Err(e) => {
                         warn!("Frontier model failed, falling back to local: {}", e);
                         let result = local_llm.generate(prompt).await;
+                        if result.timed_out {
+                            return Err(anyhow::anyhow!(
+                                "Frontier model failed ({}) and local fallback timed out",
+                                e
+                            ));
+                        }
                         Ok((
                             result.text,
                             ModelTier::Local {
@@ -155,16 +173,6 @@ impl DistillationRouter {
                         ))
                     }
                 }
-            }
-            ModelTier::Auto => {
-                // Auto delegates to select_tier which never returns Auto
-                let result = local_llm.generate(prompt).await;
-                Ok((
-                    result.text,
-                    ModelTier::Local {
-                        model: self.local_model.clone(),
-                    },
-                ))
             }
         }
     }
@@ -238,15 +246,27 @@ impl DistillationRouter {
             ));
         }
 
-        // Extract text based on provider format
+        // Extract text based on provider format. A missing/non-text content
+        // block (e.g. a "thinking" or "tool_use" block, or an unexpected
+        // response shape) is treated as an error rather than an empty
+        // string, so callers cannot mistake it for a genuine (empty) answer
+        // and skip the local fallback.
         let text = match provider {
             "anthropic" => body["content"][0]["text"]
                 .as_str()
-                .unwrap_or("")
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Frontier API (anthropic) response had no text content"
+                    )
+                })?
                 .to_string(),
             "openai" => body["choices"][0]["message"]["content"]
                 .as_str()
-                .unwrap_or("")
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Frontier API (openai) response had no text content"
+                    )
+                })?
                 .to_string(),
             _ => String::new(),
         };
@@ -270,9 +290,16 @@ impl DistillationRouter {
                 }
 
                 // Extract input from strategy description + step descriptions
+                let steps_desc = run
+                    .strategy
+                    .steps
+                    .iter()
+                    .map(|s| s.description.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" -> ");
                 let input = format!(
-                    "Scenario: {}\nTask: {}",
-                    gen.scenario, run.strategy.description
+                    "Scenario: {}\nTask: {}\nSteps: {}",
+                    gen.scenario, run.strategy.description, steps_desc
                 );
 
                 // Extract output from successful artifacts
@@ -310,7 +337,8 @@ impl DistillationRouter {
         examples
     }
 
-    /// Save router config to disk.
+    /// Serialize router config to a JSON value. This performs no file I/O;
+    /// callers are responsible for persisting the returned value to disk.
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "local_model": self.local_model,

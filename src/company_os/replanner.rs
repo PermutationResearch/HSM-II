@@ -557,6 +557,16 @@ fn recovery_execution_error_is_terminal(error: &sqlx::Error) -> bool {
             .code()
             .as_deref()
             .is_some_and(|code| code.starts_with("22") || code.starts_with("23")),
+        // Configuration/type/column/codec mismatches indicate a code or schema
+        // bug in this query, not a transient condition: retrying can never
+        // succeed, so treat them as terminal instead of retrying forever.
+        sqlx::Error::Configuration(_)
+        | sqlx::Error::TypeNotFound { .. }
+        | sqlx::Error::ColumnIndexOutOfBounds { .. }
+        | sqlx::Error::ColumnNotFound(_)
+        | sqlx::Error::ColumnDecode { .. }
+        | sqlx::Error::Encode(_)
+        | sqlx::Error::Decode(_) => true,
         _ => false,
     }
 }
@@ -1527,11 +1537,9 @@ mod tests {
         .expect("rewired edges");
         assert!(edges.contains(&(replacement_id, prerequisite_id)));
         assert!(edges.contains(&(dependent_id, replacement_id)));
-        assert!(
-            !edges
-                .iter()
-                .any(|edge| edge.0 == failed.task_id || edge.1 == failed.task_id)
-        );
+        assert!(!edges
+            .iter()
+            .any(|edge| edge.0 == failed.task_id || edge.1 == failed.task_id));
         let receipts: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='authored_replan_redecompose_applied' AND origin='system'",
         )

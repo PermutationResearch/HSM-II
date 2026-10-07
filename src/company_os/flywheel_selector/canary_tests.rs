@@ -1,6 +1,6 @@
 use super::*;
 use axum::{
-    body::{Body, to_bytes},
+    body::{to_bytes, Body},
     http::{HeaderValue, Method, Request},
 };
 use sha2::{Digest, Sha256};
@@ -514,6 +514,11 @@ async fn assert_unsafe_case_falls_back(pool: &PgPool, case: UnsafeCanaryCase, in
                 .unwrap();
         }
         UnsafeCanaryCase::HumanGated => {
+            // NOTE: this exercises the base ready-task filter (t.requires_human=false),
+            // which drops `second` before it ever reaches pair_is_low_risk, not a
+            // canary-specific exclusion. It proves the selector never hands a
+            // human-gated task to the randomized canary path, but unlike the other
+            // cases in this matrix it does not test pair_is_low_risk's own checks.
             sqlx::query("UPDATE tasks SET requires_human=true WHERE company_id=$1 AND id=$2")
                 .bind(company_id)
                 .bind(second)
@@ -522,6 +527,9 @@ async fn assert_unsafe_case_falls_back(pool: &PgPool, case: UnsafeCanaryCase, in
                 .unwrap();
         }
         UnsafeCanaryCase::Held => {
+            // NOTE: same caveat as HumanGated above — the base ready-task filter
+            // (NOT EXISTS hold override) removes `second` before pair_is_low_risk
+            // runs, so this also verifies upstream admission, not canary logic.
             let receipt_id: Uuid = sqlx::query_scalar(
                 r#"INSERT INTO governance_events(
                        company_id,actor,action,subject_type,subject_id,payload,severity,origin

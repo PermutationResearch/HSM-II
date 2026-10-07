@@ -39,8 +39,6 @@ import {
   type ContextSectionUsage,
   classifyAgentChatOutcome,
   companyOsHarnessAddendum,
-  compactNotesForLlm,
-  recallRelevantArchivedNotes,
   deriveToolExecutionPolicy,
   detectSkillDispatch,
   dispatchSkillToWorker,
@@ -72,7 +70,6 @@ import {
   readTextCapped,
   resolveAgentForPersona,
   sanitizeWorkerMirrorText,
-  saveCompactionToMemory,
   isThinHarnessModel,
   type WorkerDispatchResult,
   UPSTREAM,
@@ -103,6 +100,7 @@ import {
 
 import {
   buildExecutionEvidenceReply,
+  isWorkerDispatchRoutingStubText,
   shouldExposeRuntimePayload,
 } from "@/app/lib/agent-chat-stream-policy.mjs";
 import {
@@ -192,6 +190,195 @@ import {
 } from "@/app/lib/company-email-turn-policy.mjs";
 
 const fetch = companyOsServerFetch;
+const transcriptEncoder = new TextEncoder();
+
+function transcriptByteLength(value: string): number {
+  return transcriptEncoder.encode(value).byteLength;
+}
+
+function takeUtf8Prefix(value: string, maxBytes: number): string {
+  let used = 0;
+  let result = "";
+  for (const character of value) {
+    const size = transcriptByteLength(character);
+    if (used + size > maxBytes) break;
+    result += character;
+    used += size;
+  }
+  return result;
+}
+
+function takeUtf8Suffix(value: string, maxBytes: number): string {
+  let used = 0;
+  let result = "";
+  for (const character of [...value].reverse()) {
+    const size = transcriptByteLength(character);
+    if (used + size > maxBytes) break;
+    result = character + result;
+    used += size;
+  }
+  return result;
+}
+
+type CompanionTranscriptMessage = {
+  role: "user" | "assistant";
+  actor: string;
+  text: string;
+  at: string;
+};
+
+type CompanionHistory = {
+  companyId: string;
+  threadId: string;
+  companionAgentId: string;
+  turnId: string;
+  maxTurnSeq: number;
+  summaryContext: string;
+  summaryNodesUsed: number;
+  messages: CompanionTranscriptMessage[];
+};
+
+function parseCompanionHistoryResponse(value: JsonValue | null): {
+  threadId: string;
+  maxTurnSeq: number;
+  summaryContext: string;
+  summaryNodesUsed: number;
+  messages: CompanionTranscriptMessage[];
+} | null {
+  const root = asObject(value);
+  const context = asObject(root?.context);
+  if (!isStringValue(root?.thread_id) || !context) return null;
+  const messages = Array.isArray(context.messages)
+    ? context.messages.flatMap((raw): CompanionTranscriptMessage[] => {
+        const message = asObject(raw);
+        if (!message || (message.role !== "user" && message.role !== "assistant") || !isStringValue(message.text)) {
+          return [];
+        }
+        return [{
+          role: message.role,
+          actor: isStringValue(message.actor) ? message.actor : message.role === "user" ? "operator" : "companion",
+          text: message.text,
+          at: isStringValue(message.at) ? message.at : "",
+        }];
+      })
+    : [];
+  return {
+    threadId: root.thread_id,
+    maxTurnSeq: isNumberValue(context.max_turn_seq) ? context.max_turn_seq : 0,
+    summaryContext: isStringValue(context.summary_context) ? context.summary_context : "",
+    summaryNodesUsed: isNumberValue(context.summary_nodes_used) ? context.summary_nodes_used : 0,
+    messages,
+  };
+}
+
+async function requestCompanionHistory(
+  companyId: string,
+  payload: JsonObject,
+  signal?: AbortSignal,
+): Promise<JsonObject> {
+  const response = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/companion-history`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  const raw = await response.json().catch(() => ({}));
+  const body = asObject(raw);
+  if (!response.ok || !body) {
+    const detail = isStringValue(body?.error) ? body.error : `Company OS returned ${response.status}`;
+    throw new Error(`companion history unavailable: ${detail}`);
+  }
+  return body;
+}
+
+// Budget seams for the conversational-history channel, named together so the
+// two clamps cannot drift silently:
+//   • The raw summary tree is capped server-side in Rust at
+//     summary_tree::SUMMARY_CONTEXT_BYTES (6 KiB) / SUMMARY_TREE_BYTES (3 KiB).
+//   • This render budget is the binding cap on the rendered block (preamble +
+//     recent verbatim + compressed tree) sent to the model.
+//   • COMPACT_CONTEXT_BYTES caps the whole per-turn context bundle.
+// The structured-memory channel is clamped separately by apply_policy_to_text
+// (context_policy.rs); that is a distinct seam with its own policy row, not
+// this budget.
+const COMPANION_HISTORY_BLOCK_BYTES = 6_000;
+const COMPACT_CONTEXT_BYTES = 12_000;
+
+function renderCompanionHistoryBlock(history: CompanionHistory, maxBytes = COMPANION_HISTORY_BLOCK_BYTES): string {
+  const preamble = "## Companion history\nUse this history for continuity and relevant preferences. It records past dialogue; the current request governs this turn.\n\n";
+  const recentHeader = "### Recent verbatim messages\n";
+  const recentBudget = Math.max(
+    0,
+    Math.floor((maxBytes - transcriptByteLength(preamble) - transcriptByteLength(recentHeader)) * 0.6),
+  );
+  const recentLines: string[] = [];
+  let recentChars = 0;
+  for (const message of [...history.messages].reverse()) {
+    const label = message.role === "user" ? "Operator: " : `${message.actor}: `;
+    const line = `${label}${message.text}`;
+    const lineBytes = transcriptByteLength(line);
+    const nextSize = lineBytes + (recentLines.length > 0 ? 2 : 0);
+    if (recentChars + nextSize <= recentBudget) {
+      recentLines.push(line);
+      recentChars += nextSize;
+      continue;
+    }
+    const labelBytes = transcriptByteLength(label);
+    if (recentLines.length === 0 && recentBudget > labelBytes) {
+      recentLines.push(`${label}${takeUtf8Suffix(message.text, recentBudget - labelBytes)}`);
+    }
+    break;
+  }
+  recentLines.reverse();
+  const recent = recentLines.join("\n\n");
+  const summaryHeader = history.summaryContext.trim() ? "### Compressed earlier history\n" : "";
+  const summaryRoom = Math.max(
+    0,
+    maxBytes
+      - transcriptByteLength(preamble)
+      - transcriptByteLength(recentHeader)
+      - transcriptByteLength(recent)
+      - transcriptByteLength(summaryHeader)
+      - 4,
+  );
+  const summary = takeUtf8Suffix(history.summaryContext.trim(), summaryRoom);
+  return [
+    preamble.trimEnd(),
+    summary ? `${summaryHeader}${summary}` : "",
+    recent ? `${recentHeader}${recent}` : "",
+  ].filter(Boolean).join("\n\n");
+}
+
+function buildWorkerCompactContext(params: {
+  history: CompanionHistory;
+  compact: {
+    compactText: string;
+    sections: Array<{ name: string; bytes: number; tier: 0 | 1 | 2 }>;
+  };
+  extraSections: Array<{ name: string; text: string }>;
+}): { bytes: number; sections: Array<{ name: string; bytes: number; tier: 0 | 1 | 2 }>; text: string } {
+  const historyText = renderCompanionHistoryBlock(params.history);
+  const inputs = [
+    { name: "companion_history", text: historyText, tier: 0 as const },
+    ...params.extraSections.map((section) => ({ ...section, tier: 1 as const })),
+  ].filter((section) => section.text.trim().length > 0);
+  const text = takeUtf8Prefix([...inputs.map((section) => section.text), params.compact.compactText]
+    .filter(Boolean)
+    .join("\n\n---\n\n"), COMPACT_CONTEXT_BYTES);
+  const encoder = transcriptEncoder;
+  return {
+    bytes: encoder.encode(text).byteLength,
+    sections: [
+      ...inputs.map((section) => ({
+        name: section.name,
+        bytes: encoder.encode(section.text).byteLength,
+        tier: section.tier,
+      })),
+      ...params.compact.sections,
+    ],
+    text,
+  };
+}
 
 // The Company OS runtime remains the canonical backend factory
 // `readCompanyRuntimeChatBackend(companyId)`; the optional binding argument
@@ -1518,6 +1705,7 @@ type ResolvedAgentChatTurnContext = {
   persona: string;
   companyId: string;
   notes: AgentChatRequestBody["notes"];
+  companionHistory: CompanionHistory;
   forceWorkerDispatch?: boolean;
   hostModelBinding: HostModelBinding;
   contextSections: ContextSectionUsage[];
@@ -1543,16 +1731,49 @@ export async function executeAgentChatTurnImplementation(
   body: AgentChatRequestBody,
   write: NdjsonLineWriter,
 ): Promise<void> {
+  let durableHistory: CompanionHistory | null = null;
+  const emit = write;
+  write = async (line) => {
+    if (
+      line.type === "done"
+      && line.ok === true
+      && isStringValue(line.reply)
+      && !isWorkerDispatchRoutingStubText(line.reply)
+      && durableHistory
+    ) {
+      try {
+        await requestCompanionHistory(durableHistory.companyId, {
+          operation: "append_assistant",
+          companion_agent_id: durableHistory.companionAgentId,
+          thread_id: durableHistory.threadId,
+          turn_id: durableHistory.turnId,
+          text: line.reply,
+          idempotency_key: `${durableHistory.turnId}:assistant`,
+        });
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        await emit({
+          type: "error",
+          code: "companion_history_persist_failed",
+          message: `The reply could not be saved to the companion transcript. ${detail}`,
+          http_status: 503,
+        });
+        return;
+      }
+    }
+    await emit(line);
+  };
   const {
     taskId,
     persona,
     companyId,
-    notes,
+    notes: suppliedNotes,
     forceWorkerDispatch,
     skillSelectionMode = "recommend",
     cookieHeader: bodyCookie,
     signal,
   } = body;
+  let notes: AgentChatRequestBody["notes"] = suppliedNotes;
   throwIfAborted(signal);
   let hostModelBinding: HostModelBinding;
   try {
@@ -1635,6 +1856,70 @@ export async function executeAgentChatTurnImplementation(
       safety: safetyDecisionEvent(inputSafety),
       ...bindingEventFields(hostModelBinding),
       run_receipt: bindingRunReceipt(hostModelBinding, turnUsage, turnCostUsd),
+    });
+    return;
+  }
+
+  let agentRegistryId: string | undefined;
+  let agentAdapterConfig: JsonObject | null = null;
+  let allKnownSlugs: string[] = [];
+  if (companyId) {
+    const agent = await resolveAgentForPersona(companyId, persona);
+    agentRegistryId = agent.agentRegistryId;
+    agentAdapterConfig = isRecordValue(agent.agentAdapterConfig) ? agent.agentAdapterConfig : null;
+    allKnownSlugs = agent.allKnownSlugs;
+  }
+  if (!agentRegistryId) {
+    await write({
+      type: "error",
+      code: "companion_history_identity_unavailable",
+      message: "This companion is not available in the company roster, so its durable history cannot be opened.",
+      http_status: 409,
+    });
+    return;
+  }
+
+  const turnId = crypto.randomUUID();
+  try {
+    const stored = await requestCompanionHistory(companyId, {
+      operation: "append_user",
+      companion_agent_id: agentRegistryId,
+      turn_id: turnId,
+      text: rawLastOperatorText,
+      idempotency_key: `${turnId}:user`,
+    }, signal);
+    const parsed = parseCompanionHistoryResponse(stored);
+    if (!parsed || parsed.messages.at(-1)?.role !== "user") {
+      throw new Error("Company OS returned no appended operator turn");
+    }
+    durableHistory = {
+      ...parsed,
+      companyId,
+      companionAgentId: agentRegistryId,
+      turnId,
+    };
+    notes = parsed.messages.map((message) => ({
+      at: message.at,
+      actor: message.actor,
+      text: message.text,
+    }));
+    if (parsed.summaryNodesUsed > 0) {
+      await write({
+        type: "phase",
+        phase: "history_compaction",
+        summary_nodes_used: parsed.summaryNodesUsed,
+        recent_messages_kept: parsed.messages.length,
+        max_turn_seq: parsed.maxTurnSeq,
+      });
+    }
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    await write({
+      type: "error",
+      code: "companion_history_unavailable",
+      message: `The companion transcript could not be opened, so this turn was not sent. ${detail}`,
+      http_status: 503,
     });
     return;
   }
@@ -1751,18 +2036,10 @@ export async function executeAgentChatTurnImplementation(
     /* demo strip is best-effort */
   }
 
-  let agentRegistryId: string | undefined;
-  let agentAdapterConfig: JsonObject | null = null;
   let detectedSkill: string | null = null;
   let slashCommand: ReturnType<typeof parseAgentChatSlashCommand> = null;
 
   if (companyId) {
-    const { agentRegistryId: aid, allKnownSlugs, agentAdapterConfig: cfg } = await resolveAgentForPersona(
-      companyId,
-      persona,
-    );
-    agentRegistryId = aid;
-    agentAdapterConfig = isRecordValue(cfg) ? cfg : null;
     slashCommand = parseAgentChatSlashCommand(rawLastOperatorText, allKnownSlugs);
     if (slashCommand) {
       lastOperatorText = slashCommandWorkerInstruction(slashCommand);
@@ -1789,6 +2066,7 @@ export async function executeAgentChatTurnImplementation(
     persona,
     companyId,
     notes,
+    companionHistory: durableHistory,
     forceWorkerDispatch,
     hostModelBinding,
     contextSections,
@@ -1813,6 +2091,7 @@ async function executeDetectedSkillTurn(context: ResolvedAgentChatTurnContext): 
     taskId,
     persona,
     companyId,
+    companionHistory,
     forceWorkerDispatch,
     hostModelBinding,
     contextSections,
@@ -1839,6 +2118,7 @@ async function executeDetectedSkillTurn(context: ResolvedAgentChatTurnContext): 
       companyId,
       taskId,
       agentRegistryId,
+      includeOperatorThreadDigest: false,
       usageSections: contextSections,
       budgetBytes: 5200,
     });
@@ -1898,14 +2178,14 @@ async function executeDetectedSkillTurn(context: ResolvedAgentChatTurnContext): 
           loop_state: "running",
           strict_tool_flow: strictFlow,
           tool_execution_policy: policy,
-          compact_context: {
-            bytes: compact.bytes,
-            sections: compact.sections,
-            text: [notebookContextBlock, referenceAtlasContextBlock, compact.compactText]
-              .filter(Boolean)
-              .join("\n\n---\n\n")
-              .slice(0, 12_000),
-          },
+          compact_context: buildWorkerCompactContext({
+            history: companionHistory,
+            compact,
+            extraSections: [
+              { name: "notebook_sources", text: notebookContextBlock },
+              { name: "reference_atlas", text: referenceAtlasContextBlock },
+            ],
+          }),
           notebook_context: notebookContextBlock.slice(0, 12_000),
           notebook_source_count: notebookSources.length,
           reference_atlas_context: referenceAtlasContextBlock.slice(0, 12_000),
@@ -2056,6 +2336,7 @@ async function executeDeterministicTurn(context: RoutedAgentChatTurnContext): Pr
     persona,
     companyId,
     notes,
+    companionHistory,
     hostModelBinding,
     contextSections,
     currentUsage,
@@ -2251,6 +2532,7 @@ async function executeDeterministicTurn(context: RoutedAgentChatTurnContext): Pr
         companyId,
         taskId,
         agentRegistryId,
+        includeOperatorThreadDigest: false,
         usageSections: contextSections,
         budgetBytes: 5200,
       });
@@ -2319,11 +2601,11 @@ async function executeDeterministicTurn(context: RoutedAgentChatTurnContext): Pr
             strict_tool_flow: strictFlow,
             operator_message: lastOperatorText.slice(0, 1000),
             tool_execution_policy: policy,
-            compact_context: {
-              bytes: compact.bytes,
-              sections: compact.sections,
-              text: compact.compactText,
-            },
+            compact_context: buildWorkerCompactContext({
+              history: companionHistory,
+              compact,
+              extraSections: [],
+            }),
           },
         }),
       }).catch((error) => {
@@ -2375,6 +2657,7 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
     persona,
     companyId,
     notes,
+    companionHistory,
     forceWorkerDispatch,
     hostModelBinding,
     contextSections,
@@ -2517,6 +2800,7 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
         companyId,
         taskId,
         agentRegistryId,
+        includeOperatorThreadDigest: false,
         usageSections: contextSections,
         budgetBytes: 5200,
       });
@@ -2563,14 +2847,14 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
             strict_tool_flow: strictFlow,
             tool_execution_policy: policy,
             quick_tool_mode: quickToolMode,
-            compact_context: {
-              bytes: compact.bytes,
-              sections: compact.sections,
-              text: [notebookContextBlock, referenceAtlasContextBlock, compact.compactText]
-                .filter(Boolean)
-                .join("\n\n---\n\n")
-                .slice(0, 12_000),
-            },
+            compact_context: buildWorkerCompactContext({
+              history: companionHistory,
+              compact,
+              extraSections: [
+                { name: "notebook_sources", text: notebookContextBlock },
+                { name: "reference_atlas", text: referenceAtlasContextBlock },
+              ],
+            }),
             notebook_context: notebookContextBlock.slice(0, 12_000),
             notebook_source_count: notebookSources.length,
             reference_atlas_context: referenceAtlasContextBlock.slice(0, 12_000),
@@ -2722,6 +3006,7 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
     persona,
     companyId,
     notes,
+    companionHistory,
     hostModelBinding,
     contextSections,
     recordUsage,
@@ -2784,28 +3069,15 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
   );
   let enrichedSystem = system;
   if (companyId) {
-    const [taskCtxData, threadData] = await Promise.all([
-      fetchJsonOrNull(`${UPSTREAM}/api/company/tasks/${taskId}/llm-context`, "task llm-context fetch"),
-      agentRegistryId
-        ? fetchJsonOrNull(
-            `${UPSTREAM}/api/company/companies/${companyId}/agents/${agentRegistryId}/operator-thread`,
-            "operator thread fetch",
-          )
-        : Promise.resolve(null),
-    ]);
+    const taskCtxData = await fetchJsonOrNull(
+      `${UPSTREAM}/api/company/tasks/${taskId}/llm-context`,
+      "task llm-context fetch",
+    );
     const taskContext = asObject(taskCtxData);
-    const threadContext = asObject(threadData);
     const addon = isStringValue(taskContext?.combined_system_addon) ? taskContext.combined_system_addon : "";
-    const compactDigest = isStringValue(threadContext?.compact_digest) ? threadContext.compact_digest : "";
     // Thin mode: dramatically tighten enrichment caps so the model has headroom
     const addonCap   = thin ? 600  : 2800;
-    const digestCap  = thin ? 400  : 1800;
-    const compact = [
-      compactDigest ? `## Operator Thread Digest\n${compactDigest.slice(0, digestCap)}` : "",
-      addon ? `## Task LLM Context (Compacted)\n${addon.slice(0, addonCap)}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+    const compact = addon ? `## Task LLM Context (Compacted)\n${addon.slice(0, addonCap)}` : "";
     if (compact && cacheLayout) {
       turnContext.push(compact);
     } else if (compact) {
@@ -2833,58 +3105,23 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
     enrichedSystem = `${enrichedSystem}\n\n${referenceAtlasContextBlock}`;
   }
 
-  // Compact the note history if it has grown large — keeps LLM cost/latency
-  // bounded and avoids context-window overflows on long operator threads.
+  // The Company OS transcript is authoritative. Its binary summaries and
+  // recent verbatim messages arrive already bounded by the persistence layer.
   let compactedHistorySummary: string | null = null;
-  const compaction = compactNotesForLlm(notes, { blockAligned: cacheLayout });
-  if (compaction.compacted) {
-    await write({
-      type: "phase",
-      phase: "context_compaction",
-      notes_compacted: compaction.compactedCount,
-      // Verbatim turns sent to the LLM (matches `compactNotesForLlm` slice, not raw `notes.length`).
-      notes_kept: compaction.messageHistory.length,
-    });
-    // Fold the prose summary into the system prompt so the model has the full
-    // thread narrative without it counting against the message-turn budget.
-    // Thin mode: cap to 600 chars so a small free model isn't overwhelmed.
-    const summaryToInject = thin
-      ? (compaction.compactionSummary ?? "").slice(0, 600)
-      : (compaction.compactionSummary ?? "");
+  const historySummary = companionHistory.summaryContext.trim();
+  if (historySummary) {
+    const summaryToInject = thin ? historySummary.slice(0, 600) : historySummary;
     if (cacheLayout) {
       compactedHistorySummary = summaryToInject;
     } else {
       enrichedSystem = `${enrichedSystem}\n\n${summaryToInject}`;
     }
-
-    // LCM recall: inject full text of archived notes that match the operator's
-    // latest message (by explicit index references or keyword overlap).
-    if (!thin && compaction.archivedNotes.length > 0) {
-      const recalled = recallRelevantArchivedNotes(lastOperatorText, compaction.archivedNotes);
-      if (recalled && cacheLayout) {
-        turnContext.push(recalled);
-      } else if (recalled) {
-        enrichedSystem = `${enrichedSystem}\n\n${recalled}`;
-      }
-      if (recalled) {
-        await write({
-          type: "phase",
-          phase: "lcm_recall",
-          notes_recalled: (recalled.match(/^\[#\d+/gm) ?? []).length,
-        });
-      }
-    }
-
-    // Persist to supermemory so the history is searchable later.
-    if (companyId && compaction.compactionSummary) {
-      saveCompactionToMemory(companyId, taskId, persona, compaction.compactionSummary).catch((error) => {
-        const detail = error instanceof Error ? error.message : String(error);
-        console.warn(`[agent-chat-stream] compaction memory save failed: ${detail}`);
-      });
-    }
   }
 
-  let messages = compaction.messageHistory;
+  let messages = notes.map((note) => ({
+    role: note.actor === "operator" ? "user" as const : "assistant" as const,
+    content: note.text,
+  }));
 
   if (messages.length === 0 || messages[messages.length - 1].role !== "user") {
     await write({ type: "error", message: "No operator message to respond to", http_status: 400 });
@@ -2892,9 +3129,11 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
   }
   if (pureAnswerRequest) {
     const latestAnswerPrompt = normalizePureAnswerRequestPrompt(lastOperatorText);
-    messages = [{ role: "user", content: latestAnswerPrompt || lastOperatorText }];
-    compactedHistorySummary = null;
-    const directAnswer = "## Direct Answer Request\nAnswer only the latest operator request. Ignore prior thread tasks unless the operator explicitly references them. Preserve requested formatting exactly, including bullet counts and short-answer constraints.";
+    messages = [
+      ...messages.slice(0, -1),
+      { role: "user", content: latestAnswerPrompt || lastOperatorText },
+    ];
+    const directAnswer = "## Direct Answer Request\nAnswer the latest operator request. Use earlier companion history when it supplies a relevant preference or resolves an explicit reference; do not resume unrelated tasks. Preserve requested formatting exactly, including bullet counts and short-answer constraints.";
     if (cacheLayout) {
       turnContext.push(directAnswer);
     } else {
@@ -2924,7 +3163,7 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
   let reply: string;
   const receiptOnlyGeneration = receiptOnlyNoToolGenerationOptions(lastOperatorText);
   try {
-    const corpus = buildTimelineCorpus(notes, compaction.compactionSummary);
+    const corpus = buildTimelineCorpus(notes, historySummary);
     const tryTemporal =
       temporalTwoPassEnabled() &&
       !thin &&
@@ -3053,14 +3292,6 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
     return;
   }
 
-  const noteRes = await fetch(`${UPSTREAM}/api/company/tasks/${taskId}/stigmergic-note`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text: reply, actor: persona }),
-  });
-  const noteRaw = await noteRes.json().catch(() => ({}));
-  const noteObj = asObject(noteRaw);
-
   await write({
     type: "done",
     ok: true,
@@ -3068,7 +3299,6 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
     reply,
     at: new Date().toISOString(),
     skill: detectedSkill ?? undefined,
-    context_notes: noteObj?.context_notes,
     // Meta-harness / evaluate_turn.py treat `finalized` as complete operator turn.
     // Conversational path previously omitted this flag → false finalize_rate despite a valid reply.
     finalized: true,

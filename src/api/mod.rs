@@ -39,6 +39,7 @@ use crate::architecture_blueprint::{
 };
 use crate::council::CouncilDecision;
 use crate::council::Proposal;
+use crate::council::{CouncilFactory, CouncilMember, Decision, ModeConfig};
 use crate::federation::trust::TrustEdge;
 use crate::harness::{ApprovalOutcome, ApprovalService, PendingApproval};
 use crate::hyper_stigmergy::{AddBeliefExtras, Belief, BeliefSource, HyperStigmergicMorphogenesis};
@@ -262,11 +263,14 @@ fn default_urgency() -> f64 {
     0.5
 }
 
+/// `accepted` means the council deliberated the proposal and its decision was
+/// recorded for `GET /api/council/decisions`; the outcome is in `decision`.
 #[derive(Serialize)]
 pub struct ProposeResponse {
     pub proposal_id: String,
     pub accepted: bool,
     pub message: String,
+    pub decision: CouncilDecision,
 }
 
 #[derive(Serialize)]
@@ -299,6 +303,7 @@ pub struct GovernanceBundle {
 pub struct ApprovalDecisionRequest {
     pub key: String,
     pub outcome: String,
+    /// Ignored: the shared bearer authenticates the service, not an individual actor.
     #[serde(default)]
     pub actor: Option<String>,
 }
@@ -610,6 +615,63 @@ pub fn api_router(state: ApiState) -> Router {
 
 // ── Health ─────────────────────────────────────────────────────────────────
 
+/// Cached across calls: `/api/health` is exempt from bearer auth (see
+/// `require_api_auth`), so an unauthenticated caller must not be able to
+/// force a brand-new Postgres pool (and its connection churn) on every hit.
+/// `get_or_try_init` retries on failure and only caches a successful pool, so
+/// a DB that later recovers is reflected without a process restart.
+static HEALTH_DB_POOL: tokio::sync::OnceCell<sqlx::PgPool> = tokio::sync::OnceCell::const_new();
+
+/// Probe Postgres for `/api/health`. Only ever reports a coarse status to the
+/// (unauthenticated) caller — never the raw driver error text, which could
+/// leak internal connection details.
+async fn health_db_status(db_url: &str) -> String {
+    let pool = HEALTH_DB_POOL
+        .get_or_try_init(|| async {
+            sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(Duration::from_secs(3))
+                .connect(db_url)
+                .await
+        })
+        .await;
+    match pool {
+        Ok(pool) => match sqlx::query_scalar::<_, i32>("SELECT 1")
+            .fetch_one(pool)
+            .await
+        {
+            Ok(_) => "ok".to_string(),
+            Err(_) => "query_failed".to_string(),
+        },
+        Err(_) => "connect_failed".to_string(),
+    }
+}
+
+/// Probe an optionally configured Ollama host for `/api/health`. Bounded by
+/// an explicit timeout (the bare `reqwest::get` this replaced built a client
+/// with no timeout at all, so a blackholed host hung the whole, unauthenticated
+/// `/api/health` route indefinitely) and, like `health_db_status`, never
+/// surfaces the raw error text to the caller.
+async fn ollama_status(ollama_host: &str) -> String {
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return "unreachable".to_string(),
+    };
+    match client.get(format!("{}/api/tags", ollama_host)).send().await {
+        Ok(resp) => {
+            if resp.status().is_success() {
+                "ok".to_string()
+            } else {
+                format!("http_{}", resp.status().as_u16())
+            }
+        }
+        Err(_) => "unreachable".to_string(),
+    }
+}
+
 async fn health() -> Json<HealthResponse> {
     let mut checks = Vec::new();
 
@@ -618,19 +680,7 @@ async fn health() -> Json<HealthResponse> {
         let status = if db_url.is_empty() {
             "not_configured".to_string()
         } else {
-            // Try a lightweight connection check
-            match sqlx::PgPool::connect(&db_url).await {
-                Ok(pool) => {
-                    match sqlx::query_scalar::<_, i32>("SELECT 1")
-                        .fetch_one(&pool)
-                        .await
-                    {
-                        Ok(_) => "ok".to_string(),
-                        Err(e) => format!("query_failed: {}", e),
-                    }
-                }
-                Err(e) => format!("connect_failed: {}", e),
-            }
+            health_db_status(&db_url).await
         };
         checks.push(DependencyCheck {
             name: "postgres".to_string(),
@@ -638,28 +688,20 @@ async fn health() -> Json<HealthResponse> {
         });
     }
 
-    // Check Ollama
-    let ollama_host =
-        std::env::var("OLLAMA_HOST").unwrap_or_else(|_| "http://localhost:11434".to_string());
-    let ollama_status = match reqwest::get(format!("{}/api/tags", ollama_host)).await {
-        Ok(resp) => {
-            if resp.status().is_success() {
-                "ok".to_string()
-            } else {
-                format!("http_{}", resp.status().as_u16())
-            }
-        }
-        Err(e) => format!("unreachable: {}", e),
-    };
-    checks.push(DependencyCheck {
-        name: "ollama".to_string(),
-        status: ollama_status,
-    });
+    // Check Ollama — optional dependency, so only probe (and let it affect the
+    // aggregate status below) when a deployment has actually configured it;
+    // otherwise an install that never runs Ollama would always read "degraded".
+    if let Ok(ollama_host) = std::env::var("OLLAMA_HOST") {
+        checks.push(DependencyCheck {
+            name: "ollama".to_string(),
+            status: ollama_status(&ollama_host).await,
+        });
+    }
 
     let all_ok = checks.iter().all(|c| c.status == "ok");
     Json(HealthResponse {
         status: if all_ok { "ok" } else { "degraded" }.to_string(),
-        version: "0.1.0".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
         checks,
     })
 }
@@ -731,8 +773,25 @@ async fn decide_approval(
             ))
         }
     };
-    let actor = req.actor.unwrap_or_else(|| "api".to_string());
+    // The API currently has one shared bearer token, so a caller-supplied
+    // actor is not authenticated identity and must not enter the audit record.
+    let actor = "shared_api_bearer";
     let svc = ApprovalService::from_env();
+    // `ApprovalService::decide` writes a permanent, global allow/deny rule for
+    // `key` unconditionally — it does not check whether `key` was ever
+    // actually pending. Gate that here so a caller can't pre-author a
+    // standing rule for a key that never asked for approval.
+    let is_pending = svc
+        .list_pending()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .iter()
+        .any(|p| p.key == req.key);
+    if !is_pending {
+        return Err(ApiError::NotFound(format!(
+            "approval key `{}` is not pending",
+            req.key
+        )));
+    }
     svc.decide(&req.key, outcome.clone(), &actor)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(ApprovalDecisionResponse {
@@ -1013,24 +1072,76 @@ async fn list_council_decisions(State(state): State<ApiState>) -> ApiResult<Vec<
     Ok(Json(guard.council_decisions.clone()))
 }
 
+/// Council size used by the personal agent's council path
+/// (`src/personal/enhanced_agent.rs`, `process_with_council`).
+const COUNCIL_SEATS: usize = 5;
+
+fn council_members_from_world(world: &HyperStigmergicMorphogenesis) -> Vec<CouncilMember> {
+    let coherence = world.global_coherence();
+    world
+        .agents
+        .iter()
+        .take(COUNCIL_SEATS)
+        .map(|agent| CouncilMember {
+            agent_id: agent.id,
+            role: agent.role,
+            expertise_score: agent.calculate_jw(coherence, 3),
+            participation_weight: 1.0,
+        })
+        .collect()
+}
+
 async fn council_propose(
     State(state): State<ApiState>,
     Json(req): Json<ProposeRequest>,
 ) -> ApiResult<ProposeResponse> {
-    let guard = state.inner.read().await;
-    let _world = require_world(&guard.world)?;
-
     let proposal_id = uuid::Uuid::new_v4().to_string();
     let mut proposal = Proposal::new(&proposal_id, &req.title, &req.description, req.proposer_id);
     proposal.complexity = finite_unit_or(req.complexity, default_complexity());
     proposal.urgency = finite_unit_or(req.urgency, default_urgency());
 
-    // Accept the proposal for asynchronous council deliberation.
-    // Full deliberation would be driven by the council engine in the main loop.
+    // Seat the council from the live world and attach its stigmergic context,
+    // then release the lock before deliberating.
+    let members = {
+        let guard = state.inner.read().await;
+        let world = require_world(&guard.world)?;
+        world.enrich_council_proposal(&mut proposal);
+        council_members_from_world(world)
+    };
+    if members.is_empty() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "World has no agents to seat a council".to_string(),
+        )
+            .into());
+    }
+
+    // Deliberate in-process. LLM deliberation is excluded: its Ollama calls
+    // have no timeout by default, and this request waits for the decision.
+    let factory = CouncilFactory::new(ModeConfig {
+        llm_deliberation_enabled: false,
+        ..ModeConfig::default()
+    });
+    let mut council = factory.create_council(&proposal, members)?;
+    let decision = council.evaluate().await?;
+
+    // Record the decision where `GET /api/council/decisions` serves it.
+    {
+        let mut guard = state.inner.write().await;
+        guard.council_decisions.push(decision.clone());
+    }
+
+    let outcome = match &decision.decision {
+        Decision::Approve => "approve".to_string(),
+        Decision::Reject => "reject".to_string(),
+        Decision::Amend { .. } => "amend".to_string(),
+        Decision::Defer { reason } => format!("defer ({reason})"),
+    };
     Ok(Json(ProposeResponse {
         proposal_id,
         accepted: true,
-        message: "Proposal submitted for council deliberation".to_string(),
+        message: format!("Council ({:?}) decided: {outcome}", decision.mode_used),
+        decision,
     }))
 }
 
@@ -1535,6 +1646,56 @@ mod tests {
         assert!(limiter.check(2));
         assert!(limiter.check(2));
         assert!(!limiter.check(2));
+    }
+
+    fn propose_request() -> ProposeRequest {
+        ProposeRequest {
+            title: "Log format cleanup".to_string(),
+            description: "routine update to the log format".to_string(),
+            proposer_id: 0,
+            complexity: 0.2,
+            urgency: 0.3,
+        }
+    }
+
+    #[tokio::test]
+    async fn council_propose_records_the_decision_it_reports() {
+        let world = HyperStigmergicMorphogenesis::new(4);
+        let state = ApiState::new(SharedState::with_world(world));
+        let Json(resp) = council_propose(State(state.clone()), Json(propose_request()))
+            .await
+            .expect("a mounted world must deliberate the proposal");
+        assert!(resp.accepted);
+        assert_eq!(
+            resp.decision.proposal_id, resp.proposal_id,
+            "the reported decision must be for this proposal"
+        );
+        assert!(
+            !resp.decision.participating_agents.is_empty(),
+            "the council must be seated from world agents"
+        );
+        let Json(decisions) = list_council_decisions(State(state))
+            .await
+            .expect("list council decisions");
+        assert_eq!(
+            decisions
+                .iter()
+                .map(|decision| decision.proposal_id.as_str())
+                .collect::<Vec<_>>(),
+            vec![resp.proposal_id.as_str()],
+            "an accepted proposal must be recorded for GET /api/council/decisions"
+        );
+    }
+
+    #[tokio::test]
+    async fn council_propose_without_world_is_refused_and_records_nothing() {
+        let state = ApiState::new(SharedState::new());
+        let result = council_propose(State(state.clone()), Json(propose_request())).await;
+        assert!(
+            matches!(result, Err(ApiError::WorldNotReady)),
+            "no world means no council to deliberate"
+        );
+        assert!(state.inner.read().await.council_decisions.is_empty());
     }
 
     #[test]

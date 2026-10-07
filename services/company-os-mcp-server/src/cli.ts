@@ -16,6 +16,13 @@ import { runTerminalChat } from "./terminal-chat.js";
 import { resolveTerminalChatClient, verifyTerminalChatCompany } from "./terminal-chat-client.js";
 import { defaultCliAuth, resolveCliClient, type CliAuthService } from "./cli-client.js";
 import { runCliDoctor } from "./cli-doctor.js";
+import {
+  defaultSetupEnvironment,
+  detectSetupAgents,
+  runInteractiveSetup,
+  runSetup,
+  selectSetupAgents,
+} from "./setup.js";
 import { zshCompletionScript } from "./cli-completions.js";
 import { extractOutputMode, renderQuiet, renderTable } from "./cli-render.js";
 import { executeMcpCommand, mcpExitCode, parseMcpArgs, renderMcpResult, type McpCliCommand } from "./mcp-cli.js";
@@ -61,6 +68,14 @@ export type CompanyOsCliCommand =
       openBrowser: boolean;
     }
   | { kind: "connect_omp"; agentDir?: string }
+  | {
+      kind: "setup";
+      agents?: string;
+      apiBase?: string;
+      authHome?: string;
+      yes: boolean;
+      dryRun: boolean;
+    }
   | { kind: "completions"; shell: "zsh" }
   | { kind: "vocabulary" }
   | { kind: "utilities" }
@@ -226,7 +241,7 @@ export type CompanyOsCliCommand =
       dryRun?: true;
     };
 
-const BOOLEAN_OPTIONS = new Set(["confirm", "device", "dry-run", "follow", "force", "help", "latest-only", "no-start", "no-open", "open", "quiet", "resume-if-stale", "table", "watch"]);
+const BOOLEAN_OPTIONS = new Set(["confirm", "device", "dry-run", "follow", "force", "help", "latest-only", "no-open", "no-start", "open", "quiet", "resume-if-stale", "table", "watch", "yes"]);
 
 function usageError(message: string): Error {
   return new Error(`${message}\n\n${helpText()}`);
@@ -439,6 +454,18 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
       // available, but never surprise the operator by leaving their terminal
       // for a browser unless they explicitly request it.
       openBrowser: parsed.booleans.has("open") && !parsed.booleans.has("no-open"),
+    };
+  }
+  if (command === "setup") {
+    const parsed = parseFlags(rest, new Set(["agents", "api-base", "hsmii-home"]));
+    positionalCount(parsed.positionals, 0, command);
+    return {
+      kind: "setup",
+      agents: optional(parsed.values, "agents"),
+      apiBase: optional(parsed.values, "api-base"),
+      authHome: optional(parsed.values, "hsmii-home"),
+      yes: parsed.booleans.has("yes"),
+      dryRun: parsed.booleans.has("dry-run"),
     };
   }
   if (command === "completions") {
@@ -956,6 +983,19 @@ export async function executeCli(
   if (command.kind === "chat") throw new Error("Terminal chat must be started by the Company OS CLI host");
   if (command.kind === "company_use") return authService.login({ company: command.company });
   if (command.kind === "connect_omp") return connectCompanyOsOmp({ auth: authService, agentDir: command.agentDir });
+  if (command.kind === "setup") {
+    if (!command.yes && !command.dryRun) {
+      throw usageError("setup writes your agents' MCP configs; run it in a terminal to review first, or pass --yes (or --dry-run)");
+    }
+    const env = defaultSetupEnvironment();
+    return runSetup({
+      agents: selectSetupAgents(command.agents, await detectSetupAgents(env)),
+      apiBase: command.apiBase,
+      authHome: command.authHome ?? process.env.HSMII_HOME,
+      dryRun: command.dryRun,
+      env,
+    });
+  }
   if (command.kind === "connect") {
     if (command.start) {
       await bootstrapCompanion({
@@ -1334,6 +1374,8 @@ Usage:
   company-os company profile set --file PROFILE.json [--company-id ID] [--confirm]
   company-os company invoice-format show [--company-id ID]
   company-os company invoice-format set --file PROFILE_OR_INVOICE_FORMAT.json [--company-id ID] [--confirm]
+  companyos setup  # guided: register company-os with the coding agents installed for this user
+  companyos setup --yes|--dry-run [--agents detected|all|claude-code,claude-desktop,codex,cursor,gemini,windsurf] [--api-base URL] [--hsmii-home PATH]
   companyos connect claude|codex|cursor|windsurf|gemini|generic [--project-dir PATH] [--install-dir PATH] [--api-base URL] [--open]
   companyos connect omp [--agent-dir PATH]  # fresh CLI session, read-only MCP probe, OMP profile and doctor
   companyos connect claude|codex|cursor|windsurf|gemini|generic --no-start  # generate host config only
@@ -1400,6 +1442,22 @@ function errorPayload(error: unknown): Record<string, unknown> {
   return { error: "company_os_cli_error", message: error instanceof Error ? error.message : String(error) };
 }
 
+async function runSetupInTerminal(
+  command: Extract<CompanyOsCliCommand, { kind: "setup" }>,
+): Promise<{ ok: boolean }> {
+  const { createInterface } = await import("node:readline/promises");
+  // Prompts go to stderr so stdout carries only the JSON report.
+  const terminal = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    return await runInteractiveSetup(
+      { ask: (question) => terminal.question(question), write: (text) => process.stderr.write(text) },
+      { apiBase: command.apiBase, authHome: command.authHome ?? process.env.HSMII_HOME },
+    );
+  } finally {
+    terminal.close();
+  }
+}
+
 export async function main(
   argv = process.argv.slice(2),
   io: { stdout?: (text: string) => void; stderr?: (text: string) => void } = {},
@@ -1424,6 +1482,15 @@ export async function main(
       // result to stdout after it attaches: stdout is MCP JSON-RPC only.
       await import("./omp-mcp.js");
       return typeof process.exitCode === "number" ? process.exitCode : 0;
+    }
+    if (command.kind === "setup") {
+      const interactive =
+        !command.yes && !command.dryRun && !command.agents && process.stdin.isTTY === true && process.stderr.isTTY === true;
+      const report = interactive
+        ? await runSetupInTerminal(command)
+        : ((await executeCli(command)) as { ok: boolean });
+      stdout(`${JSON.stringify(report, null, 2)}\n`);
+      return report.ok ? 0 : 1;
     }
     if (command.kind === "utility" && command.utility === "doctor") {
       const report = await runCliDoctor(command);

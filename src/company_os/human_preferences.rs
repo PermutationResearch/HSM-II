@@ -2,24 +2,24 @@
 //! Proposals never enter prompts. Human decisions form an append-only history.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::get,
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
 use super::http_api::{
-    VerifiedMutationAdmission, lock_mutation_authority_tx, revalidate_mutation_admission_tx,
+    lock_mutation_authority_tx, revalidate_mutation_admission_tx, VerifiedMutationAdmission,
 };
 use super::tool_catalog::record_governed_receipt_tx;
 use super::work_package_governance::{
-    SCOPE_MEMORY, redact_secret_text, resolve_principal_read_only_tx,
+    redact_secret_text, resolve_principal_read_only_tx, SCOPE_MEMORY,
 };
 use super::{db_err, no_db};
 

@@ -10,10 +10,10 @@
 //! evidence from another successful run cannot settle their transition.
 
 use serde::Serialize;
-use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
-use sqlx::{FromRow, Postgres, Transaction, types::Json as SqlxJson};
+use serde_json::Value;
+use sqlx::{types::Json as SqlxJson, FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::work_package_governance::redact_secret_text;
@@ -556,7 +556,7 @@ mod tests {
     use super::*;
     use crate::company_os::bead_correlation::{link_bead_to_task, stamp_completion};
     use crate::company_os::bead_outbox::{
-        ExecutionObservation, Operation, PrepareRequest, begin_execution, prepare, settle_execution,
+        begin_execution, prepare, settle_execution, ExecutionObservation, Operation, PrepareRequest,
     };
     use sqlx::PgPool;
 
@@ -1057,13 +1057,11 @@ mod tests {
                 .unwrap_err();
         assert_eq!(refusal, TerminalSettlementRefusal::ExternalCloseUnsettled);
         tx.rollback().await.unwrap();
-        assert!(
-            sqlx::query("UPDATE tasks SET state='done' WHERE id=$1")
-                .bind(task_id)
-                .execute(&pool)
-                .await
-                .is_err()
-        );
+        assert!(sqlx::query("UPDATE tasks SET state='done' WHERE id=$1")
+            .bind(task_id)
+            .execute(&pool)
+            .await
+            .is_err());
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1156,13 +1154,11 @@ mod tests {
             Some("external_close_preparation_receipt_invalid")
         );
         tx.rollback().await.unwrap();
-        assert!(
-            sqlx::query("UPDATE tasks SET state='done' WHERE id=$1")
-                .bind(task_id)
-                .execute(&pool)
-                .await
-                .is_err()
-        );
+        assert!(sqlx::query("UPDATE tasks SET state='done' WHERE id=$1")
+            .bind(task_id)
+            .execute(&pool)
+            .await
+            .is_err());
     }
 
     fn owner_governance(actor: &str, token_id: Uuid) -> Value {
@@ -1253,15 +1249,13 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(receipt, (BREAK_GLASS_ACTION.into(), "warn".into()));
-        assert!(
-            sqlx::query(
-                "UPDATE company_task_terminal_break_glass SET reason='rewritten' WHERE id=$1",
-            )
-            .bind(outcome.evidence.id)
-            .execute(&pool)
-            .await
-            .is_err()
-        );
+        assert!(sqlx::query(
+            "UPDATE company_task_terminal_break_glass SET reason='rewritten' WHERE id=$1",
+        )
+        .bind(outcome.evidence.id)
+        .execute(&pool)
+        .await
+        .is_err());
 
         let mut replay_tx = pool.begin().await.unwrap();
         let replay = break_glass_task_terminal_tx(
@@ -1397,13 +1391,13 @@ mod tests {
                 .unwrap();
         assert_eq!(generation, 1);
 
-        assert!(
-            sqlx::query("UPDATE tasks SET terminal_generation=terminal_generation+1 WHERE id=$1",)
-                .bind(task_id)
-                .execute(&pool)
-                .await
-                .is_err()
-        );
+        assert!(sqlx::query(
+            "UPDATE tasks SET terminal_generation=terminal_generation+1 WHERE id=$1",
+        )
+        .bind(task_id)
+        .execute(&pool)
+        .await
+        .is_err());
         assert!(
             sqlx::query("UPDATE tasks SET terminal_run_id=$2 WHERE id=$1")
                 .bind(task_id)
@@ -1425,13 +1419,13 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(
-            sqlx::query("UPDATE tasks SET terminal_generation=terminal_generation+1 WHERE id=$1",)
-                .bind(task_id)
-                .execute(&pool)
-                .await
-                .is_err()
-        );
+        assert!(sqlx::query(
+            "UPDATE tasks SET terminal_generation=terminal_generation+1 WHERE id=$1",
+        )
+        .bind(task_id)
+        .execute(&pool)
+        .await
+        .is_err());
 
         sqlx::query("UPDATE tasks SET state='open' WHERE id=$1")
             .bind(task_id)
@@ -1457,25 +1451,23 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert!(
-            sqlx::query(
-                r#"INSERT INTO company_task_terminal_break_glass(
+        assert!(sqlx::query(
+            r#"INSERT INTO company_task_terminal_break_glass(
                    company_id,task_id,from_state,to_state,expected_run_id,terminal_generation,
                    reason,actor,idempotency_key,request_hash,
                    residual_inconsistency,receipt_id
                ) VALUES($1,$2,'open','done',$3,$4,'test','owner',$5,$6,$7,$8)"#,
-            )
-            .bind(company_id)
-            .bind(task_id)
-            .bind(other_run_id)
-            .bind(reopened.1)
-            .bind("wrong-task-run")
-            .bind("a".repeat(64))
-            .bind(sqlx::types::Json(json!([{"violation":"test"}])))
-            .bind(receipt_id)
-            .execute(&pool)
-            .await
-            .is_err()
-        );
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(other_run_id)
+        .bind(reopened.1)
+        .bind("wrong-task-run")
+        .bind("a".repeat(64))
+        .bind(sqlx::types::Json(json!([{"violation":"test"}])))
+        .bind(receipt_id)
+        .execute(&pool)
+        .await
+        .is_err());
     }
 }

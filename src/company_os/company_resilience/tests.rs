@@ -130,11 +130,9 @@ fn composed_feedback_never_executes_or_mutates_authority() {
     assert_eq!(proposals["changesTasks"], false);
     let proposals = proposals["proposals"].as_array().unwrap();
     assert!(!proposals.is_empty());
-    assert!(
-        proposals
-            .iter()
-            .all(|proposal| proposal["mayExecute"] == false)
-    );
+    assert!(proposals
+        .iter()
+        .all(|proposal| proposal["mayExecute"] == false));
     assert!(proposals.iter().all(|proposal| {
         proposal["approvalRequired"].as_str().is_some()
             && proposal["rollbackCriterion"].as_str().is_some()

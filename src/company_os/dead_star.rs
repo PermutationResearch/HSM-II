@@ -17,13 +17,13 @@
 //!   POST /api/company/dead-star/royalty-events/:event_id/settle
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, patch, post},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -606,6 +606,25 @@ async fn accrue_royalty(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
+    let contributor_exists: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM dead_star_contributors WHERE company_id = $1 AND id = $2",
+    )
+    .bind(company_id)
+    .bind(contrib_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    if contributor_exists.is_none() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "contributor not found" })),
+        ));
+    }
     let event_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO dead_star_royalty_events
             (company_id, contributor_id, task_id, event_kind, verdict, amount_usd, settlement_meta)

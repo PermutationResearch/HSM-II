@@ -1,12 +1,12 @@
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
+    Json, Router,
 };
 use company_os_core::execution_state::StateTurnProposal;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -65,7 +65,7 @@ async fn prepare_turn(
         .ok_or_else(crate::company_os::no_db)?;
     admission.require_company(company_id)?;
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
-            .await
+        .await
         .map_err(|error| crate::company_os::db_err("begin execution-state prepare", error))?;
     crate::company_os::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TASKS)
         .await?;
@@ -82,19 +82,19 @@ async fn prepare_turn(
         .map_err(|error| crate::company_os::db_err("load state-first RuntimePolicy", error))?;
     let runtime_policy = runtime_policy
         .map(|policy| policy.0)
-            .unwrap_or_else(|| json!({}));
+        .unwrap_or_else(|| json!({}));
     let authoritative = authoritative_projection(&mut tx, company_id, run_id).await?;
     let (mut tx, prepared) = StateFirstRuntime::new(pool.clone())
         .prepare_turn_tx(
             tx,
             PrepareTurnRequest {
-            company_id,
-            run_id,
+                company_id,
+                run_id,
                 turn_key: body.turn_key.clone(),
-            workflow_class: body.workflow_class,
-            runtime_policy,
-            authoritative,
-            observation: body.observation,
+                workflow_class: body.workflow_class,
+                runtime_policy,
+                authoritative,
+                observation: body.observation,
             },
         )
         .await
@@ -664,7 +664,10 @@ mod tests {
         .await
         .expect("inspect revoked settlement");
         assert_eq!(state_version, 0);
-        assert_eq!((transition_count, settlement_count, receipt_count), (0, 0, 0));
+        assert_eq!(
+            (transition_count, settlement_count, receipt_count),
+            (0, 0, 0)
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -872,7 +875,7 @@ mod tests {
         .await
         .expect_err("fallback beyond the run budget is refused");
         assert_eq!(refused.0, StatusCode::CONFLICT);
-        assert_eq!(refused.1.0["error"], "transcript_fallback_limit");
+        assert_eq!(refused.1 .0["error"], "transcript_fallback_limit");
 
         let refusal: (String, String, String, SqlxJson<Value>) = sqlx::query_as(
             r#"SELECT settlement.xmin::text,receipt.xmin::text,receipt.actor,receipt.payload
@@ -897,7 +900,7 @@ mod tests {
         .expect("refusal settlement and receipt commit together");
         assert_eq!(refusal.0, refusal.1, "both rows share one transaction id");
         assert_eq!(refusal.2, "state-first-operator");
-        assert_eq!(refusal.3.0["code"], "transcript_fallback_limit");
+        assert_eq!(refusal.3 .0["code"], "transcript_fallback_limit");
     }
 
     #[sqlx::test(migrations = "./migrations")]

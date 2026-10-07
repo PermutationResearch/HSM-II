@@ -4,7 +4,7 @@ use company_os_api::control_plane::{
     ProjectionFreshness, ProvenanceSource, WorkLifecycleState,
 };
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{FromRow, Postgres, Transaction};

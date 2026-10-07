@@ -64,10 +64,10 @@ node "$SKILL_DIR/scripts/validate-manifest.mjs" manifest.json --report report.md
 (cd "$SKILL_DIR" && npm test)
 ```
 
-- `rpc-pin.mjs` performs read-only JSON-RPC calls, captures the chain and block pin, target code hash, ERC-20 metadata, and EIP-1967 facts, records failures as limitations, and redacts RPC credentials.
+- `rpc-pin.mjs` performs read-only JSON-RPC calls, captures the chain and block pin, target code hash, ERC-20 metadata, and proxy facts (EIP-1967, EIP-1822 and legacy OpenZeppelin slots, beacon implementation, EIP-1167 clones, admin/beacon account type). A DELEGATECALL with no known pattern yields `proxy_kind: "unknown"` and `is_proxy: null`, never "none". It records failures as limitations, and redacts RPC credentials.
 - `validate-manifest.mjs` checks target identity, metadata states, block/header consistency, scope facts, evidence links, report identity, declarations, fork restrictions, and bounded language. A PASS establishes internal consistency only—not RPC honesty, discovery completeness, or protocol safety.
 - `scripts/lib/logs.mjs` exports `fetchLogsAdaptive(rpc, filter, from, to)`: halves the span on the provider's per-query log cap, backs off on 429, paces calls, and returns explicit coverage plus limitations so a partial replay is never mistaken for a complete one.
-- `scripts/lib/evm.mjs` provides selectors, ABI decoding, EIP-1967 slots, Uniswap v4 PoolId derivation, and URL redaction. `scripts/lib/keccak.mjs` supplies dependency-free Ethereum Keccak-256.
+- `scripts/lib/evm.mjs` provides selectors, ABI decoding, proxy slots, EIP-1167 and DELEGATECALL detection, Uniswap v4 PoolId derivation, and URL redaction. `scripts/lib/keccak.mjs` supplies dependency-free Ethereum Keccak-256.
 
 ## Output
 

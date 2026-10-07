@@ -263,6 +263,7 @@ fn rlm_tool_allowed(name: &str, worker_lane: super::worker_lane::WorkerLane) -> 
         name,
         "read"
             | "execute_plan"
+            | "company_workbench"
             | "file_info"
             | "write"
             | "edit"
@@ -416,11 +417,25 @@ async fn list_rlm_tools(
             task_id,
             capability: capability.clone(),
         }));
+        registry.register(Arc::new(plan_tool::CompanyWorkbenchTool {
+            pool: gateway.evidence_pool.clone(),
+            company_id,
+            task_id,
+            capability: capability.clone(),
+        }));
     }
-    let tools: Vec<Value> = registry
+    let mut visible_tools: Vec<_> = registry
         .list_tools()
         .into_iter()
         .filter(|(name, _)| rlm_tool_allowed(name, capability.worker_lane))
+        .collect();
+    visible_tools.sort_by_key(|(name, _)| match *name {
+        "execute_plan" => 0,
+        "company_workbench" => 1,
+        _ => 2,
+    });
+    let tools: Vec<Value> = visible_tools
+        .into_iter()
         .take(crate::tools::MAX_MODEL_VISIBLE_TOOLS)
         .map(|(name, desc)| {
             let schema = registry
@@ -582,6 +597,12 @@ async fn dispatch_bridge_tool(
         task_id,
         capability: capability.clone(),
     }));
+    registry.register(Arc::new(plan_tool::CompanyWorkbenchTool {
+        pool: gateway.evidence_pool.clone(),
+        company_id,
+        task_id,
+        capability: capability.clone(),
+    }));
     for tool_name in ["edit", "write"] {
         registry.register(Arc::new(GovernedWorkspaceTool {
             name: tool_name,
@@ -639,7 +660,10 @@ async fn dispatch_bridge_tool(
     // Publication refusals already carry their effect receipt. Admission
     // refusals occur before the publisher and must be visible in the same task.
     if !result.output.success
-        && matches!(name, "edit" | "write" | "execute_plan")
+        && matches!(
+            name,
+            "edit" | "write" | "execute_plan" | "company_workbench"
+        )
         && result
             .output
             .metadata

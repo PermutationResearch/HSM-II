@@ -1,16 +1,16 @@
 //! Approved-query execution and canonical numerical-result receipts.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
+    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, Postgres, Row, Transaction, types::Json as SqlxJson};
+use sqlx::{types::Json as SqlxJson, FromRow, Postgres, Row, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -404,6 +404,9 @@ async fn validate_result(
                 }
             }
         }
+        (Some(_), Some(max_age)) => failures.push(format!(
+            "validation policy freshness.max_age_seconds is negative ({max_age}); it must be >= 0"
+        )),
         _ => failures
             .push("validation policy lacks freshness.as_of_column/max_age_seconds".to_string()),
     }

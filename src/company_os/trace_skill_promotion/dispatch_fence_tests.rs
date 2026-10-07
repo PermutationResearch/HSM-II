@@ -242,16 +242,12 @@ async fn promotion_list_hides_pending_and_cross_company_sources(pool: sqlx::PgPo
         .unwrap()
         .0;
     let own_rows = own["trace_skill_promotions"].as_array().unwrap();
-    assert!(
-        own_rows
-            .iter()
-            .any(|row| row["id"] == visible_promotion_id.to_string())
-    );
-    assert!(
-        !own_rows
-            .iter()
-            .any(|row| row["id"] == pending_promotion_id.to_string())
-    );
+    assert!(own_rows
+        .iter()
+        .any(|row| row["id"] == visible_promotion_id.to_string()));
+    assert!(!own_rows
+        .iter()
+        .any(|row| row["id"] == pending_promotion_id.to_string()));
     let own_reflex = list_reflex_queue(
         State(state.clone()),
         Path(company_id),
@@ -263,27 +259,21 @@ async fn promotion_list_hides_pending_and_cross_company_sources(pool: sqlx::PgPo
     .unwrap()
     .0;
     let own_reflex_rows = own_reflex["reflex_queue"].as_array().unwrap();
-    assert!(
-        own_reflex_rows
-            .iter()
-            .any(|row| row["id"] == visible_promotion_id.to_string())
-    );
-    assert!(
-        !own_reflex_rows
-            .iter()
-            .any(|row| row["id"] == pending_promotion_id.to_string())
-    );
+    assert!(own_reflex_rows
+        .iter()
+        .any(|row| row["id"] == visible_promotion_id.to_string()));
+    assert!(!own_reflex_rows
+        .iter()
+        .any(|row| row["id"] == pending_promotion_id.to_string()));
 
     let foreign = list_trace_skill_promotions(State(state.clone()), Path(foreign_company_id))
         .await
         .unwrap()
         .0;
     let foreign_rows = foreign["trace_skill_promotions"].as_array().unwrap();
-    assert!(
-        !foreign_rows
-            .iter()
-            .any(|row| row["id"] == cross_company_promotion_id.to_string())
-    );
+    assert!(!foreign_rows
+        .iter()
+        .any(|row| row["id"] == cross_company_promotion_id.to_string()));
     let foreign_reflex = list_reflex_queue(
         State(state),
         Path(foreign_company_id),
@@ -294,13 +284,11 @@ async fn promotion_list_hides_pending_and_cross_company_sources(pool: sqlx::PgPo
     .await
     .unwrap()
     .0;
-    assert!(
-        !foreign_reflex["reflex_queue"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| row["id"] == cross_company_promotion_id.to_string())
-    );
+    assert!(!foreign_reflex["reflex_queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["id"] == cross_company_promotion_id.to_string()));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -362,7 +350,7 @@ async fn pending_source_trace_cannot_be_verified_or_promoted(pool: sqlx::PgPool)
     .await
     .unwrap_err();
     assert_eq!(refusal.0, StatusCode::CONFLICT);
-    assert_eq!(refusal.1.0["code"], "trace_settlement_pending");
+    assert_eq!(refusal.1 .0["code"], "trace_settlement_pending");
     let promoted: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM company_skills WHERE company_id=$1 AND source='trace2skill'",
     )
@@ -472,7 +460,7 @@ async fn task_only_rerun_success_cannot_verify_a_different_exact_run(pool: sqlx:
     .await
     .unwrap_err();
     assert_eq!(refusal.0, StatusCode::CONFLICT);
-    assert_eq!(refusal.1.0["code"], "trace_rerun_exact_binding_required");
+    assert_eq!(refusal.1 .0["code"], "trace_rerun_exact_binding_required");
     sqlx::query("UPDATE trace_skill_promotions SET re_run_expected_run_id=$2 WHERE id=$1")
         .bind(promotion_id)
         .bind(other_run_id)
@@ -494,7 +482,7 @@ async fn task_only_rerun_success_cannot_verify_a_different_exact_run(pool: sqlx:
     .await
     .unwrap_err();
     assert_eq!(
-        next_gate.1.0["code"],
+        next_gate.1 .0["code"],
         "trace_skill_distinct_task_evidence_required"
     );
     let promoted_count: i64 = sqlx::query_scalar(

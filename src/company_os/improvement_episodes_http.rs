@@ -17,7 +17,7 @@ use company_os_core::improvement_episode_store::{
     ImprovementEpisodeStoreError, PostgresImprovementEpisodeRepository,
 };
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 

@@ -14,28 +14,28 @@
 #![allow(dead_code)]
 
 use axum::{
-    Json, Router,
     body::Bytes,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
+    Json, Router,
 };
 use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Notify};
 use tokio::task::{AbortHandle, JoinError, JoinHandle, JoinSet};
 use url::Url;
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
-use super::adapter_protocol::{HSM_NATIVE_WORKER_ID, canonical_execution_backend};
+use super::adapter_protocol::{canonical_execution_backend, HSM_NATIVE_WORKER_ID};
 use super::execution_log;
 use super::no_db;
 
@@ -980,22 +980,6 @@ fn harness_endpoint_url(base: &Url, backend: &str) -> anyhow::Result<Url> {
         .map_err(|_| anyhow::anyhow!("failed to construct harness endpoint"))
 }
 
-fn harness_base_url() -> anyhow::Result<Option<Url>> {
-    let raw = std::env::var("HSM_CLAUDE_HARNESS_URL")
-        .ok()
-        .or_else(|| std::env::var("HSM_CLAUDE_HARNESS").ok())
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    raw.as_deref().map(parse_harness_base_url).transpose()
-}
-
-fn harness_control_token() -> Option<String> {
-    std::env::var("HSM_EXECUTOR_CONTROL_TOKEN")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
 pub fn list_backends() -> Vec<ExecutionBackendInfo> {
     vec![
         ExecutionBackendInfo {
@@ -1415,152 +1399,6 @@ async fn post_controlled_execute(
             })),
         )),
     }
-}
-
-async fn dispatch_harness_backend(
-    st: &ConsoleState,
-    task_id: Uuid,
-    backend: &str,
-    body: &ControlledExecuteBody,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let Some(ref pool) = st.company_db else {
-        return Err(no_db());
-    };
-    let base = harness_base_url()
-        .map_err(|error| {
-            tracing::error!(
-                target: "hsm.execution_controller",
-                error = %error,
-                "harness backend configuration rejected"
-            );
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "error": "invalid harness URL configuration" })),
-            )
-        })?
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({
-                    "error": "HSM_CLAUDE_HARNESS_URL not set",
-                })),
-            )
-        })?;
-    let url = harness_endpoint_url(&base, backend).map_err(|error| {
-        tracing::error!(
-            target: "hsm.execution_controller",
-            backend,
-            error = %error,
-            "harness endpoint construction failed"
-        );
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "invalid harness URL configuration" })),
-        )
-    })?;
-    let control_token = harness_control_token().ok_or_else(|| {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "HSM_EXECUTOR_CONTROL_TOKEN not set" })),
-        )
-    })?;
-
-    let (company_id, title, spec): (Uuid, String, Option<String>) =
-        sqlx::query_as("SELECT company_id, title, specification FROM tasks WHERE id = $1")
-            .bind(task_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|error| harness_task_lookup_http_error(task_id, error))?
-            .ok_or_else(|| {
-                (
-                    StatusCode::NOT_FOUND,
-                    Json(json!({ "error": "task not found" })),
-                )
-            })?;
-
-    let actor = body.actor.as_deref().unwrap_or("execution-controller");
-    let task_text = body.prompt.clone().unwrap_or_else(|| {
-        format!(
-            "{}\n\n{}",
-            title,
-            spec.as_deref().unwrap_or("(no specification)")
-        )
-    });
-
-    let owner = global_harness_run_owner(pool.clone());
-    owner.wait_ready().await;
-    let run_id = start_harness_run(pool, task_id, company_id, backend, actor)
-        .await
-        .map_err(|error| harness_start_http_error(task_id, error))?;
-
-    let harness_url = url.to_string();
-    let payload = if backend == "ax_harness" {
-        json!({ "task_id": task_id.to_string(), "task": task_text })
-    } else {
-        json!({
-            "task_id": task_id.to_string(),
-            "prompt": format!("/agent\n\n{task_text}"),
-        })
-    };
-
-    let pool_bg = pool.clone();
-    let actor_owned = actor.to_string();
-    let backend_owned = backend.to_string();
-    let context = HarnessRunContext {
-        pool: pool_bg.clone(),
-        task_id,
-        company_id,
-        run_id,
-        backend: backend_owned.clone(),
-        actor: actor_owned.clone(),
-        owner_id: owner.inner.owner_id,
-    };
-    let future_backend = backend_owned.clone();
-    let future_owner_id = owner.inner.owner_id;
-    let future_actor = actor_owned.clone();
-    let future = Box::pin(async move {
-        drive_harness_run(
-            &url,
-            &payload,
-            &control_token,
-            &pool_bg,
-            task_id,
-            company_id,
-            run_id,
-            &future_backend,
-            future_owner_id,
-            &future_actor,
-        )
-        .await
-    });
-    let registration = register_owned_harness_run(&owner, context, future)
-        .await
-        .map_err(|error| {
-            tracing::error!(
-                target: "hsm.execution_controller",
-                %company_id,
-                %task_id,
-                %run_id,
-                backend = %backend_owned,
-                error = %error,
-                "harness execution registration failed"
-            );
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": "failed to register harness execution" })),
-            )
-        })?;
-    drop(registration.abort_handle);
-    drop(registration.reaped);
-
-    Ok(Json(json!({
-        "started": true,
-        "backend": backend,
-        "controller": "company_os",
-        "task_id": task_id,
-        "run_id": run_id,
-        "harness_url": harness_url,
-    })))
 }
 
 fn harness_task_lookup_http_error(task_id: Uuid, error: sqlx::Error) -> (StatusCode, Json<Value>) {
@@ -2539,26 +2377,18 @@ mod tests {
     #[test]
     fn supported_registry_excludes_ungoverned_execution_lifecycles() {
         let backends = list_backends();
-        assert!(
-            backends
-                .iter()
-                .any(|backend| backend.id == HSM_NATIVE_WORKER_ID && backend.available)
-        );
-        assert!(
-            backends
-                .iter()
-                .any(|backend| backend.id == "rlm_repl" && backend.available)
-        );
-        assert!(
-            backends
-                .iter()
-                .any(|backend| backend.id == "remote_daemon" && !backend.available)
-        );
-        assert!(
-            !backends
-                .iter()
-                .any(|backend| backend.id == "claude_harness")
-        );
+        assert!(backends
+            .iter()
+            .any(|backend| backend.id == HSM_NATIVE_WORKER_ID && backend.available));
+        assert!(backends
+            .iter()
+            .any(|backend| backend.id == "rlm_repl" && backend.available));
+        assert!(backends
+            .iter()
+            .any(|backend| backend.id == "remote_daemon" && !backend.available));
+        assert!(!backends
+            .iter()
+            .any(|backend| backend.id == "claude_harness"));
         assert!(!backends.iter().any(|backend| backend.id == "ax_harness"));
     }
 
@@ -2851,11 +2681,9 @@ mod tests {
         )
         .await
         .expect_err("error receipt failure must reach the owner");
-        assert!(
-            error
-                .to_string()
-                .contains("forced execution_error receipt failure")
-        );
+        assert!(error
+            .to_string()
+            .contains("forced execution_error receipt failure"));
 
         let (status, finished_at): (String, Option<chrono::DateTime<chrono::Utc>>) =
             sqlx::query_as(
@@ -5002,11 +4830,9 @@ not-json
         assert!(idle.to_string().contains("idle timeout"));
 
         deadlines.note_progress(start + Duration::from_millis(40));
-        assert!(
-            deadlines
-                .remaining(start + Duration::from_millis(89))
-                .is_ok()
-        );
+        assert!(deadlines
+            .remaining(start + Duration::from_millis(89))
+            .is_ok());
         deadlines.note_progress(start + Duration::from_millis(190));
         let absolute = deadlines
             .remaining(start + Duration::from_millis(200))
@@ -5151,11 +4977,9 @@ not-json
             .await
             .expect_err("a chunk transport error must abort the response");
 
-        assert!(
-            error
-                .to_string()
-                .contains("harness response stream failed: transport lost")
-        );
+        assert!(error
+            .to_string()
+            .contains("harness response stream failed: transport lost"));
     }
 
     #[tokio::test]

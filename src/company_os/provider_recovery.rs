@@ -6,15 +6,15 @@
 //! `IdempotencyAndRetrieval` retrieve or re-submit a private operation. All
 //! other ambiguous states return reconciliation-required without network work.
 
-use anyhow::{Result, anyhow};
+use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use super::{
     tool_cycle_journal::ToolCycleJournalCallScope,
     tool_cycle_resume::{
-        CheckpointRecord, ProviderRecoveryCapability, ProviderResumeDecision, plan_resume,
-        resume_receipt,
+        plan_resume, resume_receipt, CheckpointRecord, ProviderRecoveryCapability,
+        ProviderResumeDecision,
     },
 };
 
@@ -886,9 +886,9 @@ where
 #[cfg(test)]
 mod bedrock_tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     const INVOCATION_ARN: &str = "arn:aws:bedrock:us-east-1:123456789012:async-invoke/abc";
     const RESUBMITTED_ARN: &str = "arn:aws:bedrock:us-east-1:123456789012:async-invoke/resubmitted";
@@ -1120,12 +1120,10 @@ mod bedrock_tests {
             },
         );
 
-        assert!(
-            transport
-                .retrieve_or_retry(operation(&descriptor()))
-                .await
-                .is_err()
-        );
+        assert!(transport
+            .retrieve_or_retry(operation(&descriptor()))
+            .await
+            .is_err());
         assert_eq!(get_arns.lock().unwrap().as_slice(), &[INVOCATION_ARN]);
         assert!(started.lock().unwrap().is_empty());
     }
@@ -1150,12 +1148,10 @@ mod bedrock_tests {
                     reads: Arc::new(AtomicUsize::new(0)),
                 },
             );
-            assert!(
-                transport
-                    .retrieve_or_retry(operation(&descriptor()))
-                    .await
-                    .is_err()
-            );
+            assert!(transport
+                .retrieve_or_retry(operation(&descriptor()))
+                .await
+                .is_err());
         }
     }
 
@@ -1234,12 +1230,10 @@ mod bedrock_tests {
                     reads: reads.clone(),
                 },
             );
-            assert!(
-                transport
-                    .retrieve_or_retry(operation(&descriptor()))
-                    .await
-                    .is_err()
-            );
+            assert!(transport
+                .retrieve_or_retry(operation(&descriptor()))
+                .await
+                .is_err());
             assert_eq!(reads.load(Ordering::SeqCst), 0);
         }
     }
@@ -1262,12 +1256,10 @@ mod bedrock_tests {
                     reads: Arc::new(AtomicUsize::new(0)),
                 },
             );
-            assert!(
-                transport
-                    .retrieve_or_retry(operation(&descriptor()))
-                    .await
-                    .is_err()
-            );
+            assert!(transport
+                .retrieve_or_retry(operation(&descriptor()))
+                .await
+                .is_err());
         }
     }
 
@@ -1281,12 +1273,10 @@ mod bedrock_tests {
             },
         );
         // Not JSON, and no get/start should be attempted.
-        assert!(
-            transport
-                .retrieve_or_retry(operation("not a descriptor"))
-                .await
-                .is_err()
-        );
+        assert!(transport
+            .retrieve_or_retry(operation("not a descriptor"))
+            .await
+            .is_err());
         // Caller-controlled non-S3 output destination.
         let bad = serde_json::json!({
             "invocation_arn": "arn:x",
@@ -1304,12 +1294,10 @@ mod bedrock_tests {
             "expected_output_location": OUTPUT_LOCATION,
         })
         .to_string();
-        assert!(
-            transport
-                .retrieve_or_retry(operation(&non_object_body))
-                .await
-                .is_err()
-        );
+        assert!(transport
+            .retrieve_or_retry(operation(&non_object_body))
+            .await
+            .is_err());
     }
 }
 
@@ -1321,8 +1309,8 @@ mod tests {
         tool_cycle_resume::ProviderRecoveryCapability,
     };
     use sqlx::PgPool;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use uuid::Uuid;
 
     struct FakeRecoverableProvider {
@@ -1548,11 +1536,9 @@ mod tests {
         .fetch_one(&pool)
         .await
         .expect("load public checkpoint projections");
-        assert!(
-            !public
-                .to_string()
-                .contains("provider returned lookup identity")
-        );
+        assert!(!public
+            .to_string()
+            .contains("provider returned lookup identity"));
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
     }
 
@@ -1989,12 +1975,10 @@ mod step_functions_tests {
             vec![],
         );
         let transport = StepFunctionsProviderRecoveryTransport::new(api);
-        assert!(
-            transport
-                .retrieve_or_retry(operation(&descriptor_for(None)))
-                .await
-                .is_err()
-        );
+        assert!(transport
+            .retrieve_or_retry(operation(&descriptor_for(None)))
+            .await
+            .is_err());
     }
 
     #[tokio::test]
@@ -2017,12 +2001,10 @@ mod step_functions_tests {
         substituted.input = Some(r#"{"prompt":"someone else's request"}"#.into());
         let api = scripted(vec![], vec![Ok(substituted)]);
         let transport = StepFunctionsProviderRecoveryTransport::new(api);
-        assert!(
-            transport
-                .retrieve_or_retry(operation(&payload))
-                .await
-                .is_err()
-        );
+        assert!(transport
+            .retrieve_or_retry(operation(&payload))
+            .await
+            .is_err());
 
         // The exact-input execution is retrievable.
         let api = scripted(vec![], vec![Ok(succeeded())]);
@@ -2039,12 +2021,10 @@ mod step_functions_tests {
         let started = api.started.clone();
         let described = api.described_arns.clone();
         let transport = StepFunctionsProviderRecoveryTransport::new(api);
-        assert!(
-            transport
-                .retrieve_or_retry(operation(&descriptor()))
-                .await
-                .is_err()
-        );
+        assert!(transport
+            .retrieve_or_retry(operation(&descriptor()))
+            .await
+            .is_err());
         assert!(
             started.lock().unwrap().is_empty(),
             "lookup ambiguity must not redispatch"
@@ -2070,12 +2050,10 @@ mod step_functions_tests {
             let api = scripted(vec![], vec![Ok(execution)]);
             let started = api.started.clone();
             let transport = StepFunctionsProviderRecoveryTransport::new(api);
-            assert!(
-                transport
-                    .retrieve_or_retry(operation(&descriptor()))
-                    .await
-                    .is_err()
-            );
+            assert!(transport
+                .retrieve_or_retry(operation(&descriptor()))
+                .await
+                .is_err());
             assert!(
                 started.lock().unwrap().is_empty(),
                 "refusal must not redispatch"
@@ -2107,12 +2085,10 @@ mod step_functions_tests {
             let api = scripted(vec![], vec![Ok(execution)]);
             let started = api.started.clone();
             let transport = StepFunctionsProviderRecoveryTransport::new(api);
-            assert!(
-                transport
-                    .retrieve_or_retry(operation(&descriptor()))
-                    .await
-                    .is_err()
-            );
+            assert!(transport
+                .retrieve_or_retry(operation(&descriptor()))
+                .await
+                .is_err());
             assert!(
                 started.lock().unwrap().is_empty(),
                 "refusal must not redispatch"
@@ -2126,12 +2102,10 @@ mod step_functions_tests {
         redriven.redrive_count = 1;
         let api = scripted(vec![], vec![Ok(redriven)]);
         let transport = StepFunctionsProviderRecoveryTransport::new(api);
-        assert!(
-            transport
-                .retrieve_or_retry(operation(&descriptor()))
-                .await
-                .is_err()
-        );
+        assert!(transport
+            .retrieve_or_retry(operation(&descriptor()))
+            .await
+            .is_err());
     }
 
     #[tokio::test]
@@ -2150,12 +2124,10 @@ mod step_functions_tests {
             let api = scripted(vec![], vec![Ok(execution)]);
             let started = api.started.clone();
             let transport = StepFunctionsProviderRecoveryTransport::new(api);
-            assert!(
-                transport
-                    .retrieve_or_retry(operation(&descriptor()))
-                    .await
-                    .is_err()
-            );
+            assert!(transport
+                .retrieve_or_retry(operation(&descriptor()))
+                .await
+                .is_err());
             assert!(
                 started.lock().unwrap().is_empty(),
                 "refusal must not redispatch"
@@ -2219,12 +2191,10 @@ mod step_functions_tests {
             let started = api.started.clone();
             let described = api.described_arns.clone();
             let transport = StepFunctionsProviderRecoveryTransport::new(api);
-            assert!(
-                transport
-                    .retrieve_or_retry(operation(&payload))
-                    .await
-                    .is_err()
-            );
+            assert!(transport
+                .retrieve_or_retry(operation(&payload))
+                .await
+                .is_err());
             assert!(started.lock().unwrap().is_empty());
             assert!(described.lock().unwrap().is_empty());
         }

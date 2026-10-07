@@ -40,8 +40,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use hsm_agent_tools::code_mode::{
-    CellAction, CellSession, ExecuteMessage, NestedCallPolicy, RuntimeEvent, ToolResultMessage,
-    WaitArguments, encode_protocol_line, parse_exec_source, refusal_result_message,
+    encode_protocol_line, parse_exec_source, refusal_result_message, CellAction, CellSession,
+    ExecuteMessage, NestedCallPolicy, RuntimeEvent, ToolResultMessage, WaitArguments,
 };
 use hsm_agent_tools::tool_search::{SearchInput, TOOL_SEARCH_NAME};
 
@@ -334,29 +334,18 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
         tool_policy: &hsm_agent_tools::ToolPolicyDecision,
         decision: DispatchDecision,
     ) -> Result<(), String> {
-        let (execution_outcome, cleanup) = match &decision {
-            DispatchDecision::Executed { success } => (
-                Some(if *success {
-                    hsm_agent_tools::ToolOutcome::Succeeded
-                } else {
-                    hsm_agent_tools::ToolOutcome::Failed
-                }),
-                Some(hsm_agent_tools::CleanupStatus::Unspecified),
-            ),
-            DispatchDecision::TransportFailed => (
-                Some(hsm_agent_tools::ToolOutcome::Unknown),
-                Some(hsm_agent_tools::CleanupStatus::Unspecified),
-            ),
-            _ => (None, None),
-        };
+        // `Executed`/`TransportFailed` never reach this method: both real
+        // completion sites call `receipt_with_evidence` directly with their
+        // own execution outcome and cleanup status. Every decision that is
+        // actually passed here carries no completion outcome yet.
         self.receipt_with_evidence(
             cell_id,
             call_id,
             tool_name,
             tool_policy,
             decision,
-            execution_outcome,
-            cleanup,
+            None,
+            None,
         )
         .await
     }
@@ -415,6 +404,27 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             Ok(parsed) => parsed,
             Err(message) => return failed(started_at, &message),
         };
+        // Validate purely-local arguments before any side effect (persisting
+        // the checkpoint, sending the execute line) commits this cell as
+        // started. This used to be checked only after persist_cell + send_line
+        // had already durably marked active_cell=Some and started the live
+        // cell, so an out-of-range yield_time_ms tore the cell down via
+        // fail_host() without ever clearing the checkpoint: every later exec
+        // then refused with "previous code-mode cell requires reconciliation",
+        // and restore_checkpoints refused for the same reason, permanently
+        // wedging the run's code mode over what is really just a bad argument.
+        let yield_after = parsed
+            .yield_time_ms
+            .map_or(INITIAL_YIELD, Duration::from_millis);
+        if yield_after > MAX_OBSERVATION_YIELD {
+            return failed(started_at, "yield_time_ms exceeds the 60000 ms host limit");
+        }
+        if parsed.max_output_tokens.is_some() {
+            return failed(
+                started_at,
+                "max_output_tokens is not supported; the configured output budget is applied",
+            );
+        }
         if self.checkpoint.active_cell.is_some() {
             return failed(
                 started_at,
@@ -457,22 +467,42 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             );
         }
         if let Err(error) = self.transport.send_line(line).await {
-            return failed(
-                started_at,
-                &format!("failed to start code-mode cell: {error}"),
-            );
+            // The checkpoint was just durably marked active for this
+            // cell_id, but the executor usually never received the execute
+            // line (the transport's session can be stale after a prior
+            // terminate — e.g. HttpCodeModeTransport::terminate deletes its
+            // remote session and nothing reopens it). Roll the checkpoint
+            // back so this dispatch failure surfaces as an ordinary failed
+            // `exec` instead of permanently requiring reconciliation.
+            // The execute line may still have reached the executor (a send
+            // error after delivery), so terminate defensively first. An
+            // unconfirmed termination is logged by `fail_host` and reported
+            // in the error, but it does not keep the checkpoint wedged: the
+            // common cause of this failure is a remote session that is
+            // already gone, where termination cannot be confirmed either.
+            let termination_note = if self.fail_host().await {
+                ""
+            } else {
+                "; executor termination could not be confirmed"
+            };
+            return match self.persist_cell(None, self.stored.clone()).await {
+                Ok(()) => failed(
+                    started_at,
+                    &format!("failed to start code-mode cell: {error}{termination_note}"),
+                ),
+                Err(rollback_error) => failed(
+                    started_at,
+                    &format!(
+                        "failed to start code-mode cell: {error}{termination_note}; checkpoint rollback also \
+                         failed ({rollback_error}), reconciliation is required"
+                    ),
+                ),
+            };
         }
         self.live = Some(LiveCell {
             session: CellSession::new(cell_id),
             nested_calls_total: 0,
         });
-        let yield_after = parsed
-            .yield_time_ms
-            .map_or(INITIAL_YIELD, Duration::from_millis);
-        if yield_after > MAX_OBSERVATION_YIELD {
-            self.fail_host().await;
-            return failed(started_at, "yield_time_ms exceeds the 60000 ms host limit");
-        }
         self.observe(started_at, yield_after).await
     }
 
@@ -483,6 +513,12 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             Ok(arguments) => arguments,
             Err(message) => return failed(started_at, &message),
         };
+        if arguments.max_tokens.is_some() {
+            return failed(
+                started_at,
+                "max_tokens is not supported by wait; the configured output budget is applied",
+            );
+        }
         let cell_id = match arguments.numeric_cell_id() {
             Ok(cell_id) => cell_id,
             Err(message) => return failed(started_at, &message),
@@ -1026,9 +1062,23 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
 
     /// Host-level failure: terminate the transport and drop the live cell so
     /// a poisoned host is never reused (upstream discards an unhealthy host).
-    async fn fail_host(&mut self) {
-        drop(self.transport.terminate().await);
+    async fn fail_host(&mut self) -> bool {
+        // Best-effort cleanup: a failed/unconfirmed termination here must not
+        // be silent, because unlike `wait`'s terminate branch (which keeps
+        // the cell live when confirmation fails) this always clears `live`,
+        // so an unconfirmed termination is the only surviving evidence that
+        // a sandboxed cell may still be running.
+        if let Err(error) = self.transport.terminate().await {
+            tracing::warn!(
+                target: "hsm.code_mode",
+                session_id = %self.session_id,
+                %error,
+                "code-mode host termination could not be confirmed while failing the host; a sandboxed cell may be orphaned"
+            );
+            return false;
+        }
         self.live = None;
+        true
     }
 }
 
@@ -1056,7 +1106,7 @@ fn exec_definition() -> ToolDefinition {
     ToolDefinition::function(
         "exec",
         "Runs JavaScript in the governed code-mode host. Provide raw JS source, \
-         optionally led by `// @exec: {\"yield_time_ms\": …, \"max_output_tokens\": …}`. \
+         optionally led by `// @exec: {\"yield_time_ms\": …}`. \
          Call registered tools as `tools[name](arguments)`.",
         serde_json::json!({
             "type": "object",
@@ -1079,7 +1129,6 @@ fn wait_definition() -> ToolDefinition {
             "properties": {
                 "cell_id": { "type": "string", "description": "Identifier of the running exec cell." },
                 "yield_time_ms": { "type": "number" },
-                "max_tokens": { "type": "number" },
                 "terminate": { "type": "boolean" }
             },
             "required": ["cell_id"],
@@ -1163,7 +1212,7 @@ mod tests {
 
     use hsm_agent_tools::tool_search::DeferredToolEntry;
     use hsm_agent_tools::{Tool, ToolExecution};
-    use serde_json::{Map, json};
+    use serde_json::{json, Map};
 
     use super::*;
 
@@ -1176,6 +1225,10 @@ mod tests {
         /// observation deadline fires) instead of reporting EOF.
         pend_when_empty: bool,
         terminate_error: Option<String>,
+        /// When true, the *next* `send_line` call fails and resets this back
+        /// to `false` (models a transport whose session went stale, e.g.
+        /// after `HttpCodeModeTransport::terminate` deleted it server-side).
+        fail_next_send: bool,
     }
 
     impl FakeHost {
@@ -1189,6 +1242,7 @@ mod tests {
                 terminated: false,
                 pend_when_empty: false,
                 terminate_error: None,
+                fail_next_send: false,
             }
         }
     }
@@ -1196,6 +1250,10 @@ mod tests {
     #[async_trait::async_trait]
     impl CodeModeHostTransport for &mut FakeHost {
         async fn send_line(&mut self, line: Vec<u8>) -> Result<(), String> {
+            if self.fail_next_send {
+                self.fail_next_send = false;
+                return Err("session not found".to_owned());
+            }
             let mut line = line;
             line.pop(); // strip newline
             self.outbound
@@ -1564,6 +1622,101 @@ mod tests {
         );
     }
 
+    /// Regression test: yield_time_ms validation used to run only after
+    /// persist_cell + send_line had already durably marked active_cell=Some
+    /// and started the live cell, tearing it down via fail_host() on an
+    /// out-of-range value without ever clearing the checkpoint. That
+    /// permanently wedged the run's code mode over a single bad argument —
+    /// unlike `interrupted_cell_cannot_be_reconstructed_or_replayed` above,
+    /// nothing was ever dispatched to the host here, so reconciliation must
+    /// not be required.
+    #[tokio::test]
+    async fn exec_with_out_of_range_yield_time_ms_does_not_wedge_the_checkpoint() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let checkpoints = Arc::new(MemoryCheckpoints::default());
+        let mut host = FakeHost::scripted(&[]);
+        let mut driver = test_driver(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            McpDiscovery::new(0, Duration::from_secs(1)),
+            "admitted-run",
+        )
+        .restore_checkpoints(checkpoints.clone())
+        .await
+        .unwrap();
+
+        let outcome = driver
+            .exec("// @exec: {\"yield_time_ms\": 999999999}\na()")
+            .await;
+        assert!(!outcome.success);
+        assert!(outcome.output.contains("60000 ms host limit"));
+        drop(driver);
+        assert!(
+            host.outbound.is_empty(),
+            "a rejected argument must never reach the host"
+        );
+
+        // A fresh driver must restore from the same checkpoint store without
+        // being told a cell was interrupted, and must be able to start one.
+        let mut fresh_host = FakeHost::scripted(&[json!({"type": "done", "cell_id": 1})]);
+        let mut restored = test_driver(
+            &mut fresh_host,
+            allow_all,
+            tools(&counter),
+            McpDiscovery::new(0, Duration::ZERO),
+            "admitted-run",
+        )
+        .restore_checkpoints(checkpoints)
+        .await
+        .expect("restore must not require reconciliation for a rejected argument");
+        assert!(restored.exec("b()").await.success);
+    }
+
+    /// Regression test: a `send_line` failure right after `persist_cell` had
+    /// already durably marked `active_cell = Some(cell_id)` used to leave the
+    /// checkpoint wedged forever. This is exactly what happens after
+    /// `HttpCodeModeTransport::terminate` deletes its remote session: the
+    /// next `exec`'s `send_line` fails against the now-deleted session, and
+    /// nothing reopens it.
+    #[tokio::test]
+    async fn exec_rolls_back_the_checkpoint_when_send_line_fails() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let checkpoints = Arc::new(MemoryCheckpoints::default());
+        let mut host = FakeHost::scripted(&[]);
+        host.fail_next_send = true;
+        let mut driver = test_driver(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            McpDiscovery::new(0, Duration::from_secs(1)),
+            "admitted-run",
+        )
+        .restore_checkpoints(checkpoints.clone())
+        .await
+        .unwrap();
+
+        let outcome = driver.exec("a()").await;
+        assert!(!outcome.success);
+        assert!(outcome.output.contains("failed to start code-mode cell"));
+        drop(driver);
+
+        // The failed attempt still burned cell_id 1 (next_cell_id advances
+        // unconditionally), so the next successful cell is 2.
+        let mut fresh_host = FakeHost::scripted(&[json!({"type": "done", "cell_id": 2})]);
+        let mut restored = test_driver(
+            &mut fresh_host,
+            allow_all,
+            tools(&counter),
+            McpDiscovery::new(0, Duration::ZERO),
+            "admitted-run",
+        )
+        .restore_checkpoints(checkpoints)
+        .await
+        .expect("restore must not require reconciliation after a send_line failure");
+        assert!(restored.exec("b()").await.success);
+    }
+
     #[tokio::test]
     async fn stale_reconstructed_session_cannot_start_a_cell() {
         let counter = Arc::new(AtomicUsize::new(0));
@@ -1691,12 +1844,10 @@ mod tests {
         drop(driver);
         assert_eq!(host.outbound[1]["type"], "tool_result");
         assert_eq!(host.outbound[1]["success"], json!(false));
-        assert!(
-            host.outbound[1]["value"]
-                .as_str()
-                .unwrap()
-                .contains("refused by policy")
-        );
+        assert!(host.outbound[1]["value"]
+            .as_str()
+            .unwrap()
+            .contains("refused by policy"));
     }
 
     #[tokio::test]
@@ -1733,12 +1884,10 @@ mod tests {
 
         let refusal = &host.outbound[1];
         assert_eq!(refusal["success"], json!(false));
-        assert!(
-            refusal["value"]
-                .as_str()
-                .unwrap()
-                .contains("was not activated by tool_search")
-        );
+        assert!(refusal["value"]
+            .as_str()
+            .unwrap()
+            .contains("was not activated by tool_search"));
 
         let search = &host.outbound[2];
         assert_eq!(search["success"], json!(true));
@@ -1749,12 +1898,10 @@ mod tests {
 
         let gated = &host.outbound[3];
         assert_eq!(gated["success"], json!(false));
-        assert!(
-            gated["value"]
-                .as_str()
-                .unwrap()
-                .contains("has no governed transport")
-        );
+        assert!(gated["value"]
+            .as_str()
+            .unwrap()
+            .contains("has no governed transport"));
     }
 
     #[tokio::test]
@@ -1780,11 +1927,9 @@ mod tests {
 
         let definitions = driver.initial_definitions(&[("drive".to_owned(), None)]);
         assert_eq!(definitions.len(), 3);
-        assert!(
-            definitions[2]
-                .description
-                .contains("start only on the first valid, explicitly admitted search")
-        );
+        assert!(definitions[2]
+            .description
+            .contains("start only on the first valid, explicitly admitted search"));
         assert!(driver.activated_definitions().is_empty());
         assert_eq!(starts.load(Ordering::SeqCst), 0);
 
@@ -1921,12 +2066,10 @@ mod tests {
         assert_eq!(call["success"], json!(false));
         assert_eq!(call["outcome"]["status"], "unknown");
         assert_eq!(call["cleanup"], "unspecified");
-        assert!(
-            call["value"]
-                .as_str()
-                .unwrap()
-                .contains("transport failure")
-        );
+        assert!(call["value"]
+            .as_str()
+            .unwrap()
+            .contains("transport failure"));
         let seen = receipts.seen.lock().unwrap();
         let decisions: Vec<String> = seen
             .iter()
@@ -1981,12 +2124,9 @@ mod tests {
         assert!(driver.activated_definitions().is_empty());
         let seen = receipts.seen.lock().expect("receipts mutex");
         assert_eq!(seen.len(), 2);
-        assert!(
-            seen.iter().all(|receipt| matches!(
-                receipt.decision,
-                DispatchDecision::RefusedByPolicy { .. }
-            ))
-        );
+        assert!(seen
+            .iter()
+            .all(|receipt| matches!(receipt.decision, DispatchDecision::RefusedByPolicy { .. })));
     }
 
     #[tokio::test]
@@ -2076,11 +2216,9 @@ mod tests {
 
         let outcome = driver.wait(r#"{"cell_id":"1","terminate":true}"#).await;
         assert!(!outcome.success);
-        assert!(
-            outcome
-                .output
-                .contains("termination could not be confirmed")
-        );
+        assert!(outcome
+            .output
+            .contains("termination could not be confirmed"));
         assert_eq!(
             driver.live.as_ref().map(|live| live.session.cell_id()),
             Some(1)
@@ -2101,11 +2239,9 @@ mod tests {
         );
         let outcome = driver.exec("x()").await;
         assert!(!outcome.success);
-        assert!(
-            outcome
-                .output
-                .contains("returned cell 99 while executing cell 1")
-        );
+        assert!(outcome
+            .output
+            .contains("returned cell 99 while executing cell 1"));
         assert!(host.terminated, "a poisoned host must be torn down");
     }
 
@@ -2236,10 +2372,9 @@ mod tests {
         // Only the one permitted tool actually ran.
         assert_eq!(counter.load(Ordering::SeqCst), 1);
         // Receipts carry the identity an operator needs to correlate them.
-        assert!(
-            seen.iter()
-                .all(|receipt| receipt.session_id == "session-1" && receipt.cell_id == 1)
-        );
+        assert!(seen
+            .iter()
+            .all(|receipt| receipt.session_id == "session-1" && receipt.cell_id == 1));
         assert_eq!(seen[6].call_id, 5, "the denied call keeps its call id");
     }
 
@@ -2331,12 +2466,10 @@ mod tests {
         assert_eq!(counter.load(Ordering::SeqCst), 1);
         assert_eq!(host.outbound[1]["outcome"]["status"], "unknown");
         assert_eq!(host.outbound[1]["cleanup"], "unspecified");
-        assert!(
-            host.outbound[1]["value"]
-                .as_str()
-                .unwrap()
-                .contains("durable completion evidence failed")
-        );
+        assert!(host.outbound[1]["value"]
+            .as_str()
+            .unwrap()
+            .contains("durable completion evidence failed"));
     }
 
     /// A runaway cell must not blow the model's context: its output is budgeted
@@ -2409,7 +2542,7 @@ mod tests {
 #[cfg(test)]
 mod prompt_size_measurement {
     use super::*;
-    use crate::tools::{ToolRegistry, register_all_tools};
+    use crate::tools::{register_all_tools, ToolRegistry};
 
     fn json_bytes(values: &[serde_json::Value]) -> usize {
         values

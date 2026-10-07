@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{FromRow, PgPool, Postgres, Transaction};
@@ -20,8 +20,8 @@ use crate::console::ConsoleState;
 use super::host_model_binding::HostModelBinding;
 use super::memory_arbitrator::{self, MemoryWriteRequest};
 use super::work_package_governance::{
-    SCOPE_SELF_IMPROVEMENT, delegation_enforced_tx, governance_context_tx, redact_secret_text,
-    resolve_principal_tx,
+    delegation_enforced_tx, governance_context_tx, redact_secret_text, resolve_principal_tx,
+    SCOPE_SELF_IMPROVEMENT,
 };
 use super::{db_err, no_db};
 
@@ -34,7 +34,7 @@ mod optimizer_tests;
 #[cfg(test)]
 mod weakness_tests;
 pub(crate) use failure_recording::record_published_feedback_failure_tx;
-pub use failure_recording::{FailureInput, record_failure_event};
+pub use failure_recording::{record_failure_event, FailureInput};
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -1867,6 +1867,12 @@ async fn apply_proposal_core(
     .await?;
 
     let actor = approved_by.as_str();
+    // Artifact persistence has multiple database and external writes. Isolate
+    // it behind a savepoint so a SQL error can be rolled back without aborting
+    // the apply transaction that records the failure evidence below.
+    sqlx::query("SAVEPOINT apply_artifact_persistence")
+        .execute(&mut *tx)
+        .await?;
     let (memory_id, memory_candidate_id) = match persist_apply_artifacts_tx(
         &mut tx,
         company_id,
@@ -1878,10 +1884,21 @@ async fn apply_proposal_core(
     )
     .await
     {
-        Ok(id) => id,
+        Ok(id) => {
+            sqlx::query("RELEASE SAVEPOINT apply_artifact_persistence")
+                .execute(&mut *tx)
+                .await?;
+            id
+        }
         Err(e) => {
             tracing::error!(target: "hsm.self_improvement", error = %e, "apply artifact persistence failed");
-            let _ = sqlx::query(
+            sqlx::query("ROLLBACK TO SAVEPOINT apply_artifact_persistence")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("RELEASE SAVEPOINT apply_artifact_persistence")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query(
                 r#"UPDATE self_improvement_applies
                    SET outcome='failed', evidence = evidence || $3::jsonb
                    WHERE id=$1 AND company_id=$2"#,
@@ -1890,7 +1907,7 @@ async fn apply_proposal_core(
             .bind(company_id)
             .bind(SqlxJson(json!({"artifact_error": e.to_string()})))
             .execute(&mut *tx)
-            .await;
+            .await?;
             tx.commit().await?;
             return Err(SiError::http(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2056,11 +2073,16 @@ async fn get_self_improvement_summary(
     .fetch_one(pool)
     .await
     .map_err(si_db_err)?;
-    let repeat_classes: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)::bigint FROM (
-             SELECT failure_class FROM run_failure_events
+    // Repeat occurrences at the event level: for each failure_class, every
+    // occurrence past the first within the window is a "repeat". Summing
+    // (count - 1) across all classes (0 for singleton classes) yields an
+    // event count directly comparable to total_failures, unlike a count of
+    // distinct recurring classes which is a different unit.
+    let repeat_events: i64 = sqlx::query_scalar(
+        r#"SELECT COALESCE(SUM(cnt - 1), 0)::bigint FROM (
+             SELECT COUNT(*) AS cnt FROM run_failure_events
              WHERE company_id = $1 AND created_at > now() - interval '7 days'
-             GROUP BY failure_class HAVING COUNT(*) > 1
+             GROUP BY failure_class
            ) t"#,
     )
     .bind(company_id)
@@ -2109,7 +2131,7 @@ async fn get_self_improvement_summary(
     .map_err(si_db_err)?;
 
     let repeat_rate = if total_failures > 0 {
-        (repeat_classes as f64 / total_failures as f64).min(1.0)
+        (repeat_events as f64 / total_failures as f64).min(1.0)
     } else {
         0.0
     };
@@ -2268,7 +2290,8 @@ async fn check_effectiveness_core_tx(
            JOIN self_improvement_proposals p ON p.id = a.proposal_id
            LEFT JOIN run_failure_events f ON f.id = p.failure_event_id
            WHERE a.id = $1 AND a.company_id = $2 AND a.outcome = 'applied'
-             AND a.effectiveness_checked_at IS NULL"#,
+             AND a.effectiveness_checked_at IS NULL
+           FOR UPDATE OF a"#,
     )
     .bind(apply_id)
     .bind(company_id)

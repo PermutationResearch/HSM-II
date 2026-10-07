@@ -3,18 +3,18 @@
 //! resolver. Everything goes through the public HTTP seams.
 
 use axum::{
-    Router,
-    body::{Body, to_bytes},
+    body::{to_bytes, Body},
     http::{Method, Request, StatusCode},
+    Router,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::company_os::http_api::VerifiedMutationAdmission;
 use crate::company_os::work_package_governance::{
-    PRINCIPAL_TOKEN_HEADER, SCOPE_TASKS, hash_principal_token,
+    hash_principal_token, PRINCIPAL_TOKEN_HEADER, SCOPE_TASKS,
 };
 use crate::console::ConsoleState;
 
@@ -202,18 +202,14 @@ async fn catalogue_and_explain_require_a_read_principal(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["schema"], super::CATALOGUE_SCHEMA);
     assert_eq!(body["company_id"], json!(company_id));
-    assert!(
-        body["routes"]["actions"]["plan"]
-            .as_str()
-            .unwrap()
-            .ends_with("/navigator/actions/plan")
-    );
+    assert!(body["routes"]["actions"]["plan"]
+        .as_str()
+        .unwrap()
+        .ends_with("/navigator/actions/plan"));
     let capabilities = body["capabilities"].as_array().unwrap();
-    assert!(
-        capabilities
-            .iter()
-            .any(|c| c["id"] == "property.lease.renewal")
-    );
+    assert!(capabilities
+        .iter()
+        .any(|c| c["id"] == "property.lease.renewal"));
     assert!(capabilities.iter().any(|c| c["id"] == "navigator.context"));
 
     let (status, body) = get(
@@ -225,13 +221,11 @@ async fn catalogue_and_explain_require_a_read_principal(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["step"], "explain");
     assert_eq!(body["lifecycle"]["available"], true);
-    assert!(
-        body["entity_types"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["kind"] == "lease" && e["binding"] == "by_reference")
-    );
+    assert!(body["entity_types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["kind"] == "lease" && e["binding"] == "by_reference"));
 
     let (status, _) = get(
         &app,
@@ -287,12 +281,10 @@ async fn full_lifecycle_creates_one_task_with_receipts_and_context_joins(pool: P
     assert!(bindings.iter().all(|b| b["status"] == "by_reference"));
     assert_eq!(planned["approval"]["required"], true);
     assert_eq!(planned["approval"]["status"], "pending");
-    assert!(
-        planned["next_action"]
-            .as_str()
-            .unwrap()
-            .starts_with("preview")
-    );
+    assert!(planned["next_action"]
+        .as_str()
+        .unwrap()
+        .starts_with("preview"));
 
     // Same input → same action, no second planned receipt.
     let (status, replanned) =
@@ -395,12 +387,10 @@ async fn full_lifecycle_creates_one_task_with_receipts_and_context_joins(pool: P
     let checks = verified["evidence"]["verification"].as_array().unwrap();
     assert!(!checks.is_empty());
     assert!(checks.iter().all(|c| c["passed"] == true), "{checks:?}");
-    assert!(
-        verified["next_action"]
-            .as_str()
-            .unwrap()
-            .starts_with("track task #")
-    );
+    assert!(verified["next_action"]
+        .as_str()
+        .unwrap()
+        .starts_with("track task #"));
 
     let (status, fetched) = get(&app, &format!("{base}/actions/{action_id}"), &planner.token).await;
     assert_eq!(status, StatusCode::OK);
@@ -415,14 +405,12 @@ async fn full_lifecycle_creates_one_task_with_receipts_and_context_joins(pool: P
             .await
             .unwrap();
     let refs = refs.as_array().unwrap();
-    assert!(
-        refs.iter()
-            .any(|r| r["kind"] == "ticket" && r["ref"] == format!("navigator:{action_id}"))
-    );
-    assert!(
-        refs.iter()
-            .any(|r| r["kind"] == "label" && r["ref"] == "entity:property:velora-12")
-    );
+    assert!(refs
+        .iter()
+        .any(|r| r["kind"] == "ticket" && r["ref"] == format!("navigator:{action_id}")));
+    assert!(refs
+        .iter()
+        .any(|r| r["kind"] == "label" && r["ref"] == "entity:property:velora-12"));
     let actions = receipt_actions(&pool, company_id).await;
     for expected in [
         super::RECEIPT_PLANNED,
@@ -459,13 +447,11 @@ async fn full_lifecycle_creates_one_task_with_receipts_and_context_joins(pool: P
     .await;
     assert_eq!(status, StatusCode::OK, "{context}");
     assert_eq!(context["resolution"]["status"], "resolved");
-    assert!(
-        context["resolution"]["root"]["entity_refs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r == "property:velora-12")
-    );
+    assert!(context["resolution"]["root"]["entity_refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r == "property:velora-12"));
     assert_eq!(context["related"]["actions"][0]["action_id"], action_id);
 
     let (status, list) = get(&app, &format!("{base}/actions"), &planner.token).await;
@@ -481,13 +467,11 @@ async fn full_lifecycle_creates_one_task_with_receipts_and_context_joins(pool: P
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{radar}");
-    assert!(
-        radar["opportunities"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|o| !o["id"].as_str().unwrap().starts_with("navigator:"))
-    );
+    assert!(radar["opportunities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|o| !o["id"].as_str().unwrap().starts_with("navigator:")));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -531,20 +515,16 @@ async fn approved_action_surfaces_in_radar_and_accept_executes_once(pool: PgPool
         .expect("approved navigator action proposed in Radar");
     assert_eq!(opportunity["id"], planned["radar_id"]);
     assert_eq!(opportunity["source"], "company_navigator");
-    assert!(
-        opportunity["evidence_refs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e == &json!(format!("navigator_action:{action_id}")))
-    );
-    assert!(
-        opportunity["evidence_refs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e == "entity:property:velora-12")
-    );
+    assert!(opportunity["evidence_refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e == &json!(format!("navigator_action:{action_id}"))));
+    assert!(opportunity["evidence_refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e == "entity:property:velora-12"));
     assert_eq!(opportunity["requires_human"], true);
 
     let radar_id = opportunity["id"].as_str().unwrap();
@@ -576,13 +556,11 @@ async fn approved_action_surfaces_in_radar_and_accept_executes_once(pool: PgPool
     assert_eq!(task_count(&pool, company_id).await, 1);
 
     let (_, radar) = get(&app, &radar_uri, &planner.token).await;
-    assert!(
-        radar["opportunities"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|o| o["id"] != radar_id)
-    );
+    assert!(radar["opportunities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|o| o["id"] != radar_id));
 }
 
 /// Review finding AG-3: `role` on a model-backed agent is a job title, not
@@ -689,13 +667,11 @@ async fn capability_gaps_deduplicate_and_become_radar_work(pool: PgPool) {
     assert_eq!(first["recorded"], true);
     assert_eq!(first["frequency"], 1);
     assert_eq!(first["missing"]["kind"], "capability");
-    assert!(
-        first["suggested_capabilities"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|s| s == "property.inspection.schedule")
-    );
+    assert!(first["suggested_capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s == "property.inspection.schedule"));
     let fingerprint = first["fingerprint"].as_str().unwrap().to_owned();
     let radar_id = first["radar_id"].as_str().unwrap().to_owned();
 
@@ -732,13 +708,11 @@ async fn capability_gaps_deduplicate_and_become_radar_work(pool: PgPool) {
     assert_eq!(coverage["capability_gaps"]["open"], 2);
     assert_eq!(coverage["capability_gaps"]["top"][0]["frequency"], 2);
     assert_eq!(coverage["capability_gaps"]["top"][0]["radar_id"], radar_id);
-    assert!(
-        coverage["domains"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|d| d["domain"] == "property" && d["status"] == "unavailable")
-    );
+    assert!(coverage["domains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["domain"] == "property" && d["status"] == "unavailable"));
     assert!(coverage["cannot_perform"].as_array().unwrap().len() >= 2);
 
     // Capability Home carries the same map as an additive key.
@@ -767,19 +741,15 @@ async fn capability_gaps_deduplicate_and_become_radar_work(pool: PgPool) {
         .expect("gap proposed in Radar");
     assert_eq!(gap["kind"], "capability_gap");
     assert!(gap["summary"].as_str().unwrap().contains("Attempted 2"));
-    assert!(
-        gap["summary"]
-            .as_str()
-            .unwrap()
-            .contains("Certificate lapses")
-    );
-    assert!(
-        gap["evidence_refs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e == &json!(format!("capability_gap:{fingerprint}")))
-    );
+    assert!(gap["summary"]
+        .as_str()
+        .unwrap()
+        .contains("Certificate lapses"));
+    assert!(gap["evidence_refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e == &json!(format!("capability_gap:{fingerprint}"))));
 
     let (status, decided) = post(
         &app,
@@ -922,13 +892,11 @@ async fn context_resolves_clients_by_alias_and_joins_requests_and_mail(pool: PgP
     assert!(aliases.iter().any(|a| a == "client:external:crm-77"));
     assert_eq!(context["related"]["requests"].as_array().unwrap().len(), 1);
     assert_eq!(context["related"]["messages"].as_array().unwrap().len(), 1);
-    assert!(
-        context["coverage"]["domains"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|d| d["domain"] == "deal" && d["status"] == "unavailable")
-    );
+    assert!(context["coverage"]["domains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["domain"] == "deal" && d["status"] == "unavailable"));
 
     let (status, same) = get(
         &app,
@@ -948,12 +916,10 @@ async fn context_resolves_clients_by_alias_and_joins_requests_and_mail(pool: PgP
     let (status, search) = get(&app, &format!("{base}/context?q=jane"), &token).await;
     assert_eq!(status, StatusCode::OK, "{search}");
     assert_eq!(search["resolution"]["status"], "candidates");
-    assert!(
-        !search["resolution"]["candidates"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(!search["resolution"]["candidates"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 
     let (status, missing) = get(
         &app,

@@ -329,9 +329,7 @@ impl super::Tool for UpdateRolloutTool {
             return super::ToolOutput::error(format!("Flag '{}' not found", key));
         }
 
-        let Some(existing_flag) = existing.map(|stats| stats.flag) else {
-            return super::ToolOutput::error(format!("Flag '{}' not found", key));
-        };
+        let existing_flag = existing.expect("checked above").flag;
         let updated_flag = FeatureFlag {
             enabled: percentage > 0.0,
             rollout_percentage: percentage,

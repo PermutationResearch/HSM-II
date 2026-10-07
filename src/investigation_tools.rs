@@ -567,7 +567,9 @@ impl InvestigationToolRegistry {
 #[async_trait::async_trait]
 impl ToolHandler for ListFilesHandler {
     async fn execute(&self, _args: &Value) -> Result<String, ToolError> {
-        Ok("Listed files".to_string())
+        Err(ToolError::ExecutionError(
+            "list_files is not implemented: no directory listing was performed".to_string(),
+        ))
     }
 }
 
@@ -619,7 +621,10 @@ impl ToolHandler for SearchFilesHandler {
             .get("pattern")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolError::InvalidArguments("pattern required".to_string()))?;
-        Ok(format!("Searched for files matching: {}", pattern))
+        Err(ToolError::ExecutionError(format!(
+            "search_files is not implemented: no search was performed for pattern '{}'",
+            pattern
+        )))
     }
 }
 
@@ -656,11 +661,12 @@ impl ToolHandler for ReadFileHandler {
         let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
         let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(2000);
 
-        // Actual implementation would read the file
-        Ok(format!(
-            "Read file: {} (offset: {}, limit: {})",
+        // No filesystem access is wired up; report the failure honestly instead
+        // of fabricating file contents.
+        Err(ToolError::ExecutionError(format!(
+            "read_file is not implemented: {} was not read (offset: {}, limit: {})",
             path, offset, limit
-        ))
+        )))
     }
 }
 
@@ -676,7 +682,11 @@ impl ToolHandler for WriteFileHandler {
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolError::InvalidArguments("content required".to_string()))?;
 
-        Ok(format!("Wrote {} bytes to {}", content.len(), path))
+        Err(ToolError::ExecutionError(format!(
+            "write_file is not implemented: {} bytes were not written to {}",
+            content.len(),
+            path
+        )))
     }
 }
 
@@ -687,7 +697,18 @@ impl ToolHandler for EditFileHandler {
             .get("path")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolError::InvalidArguments("path required".to_string()))?;
-        Ok(format!("Edited file: {}", path))
+        let _old_string = args
+            .get("old_string")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| ToolError::InvalidArguments("old_string required".to_string()))?;
+        let _new_string = args
+            .get("new_string")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| ToolError::InvalidArguments("new_string required".to_string()))?;
+        Err(ToolError::ExecutionError(format!(
+            "edit_file is not implemented: {} was not edited",
+            path
+        )))
     }
 }
 
@@ -698,7 +719,10 @@ impl ToolHandler for ApplyPatchHandler {
             .get("patch")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolError::InvalidArguments("patch required".to_string()))?;
-        Ok(format!("Applied patch ({} bytes)", patch.len()))
+        Err(ToolError::ExecutionError(format!(
+            "apply_patch is not implemented: patch ({} bytes) was not applied",
+            patch.len()
+        )))
     }
 }
 
@@ -711,8 +735,12 @@ impl ToolHandler for RunShellHandler {
             .ok_or_else(|| ToolError::InvalidArguments("command required".to_string()))?;
         let timeout = args.get("timeout").and_then(|v| v.as_u64()).unwrap_or(60);
 
-        // Actual implementation would run the command
-        Ok(format!("Executed: {} (timeout: {}s)", command, timeout))
+        // No process spawning is wired up; report the failure honestly instead
+        // of fabricating command output.
+        Err(ToolError::ExecutionError(format!(
+            "run_shell is not implemented: '{}' was not executed (timeout: {}s)",
+            command, timeout
+        )))
     }
 }
 
@@ -728,7 +756,10 @@ impl ToolHandler for RunShellBgHandler {
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolError::InvalidArguments("job_id required".to_string()))?;
 
-        Ok(format!("Started background job {}: {}", job_id, command))
+        Err(ToolError::ExecutionError(format!(
+            "run_shell_bg is not implemented: job {} ('{}') was not started",
+            job_id, command
+        )))
     }
 }
 
@@ -739,7 +770,10 @@ impl ToolHandler for CheckShellBgHandler {
             .get("job_id")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolError::InvalidArguments("job_id required".to_string()))?;
-        Ok(format!("Checked status of job: {}", job_id))
+        Err(ToolError::ExecutionError(format!(
+            "check_shell_bg is not implemented: no background job tracking exists (job_id: {})",
+            job_id
+        )))
     }
 }
 
@@ -750,7 +784,10 @@ impl ToolHandler for KillShellBgHandler {
             .get("job_id")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolError::InvalidArguments("job_id required".to_string()))?;
-        Ok(format!("Killed job: {}", job_id))
+        Err(ToolError::ExecutionError(format!(
+            "kill_shell_bg is not implemented: no background job tracking exists (job_id: {})",
+            job_id
+        )))
     }
 }
 
@@ -766,10 +803,10 @@ impl ToolHandler for WebSearchHandler {
             .and_then(|v| v.as_u64())
             .unwrap_or(5);
 
-        Ok(format!(
-            "Searched web for '{}' ({} results)",
+        Err(ToolError::ExecutionError(format!(
+            "web_search is not implemented: no request was made for '{}' ({} results requested)",
             query, num_results
-        ))
+        )))
     }
 }
 
@@ -780,7 +817,10 @@ impl ToolHandler for FetchUrlHandler {
             .get("url")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolError::InvalidArguments("url required".to_string()))?;
-        Ok(format!("Fetched URL: {}", url))
+        Err(ToolError::ExecutionError(format!(
+            "fetch_url is not implemented: {} was not fetched",
+            url
+        )))
     }
 }
 
@@ -809,7 +849,9 @@ impl ToolHandler for SubtaskHandler {
 #[async_trait::async_trait]
 impl ToolHandler for ListArtifactsHandler {
     async fn execute(&self, _args: &Value) -> Result<String, ToolError> {
-        Ok("Listed artifacts".to_string())
+        Err(ToolError::ExecutionError(
+            "list_artifacts is not implemented: no artifact store exists".to_string(),
+        ))
     }
 }
 
@@ -820,7 +862,10 @@ impl ToolHandler for ReadArtifactHandler {
             .get("artifact_id")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolError::InvalidArguments("artifact_id required".to_string()))?;
-        Ok(format!("Read artifact: {}", artifact_id))
+        Err(ToolError::ExecutionError(format!(
+            "read_artifact is not implemented: no artifact store exists (artifact_id: {})",
+            artifact_id
+        )))
     }
 }
 
@@ -835,7 +880,10 @@ impl ToolHandler for LoadDatasetHandler {
             .get("path")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolError::InvalidArguments("path required".to_string()))?;
-        Ok(format!("📊 Loaded dataset '{}' from {}", name, path))
+        Err(ToolError::ExecutionError(format!(
+            "load_dataset is not implemented: '{}' was not loaded from {}",
+            name, path
+        )))
     }
 }
 
@@ -846,6 +894,9 @@ impl ToolHandler for InspectDatasetHandler {
             .get("name")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolError::InvalidArguments("name required".to_string()))?;
-        Ok(format!("🔍 Inspected dataset: {}", name))
+        Err(ToolError::ExecutionError(format!(
+            "inspect_dataset is not implemented: '{}' was not inspected",
+            name
+        )))
     }
 }

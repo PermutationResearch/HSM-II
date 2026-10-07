@@ -1,12 +1,12 @@
 //! Monotonic per-`run_id` execution trace for agent-chat / harness (TurnPlan v1 grammar).
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -233,8 +233,8 @@ pub async fn append_next_runtime_event(
     }
     let mut tx = pool.begin().await?;
     ensure_append_allowed_tx(&mut tx, run_id, company_id, task_id).await?;
-    let previous: Option<(Uuid, SqlxJson<Value>)> = sqlx::query_as(
-        r#"SELECT id,payload
+    let previous: Option<SqlxJson<Value>> = sqlx::query_scalar(
+        r#"SELECT payload
              FROM run_execution_events
             WHERE company_id=$1 AND run_id=$2 AND lane='runtime_event_v2'
             ORDER BY event_seq DESC
@@ -246,17 +246,32 @@ pub async fn append_next_runtime_event(
     .fetch_optional(&mut *tx)
     .await?;
     let mut event = event.clone();
-    if let Some((parent_id, payload)) = previous {
-        let previous_sequence = payload
-            .0
-            .get("runtime_event")
-            .and_then(|value| value.get("sequence"))
+    if let Some(payload) = previous {
+        let previous_event = payload.0.get("runtime_event").ok_or_else(|| {
+            sqlx::Error::Protocol(
+                "runtime event v2 history is missing its canonical envelope".into(),
+            )
+        })?;
+        let previous_sequence = previous_event
+            .get("sequence")
             .and_then(Value::as_i64)
             .ok_or_else(|| {
                 sqlx::Error::Protocol("runtime event v2 history has an invalid sequence".into())
             })?;
+        // The parent must be the previous runtime event's own logical `event_id` (what
+        // `validate_runtime_event_sequence_and_lineage_tx` looks up via
+        // `payload->'runtime_event'->>'event_id'`), not the `run_execution_events` row's
+        // DB-generated primary key -- those are independent UUIDs that never match, which
+        // made every chained append after the first fail lineage validation.
+        let previous_event_id = previous_event
+            .get("event_id")
+            .and_then(Value::as_str)
+            .and_then(|raw| Uuid::parse_str(raw).ok())
+            .ok_or_else(|| {
+                sqlx::Error::Protocol("runtime event v2 history has an invalid event_id".into())
+            })?;
         event.sequence = previous_sequence.saturating_add(1);
-        event.parent_event_id = Some(parent_id);
+        event.parent_event_id = Some(previous_event_id);
     } else {
         event.sequence = 0;
         event.parent_event_id = None;
@@ -2013,7 +2028,7 @@ mod tests {
         .await
         .expect_err("same key cannot identify a different event");
         assert_eq!(conflict.0, StatusCode::CONFLICT);
-        assert_eq!(conflict.1.0["code"], RUN_EVENT_IDEMPOTENCY_CONFLICT_CODE);
+        assert_eq!(conflict.1 .0["code"], RUN_EVENT_IDEMPOTENCY_CONFLICT_CODE);
 
         let (event_count, next_seq, append_receipts, replay_receipts): (i64, i64, i64, i64) =
             sqlx::query_as(
@@ -2243,7 +2258,7 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(refused.0, StatusCode::CONFLICT);
-        assert_eq!(refused.1.0["code"], "run_events_settlement_pending");
+        assert_eq!(refused.1 .0["code"], "run_events_settlement_pending");
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2386,7 +2401,7 @@ mod tests {
 
         let refused = append.await.unwrap().unwrap_err();
         assert_eq!(refused.0, StatusCode::CONFLICT);
-        assert_eq!(refused.1.0["code"], RUN_EVENTS_SETTLEMENT_PENDING_CODE);
+        assert_eq!(refused.1 .0["code"], RUN_EVENTS_SETTLEMENT_PENDING_CODE);
         let (events, next_seq): (i64, i64) = sqlx::query_as(
             r#"SELECT (SELECT count(*) FROM run_execution_events WHERE run_id=$1),
                       (SELECT next_event_seq FROM agent_runs WHERE id=$1)"#,
@@ -3071,5 +3086,83 @@ mod tests {
         .await
         .expect("legacy retry commits after parent-first race");
         assert_eq!(retried_seq, 2);
+    }
+
+    fn minimal_runtime_event(run_id: Uuid, task_id: Uuid, event_id: Uuid) -> RuntimeEventV2 {
+        RuntimeEventV2 {
+            schema: super::super::runtime_event::RUNTIME_EVENT_SCHEMA_V2.into(),
+            event_id,
+            run_id,
+            task_id: Some(task_id),
+            attempt_id: None,
+            sequence: 0,
+            parent_event_id: None,
+            ts_ms: 1,
+            provider: None,
+            model: None,
+            requested_model: None,
+            effective_model: None,
+            model_source: None,
+            fallback_reason: None,
+            model_binding: None,
+            event_kind: "completion".into(),
+            status: "ok".into(),
+            usage: None,
+            cost_usd: None,
+            retry: None,
+            compaction: None,
+            requires_action: None,
+            hooks: None,
+            task_progress: None,
+            context: None,
+            permission: None,
+            mcp: None,
+            payload: json!({"answer": "done"}),
+        }
+    }
+
+    /// Regression: `append_next_runtime_event` used to set the new event's
+    /// `parent_event_id` to the *previous row's DB-generated primary key* (`id`) instead of
+    /// the previous runtime event's own logical `event_id`. Lineage validation
+    /// (`validate_runtime_event_sequence_and_lineage_tx`) looks up the parent by
+    /// `payload->'runtime_event'->>'event_id'`, which never matches a DB row id, so every
+    /// chained append after the first failed with "runtime event parent_event_id is not an
+    /// event in the target run". This proves a second call now succeeds and chains onto the
+    /// first event's real `event_id`.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn append_next_runtime_event_chains_onto_the_prior_events_logical_id(pool: PgPool) {
+        let (company_id, task_id, run_id) = seed_run(&pool, "run-next-event-chain").await;
+
+        let first_event_id = Uuid::new_v4();
+        let first_event = minimal_runtime_event(run_id, task_id, first_event_id);
+        let first_row =
+            append_next_runtime_event(&pool, run_id, company_id, Some(task_id), &first_event)
+                .await
+                .expect("first append in a run always succeeds");
+        assert_eq!(
+            first_row.payload.0["runtime_event"]["parent_event_id"],
+            Value::Null,
+            "the first event in a run has no parent"
+        );
+
+        let second_event_id = Uuid::new_v4();
+        let second_event = minimal_runtime_event(run_id, task_id, second_event_id);
+        let second_row =
+            append_next_runtime_event(&pool, run_id, company_id, Some(task_id), &second_event)
+                .await
+                .expect(
+                    "the second chained append must succeed: it failed before the fix because \
+                 parent_event_id was set to the prior row's DB id instead of its event_id",
+                );
+        assert_eq!(
+            second_row.payload.0["runtime_event"]["parent_event_id"],
+            Value::String(first_event_id.to_string()),
+            "the second event must chain onto the first event's logical event_id, not its DB row id"
+        );
+        assert_ne!(
+            second_row.payload.0["runtime_event"]["parent_event_id"],
+            Value::String(first_row.id.to_string()),
+            "parent_event_id must not be the run_execution_events row id"
+        );
     }
 }

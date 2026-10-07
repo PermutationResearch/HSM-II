@@ -105,7 +105,8 @@ pub const DECLARED: &[DeclaredVar] = &[
         // the whole canonical document. Say "authorization" instead: same
         // meaning, and the scan stays strict rather than being taught to skip
         // description fields.
-        purpose: "authorization token for the web.run endpoint (your own service, not a vendor key)",
+        purpose:
+            "authorization token for the web.run endpoint (your own service, not a vendor key)",
     },
     DeclaredVar {
         name: "HSM_CODE_MODE_COMPANIES",
@@ -171,8 +172,10 @@ pub fn parse_env_file_list(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// Names assigned in one env file. Deliberately returns names only — this
-/// module never reads a secret's value into memory.
+/// Names assigned a non-empty value in one env file. The whole file is read
+/// into memory to parse it (this function is not secret-safe on its own),
+/// but only variable *names* are returned or retained — no value is ever
+/// stored, logged, or rendered by this module.
 fn names_defined_in(path: &Path) -> Vec<String> {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return Vec::new();
@@ -182,9 +185,28 @@ fn names_defined_in(path: &Path) -> Vec<String> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .filter_map(|line| line.strip_prefix("export ").or(Some(line)))
         .filter_map(|line| line.split_once('='))
+        // `FOO=` (or `FOO=""`) assigns an empty value. Runtime readers such
+        // as `connector_oauth::env_value` treat an empty-after-trim value as
+        // unset, so a file that only assigns an empty value must not be
+        // reported as defining the name — otherwise a report would call it
+        // satisfied when nothing meaningful is actually set.
+        .filter(|&(_, value)| !unquoted_value_is_empty(value))
         .map(|(name, _value)| name.trim().to_string())
         .filter(|name| !name.is_empty())
         .collect()
+}
+
+/// True when a raw `KEY=value` right-hand side is empty once surrounding
+/// whitespace and a single matching pair of quotes are stripped.
+fn unquoted_value_is_empty(raw_value: &str) -> bool {
+    let trimmed = raw_value.trim();
+    let unquoted = match (trimmed.chars().next(), trimmed.chars().last()) {
+        (Some('"'), Some('"')) | (Some('\''), Some('\'')) if trimmed.len() >= 2 => {
+            &trimmed[1..trimmed.len() - 1]
+        }
+        _ => trimmed,
+    };
+    unquoted.trim().is_empty()
 }
 
 /// Resolve every declared variable against the process environment and the
@@ -210,7 +232,18 @@ pub fn resolve(root: &Path) -> Vec<VarReport> {
             // then would answer "it is set" while hiding the only thing worth
             // knowing, which is where it came from. `ProcessEnv` is therefore
             // reserved for a value that no contract file supplies: a genuine
-            // ambient export, which is exactly the case worth noticing.
+            // ambient export.
+            //
+            // Known limitation: this function has no way to tell "a file sets
+            // this name" apart from "a shell export set it before any file
+            // was ever loaded, and `dotenvy::from_path` (which never
+            // overrides an already-set variable) left the file's own value
+            // unapplied." Both look identical from here — a name a contract
+            // file defines, in an environment where the name is set — so a
+            // stale ambient export that shadows every file is still reported
+            // as `File`, not `ProcessEnv`. Resolving that would require the
+            // caller to snapshot the environment before loading any file and
+            // pass that snapshot in; today's callers do not.
             let origin = if let Some(last) = defined_in.last() {
                 Origin::File(last.clone())
             } else if std::env::var_os(declared.name).is_some() {
@@ -305,11 +338,9 @@ mod tests {
         );
         // And the file that defines it must be in the shared list, otherwise a
         // launcher reading that list would still miss it.
-        assert!(
-            env_files(&repo_root())
-                .iter()
-                .any(|f| f == ".env.br-bv.local")
-        );
+        assert!(env_files(&repo_root())
+            .iter()
+            .any(|f| f == ".env.br-bv.local"));
     }
 
     #[test]

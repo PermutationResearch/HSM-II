@@ -4,13 +4,13 @@
 //! promotion decisions, and rollback evidence.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
@@ -681,7 +681,7 @@ mod tests {
         )
         .await
         .expect_err("caller-authored JSON cannot promote directly");
-        assert_eq!(missing.1.0["error"], "promotion_eval_run_required");
+        assert_eq!(missing.1 .0["error"], "promotion_eval_run_required");
         let status: String =
             sqlx::query_scalar("SELECT status FROM company_promotion_experiments WHERE id=$1")
                 .bind(experiment_id)

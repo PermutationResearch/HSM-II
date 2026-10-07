@@ -21,13 +21,13 @@
 //! is no cross-company path through this module, and the tests assert that.
 
 use axum::{
-    Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
     routing::get,
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -56,7 +56,9 @@ const MAX_LIMIT: i64 = 100;
 /// Per-kind fetch depth before the cross-kind merge. Deliberately larger than
 /// `MAX_LIMIT`: the merge normalises and re-sorts, so a kind whose top hits all
 /// lose to another kind still needs enough candidates to be fairly represented.
-const PER_KIND_CANDIDATES: i64 = 50;
+/// A single-kind search at `MAX_LIMIT` must still be able to fill the page, so
+/// this has to stay above `MAX_LIMIT`.
+const PER_KIND_CANDIDATES: i64 = 200;
 
 #[derive(Debug, Deserialize)]
 pub struct SearchQuery {
@@ -163,8 +165,14 @@ impl SearchKind {
                 "to_tsvector('english', coalesce(title, '') || ' ' || coalesce(description, ''))"
             }
             SearchKind::Memory => {
+                // Migration 20260411100000 dropped and recreated
+                // `idx_company_memory_fts` (the one 20260407100000 first built) with
+                // `entity_type`/`entity_id` appended for faceted search. This must
+                // track that later definition, not the superseded one, or the index
+                // is not used and Memory search becomes a sequential scan.
                 "to_tsvector('english', coalesce(title, '') || ' ' || coalesce(body, '') || ' ' \
-                 || coalesce(summary_l1, '') || ' ' || coalesce(summary_l0, ''))"
+                 || coalesce(summary_l1, '') || ' ' || coalesce(summary_l0, '') || ' ' \
+                 || coalesce(entity_type, '') || ' ' || coalesce(entity_id, ''))"
             }
             SearchKind::AgentRun => {
                 "to_tsvector('english', coalesce(summary, '') || ' ' || coalesce(external_run_id, ''))"
@@ -230,7 +238,11 @@ impl SearchKind {
                 "company_memory_entries",
                 "title",
                 "scope",
-                "body",
+                // Redact the same way the Document supplemental source does:
+                // `redacted_body` exists precisely to stand in for `body` once
+                // `contains_pii` is set, and unified search must not be the one
+                // path that still hands back the raw text.
+                "CASE WHEN contains_pii THEN coalesce(redacted_body, '') ELSE coalesce(body, '') END",
                 "updated_at::text",
             ),
             SearchKind::AgentRun => (
@@ -413,8 +425,9 @@ async fn company_search(
 
     let mut per_kind = Vec::with_capacity(kinds.len());
     for kind in &kinds {
-        // Sequential on purpose. Six concurrent queries would each take a pool
-        // connection, and this codebase has a documented history of bounded-pool
+        // Sequential on purpose. Running every requested kind concurrently would
+        // each take a pool connection — up to `SearchKind::ALL.len()` of them at
+        // once — and this codebase has a documented history of bounded-pool
         // starvation when one request holds several at once. Each query is a
         // single indexed lookup; the latency is not where the cost is.
         let rows = search_one_kind(pool, company_id, *kind, &q)
@@ -440,6 +453,20 @@ async fn company_search(
     }
 
     let total_candidates: usize = per_kind.iter().map(Vec::len).sum();
+    // `total_candidates > results.len()` alone only catches a kind losing hits
+    // in the merge. It says nothing about a kind whose real match count in the
+    // table exceeds what its own SQL LIMIT fetched — with one kind requested
+    // that ceiling can sit at or above the display limit, so that case must be
+    // checked directly: a kind that came back exactly at its per-kind ceiling
+    // may have more matches sitting unseen past it.
+    let any_kind_capped_at_source = kinds.iter().zip(per_kind.iter()).any(|(kind, hits)| {
+        let ceiling = if kind.is_supplemental() {
+            supplemental::CANDIDATE_LIMIT
+        } else {
+            PER_KIND_CANDIDATES
+        };
+        hits.len() as i64 >= ceiling
+    });
     let results = merge_ranked(per_kind, limit);
     Ok(Json(json!({
         "query": q,
@@ -448,7 +475,7 @@ async fn company_search(
         "kinds": kinds.iter().map(|k| k.slug()).collect::<Vec<_>>(),
         // Told plainly, because the alternative is an operator assuming a capped
         // list is the whole answer — the exact failure the console fan-out had.
-        "truncated": total_candidates > results.len(),
+        "truncated": total_candidates > results.len() || any_kind_capped_at_source,
     })))
 }
 
@@ -682,8 +709,14 @@ mod tests {
         // into a sequential scan, which is invisible until the table is large.
         let migration =
             include_str!("../../migrations/20260807130000__company_unified_search_indexes.sql");
-        let memory_migration =
-            include_str!("../../migrations/20260407100000__memory_fts_kind_context_notes.sql");
+        // `idx_company_memory_fts` was first built in 20260407100000, then
+        // DROPPED and recreated by 20260411100000 with entity_type/entity_id
+        // appended. That later migration is the one whose index is actually
+        // live, so it — not the superseded original — is what Memory's
+        // expression has to match.
+        let memory_migration = include_str!(
+            "../../migrations/20260411100000__memory_graph_versioning_provenance.sql"
+        );
         let normalise = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
         let haystack = format!("{} {}", normalise(migration), normalise(memory_migration));
         for kind in SearchKind::ALL {
@@ -693,13 +726,23 @@ mod tests {
             let expr = normalise(kind.tsvector_expr());
             // The migration writes the expression without the `to_tsvector(` wrapper
             // spanning lines identically, so compare on the coalesce chain inside it.
+            // `strip_suffix` removes exactly the one paren that closes `to_tsvector(`
+            // itself, keeping the innermost `coalesce(...)` call closed — that lets
+            // the assertion below anchor on where the expression actually ends,
+            // rather than accepting any migration index whose chain merely starts
+            // the same way and then keeps going with more columns.
             let inner = expr
                 .split_once("'english',")
-                .map(|(_, rest)| rest.trim_end_matches(')').trim())
-                .unwrap_or(&expr);
+                .map(|(_, rest)| rest.trim())
+                .unwrap_or(expr.as_str());
+            let inner = inner.strip_suffix(')').unwrap_or(inner);
+            let closed = format!("{inner})");
+            let closed_spaced = format!("{inner} )");
             assert!(
-                haystack.contains(inner),
-                "{} tsvector expression is not present in any migration index:\n  {inner}",
+                haystack.contains(closed.as_str()) || haystack.contains(closed_spaced.as_str()),
+                "{} tsvector expression does not exactly match its migration index \
+                 (a migration whose index chain merely starts the same way and then \
+                 adds more columns must not pass):\n  {inner}",
                 kind.slug()
             );
         }

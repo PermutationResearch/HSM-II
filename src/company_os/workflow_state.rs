@@ -26,13 +26,13 @@
 //! | POST | `…/workflows/:wf_id/child` | Spawn a child workflow |
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -406,7 +406,12 @@ async fn get_workflow(
     .bind(workflow_id)
     .fetch_all(pool)
     .await
-    .unwrap_or_default();
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
 
     // Include child count
     let child_count: i64 = sqlx::query_scalar(
@@ -415,7 +420,12 @@ async fn get_workflow(
     .bind(workflow_id)
     .fetch_one(pool)
     .await
-    .unwrap_or(0);
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
 
     Ok(Json(json!({
         "workflow": row,
@@ -551,7 +561,7 @@ async fn transition_workflow(
     })?;
 
     // Record in transition history
-    let _ = sqlx::query(
+    sqlx::query(
         r#"INSERT INTO company_workflow_transitions
                (workflow_id, from_phase, to_phase, triggered_by, trigger_kind, notes, step_data)
            VALUES ($1,$2,$3,$4,$5,$6,$7)"#,
@@ -566,7 +576,13 @@ async fn transition_workflow(
         json!({ "step_kind": body.step_kind, "awaiting": body.awaiting }),
     ))
     .execute(&mut *tx)
-    .await;
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
 
     super::tool_catalog::record_governed_receipt_tx(
         &mut tx,
@@ -599,11 +615,20 @@ async fn transition_workflow(
 
 #[derive(Debug, Deserialize)]
 struct AssignBody {
-    /// agent_id, user_ref, or null to unassign
-    #[serde(default)]
-    held_by: Option<String>,
+    /// agent_id/user_ref to assign, null to unassign, or omitted to preserve.
+    #[serde(default, deserialize_with = "deserialize_optional_nullable_string")]
+    held_by: Option<Option<String>>,
     #[serde(default)]
     awaiting: Option<String>,
+}
+
+fn deserialize_optional_nullable_string<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 async fn assign_workflow(
@@ -639,8 +664,8 @@ async fn assign_workflow(
     .await?;
     let row = sqlx::query_as::<_, WorkflowRow>(
         r#"UPDATE company_workflow_states
-           SET held_by    = $3,
-               awaiting   = COALESCE($4, awaiting),
+           SET held_by    = CASE WHEN $3 THEN $4 ELSE held_by END,
+               awaiting   = COALESCE($5, awaiting),
                updated_at = NOW()
            WHERE id = $1 AND company_id = $2
            RETURNING id, company_id, workflow_key, title, phase, step_kind, step_data,
@@ -649,7 +674,8 @@ async fn assign_workflow(
     )
     .bind(workflow_id)
     .bind(company_id)
-    .bind(body.held_by.as_deref())
+    .bind(body.held_by.is_some())
+    .bind(body.held_by.as_ref().and_then(Option::as_deref))
     .bind(body.awaiting.as_deref())
     .fetch_optional(&mut *tx)
     .await

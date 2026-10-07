@@ -154,8 +154,12 @@ pub fn build_adaptive_retrieval_plan(
     // only with a strong range extractor), so the phrase keeps the intent for
     // telemetry and the channels stay off until a caller supplies a filter.
     let explicit_temporal_filter = request.has_temporal_filters;
-    let temporal_phrase_only =
-        !explicit_temporal_filter && signals.iter().any(|signal| signal.starts_with("temporal:"));
+    // Keyed on the resolved intent rather than the `temporal:` signal prefix:
+    // an explicit `intent_override` of `Temporal` never emits that prefix (its
+    // signal is `explicit_override:temporal`), but it still means the intent
+    // is Temporal with no filter, so it must take the same content-only route
+    // as a classifier-detected temporal phrase.
+    let temporal_phrase_only = !explicit_temporal_filter && intent == RetrievalIntent::Temporal;
     let lexical_mode = lexical_mode_for(request.query, intent);
     let retrieval_surface = match intent {
         RetrievalIntent::GlobalSynthesis => RetrievalSurface::L0L1,
@@ -360,17 +364,25 @@ fn is_fully_quoted_phrase(query: &str) -> bool {
     let Some(first) = characters.next() else {
         return false;
     };
-    matches!(first, '"' | '\'') && characters.next_back() == Some(first)
+    if !matches!(first, '"' | '\'') {
+        return false;
+    }
+    let Some(last) = characters.next_back() else {
+        return false;
+    };
+    // A single quoted phrase must not contain the same quote character again
+    // in its interior: `"refund" or "chargeback"` starts and ends with `"`
+    // but is two phrases joined by `or`, not one fully quoted phrase.
+    last == first && !characters.as_str().contains(first)
 }
 
 fn looks_like_identifier(token: &str) -> bool {
     let cleaned = token.trim_matches(|c: char| matches!(c, ',' | ';' | '(' | ')' | '[' | ']'));
     cleaned.len() >= 4
         && cleaned.chars().any(|c| c.is_ascii_digit())
-        && (cleaned
+        && cleaned
             .chars()
             .any(|c| matches!(c, '-' | '_' | '/' | ':' | '.' | '@'))
-            || cleaned.chars().any(|c| c.is_ascii_alphabetic()))
 }
 
 fn lexical_mode_for(query: &str, intent: RetrievalIntent) -> LexicalMode {
@@ -494,7 +506,11 @@ fn channel_decisions(
             skipped(RetrievalChannel::Rerank, "route_does_not_need_reranking")
         },
         if explicit_temporal_filter {
-            enabled(RetrievalChannel::Temporal, "temporal_intent_or_filter")
+            // Under v2 an explicit bitemporal filter is the only thing that
+            // enables this channel; Temporal intent alone never does (see
+            // `temporal_phrase_only` above), so the reason names the actual
+            // gate rather than implying intent is sufficient.
+            enabled(RetrievalChannel::Temporal, "explicit_temporal_filter")
         } else if temporal_phrase_only {
             skipped(
                 RetrievalChannel::Temporal,
@@ -504,7 +520,7 @@ fn channel_decisions(
             skipped(RetrievalChannel::Temporal, "no_temporal_intent_or_filter")
         },
         if explicit_temporal_filter {
-            enabled(RetrievalChannel::Recency, "temporal_intent_or_filter")
+            enabled(RetrievalChannel::Recency, "explicit_temporal_filter")
         } else if temporal_phrase_only {
             skipped(
                 RetrievalChannel::Recency,

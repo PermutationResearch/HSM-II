@@ -10,16 +10,16 @@
 //! before any data-entry UI is built.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use sqlx::FromRow;
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
+use sqlx::FromRow;
 use uuid::Uuid;
 
 use super::no_db;
@@ -867,6 +867,7 @@ async fn list_kill_criteria(
     .await
     .map_err(map_db_err)?;
 
+    let firing_count = rows.iter().filter(|r| r.firing).count();
     let items: Vec<Value> = rows
         .into_iter()
         .map(|r| {
@@ -889,7 +890,7 @@ async fn list_kill_criteria(
         .collect();
     Ok(Json(json!({
         "criteria": items,
-        "firing_count": serde_json::Value::Null,
+        "firing_count": firing_count,
     })))
 }
 
@@ -1412,7 +1413,7 @@ async fn submit_review(
 mod verifier_tests {
     use super::*;
     use crate::company_os::work_package_governance::{
-        AuthenticatedCompanyAgent, PRINCIPAL_TOKEN_HEADER, hash_principal_token,
+        hash_principal_token, AuthenticatedCompanyAgent, PRINCIPAL_TOKEN_HEADER,
     };
     use sqlx::PgPool;
 
@@ -1730,12 +1731,10 @@ mod verifier_tests {
 
         // Not yet breaching: an empty window cannot fire.
         let mut tx = pool.begin().await.expect("tx");
-        assert!(
-            evaluate_and_list_firing_tx(&mut tx, company_id)
-                .await
-                .expect("firing")
-                .is_empty()
-        );
+        assert!(evaluate_and_list_firing_tx(&mut tx, company_id)
+            .await
+            .expect("firing")
+            .is_empty());
         tx.commit().await.expect("commit");
 
         seed_scored_run(&pool, company_id, "cand", 0.2, true).await;

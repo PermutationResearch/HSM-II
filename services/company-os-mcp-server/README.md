@@ -2,6 +2,43 @@
 
 Dedicated stdio MCP server for the Company OS HTTP API.
 
+## Register with your coding agents
+
+```bash
+npx @hsm/company-os-mcp-server@0.1.0 setup
+```
+
+`setup` detects the coding agents installed for your user (Claude Code, Claude
+Desktop, Codex, Cursor, Gemini CLI, Windsurf), preselects them, asks for the
+Company OS API base (default `http://127.0.0.1:3847`), shows the exact files it
+will change, and writes only after you confirm. Each agent gets one
+`company-os` stdio entry pinned to the release you ran, so re-running `setup`
+from a newer release re-pins it. Unchanged entries are not rewritten.
+
+- User-level configs only. Project-scoped configuration stays with `connect`.
+- Other servers and settings in each file are kept. A config that is not
+  plain JSON is left untouched and reported as failed; the other agents still
+  configure.
+- Claude Code is registered through `claude mcp add-json -s user` when the
+  `claude` CLI is installed, because Claude Code rewrites `~/.claude.json`
+  while it runs.
+- No credential is written. The entry carries only `HSM_COMPANY_API_BASE` (and
+  `HSMII_HOME` when set); host credentials come from Passport commissioning.
+- `setup` does not start Company OS. It probes `/api/company/health` and
+  reports whether the API answered, but configures agents either way.
+
+Non-interactive use (CI, scripts, no TTY):
+
+```bash
+npx @hsm/company-os-mcp-server@0.1.0 setup --dry-run                 # show the plan, write nothing
+npx @hsm/company-os-mcp-server@0.1.0 setup --yes --agents cursor,codex --api-base http://127.0.0.1:3847
+```
+
+`--agents` takes `detected` (default), `all`, or a comma-separated list of
+`claude-code`, `claude-desktop`, `codex`, `cursor`, `gemini`, `windsurf`. The
+JSON report on stdout lists each agent's path, action and status; the command
+exits nonzero if any agent failed.
+
 ## One-command companion connection
 
 After the package is published, connect the current project to a model-free

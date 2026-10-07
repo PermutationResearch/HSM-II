@@ -7,17 +7,17 @@
 //! production company identifier.
 
 use axum::{
-    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use chrono::{DateTime, Duration, Utc};
 use hsm_api_contract::{
-    PACK_KIND, PACK_MANIFEST_SCHEMA, PackContentRefs, PackManifest, PackRiskLevel,
+    PackContentRefs, PackManifest, PackRiskLevel, PACK_KIND, PACK_MANIFEST_SCHEMA,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use std::collections::BTreeMap;
@@ -232,14 +232,13 @@ fn validate_workflow(workflow_id: &str) -> Result<(), (StatusCode, Json<Value>)>
 
 fn demo_pack_manifest() -> PackManifest {
     let mut risk_levels = BTreeMap::new();
+    risk_levels.insert("prepare_document".to_owned(), PackRiskLevel::Medium);
     risk_levels.insert("prepare_invoice".to_owned(), PackRiskLevel::High);
-    risk_levels.insert("prepare_board_minutes".to_owned(), PackRiskLevel::Medium);
     risk_levels.insert("summarize_meeting".to_owned(), PackRiskLevel::Low);
     risk_levels.insert(
         "route_maintenance_request".to_owned(),
         PackRiskLevel::Medium,
     );
-    risk_levels.insert("prepare_proposal".to_owned(), PackRiskLevel::High);
 
     PackManifest {
         schema: PACK_MANIFEST_SCHEMA.to_owned(),
@@ -263,11 +262,10 @@ fn demo_pack_manifest() -> PackManifest {
             "approval-rules".to_owned(),
         ],
         supported_tasks: vec![
+            "prepare_document".to_owned(),
             "prepare_invoice".to_owned(),
-            "prepare_board_minutes".to_owned(),
             "summarize_meeting".to_owned(),
             "route_maintenance_request".to_owned(),
-            "prepare_proposal".to_owned(),
         ],
         required_approvals: vec![
             "invoice_send".to_owned(),

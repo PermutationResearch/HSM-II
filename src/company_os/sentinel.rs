@@ -33,16 +33,16 @@
 //!    `do_not_revert` audit entry is blocked and surfaced separately.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use sqlx::FromRow;
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
+use sqlx::FromRow;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
@@ -332,9 +332,14 @@ async fn post_sentinel_event(
                 "info",
             )
             .await;
-            // After resolving, attempt cross-tenant signature promotion.
-            let _ = promote_cross_tenant_signatures_tx(&mut tx, company_id).await;
             tx.commit().await.map_err(db_err)?;
+            // Best-effort cross-tenant signature promotion, run in its own
+            // transaction after the pattern_resolved write has committed: it
+            // used to share `tx`, so any error inside it (e.g. a lock
+            // conflict on the shared sentinel_global_signatures upsert)
+            // aborted the whole transaction and rolled back the legitimate
+            // pattern_resolved write it was meant to merely follow.
+            promote_cross_tenant_signatures(pool, company_id).await;
             Ok(Json(
                 json!({ "ok": true, "event": "pattern_resolved", "pattern_id": pattern_id }),
             ))
@@ -615,9 +620,9 @@ async fn list_policy_audit(
 
 // ── Event handlers (internal) ─────────────────────────────────────────────────
 
-/// Transaction-bound core of `handle_pattern_detected`, so an admitted route can commit this work in
-/// the same transaction that revalidated its authority. `handle_pattern_detected` remains a pool
-/// wrapper so every existing caller is unchanged.
+/// Transaction-bound core for handling a `pattern_detected` event, so an admitted route can commit
+/// this work in the same transaction that revalidated its authority. There is no separate pool
+/// wrapper: `post_sentinel_event`, the only caller, already owns the transaction it passes in.
 async fn handle_pattern_detected_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -651,9 +656,9 @@ async fn handle_pattern_detected_tx(
     Ok(())
 }
 
-/// Transaction-bound core of `handle_pattern_resolved`, so an admitted route can commit this work in
-/// the same transaction that revalidated its authority. `handle_pattern_resolved` remains a pool
-/// wrapper so every existing caller is unchanged.
+/// Transaction-bound core for handling a `pattern_resolved` event, so an admitted route can commit
+/// this work in the same transaction that revalidated its authority. There is no separate pool
+/// wrapper: `post_sentinel_event`, the only caller, already owns the transaction it passes in.
 async fn handle_pattern_resolved_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -685,9 +690,9 @@ async fn handle_pattern_resolved_tx(
     Ok(pattern_id)
 }
 
-/// Transaction-bound core of `handle_policy_changed`, so an admitted route can commit this work in
-/// the same transaction that revalidated its authority. `handle_policy_changed` remains a pool
-/// wrapper so every existing caller is unchanged.
+/// Transaction-bound core for handling a `policy_changed` event, so an admitted route can commit
+/// this work in the same transaction that revalidated its authority. There is no separate pool
+/// wrapper: `post_sentinel_event`, the only caller, already owns the transaction it passes in.
 async fn handle_policy_changed_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -715,9 +720,9 @@ async fn handle_policy_changed_tx(
     Ok(audit_id)
 }
 
-/// Transaction-bound core of `handle_bandit_status`, so an admitted route can commit this work in
-/// the same transaction that revalidated its authority. `handle_bandit_status` remains a pool
-/// wrapper so every existing caller is unchanged.
+/// Transaction-bound core for handling a `bandit_status` event, so an admitted route can commit
+/// this work in the same transaction that revalidated its authority. There is no separate pool
+/// wrapper: `post_sentinel_event`, the only caller, already owns the transaction it passes in.
 async fn handle_bandit_status_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -1027,8 +1032,8 @@ async fn check_do_not_revert(
 /// Scoped to only fingerprints belonging to `triggering_company_id` — avoids
 /// a full table scan that would be expensive at scale.
 /// Transaction-bound core of `promote_cross_tenant_signatures`, so an admitted route can commit this work in
-/// the same transaction that revalidated its authority. `promote_cross_tenant_signatures` remains a pool
-/// wrapper so every existing caller is unchanged.
+/// the same transaction that revalidated its authority. `promote_cross_tenant_signatures` is the best-effort
+/// pool wrapper below, which runs this in its own transaction instead.
 pub async fn promote_cross_tenant_signatures_tx(
     tx: &mut Transaction<'_, Postgres>,
     triggering_company_id: Uuid,
@@ -1085,6 +1090,28 @@ pub async fn promote_cross_tenant_signatures_tx(
     }
 
     Ok(count)
+}
+
+/// Best-effort pool wrapper for [`promote_cross_tenant_signatures_tx`]. Runs
+/// in its own transaction, separate from any caller's, so a failure here
+/// (e.g. a lock conflict on the shared `sentinel_global_signatures` upsert)
+/// cannot abort a caller's unrelated transaction. Errors are logged, not
+/// propagated — callers treat this as fire-and-forget.
+async fn promote_cross_tenant_signatures(pool: &sqlx::PgPool, triggering_company_id: Uuid) {
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            tracing::warn!(target: "hsm.sentinel", company_id = %triggering_company_id, error = %e, "cross-tenant signature promotion: failed to begin transaction");
+            return;
+        }
+    };
+    if let Err(e) = promote_cross_tenant_signatures_tx(&mut tx, triggering_company_id).await {
+        tracing::warn!(target: "hsm.sentinel", company_id = %triggering_company_id, error = %e, "cross-tenant signature promotion failed");
+        return;
+    }
+    if let Err(e) = tx.commit().await {
+        tracing::warn!(target: "hsm.sentinel", company_id = %triggering_company_id, error = %e, "cross-tenant signature promotion commit failed");
+    }
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -1265,5 +1292,9 @@ fn estimate_fp_delta(patches: &[PolicyPatch]) -> f64 {
 }
 
 fn higher_priority(a: RecommendationPriority, b: RecommendationPriority) -> RecommendationPriority {
-    if b > a { b } else { a }
+    if b > a {
+        b
+    } else {
+        a
+    }
 }

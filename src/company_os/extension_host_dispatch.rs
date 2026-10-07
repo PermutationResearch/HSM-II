@@ -23,6 +23,7 @@ const EXEC_CAPABILITY: &str = "exec:sandbox";
 const HTTP_CAPABILITY: &str = "http:request";
 const SESSION_CAPABILITY: &str = "session:read";
 const UI_CAPABILITY: &str = "ui:prompt";
+const SURFACE_PUBLISH_CAPABILITY: &str = "ui:surface:publish";
 const EVENT_CAPABILITY: &str = "event:bus";
 const SANDBOX_TOOL_NAME: &str = "company_sandbox_exec";
 // The agent bash sandbox's digest-pinned image: a tag moves under the host
@@ -139,7 +140,10 @@ pub struct ExtensionHttpDispatch {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionGovernanceDispatch {
-    pub event_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface: Option<hsm_api_contract::surface::SurfaceDocument>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -282,6 +286,7 @@ pub(super) async fn configure_run_capability_quota(
             | HTTP_CAPABILITY
             | SESSION_CAPABILITY
             | UI_CAPABILITY
+            | SURFACE_PUBLISH_CAPABILITY
             | EVENT_CAPABILITY
     ) {
         return Err(ExtensionDispatchError::Unsupported(capability.to_string()));
@@ -1040,6 +1045,44 @@ async fn dispatch_governance_request(
                 }),
             )
         }
+        CapabilityRequest::SurfacePublish {
+            idempotency_key,
+            content,
+        } => {
+            if idempotency_key.trim().is_empty()
+                || idempotency_key.len() > 128
+                || idempotency_key.chars().any(char::is_control)
+            {
+                return Err(ExtensionDispatchError::Refused(
+                    "extension Surface idempotencyKey is invalid".into(),
+                ));
+            }
+            content
+                .validate()
+                .map_err(ExtensionDispatchError::Refused)?;
+            if content.run_id != Some(run_id) {
+                return Err(ExtensionDispatchError::Refused(
+                    "extension Surface must link to its authenticated run".into(),
+                ));
+            }
+            let encoded = serde_json::to_vec(&(run_id, content)).map_err(|error| {
+                ExtensionDispatchError::Refused(format!(
+                    "extension Surface cannot be serialized: {error}"
+                ))
+            })?;
+            (
+                SURFACE_PUBLISH_CAPABILITY,
+                "published_extension_surface",
+                format!("{:x}", Sha256::digest(encoded)),
+                json!({
+                    "schema": "company_os.extension_surface_publish.v1",
+                    "surface_kind": content.kind,
+                    "content_sha256": format!("{:x}", Sha256::digest(
+                        serde_json::to_vec(content).map_err(|error| ExtensionDispatchError::Refused(error.to_string()))?
+                    )),
+                }),
+            )
+        }
         _ => {
             return Err(ExtensionDispatchError::Unsupported(
                 request.required_grant().to_string(),
@@ -1047,7 +1090,57 @@ async fn dispatch_governance_request(
         }
     };
 
-    let mut tx = pool.begin().await?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+    let mut extension_surface_identity: Option<(String, String)> = None;
+    let mut extension_surface_actor: Option<String> = None;
+    if let CapabilityRequest::SurfacePublish {
+        idempotency_key,
+        content,
+    } = &request
+    {
+        let identity: Option<(String, String, SqlxJson<Value>)> = sqlx::query_as(
+            "SELECT extension_id,version,manifest FROM company_extensions WHERE company_id=$1 AND id=$2 AND status='trusted' AND generation_epoch=$3",
+        )
+        .bind(company_id)
+        .bind(extension_row_id)
+        .bind(generation_epoch)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((extension_id, version, manifest)) = identity else {
+            return Err(ExtensionDispatchError::Refused(
+                "extension trust or generation changed before Surface publication".into(),
+            ));
+        };
+        if !manifest_declares_surface(&manifest.0, content) {
+            return Err(ExtensionDispatchError::Refused(
+                "Surface kind and schema are not declared by the admitted extension manifest"
+                    .into(),
+            ));
+        }
+        let actor = format!("extension:{extension_row_id}");
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 731905))")
+            .bind(company_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        if let Some(surface) = super::surfaces::replay_extension_surface_tx(
+            &mut tx,
+            company_id,
+            &actor,
+            idempotency_key,
+            &content_digest,
+        )
+        .await
+        .map_err(ExtensionDispatchError::Refused)?
+        {
+            tx.commit().await?;
+            return Ok(ExtensionGovernanceDispatch {
+                event_id: None,
+                surface: Some(surface),
+            });
+        }
+        extension_surface_identity = Some((extension_id, version));
+        extension_surface_actor = Some(actor);
+    }
     let grants: Option<SqlxJson<Value>> = sqlx::query_scalar(
         r#"UPDATE company_extension_host_run_quotas q
            SET remaining=remaining-1, updated_at=now()
@@ -1100,6 +1193,35 @@ async fn dispatch_governance_request(
     admit_request(&mut policy, &request)
         .map_err(|error| ExtensionDispatchError::Refused(format!("{error:?}")))?;
 
+    let published_surface = if let CapabilityRequest::SurfacePublish {
+        idempotency_key,
+        content,
+    } = &request
+    {
+        let (extension_id, version) = extension_surface_identity
+            .as_ref()
+            .expect("Surface identity was resolved before capability admission");
+        let source_id = format!("{extension_id}@{version}");
+        Some(
+            super::surfaces::create_extension_surface_tx(
+                &mut tx,
+                company_id,
+                &source_id,
+                run_id,
+                extension_surface_actor
+                    .as_deref()
+                    .expect("Surface actor was resolved before capability admission"),
+                idempotency_key,
+                &content_digest,
+                content,
+            )
+            .await
+            .map_err(ExtensionDispatchError::Refused)?,
+        )
+    } else {
+        None
+    };
+
     let invocation_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO governance_events
@@ -1127,6 +1249,10 @@ async fn dispatch_governance_request(
         payload.insert("run_id".into(), json!(run_id));
         payload.insert("generation_epoch".into(), json!(generation_epoch));
         payload.insert("extension_row_id".into(), json!(extension_row_id));
+        if let Some(surface) = &published_surface {
+            payload.insert("surface_id".into(), json!(surface.id));
+            payload.insert("surface_revision".into(), json!(surface.revision));
+        }
     }
     let event_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO governance_events
@@ -1162,7 +1288,26 @@ async fn dispatch_governance_request(
     .await?;
     tx.commit().await?;
 
-    Ok(ExtensionGovernanceDispatch { event_id })
+    Ok(ExtensionGovernanceDispatch {
+        event_id: Some(event_id),
+        surface: published_surface,
+    })
+}
+
+fn manifest_declares_surface(
+    manifest: &Value,
+    content: &hsm_api_contract::surface::SurfaceDraft,
+) -> bool {
+    manifest
+        .pointer("/ui/surfaces")
+        .and_then(Value::as_array)
+        .is_some_and(|surfaces| {
+            surfaces.iter().any(|surface| {
+                surface.get("schema").and_then(Value::as_str)
+                    == Some(hsm_api_contract::surface::SURFACE_SCHEMA_V0)
+                    && surface.get("kind").and_then(Value::as_str) == Some(content.kind.as_str())
+            })
+        })
 }
 
 /// Dispatch guarded outbound HTTP with no ambient headers, credentials, or
@@ -1486,6 +1631,10 @@ pub async fn dispatch_governance_request_with_token(
     let resource = match &request {
         CapabilityRequest::Ui { .. } => ExtensionResourceScope::Exact {
             resource_type: "operator_ui".into(),
+            resource_id: run_id.to_string(),
+        },
+        CapabilityRequest::SurfacePublish { .. } => ExtensionResourceScope::Exact {
+            resource_type: "company_surface".into(),
             resource_id: run_id.to_string(),
         },
         CapabilityRequest::Event { topic } => ExtensionResourceScope::Exact {
@@ -1971,9 +2120,38 @@ mod tests {
             "capabilities": capabilities,
             "signer": "dispatch-key"
         });
+        if capabilities.contains(&SURFACE_PUBLISH_CAPABILITY) {
+            manifest["ui"] = json!({"surfaces":[{
+                "id":"run-review",
+                "kind":"run_review",
+                "schema":hsm_api_contract::surface::SURFACE_SCHEMA_V0
+            }]});
+        }
         let signature = key.sign(&canonical_manifest_bytes(&manifest));
         manifest["signature"] = json!(BASE64.encode(signature.to_bytes()));
         (manifest, BASE64.encode(key.verifying_key().as_bytes()))
+    }
+
+    #[test]
+    fn extension_surface_kind_requires_a_signed_manifest_declaration() {
+        let content: hsm_api_contract::surface::SurfaceDraft = serde_json::from_value(json!({
+            "schema":hsm_api_contract::surface::SURFACE_SCHEMA_V0,
+            "kind":"run_review",
+            "title":"Review",
+            "runId":"00000000-0000-4000-8000-000000000001",
+            "tree":{"type":"text","key":"summary","text":"Ready"}
+        }))
+        .unwrap();
+        let declared = json!({"ui":{"surfaces":[{
+            "kind":"run_review",
+            "schema":hsm_api_contract::surface::SURFACE_SCHEMA_V0
+        }]}});
+        let wrong_kind = json!({"ui":{"surfaces":[{
+            "kind":"agent_dashboard",
+            "schema":hsm_api_contract::surface::SURFACE_SCHEMA_V0
+        }]}});
+        assert!(manifest_declares_surface(&declared, &content));
+        assert!(!manifest_declares_surface(&wrong_kind, &content));
     }
 
     fn signed_manifest() -> (Value, String) {
@@ -2955,6 +3133,124 @@ mod tests {
         assert!(!serialized.contains("sk_live_aB3dE9fG2hJ8kL4mN7pQ1rS5tU0vW6xY"));
         assert!(serialized.contains("Review build [redacted] now"));
         assert!(serialized.contains("extension.ready/v1"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn admitted_extension_publishes_one_manifest_declared_surface_idempotently(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Surface publish','open',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,status,external_system) VALUES($1,'running','extension-surface-test') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO agent_runs_stored
+                   (id,company_id,task_id,external_system,status,started_at,meta)
+               VALUES($1,$2,$3,'extension-surface-test','running',now(),'{}'::jsonb)"#,
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .bind(task_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let trusted = trusted_extension(
+            &pool,
+            company_id,
+            "ext.surface-publisher",
+            &[SURFACE_PUBLISH_CAPABILITY],
+        )
+        .await;
+        configure_run_capability_quota(
+            &pool,
+            company_id,
+            trusted.id,
+            trusted.generation_epoch,
+            run_id,
+            SURFACE_PUBLISH_CAPABILITY,
+            1,
+        )
+        .await
+        .unwrap();
+
+        let content: hsm_api_contract::surface::SurfaceDraft = serde_json::from_value(json!({
+            "schema":hsm_api_contract::surface::SURFACE_SCHEMA_V0,
+            "kind":"run_review",
+            "title":"Extension review",
+            "runId":run_id,
+            "taskId":task_id,
+            "tree":{"type":"text","key":"summary","text":"Ready"}
+        }))
+        .unwrap();
+        let request = CapabilityRequest::SurfacePublish {
+            idempotency_key: "extension-review-v1".into(),
+            content,
+        };
+        let first = dispatch_governance_request(
+            &pool,
+            company_id,
+            trusted.id,
+            trusted.generation_epoch,
+            run_id,
+            request.clone(),
+        )
+        .await
+        .unwrap();
+        let surface = first
+            .surface
+            .expect("dispatch returns the published document");
+        assert_eq!(
+            surface.provenance.kind,
+            hsm_api_contract::surface::SurfaceProvenanceKind::Extension
+        );
+        assert_eq!(surface.content.run_id, Some(run_id));
+
+        let replay = dispatch_governance_request(
+            &pool,
+            company_id,
+            trusted.id,
+            trusted.generation_epoch,
+            run_id,
+            request,
+        )
+        .await
+        .unwrap();
+        assert!(replay.event_id.is_none());
+        assert_eq!(replay.surface.unwrap().id, surface.id);
+
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_surface_documents WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(surface.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 1);
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT remaining FROM company_extension_host_run_quotas WHERE company_id=$1 AND extension_row_id=$2 AND run_id=$3 AND capability=$4",
+        )
+        .bind(company_id)
+        .bind(trusted.id)
+        .bind(run_id)
+        .bind(SURFACE_PUBLISH_CAPABILITY)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            remaining, 0,
+            "idempotent replay does not consume quota twice"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

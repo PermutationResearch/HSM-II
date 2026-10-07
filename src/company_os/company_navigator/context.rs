@@ -14,11 +14,11 @@
 //! natural key (external id / external ref / email for clients, source_ref
 //! for requests, external_id for business objects, thread/message id for mail).
 
-use serde_json::{Value, json};
-use sqlx::{PgPool, Row, postgres::PgRow, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{postgres::PgRow, types::Json as SqlxJson, PgPool, Row};
 use uuid::Uuid;
 
-use super::{ApiError, lifecycle};
+use super::{lifecycle, ApiError};
 
 pub(crate) const CONTEXT_SCHEMA: &str = "hsm.company_os.navigator_context.v1";
 
@@ -915,6 +915,17 @@ fn externals_of(client: &Value) -> Vec<String> {
             }
         }
     }
+    // Mirror-source ids: clients_by_external matches these in the reverse
+    // direction, and business rows (orders/tickets/invoices) can carry a
+    // mirror-source id as their customer_external_id, so they must be
+    // included here too or related business objects go missing.
+    if let Some(values) = client["source_external_ids"].as_array() {
+        for value in values.iter().filter_map(Value::as_str) {
+            if !out.iter().any(|v| v == value) {
+                out.push(value.to_owned());
+            }
+        }
+    }
     out
 }
 
@@ -1111,7 +1122,7 @@ fn parse_reference(raw: &str) -> Result<(&'static DomainCoverage, &str), ApiErro
     };
     let kind = kind.trim().to_ascii_lowercase();
     let selector = selector.trim();
-    if selector.is_empty() || selector.len() > 256 {
+    if selector.is_empty() || selector.chars().count() > 256 {
         return Err(crate::company_os::bad_request(
             "selector must be 1..256 characters",
         ));

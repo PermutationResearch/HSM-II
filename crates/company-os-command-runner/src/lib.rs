@@ -386,7 +386,7 @@ where
         receipt.result_digest = final_output
             .stdout_digest
             .clone()
-            .or_else(|| Some(digest_bytes(&final_output.stdout)));
+            .or_else(|| (!final_output.streamed).then(|| digest_bytes(&final_output.stdout)));
         receipt.error = error;
         self.finish(receipt, final_output, stopwatch, context.company_id)
     }
@@ -1187,6 +1187,7 @@ impl CommandExecutor for ProcessExecutor {
         match prepared.stdio {
             StdioMode::Captured => run_process(&mut command, timeout),
             StdioMode::Streaming => run_streaming_process(&mut command, timeout),
+            StdioMode::Interactive => run_interactive_process(&mut command, timeout),
         }
         .with_context(|| format!("spawn typed command {}", prepared.program.display()))
     }
@@ -1262,6 +1263,211 @@ fn run_streaming_process(command: &mut Command, timeout: Duration) -> Result<Com
         observed_side_effects: Vec::new(),
         cost: None,
     })
+}
+
+/// Run a governed terminal command with the user's actual terminal attached.
+///
+/// The child still gets a private process group so registry timeouts can stop
+/// its descendants. When stdin is a terminal, temporarily make that group the
+/// foreground group so full-screen applications can read input and receive
+/// terminal signals; restore both the caller's group and terminal settings
+/// before the runner writes its receipt and returns.
+fn run_interactive_process(command: &mut Command, timeout: Duration) -> Result<CommandOutput> {
+    configure_process_group(command);
+    command
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+
+    #[cfg(unix)]
+    let terminal = capture_foreground_terminal()?;
+
+    #[cfg(not(unix))]
+    let terminal: Option<()> = None;
+
+    let mut child = command.spawn()?;
+
+    #[cfg(unix)]
+    if let Some(terminal) = terminal.as_ref() {
+        let child_group = child.id() as libc::pid_t;
+        match set_foreground_terminal_group(terminal, child_group)
+            .map_err(anyhow::Error::from)
+            .context("give interactive command the foreground terminal")
+        {
+            Ok(()) => {}
+            Err(error) => {
+                terminate_process_group(&mut child);
+                let _ = child.wait();
+                let restore = restore_foreground_terminal(terminal);
+                return match restore {
+                    Ok(()) => Err(error),
+                    Err(restore_error) => Err(error.context(format!(
+                        "could not restore terminal after failed handoff: {restore_error}"
+                    ))),
+                };
+            }
+        }
+    }
+
+    let started = Instant::now();
+    let child_result = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok((status, false)),
+            Ok(None) if started.elapsed() >= timeout => {
+                terminate_process_group(&mut child);
+                break child
+                    .wait()
+                    .map(|status| (status, true))
+                    .context("wait for timed out interactive command");
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(10)),
+            Err(error) => {
+                terminate_process_group(&mut child);
+                let _ = child.wait();
+                break Err(error).context("wait for interactive command");
+            }
+        }
+    };
+
+    #[cfg(unix)]
+    let terminal_restore_result = terminal
+        .as_ref()
+        .map(restore_foreground_terminal)
+        .transpose();
+
+    #[cfg(not(unix))]
+    let terminal_restore_result: io::Result<Option<()>> = Ok(None);
+
+    let (status, timed_out) = match (child_result, terminal_restore_result) {
+        (Ok(result), Ok(_)) => result,
+        (Err(error), Ok(_)) => return Err(error),
+        (Ok(_), Err(error)) => return Err(error).context("restore interactive terminal"),
+        (Err(error), Err(restore_error)) => {
+            return Err(error.context(format!(
+                "interactive terminal restoration also failed: {restore_error}"
+            )))
+        }
+    };
+
+    #[cfg(unix)]
+    let exit_status = {
+        use std::os::unix::process::ExitStatusExt;
+        status
+            .code()
+            .or_else(|| status.signal().map(|signal| 128 + signal))
+    };
+
+    #[cfg(not(unix))]
+    let exit_status = status.code();
+
+    Ok(CommandOutput {
+        // Interactive output goes directly to the terminal and is not
+        // captured, so the receipt leaves the output digest unspecified.
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        stdout_digest: None,
+        streamed: true,
+        exit_status,
+        timed_out,
+        observed_side_effects: Vec::new(),
+        cost: None,
+    })
+}
+
+#[cfg(unix)]
+struct ForegroundTerminal {
+    fd: libc::c_int,
+    foreground_group: libc::pid_t,
+    settings: libc::termios,
+}
+
+#[cfg(unix)]
+fn capture_foreground_terminal() -> Result<Option<ForegroundTerminal>> {
+    let fd = libc::STDIN_FILENO;
+    if unsafe { libc::isatty(fd) } != 1 {
+        return Ok(None);
+    }
+
+    let foreground_group = unsafe { libc::tcgetpgrp(fd) };
+    if foreground_group < 0 {
+        return Err(io::Error::last_os_error()).context("read terminal foreground process group");
+    }
+    let caller_group = unsafe { libc::getpgrp() };
+    if foreground_group != caller_group {
+        return Err(anyhow!(
+            "interactive command must be started from the terminal foreground"
+        ));
+    }
+
+    let mut settings = std::mem::MaybeUninit::<libc::termios>::uninit();
+    if unsafe { libc::tcgetattr(fd, settings.as_mut_ptr()) } < 0 {
+        return Err(io::Error::last_os_error()).context("read terminal settings");
+    }
+
+    Ok(Some(ForegroundTerminal {
+        fd,
+        foreground_group,
+        settings: unsafe { settings.assume_init() },
+    }))
+}
+
+#[cfg(unix)]
+fn set_foreground_terminal_group(
+    terminal: &ForegroundTerminal,
+    process_group: libc::pid_t,
+) -> io::Result<()> {
+    let _blocked_sigttou = BlockSigttou::new()?;
+    if unsafe { libc::tcsetpgrp(terminal.fd, process_group) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn restore_foreground_terminal(terminal: &ForegroundTerminal) -> io::Result<()> {
+    let foreground_result = set_foreground_terminal_group(terminal, terminal.foreground_group);
+    let _blocked_sigttou = BlockSigttou::new()?;
+    let settings_result =
+        if unsafe { libc::tcsetattr(terminal.fd, libc::TCSANOW, &terminal.settings) } < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        };
+    foreground_result.and(settings_result)
+}
+
+/// A process that hands the terminal away becomes a background process group.
+/// POSIX sends SIGTTOU for `tcsetpgrp` in that state, so block it for the
+/// calling thread while restoring foreground ownership.
+#[cfg(unix)]
+struct BlockSigttou(libc::sigset_t);
+
+#[cfg(unix)]
+impl BlockSigttou {
+    fn new() -> io::Result<Self> {
+        let mut blocked = unsafe { std::mem::zeroed::<libc::sigset_t>() };
+        if unsafe { libc::sigemptyset(&mut blocked) } < 0
+            || unsafe { libc::sigaddset(&mut blocked, libc::SIGTTOU) } < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+
+        let mut previous = unsafe { std::mem::zeroed::<libc::sigset_t>() };
+        let result = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &blocked, &mut previous) };
+        if result != 0 {
+            return Err(io::Error::from_raw_os_error(result));
+        }
+        Ok(Self(previous))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for BlockSigttou {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = libc::pthread_sigmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut());
+        }
+    }
 }
 
 #[cfg(unix)]

@@ -11,7 +11,7 @@ const MAX_GIT_OUTPUT_BYTES: usize = 256 * 1024;
 
 fn cap_output(mut value: String) -> String {
     if value.len() > MAX_GIT_OUTPUT_BYTES {
-        value.truncate(MAX_GIT_OUTPUT_BYTES);
+        crate::text_boundary::truncate(&mut value, MAX_GIT_OUTPUT_BYTES);
         value.push_str("\n[truncated by HSM-II git tool]");
     }
     value
@@ -260,7 +260,7 @@ impl Tool for GitDiffTool {
                     let truncated = if stdout.len() > 10000 {
                         format!(
                             "{}...\n[Truncated, total: {} bytes]",
-                            &stdout[..10000],
+                            crate::text_boundary::prefix(&stdout, 10000),
                             stdout.len()
                         )
                     } else {
@@ -324,7 +324,20 @@ impl Tool for GitAddTool {
         let working_dir = params.get("working_dir").and_then(|v| v.as_str());
         let files = params.get("files").and_then(|v| v.as_str()).unwrap_or(".");
 
-        match run_git(vec!["add".to_string(), files.to_string()], working_dir).await {
+        // The schema documents `files` as space-separated for staging
+        // multiple paths; split it into separate argv entries so each path
+        // is matched individually instead of being passed to git as one
+        // literal pathspec containing a space.
+        let file_args: Vec<String> = files.split_whitespace().map(str::to_string).collect();
+        let file_args = if file_args.is_empty() {
+            vec![".".to_string()]
+        } else {
+            file_args
+        };
+        let mut args = vec!["add".to_string(), "--".to_string()];
+        args.extend(file_args);
+
+        match run_git(args, working_dir).await {
             Ok((stdout, _, 0)) => {
                 if stdout.is_empty() {
                     ToolOutput::success(format!("Added '{}' to staging area", files))
@@ -684,6 +697,11 @@ impl Tool for GitCheckoutTool {
         if branch.is_empty() {
             return ToolOutput::error("Branch name is required");
         }
+        if branch.starts_with('-') {
+            return ToolOutput::error(
+                "Git checkout rejected: branch must not begin with '-'".to_string(),
+            );
+        }
 
         let create = params
             .get("create")
@@ -758,6 +776,20 @@ impl Tool for GitCloneTool {
 
         if url.is_empty() {
             return ToolOutput::error("Repository URL is required");
+        }
+        if url.starts_with('-') {
+            return ToolOutput::error(
+                "Git clone rejected: URL must not begin with '-'".to_string(),
+            );
+        }
+        // Reject the `ext::<command>` remote helper transport: git executes
+        // it as an arbitrary shell command instead of a real transport
+        // (the same argument/transport-injection class this codebase
+        // already guards against, e.g. vcs_backend.rs's head_id validation).
+        if url.to_ascii_lowercase().starts_with("ext:") {
+            return ToolOutput::error(
+                "Git clone rejected: 'ext' transport URLs are not allowed".to_string(),
+            );
         }
 
         let mut args = vec!["clone".to_string()];

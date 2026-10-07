@@ -1,16 +1,17 @@
 //! Context repository HTTP API: layout contract, publish into shared memory (hybrid / “supermemory”), rollback.
 
 use axum::{
-    Json, Router,
-    extract::{Extension, Path, Query, State},
+    extract::{Extension, Path as AxumPath, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
-use sqlx::PgPool;
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
-use std::path::PathBuf;
+use sqlx::PgPool;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 use walkdir::WalkDir;
 
@@ -27,8 +28,8 @@ type PublishRow = (
 
 use crate::console::ConsoleState;
 use crate::harness::context_repo::{
-    CONTEXT_REPO_FORMAT_VERSION, ContextRepoManifest, INDEX_FILE, MANIFEST_FILE, NOTES_DIR,
-    SNAPSHOTS_DIR, default_manifest_for_session,
+    default_manifest_for_session, ContextRepoManifest, CONTEXT_REPO_FORMAT_VERSION, INDEX_FILE,
+    MANIFEST_FILE, NOTES_DIR, SNAPSHOTS_DIR,
 };
 use crate::harness::context_repo::{repo_root_for_company_home, sanitize_session_key};
 
@@ -39,6 +40,157 @@ use super::no_db;
 const MAX_CONTEXT_REPO_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_CONTEXT_REPO_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CONTEXT_REPO_NOTES: usize = 400;
+
+struct PublishContent {
+    manifest_sha: String,
+    canonical: String,
+    content_sha: String,
+    title: String,
+}
+
+fn load_publish_content(root: PathBuf, session_key: String) -> Result<PublishContent, (StatusCode, Json<Value>)> {
+    let repo_container = root.parent().ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "context repo root has no parent directory" })),
+        )
+    })?;
+    let container_meta = std::fs::symlink_metadata(repo_container).map_err(|error| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": format!("context repo container metadata failed: {error}")})),
+        )
+    })?;
+    if container_meta.file_type().is_symlink() || !container_meta.is_dir() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "context repo container must be a real directory" })),
+        ));
+    }
+    let root_meta = std::fs::symlink_metadata(&root).map_err(|error| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": format!("context repo root metadata failed: {error}")})),
+        )
+    })?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "context repo root must be a real directory; call POST .../context-repo/ensure first",
+                "repo_root": root.to_string_lossy(),
+            })),
+        ));
+    }
+    let manifest_path = root.join(MANIFEST_FILE);
+    let index_path = root.join(INDEX_FILE);
+    if !manifest_path.is_file() || !index_path.is_file() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "manifest.json and INDEX.md are required under the context repo root" })),
+        ));
+    }
+    let manifest_raw = read_context_repo_text(&manifest_path)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    let manifest: ContextRepoManifest = serde_json::from_str(&manifest_raw).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("invalid manifest.json: {e}") })),
+        )
+    })?;
+    if manifest.format_version != CONTEXT_REPO_FORMAT_VERSION {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": format!("unsupported manifest format_version (expected {CONTEXT_REPO_FORMAT_VERSION})"),
+            })),
+        ));
+    }
+    let manifest_sha = crate::harness::context_repo::sha256_hex(manifest_raw.as_bytes());
+    let index_txt = read_context_repo_text(&index_path)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    let mut total_bytes = manifest_raw.len() + index_txt.len();
+    let notes_root = root.join(NOTES_DIR);
+    let mut note_sections = String::new();
+    let notes_meta = std::fs::symlink_metadata(&notes_root);
+    if let Ok(meta) = &notes_meta {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "context repo notes path must be a real directory" })),
+            ));
+        }
+    }
+    if notes_meta.is_ok() {
+        let mut paths: Vec<PathBuf> = WalkDir::new(&notes_root)
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": format!("context repo notes scan failed: {err}")})),
+                )
+            })?
+            .into_iter()
+            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("md"))
+            .map(|e| e.path().to_path_buf())
+            .collect();
+        paths.sort();
+        if paths.len() > MAX_CONTEXT_REPO_NOTES {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": format!("too many context repo notes: {} (max {MAX_CONTEXT_REPO_NOTES})", paths.len())
+                })),
+            ));
+        }
+        for path in paths {
+            let rel = path.strip_prefix(&root).unwrap_or(&path);
+            let piece = read_context_repo_text(&path).map_err(|e| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": e, "path": rel.to_string_lossy() })),
+                )
+            })?;
+            total_bytes = total_bytes.saturating_add(piece.len());
+            if total_bytes > MAX_CONTEXT_REPO_TOTAL_BYTES {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": format!("context repo publish too large (max {MAX_CONTEXT_REPO_TOTAL_BYTES} bytes)")
+                    })),
+                ));
+            }
+            note_sections.push_str(&format!("\n### {}\n\n{}\n", rel.display(), piece));
+        }
+    } else if let Err(error) = notes_meta {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": format!("context repo notes metadata failed: {error}")})),
+            ));
+        }
+    }
+    let canonical = format!(
+        "## manifest.json (sha256 {})\n{}\n\n## INDEX.md\n{}\n\n## Notes{}",
+        manifest_sha, manifest_raw, index_txt, note_sections
+    );
+    let content_sha = crate::harness::context_repo::sha256_hex(canonical.as_bytes());
+    let title = format!(
+        "Context repo · {}",
+        manifest
+            .title
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&session_key)
+    );
+    Ok(PublishContent {
+        manifest_sha,
+        canonical,
+        content_sha,
+        title,
+    })
+}
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -116,7 +268,7 @@ struct SessionQuery {
 
 async fn get_contract(
     State(st): State<ConsoleState>,
-    Path(company_id): Path<Uuid>,
+    AxumPath(company_id): AxumPath<Uuid>,
     Query(q): Query<SessionQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -142,7 +294,7 @@ async fn get_contract(
                 "format_version": "string (required, use \"1\")",
                 "title": "string",
                 "session_key": "string",
-                "notes_globs": ["glob patterns for markdown"],
+                "notes_globs": ["glob patterns for markdown (currently unused; every *.md under notes/ is published)"],
                 "description": "string"
             }
         },
@@ -158,7 +310,7 @@ struct EnsureBody {
 
 async fn post_ensure(
     State(st): State<ConsoleState>,
-    Path(company_id): Path<Uuid>,
+    AxumPath(company_id): AxumPath<Uuid>,
     headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<EnsureBody>,
@@ -177,41 +329,39 @@ async fn post_ensure(
     let home_str = fetch_hsmii_home(pool, company_id).await?;
     let home = PathBuf::from(&home_str);
     let root = repo_root_for_company_home(&home, sk);
-    std::fs::create_dir_all(root.join(NOTES_DIR)).map_err(|e| {
+    let layout_root = root.clone();
+    let session_key = sk.to_string();
+    tokio::task::spawn_blocking(move || -> Result<(), std::io::Error> {
+        std::fs::create_dir_all(layout_root.join(NOTES_DIR))?;
+        std::fs::create_dir_all(layout_root.join(SNAPSHOTS_DIR))?;
+        let manifest_path = layout_root.join(MANIFEST_FILE);
+        if !manifest_path.is_file() {
+            let manifest = default_manifest_for_session(&session_key);
+            let text = serde_json::to_string_pretty(&manifest).unwrap_or_else(|_| "{}".to_string());
+            std::fs::write(&manifest_path, text)?;
+        }
+        let index_path = layout_root.join(INDEX_FILE);
+        if !index_path.is_file() {
+            let stub = format!(
+                "# Context repository index\n\nSession: `{session_key}`\n\nLink key notes under `notes/`.\n"
+            );
+            std::fs::write(&index_path, stub)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
+            Json(json!({ "error": format!("context repo layout worker failed: {error}") })),
         )
-    })?;
-    std::fs::create_dir_all(root.join(SNAPSHOTS_DIR)).map_err(|e| {
+    })?
+    .map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
+            Json(json!({ "error": error.to_string() })),
         )
     })?;
-    let manifest_path = root.join(MANIFEST_FILE);
-    if !manifest_path.is_file() {
-        let m = default_manifest_for_session(sk);
-        let txt = serde_json::to_string_pretty(&m).unwrap_or_else(|_| "{}".to_string());
-        std::fs::write(&manifest_path, txt).map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?;
-    }
-    let index_path = root.join(INDEX_FILE);
-    if !index_path.is_file() {
-        let stub = format!(
-            "# Context repository index\n\nSession: `{sk}`\n\nLink key notes under `notes/`.\n"
-        );
-        std::fs::write(&index_path, stub).map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?;
-    }
     // All filesystem work above is complete before the transaction opens: holding a pool
     // connection across std::fs calls is the starvation shape this bead removes.
     let mut tx = pool
@@ -225,25 +375,27 @@ async fn post_ensure(
         super::work_package_governance::SCOPE_WORKSPACE_FILES,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, _governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
         super::work_package_governance::SCOPE_WORKSPACE_FILES,
     )
     .await?;
-    let _ = sqlx::query(
+    sqlx::query(
         r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, 'context_repo', 'ensure_layout', 'company', $2, $3, 'info')"#,
+           VALUES ($1, $2, 'ensure_layout', 'company', $3, $4, 'info')"#,
     )
     .bind(company_id)
+    .bind(&actor)
     .bind(company_id.to_string())
     .bind(SqlxJson(json!({
         "session_key": sk,
         "repo_root": root.to_string_lossy(),
     })))
     .execute(&mut *tx)
-    .await;
+    .await
+    .map_err(|e| db_err("ensure_gov", &e))?;
     tx.commit()
         .await
         .map_err(|e| db_err("context_repo.ensure", &e))?;
@@ -277,7 +429,7 @@ struct PublishBody {
 
 async fn post_publish(
     State(st): State<ConsoleState>,
-    Path(company_id): Path<Uuid>,
+    AxumPath(company_id): AxumPath<Uuid>,
     headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PublishBody>,
@@ -297,97 +449,25 @@ async fn post_publish(
     let home_str = fetch_hsmii_home(pool, company_id).await?;
     let home = PathBuf::from(&home_str);
     let root = repo_root_for_company_home(&home, sk);
-    if !root.is_dir() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": "context repo root does not exist; call POST .../context-repo/ensure first",
-                "repo_root": root.to_string_lossy(),
-            })),
-        ));
-    }
-    let manifest_path = root.join(MANIFEST_FILE);
-    let index_path = root.join(INDEX_FILE);
-    if !manifest_path.is_file() || !index_path.is_file() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(
-                json!({ "error": "manifest.json and INDEX.md are required under the context repo root" }),
-            ),
-        ));
-    }
-    let manifest_raw = read_context_repo_text(&manifest_path)
-        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
-    let manifest: ContextRepoManifest = serde_json::from_str(&manifest_raw).map_err(|e| {
+    let read_root = root.clone();
+    let read_session_key = sk.to_string();
+    let content = tokio::task::spawn_blocking(move || {
+        load_publish_content(read_root, read_session_key)
+    })
+    .await
+    .map_err(|error| {
         (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": format!("invalid manifest.json: {e}") })),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("context repo reader worker failed: {error}")})),
         )
-    })?;
-    if manifest.format_version != CONTEXT_REPO_FORMAT_VERSION {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": format!("unsupported manifest format_version (expected {CONTEXT_REPO_FORMAT_VERSION})"),
-            })),
-        ));
-    }
-    let manifest_sha = crate::harness::context_repo::sha256_hex(manifest_raw.as_bytes());
-    let index_txt = read_context_repo_text(&index_path)
-        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
-    let mut total_bytes = manifest_raw.len() + index_txt.len();
-    let notes_root = root.join(NOTES_DIR);
-    let mut note_sections = String::new();
-    if notes_root.is_dir() {
-        let mut paths: Vec<PathBuf> = WalkDir::new(&notes_root)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("md"))
-            .map(|e| e.path().to_path_buf())
-            .collect();
-        paths.sort();
-        if paths.len() > MAX_CONTEXT_REPO_NOTES {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "error": format!("too many context repo notes: {} (max {MAX_CONTEXT_REPO_NOTES})", paths.len())
-                })),
-            ));
-        }
-        for p in paths {
-            let rel = p.strip_prefix(&root).unwrap_or(&p);
-            let piece = read_context_repo_text(&p).map_err(|e| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": e, "path": rel.to_string_lossy() })),
-                )
-            })?;
-            total_bytes = total_bytes.saturating_add(piece.len());
-            if total_bytes > MAX_CONTEXT_REPO_TOTAL_BYTES {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({
-                        "error": format!("context repo publish too large (max {MAX_CONTEXT_REPO_TOTAL_BYTES} bytes)")
-                    })),
-                ));
-            }
-            note_sections.push_str(&format!("\n### {}\n\n{}\n", rel.display(), piece));
-        }
-    }
-    let canonical = format!(
-        "## manifest.json (sha256 {})\n{}\n\n## INDEX.md\n{}\n\n## Notes{}",
-        manifest_sha, manifest_raw, index_txt, note_sections
-    );
-    let content_sha = crate::harness::context_repo::sha256_hex(canonical.as_bytes());
+    })??;
+    let PublishContent {
+        manifest_sha,
+        canonical,
+        content_sha,
+        title,
+    } = content;
     let base_rel = format!("context-repos/{}", sanitize_session_key(sk));
-    let title = format!(
-        "Context repo · {}",
-        manifest
-            .title
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(sk)
-    );
     if dry_run {
         return Ok(Json(json!({
             "ok": true,
@@ -398,20 +478,6 @@ async fn post_publish(
             "byte_length": canonical.len(),
         })));
     }
-    let prev_pub: Option<(Uuid, Uuid)> = sqlx::query_as(
-        r#"SELECT id, memory_id FROM company_context_repo_publishes
-           WHERE company_id = $1 AND session_key = $2 AND rolled_back_at IS NULL
-           ORDER BY created_at DESC LIMIT 1"#,
-    )
-    .bind(company_id)
-    .bind(sk)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| db_err("publish_prev", &e))?;
-    let (previous_publish_id, old_memory_id): (Option<Uuid>, Option<Uuid>) = match prev_pub {
-        Some((pid, mid)) => (Some(pid), Some(mid)),
-        None => (None, None),
-    };
     let (s0, s1) = derive_summary_l0_l1(&title, &canonical);
     let mut tx = pool.begin().await.map_err(|e| db_err("publish_tx", &e))?;
     admission.require_company(company_id)?;
@@ -421,13 +487,31 @@ async fn post_publish(
         super::work_package_governance::SCOPE_WORKSPACE_FILES,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, _governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
         super::work_package_governance::SCOPE_WORKSPACE_FILES,
     )
     .await?;
+    // Read only after the per-company advisory lock above: a concurrent
+    // publish for this session either already committed (and is visible
+    // here) or is blocked behind this transaction, so this can no longer
+    // compute the same stale predecessor as a racing publish.
+    let prev_pub: Option<(Uuid, Uuid)> = sqlx::query_as(
+        r#"SELECT id, memory_id FROM company_context_repo_publishes
+           WHERE company_id = $1 AND session_key = $2 AND rolled_back_at IS NULL
+           ORDER BY created_at DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(sk)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| db_err("publish_prev", &e))?;
+    let (previous_publish_id, old_memory_id): (Option<Uuid>, Option<Uuid>) = match prev_pub {
+        Some((pid, mid)) => (Some(pid), Some(mid)),
+        None => (None, None),
+    };
     let mut mem_req = super::memory_arbitrator::MemoryWriteRequest::context_repo_snapshot(
         company_id,
         title.clone(),
@@ -446,22 +530,27 @@ async fn post_publish(
             super::memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, denial)
                 .await
                 .map_err(|e| db_err("publish_memory_denial_receipt", &e))?;
-            return Err(db_err("publish_insert_memory", &denial_error));
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "code": "memory_admission_denied",
+                    "error": denial_error.to_string(),
+                })),
+            ));
         }
     };
     if let Some(old_id) = old_memory_id {
-        let eid: Uuid = sqlx::query_scalar(
+        sqlx::query(
             r#"INSERT INTO memory_edges (company_id, from_memory_id, to_memory_id, relation_type, confidence, metadata)
                VALUES ($1, $2, $3, 'supersedes', 1.0, $4)
                ON CONFLICT (from_memory_id, to_memory_id, relation_type) DO UPDATE
-                 SET confidence = EXCLUDED.confidence, metadata = EXCLUDED.metadata
-               RETURNING id"#,
+                 SET confidence = EXCLUDED.confidence, metadata = EXCLUDED.metadata"#,
         )
         .bind(company_id)
         .bind(memory_id)
         .bind(old_id)
         .bind(SqlxJson(json!({ "kind": "context_repo_publish" })))
-        .fetch_one(&mut *tx)
+        .execute(&mut *tx)
         .await
         .map_err(|e| db_err("publish_edge", &e))?;
         sqlx::query(
@@ -472,7 +561,6 @@ async fn post_publish(
         .execute(&mut *tx)
         .await
         .map_err(|e| db_err("publish_deprecate_old", &e))?;
-        let _ = eid;
     }
     let publish_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO company_context_repo_publishes
@@ -492,9 +580,10 @@ async fn post_publish(
     .map_err(|e| db_err("publish_row", &e))?;
     sqlx::query(
         r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, 'context_repo', 'publish_snapshot', 'memory', $2, $3, 'info')"#,
+           VALUES ($1, $2, 'publish_snapshot', 'memory', $3, $4, 'info')"#,
     )
     .bind(company_id)
+    .bind(&actor)
     .bind(memory_id.to_string())
     .bind(SqlxJson(json!({
         "publish_id": publish_id,
@@ -525,15 +614,52 @@ async fn post_publish(
     })))
 }
 
-fn read_context_repo_text(path: &PathBuf) -> Result<String, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("metadata {}: {e}", path.display()))?;
+fn read_context_repo_text(path: &Path) -> Result<String, String> {
+    // Open without following a final-component symlink so a link planted in
+    // notes/, manifest.json, or INDEX.md cannot disclose an arbitrary host
+    // file. The opened handle's metadata also closes the check-then-open race
+    // present in a separate symlink_metadata/read_to_string pair.
+    let path_meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("metadata {}: {e}", path.display()))?;
+    if path_meta.file_type().is_symlink() {
+        return Err(format!(
+            "{} is a symlink, which is not allowed in a context repo",
+            path.display()
+        ));
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|e| format!("open {}: {e}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("metadata {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
     if meta.len() > MAX_CONTEXT_REPO_FILE_BYTES {
         return Err(format!(
             "{} is larger than {MAX_CONTEXT_REPO_FILE_BYTES} bytes",
             path.display()
         ));
     }
-    std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))
+    let mut text = String::with_capacity(meta.len() as usize);
+    file.take(MAX_CONTEXT_REPO_FILE_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
+    if text.len() as u64 > MAX_CONTEXT_REPO_FILE_BYTES {
+        return Err(format!(
+            "{} is larger than {MAX_CONTEXT_REPO_FILE_BYTES} bytes",
+            path.display()
+        ));
+    }
+    Ok(text)
 }
 
 #[derive(Deserialize)]
@@ -543,7 +669,7 @@ struct RollbackBody {
 
 async fn post_rollback(
     State(st): State<ConsoleState>,
-    Path(company_id): Path<Uuid>,
+    AxumPath(company_id): AxumPath<Uuid>,
     headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<RollbackBody>,
@@ -552,16 +678,35 @@ async fn post_rollback(
         return Err(no_db());
     };
     company_exists(pool, company_id).await?;
-    let row: Option<(Uuid, Uuid, Option<Uuid>)> = sqlx::query_as(
-        r#"SELECT id, memory_id, previous_publish_id FROM company_context_repo_publishes
+    let mut tx = pool.begin().await.map_err(|e| db_err("rollback_tx", &e))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
+    let (actor, _governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
+    // Everything below reads and writes under the per-company advisory lock
+    // taken above, so a concurrent rollback (of this publish or the session's
+    // head) either already committed and is visible here, or is blocked
+    // behind this transaction.
+    let row: Option<(Uuid, Uuid, Option<Uuid>, String)> = sqlx::query_as(
+        r#"SELECT id, memory_id, previous_publish_id, session_key FROM company_context_repo_publishes
            WHERE id = $1 AND company_id = $2 AND rolled_back_at IS NULL"#,
     )
     .bind(body.publish_id)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| db_err("rollback_fetch", &e))?;
-    let Some((pub_id, new_mem, prev_pub)) = row else {
+    let Some((pub_id, new_mem, prev_pub, session_key)) = row else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "publish not found or already rolled back" })),
@@ -573,12 +718,33 @@ async fn post_rollback(
             Json(json!({ "error": "this publish has no previous snapshot to restore" })),
         ));
     };
+    // Only the session's current head (the newest non-rolled-back publish)
+    // may be rolled back: rolling back an older publish while a newer one is
+    // still live would mark two memories is_latest=true at once.
+    let head_id: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT id FROM company_context_repo_publishes
+           WHERE company_id = $1 AND session_key = $2 AND rolled_back_at IS NULL
+           ORDER BY created_at DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(&session_key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| db_err("rollback_head", &e))?;
+    if head_id != Some(pub_id) {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "only the most recent live publish for this session can be rolled back; roll back the newer publish first"
+            })),
+        ));
+    }
     let prev_mem: Option<Uuid> = sqlx::query_scalar(
         "SELECT memory_id FROM company_context_repo_publishes WHERE id = $1 AND company_id = $2",
     )
     .bind(prev_pub_id)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| db_err("rollback_prev_mem", &e))?;
     let Some(old_mem) = prev_mem else {
@@ -587,21 +753,6 @@ async fn post_rollback(
             Json(json!({ "error": "previous publish row missing" })),
         ));
     };
-    let mut tx = pool.begin().await.map_err(|e| db_err("rollback_tx", &e))?;
-    admission.require_company(company_id)?;
-    super::http_api::lock_mutation_authority_tx(
-        &mut tx,
-        company_id,
-        super::work_package_governance::SCOPE_WORKSPACE_FILES,
-    )
-    .await?;
-    super::http_api::revalidate_mutation_admission_tx(
-        &mut tx,
-        &headers,
-        &admission,
-        super::work_package_governance::SCOPE_WORKSPACE_FILES,
-    )
-    .await?;
     sqlx::query(
         "UPDATE company_memory_entries SET is_latest = false WHERE id = $1 AND company_id = $2",
     )
@@ -627,19 +778,29 @@ async fn post_rollback(
     .execute(&mut *tx)
     .await
     .map_err(|e| db_err("rollback_edge", &e))?;
-    sqlx::query(
-        "UPDATE company_context_repo_publishes SET rolled_back_at = NOW() WHERE id = $1 AND company_id = $2",
+    let marked = sqlx::query(
+        "UPDATE company_context_repo_publishes SET rolled_back_at = NOW() WHERE id = $1 AND company_id = $2 AND rolled_back_at IS NULL",
     )
     .bind(pub_id)
     .bind(company_id)
     .execute(&mut *tx)
     .await
     .map_err(|e| db_err("rollback_mark", &e))?;
+    if marked.rows_affected() == 0 {
+        // A concurrent rollback of this same publish committed between the
+        // fetch above and this UPDATE (both windows are inside the same
+        // per-company advisory lock, but guard the mutation itself too).
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "publish not found or already rolled back" })),
+        ));
+    }
     sqlx::query(
         r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, 'context_repo', 'rollback_snapshot', 'memory', $2, $3, 'info')"#,
+           VALUES ($1, $2, 'rollback_snapshot', 'memory', $3, $4, 'info')"#,
     )
     .bind(company_id)
+    .bind(&actor)
     .bind(old_mem.to_string())
     .bind(SqlxJson(json!({
         "rolled_back_publish_id": pub_id,
@@ -661,7 +822,7 @@ async fn post_rollback(
 
 async fn list_publishes(
     State(st): State<ConsoleState>,
-    Path(company_id): Path<Uuid>,
+    AxumPath(company_id): AxumPath<Uuid>,
     Query(q): Query<SessionQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {

@@ -209,6 +209,12 @@ fn validate_pending_row(
         )
     })?;
     if descriptor.get("base_url").is_none() {
+        if !descriptor.is_object() && !descriptor.is_null() {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({"error":"reconciliation descriptor is malformed"})),
+            ));
+        }
         descriptor["base_url"] = row.meta.0.get("base_url").cloned().unwrap_or(Value::Null);
     }
     let descriptor = validate_reconciliation_descriptor(&descriptor)
@@ -746,11 +752,9 @@ mod tests {
         assert_eq!(receipt.0["query_method"], "GET");
         assert_eq!(receipt.0["mutation_redispatched"], false);
         assert_eq!(receipt.0["settlement_state"], "committed");
-        assert!(
-            receipt.0["observation_digest"]
-                .as_str()
-                .is_some_and(|digest| digest.starts_with("sha256:"))
-        );
+        assert!(receipt.0["observation_digest"]
+            .as_str()
+            .is_some_and(|digest| digest.starts_with("sha256:")));
         let receipt_count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM governance_events \
              WHERE company_id=$1 AND action='authored_tool_effect_reconciled' \

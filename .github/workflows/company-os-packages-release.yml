@@ -1,0 +1,111 @@
+name: Company OS packages release
+
+# Manual release of the published Company OS packages. Nothing publishes on
+# push: an operator dispatches this workflow, and `dry_run` defaults to true so
+# a dispatch without changing it only builds and packs.
+#
+# Registry setup (one time, outside this repository):
+# - npm: configure a trusted publisher for each package on npmjs.com that names
+#   this repository and exactly this workflow file, company-os-packages-release.yml.
+#   Trusted publishing needs npm >= 11.5.1 and Node >= 22.14 (docs.npmjs.com/trusted-publishers).
+# - PyPI: configure a trusted publisher for `company-os-sdk` naming this workflow
+#   and the `pypi` environment (docs.pypi.org/trusted-publishers).
+# - The SDK lives in the private submodule HSM-II/Company-OS. Store a read-only
+#   token for it as COMPANY_OS_SDK_READ_TOKEN.
+# - Protect the `npm` and `pypi` environments with required reviewers so every
+#   publish waits for a person.
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Package to release
+        type: choice
+        options:
+          - cli
+          - sdk-typescript
+          - sdk-python
+      dry_run:
+        description: Build and pack only; do not publish
+        type: boolean
+        default: true
+
+concurrency:
+  group: company-os-packages-release-${{ inputs.package }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  npm-package:
+    if: ${{ inputs.package == 'cli' || inputs.package == 'sdk-typescript' }}
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PACKAGE_DIR: ${{ inputs.package == 'cli' && 'services/company-os-mcp-server' || 'company-os-sdk/typescript' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: ${{ inputs.package == 'sdk-typescript' && 'recursive' || 'false' }}
+          token: ${{ inputs.package == 'sdk-typescript' && secrets.COMPANY_OS_SDK_READ_TOKEN || github.token }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - name: npm with trusted publishing support
+        run: npm install --global npm@^11.5.1
+      - name: Install dependencies
+        working-directory: ${{ env.PACKAGE_DIR }}
+        run: |
+          if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+      - name: Build
+        working-directory: ${{ env.PACKAGE_DIR }}
+        run: npm run build
+      - name: Pack (contents review)
+        working-directory: ${{ env.PACKAGE_DIR }}
+        run: npm pack --dry-run
+      - name: Publish
+        if: ${{ !inputs.dry_run }}
+        working-directory: ${{ env.PACKAGE_DIR }}
+        run: npm publish --provenance --access public
+
+  python-sdk-build:
+    if: ${{ inputs.package == 'sdk-python' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+          token: ${{ secrets.COMPANY_OS_SDK_READ_TOKEN }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - name: Build distributions
+        working-directory: company-os-sdk/python
+        run: |
+          python -m pip install --upgrade build twine
+          python -m build
+          python -m twine check dist/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: company-os-sdk-python-dist
+          path: company-os-sdk/python/dist/
+          if-no-files-found: error
+
+  python-sdk-publish:
+    if: ${{ inputs.package == 'sdk-python' && !inputs.dry_run }}
+    needs: python-sdk-build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: company-os-sdk-python-dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2

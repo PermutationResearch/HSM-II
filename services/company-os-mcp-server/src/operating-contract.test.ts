@@ -11,6 +11,25 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { COMPANY_OS_RESULT_SCHEMA } from "./mcp-presentation.js";
 import { COMPANY_OS_MCP_OPERATING_CONTRACT } from "./operating-contract.js";
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function recordField(value: unknown, key: string): Record<string, unknown> {
+  if (!isRecord(value) || !isRecord(value[key])) {
+    throw new Error(`response field ${key} was not an object`);
+  }
+  return value[key];
+}
+
+function recordArrayField(value: Record<string, unknown>, key: string): Record<string, unknown>[] {
+  const nested = value[key];
+  if (!Array.isArray(nested) || !nested.every(isRecord)) {
+    throw new Error(`response field ${key} was not an object array`);
+  }
+  return nested;
+}
+
 test("MCP initialization instructions carry the complete Company OS operator loop", () => {
   for (const phase of [
     "Identify",
@@ -30,6 +49,9 @@ test("MCP initialization instructions carry the complete Company OS operator loo
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /For read-only questions/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /If no commissioned company exists/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_get_document_profile/);
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /\/workspace\/crm/);
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /instead of building or installing a separate CRM application/);
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /never accept, dismiss, or mark them won or lost on a person's behalf/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /Never infer either confirmation/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_quality_pack/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_quality_context/);
@@ -80,11 +102,11 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
     const qualityPackContent = (qualityPackResult.content as Array<{ type: string; text?: string }>)[0];
     assert.equal(qualityPackContent?.type, "text");
     assert.match(qualityPackContent?.text ?? "", /^# Quality Pack/);
-    const qualityPack = (qualityPackResult.structuredContent as { data?: Record<string, any> }).data;
-    if (!qualityPack) throw new Error("quality pack must return structured data");
-    assert.equal(qualityPack.readOnly, true);
-    assert.equal(qualityPack.counts.available, 6);
-    assert.equal(qualityPack.counts.bySection.evals, 6);
+    const qualityPack = recordField(qualityPackResult.structuredContent, "data");
+    assert.equal(qualityPack["readOnly"], true);
+    const qualityPackCounts = recordField(qualityPack, "counts");
+    assert.equal(qualityPackCounts["available"], 6);
+    assert.equal(recordField(qualityPackCounts, "bySection")["evals"], 6);
     const qualityContextTool = tools.tools.find((tool) => tool.name === "company_os_quality_context");
     assert.ok(qualityContextTool, "task-aware quality selector must be advertised");
     assert.deepEqual(qualityContextTool.inputSchema.required, ["task"]);
@@ -95,11 +117,16 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
     const qualityContextContent = (qualityContextResult.content as Array<{ type: string; text?: string }>)[0];
     assert.equal(qualityContextContent?.type, "text");
     assert.match(qualityContextContent?.text ?? "", /^# Quality Context/);
-    const qualityContext = (qualityContextResult.structuredContent as { data?: Record<string, any> }).data;
-    if (!qualityContext) throw new Error("quality context must return structured data");
-    assert.equal(qualityContext.readOnly, true);
-    assert.ok(qualityContext.selected > 0);
-    assert.equal(new Set(qualityContext.records.map((record: { consolidationGroup: string }) => record.consolidationGroup)).size, qualityContext.records.length);
+    const qualityContext = recordField(qualityContextResult.structuredContent, "data");
+    assert.equal(qualityContext["readOnly"], true);
+    const selectedCount = qualityContext["selected"];
+    if (typeof selectedCount !== "number") throw new Error("quality context selected count was not numeric");
+    assert.ok(selectedCount > 0);
+    const qualityRecords = recordArrayField(qualityContext, "records");
+    assert.equal(
+      new Set(qualityRecords.map((record) => record["consolidationGroup"])).size,
+      qualityRecords.length,
+    );
     const promotionTool = tools.tools.find((tool) => tool.name === "company_os_quality_promotion_preview");
     assert.ok(promotionTool, "quality promotion preview must be advertised");
     assert.match(promotionTool.description ?? "", /performs no writes/);
@@ -114,10 +141,9 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
     assert.notEqual(corpusSearchResult.isError, true);
     const corpusSearchContent = (corpusSearchResult.content as Array<{ type: string; text?: string }>)[0];
     assert.match(corpusSearchContent?.text ?? "", /^# Private Corpus Search/);
-    const corpusSearch = (corpusSearchResult.structuredContent as { data?: Record<string, any> }).data;
-    if (!corpusSearch) throw new Error("corpus search must return structured data");
-    assert.equal(corpusSearch.available, false);
-    assert.equal(corpusSearch.readOnly, true);
+    const corpusSearch = recordField(corpusSearchResult.structuredContent, "data");
+    assert.equal(corpusSearch["available"], false);
+    assert.equal(corpusSearch["readOnly"], true);
     const evidenceTool = tools.tools.find((tool) => tool.name === "company_os_append_task_evidence");
     assert.ok(evidenceTool, "task-trail evidence tool must be advertised");
     assert.match(evidenceTool.description ?? "", /independently re-reading/);

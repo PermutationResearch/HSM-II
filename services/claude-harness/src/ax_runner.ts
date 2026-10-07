@@ -25,11 +25,11 @@
  *   • Additive — does not replace the Claude Code runner.
  */
 
-import { AxAI, AxGEPA, ax, flow } from '@ax-llm/ax';
+import { AxAI, AxGEPA, ax } from '@ax-llm/ax';
+import type { AxAIArgs } from '@ax-llm/ax';
 import type {
   AxOptimizeRequest,
   AxRunRequest,
-  AxTrainExample,
   AxTurnOutput,
   CompletionEvent,
   HostModelBinding,
@@ -39,7 +39,7 @@ import { validateHostModelBinding } from './runner.js';
 // ── Provider resolution ─────────────────────────────────────────────────────
 
 interface ResolvedAxProvider {
-  name: string;
+  name: 'anthropic' | 'google-gemini' | 'grok' | 'ollama' | 'openai' | 'openrouter';
   apiKey: string;
   model?: string;
   url?: string;
@@ -68,7 +68,7 @@ function resolveProvider(
   if (requestedProvider && requestedProvider !== bindingProvider && requestedProvider !== binding.provider) {
     throw new Error(`Ax provider ${requestedProvider} contradicts host model binding provider ${binding.provider}`);
   }
-  const name = bindingProvider;
+  const name = resolveAxProviderName(bindingProvider);
   const url =
     override?.url?.trim() ||
     process.env['OLLAMA_URL']?.trim() ||
@@ -100,16 +100,46 @@ function resolveProvider(
   return { name, apiKey, model, url };
 }
 
-function buildAxAI(p: ResolvedAxProvider): unknown {
-  // AxAI's `name` is provider-typed in Ax's d.ts; cast at the boundary so we
-  // accept the env-driven string without coupling this file to Ax's provider
-  // enum. Ax validates the name at runtime.
-  const config: Record<string, unknown> = { name: p.name };
-  if (p.apiKey) config['apiKey'] = p.apiKey;
-  if (p.model) config['config'] = { model: p.model };
-  if (p.url) config['url'] = p.url;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new (AxAI as any)(config);
+function resolveAxProviderName(name: string): ResolvedAxProvider['name'] {
+  switch (name.toLowerCase()) {
+    case 'anthropic':
+      return 'anthropic';
+    case 'google':
+    case 'gemini':
+      return 'google-gemini';
+    case 'grok':
+    case 'xai':
+      return 'grok';
+    case 'ollama':
+      return 'ollama';
+    case 'openai':
+      return 'openai';
+    case 'openrouter':
+      return 'openrouter';
+    default:
+      throw new Error(`Ax direct inference does not support provider ${name}`);
+  }
+}
+
+function buildAxAI(provider: ResolvedAxProvider): AxAI {
+  const config = { model: provider.model };
+  const options = provider.name === 'ollama'
+    ? {
+      name: provider.name,
+      apiKey: provider.apiKey,
+      url: provider.url,
+      config,
+    }
+    : {
+      name: provider.name,
+      apiKey: provider.apiKey,
+      apiURL: provider.url,
+      config,
+    };
+  // SAFETY: resolveAxProviderName allowlists the provider and Company OS binds
+  // the exact model string. Ax's closed model enums lag valid provider IDs, so
+  // this single adapter assertion preserves that string for Ax's runtime.
+  return AxAI.create(options as AxAIArgs<string>);
 }
 
 // ── Demo-turn signature ─────────────────────────────────────────────────────
@@ -122,6 +152,24 @@ const DEMO_TURN_SIGNATURE =
 
 function buildDemoTurnProgram() {
   return ax(DEMO_TURN_SIGNATURE);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseAxTurnOutput(value: unknown): AxTurnOutput {
+  if (!isRecord(value)) {
+    throw new Error('Ax returned a non-object turn result');
+  }
+  const answer = value['answer'];
+  const confidence = value['confidence'];
+  const ship = value['ship'];
+  if (typeof answer !== 'string' || typeof confidence !== 'number' || !Number.isFinite(confidence)
+      || (ship !== 'approve' && ship !== 'block')) {
+    throw new Error('Ax returned an invalid structured turn result');
+  }
+  return { answer, confidence, ship };
 }
 
 // ── Event emission helpers ──────────────────────────────────────────────────
@@ -170,7 +218,7 @@ export async function* runAxTurn(req: AxRunRequest): AsyncGenerator<CompletionEv
   }, binding);
 
   let provider: ResolvedAxProvider;
-  let llm: unknown;
+  let llm: AxAI;
   try {
     provider = resolveProvider(req, binding);
     llm = buildAxAI(provider);
@@ -187,8 +235,7 @@ export async function* runAxTurn(req: AxRunRequest): AsyncGenerator<CompletionEv
 
   const program = buildDemoTurnProgram();
   try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const result = (await (program as any).forward(llm, { task: req.task })) as AxTurnOutput;
+    const result = parseAxTurnOutput(await program.forward(llm, { task: req.task }));
     yield evt({
       event_type: 'ax_turn_assistant',
       task_key: req.task_id,
@@ -256,7 +303,7 @@ export async function* optimizeAxTurn(
   }, binding);
 
   let provider: ResolvedAxProvider;
-  let llm: unknown;
+  let llm: AxAI;
   try {
     provider = resolveProvider(req, binding);
     llm = buildAxAI(provider);
@@ -271,20 +318,11 @@ export async function* optimizeAxTurn(
     return;
   }
 
-  // Single-node flow wrapping the demo-turn signature — matches Ax's published
-  // AxGEPA example. The metric scores `ship` accuracy on labeled examples.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const demoFlow = (flow as any)()
-    .n('demo', DEMO_TURN_SIGNATURE)
-    .e('demo', (s: { task: string }) => ({ task: s.task }))
-    .m((s: { demoResult: AxTurnOutput }) => ({
-      answer: s.demoResult.answer,
-      confidence: s.demoResult.confidence,
-      ship: s.demoResult.ship,
-    }));
+  // Optimize the typed demo signature directly. Keeping the expected label in
+  // the example lets the metric compare it without sending it to the model.
+  const demoProgram = buildDemoTurnProgram();
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const optimizer = new (AxGEPA as any)({
+  const optimizer = new AxGEPA({
     studentAI: llm,
     teacherAI: llm,
     numTrials: req.num_trials ?? 8,
@@ -292,17 +330,16 @@ export async function* optimizeAxTurn(
 
   try {
     const result = await optimizer.compile(
-      demoFlow,
-      req.trainset.map((e: AxTrainExample) => ({ task: e.task, ship: e.expected_ship })),
-      async ({
-        prediction,
-        example,
-      }: {
-        prediction: AxTurnOutput;
-        example: AxTrainExample;
-      }) => ({
-        accuracy: prediction.ship === example.expected_ship ? 1 : 0,
-      }),
+      demoProgram,
+      req.trainset.map((example) => ({ task: example.task, expected_ship: example.expected_ship })),
+      async ({ prediction, example }) => {
+        const parsedPrediction = parseAxTurnOutput(prediction);
+        const expectedShip = example['expected_ship'];
+        if (expectedShip !== 'approve' && expectedShip !== 'block') {
+          throw new Error('AxGEPA example is missing a valid expected_ship label');
+        }
+        return { accuracy: parsedPrediction.ship === expectedShip ? 1 : 0 };
+      },
     );
     yield evt({
       event_type: 'ax_optimize_complete',

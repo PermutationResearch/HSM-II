@@ -20,7 +20,7 @@
 //! we normalize lookups. If `agents/` is missing at the stored root but exists under one child
 //! directory (some installers nest one level), we use that child as the pack root.
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::types::Json as SqlxJson;
@@ -33,6 +33,19 @@ use uuid::Uuid;
 use crate::skill_markdown::{enumerate_skill_md_under_root, external_skill_dir_roots_from_env};
 
 const MAX_CONTEXT_APPEND_BYTES: usize = 512 * 1024;
+
+/// Largest byte length `<= max_bytes` that lands on a UTF-8 char boundary of
+/// `s`. `String::truncate` panics when its argument splits a multi-byte
+/// character, and this codebase's own pack-matching code explicitly handles
+/// accented/French text, so `context_markdown` + an imported `skills_block`
+/// crossing `MAX_CONTEXT_APPEND_BYTES` at a non-boundary byte is reachable.
+fn char_boundary_at_or_before(s: &str, max_bytes: usize) -> usize {
+    let mut end = max_bytes.min(s.len());
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
 
 #[derive(Debug, Deserialize)]
 struct AgentFrontmatter {
@@ -580,7 +593,8 @@ pub async fn apply_paperclip_import_tx(
         let stripped = strip_paperclip_skills_block(&base);
         let mut merged = format!("{}{}", stripped.trim_end(), plan.skills_block);
         if merged.len() > MAX_CONTEXT_APPEND_BYTES {
-            merged.truncate(MAX_CONTEXT_APPEND_BYTES);
+            let cut = char_boundary_at_or_before(&merged, MAX_CONTEXT_APPEND_BYTES);
+            merged.truncate(cut);
             merged.push_str("\n\n_(context truncated to size limit)_\n");
         }
         sqlx::query("UPDATE companies SET context_markdown = $2 WHERE id = $1")
@@ -710,11 +724,9 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .expect("context");
-        assert!(
-            context
-                .unwrap_or_default()
-                .contains("Workspace skills (imported)")
-        );
+        assert!(context
+            .unwrap_or_default()
+            .contains("Workspace skills (imported)"));
         fs::remove_dir_all(&home).ok();
     }
 
@@ -749,5 +761,29 @@ mod tests {
             "a failed import must not leave the agents it managed to insert first"
         );
         fs::remove_dir_all(&home).ok();
+    }
+
+    /// Regression test: `merged.truncate(MAX_CONTEXT_APPEND_BYTES)` used to
+    /// slice at a raw byte offset, which panics when that offset falls
+    /// inside a multi-byte character (accented/French text is explicitly
+    /// handled elsewhere in this codebase's pack-matching code, so it is
+    /// realistic here too).
+    #[test]
+    fn char_boundary_at_or_before_never_splits_a_multibyte_char() {
+        for text in ["中".repeat(400), "🙂".repeat(400), "é".repeat(400)] {
+            for budget in [1, 2, 3, 4, 5, text.len() - 1, text.len(), text.len() + 10] {
+                let cut = char_boundary_at_or_before(&text, budget);
+                assert!(
+                    text.is_char_boundary(cut),
+                    "cut {cut} for budget {budget} on {text:?} is not a char boundary"
+                );
+                assert!(cut <= budget.min(text.len()));
+            }
+        }
+    }
+
+    #[test]
+    fn char_boundary_at_or_before_keeps_short_strings_whole() {
+        assert_eq!(char_boundary_at_or_before("hi", 120), 2);
     }
 }

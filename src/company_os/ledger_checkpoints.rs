@@ -36,13 +36,13 @@
 //! deployment decision rather than something this module can fix.
 
 use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::dialogue_store::DialogueStore;
 use super::event_signatures::{
-    DOMAIN_LEDGER_CHECKPOINT, SignatureError, SignedEnvelope, verify_signed_event,
+    verify_signed_event, SignatureError, SignedEnvelope, DOMAIN_LEDGER_CHECKPOINT,
 };
 
 #[derive(Debug)]
@@ -329,7 +329,7 @@ mod tests {
     use crate::company_os::event_signatures::{
         payload_digest, register_signing_key, signing_payload,
     };
-    use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+    use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
     use ed25519_dalek::{Signer, SigningKey};
 
     struct Signerkit {
@@ -586,10 +586,10 @@ mod tests {
         // Binds this module to the store it checkpoints: if dialogue_store's
         // head stops advancing on append, checkpoints silently stop meaning
         // anything, and this is what would catch it.
-        use hsm_core::CompanyId;
         use hsm_core::dialogue_event::{
             DialogueEvent, DialogueEventId, DialogueEventPayload, ProviderRef, ThreadId,
         };
+        use hsm_core::CompanyId;
 
         fn event(seq: u64, id: u128, parent: Option<u128>) -> DialogueEvent {
             let payload = if seq == 0 {

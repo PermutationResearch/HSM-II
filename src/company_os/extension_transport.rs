@@ -408,6 +408,7 @@ pub trait LifecycleHost: Clone + Send + Sync + 'static {
 enum InvocationState {
     Active,
     Suspended,
+    Uncertain,
 }
 
 #[derive(Clone, Debug)]
@@ -664,11 +665,16 @@ where
                 &key.extension_version,
             )
             .await;
+        // An error or cancellation does not prove that a dispatch's mutation
+        // failed before commit. Keep the id reserved in the dedup map so a
+        // retry cannot replay a possibly-applied effect under the same id.
         if result.is_err() {
             let mut sessions = lock_sessions(&self.sessions);
             if let Some(session) = sessions.get_mut(key) {
                 if session.invocations.get(&invocation_id) == Some(&InvocationState::Active) {
-                    session.invocations.remove(&invocation_id);
+                    session
+                        .invocations
+                        .insert(invocation_id, InvocationState::Uncertain);
                 }
             }
         }
@@ -739,7 +745,12 @@ where
         let session = sessions
             .get_mut(key)
             .ok_or_else(|| negotiation_required())?;
-        session.invocations.remove(&invocation_id);
+        // A successful cancellation can race with a dispatch that has
+        // already committed. Keep a terminal tombstone so the id cannot be
+        // reused to replay a possibly-applied effect in this session.
+        session
+            .invocations
+            .insert(invocation_id, InvocationState::Uncertain);
         Ok((payload, true))
     }
 
@@ -1204,7 +1215,9 @@ impl CompanyOsLifecycleHost {
                     .await
                     .and_then(to_json)
                 }
-                request @ (CapabilityRequest::Ui { .. } | CapabilityRequest::Event { .. }) => {
+                request @ (CapabilityRequest::Ui { .. }
+                | CapabilityRequest::SurfacePublish { .. }
+                | CapabilityRequest::Event { .. }) => {
                     super::extension_host_dispatch::dispatch_governance_request_with_token(
                         &self.pool,
                         context,
@@ -1479,7 +1492,11 @@ impl LifecycleHost for CompanyOsLifecycleHost {
             result = self.dispatch_invocation(&invocation) => result,
             changed = cancel_rx.changed() => {
                 match changed {
-                    Ok(()) if *cancel_rx.borrow() => Err(LifecycleHostError::refused("invocation cancelled")),
+                    Ok(()) if *cancel_rx.borrow() => Err(LifecycleHostError {
+                        code: "invocation.cancelled",
+                        message: "invocation cancelled".into(),
+                        details: Value::Null,
+                    }),
                     Ok(()) => Err(LifecycleHostError::refused("invocation cancellation channel changed unexpectedly")),
                     Err(_) => Err(LifecycleHostError::refused("invocation cancellation channel closed")),
                 }

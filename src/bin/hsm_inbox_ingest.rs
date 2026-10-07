@@ -58,9 +58,13 @@ struct Cli {
     #[arg(long)]
     gateway_workspace: Option<String>,
 
-    /// Poll interval in seconds for continuous mode.
-    #[arg(long, default_value_t = 30)]
-    poll_interval: u64,
+    /// Poll interval in seconds for continuous mode. When not passed, falls
+    /// back to `HSM_EMAIL_INGEST_POLL_INTERVAL`, then 30. Plain `u64` with a
+    /// `default_value_t` could not tell "not passed" apart from an explicit
+    /// `--poll-interval 30`, so an explicit 30 was always silently overridden
+    /// by the env var.
+    #[arg(long)]
+    poll_interval: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -171,11 +175,29 @@ async fn submit_message(
     if let Some(token) = &config.api_bearer {
         request = request.bearer_auth(token);
     }
-    let response = request.send().await.context("submit email to gateway")?;
+    let mut response = request.send().await.context("submit email to gateway")?;
     if !response.status().is_success() {
         let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        let body = body.chars().take(MAX_ERROR_BYTES).collect::<String>();
+        // Cap actual bytes read from the wire at MAX_ERROR_BYTES, rather than
+        // reading the whole body via `.text()` and truncating afterward by
+        // `.chars().take(..)` (a Unicode scalar count, not a byte count, so a
+        // multi-byte-heavy body could still cost several times the name's
+        // budget before truncation ever applied).
+        let mut body_bytes: Vec<u8> = Vec::new();
+        while body_bytes.len() < MAX_ERROR_BYTES {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    let remaining = MAX_ERROR_BYTES - body_bytes.len();
+                    if chunk.len() > remaining {
+                        body_bytes.extend_from_slice(&chunk[..remaining]);
+                        break;
+                    }
+                    body_bytes.extend_from_slice(&chunk);
+                }
+                _ => break,
+            }
+        }
+        let body = String::from_utf8_lossy(&body_bytes).into_owned();
         bail!("gateway rejected email {}: {} ({body})", email.id, status);
     }
 
@@ -234,14 +256,12 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
     let cli = Cli::parse();
     let config = Config::from_env()?;
-    let poll_interval = if cli.poll_interval == 30 {
+    let poll_interval = cli.poll_interval.unwrap_or_else(|| {
         std::env::var("HSM_EMAIL_INGEST_POLL_INTERVAL")
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap_or(30)
-    } else {
-        cli.poll_interval
-    };
+    });
     let owner_persona = cli
         .owner_persona
         .clone()

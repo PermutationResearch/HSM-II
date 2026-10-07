@@ -9,7 +9,7 @@ use std::{
 
 use async_trait::async_trait;
 use chrono::Utc;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
@@ -17,8 +17,9 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{
-    DesktopActionResult, DesktopAdapterHealth, DesktopAdapterRegistration, DesktopComputerRequest,
-    DesktopControlAdapter, DesktopObservation, register_desktop_adapter,
+    register_desktop_adapter, DesktopActionResult, DesktopAdapterHealth,
+    DesktopAdapterRegistration, DesktopComputerRequest, DesktopControlAdapter, DesktopObservation,
+    OBSERVATION_MAX_AGE_SECONDS,
 };
 
 const MAX_WIRE_BYTES: usize = 900_000;
@@ -186,7 +187,7 @@ impl LocalDesktopAdapter {
 
     fn validate_observation(&self, observation: &DesktopObservation) -> Result<(), String> {
         let age = Utc::now().signed_duration_since(observation.captured_at);
-        if age.num_seconds() < -2 || age.num_seconds() > 30 {
+        if age.num_seconds() < -2 || age.num_seconds() > OBSERVATION_MAX_AGE_SECONDS {
             return Err("desktop native observation is stale or future-dated".into());
         }
         if serde_json::to_vec(&observation.content)
@@ -349,8 +350,8 @@ impl DesktopControlAdapter for LocalDesktopAdapter {
 
 /// Called once by the API host. Keep the returned guard alive as long as it serves requests.
 /// Partial configuration is an error; absent configuration leaves desktop authority disabled.
-pub fn register_local_desktop_adapter_from_environment()
--> Result<Option<DesktopAdapterRegistration>, String> {
+pub fn register_local_desktop_adapter_from_environment(
+) -> Result<Option<DesktopAdapterRegistration>, String> {
     let helper = std::env::var("HSM_COMPANY_DESKTOP_HELPER_PATH").ok();
     let company = std::env::var("HSM_COMPANY_DESKTOP_COMPANY_ID").ok();
     let allowed = std::env::var("HSM_COMPANY_DESKTOP_ALLOWED_BUNDLE_IDS").ok();

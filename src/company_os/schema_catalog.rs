@@ -1,17 +1,20 @@
 //! Schema catalog for agents: tables/columns/types, semantic metadata, search, safe SQL, evolution.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use futures_util::TryStreamExt;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
-use sqlx::{Column, PgPool, Postgres, Row, Transaction, postgres::PgPoolOptions};
+use sqlx::{
+    postgres::{PgColumn, PgPoolOptions, PgRow},
+    Column, PgPool, Postgres, Row, Transaction, TypeInfo,
+};
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -961,11 +964,7 @@ async fn safe_sql_query(
         let mut obj = serde_json::Map::new();
         for (i, col) in cols.iter().enumerate() {
             let name = col.name();
-            let val: Option<String> = row.try_get::<String, _>(i).ok();
-            obj.insert(
-                name.to_string(),
-                val.map(Value::String).unwrap_or(Value::Null),
-            );
+            obj.insert(name.to_string(), pg_column_value_to_json(row, i, col));
         }
         out_rows.push(Value::Object(obj));
     }
@@ -989,6 +988,168 @@ async fn safe_sql_query(
             "timeout_secs": QUERY_TIMEOUT_SECS,
         }
     })))
+}
+
+/// Decode one `safe_sql_query` result cell into JSON by its actual Postgres type instead of
+/// assuming everything is text. `row.try_get::<String, _>` only succeeds for text-typed columns;
+/// for any other type it returns a type-mismatch error, which previously was swallowed by `.ok()`
+/// and reported as `null` — indistinguishable from a genuine SQL NULL. Every branch here still
+/// collapses a real SQL NULL (`Ok(None)`) and a decode error (`Err`, e.g. an exotic type this
+/// dispatch doesn't cover) to `Value::Null`, matching the file's existing best-effort style.
+fn pg_column_value_to_json(row: &PgRow, i: usize, col: &PgColumn) -> Value {
+    let type_name = col.type_info().name();
+    if let Some(elem_name) = type_name.strip_suffix("[]") {
+        return pg_array_column_value_to_json(row, i, elem_name);
+    }
+    match type_name {
+        "BOOL" => row
+            .try_get::<Option<bool>, _>(i)
+            .ok()
+            .flatten()
+            .map(Value::Bool),
+        "INT2" => row
+            .try_get::<Option<i16>, _>(i)
+            .ok()
+            .flatten()
+            .map(Value::from),
+        "INT4" => row
+            .try_get::<Option<i32>, _>(i)
+            .ok()
+            .flatten()
+            .map(Value::from),
+        "INT8" => row
+            .try_get::<Option<i64>, _>(i)
+            .ok()
+            .flatten()
+            .map(Value::from),
+        "FLOAT4" => row
+            .try_get::<Option<f32>, _>(i)
+            .ok()
+            .flatten()
+            .map(Value::from),
+        "FLOAT8" => row
+            .try_get::<Option<f64>, _>(i)
+            .ok()
+            .flatten()
+            .map(Value::from),
+        // Kept as a JSON string (not a float) so money/precision amounts survive round-trip
+        // exactly, matching how this crate already serializes BigDecimal elsewhere.
+        "NUMERIC" => row
+            .try_get::<Option<sqlx::types::BigDecimal>, _>(i)
+            .ok()
+            .flatten()
+            .map(|d| Value::String(d.to_string())),
+        "UUID" => row
+            .try_get::<Option<Uuid>, _>(i)
+            .ok()
+            .flatten()
+            .map(|u| Value::String(u.to_string())),
+        "TIMESTAMPTZ" => row
+            .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|d| Value::String(d.to_rfc3339())),
+        "TIMESTAMP" => row
+            .try_get::<Option<chrono::NaiveDateTime>, _>(i)
+            .ok()
+            .flatten()
+            .map(|d| Value::String(d.to_string())),
+        "DATE" => row
+            .try_get::<Option<chrono::NaiveDate>, _>(i)
+            .ok()
+            .flatten()
+            .map(|d| Value::String(d.to_string())),
+        "TIME" => row
+            .try_get::<Option<chrono::NaiveTime>, _>(i)
+            .ok()
+            .flatten()
+            .map(|d| Value::String(d.to_string())),
+        "JSON" | "JSONB" => row.try_get::<Option<Value>, _>(i).ok().flatten(),
+        // TEXT/VARCHAR/BPCHAR/etc, and any type this dispatch doesn't special-case.
+        _ => row
+            .try_get::<Option<String>, _>(i)
+            .ok()
+            .flatten()
+            .map(Value::String),
+    }
+    .unwrap_or(Value::Null)
+}
+
+/// Array counterpart of `pg_column_value_to_json`: `elem_name` is the element type name with the
+/// sqlx-reported `[]` suffix already stripped (e.g. "INT4" for an `INT4[]` column).
+fn pg_array_column_value_to_json(row: &PgRow, i: usize, elem_name: &str) -> Value {
+    match elem_name {
+        "BOOL" => row
+            .try_get::<Option<Vec<bool>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|v| Value::Array(v.into_iter().map(Value::Bool).collect())),
+        "INT2" => row
+            .try_get::<Option<Vec<i16>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|v| Value::Array(v.into_iter().map(Value::from).collect())),
+        "INT4" => row
+            .try_get::<Option<Vec<i32>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|v| Value::Array(v.into_iter().map(Value::from).collect())),
+        "INT8" => row
+            .try_get::<Option<Vec<i64>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|v| Value::Array(v.into_iter().map(Value::from).collect())),
+        "FLOAT4" => row
+            .try_get::<Option<Vec<f32>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|v| Value::Array(v.into_iter().map(Value::from).collect())),
+        "FLOAT8" => row
+            .try_get::<Option<Vec<f64>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|v| Value::Array(v.into_iter().map(Value::from).collect())),
+        "NUMERIC" => row
+            .try_get::<Option<Vec<sqlx::types::BigDecimal>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|v| {
+                Value::Array(
+                    v.into_iter()
+                        .map(|d| Value::String(d.to_string()))
+                        .collect(),
+                )
+            }),
+        "UUID" => row
+            .try_get::<Option<Vec<Uuid>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|v| {
+                Value::Array(
+                    v.into_iter()
+                        .map(|u| Value::String(u.to_string()))
+                        .collect(),
+                )
+            }),
+        "TIMESTAMPTZ" => row
+            .try_get::<Option<Vec<chrono::DateTime<chrono::Utc>>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|v| {
+                Value::Array(
+                    v.into_iter()
+                        .map(|d| Value::String(d.to_rfc3339()))
+                        .collect(),
+                )
+            }),
+        // TEXT[]/VARCHAR[]/etc, and any element type this dispatch doesn't special-case.
+        _ => row
+            .try_get::<Option<Vec<String>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|v| Value::Array(v.into_iter().map(Value::String).collect())),
+    }
+    .unwrap_or(Value::Null)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1407,5 +1568,71 @@ mod safe_sql_read_only_tests {
                 .await
                 .expect("count side effects");
         assert_eq!(side_effects, 0, "refused SQL must leave no side effects");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn safe_sql_query_decodes_non_text_columns_by_type(pool: PgPool) {
+        sqlx::query(
+            r#"CREATE TABLE analytics_typed_probe (
+                 id uuid NOT NULL,
+                 quantity integer NOT NULL,
+                 amount numeric(12,2) NOT NULL,
+                 is_active boolean NOT NULL,
+                 created_at timestamptz NOT NULL,
+                 tags text[] NOT NULL,
+                 meta jsonb NOT NULL
+               )"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("create typed probe table");
+
+        let row_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO analytics_typed_probe (id, quantity, amount, is_active, created_at, tags, meta)
+               VALUES ($1, 7, 12.50, true, '2026-01-02T03:04:05Z', ARRAY['a','b'], '{"k": "v"}'::jsonb)"#,
+        )
+        .bind(row_id)
+        .execute(&pool)
+        .await
+        .expect("insert typed probe row");
+
+        let company_id = seed_company(&pool).await;
+        let (headers, admission) = mutation_auth(&pool, company_id).await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-schema-catalog-typed-decode-test"),
+            Some(pool.clone()),
+        );
+
+        let response = safe_sql_query(
+            State(state),
+            Path(company_id),
+            headers,
+            admission,
+            Json(QueryBody {
+                sql: "SELECT id, quantity, amount, is_active, created_at, tags, meta \
+                      FROM analytics_typed_probe"
+                    .to_string(),
+                source_id: None,
+                limit: None,
+            }),
+        )
+        .await
+        .expect("safe_sql_query should succeed")
+        .0;
+
+        // Before the fix, every field below except a genuinely-text column would come back as
+        // JSON null because row.try_get::<String, _> fails to decode non-text Postgres types.
+        let row = &response["rows"][0];
+        assert_eq!(row["id"], serde_json::json!(row_id.to_string()));
+        assert_eq!(row["quantity"], serde_json::json!(7));
+        assert_eq!(row["amount"], serde_json::json!("12.50"));
+        assert_eq!(row["is_active"], serde_json::json!(true));
+        assert_eq!(
+            row["created_at"],
+            serde_json::json!("2026-01-02T03:04:05+00:00")
+        );
+        assert_eq!(row["tags"], serde_json::json!(["a", "b"]));
+        assert_eq!(row["meta"], serde_json::json!({"k": "v"}));
     }
 }

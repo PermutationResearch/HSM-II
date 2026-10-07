@@ -18,7 +18,6 @@ pub mod agent_chat_completion;
 mod agent_chat_continuation;
 pub mod agent_chat_queue;
 mod agent_chat_skill_routing;
-pub mod agent_definitions;
 pub mod agent_file_leases;
 mod agent_hooks;
 mod agent_oversight;
@@ -31,11 +30,13 @@ mod agents;
 pub mod asupersync_region;
 #[cfg(unix)]
 pub mod attended_session;
+pub mod chat_history;
 mod human_preferences;
 mod run_capability_actions;
 mod run_capability_evidence;
 pub(crate) mod run_capability_grant;
 pub(crate) mod run_untrusted_ingest;
+mod summary_tree;
 #[cfg(feature = "asupersync-runtime")]
 pub use hsm_asupersync_runtime_adapter as asupersync_runtime_adapter;
 pub mod background_jobs;
@@ -94,6 +95,7 @@ pub mod session_kernel;
 mod session_projection;
 pub(crate) mod setup_readiness;
 pub mod skill_library;
+mod surfaces;
 // The single authority for run-status terminality. Every Rust and SQL site that
 // decides whether a status stamps `finished_at` derives from `RunStatus::is_finished`
 // (bead `hsm-run-lifecycle-terminality-authority-u2q.1`).
@@ -124,6 +126,7 @@ mod company_ralph;
 pub mod company_search;
 mod connector_oauth;
 mod connectors;
+pub mod context;
 pub mod context_map_peek;
 mod context_map_promotion;
 mod context_policy;
@@ -200,9 +203,11 @@ pub(crate) mod flywheel_dynamics;
 mod flywheel_outcome_lineage;
 pub(crate) mod flywheel_selector;
 pub mod gateway;
+mod operator_notice;
 mod gepa_service;
 pub mod goal_graph;
 pub(crate) mod integration_executor;
+pub mod workbench_store;
 // GOVERNANCE.md is generated and drift-checked by the test suite; it is not a
 // runtime route or authority dependency.
 pub(crate) mod command_dispatch;
@@ -244,6 +249,7 @@ pub(crate) mod memory_admission;
 pub mod memory_arbitrator;
 pub(crate) mod memory_communities;
 pub(crate) mod memory_engine;
+pub mod memory_consolidation;
 pub mod memory_jsonld;
 pub(crate) mod memory_ppr;
 pub mod memory_retrieval; // pub: used by src/bin/hsm_memory_embed_backfill.rs
@@ -326,6 +332,7 @@ pub mod runtime_policy_apply;
 mod runtime_policy_deltas;
 mod scenario_lab;
 pub mod schema_catalog;
+mod script_run;
 pub mod searxng;
 pub mod self_improvement;
 mod sentinel;
@@ -357,6 +364,7 @@ mod trace_skill_promotion;
 pub mod trace_store;
 mod trace_stream;
 mod traces;
+mod trigger_check;
 mod trigger_delivery;
 pub mod ttsr;
 mod ttsr_runtime;

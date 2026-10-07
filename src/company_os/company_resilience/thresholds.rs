@@ -5,8 +5,8 @@
 //! analytical side-change evidence.
 
 use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
-use sqlx::{FromRow, Postgres, Transaction, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, FromRow, Postgres, Transaction};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
@@ -548,7 +548,7 @@ pub(crate) async fn append_observation(
               metric,boundary_semantics,observed_value,boundary_value,crossing,
               affected_transition,failure_behavior,source,evidence_as_of,actor,
               idempotency_key,request_payload
-           ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$13,$15,$16)"#,
+           ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)"#,
     )
     .bind(company_id)
     .bind(snapshot_id)
@@ -562,8 +562,9 @@ pub(crate) async fn append_observation(
     .bind(crossing)
     .bind(&threshold.affected_transition)
     .bind(&threshold.failure_behavior)
-    .bind(threshold.producer)
+    .bind(&threshold.source)
     .bind(threshold.evidence_as_of)
+    .bind(threshold.producer)
     .bind(idempotency_key)
     .bind(SqlxJson(request_payload))
     .execute(&mut **tx)
@@ -573,7 +574,7 @@ pub(crate) async fn append_observation(
 
 pub(crate) fn registry(
     thresholds: &[ActiveThreshold],
-    latest_crossing: impl Fn(&str, &str) -> Option<Value>,
+    latest_crossing: impl Fn(&str, &str, &str) -> Option<Value>,
 ) -> Value {
     let entries: Vec<Value> = thresholds
         .iter()
@@ -597,7 +598,7 @@ pub(crate) fn registry(
                 "evidenceAsOf":threshold.evidence_as_of,
                 "scope":threshold.scope,
                 "crossingProducer":threshold.producer,
-                "lastCrossing":latest_crossing(&threshold.key,&threshold.version)
+                "lastCrossing":latest_crossing(&threshold.owner,&threshold.key,&threshold.version)
             })
         })
         .collect();
@@ -693,20 +694,16 @@ mod tests {
         assert_eq!(registry["ownsThresholds"], false);
         assert_eq!(registry["entries"][0]["boundary"]["value"], 1.0);
         assert_eq!(registry["entries"][0]["lastCrossing"]["crossing"], "exited");
-        assert!(
-            registry["coverage"]["configuredWithoutCurrentMeasurement"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|family| family == "quality")
-        );
-        assert!(
-            registry["coverage"]["unconfiguredFamilies"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|family| family == "risk")
-        );
+        assert!(registry["coverage"]["configuredWithoutCurrentMeasurement"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|family| family == "quality"));
+        assert!(registry["coverage"]["unconfiguredFamilies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|family| family == "risk"));
     }
 
     #[test]

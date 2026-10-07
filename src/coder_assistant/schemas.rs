@@ -299,7 +299,7 @@ impl ToolRegistry {
         // Read tool
         self.register(ToolSchema {
             name: "read".to_string(),
-            description: "Read file contents. Supports text files and images.".to_string(),
+            description: "Read file contents. Supports UTF-8 text files only.".to_string(),
             parameters: ObjectSchema {
                 schema_type: "object".to_string(),
                 properties: {

@@ -1,10 +1,11 @@
-import { CompanyOsMcpClient, resolveConfig } from "./client.js";
+import { CompanyOsMcpClient, resolveConfig, type ClientReauthorizer } from "./client.js";
 import { loadCompanyOsAuthFiles } from "./auth-files.js";
 import {
   CompanyOsCliAuth,
   LoopbackBrowserAuthorization,
   PrivateFileCredentialStore,
   SystemKeychainCredentialStore,
+  type CliAccessOptions,
   type CliLoginInput,
 } from "./cli-auth.js";
 
@@ -13,10 +14,28 @@ export interface CliAuthService {
   loginDevice(input?: CliLoginInput): Promise<Record<string, unknown>>;
   status(): Promise<Record<string, unknown>>;
   logout(): Promise<Record<string, unknown>>;
-  access(options?: {
-    requireRemote?: boolean;
-    localHost?: () => { apiBase: string; bearerToken: string };
-  }): Promise<{ accessToken: string; apiBase: string; companyId: string; principal: string; scopes?: string[] }>;
+  access(options?: CliAccessOptions): Promise<{ accessToken: string; apiBase: string; companyId: string; principal: string; scopes?: string[] }>;
+}
+
+/**
+ * Reauthorize a client bound to one CLI session after the host rejects its
+ * access token: the shared store yields the token another process already
+ * refreshed, or one refresh happens under the store lock. The session's
+ * company and principal must not change underneath the client.
+ */
+export function cliSessionReauthorizer(
+  authService: CliAuthService,
+  bound: { companyId: string; principal: string },
+  options: Omit<CliAccessOptions, "rejectedAccessToken"> = {},
+  bearerFor: (accessToken: string) => string = (accessToken) => accessToken,
+): ClientReauthorizer {
+  return async (rejected) => {
+    const next = await authService.access({ ...options, rejectedAccessToken: rejected.principalToken });
+    if (next.companyId !== bound.companyId || next.principal !== bound.principal) {
+      throw new Error("The Company OS CLI session changed while this command was running; run it again.");
+    }
+    return { bearerToken: bearerFor(next.accessToken), principalToken: next.accessToken };
+  };
 }
 
 export function defaultCliAuth(openBrowser = true): CliAuthService {
@@ -70,7 +89,7 @@ export async function resolveCliClient(
   }
   try {
     const access = await authService.access();
-    return new CompanyOsMcpClient({
+    const client = new CompanyOsMcpClient({
       apiBase: access.apiBase,
       bearerToken: access.accessToken,
       principalToken: access.accessToken,
@@ -78,6 +97,8 @@ export async function resolveCliClient(
       defaultCompanyId: access.companyId,
       actor: access.principal,
     });
+    client.reauthorize = cliSessionReauthorizer(authService, access);
+    return client;
   } catch (error) {
     if (!(error instanceof Error) || error.message !== "Not logged in. Run `companyos login` first.") {
       throw error;

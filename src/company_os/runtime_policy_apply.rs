@@ -108,6 +108,23 @@ impl Default for SubagentCapabilityPolicy {
     }
 }
 
+/// A present-but-wrong-typed integer field is a malformed-policy admission
+/// error, not a silent fall-back to the field's default; only an absent key
+/// takes the default. This keeps every optional integer field in
+/// `subagent_capability_from_policy` as fail-closed as the mandatory ones.
+fn optional_i64_field(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<i64>, String> {
+    match object.get(key) {
+        None => Ok(None),
+        Some(value) => value
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| format!("subagent RuntimePolicy {key} must be an integer")),
+    }
+}
+
 /// Parse the only RuntimePolicy section allowed to widen a run's subagent
 /// ceiling. Missing policy stays disabled; malformed policy is an admission
 /// error instead of silently falling back to ambient process configuration.
@@ -137,21 +154,15 @@ pub(crate) fn subagent_capability_from_policy(
             );
         }
     };
-    let max_depth = object.get("max_depth").and_then(Value::as_i64).unwrap_or(1);
+    let max_depth = optional_i64_field(object, "max_depth")?.unwrap_or(1);
     if !(1..=8).contains(&max_depth) {
         return Err("subagent RuntimePolicy max_depth must be between 1 and 8".to_owned());
     }
-    let max_tree_spawns = object
-        .get("max_tree_spawns")
-        .and_then(Value::as_i64)
-        .unwrap_or(1);
+    let max_tree_spawns = optional_i64_field(object, "max_tree_spawns")?.unwrap_or(1);
     if !(1..=64).contains(&max_tree_spawns) {
         return Err("subagent RuntimePolicy max_tree_spawns must be between 1 and 64".to_owned());
     }
-    let budget_monthly_cents = object
-        .get("budget_monthly_cents")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+    let budget_monthly_cents = optional_i64_field(object, "budget_monthly_cents")?.unwrap_or(0);
     if enabled && !(1..=100_000_000).contains(&budget_monthly_cents) {
         return Err(
             "enabled subagent RuntimePolicy budget_monthly_cents must be between 1 and 100000000"
@@ -368,10 +379,13 @@ mod tests {
             "prompt_program": {"schema": "wrong", "layers": []}
         });
 
-        assert!(
-            apply_runtime_policy_prompt_to_constitution(Some(&policy), "agent_chat", "CORE", 4096,)
-                .is_err()
-        );
+        assert!(apply_runtime_policy_prompt_to_constitution(
+            Some(&policy),
+            "agent_chat",
+            "CORE",
+            4096,
+        )
+        .is_err());
     }
 
     #[test]

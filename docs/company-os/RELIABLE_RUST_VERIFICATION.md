@@ -47,3 +47,14 @@ session. Do not run it merely because disk is low or a build failed. First
 measure the exact target, attribute disk use, and request approval for the
 specific cleanup when it is genuinely required. Never present cleanup as a
 successful build or test.
+
+The Console's **Build & disk** page (`/workspace/rust-space`) reports the
+current workspace target directory, Cargo registry and Git caches, and
+installed Rust toolchains. Its size scans skip symlinks and nested filesystems,
+count allocated bytes where available, and stop after a fixed entry limit.
+Only a complete scan of this workspace's own `target/` can offer the
+`CARGO_TARGET_DIR=./target cargo clean --manifest-path Cargo.toml` command. The
+page checks for active Cargo/Rust compiler processes before showing it; recheck
+before running because another build can start in the meantime. The page
+doesn't remove files or clear Cargo/Rustup caches. Those caches may be needed
+for offline builds.

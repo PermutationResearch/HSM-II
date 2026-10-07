@@ -1,18 +1,18 @@
 //! Durable intent/outcome journal for non-atomic `br` claim/close operations.
 //!
 //! The executor lives outside Postgres, so an operation is never retried from
-//! an ambiguous `prepared` state. It must be observed and settled as `applied`
-//! or `reconciliation_required`.
+//! an ambiguous `prepared` state. It must be observed and settled as `applied`,
+//! `refused`, or `reconciliation_required`.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -21,8 +21,8 @@ use super::bead_correlation::close_readiness_tx;
 use super::{
     no_db,
     work_package_governance::{
-        AuthenticatedCompanyAgent, require_company_agent_principal_tx,
-        resolve_principal_read_only_tx,
+        require_company_agent_principal_tx, resolve_principal_read_only_tx,
+        AuthenticatedCompanyAgent,
     },
 };
 use crate::console::ConsoleState;
@@ -420,9 +420,9 @@ pub async fn begin_execution(
     let Some(attempt_id) = attempt_id else {
         tx.commit()
             .await
-            .map_err(|error| format!("authority refusal receipt commit failed: {error}"))?;
+            .map_err(|error| format!("commit executor refusal transaction failed: {error}"))?;
         return Err(
-            "randomized canary claim authority recheck failed and exploration was auto-disabled"
+            "randomized canary claim execution was refused because an exploration kill control is active"
                 .into(),
         );
     };
@@ -904,7 +904,7 @@ async fn require_operator(
             "company",
             company_id.to_string(),
             refusal.0,
-            &refusal.1.0,
+            &refusal.1 .0,
         )
         .await;
         return Err(refusal);
@@ -1444,15 +1444,13 @@ mod tests {
         .await
         .unwrap();
         assert_eq!((attempts, results), (1, 1));
-        assert!(
-            sqlx::query(
-                "UPDATE company_bead_outbox_attempts SET executor_version='v2' WHERE id=$1"
-            )
-            .bind(attempt.id)
-            .execute(&pool)
-            .await
-            .is_err()
-        );
+        assert!(sqlx::query(
+            "UPDATE company_bead_outbox_attempts SET executor_version='v2' WHERE id=$1"
+        )
+        .bind(attempt.id)
+        .execute(&pool)
+        .await
+        .is_err());
         assert!(
             sqlx::query("DELETE FROM company_bead_outbox_attempt_results WHERE attempt_id=$1")
                 .bind(attempt.id)
@@ -1594,7 +1592,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(legacy_claim.0, StatusCode::CONFLICT);
         assert_eq!(
-            legacy_claim.1.0["error"],
+            legacy_claim.1 .0["error"],
             "claim preparation requires the governed /flywheel/claim-offers endpoint"
         );
 
@@ -1646,7 +1644,7 @@ mod tests {
     #[sqlx::test(migrations = "./migrations")]
     async fn a_model_backed_admin_cannot_query_operator_endpoints(pool: PgPool) {
         use crate::company_os::work_package_governance::{
-            PRINCIPAL_TOKEN_HEADER, hash_principal_token,
+            hash_principal_token, PRINCIPAL_TOKEN_HEADER,
         };
 
         let (company_id, _task_id) = seed(&pool, "bead-outbox-model-admin-query").await;
@@ -1694,7 +1692,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(refused.0, StatusCode::FORBIDDEN);
         assert_eq!(
-            refused.1.0["error"],
+            refused.1 .0["error"],
             "active owner/admin principal required"
         );
         let reason: String = sqlx::query_scalar(
@@ -1893,12 +1891,12 @@ mod tests {
         .unwrap_err();
         assert_eq!(rebind.0, StatusCode::CONFLICT);
         assert!(
-            rebind.1.0["error"]
+            rebind.1 .0["error"]
                 .as_str()
                 .unwrap_or_default()
                 .contains("bound to another executor identity"),
             "unexpected refusal: {:?}",
-            rebind.1.0
+            rebind.1 .0
         );
         let identities: Vec<String> = sqlx::query_scalar(
             "SELECT executor_identity FROM company_bead_outbox_attempts WHERE operation_id=$1",

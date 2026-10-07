@@ -17,14 +17,14 @@
 //!   data_delete    | budget_commit | role_change | workflow_transition
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 use webauthn_rs::prelude::PublicKeyCredential;
@@ -96,7 +96,6 @@ pub struct OverrideEventRow {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)]
 pub struct ShouldPauseBody {
     pub company_id: Uuid,
     pub user_ref: String,
@@ -104,11 +103,14 @@ pub struct ShouldPauseBody {
     /// Risk score 0.0–1.0 assigned by the calling agent.
     #[serde(default)]
     pub risk_score: f64,
-    /// Optional context for logging / transparency (passed through to override events).
+    /// Context for the decision. Load-bearing: `should_pause` and
+    /// `record_override` both pass this into `decision_shape`, which derives
+    /// resource/scope/value_band/policy_version and `shape_bound` — the first
+    /// gate `decide` checks. It is also passed through to override events for
+    /// logging / transparency.
     #[serde(default)]
     pub context: Value,
 }
-// context field intentionally kept for forward-compatibility with override recording
 
 #[derive(Debug, Serialize)]
 pub struct ShouldPauseResponse {
@@ -862,7 +864,7 @@ async fn update_preference(
     )
     .bind(id)
     .bind(body.mode)
-    .bind(body.risk_threshold)
+    .bind(body.risk_threshold.map(|v| v.clamp(0.0, 1.0)))
     .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?
@@ -1581,13 +1583,13 @@ mod override_signature_tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{HeaderValue, Method, Request, StatusCode as Code};
-    use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+    use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
     use ed25519_dalek::{Signer, SigningKey};
     use tower::ServiceExt;
 
     use super::super::event_signatures::{
-        DOMAIN_HITL_OVERRIDE, SignedEnvelope, payload_digest, register_signing_key,
-        signing_payload, verify_signed_event,
+        payload_digest, register_signing_key, signing_payload, verify_signed_event, SignedEnvelope,
+        DOMAIN_HITL_OVERRIDE,
     };
 
     struct Fixture {
@@ -1980,7 +1982,7 @@ mod posture_floor_tests {
     //! Risk-posture floors over HITL (bead hsm-doctrine-risk-posture-dial-qava).
 
     use super::*;
-    use axum::body::{Body, to_bytes};
+    use axum::body::{to_bytes, Body};
     use axum::http::{Method, Request};
     use tower::ServiceExt;
 

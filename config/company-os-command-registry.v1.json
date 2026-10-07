@@ -3865,6 +3865,40 @@
           "stdio": "streaming"
         },
         {
+          "id": "company_os.provider.tui",
+          "version": "1.0.0",
+          "argv": [
+            "--provider"
+          ],
+          "inputs": [
+            "OMP terminal protocol, selected model, signed run-capability grant, and current terminal"
+          ],
+          "outputs": [
+            "interactive governed OMP terminal session and exit status"
+          ],
+          "side_effects": [
+            "process",
+            "network",
+            "external-system"
+          ],
+          "authority": "external-side-effect",
+          "approval_class": "none",
+          "timeout": {
+            "mode": "fixed",
+            "seconds": 3600
+          },
+          "retry_policy": {
+            "strategy": "none",
+            "max_attempts": 1
+          },
+          "idempotency": {
+            "mode": "keyed",
+            "key_source": "admitted provider run id and a SHA-256 digest of the broker argv, every COMPANY_OS_BROKER_* input including the signed grant and its signature, the selected local login stores, and the effective run-capability verifying key material"
+          },
+          "receipt_schema": "hsm.company_os.command_execution_receipt.v1",
+          "stdio": "interactive"
+        },
+        {
           "id": "company_os.provider.mcp",
           "version": "1.0.0",
           "argv": [

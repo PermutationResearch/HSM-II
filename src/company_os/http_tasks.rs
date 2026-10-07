@@ -1,20 +1,20 @@
 //! Task CRUD, queue, checkout, spawn, and handoff HTTP handlers.
 
 use axum::{
-    Json, Router,
     body::Body,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{header, HeaderMap, StatusCode},
     response::Response,
     routing::{delete, get, patch, post},
+    Json, Router,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use sqlx::types::Json as SqlxJson;
 #[cfg(test)]
 use sqlx::PgPool;
-use sqlx::types::Json as SqlxJson;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
@@ -24,24 +24,24 @@ use crate::tools::security::validate_outbound_url;
 use super::adoption_packets::{ContextPacket, EvidencePacket, PacketPersistenceError};
 use super::agents;
 use super::flat_intake::{
-    TaskEnvelopeInput, append_flat_bead_capability_refs, flat_intake_artifacts,
+    append_flat_bead_capability_refs, flat_intake_artifacts, TaskEnvelopeInput,
 };
 use super::http_api::{emit_task_event, enforce_runtime_budget_stop};
 use super::http_goals::compute_goal_ancestry_tx;
 use super::http_governance::normalize_decision;
 use super::no_db;
-use super::reputation_v1::{ReputationSubject, query, record_event};
+use super::reputation_v1::{query, record_event, ReputationSubject};
 use super::separate_verifier;
 use super::work_package_governance::{
-    PRINCIPAL_TOKEN_HEADER, delegation_enforced_tx, governance_context_tx, hash_principal_token,
-    redact_secret_text, redact_text, redact_value, require_company_agent_principal_tx,
-    resolve_principal_tx, with_governance,
+    delegation_enforced_tx, governance_context_tx, hash_principal_token, redact_secret_text,
+    redact_text, redact_value, require_company_agent_principal_tx, resolve_principal_tx,
+    with_governance, PRINCIPAL_TOKEN_HEADER,
 };
 
 mod terminal_break_glass;
+use terminal_break_glass::post_task_terminal_break_glass;
 #[cfg(test)]
 use terminal_break_glass::TerminalBreakGlassBody;
-use terminal_break_glass::post_task_terminal_break_glass;
 
 const TASK_MUTATION_SCOPE: &str = "company_os:tasks";
 const TASK_ASSIGNMENT_SCOPE: &str = "company_os:assignments";
@@ -2444,7 +2444,7 @@ async fn create_task_inner(
                     "company",
                     company_id.to_string(),
                     refusal.0,
-                    &refusal.1.0,
+                    &refusal.1 .0,
                 )
                 .await;
             }
@@ -2533,6 +2533,8 @@ pub(crate) async fn create_task_tx(
     }
     // "a task assignment, not an identity assertion" is exactly why this check belongs
     // here: being allowed to create a task says nothing about who may be put on it.
+    // `checked_out_by` lands the work on its holder just as `owner_persona` does, so
+    // both are bounded by the same subtree.
     enforce_assignment_within_subtree_tx(
         tx,
         company_id,
@@ -2821,6 +2823,10 @@ async fn patch_task_sla(
     };
     let sla_policy = body.sla_policy.as_deref().map(redact_text);
     let status_reason = body.status_reason.as_deref().map(redact_text);
+    // Match the bound create_task_tx applies at insert time (line ~2589) so this
+    // endpoint cannot push the row into a priority state creation could never
+    // produce.
+    let priority_val = body.priority.map(|p| p.clamp(-1000, 1000));
     let mut tx = pool.begin().await.map_err(task_db_err)?;
     let company_id = task_company_id_tx(&mut tx, task_id).await?;
     let (actor, governance) =
@@ -2841,7 +2847,7 @@ async fn patch_task_sla(
     .bind(sla_policy.as_ref())
     .bind(body.escalate_after)
     .bind(status_reason.as_ref())
-    .bind(body.priority)
+    .bind(priority_val)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
@@ -2857,7 +2863,7 @@ async fn patch_task_sla(
             Json(json!({ "error": "task not found" })),
         ));
     };
-    task_mutation_receipt_tx(&mut tx, company_id, &actor, "task_sla_updated", "task", &task_id.to_string(), json!({"due_at":body.due_at,"sla_policy":sla_policy,"escalate_after":body.escalate_after,"status_reason":status_reason,"priority":body.priority}), &governance).await?;
+    task_mutation_receipt_tx(&mut tx, company_id, &actor, "task_sla_updated", "task", &task_id.to_string(), json!({"due_at":body.due_at,"sla_policy":sla_policy,"escalate_after":body.escalate_after,"status_reason":status_reason,"priority":priority_val}), &governance).await?;
     tx.commit().await.map_err(task_db_err)?;
     Ok(Json(redact_value(&json!({ "task": task }))))
 }
@@ -3416,7 +3422,7 @@ async fn post_task_decision(
     .await
     .map_err(task_db_err)?;
     let recovery_parent = task_identity.0.filter(|_| {
-        task_identity.1.0.as_array().is_some_and(|refs| {
+        task_identity.1 .0.as_array().is_some_and(|refs| {
             refs.iter().any(|reference| {
                 reference.get("kind").and_then(Value::as_str) == Some("replanner")
                     && reference.get("ref").and_then(Value::as_str)
@@ -5428,6 +5434,37 @@ fn approval_action_secret() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// RFC 2104 HMAC-SHA256 built directly on the `sha2` crate already used in
+/// this module (the workspace has no separate `hmac` dependency to pull in).
+/// A plain `SHA256(secret || message)` prefix construction is the classic
+/// Merkle-Damgard length-extension anti-pattern for a keyed MAC; HMAC's
+/// inner/outer padding avoids that weakness even though nothing here
+/// currently extends a captured digest.
+fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
+    const BLOCK_SIZE: usize = 64; // SHA-256 block size in bytes
+    let mut key_block = [0u8; BLOCK_SIZE];
+    if key.len() > BLOCK_SIZE {
+        let hashed = Sha256::digest(key);
+        key_block[..hashed.len()].copy_from_slice(&hashed);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; BLOCK_SIZE];
+    let mut opad = [0x5cu8; BLOCK_SIZE];
+    for i in 0..BLOCK_SIZE {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message);
+    let inner_digest = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_digest);
+    format!("{:x}", outer.finalize())
+}
+
 fn sign_handoff_action(
     secret: &str,
     payload: &HandoffActionTokenPayload,
@@ -5435,13 +5472,8 @@ fn sign_handoff_action(
 ) -> Result<String, String> {
     let payload_json =
         serde_json::to_string(payload).map_err(|e| format!("serialize payload: {e}"))?;
-    let mut hasher = Sha256::new();
-    hasher.update(secret.as_bytes());
-    hasher.update(b"|");
-    hasher.update(payload_json.as_bytes());
-    hasher.update(b"|");
-    hasher.update(decision.as_bytes());
-    Ok(format!("{:x}", hasher.finalize()))
+    let message = format!("{payload_json}|{decision}");
+    Ok(hmac_sha256_hex(secret.as_bytes(), message.as_bytes()))
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {

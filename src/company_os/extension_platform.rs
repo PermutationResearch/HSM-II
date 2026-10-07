@@ -7,15 +7,15 @@
 //! a credential, object-store key, or native library path.
 
 use axum::{
-    Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use hsm_api_contract::extension::ExtensionManifest;
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::{
@@ -294,8 +294,13 @@ fn redact_key(key: &str) -> bool {
             | "password"
             | "private_key"
             | "privatekey"
+            | "secret"
             | "secret_value"
             | "secretvalue"
+            | "client_secret"
+            | "clientsecret"
+            | "api_key"
+            | "apikey"
             | "fil_one_key"
             | "filonekey"
             | "fil_one_bucket"
@@ -387,8 +392,36 @@ pub(crate) fn dependency_version_satisfies(candidate: &str, constraint: Option<&
         return candidate == prefix || candidate.starts_with(&format!("{prefix}."));
     }
     if let Some(prefix) = exact.strip_prefix('^') {
-        let major = prefix.split('.').next().unwrap_or(prefix);
-        return candidate == prefix || candidate.starts_with(&format!("{major}."));
+        let parse = |version: &str, allow_partial: bool| -> Option<(u64, u64, u64, usize)> {
+            let parts: Vec<_> = version.split('.').collect();
+            if parts.is_empty() || parts.len() > 3 || (!allow_partial && parts.len() != 3) {
+                return None;
+            }
+            let mut numbers = [0_u64; 3];
+            for (index, part) in parts.iter().enumerate() {
+                numbers[index] = part.parse().ok()?;
+            }
+            Some((numbers[0], numbers[1], numbers[2], parts.len()))
+        };
+        let Some((major, minor, patch, precision)) = parse(prefix, true) else {
+            return false;
+        };
+        let Some((candidate_major, candidate_minor, candidate_patch, _)) = parse(candidate, false)
+        else {
+            return false;
+        };
+        let candidate = (candidate_major, candidate_minor, candidate_patch);
+        let lower = (major, minor, patch);
+        let upper = if major > 0 {
+            (major.saturating_add(1), 0, 0)
+        } else if precision == 1 {
+            (1, 0, 0)
+        } else if minor > 0 || precision == 2 {
+            (0, minor.saturating_add(1), 0)
+        } else {
+            (0, 0, patch.saturating_add(1))
+        };
+        return candidate >= lower && candidate < upper;
     }
     candidate == exact
 }
@@ -1387,7 +1420,7 @@ fn omp_health() -> Value {
     let configured = root.is_some() || std::env::var_os("HSM_OMP_ENABLED").is_some();
     let enabled = env_flag("HSM_OMP_ENABLED").unwrap_or(configured);
     json!({
-        "ok": true,
+        "ok": enabled && (root_present || configured),
         "configured": configured,
         "enabled": enabled,
         "status": if !enabled { "disabled" } else if root_present { "ready" } else if configured { "configured" } else { "not_configured" },

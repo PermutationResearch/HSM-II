@@ -5,14 +5,14 @@
 //! recommendations, and the task beads created or updated by the run.
 
 use axum::{
-    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use chrono::Utc;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{Acquire, Postgres, Transaction};
 use uuid::Uuid;
@@ -1003,7 +1003,16 @@ async fn build_data_used(
                 snapshot
             }
             Err(err) => {
-                let _ = sp.rollback().await;
+                // The read failure is best-effort and recorded below, but a
+                // failed ROLLBACK TO SAVEPOINT leaves `tx` aborted; surface
+                // that distinctly instead of letting it resurface later as an
+                // unrelated Postgres error on the outer transaction.
+                sp.rollback().await.map_err(|rollback_err| {
+                    db_err(
+                        "scenario_lab.build_data_used.snapshot_rollback",
+                        rollback_err,
+                    )
+                })?;
                 json!({
                     "kind": "canonical_business_data_unavailable",
                     "source": "company_intelligence_data_layer",
@@ -1708,7 +1717,7 @@ mod governance_adoption_tests {
                 .await
                 .expect("scenario run created")
                 .1
-                .0;
+                 .0;
 
         assert!(!response.to_string().contains(secret));
         let persisted: Value = sqlx::query_scalar::<_, SqlxJson<Value>>(

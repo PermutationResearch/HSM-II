@@ -26,13 +26,13 @@ Runs **Claude Code** (`claude -p --output-format stream-json`) and maps lines to
 | Surface | What you see in stream-json |
 |--------|------------------------------|
 | **Native Hermes** (`hsm_console` execute-worker) | `tool_use` names like `list_directory`, `bash`, `company_list_tasks` |
-| **This harness + MCP** (`HSM_EXECUTOR_URL` set) | MCP tools **`execute`**, **`resume`**, plus Claude builtins (`Read`, `Bash`, …) |
+| **This harness + MCP** (`HSM_EXECUTOR_URL` set) | MCP tool **`execute`**; host-owned routes handle any continuation |
 
 `execute` runs sandboxed TypeScript that uses **`tools.call(name, params)`** against the executor registry — the same kind of calls the Rust agent loop uses. Finishing a turn without native tool names in the stream is normal: **`execute` is the umbrella tool**; Company Console treats **`execute`** as high-value evidence (`HIGH_VALUE_WORKER_TOOLS` in `web/company-console/app/lib/agent-chat-server.ts`).
 
 ## Env
 
-- `HSM_EXECUTOR_URL` — optional; when set, MCP config wires **execute/resume** (see `executor/src/mcp-server.ts`).
+- `HSM_EXECUTOR_URL` — optional; when set, MCP config wires **execute** (see `executor/src/mcp-server.ts`).
 - `HSM_CLAUDE_HARNESS_SESSION_DIR` — persisted session JSON for resume/debug (default `.hsmii/claude-harness-sessions`).
 
 The compatibility `POST /v1/chat/completions` endpoint is also fail-closed:

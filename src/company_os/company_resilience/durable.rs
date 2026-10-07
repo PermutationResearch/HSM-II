@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -34,11 +34,18 @@ struct EpisodeHeadRow {
     latest_event_at: Option<DateTime<Utc>>,
 }
 
+#[derive(Debug, FromRow)]
+struct ExplicitEpisodeStateRow {
+    has_confirmed_collapse: bool,
+    has_confirmed_recovery: bool,
+}
+
 #[derive(Debug)]
 pub(super) struct DurableResilienceObservation {
     definitions: OperatingDefinitionsRow,
     episodes: Vec<EpisodeRow>,
     episode_head: EpisodeHeadRow,
+    explicit_state: ExplicitEpisodeStateRow,
 }
 
 pub(super) async fn load(
@@ -81,26 +88,36 @@ pub(super) async fn load(
     .bind(company_id)
     .fetch_one(&mut **tx)
     .await?;
+    // `episodes` above is capped (LIMIT 100 by updated_at) for the general
+    // history feed; explicit collapse/recovery state must not depend on that
+    // window, or an old confirmed collapse can fall out of view once enough
+    // newer episodes (e.g. detector-opened overshoot rows) accumulate. This
+    // dedicated, unbounded lookup is the source of truth for `explicit_state`.
+    let explicit_state = sqlx::query_as(
+        r#"SELECT
+                  EXISTS(SELECT 1 FROM company_resilience_episodes
+                          WHERE company_id=$1 AND kind='collapse' AND status='confirmed')
+                    AS has_confirmed_collapse,
+                  EXISTS(SELECT 1 FROM company_resilience_episodes
+                          WHERE company_id=$1 AND kind='recovery' AND status='confirmed')
+                    AS has_confirmed_recovery"#,
+    )
+    .bind(company_id)
+    .fetch_one(&mut **tx)
+    .await?;
     Ok(DurableResilienceObservation {
         definitions,
         episodes,
         episode_head,
+        explicit_state,
     })
 }
 
 pub(super) fn explicit_state(observation: &DurableResilienceObservation) -> Option<&'static str> {
-    if observation
-        .episodes
-        .iter()
-        .any(|episode| episode.kind == "collapse" && episode.status == "confirmed")
-    {
+    if observation.explicit_state.has_confirmed_collapse {
         return Some("collapsed");
     }
-    if observation
-        .episodes
-        .iter()
-        .any(|episode| episode.kind == "recovery" && episode.status == "confirmed")
-    {
+    if observation.explicit_state.has_confirmed_recovery {
         return Some("recovering");
     }
     None
@@ -215,13 +232,17 @@ pub(super) fn test_observation(
             maximum_aggregate_version: explicit_episode.map(|_| 2),
             latest_event_at: explicit_episode.map(|_| now),
         },
+        explicit_state: ExplicitEpisodeStateRow {
+            has_confirmed_collapse: matches!(explicit_episode, Some(("collapse", "confirmed"))),
+            has_confirmed_recovery: matches!(explicit_episode, Some(("recovery", "confirmed"))),
+        },
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::{PgPool, types::Json as SqlxJson};
+    use sqlx::{types::Json as SqlxJson, PgPool};
 
     #[sqlx::test(migrations = "./migrations")]
     async fn operating_definitions_survive_configuration_replay_without_drift(pool: PgPool) {

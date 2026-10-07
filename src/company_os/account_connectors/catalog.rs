@@ -1,7 +1,7 @@
 //! First-party account identities and the reviewed, read-only provider tools.
 //! OAuth, discovery, and execution use these same descriptors.
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 #[derive(Clone, Copy)]
 pub(crate) struct AccountConnector {
@@ -553,10 +553,9 @@ mod tests {
             json!({"key":"github","status":"available"}),
             json!({"key":"google_drive","status":"disabled","scope":"company"}),
         ]);
-        assert!(
-            rows.iter()
-                .any(|row| row["key"] == "microsoft_365_mail" && row["label"] == "Outlook")
-        );
+        assert!(rows
+            .iter()
+            .any(|row| row["key"] == "microsoft_365_mail" && row["label"] == "Outlook"));
         assert!(!rows.iter().any(|row| row["key"] == "google_drive"));
         assert_eq!(rows.iter().filter(|row| row["key"] == "github").count(), 1);
     }
@@ -587,17 +586,13 @@ mod tests {
         for spec in CONNECTORS {
             for tool in tools(*spec) {
                 let public = descriptor(*spec, &tool, &accounts);
-                assert!(
-                    public["schema"]["properties"]["account_id"]
-                        .get("oneOf")
-                        .is_none()
-                );
-                assert!(
-                    public["schema"]["required"]
-                        .as_array()
-                        .unwrap()
-                        .contains(&json!("account_id"))
-                );
+                assert!(public["schema"]["properties"]["account_id"]
+                    .get("oneOf")
+                    .is_none());
+                assert!(public["schema"]["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("account_id")));
                 assert_eq!(public["meta"]["method"], "GET");
                 assert_eq!(public["meta"]["required_scopes"], json!(spec.scopes));
                 assert!(!public.to_string().contains("access_token"));

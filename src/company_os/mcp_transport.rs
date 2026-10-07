@@ -49,9 +49,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use hsm_agent_tools::mcp_config::{McpBuilder, McpServer, McpServerSet, McpTransport};
 use hsm_agent_tools::mcp_protocol::{
-    MCP_MAX_RESULT_BYTES, McpClientSession, McpPromptGetResult, McpPromptsPage,
-    McpResourceReadResult, McpResourcesPage, McpToolCallResult, McpToolsPage,
-    deferred_entries_for_page,
+    deferred_entries_for_page, McpClientSession, McpPromptGetResult, McpPromptsPage,
+    McpResourceReadResult, McpResourcesPage, McpToolCallResult, McpToolsPage, MCP_MAX_RESULT_BYTES,
 };
 use hsm_agent_tools::tool_search::DeferredToolEntry;
 use serde_json::{Map, Value};
@@ -212,7 +211,8 @@ async fn stdio_write_line(stdin: &mut ChildStdin, message: &Value) -> Result<(),
 /// bound rather than buffering an unbounded server reply.
 async fn stdio_read_line(reader: &mut BufReader<ChildStdout>) -> Result<Value, String> {
     let mut line = Vec::new();
-    let mut bounded = AsyncReadExt::take(&mut *reader, (MCP_MAX_RESULT_BYTES + 1) as u64);
+    // Allow room for the maximum content plus CRLF (two delimiter bytes).
+    let mut bounded = AsyncReadExt::take(&mut *reader, (MCP_MAX_RESULT_BYTES + 2) as u64);
     let read = bounded
         .read_until(b'\n', &mut line)
         .await
@@ -220,7 +220,15 @@ async fn stdio_read_line(reader: &mut BufReader<ChildStdout>) -> Result<Value, S
     if read == 0 {
         return Err("the MCP server closed its stdout".to_owned());
     }
-    if line.len() > MCP_MAX_RESULT_BYTES {
+    // `line` includes the `\n` delimiter `read_until` stopped on (when the
+    // server closed the stream mid-line instead, there is none to strip), so
+    // compare the content length, not the line length, against the bound —
+    // otherwise a line whose content is exactly MCP_MAX_RESULT_BYTES is
+    // rejected one byte short of the documented cap.
+    let content = line.strip_suffix(b"\n").unwrap_or(&line);
+    let content = content.strip_suffix(b"\r").unwrap_or(content);
+    let content_len = content.len();
+    if content_len > MCP_MAX_RESULT_BYTES {
         return Err(format!(
             "MCP server line exceeds the {MCP_MAX_RESULT_BYTES}-byte bound"
         ));
@@ -1056,7 +1064,7 @@ mod tests {
     use super::*;
     use axum::routing::post;
     use hsm_agent_tools::mcp_config::{McpBuilder, McpServer};
-    use serde_json::{Map, Value, json};
+    use serde_json::{json, Map, Value};
     use std::net::SocketAddr;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
@@ -1080,11 +1088,9 @@ mod tests {
         let (entries, connection) = connect_stdio("fixture", &stdio_config(), VERSION)
             .await
             .expect("stdio connect");
-        assert!(
-            entries
-                .iter()
-                .any(|entry| entry.canonical_name == "mcp__fixture__echo")
-        );
+        assert!(entries
+            .iter()
+            .any(|entry| entry.canonical_name == "mcp__fixture__echo"));
 
         let mut arguments = Map::new();
         arguments.insert("message".into(), Value::String("hello".into()));
@@ -1344,11 +1350,9 @@ mod tests {
         let (entries, connection) = connect_http("httpfix", &config, VERSION)
             .await
             .expect("http connect");
-        assert!(
-            entries
-                .iter()
-                .any(|entry| entry.canonical_name == "mcp__httpfix__echo")
-        );
+        assert!(entries
+            .iter()
+            .any(|entry| entry.canonical_name == "mcp__httpfix__echo"));
 
         let mut arguments = Map::new();
         arguments.insert("message".into(), Value::String("hi".into()));
@@ -1357,21 +1361,17 @@ mod tests {
         assert_eq!(result.text, "http:hi");
 
         let state = state.lock().unwrap();
-        assert!(
-            state
-                .authorizations
-                .iter()
-                .all(|value| value == "Bearer secret-bearer")
-        );
+        assert!(state
+            .authorizations
+            .iter()
+            .all(|value| value == "Bearer secret-bearer"));
         assert!(state.tenants.iter().all(|value| value == "acme"));
         // The first request has no session; every later request must echo the
         // server-issued session id.
         assert_eq!(state.session_ids[0], None);
-        assert!(
-            state.session_ids[1..]
-                .iter()
-                .all(|value| value.as_deref() == Some("session-abc"))
-        );
+        assert!(state.session_ids[1..]
+            .iter()
+            .all(|value| value.as_deref() == Some("session-abc")));
         // Likewise, only requests after `initialize` carry the negotiated
         // protocol revision header.
         assert_eq!(state.protocol_versions[0], None);
@@ -1447,11 +1447,9 @@ mod tests {
             ]
         );
         assert_eq!(state.session_ids[0], None);
-        assert!(
-            state.session_ids[1..]
-                .iter()
-                .all(|value| value.as_deref() == Some("session-abc"))
-        );
+        assert!(state.session_ids[1..]
+            .iter()
+            .all(|value| value.as_deref() == Some("session-abc")));
     }
 
     // ------------------------------------------------------------------

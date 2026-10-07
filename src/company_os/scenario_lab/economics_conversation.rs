@@ -6,21 +6,21 @@
 //! typed specification consumed by the existing Scenario Lab runner.
 
 use super::economics::{WorkflowEconomicsScenarioSpec, WorkflowEconomicsSensitivitySpec};
-use super::{Json, StatusCode, bad_request, db_err, scenario_governance_tx, verify_company};
+use super::{bad_request, db_err, scenario_governance_tx, verify_company, Json, StatusCode};
 use crate::company_os::workflow_economics::calculator::fixed_decimal::FixedDecimal;
 use crate::company_os::workflow_economics::evidence::{
-    WorkflowEvidenceSnapshot, load_evidence_snapshot_by_id_tx,
+    load_evidence_snapshot_by_id_tx, WorkflowEvidenceSnapshot,
 };
 use crate::company_os::workflow_economics::{
-    CONTRACT_VERSION, CohortDefinition, Confidence, DerivationRef, EconomicInput, EvidenceSource,
-    EvidenceValue, FORMULA_VERSION, Metric, ObservationWindow, ProvenanceClass, Unit,
-    UnknownReason, WorkflowEconomicsContract, WorkflowIdentity,
+    CohortDefinition, Confidence, DerivationRef, EconomicInput, EvidenceSource, EvidenceValue,
+    Metric, ObservationWindow, ProvenanceClass, Unit, UnknownReason, WorkflowEconomicsContract,
+    WorkflowIdentity, CONTRACT_VERSION, FORMULA_VERSION,
 };
 use crate::console::ConsoleState;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
@@ -540,8 +540,9 @@ fn normalize_sensitivity(
 ) -> Result<(), (StatusCode, Json<Value>)> {
     for axis in &mut sensitivity.axes {
         for point in &mut axis.points {
-            FixedDecimal::parse(&point.axis_value)
-                .ok_or_else(|| bad_request("sensitivity axis values must be base-10 decimals"))?;
+            point.axis_value = FixedDecimal::parse(&point.axis_value)
+                .ok_or_else(|| bad_request("sensitivity axis values must be base-10 decimals"))?
+                .canonical_string();
             for value_override in &mut point.overrides {
                 value_override.decimal = FixedDecimal::parse(&value_override.decimal)
                     .ok_or_else(|| bad_request("sensitivity overrides must be base-10 decimals"))?
@@ -722,9 +723,9 @@ async fn persist_resolution_receipt(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::company_os::scenario_lab::{ScenarioRequest, run_new_scenario};
+    use crate::company_os::scenario_lab::{run_new_scenario, ScenarioRequest};
     use crate::company_os::workflow_economics::evidence::{
-        EvidenceSnapshotRequest, materialize_evidence_snapshot,
+        materialize_evidence_snapshot, EvidenceSnapshotRequest,
     };
     use axum::extract::{Path, State};
     use chrono::TimeZone;
@@ -890,13 +891,11 @@ mod tests {
         .unwrap()
         .0;
         assert_eq!(incomplete["status"], "needs_input");
-        assert!(
-            incomplete["missing_fields"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|value| value == "fixed_cost_per_window")
-        );
+        assert!(incomplete["missing_fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value == "fixed_cost_per_window"));
         assert_eq!(
             incomplete["authority"]["model_may_supply_observed_evidence"],
             false
@@ -1058,7 +1057,7 @@ mod tests {
         .await
         .unwrap()
         .1
-        .0;
+         .0;
         assert_eq!(run["run"]["status"], "completed");
 
         // The nonce is single-use: replaying it cannot authorize a second run.

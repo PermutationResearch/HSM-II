@@ -20,14 +20,14 @@
 //! install was alive and looked like this", never "do something".
 
 use axum::{
-    Json, Router,
     body::Bytes,
     extract::{Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::time::Duration;
 
@@ -122,12 +122,29 @@ async fn ingest(
     let accepted = ParsedEnvelope::parse(&envelope)
         .map_err(|message| reject(StatusCode::BAD_REQUEST, message))?;
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        tracing::warn!(error = %error, "fleet telemetry begin failed");
+        reject(StatusCode::SERVICE_UNAVAILABLE, "collector unavailable")
+    })?;
+    // Serialize the per-install rate check against the insert below: without
+    // this lock, two concurrent requests for the same install_id can both
+    // read the same pre-insert count and both pass the cap. The lock is
+    // scoped to this install_id only (no head-of-line blocking across
+    // installs) and is released automatically at commit/rollback.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 4171))")
+        .bind(&accepted.install_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            tracing::warn!(error = %error, "fleet telemetry rate lock failed");
+            reject(StatusCode::SERVICE_UNAVAILABLE, "collector unavailable")
+        })?;
     let recent: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM fleet_events \
          WHERE install_id = $1 AND received_at > now() - interval '1 minute'",
     )
     .bind(&accepted.install_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|error| {
         tracing::warn!(error = %error, "fleet telemetry rate query failed");
@@ -137,10 +154,6 @@ async fn ingest(
         return Err(reject(StatusCode::TOO_MANY_REQUESTS, "install rate cap"));
     }
 
-    let mut tx = pool.begin().await.map_err(|error| {
-        tracing::warn!(error = %error, "fleet telemetry begin failed");
-        reject(StatusCode::SERVICE_UNAVAILABLE, "collector unavailable")
-    })?;
     let heartbeat = (accepted.event_type == "hsm.heartbeat").then(|| accepted.payload.clone());
     sqlx::query(
         "INSERT INTO fleet_installs \

@@ -45,6 +45,24 @@ export async function listCompanyTasks(
   return { tasks: asArray(o?.tasks) as HsmTaskRow[] };
 }
 
+export async function companyTaskExists(
+  apiBase: string,
+  companyId: string,
+  taskId: string,
+): Promise<boolean> {
+  const res = await fetch(`${apiBase}/api/company/companies/${companyId}/tasks/${taskId}`, {
+    cache: "no-store",
+    credentials: "include",
+  });
+  if (res.status === 404) return false;
+  const json = await readJson(res);
+  if (!res.ok) throw new Error(errorFromJson(json, res.statusText));
+  if (!asObject(asObject(json)?.task)) {
+    throw new Error("Company OS returned an invalid task response");
+  }
+  return true;
+}
+
 export async function patchAgentRun<T extends object>(
   apiBase: string,
   companyId: string,

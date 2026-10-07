@@ -5,27 +5,27 @@
 //! canonical claim and admission transactions re-attest all authority.
 
 use axum::{
-    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::get,
+    Json, Router,
 };
 use chrono::{DateTime, Duration, Utc};
-use rand::{RngCore, rngs::OsRng};
+use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
-use super::FlywheelRecommendation;
 use super::exploration::{
-    self, CANARY_POLICY_VERSION, CANARY_RISK_STRATUM, CANARY_RNG_ALGORITHM,
-    EffectiveExplorationAssignment, EffectivePropensity,
+    self, EffectiveExplorationAssignment, EffectivePropensity, CANARY_POLICY_VERSION,
+    CANARY_RISK_STRATUM, CANARY_RNG_ALGORITHM,
 };
+use super::FlywheelRecommendation;
 use crate::company_os::work_package_governance::{
-    PRINCIPAL_TOKEN_HEADER, resolve_admin_principal_tx,
+    resolve_admin_principal_tx, PRINCIPAL_TOKEN_HEADER,
 };
 use crate::company_os::{db_err, no_db, verify_company};
 
@@ -509,7 +509,7 @@ async fn mutate_control(
             if let Err(error) = tx.rollback().await {
                 tracing::warn!(%company_id, %error, "canary authority refusal rollback failed");
             }
-            let actor = refusal.1.0["verified_actor"].as_str().unwrap_or("unknown");
+            let actor = refusal.1 .0["verified_actor"].as_str().unwrap_or("unknown");
             super::super::http_worker::record_governance_refusal(
                 &st,
                 company_id,
@@ -518,7 +518,7 @@ async fn mutate_control(
                 "company",
                 company_id.to_string(),
                 refusal.0,
-                &refusal.1.0,
+                &refusal.1 .0,
             )
             .await;
             return Err(refusal);
@@ -735,7 +735,7 @@ pub(crate) fn router() -> Router<ConsoleState> {
 mod tests {
     use super::*;
     use crate::company_os::flywheel_selector::{
-        BeadEvidenceProjection, SELECTOR_VERSION, ScoreComponent,
+        BeadEvidenceProjection, ScoreComponent, SELECTOR_VERSION,
     };
 
     fn component(

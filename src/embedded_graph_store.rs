@@ -298,11 +298,22 @@ struct StoreLock;
 
 impl StoreLock {
     fn acquire() -> anyhow::Result<Self> {
-        if Path::new(EMBEDDED_GRAPH_LOCK_FILE).exists() {
-            anyhow::bail!("Embedded graph store is already locked");
+        // Atomic exclusive create instead of exists()-then-write: the latter is a
+        // TOCTOU race where two concurrent save_world calls can both pass the
+        // exists() check before either writes the lock file, defeating mutual
+        // exclusion. `create_new` fails with `AlreadyExists` if the file is
+        // already there, so only one caller ever wins the create.
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(EMBEDDED_GRAPH_LOCK_FILE)
+        {
+            Ok(_) => Ok(Self),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                anyhow::bail!("Embedded graph store is already locked")
+            }
+            Err(e) => Err(e.into()),
         }
-        fs::write(EMBEDDED_GRAPH_LOCK_FILE, b"locked")?;
-        Ok(Self)
     }
 }
 

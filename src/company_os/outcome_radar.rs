@@ -8,13 +8,13 @@
 use std::collections::HashSet;
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 #[cfg(test)]
 use sqlx::types::Json as SqlxJson;
 use sqlx::{FromRow, PgPool, Postgres, Transaction};

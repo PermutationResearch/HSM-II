@@ -5,14 +5,14 @@
 //! backed by fresh, durable company-scoped evidence.
 
 use axum::{
-    Extension, Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Extension, Json, Router,
 };
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
@@ -649,7 +649,7 @@ async fn record_setup_readiness_observation(
 mod tests {
     use super::*;
     use axum::{
-        body::{Body, to_bytes},
+        body::{to_bytes, Body},
         http::Request,
     };
     use tower::ServiceExt;

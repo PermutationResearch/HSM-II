@@ -3,19 +3,21 @@
 //! `GET /api/company/companies/:company_id/runtime/console`
 
 use axum::{
-    Json, Router,
     extract::{Path, State},
     http::StatusCode,
     routing::get,
+    Json, Router,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+mod rust_space;
+
 use super::{
-    agent_runtime, execution_controller, model_gateway, no_db, python_ffi, structured_runtime,
-    verify_company,
+    agent_runtime, db_err, execution_controller, model_gateway, no_db, python_ffi,
+    structured_runtime, verify_company,
 };
 
 #[derive(sqlx::FromRow)]
@@ -305,7 +307,7 @@ async fn get_runtime_console(
     .bind(company_id)
     .fetch_all(pool)
     .await
-    .unwrap_or_default();
+    .map_err(|error| db_err("runtime_console.daemon_rows", error))?;
 
     for d in daemon_rows {
         services.push(json!({
@@ -345,7 +347,7 @@ async fn get_runtime_console(
     .bind(company_id)
     .fetch_all(pool)
     .await
-    .unwrap_or_default();
+    .map_err(|error| db_err("runtime_console.queue_counts", error))?;
 
     let queues: Vec<Value> = queue_counts
         .iter()
@@ -361,7 +363,7 @@ async fn get_runtime_console(
     .bind(company_id)
     .fetch_all(pool)
     .await
-    .unwrap_or_default();
+    .map_err(|error| db_err("runtime_console.failures", error))?;
 
     let task_errors = sqlx::query_as::<_, TaskErrorRow>(
         r#"SELECT t.id, t.title, t.state, s.log_tail, t.updated_at::text
@@ -374,7 +376,7 @@ async fn get_runtime_console(
     .bind(company_id)
     .fetch_all(pool)
     .await
-    .unwrap_or_default();
+    .map_err(|error| db_err("runtime_console.task_errors", error))?;
 
     let mut last_errors: Vec<Value> = Vec::new();
     for f in &failures {
@@ -424,10 +426,12 @@ async fn get_runtime_console(
 }
 
 pub fn router() -> Router<ConsoleState> {
-    Router::new().route(
-        "/api/company/companies/:company_id/runtime/console",
-        get(get_runtime_console),
-    )
+    Router::new()
+        .route(
+            "/api/company/companies/:company_id/runtime/console",
+            get(get_runtime_console),
+        )
+        .merge(rust_space::router())
 }
 
 #[cfg(test)]

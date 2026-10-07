@@ -10,10 +10,10 @@ use uuid::Uuid;
 use super::company_memory_hybrid as hybrid;
 use super::env_flags;
 use super::memory_admission::{
-    AdmissionAction, AdmissionPolicy, AdmissionProvenance, AdmissionReceipt, AdmissionRequest,
-    ConflictEvidence, ConsolidationInput, ConsolidationParent, ContentHash, EntityKey,
-    ExistingMemoryCandidate, MAX_CONSOLIDATION_PARENTS, MIN_CONSOLIDATION_PARENTS, MemoryId,
-    SourceAuthority, SourceHash, TenantId, evaluate_admission,
+    evaluate_admission, AdmissionAction, AdmissionPolicy, AdmissionProvenance, AdmissionReceipt,
+    AdmissionRequest, ConflictEvidence, ConsolidationInput, ConsolidationParent, ContentHash,
+    EntityKey, ExistingMemoryCandidate, MemoryId, SourceAuthority, SourceHash, TenantId,
+    MAX_CONSOLIDATION_PARENTS, MIN_CONSOLIDATION_PARENTS,
 };
 use super::memory_retrieval::{
     artifact_type_from_tags, context_key_from_tags, normalize_artifact_type,
@@ -21,7 +21,7 @@ use super::memory_retrieval::{
 use super::memory_summaries::derive_summary_l0_l1;
 use super::runtime_policy_activation;
 use super::task_note_fence::{
-    MemoryProvenance, UNTRUSTED_MEMORY_PREAMBLE, render_untrusted_memory,
+    render_untrusted_memory, MemoryProvenance, UNTRUSTED_MEMORY_PREAMBLE,
 };
 use super::work_package_governance::{redact_secret_text, redact_text};
 
@@ -1765,6 +1765,56 @@ pub struct ConsolidationWriteRequest {
     pub memory: MemoryWriteRequest,
     pub parent_memory_ids: Vec<Uuid>,
     pub method: String,
+}
+
+/// Restore the `derives` lineage of a consolidation that was held in
+/// quarantine and later approved by a human.
+///
+/// The quarantine payload stores the memory content but not its parents; the
+/// admission receipt written for the same candidate does
+/// (`consolidation_parent_ids`). Parents that no longer exist in the company
+/// are skipped. Returns the number of edges written; 0 for a candidate that
+/// was not a consolidation.
+pub(crate) async fn restore_consolidation_lineage_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    candidate_id: Uuid,
+    memory_id: Uuid,
+) -> Result<u64, sqlx::Error> {
+    let lineage: Option<(Option<String>, Vec<Uuid>)> = sqlx::query_as(
+        r#"SELECT consolidation_method, consolidation_parent_ids
+           FROM company_memory_admission_receipts
+           WHERE company_id = $1 AND candidate_id = $2
+             AND cardinality(consolidation_parent_ids) > 0
+           ORDER BY created_at DESC
+           LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(candidate_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((method, parent_ids)) = lineage else {
+        return Ok(0);
+    };
+    let written = sqlx::query(
+        r#"INSERT INTO memory_edges(
+               company_id, from_memory_id, to_memory_id, relation_type, confidence, metadata)
+           SELECT $1, $2, parent.id, 'derives', 1.0, $4
+           FROM company_memory_entries parent
+           WHERE parent.company_id = $1 AND parent.id = ANY($3::uuid[]) AND parent.id <> $2
+           ON CONFLICT (from_memory_id, to_memory_id, relation_type) DO NOTHING"#,
+    )
+    .bind(company_id)
+    .bind(memory_id)
+    .bind(&parent_ids)
+    .bind(sqlx::types::Json(serde_json::json!({
+        "source": "memory_consolidation",
+        "method": method,
+        "restored_from_candidate": candidate_id,
+    })))
+    .execute(&mut **tx)
+    .await?;
+    Ok(written.rows_affected())
 }
 
 /// Create one canonical memory derived from 2..=64 verified parent memories.

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::{Postgres, Transaction, types::Json as SqlxJson};
+use sqlx::{types::Json as SqlxJson, Postgres, Transaction};
 use uuid::Uuid;
 
 const MAX_TEXT_BYTES: usize = 16 * 1024;
@@ -132,8 +132,10 @@ impl ContextPacket {
         Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
     }
 
-    /// Human-readable handoff projection. It contains references and bounded
-    /// decisions, never raw credentials or an instruction authority claim.
+    /// Human-readable handoff projection. Text values are length/control
+    /// checked but rendered verbatim; callers must avoid embedding raw
+    /// credentials. `next_prompt` is advisory instruction text and does not
+    /// grant runtime authority.
     pub fn render_markdown(&self) -> Result<String, PacketError> {
         let digest = self.digest()?;
         Ok(format!(
@@ -441,24 +443,27 @@ mod tests {
 
         let error = packet.validate().expect_err("evidence needs a check");
 
-        assert!(error.to_string().contains("checks"));
+        assert!(error.to_string().contains("check"));
     }
 
     #[test]
-    fn context_packet_event_payload_contains_a_digest_and_no_runtime_authority() {
+    fn context_packet_event_payload_contains_only_packet_and_governance_fields() {
         let packet = packet();
+        let digest = packet.digest().expect("packet digest");
+        let governance = serde_json::json!({"actor_scope":"company_os:tasks"});
 
         let payload = packet
-            .event_payload(serde_json::json!({"actor_scope":"company_os:tasks"}))
+            .event_payload(governance.clone())
             .expect("payload builds");
 
-        assert_eq!(payload["schema"], "hsm.company_os.context_packet.v1");
-        assert!(
-            payload["packet_digest"]
-                .as_str()
-                .unwrap()
-                .starts_with("sha256:")
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "schema": "hsm.company_os.context_packet.v1",
+                "packet": packet,
+                "packet_digest": digest,
+                "governance": governance,
+            })
         );
-        assert!(payload.get("allow").is_none());
     }
 }

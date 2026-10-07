@@ -113,6 +113,7 @@ impl ExperimentGateStore {
         if let Some(indices) = self.name_index.get(&name_key) {
             if let Some(&idx) = indices.first() {
                 // Update existing entry
+                let old_value_key = self.entries[idx].filter_value.clone();
                 let existing = &mut self.entries[idx];
                 existing.filter_field = entry.filter_field;
                 existing.filter_value = entry.filter_value;
@@ -121,6 +122,27 @@ impl ExperimentGateStore {
                 existing.confidence = entry.confidence;
                 existing.source = entry.source;
                 existing.notes = entry.notes;
+
+                // value_index is only populated at insert time, so an update
+                // that changes filter_value must move this entry's index from
+                // the old value's bucket to the new one. Otherwise
+                // lookup_by_value(new_value) would miss this entry while
+                // lookup_by_value(old_value) would still (incorrectly)
+                // return it.
+                if old_value_key != value_key {
+                    let bucket_now_empty = if let Some(bucket) =
+                        self.value_index.get_mut(&old_value_key)
+                    {
+                        bucket.retain(|&i| i != idx);
+                        bucket.is_empty()
+                    } else {
+                        false
+                    };
+                    if bucket_now_empty {
+                        self.value_index.remove(&old_value_key);
+                    }
+                    self.value_index.entry(value_key).or_default().push(idx);
+                }
                 return;
             }
         }

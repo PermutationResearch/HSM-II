@@ -1,15 +1,15 @@
 //! Immutable cache and read API for canonical Reading Diff outcomes.
 
 use axum::{
-    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::get,
+    Json, Router,
 };
 use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, PgPool, types::Json as SqlxJson};
+use sqlx::{types::Json as SqlxJson, FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::{
@@ -18,7 +18,7 @@ use crate::{
         reading_generation::{ReadingGenerationReceipt, ReadingGenerationResult},
         review_artifacts::ReviewArtifact,
         review_intelligence::{
-            ReviewIntelligenceProjection, authorize_artifact_read, load_projection_bound,
+            authorize_artifact_read, load_projection_bound, ReviewIntelligenceProjection,
         },
         review_manifest::DiffManifest,
     },

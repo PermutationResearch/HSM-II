@@ -1,0 +1,28 @@
+[package]
+name = "company-os-remote-exec"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.84"
+description = "Prototype remote execution backend: disposable sandbox exec server, provider seam, and a CommandExecutor for the typed command lane"
+license = "MIT"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "company-os-remote-execd"
+path = "src/bin/company-os-remote-execd.rs"
+
+[dependencies]
+anyhow = "1.0"
+base64 = "0.21"
+company-os-command-runner = { path = "../company-os-command-runner" }
+company-os-core = { path = "../company-os-core" }
+company-os-run-capability = { path = "../company-os-run-capability" }
+libc = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tempfile = "3.27.0"
+uuid = { version = "1.6", features = ["v4", "serde"] }

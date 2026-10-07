@@ -1,6 +1,6 @@
 use super::*;
 use axum::{
-    body::{Body, to_bytes},
+    body::{to_bytes, Body},
     http::{Method, Request},
 };
 use company_os_api::control_plane::{ExternalTransitionState, WorkLifecycleState};
@@ -185,19 +185,15 @@ async fn operating_context_requires_principal_and_issues_effect_free_hashed_offe
     );
     assert_eq!(result.allowed_action_offers.len(), 1);
     assert_eq!(result.versions.authorities.len(), 4);
-    assert!(
-        result
-            .versions
-            .authorities
-            .iter()
-            .any(|authority| authority.role == FieldAuthorityRole::ContextStore)
-    );
-    assert!(
-        context
-            .authority_map
-            .iter()
-            .any(|authority| authority.role == FieldAuthorityRole::ContextStore)
-    );
+    assert!(result
+        .versions
+        .authorities
+        .iter()
+        .any(|authority| authority.role == FieldAuthorityRole::ContextStore));
+    assert!(context
+        .authority_map
+        .iter()
+        .any(|authority| authority.role == FieldAuthorityRole::ContextStore));
     let offer = &result.allowed_action_offers[0];
     assert_eq!(offer.binding.company_id, fixture.company_id);
     assert_eq!(offer.binding.work_id, fixture.work_id);

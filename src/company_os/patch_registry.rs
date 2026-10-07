@@ -7,14 +7,14 @@
 //!   REQUIRES_HUMAN      — surfaces that require explicit human approval before canary
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
-use sqlx::{PgPool, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, PgPool};
 use uuid::Uuid;
 
 use super::no_db;
@@ -158,9 +158,22 @@ async fn start_canary(
         ));
     }
 
-    // Enforce REQUIRES_HUMAN policy — checked here; caller must set a human-approved flag
-    // in a future iteration. For now we enforce the list but allow the call through with a warning.
-    let requires_human = REQUIRES_HUMAN.contains(&scope.as_str());
+    // Enforce both human-review policies. There is currently no channel for a
+    // caller to attest that human sign-off happened, so these scopes fail
+    // closed instead of proceeding into canary with only a warning echoed
+    // back — matching the module doc's stated guarantee.
+    let requires_human = REQUIRES_HUMAN.contains(&scope.as_str())
+        || NEVER_AUTO_APPLY.contains(&scope.as_str());
+    if requires_human {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "scope requires explicit human approval before canary; no approval channel is wired yet",
+                "scope": scope,
+                "requires_human_followup": true,
+            })),
+        ));
+    }
 
     sqlx::query(
         r#"UPDATE si_patch_versions

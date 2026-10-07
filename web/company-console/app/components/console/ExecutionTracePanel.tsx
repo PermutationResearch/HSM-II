@@ -9,7 +9,7 @@ import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { companyScopedRunHref } from "@/app/lib/company-scoped-routes";
-import { isNumberValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
+import { isNumberValue, isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
 import {
   fetchTraceQuery,
   LATEST_TRACE_STATEMENT,
@@ -17,20 +17,23 @@ import {
   traceSpansStatement,
   traceStatementForQuestion,
   traceValue,
+  shouldRetryTraceQuery,
   type TraceQueryResult,
   type TraceRow,
 } from "@/app/lib/trace-investigation";
 import {
   consumeTraceStream,
+  isCompanySessionAuthError,
   liveSpanResult,
   liveTraceRows,
   reduceTraceStreamEvent,
+  traceStreamFailureAction,
   type LiveTraceRuns,
   type TraceStreamState,
 } from "@/app/lib/trace-stream";
 import { cn } from "@/app/lib/utils";
 
-type Investigation = { id: number; question: string; result?: TraceQueryResult; error?: string };
+type Investigation = { id: number; question: string; result?: TraceQueryResult; error?: string; authFailure?: boolean };
 
 function textValue(value: JsonValue | undefined, fallback = "—"): string {
   if (isStringValue(value) && value.trim()) return value;
@@ -143,14 +146,18 @@ export function ExecutionTracePanel() {
   const [question, setQuestion] = useState("");
   const [investigations, setInvestigations] = useState<Investigation[]>([]);
   const [asking, setAsking] = useState(false);
+  const [checkingCompanyAccess, setCheckingCompanyAccess] = useState(false);
+  const [companyAccessRecoveryError, setCompanyAccessRecoveryError] = useState<string | null>(null);
+  const [streamRetryKey, setStreamRetryKey] = useState(0);
 
   const tracesQuery = useQuery({
     queryKey: ["hsm", "trace-flight-recorder", apiBase, companyId],
     enabled: !!companyId,
     queryFn: ({ signal }) => fetchTraceQuery({ apiBase, companyId: scopedCompanyId, statement: LATEST_TRACE_STATEMENT, limit: 100, signal }),
+    retry: shouldRetryTraceQuery,
     // Historical reconciliation is deliberately slow. Running work arrives
     // through the authoritative SSE event stream below.
-    refetchInterval: live ? 30_000 : false,
+    refetchInterval: (query) => live && !isCompanySessionAuthError(query.state.error) ? 30_000 : false,
   });
   const selectedLiveRun = useMemo(
     () => [...liveRuns.values()].find((run) => run.traceId === selectedTraceId),
@@ -159,6 +166,7 @@ export function ExecutionTracePanel() {
   const spanQuery = useQuery({
     queryKey: ["hsm", "trace-spans", apiBase, companyId, selectedTraceId],
     enabled: !!companyId && !!selectedTraceId && !selectedLiveRun,
+    retry: shouldRetryTraceQuery,
     queryFn: ({ signal }) => fetchTraceQuery({
       apiBase, companyId: scopedCompanyId, statement: traceSpansStatement(selectedTraceId ?? ""), limit: 200, signal,
     }),
@@ -172,6 +180,7 @@ export function ExecutionTracePanel() {
     let stopped = false;
     let controller: AbortController | null = null;
     let retry: ReturnType<typeof setTimeout> | null = null;
+    let retryCount = 0;
     const connect = () => {
       if (stopped) return;
       controller = new AbortController();
@@ -181,13 +190,24 @@ export function ExecutionTracePanel() {
         companyId,
         signal: controller.signal,
         onEvent: (event) => {
+          retryCount = 0;
           setStreamState(event.kind === "error" ? "unavailable" : "live");
           setLiveRuns((current) => reduceTraceStreamEvent(current, event));
         },
-      }).catch(() => {
+      }).catch((error: Error) => {
         if (stopped || controller?.signal.aborted) return;
+        const action = traceStreamFailureAction(error, retryCount);
+        if (action.kind === "attention") {
+          setStreamState("attention");
+          return;
+        }
+        if (action.kind === "unavailable") {
+          setStreamState("unavailable");
+          return;
+        }
         setStreamState("reconnecting");
-        retry = setTimeout(connect, 1_500);
+        retryCount += 1;
+        retry = setTimeout(connect, action.delayMs);
       });
     };
     connect();
@@ -196,7 +216,7 @@ export function ExecutionTracePanel() {
       controller?.abort();
       if (retry) clearTimeout(retry);
     };
-  }, [apiBase, companyId, live]);
+  }, [apiBase, companyId, live, streamRetryKey]);
   const rows = useMemo(() => {
     const liveRows = liveTraceRows(liveRuns);
     const activeRunIds = new Set(liveRows.map((row) => String(traceValue(row, "attributes.hsm.run_id"))));
@@ -205,6 +225,10 @@ export function ExecutionTracePanel() {
   const displayedSpans = selectedLiveRun ? liveSpanResult(selectedLiveRun) : spanQuery.data;
   const runningCount = [...liveRuns.values()].filter((run) => run.status === "running").length;
   const observedLabel = useMemo(() => timeLabel(tracesQuery.data?.observedAt), [tracesQuery.data?.observedAt]);
+  const companyAccessNeedsAttention = streamState === "attention"
+    || isCompanySessionAuthError(tracesQuery.error)
+    || isCompanySessionAuthError(spanQuery.error)
+    || investigations.some((item) => item.authFailure === true);
 
   const ask = async (prompt = question) => {
     const clean = prompt.trim();
@@ -218,9 +242,43 @@ export function ExecutionTracePanel() {
       setInvestigations((current) => current.map((item) => item.id === id ? { ...item, result } : item));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      setInvestigations((current) => current.map((item) => item.id === id ? { ...item, error: message } : item));
+      const authFailure = error instanceof Error && isCompanySessionAuthError(error);
+      setInvestigations((current) => current.map((item) => item.id === id ? { ...item, error: message, authFailure } : item));
     } finally {
       setAsking(false);
+    }
+  };
+
+  const reconnectCompanyAccess = async () => {
+    if (checkingCompanyAccess) return;
+    setCheckingCompanyAccess(true);
+    setCompanyAccessRecoveryError(null);
+    try {
+      const response = await fetch("/api/company-session", {
+        cache: "no-store",
+        credentials: "include",
+      });
+      const raw: unknown = await response.json().catch(() => null);
+      const body = isRecordValue(raw) ? raw : {};
+      if (!response.ok || body.active !== true) {
+        throw new Error(isStringValue(body.error)
+          ? body.error
+          : "We couldn’t verify this company session. Choose the company again or ask a company admin for help.");
+      }
+      const history = await tracesQuery.refetch();
+      if (history.error) throw history.error;
+      if (selectedTraceId && !selectedLiveRun) {
+        const spans = await spanQuery.refetch();
+        if (spans.error) throw spans.error;
+      }
+      setInvestigations((current) => current.map((item) => item.authFailure
+        ? { ...item, authFailure: false, error: "Access is restored. Ask this question again to refresh its results." }
+        : item));
+      setStreamRetryKey((value) => value + 1);
+    } catch (error) {
+      setCompanyAccessRecoveryError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCheckingCompanyAccess(false);
     }
   };
 
@@ -230,12 +288,13 @@ export function ExecutionTracePanel() {
         <div className="flex flex-col gap-4 border-b border-admin-border px-4 py-4 md:flex-row md:items-center md:justify-between md:px-6">
           <div>
             <div className="flex items-center gap-2">
-              <Radio className={cn("size-3.5", streamState === "live" ? "text-emerald-500" : streamState === "unavailable" ? "text-red-400" : "text-muted-foreground")} aria-hidden />
+              <Radio className={cn("size-3.5", streamState === "live" ? "text-emerald-500" : streamState === "attention" ? "text-amber-400" : streamState === "unavailable" ? "text-red-400" : "text-muted-foreground")} aria-hidden />
               <h2 id="live-traces-heading" className="font-serif text-xl font-semibold tracking-tight">Flight recorder</h2>
             </div>
             <p className="mt-1 text-[12px] text-muted-foreground">
               {streamState === "connecting" ? "Connecting to live span stream…"
                 : streamState === "reconnecting" ? "Reconnecting to live span stream…"
+                  : streamState === "attention" ? "Company access needs attention"
                   : streamState === "unavailable" ? `Live span stream unavailable · ${rows.length} historical runs`
                     : `${rows.length} recent runs · ${runningCount} live · history observed ${observedLabel}`}
             </p>
@@ -249,10 +308,21 @@ export function ExecutionTracePanel() {
           </div>
         </div>
 
+        {companyAccessNeedsAttention ? <div role="alert" className="mx-4 mt-4 flex flex-col gap-3 border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm md:mx-6 md:flex-row md:items-center md:justify-between">
+          <div>
+            <p className="font-medium text-amber-100">Your company session needs attention</p>
+            <p className="mt-1 max-w-2xl text-[12px] leading-relaxed text-amber-100/70">We tried renewing access once. Reconnect here to check your company membership and reload trace history. If access still fails, ask a company admin to confirm this device.</p>
+            {companyAccessRecoveryError ? <p className="mt-2 text-[12px] text-amber-100">{companyAccessRecoveryError}</p> : null}
+          </div>
+          <Button type="button" variant="outline" size="sm" onClick={() => void reconnectCompanyAccess()} disabled={checkingCompanyAccess}>
+            {checkingCompanyAccess ? "Checking access…" : "Reconnect access"}
+          </Button>
+        </div> : null}
+
         {!companyId ? (
           <p className="px-6 py-12 text-center text-sm text-muted-foreground">Select a company to open its trace recorder.</p>
         ) : tracesQuery.error ? (
-          <div className="m-4 border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm text-amber-200 md:m-6">
+          companyAccessNeedsAttention ? null : <div className="m-4 border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm text-amber-200 md:m-6">
             <p className="font-medium">Trace projection unavailable</p>
             <p className="mt-1 text-amber-200/70">{tracesQuery.error instanceof Error ? tracesQuery.error.message : "OpenSearch could not be read."}</p>
           </div>
@@ -300,7 +370,7 @@ export function ExecutionTracePanel() {
                 })}
               </tbody>
             </table>
-            {!tracesQuery.isLoading && rows.length === 0 ? <div className="flex flex-col items-center px-6 py-16 text-center">
+            {!tracesQuery.isLoading && !tracesQuery.error && rows.length === 0 ? <div className="flex flex-col items-center px-6 py-16 text-center">
               <DatabaseZap className="size-6 text-muted-foreground" /><p className="mt-3 text-sm font-medium">No projected traces yet</p>
               <p className="mt-1 max-w-md text-[12px] leading-relaxed text-muted-foreground">Start a governed run. Running spans stream here immediately; completed history reconciles from OpenSearch.</p>
             </div> : null}

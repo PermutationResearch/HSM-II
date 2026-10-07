@@ -40,13 +40,11 @@ fn request(frame_id: Uuid, snapshot_id: Uuid) -> DesktopComputerRequest {
 
 #[test]
 fn native_helper_configuration_requires_explicit_app_scope() {
-    assert!(
-        LocalDesktopAdapter::new(
-            PathBuf::from("relative-helper"),
-            vec!["com.apple.TextEdit".into()]
-        )
-        .is_err()
-    );
+    assert!(LocalDesktopAdapter::new(
+        PathBuf::from("relative-helper"),
+        vec!["com.apple.TextEdit".into()]
+    )
+    .is_err());
     assert!(LocalDesktopAdapter::new(PathBuf::from("/usr/bin/false"), vec![]).is_err());
     assert!(LocalDesktopAdapter::new(PathBuf::from("/usr/bin/false"), vec!["*".into()]).is_err());
 }

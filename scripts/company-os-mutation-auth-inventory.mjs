@@ -1048,6 +1048,11 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   // handler for its DML, receipt and commit. All three routes are registered
   // handler-owned.
   ['admitted_transaction', ['src/company_os/process_instances.rs']],
+  // Surface create/update/event/compact: opens the tenant transaction, takes
+  // the SCOPE_TASKS lock, then a per-company surface advisory lock, and
+  // revalidates before returning that transaction for the DML, governed
+  // receipt and commit. All four routes are registered handler-owned.
+  ['admitted_tx', ['src/company_os/surfaces.rs']],
   // Watched-source create/refresh/disable: takes the SCOPE_MEMORY lock and
   // revalidates on the caller's transaction, which then runs the DML, governed
   // receipt, and commit. All three routes are registered handler-owned.
@@ -1096,6 +1101,14 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   // Continuation revalidates the sealed original principal/delegation under
   // the tools authority lock; it grants no new scope to a queued input.
   ['revalidate_tx', ['src/company_os/agent_chat_continuation.rs']],
+  // Detached-tool delivery sweep, not route-reachable: takes the tools lock
+  // before its agent_runs FOR UPDATE, in the HTTP handlers' order, so the sweep
+  // cannot deadlock against a handler. It has no principal to revalidate.
+  ['prepare', ['src/company_os/agent_chat_completion.rs']],
+  // Write-free preflight for post_export_traces: lock + revalidate + commit.
+  // The handler repeats the lock and revalidation in the transaction that
+  // records its governed receipt, so authority is current at the write.
+  ['verify_trace_export_authority', ['src/company_os/trace_router.rs']],
 ])
 for (const [name, expectedSites] of REVIEWED_LOCKING_HELPER_SITES) {
   const actualSites = [...(discoveredLockingHelperSites.get(name) ?? [])].sort()
@@ -1140,6 +1153,17 @@ const POOL_OWNED_REVALIDATION_HELPERS = new Map([
   }],
   ['begin_mutation', {
     site: 'src/company_os/enterprise_context.rs',
+    params: [/&'a\s+PgPool/],
+    body: [
+      /begin_tenant_transaction\s*\(\s*pool\s*,\s*company_id\s*\)/,
+      /lock_mutation_authority_tx\s*\(/,
+      /revalidate_mutation_admission_tx\s*\(/,
+    ],
+  }],
+  // Surface mutations: the same open/lock/revalidate sequence as begin_mutation,
+  // with a per-company surface advisory lock between the lock and revalidation.
+  ['admitted_tx', {
+    site: 'src/company_os/surfaces.rs',
     params: [/&'a\s+PgPool/],
     body: [
       /begin_tenant_transaction\s*\(\s*pool\s*,\s*company_id\s*\)/,

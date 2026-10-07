@@ -1,8 +1,8 @@
 use super::*;
 use async_trait::async_trait;
 use std::sync::{
-    Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
+    Arc,
 };
 use std::time::Duration;
 use tokio::sync::Notify;

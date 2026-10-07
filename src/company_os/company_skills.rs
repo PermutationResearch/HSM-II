@@ -6,15 +6,15 @@
 use std::collections::BTreeSet;
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
@@ -137,6 +137,10 @@ impl SkillSignature {
 /// operator-controlled `HSM_COMPANY_SKILL_TRUSTED_SIGNERS` map
 /// (`signer=base64_public_key,...`); no key material is stored in the skill
 /// row or accepted as authority from the request itself.
+///
+/// A `sha256-attestation` is only the public content digest restated, so it
+/// can be stored as integrity evidence but never carries a skill to `trusted`:
+/// anyone who can read the digest could otherwise produce one.
 fn verify_skill_signature(signature: &SkillSignature, content_sha256: &str) -> Result<(), String> {
     signature.validate()?;
     let expected_digest = content_sha256.trim();
@@ -145,14 +149,10 @@ fn verify_skill_signature(signature: &SkillSignature, content_sha256: &str) -> R
         return Err("skill signature digest does not match the immutable content hash".into());
     }
     match signature.algorithm.as_str() {
-        "sha256-attestation" => {
-            if signature.signature.trim() != signed_digest
-                && signature.signature.trim() != format!("sha256:{expected_digest}")
-            {
-                return Err("sha256 skill attestation does not reproduce the signed digest".into());
-            }
-            Ok(())
-        }
+        "sha256-attestation" => Err(
+            "a sha256 skill attestation proves integrity only; trust requires an ed25519 signature from a signer in HSM_COMPANY_SKILL_TRUSTED_SIGNERS"
+                .into(),
+        ),
         "ed25519" => {
             let trusted = std::env::var("HSM_COMPANY_SKILL_TRUSTED_SIGNERS").unwrap_or_default();
             let key_b64 = trusted
@@ -494,7 +494,7 @@ impl CompanySkillContract {
         let mut dependency_slugs = BTreeSet::new();
         for dependency in &self.dependencies {
             validate_slug(&dependency.slug)?;
-            if dependency.slug == self.slug {
+            if dependency.slug.eq_ignore_ascii_case(&self.slug) {
                 return Err("skill cannot depend on itself".to_string());
             }
             if !dependency_slugs.insert(dependency.slug.to_ascii_lowercase()) {
@@ -550,8 +550,55 @@ impl CompanySkillContract {
         Ok(())
     }
 
+    /// Digest of the content that must never change once written: everything
+    /// except the lifecycle projections (`enabled`, `trust_state`,
+    /// `reload_generation`) and the detached `signature` itself. Hashing those
+    /// would make an idempotent re-PUT with an unrelated `enabled` flip look
+    /// like "content changed", and hashing `signature` would make the digest a
+    /// signer signs depend on the signature it is about to produce.
     pub fn content_sha256(&self) -> Result<String, serde_json::Error> {
-        let encoded = serde_json::to_vec(self)?;
+        #[derive(Serialize)]
+        struct ImmutableSkillContent<'a> {
+            slug: &'a str,
+            name: &'a str,
+            description: &'a str,
+            version: &'a str,
+            owner: &'a str,
+            body: &'a str,
+            source: &'a str,
+            provenance: &'a Value,
+            permissions: &'a [SkillPermission],
+            required_tools: &'a [String],
+            expected_artifacts: &'a [ExpectedSkillArtifact],
+            eval_fixtures: &'a [SkillEvalFixture],
+            governance_class: SkillGovernanceClass,
+            lifecycle: SkillLifecycle,
+            promotion_evidence: &'a Option<SkillPromotionEvidence>,
+            import_format: &'a str,
+            skill_path: &'a str,
+            dependencies: &'a [SkillDependency],
+        }
+        let immutable = ImmutableSkillContent {
+            slug: &self.slug,
+            name: &self.name,
+            description: &self.description,
+            version: &self.version,
+            owner: &self.owner,
+            body: &self.body,
+            source: &self.source,
+            provenance: &self.provenance,
+            permissions: &self.permissions,
+            required_tools: &self.required_tools,
+            expected_artifacts: &self.expected_artifacts,
+            eval_fixtures: &self.eval_fixtures,
+            governance_class: self.governance_class,
+            lifecycle: self.lifecycle,
+            promotion_evidence: &self.promotion_evidence,
+            import_format: &self.import_format,
+            skill_path: &self.skill_path,
+            dependencies: &self.dependencies,
+        };
+        let encoded = serde_json::to_vec(&immutable)?;
         Ok(format!("{:x}", Sha256::digest(encoded)))
     }
 }
@@ -801,6 +848,25 @@ async fn put_company_skill(
                 "idempotent": true,
             })),
         ));
+    }
+    // A direct PUT must not be able to hand a *new* row `trusted` (and
+    // therefore, via the lifecycle "enable" action which only reads the
+    // stored trust_state, executable) without going through the same
+    // signature gate the "trust" lifecycle action enforces. Checked here,
+    // after the idempotent-replay branch above has already returned, so a
+    // retry of a row that was already committed keeps succeeding rather than
+    // failing behind new validation.
+    if contract.trust_state == SkillTrustState::Trusted {
+        let signature = contract.signature.as_ref().ok_or_else(|| {
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "trust_state=trusted requires a verified detached signature"
+                })),
+            )
+        })?;
+        verify_skill_signature(signature, &content_sha256)
+            .map_err(|error| (StatusCode::FORBIDDEN, Json(json!({ "error": error }))))?;
     }
     let metadata = json!({
         "contract_version": COMPANY_SKILL_CONTRACT_VERSION,
@@ -1304,7 +1370,7 @@ async fn refuse_skill_restore(
         "company_skill",
         slug.to_string(),
         refusal.0,
-        &refusal.1.0,
+        &refusal.1 .0,
     )
     .await;
     refusal
@@ -1687,21 +1753,17 @@ mod tests {
 
         let mut missing_eval = valid_promoted_skill();
         missing_eval.eval_fixtures.clear();
-        assert!(
-            missing_eval
-                .validate()
-                .unwrap_err()
-                .contains("eval fixture")
-        );
+        assert!(missing_eval
+            .validate()
+            .unwrap_err()
+            .contains("eval fixture"));
 
         let mut missing_evidence = valid_promoted_skill();
         missing_evidence.promotion_evidence = None;
-        assert!(
-            missing_evidence
-                .validate()
-                .unwrap_err()
-                .contains("promotion evidence")
-        );
+        assert!(missing_evidence
+            .validate()
+            .unwrap_err()
+            .contains("promotion evidence"));
     }
 
     #[test]
@@ -1729,21 +1791,17 @@ mod tests {
         duplicate_tool
             .required_tools
             .push("company_update_task".into());
-        assert!(
-            duplicate_tool
-                .validate()
-                .unwrap_err()
-                .contains("required tool")
-        );
+        assert!(duplicate_tool
+            .validate()
+            .unwrap_err()
+            .contains("required tool"));
 
         let mut unknown_import = valid_promoted_skill();
         unknown_import.import_format = "arbitrary_vendor_blob".into();
-        assert!(
-            unknown_import
-                .validate()
-                .unwrap_err()
-                .contains("unsupported company skill import format")
-        );
+        assert!(unknown_import
+            .validate()
+            .unwrap_err()
+            .contains("unsupported company skill import format"));
     }
 
     #[test]
@@ -1774,6 +1832,23 @@ mod tests {
         assert!(quarantined.validate().is_err());
     }
 
+    #[test]
+    fn keyless_sha256_attestation_cannot_reach_trusted() {
+        let content_sha256 = "9f2c1e0a";
+        let attestation = SkillSignature {
+            algorithm: "sha256-attestation".into(),
+            signer: "anyone".into(),
+            signed_digest: format!("sha256:{content_sha256}"),
+            signature: format!("sha256:{content_sha256}"),
+        };
+        attestation
+            .validate()
+            .expect("an attestation remains storable integrity evidence");
+        let refusal = verify_skill_signature(&attestation, content_sha256)
+            .expect_err("restating the public content digest must not grant trust");
+        assert!(refusal.contains("ed25519"), "refusal: {refusal}");
+    }
+
     fn recommendable_row(
         lifecycle: &str,
         trust_state: &str,
@@ -1798,26 +1873,18 @@ mod tests {
 
     #[test]
     fn selector_eligibility_excludes_unpromoted_untrusted_and_disabled_skills() {
-        assert!(
-            recommendable_row("promoted", "trusted", true)
-                .into_candidate()
-                .is_some()
-        );
-        assert!(
-            recommendable_row("candidate", "trusted", true)
-                .into_candidate()
-                .is_none()
-        );
-        assert!(
-            recommendable_row("promoted", "reviewed", true)
-                .into_candidate()
-                .is_none()
-        );
-        assert!(
-            recommendable_row("promoted", "trusted", false)
-                .into_candidate()
-                .is_none()
-        );
+        assert!(recommendable_row("promoted", "trusted", true)
+            .into_candidate()
+            .is_some());
+        assert!(recommendable_row("candidate", "trusted", true)
+            .into_candidate()
+            .is_none());
+        assert!(recommendable_row("promoted", "reviewed", true)
+            .into_candidate()
+            .is_none());
+        assert!(recommendable_row("promoted", "trusted", false)
+            .into_candidate()
+            .is_none());
     }
     #[test]
     fn promotion_evidence_omits_unknown_model_so_existing_hashes_stay_stable() {
@@ -2072,7 +2139,7 @@ mod tests {
             .expect_err("a model-backed admin carries no owner authority");
             assert_eq!(refused.0, StatusCode::FORBIDDEN);
             assert_eq!(
-                refused.1.0["reason_code"],
+                refused.1 .0["reason_code"],
                 json!("member_reserved_owner_required")
             );
 
@@ -2128,7 +2195,7 @@ mod tests {
             .expect_err("an unretained body cannot be restored");
             assert_eq!(refused.0, StatusCode::CONFLICT);
             assert_eq!(
-                refused.1.0["code"],
+                refused.1 .0["code"],
                 json!("skill_version_body_not_retained")
             );
             let lifecycle: String =

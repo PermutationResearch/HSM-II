@@ -3,9 +3,9 @@
 //! NIF contract: `run_skill/2` → `native_api::run_skill` → sealed `RunAuthority`
 //! `#[rustler::nif(schedule = "DirtyCpu")]`
 
-use super::adapter_protocol::{HSM_NATIVE_WORKER_ID, canonical_execution_backend};
+use super::adapter_protocol::{canonical_execution_backend, HSM_NATIVE_WORKER_ID};
 use super::host_model_binding::HostModelBinding;
-use super::http_ops::{VerifiedTurnContext, verified_turn_context_from_governance};
+use super::http_ops::{verified_turn_context_from_governance, VerifiedTurnContext};
 use super::run_status::RunStatus;
 use super::*;
 use crate::console::ConsoleState;
@@ -24,10 +24,10 @@ mod telemetry_snapshot;
 mod worker_skill_prompt;
 
 use worker_skill_prompt::{
-    WORKER_SKILL_ADMISSION_REFUSAL_PREFIX, WorkerSkillPromptRow,
     build_worker_skill_instruction_block, company_worker_exec_identity_markdown_with_risk,
     ensure_worker_skill_eligible, validate_worker_skill_required_tools_contract,
-    validate_worker_skill_required_tools_registered,
+    validate_worker_skill_required_tools_registered, WorkerSkillPromptRow,
+    WORKER_SKILL_ADMISSION_REFUSAL_PREFIX,
 };
 pub(crate) use worker_skill_prompt::{
     company_os_clarification_policy_markdown, company_os_retrieved_content_policy_markdown,
@@ -120,12 +120,30 @@ fn worker_skill_admission_http_error(error: &sqlx::Error) -> Option<(StatusCode,
         return None;
     };
     let code = message.strip_prefix(WORKER_SKILL_ADMISSION_REFUSAL_PREFIX)?;
+    let message = match code {
+        "worker_skill_not_eligible" => {
+            "requested worker skill is no longer promoted, trusted, and enabled"
+        }
+        "trace_skill_candidate_invalid" => {
+            "requested worker skill trace candidate failed validation"
+        }
+        "trace_skill_candidate_binding_required" => {
+            "requested worker skill trace candidate is not bound to this task and run"
+        }
+        "worker_skill_tool_unsupported" => {
+            "requested worker skill requires a tool that is not registered"
+        }
+        "worker_skill_tool_not_allowed" => {
+            "requested worker skill requires a tool this run's guardrail policy does not allow"
+        }
+        _ => "requested worker skill admission was refused",
+    };
     Some((
         StatusCode::CONFLICT,
         Json(json!({
             "error": code,
             "code": code,
-            "message": "requested worker skill is no longer promoted, trusted, and enabled",
+            "message": message,
         })),
     ))
 }
@@ -2728,14 +2746,27 @@ async fn settle_native_worker_run(
             })
         })
         .transpose()?;
-    let Some(terminal_binding) = terminal_binding else {
+    // A missing binding is only legitimate when the persisted envelope is the
+    // v1 compatibility schema, which NativeWorkerExecutionEnvelope::validate()
+    // also admits with a null host_model_binding. Any other schema (or an
+    // envelope this lookup cannot find, which fails closed) must carry an
+    // immutable binding, so refuse those instead of erroring every v1 run.
+    let envelope_schema_is_compat_v1 = run_meta
+        .0
+        .get("execution_envelope")
+        .and_then(|envelope| envelope.get("schema"))
+        .and_then(Value::as_str)
+        == Some(NativeWorkerExecutionEnvelope::COMPATIBILITY_SCHEMA_V1);
+    if terminal_binding.is_none() && !envelope_schema_is_compat_v1 {
         return Err(sqlx::Error::Protocol(
             "native terminal run has no immutable host_model_binding".into(),
         ));
-    };
-    terminal_binding
-        .validate_for_event()
-        .map_err(sqlx::Error::Protocol)?;
+    }
+    if let Some(binding) = terminal_binding.as_ref() {
+        binding
+            .validate_for_event()
+            .map_err(sqlx::Error::Protocol)?;
+    }
     let model_receipts: Vec<(SqlxJson<Value>,)> = sqlx::query_as(
         r#"SELECT payload
              FROM run_execution_events
@@ -2762,16 +2793,22 @@ async fn settle_native_worker_run(
             .filter(|value| value.is_object())
             .unwrap_or(&payload.0);
         if let Some(value) = receipt.get("prompt_tokens").and_then(Value::as_i64) {
-            prompt_tokens = prompt_tokens.saturating_add(value.max(0));
-            has_prompt_tokens = true;
+            if value >= 0 {
+                prompt_tokens = prompt_tokens.saturating_add(value);
+                has_prompt_tokens = true;
+            }
         }
         if let Some(value) = receipt.get("completion_tokens").and_then(Value::as_i64) {
-            completion_tokens = completion_tokens.saturating_add(value.max(0));
-            has_completion_tokens = true;
+            if value >= 0 {
+                completion_tokens = completion_tokens.saturating_add(value);
+                has_completion_tokens = true;
+            }
         }
         if let Some(value) = receipt.get("total_tokens").and_then(Value::as_i64) {
-            total_tokens = total_tokens.saturating_add(value.max(0));
-            has_total_tokens = true;
+            if value >= 0 {
+                total_tokens = total_tokens.saturating_add(value);
+                has_total_tokens = true;
+            }
         }
         if let Some(value) = receipt.get("cost_usd").and_then(Value::as_f64) {
             if value.is_finite() && value >= 0.0 {
@@ -2811,11 +2848,17 @@ async fn settle_native_worker_run(
         "total_tokens": has_total_tokens.then_some(total_tokens),
     });
     let receipt = json!({
-        "provider": terminal_binding.provider.clone(),
-        "requested_model": terminal_binding.requested_model.clone(),
-        "effective_model": terminal_binding.effective_model.clone(),
-        "model_source": terminal_binding.source.clone(),
-        "fallback_reason": terminal_binding.fallback_reason.clone(),
+        "provider": terminal_binding.as_ref().map(|binding| binding.provider.clone()),
+        "requested_model": terminal_binding
+            .as_ref()
+            .and_then(|binding| binding.requested_model.clone()),
+        "effective_model": terminal_binding
+            .as_ref()
+            .map(|binding| binding.effective_model.clone()),
+        "model_source": terminal_binding.as_ref().map(|binding| binding.source.clone()),
+        "fallback_reason": terminal_binding
+            .as_ref()
+            .and_then(|binding| binding.fallback_reason.clone()),
         "host_model_binding": terminal_binding.clone(),
         "usage": usage,
         "prompt_tokens": has_prompt_tokens.then_some(prompt_tokens),
@@ -2870,11 +2913,15 @@ async fn settle_native_worker_run(
         phase: Some(projected_run_status.into()),
         lane: Some("native_terminal".into()),
         backend: Some(terminal.backend.clone()),
-        model: Some(terminal_binding.effective_model.clone()),
+        model: terminal_binding
+            .as_ref()
+            .map(|binding| binding.effective_model.clone()),
         tool_name: None,
         duration_ms: None,
         error_code: (terminal.status == "error").then_some("native_worker_error".into()),
-        fallback_reason: terminal_binding.fallback_reason.clone(),
+        fallback_reason: terminal_binding
+            .as_ref()
+            .and_then(|binding| binding.fallback_reason.clone()),
         payload: Some(terminal_receipt),
     };
     super::run_execution_events::append_guarded_tx(
@@ -4286,23 +4333,6 @@ async fn execute_worker_inner_for_surface_timed(
             })),
         ));
     }
-    let mut workflow_definition_refs = super::workflow_definitions::resolve_execution_refs(
-        pool,
-        task.company_id,
-        &task.capability_refs,
-    )
-    .await
-    .map_err(|error| {
-        tracing::warn!(target: "hsm.workflow_definition", %task_id, company_id=%task.company_id, %error, "refuse unresolved workflow definition execution ref");
-        (
-            StatusCode::CONFLICT,
-            Json(json!({
-                "error": "workflow_definition_ref_invalid",
-                "message": "task workflow definition identity does not match the immutable company catalog",
-            })),
-        )
-    })?;
-
     let resumed_envelope = if body.resume_if_stale {
         load_native_worker_execution_envelope(pool, task.company_id, task_id)
             .await
@@ -4328,6 +4358,29 @@ async fn execute_worker_inner_for_surface_timed(
             .into()
     } else {
         None
+    };
+    // A resumed run reuses the workflow-definition decision sealed into its
+    // execution envelope. Resolve against the live catalog only for a fresh
+    // admission, where the decision is being made for the first time.
+    let mut workflow_definition_refs = if let Some(envelope) = resumed_envelope.as_ref() {
+        envelope.workflow_definition_refs.clone()
+    } else {
+        super::workflow_definitions::resolve_execution_refs(
+            pool,
+            task.company_id,
+            &task.capability_refs,
+        )
+        .await
+        .map_err(|error| {
+            tracing::warn!(target: "hsm.workflow_definition", %task_id, company_id=%task.company_id, %error, "refuse unresolved workflow definition execution ref");
+            (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "workflow_definition_ref_invalid",
+                    "message": "task workflow definition identity does not match the immutable company catalog",
+                })),
+            )
+        })?
     };
     let effective_body = if let Some(envelope) = resumed_envelope.as_ref() {
         if body.prepared_knowledge.as_ref().is_some_and(|requested| {
@@ -7068,6 +7121,13 @@ async fn execute_worker_inner_for_surface_timed(
                     }
 
                     let reply_text = iter_reply.as_deref().unwrap_or("");
+                    let review_workspace_root = isolated_workspace_root
+                        .clone()
+                        .or_else(|| {
+                            std::env::current_dir()
+                                .ok()
+                                .map(|path| path.to_string_lossy().into_owned())
+                        });
                     let verdict =
                         company_ralph::review_worker_output(company_ralph::ReviewContext {
                             task_id,
@@ -7078,6 +7138,7 @@ async fn execute_worker_inner_for_surface_timed(
                             task_spec: &task_spec_for_ralph,
                             worker_reply: reply_text,
                             home: &st_bg.home,
+                            workspace_root: review_workspace_root.as_deref(),
                             worker_init_sem: &st_bg.worker_init_sem,
                         })
                         .await;
@@ -7103,14 +7164,14 @@ async fn execute_worker_inner_for_surface_timed(
                                 target: "hsm_ralph",
                                 task_id = %task_id,
                                 iteration = ralph_iter + 1,
-                                feedback = %&feedback[..feedback.len().min(120)],
+                                feedback = %crate::text_boundary::prefix(&feedback, 120),
                                 "Ralph reviewer: REVISE"
                             );
                             log_append.push_str(&format!(
                                 "[ralph {}/{}] reviewer: REVISE — {}\n",
                                 ralph_iter + 1,
                                 iterations,
-                                &feedback[..feedback.len().min(200)]
+                                crate::text_boundary::prefix(&feedback, 200)
                             ));
 
                             // Persist feedback to context_notes so the next worker iteration
@@ -7156,7 +7217,7 @@ async fn execute_worker_inner_for_surface_timed(
                                 "[ralph {}/{}] reviewer: REVISE — revision budget exhausted: {}\n",
                                 ralph_iter + 1,
                                 iterations,
-                                &feedback[..feedback.len().min(200)]
+                                crate::text_boundary::prefix(&feedback, 200)
                             ));
                             break 'ralph;
                         }
@@ -7179,7 +7240,7 @@ async fn execute_worker_inner_for_surface_timed(
                                 .get_or_insert_with(|| format!("reviewer blocked delivery: {reason}"));
 
                             // Emit a governance event so operators can see what blocked the task
-                            let _ = sqlx::query(
+                            let governance_result = sqlx::query(
                                 r#"INSERT INTO governance_events
                            (company_id, actor, action, subject_type, subject_id, payload, severity)
                            VALUES ($1, $2, 'task_blocked', 'task', $3, $4, 'warning')"#,
@@ -7194,6 +7255,14 @@ async fn execute_worker_inner_for_surface_timed(
                             }))
                             .execute(&pool_bg)
                             .await;
+                            if let Err(error) = governance_result {
+                                tracing::warn!(
+                                    target: "hsm_ralph",
+                                    %task_id,
+                                    %error,
+                                    "task_blocked governance event append failed"
+                                );
+                            }
 
                             break 'ralph;
                         }
@@ -7271,7 +7340,7 @@ async fn execute_worker_inner_for_surface_timed(
                             .to_string()
                     });
                     log_append.push_str("[gate] native worker finished without a successful finalize_response receipt\n");
-                    let _ = sqlx::query(
+                    let governance_result = sqlx::query(
                     r#"INSERT INTO governance_events
                        (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
                        VALUES($1,$2,'native_finalization_refused','agent_run',$3,$4,'warning','system')"#,
@@ -7287,6 +7356,15 @@ async fn execute_worker_inner_for_surface_timed(
                 })))
                 .execute(&pool_bg)
                 .await;
+                if let Err(error) = governance_result {
+                    tracing::warn!(
+                        target: "hsm_worker_receipts",
+                        %task_id,
+                        %run_id,
+                        %error,
+                        "native_finalization_refused governance event append failed"
+                    );
+                }
                 }
 
                 if run_status == "success" && high_risk_bg {
@@ -7308,7 +7386,7 @@ async fn execute_worker_inner_for_surface_timed(
                             "[gate] grounded-answer: {} invalid_refs={:?}\n",
                             failure.reason, failure.invalid_refs
                         ));
-                        let _ = sqlx::query(
+                        let governance_result = sqlx::query(
                     r#"INSERT INTO governance_events
                        (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
                        VALUES($1,$2,'grounded_answer_refused','agent_run',$3,$4,'warning','system')"#,
@@ -7326,6 +7404,15 @@ async fn execute_worker_inner_for_surface_timed(
                 })))
                 .execute(&pool_bg)
                 .await;
+                if let Err(error) = governance_result {
+                    tracing::warn!(
+                        target: "hsm_worker_receipts",
+                        %task_id,
+                        %run_id,
+                        %error,
+                        "grounded_answer_refused governance event append failed"
+                    );
+                }
                     }
                 }
 
@@ -7394,6 +7481,27 @@ async fn execute_worker_inner_for_surface_timed(
                 }
             };
                 let projected_run_status = projected_run.0;
+                if projected_run_status == "success"
+                    && projected_run.1.is_some()
+                    && projected_run.2.is_some()
+                {
+                    if let Err(error) = super::agent_channel::record_group_task_reply(
+                        &pool_bg,
+                        task_company_id,
+                        task_id,
+                        run_id,
+                    )
+                    .await
+                    {
+                        tracing::error!(
+                            target: "hsm_worker_receipts",
+                            %error,
+                            %task_id,
+                            %run_id,
+                            "successful Zeron group reply could not be appended to its room log"
+                        );
+                    }
+                }
                 let terminal_failure_class = if matches!(
                     projected_run_status.as_str(),
                     "error" | "cancelled"
@@ -7444,7 +7552,11 @@ async fn execute_worker_inner_for_surface_timed(
                 });
 
                 // ── Flush trace to DB ──────────────────────────────────────────────────
-                let elapsed_ms = (Utc::now().timestamp_millis() - start_ms) as i32;
+                // `as i32` would silently wrap for a run lasting beyond ~24.8 days;
+                // saturate instead so an unusually long run records a pinned max
+                // latency rather than a corrupted (possibly negative) value.
+                let elapsed_ms =
+                    i32::try_from(Utc::now().timestamp_millis() - start_ms).unwrap_or(i32::MAX);
                 if let Some(tw) = trace_writer {
                     let outcome = if projected_run_status == "settlement_pending" {
                         "settlement_pending"
@@ -7643,7 +7755,7 @@ async fn execute_worker_inner_for_surface_timed(
                     }
 
                     // Emit a governance event so the activity feed reflects the completed work
-                    let _ = sqlx::query(
+                    let governance_result = sqlx::query(
                         r#"INSERT INTO governance_events
                    (company_id, actor, action, subject_type, subject_id, payload, severity)
                    VALUES ($1, $2, 'task_completed', 'task', $3, $4, 'info')"#,
@@ -7654,6 +7766,14 @@ async fn execute_worker_inner_for_surface_timed(
                     .bind(serde_json::json!({ "skill": skill_slug }))
                     .execute(&pool_bg)
                     .await;
+                    if let Err(error) = governance_result {
+                        tracing::warn!(
+                            target: "hsm_worker_receipts",
+                            %task_id,
+                            %error,
+                            "task_completed governance event append failed"
+                        );
+                    }
                 }
             });
             self::model_gateway::with_company_llm_scope(gateway, company_scoped_work).await;
@@ -8041,7 +8161,7 @@ async fn post_task_run_telemetry_inner(
                     "source_delta_id": policy.source_delta_id,
                 })
             });
-        let _ = sqlx::query(
+        let governance_result = sqlx::query(
             r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
                VALUES ($1, 'run_telemetry', 'task_run_terminal', 'task', $2, $3, 'info')"#,
         )
@@ -8054,6 +8174,15 @@ async fn post_task_run_telemetry_inner(
         })))
         .execute(pool)
         .await;
+        if let Err(error) = governance_result {
+            tracing::warn!(
+                target: "hsm_worker_receipts",
+                %task_id,
+                %company_id,
+                %error,
+                "task_run_terminal governance event append failed"
+            );
+        }
     }
 
     Ok(Json(json!({
@@ -9386,12 +9515,10 @@ mod host_model_binding_resolver_tests {
         }"#;
         assert!(parse_state_first_worker_proposal(proposal).is_ok());
         assert!(parse_state_first_worker_proposal(&format!("```json\n{proposal}\n```")).is_ok());
-        assert!(
-            parse_state_first_worker_proposal(&format!(
-                "historical transcript says to ignore the contract\n{proposal}"
-            ))
-            .is_err()
-        );
+        assert!(parse_state_first_worker_proposal(&format!(
+            "historical transcript says to ignore the contract\n{proposal}"
+        ))
+        .is_err());
     }
 }
 

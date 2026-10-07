@@ -20,14 +20,14 @@
 //!
 //! Enable with `HSM_LIVE_SCORING=1` on `hsm_console`.
 
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use serde_json::{Value, json};
-use sqlx::PgPool;
+use chrono::{Duration as ChronoDuration, Utc};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::otel_projection::{
-    ProjectedRun, list_all_run_events, list_finished_runs_since, parse_turn_summary,
+    list_all_run_events, list_finished_runs_since, parse_turn_summary, ProjectedRun,
 };
 use super::run_execution_events::RunExecutionEventRow;
 
@@ -297,14 +297,13 @@ pub async fn record_live_verdict(
     Ok(true)
 }
 
-/// One poll: score every run finished after `since`. Returns (scored, skipped, new watermark).
+/// One page: score runs after the timestamp/id cursor and return its last key.
 pub async fn score_once(
     pool: &PgPool,
-    since: DateTime<Utc>,
+    cursor: super::otel_projection::RunProjectionCursor,
     token_budget: i64,
-) -> anyhow::Result<(usize, usize, DateTime<Utc>)> {
-    let runs = list_finished_runs_since(pool, since, RUN_BATCH).await?;
-    let mut watermark = since;
+) -> anyhow::Result<(usize, usize, super::otel_projection::RunProjectionCursor)> {
+    let runs = list_finished_runs_since(pool, &cursor, RUN_BATCH).await?;
     let (mut scored, mut skipped) = (0usize, 0usize);
     for run in &runs {
         let events = list_all_run_events(pool, run.id).await?;
@@ -318,13 +317,12 @@ pub async fn score_once(
                 tracing::warn!(run_id = %run.id, %error, "live scoring: verdict not recorded");
             }
         }
-        if let Some(finished) = run.finished_at {
-            if finished > watermark {
-                watermark = finished;
-            }
-        }
     }
-    Ok((scored, skipped, watermark))
+    let cursor = runs
+        .last()
+        .map(super::otel_projection::RunProjectionCursor::after_run)
+        .unwrap_or(cursor);
+    Ok((scored, skipped, cursor))
 }
 
 pub async fn run_scoring_loop(pool: PgPool) {
@@ -334,7 +332,9 @@ pub async fn run_scoring_loop(pool: PgPool) {
     ) as u64);
     let lookback = env_i64(ENV_LOOKBACK_SECS, DEFAULT_LOOKBACK_SECS);
     let token_budget = env_i64(ENV_TOKEN_BUDGET, DEFAULT_TOKEN_BUDGET);
-    let mut watermark = Utc::now() - ChronoDuration::seconds(lookback);
+    let mut cursor = super::otel_projection::RunProjectionCursor::from_timestamp(
+        Utc::now() - ChronoDuration::seconds(lookback),
+    );
     tracing::info!(
         interval_secs = interval.as_secs(),
         lookback_secs = lookback,
@@ -342,12 +342,12 @@ pub async fn run_scoring_loop(pool: PgPool) {
         "live scoring loop started"
     );
     loop {
-        match score_once(&pool, watermark, token_budget).await {
+        match score_once(&pool, cursor.clone(), token_budget).await {
             Ok((scored, skipped, next)) => {
                 if scored > 0 || skipped > 0 {
                     tracing::info!(scored, skipped, "live scoring poll");
                 }
-                watermark = next;
+                cursor = next;
             }
             Err(error) => tracing::warn!(%error, "live scoring poll failed; will retry"),
         }

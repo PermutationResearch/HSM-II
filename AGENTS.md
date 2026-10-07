@@ -36,6 +36,7 @@ Report outcomes exactly as the evidence supports.
 - Console dev server: `npm --prefix web/company-console run dev`
 - Console build: `npm --prefix web/company-console run build`
 - Console tests: `npm --prefix web/company-console test`
+- Console typecheck: `npm --prefix web/company-console run typecheck` (red-squigglies runs it when Console TypeScript changes)
 - Rust check/test: `bash scripts/cargo-reliable.sh check --lib` and `bash scripts/cargo-reliable.sh test --lib`
 - Live AgentChat smoke: `bash scripts/company-os-harness.sh smoke`
 - Market-readiness gate: `bash scripts/company-os-market-readiness.sh`
@@ -86,6 +87,7 @@ Fetch the relevant slice of context instead of loading the whole company.
 - Closed dependency targets remain satisfied historical prerequisites. Use governed `repair --json` to refresh the merge anchor.
 - Use `node scripts/verify-beads-ranking-consistency.mjs` for corrected doctor/ranking diagnostics.
 - Run `node scripts/beads-verification-gates.mjs drift <bead-id>` for drift and `record|capacity|claim-check` for evidence gates. Baseline updates are deliberate reviewed actions.
+- When an epic comes from a plan document, run `node scripts/beads-verification-gates.mjs transfer <epic-id> --plan <path>` before implementation and before closing the epic. Anchor rules: `docs/company-os/GOVERNED_BEADS_OPERATIONS.md`.
 
 ## Shared Working Tree
 

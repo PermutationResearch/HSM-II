@@ -36,6 +36,22 @@ fn provider_label(p: &crate::llm::LlmProvider) -> &'static str {
     }
 }
 
+/// One `LlmClient` for this route's process lifetime, mirroring
+/// `api::openai_v1::shared_llm_client`: the client's circuit breaker and
+/// per-provider concurrency permits live in `Arc`s that a clone shares, so
+/// constructing a fresh client per request reset the breaker to closed and
+/// the permits to full on every call — neither ever limited anything. A
+/// construction failure (no provider configured) is returned but not cached,
+/// so fixing the environment does not require a restart to be noticed.
+fn shared_llm_client() -> anyhow::Result<LlmClient> {
+    static SHARED: std::sync::OnceLock<LlmClient> = std::sync::OnceLock::new();
+    if let Some(client) = SHARED.get() {
+        return Ok(client.clone());
+    }
+    let client = LlmClient::new()?;
+    Ok(SHARED.get_or_init(|| client).clone())
+}
+
 pub async fn llm_chat_stream(
     State(_state): State<ApiState>,
     Json(body): Json<ChatStreamBody>,
@@ -48,7 +64,8 @@ pub async fn llm_chat_stream(
         ));
     }
 
-    let client = LlmClient::new().map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?;
+    let client =
+        shared_llm_client().map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?;
 
     let model = body
         .model

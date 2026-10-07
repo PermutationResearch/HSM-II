@@ -10,13 +10,14 @@
 //! opt in explicitly like the agent-channel receipts do.
 //!
 //! Jobs do not survive a server restart: a row still `scheduled` or `running`
-//! whose owner lease expired is reconciled to `lost` by [`reconcile_orphans`], never
-//! re-run.
+//! whose owner lease expired is reconciled from an exact landing event when
+//! available, or to `lost` when the execution outcome is uncertain; jobs are
+//! never re-run.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Transaction};
 use std::sync::OnceLock;
 use uuid::Uuid;
 
@@ -568,6 +569,10 @@ pub async fn reconcile_orphans(pool: &PgPool, company_id: Uuid) -> Result<u64, B
     .await?;
     let mut settled = 0;
     for row in &rows {
+        sqlx::query("SAVEPOINT background_job_orphan")
+            .execute(&mut *tx)
+            .await?;
+        let row_result = async {
         // Match the global task -> run -> job order used by cancellation.
         super::run_execution_events::ensure_append_allowed_tx(
             &mut tx,
@@ -586,7 +591,7 @@ pub async fn reconcile_orphans(pool: &PgPool, company_id: Uuid) -> Result<u64, B
         .fetch_optional(&mut *tx)
         .await?;
         if still_expired.is_none() {
-            continue;
+            return Ok::<bool, sqlx::Error>(false);
         }
         // An exact landing may have committed while the job's completion
         // receipt was unavailable. Recover that output instead of replacing
@@ -640,7 +645,27 @@ pub async fn reconcile_orphans(pool: &PgPool, company_id: Uuid) -> Result<u64, B
             },
         )
         .await?;
-        settled += 1;
+        Ok::<bool, sqlx::Error>(true)
+        }
+        .await;
+        match row_result {
+            Ok(did_settle) => {
+                sqlx::query("RELEASE SAVEPOINT background_job_orphan")
+                    .execute(&mut *tx)
+                    .await?;
+                settled += u64::from(did_settle);
+            }
+            Err(error) => {
+                sqlx::query("ROLLBACK TO SAVEPOINT background_job_orphan")
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("RELEASE SAVEPOINT background_job_orphan")
+                    .execute(&mut *tx)
+                    .await?;
+                tracing::warn!(company_id = %company_id, job_id = %row.id, error = %error,
+                    "skipping background job orphan that could not be reconciled");
+            }
+        }
     }
     tx.commit().await?;
     Ok(settled)
@@ -717,12 +742,10 @@ mod tests {
         );
         let listed = list_for_run(&pool, company_id, run_id, 10).await.unwrap();
         assert_eq!(listed.len(), 2);
-        assert!(
-            get_for_run(&pool, company_id, Uuid::new_v4(), immediate.id)
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(get_for_run(&pool, company_id, Uuid::new_v4(), immediate.id)
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -887,20 +910,18 @@ mod tests {
             .await
             .unwrap();
         assert!(!renew_owner_lease(&pool, company_id, job.id).await.unwrap());
-        assert!(
-            transition(
-                &pool,
-                company_id,
-                job.id,
-                BackgroundJobState::Landed,
-                None,
-                None,
-                "stale-worker"
-            )
-            .await
-            .unwrap()
-            .is_none()
-        );
+        assert!(transition(
+            &pool,
+            company_id,
+            job.id,
+            BackgroundJobState::Landed,
+            None,
+            None,
+            "stale-worker"
+        )
+        .await
+        .unwrap()
+        .is_none());
         assert_eq!(
             reconcile_orphans(&pool, company_id).await.unwrap(),
             0,

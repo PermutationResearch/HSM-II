@@ -9,13 +9,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -24,7 +24,7 @@ use crate::console::ConsoleState;
 use super::{
     no_db,
     tool_cycle_resume::{
-        CallDecision, CheckpointRecord, CycleKey, ProviderResumeDecision, plan_resume,
+        plan_resume, CallDecision, CheckpointRecord, CycleKey, ProviderResumeDecision,
     },
     verify_company,
 };
@@ -486,6 +486,11 @@ fn build_frame_diff(from: &Value, to: &Value) -> Value {
         .collect::<Vec<_>>();
     let from_workspace = from.get("rewind_content_digest").and_then(Value::as_str);
     let to_workspace = to.get("rewind_content_digest").and_then(Value::as_str);
+    // Only a resolved (both-sides-available) workspace comparison can assert a
+    // known change; when one or both sides lack a digest the comparison is
+    // unavailable, not "changed", matching the "available":false / "changed":
+    // null the workspace sub-object reports for that same case below.
+    let workspace_known_changed = matches!((from_workspace, to_workspace), (Some(left), Some(right)) if left != right);
     let workspace = match (from_workspace, to_workspace) {
         (Some(left), Some(right)) => json!({
             "available":true,
@@ -504,7 +509,7 @@ fn build_frame_diff(from: &Value, to: &Value) -> Value {
         "schema": DIFF_SCHEMA,
         "from_frame_id": from["id"],
         "to_frame_id": to["id"],
-        "changed": !changes.is_empty() || from_workspace != to_workspace,
+        "changed": !changes.is_empty() || workspace_known_changed,
         "changes": changes,
         "workspace": workspace,
         "history_mutated": false,

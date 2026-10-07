@@ -1,7 +1,7 @@
 use super::tests::{bead_evidence_request, claim_request, selection_request};
 use super::*;
 use axum::{
-    body::{Body, to_bytes},
+    body::{to_bytes, Body},
     http::{HeaderValue, Method, Request},
 };
 use tower::ServiceExt;
@@ -485,12 +485,10 @@ async fn owner_identity_prefers_exact_case_and_excludes_ambiguous_fallback(pool:
         .execute(&pool)
         .await
         .expect("make owner reference case-fold ambiguous");
-    assert!(
-        rank_ready_tasks(&pool, company_id, None, 20)
-            .await
-            .expect("rank ambiguous owner")
-            .is_empty()
-    );
+    assert!(rank_ready_tasks(&pool, company_id, None, 20)
+        .await
+        .expect("rank ambiguous owner")
+        .is_empty());
 
     sqlx::query("UPDATE tasks SET owner_persona='WORKER' WHERE id=$1")
         .bind(task_id)

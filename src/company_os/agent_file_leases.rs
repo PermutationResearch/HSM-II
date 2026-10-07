@@ -2,10 +2,13 @@
 //! `hsm-agent-file-leases-vnz`).
 //!
 //! Leases are authoritative Postgres records, not advisory Git hooks.
-//! Concurrency is settled transactionally: every mutation serializes on a
-//! per-(company, path) advisory lock, then checks the active set, so two
-//! racing exclusive acquisitions cannot both win — one gets the lease, the
-//! other gets a `conflict` receipt.
+//! Concurrency is settled transactionally: [`acquire`], [`acquire_rename`],
+//! and [`renew`] each serialize on a per-(company, path) advisory lock before
+//! touching a row, so two racing exclusive acquisitions cannot both win — one
+//! gets the lease, the other gets a `conflict` receipt. [`release`] mutates
+//! by unique `fence` alone; a `FOR UPDATE` row lock on that one row is
+//! enough, since a fence names at most one lease, so it does not take the
+//! path lock.
 //!
 //! Semantics, explicit:
 //! - Conflict identity is `lower(path)` — case-insensitive on purpose, for
@@ -21,7 +24,9 @@
 //!   (or `LeaseFenceDrift` when a successor fence replaced the reviewed one)
 //!   even if file content matches (the ABA case).
 //! - Expiry is lazy: an active row past `expires_at` is treated as inactive
-//!   by every check, and the next mutation on that path receipts the expiry.
+//!   by every check, but only [`acquire`] and [`acquire_rename`] receipt the
+//!   expiry (via `reap_expired`) on their next call for that path — `renew`
+//!   and `release` never call `reap_expired`.
 //! - RENAME evasion is closed here: a rename mutates two paths, so
 //!   [`acquire_rename`] takes EXCLUSIVE leases on both sides atomically or
 //!   neither, and its two advisory locks are taken in sorted `path_key`
@@ -31,12 +36,15 @@
 //!   (`workspace_hashline`) resolves real paths under the governed root with
 //!   containment before consulting leases.
 //!
-//! Not yet registered on a live agent tool surface: the
-//! `hsm-native-vcs-git-jj-m0z` gate that blocked this has CLOSED, so
-//! promotion is now a scheduled step rather than a blocked one.
+//! Registered on a live surface: the `hsm-native-vcs-git-jj-m0z` gate that
+//! previously blocked this has CLOSED. `acquire`, `acquire_rename`,
+//! `release`, and `active_lease` are called from `workspace_files`, whose
+//! router is merged into the live HTTP surface in `http_api`, and
+//! `workspace_hashline` (consumed by `vcs_broker`) also calls into this
+//! module directly.
 
-use anyhow::{Result, anyhow};
-use chrono::{DateTime, Duration, Utc};
+use anyhow::{anyhow, Result};
+use chrono::{DateTime, Utc};
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -294,13 +302,17 @@ pub async fn acquire(pool: &PgPool, request: AcquireRequest<'_>) -> Result<Acqui
     };
 
     let fence = Uuid::new_v4().to_string();
-    let expires_at = Utc::now() + Duration::seconds(request.ttl_seconds);
-    let id: Uuid = sqlx::query_scalar(
+    // Compute expiry from Postgres's own clock (the same `now()` every
+    // liveness check compares against: reap_expired, renew, active_lease_tx)
+    // instead of the application clock, so app/DB clock skew cannot silently
+    // shift the effective lease lifetime.
+    let (id, expires_at): (Uuid, DateTime<Utc>) = sqlx::query_as(
         "INSERT INTO company_os_agent_file_leases
              (company_id, task_id, run_id, agent_id, path, path_key, mode,
               fence, generation, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-         RETURNING id",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
+                 now() + make_interval(secs => $10::double precision))
+         RETURNING id, expires_at",
     )
     .bind(request.company_id)
     .bind(request.task_id)
@@ -311,7 +323,7 @@ pub async fn acquire(pool: &PgPool, request: AcquireRequest<'_>) -> Result<Acqui
     .bind(request.mode.as_str())
     .bind(&fence)
     .bind(generation)
-    .bind(expires_at)
+    .bind(request.ttl_seconds)
     .fetch_one(&mut *tx)
     .await?;
     receipt(
@@ -424,7 +436,9 @@ pub async fn acquire_rename(
     }
 
     // Both sides free: take exclusive on each, bumping both generations.
-    let expires_at = Utc::now() + Duration::seconds(ttl_seconds);
+    // Expiry is computed from Postgres's `now()` (see `acquire`'s matching
+    // comment) rather than the application clock; `now()` is fixed for the
+    // whole transaction, so both sides get the identical expiry.
     let mut acquired: Vec<Lease> = Vec::with_capacity(2);
     for (key, path) in &ordered {
         let generation: i64 = sqlx::query_scalar(
@@ -439,11 +453,12 @@ pub async fn acquire_rename(
         .fetch_one(&mut *tx)
         .await?;
         let fence = Uuid::new_v4().to_string();
-        let id: Uuid = sqlx::query_scalar(
+        let (id, expires_at): (Uuid, DateTime<Utc>) = sqlx::query_as(
             "INSERT INTO company_os_agent_file_leases
                  (company_id, agent_id, path, path_key, mode, fence, generation, expires_at)
-             VALUES ($1, $2, $3, $4, 'exclusive', $5, $6, $7)
-             RETURNING id",
+             VALUES ($1, $2, $3, $4, 'exclusive', $5, $6,
+                     now() + make_interval(secs => $7::double precision))
+             RETURNING id, expires_at",
         )
         .bind(company_id)
         .bind(agent_id)
@@ -451,7 +466,7 @@ pub async fn acquire_rename(
         .bind(*key)
         .bind(&fence)
         .bind(generation)
-        .bind(expires_at)
+        .bind(ttl_seconds)
         .fetch_one(&mut *tx)
         .await?;
         receipt(
@@ -503,8 +518,28 @@ pub async fn renew(
         return Err(anyhow!("lease ttl must be within 1s..=24h"));
     }
     let mut tx = pool.begin().await?;
-    let row: Option<(Uuid, String, String, String, String, i64)> = sqlx::query_as(
-        "SELECT id, agent_id, path, path_key, mode, generation
+    // The per-(company, path) advisory lock must be taken before any row
+    // lock, matching acquire/acquire_rename's order, so a renew racing an
+    // acquire at the TTL boundary cannot deadlock on opposing lock order.
+    // path_key is immutable for a given lease, so reading it here without
+    // FOR UPDATE is safe: it cannot change out from under this fence.
+    let key: Option<String> = sqlx::query_scalar(
+        "SELECT path_key FROM company_os_agent_file_leases
+         WHERE company_id = $1 AND fence = $2
+           AND released_at IS NULL AND expires_at > now()",
+    )
+    .bind(company_id)
+    .bind(fence)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(key) = key else {
+        return Err(anyhow!(
+            "renew refused: no active unexpired lease under this fence"
+        ));
+    };
+    lock_path(&mut tx, company_id, &key).await?;
+    let row: Option<(Uuid, String, String, String, i64)> = sqlx::query_as(
+        "SELECT id, agent_id, path, mode, generation
          FROM company_os_agent_file_leases
          WHERE company_id = $1 AND fence = $2
            AND released_at IS NULL AND expires_at > now()
@@ -514,20 +549,24 @@ pub async fn renew(
     .bind(fence)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((id, agent_id, path, key, mode, generation)) = row else {
+    let Some((id, agent_id, path, mode, generation)) = row else {
         return Err(anyhow!(
             "renew refused: no active unexpired lease under this fence"
         ));
     };
-    lock_path(&mut tx, company_id, &key).await?;
-    let expires_at = Utc::now() + Duration::seconds(ttl_seconds);
-    sqlx::query(
+    // Every liveness check (reap_expired, this function's own SELECTs above,
+    // active_lease_tx) compares expires_at against Postgres's now(); compute
+    // the new expiry the same way so app/DB clock skew cannot silently
+    // lengthen or shorten the lease.
+    let expires_at: DateTime<Utc> = sqlx::query_scalar(
         "UPDATE company_os_agent_file_leases
-         SET renewed_at = now(), expires_at = $1 WHERE id = $2",
+         SET renewed_at = now(), expires_at = now() + make_interval(secs => $1::double precision)
+         WHERE id = $2
+         RETURNING expires_at",
     )
-    .bind(expires_at)
+    .bind(ttl_seconds)
     .bind(id)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
     receipt(
         &mut tx,
@@ -848,12 +887,10 @@ mod tests {
             "rename over a held source must conflict: {blocked:?}"
         );
         // Nothing was acquired on the destination either (all-or-nothing).
-        assert!(
-            active_lease(&pool, company_id, "b1", "src/bar.rs")
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(active_lease(&pool, company_id, "b1", "src/bar.rs")
+            .await
+            .unwrap()
+            .is_none());
         release(&pool, company_id, &held.fence).await.unwrap();
 
         // Now A holds the DESTINATION instead — still refused.
@@ -869,12 +906,10 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(blocked, AcquireOutcome::Conflict { .. }));
-        assert!(
-            active_lease(&pool, company_id, "b1", "src/foo.rs")
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(active_lease(&pool, company_id, "b1", "src/foo.rs")
+            .await
+            .unwrap()
+            .is_none());
         release(&pool, company_id, &dest.fence).await.unwrap();
 
         // Both sides free: the rename takes BOTH.
@@ -886,12 +921,10 @@ mod tests {
             panic!("rename should acquire")
         };
         assert_eq!(source.path, "src/foo.rs");
-        assert!(
-            active_lease(&pool, company_id, "b1", "src/bar.rs")
-                .await
-                .unwrap()
-                .is_some()
-        );
+        assert!(active_lease(&pool, company_id, "b1", "src/bar.rs")
+            .await
+            .unwrap()
+            .is_some());
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -943,11 +976,9 @@ mod tests {
             "self-rename must be refused"
         );
         // Case-only rename collides under the case-insensitive path key.
-        assert!(
-            acquire_rename(&pool, company_id, "a1", "a.rs", "A.rs", 600)
-                .await
-                .is_err()
-        );
+        assert!(acquire_rename(&pool, company_id, "a1", "a.rs", "A.rs", 600)
+            .await
+            .is_err());
         assert!(
             acquire_rename(&pool, company_id, "a1", "../escape.rs", "b.rs", 600)
                 .await
@@ -980,15 +1011,12 @@ mod tests {
         .fetch_all(&pool)
         .await
         .unwrap();
-        assert!(
-            rows.iter()
-                .any(|(action, _, severity)| action == "file_lease_acquire" && severity == "info")
-        );
-        assert!(
-            rows.iter()
-                .any(|(action, _, severity)| action == "file_lease_conflict"
-                    && severity == "warning")
-        );
+        assert!(rows
+            .iter()
+            .any(|(action, _, severity)| action == "file_lease_acquire" && severity == "info"));
+        assert!(rows
+            .iter()
+            .any(|(action, _, severity)| action == "file_lease_conflict" && severity == "warning"));
     }
 
     #[sqlx::test(migrations = "./migrations")]

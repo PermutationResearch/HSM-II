@@ -1,9 +1,9 @@
 //! Short-lived access and rotating refresh lifecycle for browser-authorized CLI principals.
 
-use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use axum::{extract::State, http::StatusCode, routing::post, Json, Router};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -508,6 +508,7 @@ async fn resolve_cli_principal(
               AND token.principal_kind='company_agent'
               AND agent.status='active'
               AND agent.role='worker'
+              AND agent.adapter_type='companyos-cli'
              JOIN companies company ON company.id=token.company_id
             WHERE token.company_id=$1 AND token.id=$2
               AND agent.name=$3 AND agent.name LIKE 'companyos-cli-%'"#,
@@ -980,7 +981,7 @@ mod tests {
         .await
         .expect_err("unapproved device exchange remains pending");
         assert_eq!(pending.0, StatusCode::PRECONDITION_REQUIRED);
-        assert_eq!(pending.1.0["error"], "authorization_pending");
+        assert_eq!(pending.1 .0["error"], "authorization_pending");
 
         let too_soon = exchange_authorization(
             State(seeded.state.clone()),
@@ -995,7 +996,7 @@ mod tests {
         .await
         .expect_err("polling faster than the advertised interval is bounded");
         assert_eq!(too_soon.0, StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(too_soon.1.0["error"], "slow_down");
+        assert_eq!(too_soon.1 .0["error"], "slow_down");
 
         let stored: (String, String, i32) = sqlx::query_as(
             "SELECT exchange_state,device_code_hash,poll_count FROM host_cli_auth_exchanges WHERE user_code_hash=$1",
@@ -1113,7 +1114,7 @@ mod tests {
         .await
         .expect_err("the PKCE verifier is required");
         assert_eq!(wrong.0, StatusCode::BAD_REQUEST);
-        assert_eq!(wrong.1.0["code"], "invalid_grant");
+        assert_eq!(wrong.1 .0["code"], "invalid_grant");
 
         let exchange = TokenExchangeBody {
             client_id: "companyos-cli".into(),
@@ -1136,8 +1137,8 @@ mod tests {
             .expect("host recreation returns the committed response after a lost reply");
         assert_eq!(first.0, StatusCode::OK);
         assert_eq!(second.0, StatusCode::OK);
-        assert_eq!(first.1.0["refresh_token"], second.1.0["refresh_token"]);
-        assert_eq!(first.1.0["access_token"], second.1.0["access_token"]);
+        assert_eq!(first.1 .0["refresh_token"], second.1 .0["refresh_token"]);
+        assert_eq!(first.1 .0["access_token"], second.1 .0["access_token"]);
         let exchange_count: i64 = sqlx::query_scalar("SELECT count(*) FROM company_agents WHERE company_id=$1 AND adapter_type='companyos-cli'")
             .bind(seeded.company_id)
             .fetch_one(&pool)

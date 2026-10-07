@@ -5,14 +5,14 @@
 //! assertion and the approval event commit together.
 
 use axum::{
-    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
+    Json, Router,
 };
 use chrono::{Duration, Utc};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -230,7 +230,7 @@ async fn record_registration_authority_refusal(
         "company",
         company_id.to_string(),
         refusal.0,
-        &refusal.1.0,
+        &refusal.1 .0,
     )
     .await;
     refusal
@@ -766,6 +766,10 @@ async fn registration_finish(
     let public_key_der =
         super::webauthn::public_key_der_base64(&passkey).map_err(ceremony_error)?;
     let passkey_value = super::webauthn::serialize_passkey(&passkey).map_err(ceremony_error)?;
+    let counter = super::webauthn::passkey_counter(&passkey).map_err(ceremony_error)?;
+    let backup_eligible =
+        super::webauthn::passkey_backup_eligible(&passkey).map_err(ceremony_error)?;
+    let backup_state = super::webauthn::passkey_backup_state(&passkey).map_err(ceremony_error)?;
     let (key_row_id, key_id) = super::event_signatures::register_webauthn_signing_key_tx(
         &mut tx,
         company_id,
@@ -791,9 +795,9 @@ async fn registration_finish(
     .bind(user_unique_id)
     .bind(&credential_id)
     .bind(SqlxJson(passkey_value))
-    .bind(super::webauthn::passkey_counter(&passkey) as i64)
-    .bind(super::webauthn::passkey_backup_eligible(&passkey))
-    .bind(super::webauthn::passkey_backup_state(&passkey))
+    .bind(counter as i64)
+    .bind(backup_eligible)
+    .bind(backup_state)
     .execute(&mut *tx)
     .await
     .map_err(|error| db_err("webauthn credential", error))?;
@@ -1108,7 +1112,9 @@ pub(crate) async fn verify_and_consume_authentication_tx(
     if super::webauthn::credential_id(&passkey) != response_credential_id {
         return Err("stored WebAuthn credential id does not match its immutable projection".into());
     }
-    if i64::try_from(super::webauthn::passkey_counter(&passkey)).ok() != Some(stored_counter) {
+    let deserialized_counter =
+        super::webauthn::passkey_counter(&passkey).map_err(|error| error.to_string())?;
+    if i64::try_from(deserialized_counter).ok() != Some(stored_counter) {
         return Err("stored WebAuthn counter does not match its credential state".into());
     }
     let projected_public_key =
@@ -1343,7 +1349,7 @@ mod tests {
         .expect_err("enabled policy must reject an unsigned approval");
         assert_eq!(rejection.0, StatusCode::FORBIDDEN);
         assert_eq!(
-            rejection.1.0["policy"],
+            rejection.1 .0["policy"],
             json!("require_signed_hitl_overrides")
         );
         enabled_tx
@@ -1401,7 +1407,7 @@ mod tests {
                 .await;
         assert_eq!(error.0, StatusCode::FORBIDDEN);
         assert_eq!(
-            error.1.0["error"],
+            error.1 .0["error"],
             "active owner/admin principal required for WebAuthn enrollment"
         );
         let reason: String = sqlx::query_scalar(

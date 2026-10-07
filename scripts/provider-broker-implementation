@@ -186,7 +186,20 @@ binding_fallback_policy="${COMPANY_OS_BROKER_HOST_MODEL_BINDING_FALLBACK_POLICY:
 binding_effective_model="${COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL:-}"
 run_grant="${COMPANY_OS_BROKER_RUN_GRANT:-}"
 run_grant_signature="${COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE:-}"
+# Optional: the parent session renews the grant into this private file
+# (hsm.company_os.run_grant_file.v1). Children prefer it over the admission
+# grant above, and refuse a file that names another run.
+run_grant_file="${COMPANY_OS_BROKER_RUN_GRANT_FILE:-}"
 grant_workspace_root=""
+
+verify_run_grant_file() {
+  local mode
+  [[ -z "$run_grant_file" ]] && return 0
+  [[ "$run_grant_file" == /* && -f "$run_grant_file" && ! -L "$run_grant_file" && -O "$run_grant_file" ]] \
+    || fail 'renewed run grant file must be a regular file owned by this user'
+  mode="$(stat -f '%Lp' "$run_grant_file" 2>/dev/null || stat -c '%a' "$run_grant_file" 2>/dev/null || true)"
+  [[ "$mode" == 600 || "$mode" == 400 ]] || fail 'renewed run grant file must be private (0600)'
+}
 
 verify_run_capability_grant() {
   local node_bin auth_root verifying_key_file verifying_key_material verifying_key_mode verified
@@ -200,7 +213,7 @@ verify_run_capability_grant() {
   if [[ -z "$verifying_key_material" ]]; then
     [[ -f "$verifying_key_file" && ! -L "$verifying_key_file" ]] \
       || fail 'protected Company OS run-capability verifying key is required'
-    verifying_key_mode="$(stat -f '%Lp' "$verifying_key_file" 2>/dev/null || stat -c '%a' "$verifying_key_file")"
+    verifying_key_mode="$(stat -c '%a' "$verifying_key_file" 2>/dev/null || stat -f '%Lp' "$verifying_key_file")"
     [[ "$verifying_key_mode" == '600' ]] \
       || fail 'run capability verifying key file must have mode 600'
     verifying_key_material="$(<"$verifying_key_file")"
@@ -352,6 +365,7 @@ JS
 
 if (( readiness_mode == 0 && readiness_batch_mode == 0 )); then
   verify_run_capability_grant
+  verify_run_grant_file
   [[ "$metadata_provider" == "$provider" ]] || fail 'server grant provider does not match the selected provider'
   [[ "$company_id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$ ]] \
     || fail 'server grant company id is not a UUID'
@@ -370,7 +384,10 @@ if (( readiness_mode == 0 && readiness_batch_mode == 0 )); then
     || fail 'server grant host model binding provider does not match the selected provider'
   [[ "$binding_model" == "$model" && "$binding_effective_model" == "$model" ]] \
     || fail 'server grant host model binding model contradicts the selected model'
-  if [[ "$protocol" == 'tui' ]]; then
+  # The OMP TUI's MCP sidecar carries the same host-selected binding as its
+  # parent terminal run, although this broker invocation uses protocol=mcp.
+  if [[ "$protocol" == 'tui' \
+    || ( "$protocol" == 'mcp' && "$binding_source" == 'terminal_selected' ) ]]; then
     [[ "$binding_source" == 'terminal_selected' && "$binding_authority" == 'companyos_terminal' ]] \
       || fail 'server grant host model binding authority is not terminal-selected'
   else
@@ -403,8 +420,8 @@ if (( mcp_mode == 1 )); then
     || fail 'MCP sidecar cannot find the protected Company OS binding file'
   [[ -f "$bearer_file" && ! -L "$bearer_file" ]] \
     || fail 'MCP sidecar cannot find the protected Company OS bearer file'
-  binding_mode="$(stat -f '%Lp' "$binding_file" 2>/dev/null || stat -c '%a' "$binding_file")"
-  bearer_mode="$(stat -f '%Lp' "$bearer_file" 2>/dev/null || stat -c '%a' "$bearer_file")"
+  binding_mode="$(stat -c '%a' "$binding_file" 2>/dev/null || stat -f '%Lp' "$binding_file")"
+  bearer_mode="$(stat -c '%a' "$bearer_file" 2>/dev/null || stat -f '%Lp' "$bearer_file")"
   [[ "$binding_mode" == '600' && "$bearer_mode" == '600' ]] \
     || fail 'MCP sidecar credential files must have mode 600'
   bound_company_id=""
@@ -446,6 +463,9 @@ if (( mcp_mode == 1 )); then
   export HSM_COMPANY_OS_RUN_GRANT_REQUIRED=1
   export HSM_COMPANY_OS_MCP_RUN_GRANT="$run_grant"
   export HSM_COMPANY_OS_MCP_RUN_GRANT_SIGNATURE="$run_grant_signature"
+  if [[ -n "$run_grant_file" ]]; then
+    export HSM_COMPANY_OS_RUN_GRANT_FILE="$run_grant_file"
+  fi
   export HSM_COMPANY_API_BASE='http://127.0.0.1:3847'
   if [[ "$binding_source" == 'terminal_selected' ]]; then
     export HSM_COMPANY_OS_TUI_EVIDENCE=1
@@ -458,7 +478,8 @@ if (( mcp_mode == 1 )); then
     GEMINI_API_KEY XAI_API_KEY
   unset binding_resolver binding_file auth_root bearer_file binding_mode bearer_mode bound_company_id audit_root \
     COMPANY_OS_BROKER_MCP_TOOLS COMPANY_OS_BROKER_RUN_GRANT \
-    COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE run_grant run_grant_signature \
+    COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE COMPANY_OS_BROKER_RUN_GRANT_FILE \
+    run_grant run_grant_signature run_grant_file \
     HSM_RUN_CAPABILITY_VERIFYING_KEY HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE
   exec "$mcp_server"
 fi
@@ -1391,6 +1412,9 @@ prepare_native_action_guard() {
   export HSM_COMPANY_OS_HOOK_MODE=enforce
   export HSM_COMPANY_OS_RUN_GRANT="$run_grant"
   export HSM_COMPANY_OS_RUN_GRANT_SIGNATURE="$run_grant_signature"
+  if [[ -n "$run_grant_file" ]]; then
+    export HSM_COMPANY_OS_RUN_GRANT_FILE="$run_grant_file"
+  fi
   export HSM_COMPANY_OS_RUN_ID="$run_id"
   export HSM_COMPANY_ID="$company_id"
   export HSM_COMPANY_OS_NATIVE_ACTION_WORKSPACE_ROOT="$grant_workspace_root"
@@ -2357,6 +2381,9 @@ environment = {
     "COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE": run_grant_signature,
     "HSM_COMPANY_OS_AUTH_HOME": company_auth_home,
 }
+renewed_grant_file = os.environ.get("COMPANY_OS_BROKER_RUN_GRANT_FILE", "")
+if renewed_grant_file:
+    environment["COMPANY_OS_BROKER_RUN_GRANT_FILE"] = renewed_grant_file
 if binding_source == "terminal_selected":
     credential_file = os.environ.get("COMPANY_OS_CLI_CREDENTIAL_FILE", "")
     if not credential_file.startswith("/") or not credential_file.endswith("/cli-refresh.json"):
@@ -2612,6 +2639,7 @@ else
   unset COMPANY_OS_BROKER_PROVIDER COMPANY_OS_BROKER_COMPANY_ID \
     COMPANY_OS_BROKER_PRINCIPAL COMPANY_OS_BROKER_SCOPES COMPANY_OS_BROKER_RUN_ID \
     COMPANY_OS_BROKER_RUN_GRANT COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE \
+    COMPANY_OS_BROKER_RUN_GRANT_FILE \
     COMPANY_OS_BROKER_MODEL COMPANY_OS_BROKER_POLICY_VERSION \
     COMPANY_OS_BROKER_HOST_MODEL_BINDING_SCHEMA \
     COMPANY_OS_BROKER_HOST_MODEL_BINDING_PROVIDER \

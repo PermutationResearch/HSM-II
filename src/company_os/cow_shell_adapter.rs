@@ -6,7 +6,7 @@
 //! tree.  It never publishes those operations and never treats a before/after
 //! snapshot as syscall-level write-set proof.
 
-use company_os_run_capability::shell_effect::{ShellClassification, ShellEffect, classify};
+use company_os_run_capability::shell_effect::{classify, ShellClassification, ShellEffect};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -19,7 +19,7 @@ use uuid::Uuid;
 use walkdir::WalkDir;
 
 #[allow(deprecated)]
-use super::cow_workspace::{CowForce, provision_clone};
+use super::cow_workspace::{provision_clone, CowForce};
 use hsm_api_contract::WorkspaceEffectOperation;
 
 const MAX_SHELL_OUTPUT_BYTES: usize = 512 * 1024;
@@ -56,6 +56,7 @@ pub enum CowShellRefusalCode {
     BinaryFile,
     OutputLimit,
     Timeout,
+    ProcessSpawnFailed,
     NonZeroExit,
     Provisioning,
     SandboxUnavailable,
@@ -252,8 +253,14 @@ pub async fn run_staged_shell_with_limits(
     let output = match tokio::time::timeout(timeout, child.output()).await {
         Ok(Ok(output)) => output,
         Ok(Err(error)) => {
+            // child.output() itself returned an I/O error (spawn/wait failure), not a
+            // completed process with a non-zero exit status; keep that distinct from
+            // the real NonZeroExit case below.
             cleanup_staging(&staging_path);
-            return Err(refusal(CowShellRefusalCode::NonZeroExit, error.to_string()));
+            return Err(refusal(
+                CowShellRefusalCode::ProcessSpawnFailed,
+                error.to_string(),
+            ));
         }
         Err(_) => {
             cleanup_staging(&staging_path);
@@ -759,11 +766,9 @@ mod tests {
             operation,
             WorkspaceEffectOperation::Write { path, .. } if path == "a.txt"
         )));
-        assert!(
-            !operations.iter().any(|operation| {
-                operation_path(operation).starts_with(".hsm-cow-shell-stage/")
-            })
-        );
+        assert!(!operations
+            .iter()
+            .any(|operation| { operation_path(operation).starts_with(".hsm-cow-shell-stage/") }));
     }
 
     #[cfg(unix)]

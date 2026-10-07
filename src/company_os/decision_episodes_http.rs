@@ -15,7 +15,7 @@ use company_os_core::decision_learning_consumer::{
     DecisionLearningConsumerError, PostgresDecisionLearningConsumer,
 };
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
@@ -641,7 +641,7 @@ async fn list_episodes(
 #[cfg(test)]
 mod tests {
     use axum::body::Body;
-    use axum::http::{Request, StatusCode, header};
+    use axum::http::{header, Request, StatusCode};
     use serde_json::json;
     use tower::ServiceExt;
     use uuid::Uuid;

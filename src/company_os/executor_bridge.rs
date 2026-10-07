@@ -48,16 +48,16 @@
 //! | (any other)          | same as namespace        |
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use futures_util::StreamExt;
 use hsm_agent_tools::mcp_config::McpServer;
 use hsm_agent_tools::mcp_protocol::McpToolCallResult;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use sqlx::types::Json as SqlxJson;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -67,7 +67,7 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::mcp_discovery::McpToolCaller;
-use super::mcp_transport::{HttpMcpConnection, connect_http_resolved};
+use super::mcp_transport::{connect_http_resolved, HttpMcpConnection};
 use super::no_db;
 
 // ── Configuration ─────────────────────────────────────────────────────────────
@@ -120,10 +120,17 @@ async fn executor_mcp_connection() -> Result<Arc<HttpMcpConnection>, String> {
     )
     .await?;
     let protocol_version = executor_mcp_protocol_version();
-    let mut cache = executor_mcp_cache().lock().await;
-    if let Some(cached) = cache.as_ref() {
-        if cached.endpoint == endpoint && cached.protocol_version == protocol_version {
-            return Ok(Arc::clone(&cached.connection));
+    // Only the cache *read* happens under the lock. The handshake below can
+    // take up to EXECUTOR_HTTP_TIMEOUT_SECS; holding the mutex across that
+    // await would serialize every other concurrent caller (tool calls, the
+    // status probe, connector sync, for every company) behind one cold or
+    // slow connect.
+    {
+        let cache = executor_mcp_cache().lock().await;
+        if let Some(cached) = cache.as_ref() {
+            if cached.endpoint == endpoint && cached.protocol_version == protocol_version {
+                return Ok(Arc::clone(&cached.connection));
+            }
         }
     }
 
@@ -145,6 +152,16 @@ async fn executor_mcp_connection() -> Result<Arc<HttpMcpConnection>, String> {
     )
     .await
     .map_err(|error| format!("Executor MCP session initialization failed: {error}"))?;
+
+    let mut cache = executor_mcp_cache().lock().await;
+    // A concurrent caller may have installed a fresh connection for the same
+    // endpoint/protocol while this handshake was in flight; prefer that one
+    // over replacing it, so we don't thrash the cache under contention.
+    if let Some(cached) = cache.as_ref() {
+        if cached.endpoint == endpoint && cached.protocol_version == protocol_version {
+            return Ok(Arc::clone(&cached.connection));
+        }
+    }
     *cache = Some(CachedExecutorMcp {
         endpoint,
         protocol_version,

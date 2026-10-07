@@ -1,7 +1,11 @@
 //! Persistent JSON storage for autocontext knowledge base.
 //!
 //! Stores playbooks, hints, and generation records to ~/.hsmii/autocontext/.
-//! Uses atomic writes (temp file + rename) for crash safety.
+//! Each file is written via temp-file-then-rename, which avoids a torn/partial
+//! write of that single file, but there is no fsync of the temp file or its
+//! directory, playbooks.json and hints.json are written as two independent
+//! renames rather than one transaction, and the deterministic `<file>.json.tmp`
+//! path means concurrent saves of the same knowledge base can race on it.
 
 use std::path::{Path, PathBuf};
 use tokio::io::AsyncReadExt;
@@ -98,20 +102,34 @@ impl AutoContextStore {
         let playbooks_path = self.config.base_path.join("playbooks.json");
         if playbooks_path.exists() {
             let data = read_text_capped(&playbooks_path, MAX_KB_JSON_BYTES).await?;
-            kb.playbooks = serde_json::from_str(&data).unwrap_or_else(|e| {
-                warn!("Failed to parse playbooks.json: {}, starting fresh", e);
-                vec![]
-            });
+            kb.playbooks = match serde_json::from_str(&data) {
+                Ok(v) => v,
+                Err(e) => {
+                    warn!(
+                        "Failed to parse playbooks.json: {}, backing up corrupt file and starting fresh",
+                        e
+                    );
+                    backup_corrupt_file(&playbooks_path).await;
+                    vec![]
+                }
+            };
         }
 
         // Load hints
         let hints_path = self.config.base_path.join("hints.json");
         if hints_path.exists() {
             let data = read_text_capped(&hints_path, MAX_KB_JSON_BYTES).await?;
-            kb.hints = serde_json::from_str(&data).unwrap_or_else(|e| {
-                warn!("Failed to parse hints.json: {}, starting fresh", e);
-                vec![]
-            });
+            kb.hints = match serde_json::from_str(&data) {
+                Ok(v) => v,
+                Err(e) => {
+                    warn!(
+                        "Failed to parse hints.json: {}, backing up corrupt file and starting fresh",
+                        e
+                    );
+                    backup_corrupt_file(&hints_path).await;
+                    vec![]
+                }
+            };
         }
 
         info!(
@@ -128,11 +146,13 @@ impl AutoContextStore {
 
         // Save playbooks atomically
         let playbooks_path = self.config.base_path.join("playbooks.json");
-        self.atomic_write(&playbooks_path, &kb.playbooks).await?;
+        self.atomic_write(&playbooks_path, &kb.playbooks, MAX_KB_JSON_BYTES)
+            .await?;
 
         // Save hints atomically
         let hints_path = self.config.base_path.join("hints.json");
-        self.atomic_write(&hints_path, &kb.hints).await?;
+        self.atomic_write(&hints_path, &kb.hints, MAX_KB_JSON_BYTES)
+            .await?;
 
         debug!(
             "AutoContext saved: {} playbooks, {} hints",
@@ -152,7 +172,8 @@ impl AutoContextStore {
             .base_path
             .join("generations")
             .join(format!("gen_{:06}.json", gen.id));
-        self.atomic_write(&path, gen).await?;
+        self.atomic_write(&path, gen, MAX_GENERATION_JSON_BYTES)
+            .await?;
         debug!("Saved generation {} to {:?}", gen.id, path);
         Ok(())
     }
@@ -227,15 +248,41 @@ impl AutoContextStore {
     // ── Internal helpers ─────────────────────────────────────────────────
 
     /// Atomic write: serialize to temp file, then rename.
-    async fn atomic_write<T: serde::Serialize>(&self, path: &Path, data: &T) -> anyhow::Result<()> {
+    /// `max_bytes` must match the cap the corresponding reader enforces, or a
+    /// file within this cap but above the reader's cap would save successfully
+    /// and then be silently skipped on load.
+    async fn atomic_write<T: serde::Serialize>(
+        &self,
+        path: &Path,
+        data: &T,
+        max_bytes: u64,
+    ) -> anyhow::Result<()> {
         let json = serde_json::to_string_pretty(data)?;
-        if json.len() as u64 > MAX_KB_JSON_BYTES {
-            anyhow::bail!("autocontext JSON exceeds {} bytes", MAX_KB_JSON_BYTES);
+        if json.len() as u64 > max_bytes {
+            anyhow::bail!("autocontext JSON exceeds {} bytes", max_bytes);
         }
         let tmp_path = path.with_extension("json.tmp");
         tokio::fs::write(&tmp_path, &json).await?;
         tokio::fs::rename(&tmp_path, path).await?;
         Ok(())
+    }
+}
+
+/// Best-effort: preserve a corrupt knowledge-base file for manual recovery
+/// instead of letting the next `save()` silently overwrite it with an empty
+/// array. Failure to back up is logged but never blocks starting fresh.
+async fn backup_corrupt_file(path: &Path) {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let backup_path = path.with_extension(format!("json.corrupt-{ts}"));
+    match tokio::fs::rename(path, &backup_path).await {
+        Ok(()) => warn!("Backed up corrupt file to {:?}", backup_path),
+        Err(e) => warn!(
+            "Failed to back up corrupt file {:?} to {:?}: {}",
+            path, backup_path, e
+        ),
     }
 }
 
@@ -257,7 +304,14 @@ async fn read_text_capped(path: &Path, max_bytes: u64) -> anyhow::Result<String>
             path.display()
         );
     }
-    let file = tokio::fs::File::open(path).await?;
+    // symlink_metadata above is check-then-open; a symlink swapped in after
+    // that check and before this open would defeat a path-only refusal, so
+    // also refuse to follow a symlink at the open syscall itself.
+    let mut open_options = tokio::fs::OpenOptions::new();
+    open_options.read(true);
+    #[cfg(unix)]
+    open_options.custom_flags(libc::O_NOFOLLOW);
+    let file = open_options.open(path).await?;
     let mut out = Vec::with_capacity(metadata.len() as usize);
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut out)

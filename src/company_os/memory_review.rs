@@ -3,11 +3,11 @@
 
 use super::*;
 use crate::company_os::governance_revisions::{
-    GOVERNANCE_REVISION_SCHEMA_V1, GovernanceReview, GovernanceReviewDecision,
-    GovernanceRevisionEvent, GovernanceRevisionPhase, append_revision_event_tx, verify_replay_tx,
+    append_revision_event_tx, verify_replay_tx, GovernanceReview, GovernanceReviewDecision,
+    GovernanceRevisionEvent, GovernanceRevisionPhase, GOVERNANCE_REVISION_SCHEMA_V1,
 };
 use crate::company_os::memory_arbitrator::{MemoryWriteProvenance, MemoryWriteRequest};
-use hsm_api_contract::{ReplayVerificationV1, canonical_input_digest};
+use hsm_api_contract::{canonical_input_digest, ReplayVerificationV1};
 
 type ApiError = (StatusCode, Json<Value>);
 
@@ -252,12 +252,20 @@ async fn review_candidate(
     let result = review_candidate_tx(pool, company_id, candidate_id, &headers, body).await;
     // Refusal evidence is outside the rolled-back publication transaction.
     if let Err((status, Json(payload))) = &result {
-        let _ = sqlx::query(
+        let insert_result = sqlx::query(
             "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin)
              VALUES($1,'memory_review','memory_review_refused','memory_candidate',$2,$3,'warning','system')",
         ).bind(company_id).bind(candidate_id.to_string())
             .bind(json!({"status":status.as_u16(),"refusal":payload}))
             .execute(pool).await;
+        if let Err(error) = insert_result {
+            tracing::warn!(
+                %company_id,
+                %candidate_id,
+                %error,
+                "memory review refusal receipt append failed"
+            );
+        }
     }
     result
 }
@@ -426,6 +434,16 @@ async fn review_candidate_tx(
                 "candidate content changed under current write policy; submit a new candidate",
             ));
         }
+        // A quarantined consolidation keeps its parents only on the admission
+        // receipt; approval must restore the lineage edges.
+        crate::company_os::memory_arbitrator::restore_consolidation_lineage_tx(
+            &mut tx,
+            company_id,
+            candidate_id,
+            memory_id,
+        )
+        .await
+        .map_err(db_err_json)?;
         if let Some((parent_id, _)) = parent {
             sqlx::query("UPDATE company_memory_entries SET is_latest=false,updated_at=now() WHERE id=$1 AND company_id=$2")
                 .bind(parent_id).bind(company_id).execute(&mut *tx).await.map_err(db_err_json)?;

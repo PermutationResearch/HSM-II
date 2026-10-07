@@ -6,9 +6,9 @@
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, PgPool, Postgres, Transaction, types::Json as SqlxJson};
+use sqlx::{types::Json as SqlxJson, FromRow, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 const PRODUCER: &str = "company_resilience_output_lineage_reconciler";
@@ -505,7 +505,18 @@ pub(crate) async fn reconcile_output_lineage(
             .await?;
     let mut appended = 0;
     for company_id in company_ids {
-        appended += reconcile_company(pool, company_id, output_limit_per_company).await?;
+        // A single company's error must not abort lineage reconciliation for
+        // every company ordered after it on this tick; log with the company
+        // id and keep reconciling the rest of the batch.
+        match reconcile_company(pool, company_id, output_limit_per_company).await {
+            Ok(count) => appended += count,
+            Err(error) => tracing::warn!(
+                target: "hsm.company_resilience",
+                %company_id,
+                %error,
+                "output lineage reconciliation failed for company"
+            ),
+        }
     }
     Ok(appended)
 }

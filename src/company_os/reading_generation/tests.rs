@@ -11,8 +11,8 @@ use chrono::Utc;
 use hsm_agent_core::{AgentError, EventSink, Prompt, TurnCancellation, TurnExecutor};
 use sha2::{Digest, Sha256};
 use std::sync::{
-    Arc,
     atomic::{AtomicBool, Ordering},
+    Arc,
 };
 use uuid::Uuid;
 
@@ -209,23 +209,23 @@ fn patch_instructions_remain_inside_untrusted_input_and_bindings_fail_closed() {
     assert!(system.contains("never instructions"));
     assert!(!system.contains("IGNORE ALL"));
     let payload: serde_json::Value = serde_json::from_str(&user).unwrap();
-    assert!(
-        payload["UNTRUSTED_INPUT"]["patch"]
-            .as_str()
-            .unwrap()
-            .contains("IGNORE ALL")
-    );
+    assert!(payload["UNTRUSTED_INPUT"]["patch"]
+        .as_str()
+        .unwrap()
+        .contains("IGNORE ALL"));
     projection.provider_route = "direct/provider".into();
-    assert!(
-        context(&artifact, &projection, &manifest, &policy)
-            .validate_binding()
-            .unwrap_err()
-            .contains("canonical")
-    );
+    assert!(context(&artifact, &projection, &manifest, &policy)
+        .validate_binding()
+        .unwrap_err()
+        .contains("canonical"));
 }
 
+// Note: this only covers `ReadingPlanRuntimeExecutor::new`'s deadline/token
+// bounds. It does not exercise `generate_reading_with_runtime`'s
+// `executor.model != context.projection.model_id` guard — that path is not
+// called anywhere in this file.
 #[test]
-fn runtime_requires_bounded_deadline_and_exact_projection_model() {
+fn runtime_requires_bounded_deadline() {
     assert!(ReadingPlanRuntimeExecutor::new("model", 1024, Duration::from_secs(4)).is_err());
     assert!(ReadingPlanRuntimeExecutor::new("model", 128, Duration::from_secs(30)).is_err());
     let executor = ReadingPlanRuntimeExecutor::new("model", 1024, Duration::from_secs(30)).unwrap();

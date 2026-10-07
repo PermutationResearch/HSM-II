@@ -43,6 +43,27 @@ node scripts/br-governed.mjs repair
 Repair preserves closed historical prerequisites; it is not permission to
 rewrite task history.
 
+## Audit plan-to-Beads transfer
+
+When an epic is filed from a plan document, check the translation in both
+directions before implementation starts and again before the epic closes:
+
+```bash
+node scripts/beads-verification-gates.mjs transfer <epic-id> --plan docs/plans/<plan>.md
+```
+
+- Plan items are the plan's level-2 and level-3 headings by default
+  (`--levels 2,3`). For plans that name work with stable ids, pass
+  `--item-pattern 'G\d+[a-z]?'`; the id in a child Bead's title then counts as
+  coverage. `--exclude '^(tracking|risks)$'` drops non-work sections.
+- A child Bead anchors to an item with `Plan: docs/plans/<plan>.md#<item>` in
+  its description or acceptance criteria. Citing only the plan path is not an
+  anchor. A Bead that is deliberately outside the plan says
+  `Plan-addition: <reason>`.
+- The audit fails on plan items with no Bead, child Beads with no anchor, and
+  anchors to items the plan no longer has. It is read-only; `--record` reports
+  gate `plan_transfer` on the epic, and `--report-only` exits 0.
+
 ## Close with evidence
 
 Before closure:

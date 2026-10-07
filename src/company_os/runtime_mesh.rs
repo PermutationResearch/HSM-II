@@ -1,25 +1,32 @@
 //! Mesh-style executor pairing — laptop orchestrates, GPU box executes.
 
 use axum::{
-    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
-use sqlx::{PgPool, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, PgPool};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
 use super::work_package_governance::{
-    SCOPE_TASKS, delegation_enforced_tx, governance_context_tx, resolve_principal_tx,
-    with_governance,
+    delegation_enforced_tx, governance_context_tx, resolve_principal_tx, with_governance,
+    SCOPE_TASKS,
 };
 use super::{db_err, no_db, verify_company};
 
 type ApiError = (StatusCode, Json<Value>);
+
+/// Mirrors `DAEMON_OFFLINE_AFTER_SECS` in `runtime_daemons.rs`: that constant
+/// is private to its module, so this mesh view keeps its own copy of the same
+/// online-window threshold rather than a bare literal repeated three times.
+/// Keep both values equal so the dashboard's "online" and the mesh's
+/// pairing/dispatch "online" never silently diverge.
+const MESH_ONLINE_WINDOW_SECS: i64 = 60;
 
 enum DispatchPrincipalSource<'a> {
     Request(&'a HeaderMap),
@@ -91,7 +98,7 @@ async fn runtime_mesh_dispatch_guard_tx(
 
 fn sanitize_principal_error(context: &str, error: ApiError) -> ApiError {
     if error.0.is_server_error() {
-        db_err(context, error.1.0)
+        db_err(context, error.1 .0)
     } else {
         error
     }
@@ -142,7 +149,7 @@ fn mesh_role(row: &MeshDaemonRow) -> &'static str {
 
 fn daemon_mesh_json(row: &MeshDaemonRow, now: chrono::DateTime<chrono::Utc>) -> Value {
     let age = (now - row.last_heartbeat_at).num_seconds();
-    let online = row.status != "offline" && age <= 60;
+    let online = row.status != "offline" && age <= MESH_ONLINE_WINDOW_SECS;
     json!({
         "device_id": row.device_id,
         "agent_ref": row.agent_ref,
@@ -221,55 +228,19 @@ struct DispatchTaskBody {
     auto_select_executor: Option<bool>,
 }
 
-/// Mesh-lite: assign task to an online executor daemon (GPU box).
-// Retained as the internal controller seam while the HTTP route owns its
-// transaction; the focused mesh tests exercise it directly until that
-// controller is wired.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) async fn dispatch_task_to_executor(
-    pool: &PgPool,
-    company_id: Uuid,
-    task_id: Uuid,
-    headers: &HeaderMap,
-) -> Result<Value, (StatusCode, Json<Value>)> {
-    let row = pick_executor_daemon(pool, company_id)
-        .await
-        .map_err(|error| db_err("runtime_mesh.pick_internal_executor", error))?;
-    let Some((device_id, agent_ref, backend)) = row else {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({
-                "error": "no online executor daemon",
-                "hint": "Register hsm-daemon with HSM_DAEMON_GPU=1 or execution_endpoint set"
-            })),
-        ));
-    };
-    dispatch_task_inner(
-        pool,
-        company_id,
-        task_id,
-        &device_id,
-        &agent_ref,
-        backend.as_deref(),
-        true,
-        DispatchPrincipalSource::Request(headers),
-    )
-    .await
-}
-
 async fn pick_executor_daemon(
     pool: &PgPool,
     company_id: Uuid,
 ) -> Result<Option<(String, String, Option<String>)>, sqlx::Error> {
-    let rows = sqlx::query_as::<_, MeshDaemonRow>(
+    let rows = sqlx::query_as::<_, MeshDaemonRow>(&format!(
         r#"SELECT device_id, agent_ref, host, platform, execution_backend, execution_endpoint,
                   metadata, status, last_heartbeat_at
            FROM runtime_daemons
            WHERE company_id = $1
              AND status IN ('online', 'idle')
-             AND last_heartbeat_at >= now() - interval '60 seconds'
-           ORDER BY last_heartbeat_at DESC"#,
-    )
+             AND last_heartbeat_at >= now() - interval '{MESH_ONLINE_WINDOW_SECS} seconds'
+           ORDER BY last_heartbeat_at DESC"#
+    ))
     .bind(company_id)
     .fetch_all(pool)
     .await?;
@@ -335,13 +306,13 @@ async fn dispatch_task_inner_tx(
 ) -> Result<Value, ApiError> {
     let (dispatcher_actor, governance) =
         runtime_mesh_dispatch_guard_tx(tx, company_id, principal_source).await?;
-    let daemon = sqlx::query_as::<_, (Uuid, String)>(
+    let daemon = sqlx::query_as::<_, (Uuid, String)>(&format!(
         r#"SELECT id,agent_ref FROM runtime_daemons
            WHERE company_id = $1 AND device_id = $2 AND agent_ref = $3
              AND status IN ('online', 'idle')
-             AND last_heartbeat_at >= now() - interval '60 seconds'
-           FOR UPDATE"#,
-    )
+             AND last_heartbeat_at >= now() - interval '{MESH_ONLINE_WINDOW_SECS} seconds'
+           FOR UPDATE"#
+    ))
     .bind(company_id)
     .bind(device_id)
     .bind(agent_ref)
@@ -744,7 +715,7 @@ mod tests {
         .expect_err("unsettled linked task must be refused");
         assert_eq!(refusal.0, StatusCode::CONFLICT);
         assert_eq!(
-            refusal.1.0.get("reason").and_then(Value::as_str),
+            refusal.1 .0.get("reason").and_then(Value::as_str),
             Some("external_claim_unsettled")
         );
         let refused_state: (String, Option<String>, Option<String>, Option<String>) =

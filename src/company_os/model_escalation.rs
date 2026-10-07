@@ -20,12 +20,12 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Postgres, Transaction, types::Json as SqlxJson};
+use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::host_model_binding::{HOST_MODEL_BINDING_META_KEY, HostModelBinding};
+use super::host_model_binding::{HostModelBinding, HOST_MODEL_BINDING_META_KEY};
 
 pub const ESCALATION_SCHEMA: &str = "hsm.company_os.model_escalation.v1";
 pub const ESCALATION_PREPARED_ACTION: &str = "model_escalation.prepared";
@@ -585,14 +585,12 @@ mod tests {
         );
         assert!(a.validate().is_ok());
         assert!(candidate("").validate().is_err());
-        assert!(
-            EscalationCandidate {
-                effort: Some("extreme".into()),
-                ..a
-            }
-            .validate()
-            .is_err()
-        );
+        assert!(EscalationCandidate {
+            effort: Some("extreme".into()),
+            ..a
+        }
+        .validate()
+        .is_err());
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -627,12 +625,10 @@ mod tests {
             receipts(&pool, company_id, run_id).await,
             vec![ESCALATION_REFUSED_ACTION.to_owned()]
         );
-        assert!(
-            pending_for_run(&pool, company_id, run_id)
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(pending_for_run(&pool, company_id, run_id)
+            .await
+            .unwrap()
+            .is_none());
         assert!(matches!(
             fork_pending_escalation(&pool, company_id, run_id, "operator")
                 .await

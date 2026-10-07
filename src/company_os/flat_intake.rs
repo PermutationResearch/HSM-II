@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 pub const TASK_ENVELOPE_SCHEMA: &str = "company_os.task_envelope.v1";
@@ -319,10 +319,9 @@ mod tests {
             });
             assert_eq!(env.schema, TASK_ENVELOPE_SCHEMA);
             assert_eq!(env.source, *source);
-            assert!(
-                env.dedupe_keys
-                    .contains(&"customer-ref:acme:SHOP-123".to_string())
-            );
+            assert!(env
+                .dedupe_keys
+                .contains(&"customer-ref:acme:SHOP-123".to_string()));
             assert!(env.tags.contains(&format!("surface:{source}")));
         }
     }
@@ -348,21 +347,17 @@ mod tests {
             routing.get("mode").and_then(Value::as_str),
             Some("create_flat_bead")
         );
-        assert!(
-            routing
-                .get("hierarchyPolicy")
-                .and_then(Value::as_str)
-                .unwrap()
-                .contains("beads_are_flat_nodes")
-        );
-        assert!(
-            routing
-                .get("blockedPatternsRejected")
-                .and_then(Value::as_array)
-                .unwrap()
-                .iter()
-                .any(|v| v == "swarm_per_intake_channel")
-        );
+        assert!(routing
+            .get("hierarchyPolicy")
+            .and_then(Value::as_str)
+            .unwrap()
+            .contains("beads_are_flat_nodes"));
+        assert!(routing
+            .get("blockedPatternsRejected")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .any(|v| v == "swarm_per_intake_channel"));
     }
 
     #[test]

@@ -8,7 +8,7 @@
 | Metric | Count |
 | --- | ---: |
 | Registered compatibility paths | 193 |
-| Typed execution operations | 14 |
+| Typed execution operations | 15 |
 | Script-owned implementations | 76 |
 | Commands without receipt schemas | 185 |
 | Commands declaring risky side effects | 108 |
@@ -18,7 +18,7 @@
 
 | Capability | Owner | Commands | Typed | Script-owned | Risky | Missing receipts | Inferred package dependencies |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| runtime-lifecycle | hsm-agent-runtime | 34 | 0 | 10 | 18 | 34 | crates/company-os-core, crates/company-os-db-cli, crates/hsm-agent-runtime, crates/hsm-agent-tools, services/agent-chat-harness, services/claude-harness, services/executor, services/vendor-cli-shim, web/company-console |
+| runtime-lifecycle | hsm-agent-runtime | 34 | 0 | 10 | 18 | 34 | crates/company-os-core, crates/company-os-db-cli, crates/hsm-agent-runtime, crates/hsm-agent-tools, services/agent-chat-harness, services/claude-harness, services/company-os-mcp-server, services/executor, services/vendor-cli-shim, web/company-console |
 | governance-admission | company-os-core | 35 | 1 | 14 | 12 | 34 | crates/company-os-api, crates/company-os-core, crates/company-os-credentials, crates/hsm-agent-core, crates/hsm-agent-runtime, crates/hsm-agent-transport, web/company-console |
 | ledger-evidence-receipts | company-os-core | 32 | 3 | 10 | 19 | 29 | crates/company-os-core, crates/company-os-db-cli, crates/company-os-db-cli., crates/company-os-provider-evidence-cli |
 | evaluation-meta-harness | hsm-eval | 36 | 0 | 24 | 30 | 35 | research/hsm-research, services/company-os-mcp-server, web/company-console |
@@ -47,6 +47,7 @@
 | company_os.pack.install@1.0.0 | scripts/company-os-pack | crates/company-os-pack-cli/src/main.rs | external-side-effect | external-system | hsm.company_os.command_execution_receipt.v1 |
 | company_os.pack.deploy@1.0.0 | scripts/company-os-pack | crates/company-os-pack-cli/src/main.rs | external-side-effect | external-system | hsm.company_os.command_execution_receipt.v1 |
 | company_os.provider.launch@1.0.0 | scripts/company-os-provider-broker | crates/company-os-provider-broker-cli/src/main.rs | external-side-effect | process, network, external-system | hsm.company_os.command_execution_receipt.v1 |
+| company_os.provider.tui@1.0.0 | scripts/company-os-provider-broker | crates/company-os-provider-broker-cli/src/main.rs | external-side-effect | process, network, external-system | hsm.company_os.command_execution_receipt.v1 |
 | company_os.provider.mcp@1.0.0 | scripts/company-os-provider-broker | crates/company-os-provider-broker-cli/src/main.rs | external-side-effect | process, network, database | hsm.company_os.command_execution_receipt.v1 |
 | company_os.provider.readiness@1.0.0 | scripts/company-os-provider-broker | crates/company-os-provider-broker-cli/src/main.rs | read-only | process, network | hsm.company_os.command_execution_receipt.v1 |
 | company_os.provider.readiness_batch@1.0.0 | scripts/company-os-provider-broker | crates/company-os-provider-broker-cli/src/main.rs | read-only | process, network | hsm.company_os.command_execution_receipt.v1 |

@@ -67,6 +67,34 @@ re-exports it, so the dependency points experiment → ledger.
    [HITL and skill-promotion moat contract](HITL_AND_SKILL_PROMOTION_MOAT_CONTRACT.md))
 5. **DB insight → task** — db-preview promote → scheduled checks → anomaly → task + governance
 
+## Receipt-led roadmap decision (2026-10-04)
+
+The product advantage to develop is the trust layer: an attributable action,
+its authority decision, evidence, and a durable receipt that a person can
+inspect through the supported path. The canonical ledger and closed loops above
+already give this work a coherent spine. Module and table counts alone do not
+show duplicated authority; some specialized ledgers have distinct identity,
+replay, retention, or security contracts. Stop using count reduction as a
+consolidation objective.
+
+Prioritize the receipt primitive and its operator read projection: make the
+actor, authority, subject, outcome, evidence reference, and replay identity
+clear and consistent for each consequential action. Keep the existing
+append-only and tenant boundaries. Judge a proposed consolidation by whether
+it removes a second source of truth and improves an end-to-end receipt view,
+not by the number of files or tables removed.
+
+The reported inventory of 104 event/receipt tables is context, not a mandate
+to funnel every event into `governance_events`. Any remaining table
+collapse is a deliberate migration of one table at a time. A possible first
+slice is `company_review_delivery_receipts` into a typed
+`family: "review_delivery"` governance payload. That slice must include the
+writer, historical data and identity mapping, every dependent constraint and
+reader, and the operator read projection. Prove tenant isolation, append-only
+behavior, idempotent replay, and equivalent observable receipt history before
+retiring the old table. If those contracts cannot be preserved, keep the
+specialized table and project it into the common receipt view instead.
+
 ## Legacy / research (do not treat as product defaults)
 
 | Surface | Label |

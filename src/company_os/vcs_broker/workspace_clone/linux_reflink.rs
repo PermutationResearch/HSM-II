@@ -13,7 +13,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::PermissionsExt;
 
 #[cfg(any(target_os = "linux", test))]
-use super::super::{BrokerContentBudget, copy_broker_content_tree_with};
+use super::super::{copy_broker_content_tree_with, BrokerContentBudget};
 #[cfg(any(target_os = "linux", test))]
 use super::WorkspaceCloneBackend;
 
@@ -110,9 +110,11 @@ pub(super) fn try_linux_reflink_workspace_clone(
             })?;
             Ok(None)
         }
-        Err(error) => {
-            let _ = std::fs::remove_dir_all(destination);
-            Err(error)
-        }
+        Err(error) => match std::fs::remove_dir_all(destination) {
+            Ok(()) => Err(error),
+            Err(cleanup_error) => Err(format!(
+                "{error}; VCS broker failed Linux reflink cleanup failed: {cleanup_error}"
+            )),
+        },
     }
 }

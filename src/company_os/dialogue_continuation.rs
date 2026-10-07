@@ -4,16 +4,16 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path as AxumPath, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use chrono::{DateTime, Duration, Utc};
-use hsm_core::CompanyId;
 use hsm_core::dialogue_event::{DialogueEvent, DialogueEventId, DialogueEventPayload};
+use hsm_core::CompanyId;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -22,8 +22,8 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::dialogue_api::{
-    ApiError, company_sessions_root, lock_dialogue_sessions, open_scoped_store, safe_session_id,
-    store_dir,
+    company_sessions_root, lock_dialogue_sessions, open_scoped_store, safe_session_id, store_dir,
+    ApiError,
 };
 use super::dialogue_store::DialogueStore;
 use super::http_api::VerifiedMutationAdmission;
@@ -880,7 +880,7 @@ fn commit_filesystem(root: &Path, row: &ContinuationRow) -> Result<String, Strin
     let target_dir = store_dir(root, &row.target_session_id);
     let mut source =
         open_scoped_store(root, &row.source_session_id, row.company_id).map_err(|error| {
-            error.1.0["error"]
+            error.1 .0["error"]
                 .as_str()
                 .unwrap_or("source open failed")
                 .to_string()

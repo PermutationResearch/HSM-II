@@ -15,7 +15,7 @@
 //! |----------------------------|------------------|------------------------------------------|
 //! | `HSM_API_BASE`             | (required)       | e.g. `http://localhost:3847`             |
 //! | `HSM_COMPANY_ID`           | (required)       | UUID of the company to watch             |
-//! | `HSM_DAEMON_AGENT_REF`     | (required)       | The `owner_persona` to claim tasks for   |
+//! | `HSM_DAEMON_AGENT_REF`     | (required)       | The `owner_persona` this daemon reports presence for |
 //! | `HSM_DAEMON_CREDENTIAL`    | (required)       | Company-bound daemon service credential  |
 //!
 //! # Usage
@@ -24,6 +24,7 @@
 //! HSM_API_BASE=http://localhost:3847 \
 //! HSM_COMPANY_ID=<uuid> \
 //! HSM_DAEMON_AGENT_REF=eng-lead \
+//! HSM_DAEMON_CREDENTIAL=<token> \
 //!   cargo run --bin hsm_daemon
 //! ```
 
@@ -110,8 +111,10 @@ fn detect_clis() -> Vec<String> {
 }
 
 fn machine_device_id() -> String {
-    // Stable per-machine ID — combines hostname + a hash of the home dir so a single
-    // machine with multiple daemons (different agent_ref) still registers distinctly.
+    // Per-machine ID — the hostname, plus $HSM_DAEMON_DEVICE_SUFFIX when set.
+    // Two daemons on the same host (different agent_ref) register under the
+    // same device_id unless each is given a distinct HSM_DAEMON_DEVICE_SUFFIX
+    // (or $HSM_DAEMON_DEVICE_ID is set explicitly).
     let host = hostname::get()
         .ok()
         .and_then(|h| h.into_string().ok())
@@ -161,12 +164,19 @@ impl Config {
             )?;
         let company_id =
             std::env::var("HSM_COMPANY_ID").context("HSM_COMPANY_ID is required (UUID)")?;
-        let agent_ref = std::env::var("HSM_DAEMON_AGENT_REF")
-            .context("HSM_DAEMON_AGENT_REF is required (owner_persona to claim)")?;
+        let agent_ref = std::env::var("HSM_DAEMON_AGENT_REF").context(
+            "HSM_DAEMON_AGENT_REF is required (owner_persona this daemon reports presence for)",
+        )?;
         let heartbeat_secs: u64 = std::env::var("HSM_DAEMON_HEARTBEAT_INTERVAL")
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(15);
+        if heartbeat_secs == 0 {
+            bail!(
+                "HSM_DAEMON_HEARTBEAT_INTERVAL must be a positive number of seconds — 0 makes \
+                 tokio::time::interval panic at startup; unset it to use the default of 15s"
+            );
+        }
         let device_id =
             std::env::var("HSM_DAEMON_DEVICE_ID").unwrap_or_else(|_| machine_device_id());
         let host = std::env::var("HSM_DAEMON_HOST").unwrap_or_else(|_| {
@@ -360,11 +370,33 @@ async fn main() -> Result<()> {
         }
     };
 
-    // Graceful shutdown — deregister on SIGINT / SIGTERM
+    // Graceful shutdown — deregister on SIGINT or SIGTERM. launchd, systemd,
+    // and a plain `kill` all send SIGTERM; without a handler for it the
+    // process dies without deregistering, leaving a stale registry row for
+    // the reclaimer to age out.
     let shutdown_cfg = cfg.clone();
     let shutdown_client = client.clone();
     tokio::spawn(async move {
-        let _ = tokio::signal::ctrl_c().await;
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    r = tokio::signal::ctrl_c() => {
+                        if let Err(e) = r {
+                            warn!("failed to install SIGINT handler: {e} — exiting without deregistering");
+                            return;
+                        }
+                    }
+                    _ = term.recv() => {}
+                }
+            }
+            Err(e) => {
+                warn!("cannot install SIGTERM handler: {e} — shutdown will only respond to SIGINT");
+                if let Err(e) = tokio::signal::ctrl_c().await {
+                    warn!("failed to install SIGINT handler: {e} — exiting without deregistering");
+                    return;
+                }
+            }
+        }
         info!("shutdown signal received — deregistering");
         deregister(&shutdown_client, &shutdown_cfg).await;
         std::process::exit(0);
@@ -395,6 +427,10 @@ async fn main() -> Result<()> {
                 registered = false;
             }
             Ok(_) => {}
+            // send_heartbeat currently maps every failure (including
+            // transport errors) to Ok(HeartbeatOutcome::Rejected) and logs it
+            // itself, so this arm is unreachable today. Kept for match
+            // exhaustiveness and as a safety net if that mapping changes.
             Err(e) => warn!("heartbeat failed: {e}"),
         }
     }

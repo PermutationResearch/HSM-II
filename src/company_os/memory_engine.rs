@@ -5,15 +5,15 @@ use std::path::{Path as StdPath, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{FromRow, PgPool, Postgres, Transaction};
@@ -44,13 +44,13 @@ use super::company_memory_hybrid::{
     self as hybrid, HybridMatch, HybridSearchOptions, SupportingChunk,
 };
 use super::memory_retrieval::{
-    RetrievalPath, RetrievalSurface, artifact_type_from_tags, context_key_from_tags,
-    normalize_artifact_type, text_for_embedding_l0_l1,
+    artifact_type_from_tags, context_key_from_tags, normalize_artifact_type,
+    text_for_embedding_l0_l1, RetrievalPath, RetrievalSurface,
 };
 use super::memory_summaries::derive_summary_l0_l1;
 use super::no_db;
 use super::task_note_fence::{
-    MemoryProvenance, UNTRUSTED_MEMORY_PREAMBLE, render_untrusted_memory,
+    render_untrusted_memory, MemoryProvenance, UNTRUSTED_MEMORY_PREAMBLE,
 };
 
 const DEFAULT_CHUNK_CHARS: usize = 1_600;
@@ -557,10 +557,16 @@ pub(crate) fn chunk_text(
         if end >= chars.len() {
             break;
         }
-        start = end.saturating_sub(overlap);
-        if start >= end {
-            start = end;
-        }
+        // Guarantee forward progress every iteration. `overlap` and
+        // `chunk_size` are validated independently (HSM_MEMORY_CHUNK_CHARS
+        // and HSM_MEMORY_CHUNK_OVERLAP), so a legal config where
+        // `overlap >= end - start` is reachable; in that case
+        // `end.saturating_sub(overlap)` can land at or below the current
+        // `start` (including 0), which would re-emit the same chunk forever.
+        // Fall back to no overlap (jump straight to `end`) whenever the
+        // overlapping start would not actually advance.
+        let next_start = end.saturating_sub(overlap);
+        start = if next_start > start { next_start } else { end };
     }
     chunks
 }
@@ -733,14 +739,36 @@ pub(super) fn bytes_checksum(bytes: &[u8]) -> String {
 
 fn strip_html_tags(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
-    let mut in_tag = false;
+    // While `Some`, holds everything seen since the last unmatched '<'
+    // (starting with that '<' itself), in case it turns out not to be a real
+    // tag.
+    let mut tag_buf: Option<String> = None;
     for ch in html.chars() {
         match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
+            '<' => {
+                // A pending buffer here means the previous '<' never found a
+                // closing '>', so it was not a tag opener after all (common
+                // in malformed/real-world HTML, e.g. an unescaped '<' in
+                // visible or inline-script text): keep it as literal text
+                // and start scanning fresh from this '<', instead of
+                // latching "in a tag" indefinitely and silently dropping
+                // everything up to the next stray '>' anywhere in the input.
+                if let Some(buf) = tag_buf.take() {
+                    out.push_str(&buf);
+                }
+                tag_buf = Some(String::from('<'));
+            }
+            '>' if tag_buf.is_some() => tag_buf = None,
+            _ => match tag_buf.as_mut() {
+                Some(buf) => buf.push(ch),
+                None => out.push(ch),
+            },
         }
+    }
+    // An unterminated tag at end-of-input is the same case: not a real tag,
+    // so its text is not lost.
+    if let Some(buf) = tag_buf {
+        out.push_str(&buf);
     }
     out.lines()
         .map(str::trim)
@@ -2393,4 +2421,57 @@ async fn get_memory_metrics(
         "artifact_modality_counts": modalities.into_iter().map(|(k, v)| json!({ "media_type": k, "count": v })).collect::<Vec<_>>(),
         "chunk_embeddings_ready": retrieval_ready,
     })))
+}
+
+#[cfg(test)]
+mod chunk_text_tests {
+    use super::chunk_text;
+
+    /// Regression test: HSM_MEMORY_CHUNK_CHARS and HSM_MEMORY_CHUNK_OVERLAP
+    /// are validated independently (256..=10_000 and 0..=2_000), so a legal
+    /// config with overlap >= the chunk actually produced used to make
+    /// `start = end.saturating_sub(overlap)` land at or below the previous
+    /// `start`, re-emitting the same chunk forever. Run off the main thread
+    /// under a timeout: a real infinite loop cannot be observed to
+    /// "complete", only shown to not complete in time.
+    #[test]
+    fn chunk_text_terminates_when_overlap_exceeds_chunk_size() {
+        let chunk_size = 256usize;
+        // overlap > chunk_size, legal per the validation ranges.
+        let overlap = 300usize;
+        // No punctuation, so the sentence-boundary search never shortens
+        // `end` below `target_end`, keeping every produced chunk exactly
+        // `chunk_size` chars (the reproduction the finding describes).
+        let text: String = "a".repeat(4_000);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(chunk_text(&text, chunk_size, overlap));
+        });
+        let chunks = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("chunk_text must terminate even when overlap >= chunk_size");
+
+        // Every start must strictly increase; the chunker must reach the end
+        // of the text rather than looping on the same span.
+        let mut prev_start = None;
+        for (start, _end, _text) in &chunks {
+            if let Some(p) = prev_start {
+                assert!(*start > p, "chunk start did not advance: {p} -> {start}");
+            }
+            prev_start = Some(*start);
+        }
+        assert!(!chunks.is_empty());
+    }
+
+    #[test]
+    fn chunk_text_normal_overlap_still_overlaps() {
+        let text: String = "a".repeat(1_000);
+        let chunks = chunk_text(&text, 256, 32);
+        assert!(chunks.len() > 1);
+        // With a sane overlap, consecutive chunks should share `overlap` chars.
+        let (_s0, e0, _) = chunks[0];
+        let (s1, _e1, _) = chunks[1];
+        assert_eq!(s1, e0 - 32, "consecutive chunks should overlap by 32 chars");
+    }
 }

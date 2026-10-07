@@ -296,6 +296,16 @@ pub(crate) async fn require_company_desktop_read_principal_tx(
     require_company_read_principal_kind_tx(tx, company_id, headers, true).await
 }
 
+/// Surface documents are explicitly shared with device-authorized humans.
+/// The generic sensitive-read boundary remains agent-only.
+pub(crate) async fn require_company_surface_read_principal_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    require_company_read_principal_kind_tx(tx, company_id, headers, true).await
+}
+
 async fn require_company_read_principal_kind_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -832,6 +842,9 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/trigger-subscriptions", SCOPE_CONNECTORS),
     MutationScopeRule::contains("/setup-readiness", SCOPE_CONNECTORS),
     MutationScopeRule::contains("/agent-chat", SCOPE_TOOLS),
+    // Matches the scope post_companion_history locks and revalidates; without
+    // it central admission preflights this company route as SCOPE_ANY.
+    MutationScopeRule::contains("/companion-history", SCOPE_TOOLS),
     MutationScopeRule::contains("/agent-hooks", SCOPE_TOOLS),
     MutationScopeRule::contains("/tools", SCOPE_TOOLS),
     MutationScopeRule::contains("/models", SCOPE_TOOLS),
@@ -960,6 +973,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // principals can append a verdict.
     MutationScopeRule::contains("/quality-verdicts", SCOPE_POLICY),
     MutationScopeRule::contains("/agent-runs", SCOPE_TASKS),
+    MutationScopeRule::contains("/surfaces", SCOPE_TASKS),
     MutationScopeRule::contains("/dri-assignments", SCOPE_TASKS),
     MutationScopeRule::contains("/issue-labels", SCOPE_TASKS),
     // News-digest configuration and runs are egress-policy mutations: both
@@ -1013,6 +1027,10 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // for the controls it exercised, which is the policy lane too.
     MutationScopeRule::contains("/gateway/inbound", SCOPE_TASKS),
     MutationScopeRule::contains("/gateway/outbox", SCOPE_TOOLS),
+    // Operator notice targets register gateway threads for automated notices;
+    // the handlers lock and revalidate SCOPE_CONNECTORS and require a human
+    // owner/admin.
+    MutationScopeRule::contains("/operator-notice-targets", SCOPE_CONNECTORS),
     MutationScopeRule::contains("/native-action-approvals", SCOPE_TASKS),
     MutationScopeRule::contains("/tool-call-approvals", SCOPE_TOOLS),
     MutationScopeRule::contains("/external-effect-approvals", SCOPE_TOOLS),
@@ -1057,6 +1075,12 @@ fn mutation_scope(path: &str) -> &'static str {
 /// DML or durable external-effect claim in that same transaction. Anything not listed keeps the
 /// guard and its existing behaviour.
 const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
+    // Surface publication revalidates SCOPE_TASKS with its revision/event DML
+    // under the same company authority lock.
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/surfaces"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/surfaces/compact"),
+    MutationRoutePattern::method_template("PUT", "/api/company/companies/*/surfaces/*"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/surfaces/*/events"),
     // Enterprise-context writes own one SCOPE_VALIDATION transaction from the canonical lock
     // through principal revalidation, append-only receipt, and commit.
     MutationRoutePattern::template(
@@ -1159,6 +1183,10 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // condition's own row so the poller re-admits through the one resume door.
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/agent-runs/*/pause"),
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/agent-runs/*/resume"),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/agent-runs/*/wait-resume",
+    ),
     // The news-digest trigger performs a bounded external feed fetch and one
     // LLM synthesis between two handler-owned SCOPE_POLICY transactions
     // (authorize+receipt before the wire call; persist+receipt after).
@@ -1324,6 +1352,15 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // Moderator/member authority checks remain the routes' own resolvers.
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/cursor"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/members"),
+    // Zeron group edits: rename/archive and member removal own one tenant
+    // transaction exactly like post_member — canonical SCOPE_TASKS lock,
+    // admission revalidation, principal-token creator/owner/admin check,
+    // channel-row lock, DML, and the authored_channel_* receipt.
+    MutationRoutePattern::method_template("PATCH", "/api/company/companies/*/agent-channels/*"),
+    MutationRoutePattern::method_template(
+        "DELETE",
+        "/api/company/companies/*/agent-channels/*/members/*",
+    ),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/messages"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/group-turns"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/presence"),
@@ -1527,6 +1564,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/external-adapter/wake"),
     MutationRoutePattern::template("/api/company/companies/*/trigger-subscriptions/*/deliver"),
     MutationRoutePattern::template("/api/company/companies/*/agent-chat"),
+    MutationRoutePattern::template("/api/company/companies/*/companion-history"),
     MutationRoutePattern::template("/api/company/tasks/*/execute-worker"),
     // Prepared run-fork branch execution performs the task admission lock and
     // revalidation before claiming the branch intent; release the central guard
@@ -1658,6 +1696,10 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     ),
     MutationRoutePattern::template("/api/company/companies/*/skills-store/install"),
     MutationRoutePattern::template("/api/company/companies/*/squads/*/members"),
+    // Zeron team edits mirror add_squad_member: one transaction from the
+    // SCOPE_TASKS lock through revalidation, DML, and the governed receipt.
+    MutationRoutePattern::method_template("PATCH", "/api/company/companies/*/squads/*"),
+    MutationRoutePattern::method_template("DELETE", "/api/company/companies/*/squads/*/members/*"),
     MutationRoutePattern::template("/api/company/companies/*/sync/paperclip-goals"),
     MutationRoutePattern::template("/api/company/companies/*/workflows"),
     MutationRoutePattern::template("/api/company/companies/*/workflows/*/child"),
@@ -1814,6 +1856,9 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // commit. Creation (`/memory/source-watches`) is already covered by `/memory/*`.
     MutationRoutePattern::template("/api/company/companies/*/memory/source-watches/*/refresh"),
     MutationRoutePattern::template("/api/company/companies/*/memory/source-watches/*/disable"),
+    // Consolidation drafts run `memory_mutation_guard_tx` on the handler's
+    // transaction, like every other /memory mutation above.
+    MutationRoutePattern::template("/api/company/companies/*/memory-consolidation/*/draft"),
     // hsm-self-resolving-principal-admission-zwzy, validation-claim family
     // (claude-fable batch). Serialization argument: each handler opens ONE
     // transaction; `authorize_validation_tx` takes it BY VALUE, locks the
@@ -1921,6 +1966,11 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/gateway/outbox"),
     MutationRoutePattern::template("/api/company/companies/*/gateway/outbox/*/claim"),
     MutationRoutePattern::template("/api/company/companies/*/gateway/outbox/*/complete"),
+    // Operator notice targets: each handler locks and revalidates
+    // SCOPE_CONNECTORS, checks a human owner/admin, and writes the row and its
+    // receipt on that one transaction.
+    MutationRoutePattern::template("/api/company/companies/*/operator-notice-targets"),
+    MutationRoutePattern::template("/api/company/companies/*/operator-notice-targets/*/revoke"),
     // Host model handoff binds a run to a host-provided model under the canonical
     // SCOPE_TASKS lock and revalidation before recording the binding.
     MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/host-model-binding"),
@@ -3253,9 +3303,11 @@ async fn automation_tick(pool: &PgPool, state: &ConsoleState) -> Result<(), sqlx
             tracing::warn!(target: "hsm.eval_packs", "kill-criteria tick failed: {e}");
         }
     }
-    // Closed self-improvement loop: drain run_failure_events into
-    // generate → replay → apply(auto-eligible) → effectiveness-sweep every tick,
-    // so applied fixes and rollbacks happen without a human POST.
+    // Self-improvement loop: drain run_failure_events into
+    // generate → replay → approval doorbell → effectiveness-sweep every tick.
+    // The tick never applies a proposal; an authenticated principal distinct
+    // from the proposer applies it via the HTTP route. Effectiveness checks
+    // and rollbacks of already-applied fixes do run unattended.
     if let Err(e) = self_improvement::run_self_improvement_cycle(pool).await {
         tracing::warn!(target: "hsm.self_improvement", "auto-cycle failed: {e}");
     }
@@ -4953,11 +5005,19 @@ async fn process_due_automation_jobs(pool: &PgPool) -> Result<(), sqlx::Error> {
 
         match run_res {
             Ok(_) => {
-                mark_automation_job_done(pool, job_id).await?;
+                if let Err(error) = mark_automation_job_done(pool, job_id).await {
+                    tracing::error!(
+                        target: "hsm_company_automation",
+                        %job_id,
+                        %company_id,
+                        %error,
+                        "failed to mark automation job done after successful run; job will remain 'running'"
+                    );
+                }
             }
             Err(e) => {
                 let next_attempt = attempts + 1;
-                record_automation_job_failure(
+                if let Err(error) = record_automation_job_failure(
                     pool,
                     job_id,
                     company_id,
@@ -4967,7 +5027,16 @@ async fn process_due_automation_jobs(pool: &PgPool) -> Result<(), sqlx::Error> {
                     max_attempts,
                     &e,
                 )
-                .await?;
+                .await
+                {
+                    tracing::error!(
+                        target: "hsm_company_automation",
+                        %job_id,
+                        %company_id,
+                        %error,
+                        "failed to record automation job failure; job will remain 'running'"
+                    );
+                }
             }
         }
     }
@@ -5080,30 +5149,38 @@ async fn run_auto_revert_checks(pool: &PgPool) -> Result<(), sqlx::Error> {
         let Some(reason) = promotion_gates::should_auto_revert(&metrics.0, threshold) else {
             continue;
         };
-        {
-            let _ = sqlx::query(
-                r#"UPDATE improvement_runs
-                   SET status = 'reverted', decision_reason = $2, decided_by = 'automation_worker', decided_at = NOW(), updated_at = NOW()
-                   WHERE id = $1"#,
-            )
-            .bind(run_id)
-            .bind(&reason)
-            .execute(pool)
-            .await;
-            let _ = sqlx::query(
-                r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, decision, severity)
-                   VALUES ($1,'automation_worker','improvement_auto_revert','improvement_run',$2,$3,'reverted','warn')"#,
-            )
-            .bind(company_id)
-            .bind(run_id.to_string())
-            .bind(SqlxJson(json!({
-                "reason": reason,
-                "metrics": metrics.0,
-                "threshold_pct": threshold,
-            })))
-            .execute(pool)
-            .await;
+        let mut tx = pool.begin().await?;
+        let rows = sqlx::query(
+            r#"UPDATE improvement_runs
+               SET status = 'reverted', decision_reason = $3, decided_by = 'automation_worker', decided_at = NOW(), updated_at = NOW()
+               WHERE id = $1 AND company_id = $2 AND status = 'promoted'"#,
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .bind(&reason)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if rows == 0 {
+            // Another reviewer or worker changed the run after the snapshot;
+            // do not emit a revert receipt for a transition that did not occur.
+            tx.rollback().await?;
+            continue;
         }
+        sqlx::query(
+            r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, decision, severity)
+               VALUES ($1,'automation_worker','improvement_auto_revert','improvement_run',$2,$3,'reverted','warn')"#,
+        )
+        .bind(company_id)
+        .bind(run_id.to_string())
+        .bind(SqlxJson(json!({
+            "reason": reason,
+            "metrics": metrics.0,
+            "threshold_pct": threshold,
+        })))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
     }
     Ok(())
 }
@@ -6484,6 +6561,12 @@ pub(super) struct LoadedOpsOverview {
     pub(super) heartbeats: Value,
     pub(super) tickets: Value,
     pub(super) config: Option<crate::personal::ops_config::OperationsConfig>,
+    /// True only when a config file was found but failed to parse or
+    /// validate (as opposed to no hsmii_home / no config file at all, which
+    /// is a legitimate "no budget policy configured" state). Callers that
+    /// gate hard-stop enforcement on `config` must fail closed on this flag
+    /// instead of silently treating a broken config the same as "no config".
+    pub(super) config_load_failed: bool,
 }
 
 pub(super) fn load_company_ops_overview(hsmii_home: Option<&str>) -> LoadedOpsOverview {
@@ -6496,6 +6579,7 @@ pub(super) fn load_company_ops_overview(hsmii_home: Option<&str>) -> LoadedOpsOv
             heartbeats: Value::Null,
             tickets: Value::Null,
             config: None,
+            config_load_failed: false,
         };
     };
     let home = StdPath::new(home_str);
@@ -6510,6 +6594,7 @@ pub(super) fn load_company_ops_overview(hsmii_home: Option<&str>) -> LoadedOpsOv
             heartbeats: Value::Null,
             tickets: Value::Null,
             config: None,
+            config_load_failed: false,
         };
     }
     match load_ops_config(&path).and_then(|cfg| {
@@ -6524,6 +6609,7 @@ pub(super) fn load_company_ops_overview(hsmii_home: Option<&str>) -> LoadedOpsOv
             heartbeats: serde_json::to_value(&cfg.heartbeats).unwrap_or(Value::Null),
             tickets: serde_json::to_value(&cfg.tickets).unwrap_or(Value::Null),
             config: Some(cfg),
+            config_load_failed: false,
         },
         Err(e) => LoadedOpsOverview {
             path: Some(path_string),
@@ -6533,6 +6619,7 @@ pub(super) fn load_company_ops_overview(hsmii_home: Option<&str>) -> LoadedOpsOv
             heartbeats: Value::Null,
             tickets: Value::Null,
             config: None,
+            config_load_failed: true,
         },
     }
 }
@@ -6581,6 +6668,18 @@ pub(crate) async fn enforce_runtime_budget_stop(
             })?
             .flatten();
     let ops = load_company_ops_overview(company_home.as_deref());
+    if ops.config_load_failed {
+        tracing::error!(
+            target: "hsm_company_budget",
+            %company_id,
+            error = ops.error.as_deref().unwrap_or("unknown"),
+            "operations budget config failed to load or validate; hard-stop enforcement blocked"
+        );
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "operations budget config invalid; execution blocked" })),
+        ));
+    }
     let Some(cfg) = ops.config else {
         return Ok(identity);
     };

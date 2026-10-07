@@ -34,6 +34,21 @@ function mockFetch(responseBody: unknown, status = 200) {
   return { fetchImpl, requests };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function bodyRecord(request: RecordedRequest): Record<string, unknown> {
+  if (!isRecord(request.body)) throw new Error("recorded request body was not an object");
+  return request.body;
+}
+
+function nestedRecord(value: Record<string, unknown>, key: string): Record<string, unknown> {
+  const nested = value[key];
+  if (!isRecord(nested)) throw new Error(`recorded request field ${key} was not an object`);
+  return nested;
+}
+
 test("resolveConfig normalizes API base, token, default company, actor, and approval mode", () => {
   const config = resolveConfig({
     HSM_COMPANY_API_BASE: "http://127.0.0.1:3847/",
@@ -340,15 +355,15 @@ test("runtime control adapter preserves typed operation, capability, and idempot
     "http://company.test/api/company/companies/company-1/agent-runs/00000000-0000-0000-0000-000000000001/control",
   );
   assert.equal(requests[0].headers["x-hsm-principal-token"], "principal-secret");
-  const body = requests[0].body as Record<string, any>;
-  assert.deepEqual(body.operation, "interrupt");
-  assert.deepEqual(body.idempotency_key, "interrupt-1");
-  assert.deepEqual(body.principal, {
+  const body = bodyRecord(requests[0]);
+  assert.deepEqual(body["operation"], "interrupt");
+  assert.deepEqual(body["idempotency_key"], "interrupt-1");
+  assert.deepEqual(nestedRecord(body, "principal"), {
     subject: "operator-a",
     authority: "company_os_mcp",
     capability: "run:interrupt",
   });
-  assert.equal(body.authentication?.scheme, "verified_mutation_admission");
+  assert.equal(nestedRecord(body, "authentication")["scheme"], "verified_mutation_admission");
 });
 
 test("stream rule intervention is an explicitly confirmed typed runtime control", async () => {
@@ -387,10 +402,10 @@ test("stream rule intervention is an explicitly confirmed typed runtime control"
   assert.equal(requests.length, 0);
 
   await tools.company_os_runtime_control({ ...input, confirm: true });
-  const body = requests[0].body as Record<string, any>;
-  assert.equal(body.operation, "intervene_rules");
-  assert.equal(body.principal.capability, "run:rule_intervention");
-  assert.deepEqual(body.payload, input.payload);
+  const body = bodyRecord(requests[0]);
+  assert.equal(body["operation"], "intervene_rules");
+  assert.equal(nestedRecord(body, "principal")["capability"], "run:rule_intervention");
+  assert.deepEqual(body["payload"], input.payload);
 });
 
 test("runtime control adapter requires confirmation for effectful operations", async () => {
@@ -437,9 +452,9 @@ test("permission preview is read-only and maps to the permission-read capability
     payload: { tool_name: "company_os_health", input: {} },
   });
 
-  const body = requests[0].body as Record<string, any>;
-  assert.equal(body.operation, "permission_preview");
-  assert.equal(body.principal.capability, "run:permission_read");
+  const body = bodyRecord(requests[0]);
+  assert.equal(body["operation"], "permission_preview");
+  assert.equal(nestedRecord(body, "principal")["capability"], "run:permission_read");
 });
 
 test("tool detach controls carry the call id and map to the tool-detach capability", async () => {
@@ -478,10 +493,10 @@ test("tool detach controls carry the call id and map to the tool-detach capabili
     payload: { call_id: "call-1" },
     confirm: true,
   });
-  const body = requests[0].body as Record<string, any>;
-  assert.equal(body.operation, "undetach_tool_call");
-  assert.equal(body.principal.capability, "run:tool_detach");
-  assert.equal(body.payload.call_id, "call-1");
+  const body = bodyRecord(requests[0]);
+  assert.equal(body["operation"], "undetach_tool_call");
+  assert.equal(nestedRecord(body, "principal")["capability"], "run:tool_detach");
+  assert.equal(nestedRecord(body, "payload")["call_id"], "call-1");
 });
 
 test("MCP lifecycle adapters keep connector reads redacted and mutations explicitly confirmed", async () => {
@@ -594,6 +609,34 @@ test("run story adapter returns the server-authoritative inspect/what projection
   );
   assert.equal(requests[0].method, "GET");
   assert.equal(requests[0].body, undefined);
+});
+
+test("Surface adapters keep reads tenant-scoped and publish with optimistic revision", async () => {
+  const { fetchImpl, requests } = mockFetch({ id: "surface-1", revision: 2 });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    approvalMode: "permissive",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+  await tools.company_os_list_run_surfaces({ run_id: "run-1" });
+  await tools.company_os_publish_surface({
+    run_id: "run-1",
+    surface_id: "surface-1",
+    expected_revision: 1,
+    idempotency_key: "surface-revision-2",
+    content: { schema: "hsm.company_os.surface.v0", runId: "run-1", title: "Review" },
+  });
+  assert.equal(requests[0].method, "GET");
+  assert.match(requests[0].url, /\/surfaces\?runId=run-1&limit=50$/);
+  assert.equal(requests[1].method, "PUT");
+  assert.match(requests[1].url, /\/surfaces\/surface-1$/);
+  assert.deepEqual(requests[1].body, {
+    idempotencyKey: "surface-revision-2",
+    expectedRevision: 1,
+    content: { schema: "hsm.company_os.surface.v0", runId: "run-1", title: "Review" },
+  });
 });
 
 test("frame evidence adapters preserve exact timeline, diff, and preview routes", async () => {
@@ -1415,4 +1458,71 @@ test("tool catalog call preserves discover-describe flow and dry-run defaults", 
     },
     dry_run: true,
   });
+});
+
+/** A host that accepts only the session's current access token. */
+function revokingHost(current: { token: string }) {
+  const presented: string[] = [];
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    const token = new Headers(init?.headers).get("x-hsm-principal-token") ?? "";
+    presented.push(token);
+    if (token !== current.token) {
+      return Response.json({ error: "invalid principal token" }, { status: 401 });
+    }
+    return Response.json({ ok: true });
+  };
+  return { fetchImpl, presented };
+}
+
+test("a revoked session token is replaced once and the request is retried", async () => {
+  const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const current = { token: "access-2" };
+  const { fetchImpl, presented } = revokingHost(current);
+  const client = new CompanyOsMcpClient({
+    apiBase: "https://console.example/api/cli-proxy",
+    bearerToken: "access-1",
+    principalToken: "access-1",
+    principalCompanyId: companyId,
+    defaultCompanyId: companyId,
+    fetchImpl,
+  });
+  const rejected: Array<string | undefined> = [];
+  client.reauthorize = async (credentials) => {
+    rejected.push(credentials.principalToken);
+    return { bearerToken: current.token, principalToken: current.token };
+  };
+
+  const [first, second] = await Promise.all([
+    client.post(`/api/company/companies/${companyId}/agent-runs`, { renew: true }),
+    client.get(`/api/company/companies/${companyId}`),
+  ]);
+  assert.deepEqual(first, { ok: true });
+  assert.deepEqual(second, { ok: true });
+  assert.deepEqual(rejected, ["access-1"], "concurrent rejections share one reauthorization");
+  assert.deepEqual(presented, ["access-1", "access-1", "access-2", "access-2"]);
+  assert.equal(client.principalToken, "access-2");
+});
+
+test("a 401 is surfaced when reauthorization has nothing newer", async () => {
+  const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const { fetchImpl, presented } = revokingHost({ token: "never-issued" });
+  const client = new CompanyOsMcpClient({
+    apiBase: "https://console.example/api/cli-proxy",
+    bearerToken: "access-1",
+    principalToken: "access-1",
+    principalCompanyId: companyId,
+    defaultCompanyId: companyId,
+    fetchImpl,
+  });
+  let calls = 0;
+  client.reauthorize = async (credentials) => {
+    calls += 1;
+    return { ...credentials };
+  };
+  await assert.rejects(
+    client.get(`/api/company/companies/${companyId}`),
+    (error) => error instanceof CompanyOsMcpApiError && error.status === 401,
+  );
+  assert.equal(calls, 1);
+  assert.deepEqual(presented, ["access-1"], "no retry with the same rejected credential");
 });

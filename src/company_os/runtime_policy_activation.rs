@@ -6,13 +6,13 @@
 //! behavior changes.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{Postgres, Transaction};
@@ -688,8 +688,8 @@ async fn activate_runtime_policy_delta(
             json!({}),
         ));
     };
-    let review_receipt_id: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT id FROM governance_events
+    let review_receipt: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT id, (payload->>'reviewer_principal_id')::uuid FROM governance_events
             WHERE company_id=$1 AND action='runtime_policy_delta_reviewed'
               AND subject_type='runtime_policy_delta' AND subject_id=$2
               AND origin='system' AND payload->>'decision'='approve'
@@ -700,13 +700,57 @@ async fn activate_runtime_policy_delta(
     .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?;
-    let review_receipt_id = review_receipt_id.ok_or_else(|| {
+    let (review_receipt_id, reviewer_principal_id) = review_receipt.ok_or_else(|| {
         super::promotion_gates::gate_error(
             "runtime_policy_review_receipt_required",
             "Activation requires an authenticated approved-review receipt",
             json!({}),
         )
     })?;
+    // Defense-in-depth: activation is a separate mutation-authority path and
+    // must verify the reviewer identity in the immutable approval receipt,
+    // rather than relying only on the earlier review-time check. Receipts
+    // without a reviewer principal cannot prove independent review and fail
+    // closed.
+    let reviewer_principal_id = reviewer_principal_id.ok_or_else(|| {
+        super::promotion_gates::gate_error(
+            "runtime_policy_reviewer_principal_required",
+            "Activation requires an approved-review receipt with an authenticated reviewer principal",
+            json!({}),
+        )
+    })?;
+    if reviewer_principal_id == proposer_principal_id
+        || reviewer_principal_id == verifier_principal_id
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"runtime policy reviewer must be distinct from proposer and verifier"})),
+        ));
+    }
+    let activator_principal_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active'",
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let activator_principal_id = activator_principal_id.ok_or_else(|| {
+        super::promotion_gates::gate_error(
+            "runtime_policy_activator_principal_required",
+            "Activation requires an active authenticated activator principal",
+            json!({}),
+        )
+    })?;
+    if activator_principal_id == proposer_principal_id
+        || activator_principal_id == verifier_principal_id
+        || activator_principal_id == reviewer_principal_id
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"runtime policy activator must be distinct from proposer, verifier, and reviewer"})),
+        ));
+    }
     let baseline = sqlx::query_as::<_, RuntimePolicyBaselineRow>(
         r#"SELECT id,version,policy FROM runtime_policy_versions
             WHERE company_id=$1 AND is_active=true
@@ -1092,11 +1136,9 @@ mod tests {
             mapped.receipt["activation"],
             "none_pending_review_and_verification"
         );
-        assert!(
-            mapped.receipt["source_digest"]
-                .as_str()
-                .is_some_and(|digest| digest.starts_with("sha256:"))
-        );
+        assert!(mapped.receipt["source_digest"]
+            .as_str()
+            .is_some_and(|digest| digest.starts_with("sha256:")));
     }
 
     #[test]
@@ -1159,7 +1201,7 @@ mod tests {
                 .unwrap();
         assert_eq!(delta.0, "pending_review");
         assert_eq!(
-            delta.1.0["mapping_receipt"]["unmapped_eval_only_fields"],
+            delta.1 .0["mapping_receipt"]["unmapped_eval_only_fields"],
             json!(["context_top_k"])
         );
     }
@@ -1269,7 +1311,7 @@ mod tests {
         )
         .await
         .expect_err("caller-authored proposal evidence cannot replace recorded eval evidence");
-        assert_eq!(missing.1.0["error"], "runtime_policy_evaluation_required");
+        assert_eq!(missing.1 .0["error"], "runtime_policy_evaluation_required");
         let candidate_digest = runtime_policy_digest(&candidate_policy);
         let baseline_digest = runtime_policy_digest(&baseline_policy);
         let dataset_hash: String =

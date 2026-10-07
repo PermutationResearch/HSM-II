@@ -59,7 +59,7 @@ impl CalculatorTool {
             return Ok(left + right);
         }
 
-        if let Some(pos) = self.find_operator(expr, '-') {
+        if let Some(pos) = self.find_last_operator(expr, '-') {
             // Handle negative numbers
             if pos == 0 {
                 let val = self.parse_expression(&expr[1..])?;
@@ -77,7 +77,7 @@ impl CalculatorTool {
             return Ok(left * right);
         }
 
-        if let Some(pos) = self.find_operator(expr, '/') {
+        if let Some(pos) = self.find_last_operator(expr, '/') {
             let left = self.parse_expression(&expr[..pos])?;
             let right = self.parse_expression(&expr[pos + 1..])?;
             if right == 0.0 {
@@ -163,11 +163,11 @@ impl CalculatorTool {
             return Ok(val.ceil());
         }
 
-        if expr.starts_with("pi") {
+        if expr == "pi" {
             return Ok(std::f64::consts::PI);
         }
 
-        if expr.starts_with("e") {
+        if expr == "e" {
             return Ok(std::f64::consts::E);
         }
 
@@ -226,6 +226,24 @@ impl CalculatorTool {
             }
         }
         None
+    }
+
+    fn find_last_operator(&self, expr: &str, op: char) -> Option<usize> {
+        // Same top-level scan as find_operator, but returns the LAST match so that
+        // non-associative operators (subtraction, division) split as (a op b) op c
+        // rather than a op (b op c); splitting on the first occurrence instead would
+        // silently evaluate chains like "10-3-4" or "20/5/2" right-associatively.
+        let mut depth = 0;
+        let mut found = None;
+        for (i, c) in expr.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ if c == op && depth == 0 => found = Some(i),
+                _ => {}
+            }
+        }
+        found
     }
 }
 
@@ -579,24 +597,24 @@ impl HashTool {
         Self
     }
 
-    fn md5(&self, data: &str) -> String {
+    /// Fast, non-cryptographic 64-bit hash (Rust's `DefaultHasher`, currently SipHash).
+    /// Not MD5 and not interoperable with any published hash algorithm; suitable only
+    /// for cheap in-process dedup keys, never for integrity checks against externally
+    /// computed digests.
+    fn simple_hash(&self, data: &str) -> String {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
 
-        // Simple hash - for production, use proper md5 crate
         let mut hasher = DefaultHasher::new();
         data.hash(&mut hasher);
         format!("{:016x}", hasher.finish())
     }
 
     fn sha256_simple(&self, data: &str) -> String {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
+        use sha2::{Digest, Sha256};
 
-        // Simplified - for production use sha2 crate
-        let mut hasher = DefaultHasher::new();
-        data.hash(&mut hasher);
-        format!("{:016x}{:016x}", hasher.finish(), hasher.finish())
+        let digest = Sha256::digest(data.as_bytes());
+        digest.iter().map(|b| format!("{b:02x}")).collect()
     }
 }
 
@@ -607,7 +625,7 @@ impl Tool for HashTool {
     }
 
     fn description(&self) -> &str {
-        "Generate hash of data (MD5, SHA256, simple)."
+        "Generate hash of data (SHA256, simple). MD5 is not implemented; requesting it returns an error."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -615,7 +633,7 @@ impl Tool for HashTool {
             ("data", "Data to hash", true),
             (
                 "algorithm",
-                "Hash algorithm: md5, sha256, simple (default: simple)",
+                "Hash algorithm: sha256, simple (default: simple). md5 is not implemented and returns an error.",
                 false,
             ),
         ])
@@ -633,9 +651,13 @@ impl Tool for HashTool {
         }
 
         let hash = match algorithm {
-            "md5" => self.md5(data),
+            "md5" => {
+                return ToolOutput::error(
+                    "md5 is not implemented (no MD5 implementation is available in this build); use \"sha256\" for a real cryptographic hash or \"simple\" for a fast non-cryptographic checksum",
+                )
+            }
             "sha256" => self.sha256_simple(data),
-            "simple" => self.md5(data),
+            "simple" => self.simple_hash(data),
             _ => return ToolOutput::error(format!("Unknown algorithm: {}", algorithm)),
         };
 
@@ -871,7 +893,10 @@ impl Tool for DateTimeTool {
                     .unwrap_or_else(|| Utc::now().timestamp());
 
                 let diff = to_ts - from_ts;
-                let seconds = diff.abs();
+                // Keep the sign on minutes/hours/days consistent with the signed `diff`
+                // reported alongside them, instead of mixing a signed seconds figure with
+                // always-positive derived units for a negative interval.
+                let seconds = diff;
                 let minutes = seconds / 60;
                 let hours = minutes / 60;
                 let days = hours / 24;

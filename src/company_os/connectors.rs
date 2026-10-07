@@ -1,11 +1,11 @@
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{delete, get, post, put},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -313,8 +313,6 @@ fn connector_templates() -> Vec<ConnectorTemplate> {
     ]
 }
 
-type ProviderCounts = std::collections::HashMap<String, i64>;
-
 fn discovery_templates() -> Vec<ConnectorTemplate> {
     let mut templates = connector_templates();
     for app in super::account_connectors::catalog_templates() {
@@ -348,11 +346,12 @@ fn discovery_templates() -> Vec<ConnectorTemplate> {
 ///
 /// Only reached when the registry table is absent or unseeded; the rows in
 /// `company_mcp_connectors` are the source of truth everywhere else.
-fn static_catalog_templates(
-    connector_map: &ProviderCounts,
-    account_map: &ProviderCounts,
-    tool_map: &ProviderCounts,
-) -> Vec<Value> {
+///
+/// Does not fill in `configured_connectors` / `linked_accounts` /
+/// `catalog_tools` — the caller's post-`merge_catalog` pass unconditionally
+/// overwrites those three fields on every row from the same count maps, so
+/// computing them here was dead work.
+fn static_catalog_templates() -> Vec<Value> {
     connector_templates()
         .into_iter()
         .map(|t| {
@@ -369,9 +368,6 @@ fn static_catalog_templates(
                 "endpoint_url": Value::Null,
                 "builtin": true,
                 "scope": "platform",
-                "configured_connectors": connector_map.get(t.provider_key).copied().unwrap_or(0),
-                "linked_accounts": account_map.get(t.provider_key).copied().unwrap_or(0),
-                "catalog_tools": tool_map.get(t.provider_key).copied().unwrap_or(0),
             })
         })
         .collect()
@@ -672,8 +668,6 @@ struct CreateTriggerSubscriptionBody {
     action_payload: Option<Value>,
     #[serde(default)]
     target_session_key: Option<String>,
-    #[serde(default)]
-    created_by: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -870,18 +864,11 @@ async fn get_connector_catalog(
                     "builtin": row.builtin,
                     "scope": if row.company_id.is_none() { "platform" } else { "company" },
                     "status": row.status,
-                    "configured_connectors": connector_map
-                        .get(&row.provider_key).copied().unwrap_or(0),
-                    "linked_accounts": account_map
-                        .get(&row.provider_key).copied().unwrap_or(0),
-                    "catalog_tools": tool_map.get(&row.provider_key).copied().unwrap_or(0),
                 })
             })
             .collect::<Vec<_>>(),
-        Ok(_) => static_catalog_templates(&connector_map, &account_map, &tool_map),
-        Err(error) if registry_table_missing(&error) => {
-            static_catalog_templates(&connector_map, &account_map, &tool_map)
-        }
+        Ok(_) => static_catalog_templates(),
+        Err(error) if registry_table_missing(&error) => static_catalog_templates(),
         Err(error) => return Err(db_err("connectors", error)),
     };
     let templates = super::account_connectors::merge_catalog(templates)
@@ -1503,7 +1490,7 @@ async fn put_connector_account_inner(
     let raw_auth_state = match body.auth_state.clone() {
         Some(value) => value,
         None if legacy_auth_needs_rewrap => {
-            let stored = &existing.as_ref().unwrap().0.0;
+            let stored = &existing.as_ref().unwrap().0 .0;
             if stored.get("__encrypted").is_some() {
                 decrypt_auth_state_stored(company_id, &provider, &account_ref, stored)
                     .map_err(|e| (StatusCode::FAILED_DEPENDENCY, Json(json!({"error":e}))))?
@@ -1609,7 +1596,7 @@ async fn put_connector_account_inner(
                refresh_token, token_expires_at, token_refresh_status, access_token_hint)
            VALUES
               ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,
-               COALESCE(NULLIF($14::text, ''), 'ok'),
+               COALESCE(NULLIF($14::text, ''), 'not_configured'),
                $15)
            ON CONFLICT (company_id, provider, account_ref) DO UPDATE
               SET status = EXCLUDED.status,
@@ -1624,7 +1611,12 @@ async fn put_connector_account_inner(
                   token_refresh_claim = CASE WHEN $16 OR $18 THEN NULL ELSE connector_accounts.token_refresh_claim END,
                   token_refresh_generation = connector_accounts.token_refresh_generation + CASE WHEN $16 OR $18 THEN 1 ELSE 0 END,
                   token_expires_at = CASE WHEN $19 THEN EXCLUDED.token_expires_at ELSE COALESCE(EXCLUDED.token_expires_at, connector_accounts.token_expires_at) END,
-                  access_token_hint = COALESCE(EXCLUDED.access_token_hint, connector_accounts.access_token_hint),
+                  -- Gated on the same $16 (auth_state_supplied) flag as
+                  -- auth_state itself: when the caller replaces auth_state
+                  -- with a version that has no access_token, the hint must
+                  -- clear to NULL along with it rather than keep advertising
+                  -- a hint for a token no longer in the vault.
+                  access_token_hint = CASE WHEN $16 THEN EXCLUDED.access_token_hint ELSE connector_accounts.access_token_hint END,
                   token_refresh_status = CASE
                     WHEN $14::text IS NULL THEN connector_accounts.token_refresh_status
                     ELSE COALESCE(NULLIF($14::text, ''), connector_accounts.token_refresh_status)
@@ -1827,15 +1819,15 @@ async fn put_connector_session(
             .map(str::trim)
             .map(super::work_package_governance::redact_secret_text),
     )
-    .bind(SqlxJson(redact_public_value(&json!(
-        body.linked_accounts.unwrap_or_default()
-    ))))
-    .bind(SqlxJson(redact_public_value(&json!(
-        body.preferred_connectors.unwrap_or_default()
-    ))))
-    .bind(SqlxJson(redact_public_value(&json!(
-        body.allowed_toolkits.unwrap_or_default()
-    ))))
+    .bind(SqlxJson(redact_public_value(&json!(body
+        .linked_accounts
+        .unwrap_or_default()))))
+    .bind(SqlxJson(redact_public_value(&json!(body
+        .preferred_connectors
+        .unwrap_or_default()))))
+    .bind(SqlxJson(redact_public_value(&json!(body
+        .allowed_toolkits
+        .unwrap_or_default()))))
     .bind(SqlxJson(super::work_package_governance::redact_value(
         &body.context_meta.unwrap_or_else(|| json!({})),
     )))
@@ -1994,7 +1986,6 @@ mod tests {
             filter_spec: None,
             action_payload: Some(json!({"target":"#company-os"})),
             target_session_key: None,
-            created_by: None,
         };
 
         let (missing_status, missing_body) = create_trigger_subscription(
@@ -2006,12 +1997,10 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(missing_status, StatusCode::BAD_REQUEST);
-        assert!(
-            missing_body.0["error"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("configured connector")
-        );
+        assert!(missing_body.0["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("configured connector"));
 
         sqlx::query(
             "INSERT INTO connector_accounts(company_id,provider,account_ref,status) VALUES($1,'slack','primary','active')",
@@ -2149,12 +2138,10 @@ mod tests {
         assert_eq!(public["config_meta"]["authorization"], "[redacted]");
         assert_eq!(public["config_meta"]["region"], "ca");
         assert_eq!(public["config_meta"]["endpoint"], "[redacted]");
-        assert!(
-            !public["last_error"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("ghp_")
-        );
+        assert!(!public["last_error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("ghp_"));
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2215,15 +2202,13 @@ mod tests {
     async fn connector_vault_write_fails_closed_without_encryption_key() {
         let _env = credential_env_lock().await;
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
-        assert!(
-            encrypt_auth_state(
-                Uuid::new_v4(),
-                "github",
-                "primary",
-                &json!({"access_token":"secret"})
-            )
-            .is_err()
-        );
+        assert!(encrypt_auth_state(
+            Uuid::new_v4(),
+            "github",
+            "primary",
+            &json!({"access_token":"secret"})
+        )
+        .is_err());
     }
 }
 
@@ -2335,6 +2320,26 @@ async fn create_trigger_subscription(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("webhook");
+    super::trigger_delivery::validate_schedule_filter(body.filter_spec.as_ref())
+        .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
+    let script_run = super::script_run::is_script_run(&action_type);
+    if script_run {
+        if trigger_kind == "webhook" {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "company_script_run subscriptions cannot use webhook triggers; use schedule, poll, or manual"
+                })),
+            ));
+        }
+        super::script_run::parse_spec(body.action_payload.as_ref().unwrap_or(&Value::Null))
+            .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
+    }
+    let action_type = if script_run {
+        super::script_run::ACTION_TYPE.to_string()
+    } else {
+        action_type
+    };
     for (field, value) in [
         ("filter_spec", body.filter_spec.as_ref()),
         ("action_payload", body.action_payload.as_ref()),
@@ -2348,6 +2353,10 @@ async fn create_trigger_subscription(
                 })),
             ));
         }
+    }
+    if let Some(filter_spec) = body.filter_spec.as_ref() {
+        super::operator_notice::validate_subscription_check_tx(&mut tx, company_id, filter_spec)
+            .await?;
     }
     let row = sqlx::query_as::<_, TriggerSubscriptionRow>(
         r#"INSERT INTO company_trigger_subscriptions
@@ -2370,7 +2379,9 @@ async fn create_trigger_subscription(
     .bind(SqlxJson(body.action_payload.unwrap_or_else(|| json!({}))))
     .bind(body.target_session_key.as_deref().map(str::trim))
     .bind(persisted_status)
-    .bind(body.created_by.as_deref().map(str::trim))
+    // The governed actor resolved above, never a caller-supplied identity —
+    // otherwise a caller could attribute a subscription to anyone.
+    .bind(&actor)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("connectors", e))?;
@@ -2499,33 +2510,43 @@ async fn discover_connectors(
     .await
     .map_err(|e| db_err("connectors", e))?;
 
-    let session_allowed = if let Some(session_key) = body
+    // No `session_key` supplied means no restriction. A `session_key` that
+    // *is* supplied but matches no row must not collapse to that same "no
+    // restriction" state — that would fail open to the full catalog for a
+    // mistyped or deleted session instead of reporting the missing session.
+    let allowed_toolkits = match body
         .session_key
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        sqlx::query_scalar::<_, Value>(
-            r#"SELECT allowed_toolkits
-               FROM company_connector_sessions
-               WHERE company_id = $1 AND session_key = $2"#,
-        )
-        .bind(company_id)
-        .bind(session_key)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| db_err("connectors", e))?
-    } else {
-        None
+        Some(session_key) => {
+            let session_allowed: Option<Value> = sqlx::query_scalar::<_, Value>(
+                r#"SELECT allowed_toolkits
+                   FROM company_connector_sessions
+                   WHERE company_id = $1 AND session_key = $2"#,
+            )
+            .bind(company_id)
+            .bind(session_key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| db_err("connectors", e))?;
+            let Some(session_allowed) = session_allowed else {
+                return Err((
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": "session_key not found" })),
+                ));
+            };
+            session_allowed
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect::<std::collections::HashSet<_>>()
+        }
+        None => std::collections::HashSet::new(),
     };
-
-    let allowed_toolkits = session_allowed
-        .as_ref()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|v| v.as_str().map(|s| s.to_string()))
-        .collect::<std::collections::HashSet<_>>();
 
     let q = body
         .query

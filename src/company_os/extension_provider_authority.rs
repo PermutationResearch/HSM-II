@@ -1,9 +1,13 @@
 //! Host-owned operational authority for extension provider resolution.
 //!
 //! Resolution callers provide intent, never provider facts. Negotiation,
-//! health probes, policy administration, pricing, and quality evaluation write
-//! their observations here through receipt-bound CAS mutations. The rollout
-//! resolver projects only these tenant-scoped rows.
+//! health probes, policy administration, pricing, and quality evaluation are
+//! meant to write their observations here through receipt-bound CAS
+//! mutations. The rollout resolver projects only these tenant-scoped rows.
+//!
+//! Wiring status: `record_provider_policy` and `record_provider_authority`
+//! have no production caller yet (only `extension_rollout` tests call them),
+//! so no shipped route, probe, or job populates these tables.
 
 use chrono::{DateTime, Utc};
 use hsm_api_contract::extension::{
@@ -13,7 +17,7 @@ use hsm_api_contract::extension_provider_resolution::{
     ExtensionProviderCandidate, ProviderAdmissionStatus, ProviderConstraints, ProviderHealthStatus,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{FromRow, PgPool, Postgres, Transaction};

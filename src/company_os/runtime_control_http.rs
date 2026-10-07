@@ -8,12 +8,12 @@
 //! available through this handler.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
+    Json, Router,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
@@ -21,12 +21,12 @@ use uuid::Uuid;
 use super::http_api::VerifiedMutationAdmission;
 use super::runtime_control_protocol::{
     ContextInspection, ControlRequest, ControlResponse, McpLifecycleProjection,
-    PERMISSION_PREVIEW_SCHEMA_V1, PERMISSION_PROVENANCE_SCHEMA_V1, PermissionDecisionProvenance,
-    PermissionPreview, RUNTIME_CONTROL_SCHEMA_V1,
+    PermissionDecisionProvenance, PermissionPreview, PERMISSION_PREVIEW_SCHEMA_V1,
+    PERMISSION_PROVENANCE_SCHEMA_V1, RUNTIME_CONTROL_SCHEMA_V1,
 };
 use crate::console::ConsoleState;
 
-use super::host_model_binding::{HostModelBinding, binding_matches_run};
+use super::host_model_binding::{binding_matches_run, HostModelBinding};
 
 const CONTROL_SCOPE: &str = "runtime_control";
 const CONTROL_EVENT_TYPE: &str = "runtime_control_receipt";
@@ -1251,14 +1251,14 @@ async fn cascade_cancel_tx(
 
 #[cfg(test)]
 mod tests {
-    use axum::Json;
     use axum::extract::{Extension, Path, State};
     use axum::http::HeaderMap;
-    use serde_json::{Value, json};
+    use axum::Json;
+    use serde_json::{json, Value};
     use sqlx::types::Json as SqlxJson;
     use uuid::Uuid;
 
-    use super::{ControlRunRow, bounded_context, bounded_rewind_preview, post_runtime_control};
+    use super::{bounded_context, bounded_rewind_preview, post_runtime_control, ControlRunRow};
     use crate::company_os::runtime_control_protocol::{
         ControlAuthentication, ControlOperation, ControlPrincipal, ControlRequest,
         RUNTIME_CONTROL_SCHEMA_V1,
@@ -1969,11 +1969,9 @@ mod tests {
         assert_eq!(preview["schema"], "hsm.company_os.rewind_preview.v1");
         assert_eq!(preview["run_id"], run_id.to_string());
         assert_eq!(preview["available"], true);
-        assert!(
-            preview["preview_id"]
-                .as_str()
-                .is_some_and(|id: &str| id.starts_with("rewind-preview:"))
-        );
+        assert!(preview["preview_id"]
+            .as_str()
+            .is_some_and(|id: &str| id.starts_with("rewind-preview:")));
         assert_eq!(preview["points"]["checkpoint_refs"][0]["present"], true);
         let serialized = serde_json::to_string(&preview).expect("serialize rewind preview");
         assert!(!serialized.contains("checkpoint-secret"));
@@ -2058,7 +2056,8 @@ mod tests {
             super::super::host_model_binding::SOURCE_CLAUDE_HOST
         );
         assert_eq!(
-            row.meta.0[super::super::host_model_binding::HOST_MODEL_BINDING_META_KEY]["effective_model"],
+            row.meta.0[super::super::host_model_binding::HOST_MODEL_BINDING_META_KEY]
+                ["effective_model"],
             "claude-sonnet-5",
             "validation must not mutate the immutable current-run binding"
         );

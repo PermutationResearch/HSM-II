@@ -6,14 +6,14 @@
 //! schedule workflows, or create tasks.
 
 use axum::{
-    Json, Router,
     extract::{Path, State},
     http::StatusCode,
     routing::post,
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
-use sqlx::{Row, postgres::PgPoolOptions};
+use serde_json::{json, Map, Value};
+use sqlx::{postgres::PgPoolOptions, Row};
 use url::Url;
 use uuid::Uuid;
 
@@ -819,7 +819,7 @@ fn redact_text(column: &str, value: &str) -> String {
         out = "[redacted-email]".to_string();
     }
     if out.len() > MAX_TEXT_CHARS {
-        out.truncate(MAX_TEXT_CHARS);
+        crate::text_boundary::truncate(&mut out, MAX_TEXT_CHARS);
         out.push('…');
     }
     out

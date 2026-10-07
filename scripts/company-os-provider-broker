@@ -100,4 +100,12 @@ cd "$ROOT"
 # probe hang or fail before provider credentials are inspected. The broker's
 # receipt/registry boundary remains intact; only this local build helper is
 # forced to use rustc directly.
-company_os_exec_typed_command scripts/company-os-provider-broker "$@"
+if [[ "${1:-}" == "--provider" && "${2:-}" == "omp" \
+    && "${3:-}" == "--protocol" && "${4:-}" == "tui" ]]; then
+  # This exact invocation is admitted as an interactive terminal operation;
+  # ACP and other broker modes retain their registry-declared stream pipes.
+  shift
+  company_os_exec_typed_operation company_os.provider.tui "$@"
+else
+  company_os_exec_typed_command scripts/company-os-provider-broker "$@"
+fi

@@ -1,11 +1,11 @@
 /**
- * Conversation-grain deletion for AgentChat.
+ * Clear task handoff data associated with an AgentChat task.
  *
- * One conversation is one task: its stigmergic notes (`tasks.context_notes`)
- * plus every company-memory entry the chat wrote for it. The Rust route
- * `DELETE /api/company/tasks/:task_id/conversation` removes both in one
- * transaction with a task receipt; this helper reaches it through the
- * console's authenticated proxy so the human principal is bound.
+ * This removes task stigmergic notes (`tasks.context_notes`) and associated
+ * company-memory entries. The append-only companion transcript is separate
+ * and remains intact. The Rust route removes task data in one transaction
+ * with a task receipt; this helper reaches it through the console's
+ * authenticated proxy so the human principal is bound.
  */
 
 import { isNumberValue, isRecordValue, isStringValue } from "@/app/lib/json-value";

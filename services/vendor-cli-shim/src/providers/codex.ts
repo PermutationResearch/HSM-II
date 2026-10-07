@@ -27,6 +27,10 @@ import { join } from 'node:path';
 import type { ProviderAdapter, ProviderLaunch, WorkerFrame } from '../types.js';
 import { providerUsage } from './usage.js';
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function selectedModel(launch: ProviderLaunch): string | undefined {
   const rawModel = launch.hostModelBinding?.effective_model;
   if (typeof rawModel !== 'string' || !rawModel.trim()) {
@@ -99,17 +103,20 @@ export const codexAdapter: ProviderAdapter = {
 
   /** Native JSON events are observations; tool execution still travels over MCP. */
   translate(line: string): WorkerFrame[] {
-    let event: Record<string, any>;
-    try { event = JSON.parse(line); } catch { return []; }
-    if (!event || typeof event !== 'object') return [];
-    if (event.type === 'turn.completed') {
-      const usage = event.usage ?? {};
-      return [providerUsage('codex-exec-turn', usage.input_tokens, usage.output_tokens,
-        usage.cached_input_tokens, null)];
+    let parsed: unknown;
+    try { parsed = JSON.parse(line); } catch { return []; }
+    if (!isRecord(parsed)) return [];
+    if (parsed['type'] === 'turn.completed') {
+      const usage = isRecord(parsed['usage']) ? parsed['usage'] : {};
+      return [providerUsage('codex-exec-turn', usage['input_tokens'], usage['output_tokens'],
+        usage['cached_input_tokens'], null)];
     }
-    if (event.type !== 'item.completed' || typeof event.item?.text !== 'string') return [];
-    if (event.item.type === 'agent_message') return [{ type: 'text_delta', text: event.item.text }];
-    if (event.item.type === 'reasoning') return [{ type: 'thinking_delta', text: event.item.text }];
+    if (parsed['type'] !== 'item.completed' || !isRecord(parsed['item'])) return [];
+    const item = parsed['item'];
+    const text = item['text'];
+    if (typeof text !== 'string') return [];
+    if (item['type'] === 'agent_message') return [{ type: 'text_delta', text }];
+    if (item['type'] === 'reasoning') return [{ type: 'thinking_delta', text }];
     return [];
   },
 };

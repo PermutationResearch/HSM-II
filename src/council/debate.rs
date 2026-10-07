@@ -49,6 +49,12 @@ impl DebateCouncil {
         proposal: &Proposal,
         mode: CouncilMode,
     ) -> anyhow::Result<CouncilDecision> {
+        let reason = "Debate mode is unavailable: its argument templates do not provide LLM deliberation";
+        self.status = CouncilStatus::Failed {
+            error: reason.to_owned(),
+        };
+        anyhow::bail!(reason);
+
         self.status = CouncilStatus::InProgress {
             step: "opening_statements".to_string(),
             progress_pct: 0.0,

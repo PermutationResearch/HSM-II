@@ -5,7 +5,7 @@
 //! Promotion is governance-gated via `context_map_promotion` HTTP routes.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -187,7 +187,15 @@ fn output_snippet(output: Option<&Value>) -> String {
 
 fn is_orientation_tool(name: &str) -> bool {
     let n = name.trim().to_ascii_lowercase();
-    ORIENTATION_TOOLS.iter().any(|t| n.contains(t))
+    // Whole-name match covers the multi-word literal tool names above
+    // (e.g. "company_memory_search"); the per-segment fallback keeps
+    // matching an underscore-delimited family like "workspace_colgrep"
+    // without the unanchored substring match this replaces, which let
+    // an unrelated tool merely containing "read" (e.g. "thread",
+    // "spreadsheet") get misclassified as an orientation tool.
+    ORIENTATION_TOOLS.contains(&n.as_str())
+        || n.split('_')
+            .any(|segment| ORIENTATION_TOOLS.contains(&segment))
 }
 
 /// Build distill summary + proposed map body from trace steps.
@@ -408,13 +416,11 @@ mod tests {
         assert!(body.contains("src/company_os"));
         assert!(body.contains("grep"));
         assert_eq!(edits["version"], 2);
-        assert!(
-            edits["ops"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|op| op["entry"]["trace_id"] == trace_id.to_string())
-        );
+        assert!(edits["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|op| op["entry"]["trace_id"] == trace_id.to_string()));
     }
 
     #[test]

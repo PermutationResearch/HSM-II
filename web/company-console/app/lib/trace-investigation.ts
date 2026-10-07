@@ -25,6 +25,26 @@ export type TraceQueryResult = {
   rows: TraceRow[];
 };
 
+export class TraceQueryError extends Error {
+  readonly status: number;
+  readonly code: string | null;
+
+  constructor(message: string, status: number, code: string | null = null) {
+    super(message);
+    this.name = "TraceQueryError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export function shouldRetryTraceQuery(failureCount: number, error: Error): boolean {
+  if (error instanceof TraceQueryError
+    && (error.status === 401 || error.code === "company_session_reauthorization_required")) {
+    return false;
+  }
+  return failureCount < 1;
+}
+
 export type TraceRecipe = {
   id: "latest" | "errors" | "tool-failures" | "no-tools" | "slow" | "quality" | "models";
   label: string;
@@ -149,7 +169,8 @@ export async function fetchTraceQuery(params: {
   if (!isJsonValue(raw)) throw new Error("Trace query returned non-JSON data");
   if (!response.ok) {
     const detail = isJsonObject(raw) && isJsonString(raw.error) ? raw.error : response.statusText;
-    throw new Error(detail || `Trace query failed with ${response.status}`);
+    const code = isJsonObject(raw) && isJsonString(raw.code) ? raw.code : null;
+    throw new TraceQueryError(detail || `Trace query failed with ${response.status}`, response.status, code);
   }
   return parseTraceQueryResult(raw);
 }

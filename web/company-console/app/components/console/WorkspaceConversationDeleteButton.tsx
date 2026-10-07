@@ -15,10 +15,8 @@ type WorkspaceConversationDeleteButtonProps = {
 };
 
 /**
- * Deletes the active conversation on the server (task notes plus the chat's
- * company-memory entries) and then clears the local session. The server call
- * happens first: a local-only clear would leave the data in place and make the
- * UI lie about it.
+ * Clears task handoff data on the server and then refreshes local chat state.
+ * The append-only companion transcript remains available after this action.
  */
 export function WorkspaceConversationDeleteButton({
   apiBase,
@@ -33,7 +31,7 @@ export function WorkspaceConversationDeleteButton({
   const handleClick = useCallback(async () => {
     if (disabled) return;
     const confirmed = globalThis.window?.confirm(
-      `Delete this conversation with ${persona}? Its notes and the memory it wrote are removed from Company OS. Task events and receipts are kept.`,
+      `Clear task handoff notes and task memory for ${persona}? The append-only companion transcript is kept. Task events and receipts are also kept.`,
     );
     if (!confirmed) return;
     setBusy(true);
@@ -52,8 +50,8 @@ export function WorkspaceConversationDeleteButton({
   return (
     <button
       type="button"
-      title="Delete conversation"
-      aria-label="Delete conversation"
+      title="Clear task handoff data"
+      aria-label="Clear task handoff data"
       disabled={disabled}
       onClick={handleClick}
       data-testid="delete-conversation"

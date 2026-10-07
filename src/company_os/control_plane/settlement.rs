@@ -1,7 +1,7 @@
 use super::*;
 use crate::company_os::{
     bead_correlation::close_readiness_tx,
-    bead_outbox::{Operation, OutboxOperation, PrepareRequest, prepare_close_tx},
+    bead_outbox::{prepare_close_tx, Operation, OutboxOperation, PrepareRequest},
 };
 
 pub(super) async fn exact_complete_is_ready_tx(

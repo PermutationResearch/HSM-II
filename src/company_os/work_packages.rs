@@ -4,7 +4,7 @@
 //! files, validate their contracts, and emit Beads/receipt-shaped artifacts that
 //! a scheduler or API route can persist later.
 
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -212,6 +212,18 @@ pub fn daemon_validate_content(content: &str, source: &str) -> Value {
     let routines = yaml_string_list(&parsed.frontmatter, "routines");
     let deny = yaml_string_list(&parsed.frontmatter, "deny");
     let limits = yaml_json(yaml_key(&parsed.frontmatter, "limits"));
+    let check = yaml_json(yaml_key(&parsed.frontmatter, "check"));
+    if !check.is_null() {
+        if let Err(error) = company_os_core::trigger_check::TriggerCheckSpec::parse(&check) {
+            errors.push(issue("check", &error.to_string()));
+        }
+        if schedule.is_empty() {
+            errors.push(issue(
+                "check",
+                "a proactive `check` runs on schedule wakes; add a `schedule` entry",
+            ));
+        }
+    }
 
     if id.is_empty() {
         errors.push(issue("id", "frontmatter `id` is required"));
@@ -259,7 +271,7 @@ pub fn daemon_validate_content(content: &str, source: &str) -> Value {
     }
 
     let wake_count = watch.len() + schedule.len();
-    let contract = json!({
+    let mut contract = json!({
         "id": id,
         "purpose": purpose,
         "watch": watch,
@@ -270,6 +282,10 @@ pub fn daemon_validate_content(content: &str, source: &str) -> Value {
         "body_preview": trim_preview(&parsed.body, 900),
         "source": source,
     });
+    // Only present when authored, so contracts without a check keep their shape.
+    if !check.is_null() {
+        contract["check"] = check;
+    }
 
     json!({
         "schema": DAEMON_SCHEMA,
@@ -327,13 +343,22 @@ pub fn daemon_install_plan(content: &str, source: &str, company_id: Option<&str>
         .enumerate()
         .map(|(idx, trigger)| {
             let trigger_text = trigger.as_str().unwrap_or("manual");
-            json!({
+            let is_schedule =
+                trigger_text.contains("cron(") || trigger_text.chars().any(|c| c == '*');
+            let mut planned = json!({
                 "trigger_id": format!("daemon:{daemon_id}:trigger:{}", idx + 1),
                 "daemon_id": daemon_id,
                 "trigger": trigger_text,
-                "trigger_kind": if trigger_text.contains("cron(") || trigger_text.chars().any(|c| c == '*') { "schedule" } else { "event" },
+                "trigger_kind": if is_schedule { "schedule" } else { "event" },
                 "action_type": "create_daemon_wake_bead",
-            })
+            });
+            // The proactive check applies to schedule wakes only.
+            if is_schedule {
+                if let Some(check) = contract.get("check") {
+                    planned["check"] = check.clone();
+                }
+            }
+            planned
         })
         .collect();
 
@@ -1107,16 +1132,77 @@ Only act when source evidence is clear.
         assert_eq!(out["install_preview"]["receipt_schema"], DAEMON_WAKE_SCHEMA);
     }
 
+    const SCHEDULED_WITH_CHECK: &str = r#"---
+id: overdue-review
+purpose: Review overdue tasks every Monday before the standup.
+schedule:
+  - cron("0 15 * * 1")
+routines:
+  - Summarize overdue tasks and their owners.
+deny:
+  - Do not reassign tasks.
+check:
+  schema: hsm.company_os.trigger_check.v1
+  probe:
+    kind: ledger_count
+    query: tasks_overdue
+    args:
+      older_than_hours: 24
+  escalate_when:
+    op: gt
+    value: 0
+---
+# Overdue review
+"#;
+
+    #[test]
+    fn daemon_check_is_validated_and_reaches_schedule_triggers() {
+        let out = daemon_validate_content(SCHEDULED_WITH_CHECK, "memory");
+        assert_eq!(out["ok"], true, "errors: {}", out["errors"]);
+        assert_eq!(out["contract"]["check"]["probe"]["query"], "tasks_overdue");
+
+        let plan = daemon_install_plan(SCHEDULED_WITH_CHECK, "memory", Some("c1"));
+        let triggers = plan["trigger_subscriptions"].as_array().expect("triggers");
+        assert_eq!(triggers.len(), 1);
+        assert_eq!(triggers[0]["trigger_kind"], "schedule");
+        assert_eq!(triggers[0]["check"]["escalate_when"]["op"], "gt");
+    }
+
+    #[test]
+    fn daemon_without_check_keeps_its_contract_shape() {
+        let out = daemon_validate_content(DAEMON, "memory");
+        assert!(out["contract"].get("check").is_none());
+        let plan = daemon_install_plan(DAEMON, "memory", Some("c1"));
+        for trigger in plan["trigger_subscriptions"].as_array().expect("triggers") {
+            assert!(trigger.get("check").is_none());
+        }
+    }
+
+    #[test]
+    fn daemon_rejects_invalid_or_unscheduled_check() {
+        let invalid = SCHEDULED_WITH_CHECK.replace("query: tasks_overdue", "query: raw_sql");
+        let out = daemon_validate_content(&invalid, "memory");
+        assert_eq!(out["ok"], false);
+        assert!(out["errors"].to_string().contains("raw_sql"));
+
+        let unscheduled = SCHEDULED_WITH_CHECK.replace(
+            "schedule:\n  - cron(\"0 15 * * 1\")",
+            "watch:\n  - A pull request lands.",
+        );
+        assert!(!unscheduled.contains("schedule:"), "fixture edit applied");
+        let out = daemon_validate_content(&unscheduled, "memory");
+        assert_eq!(out["ok"], false);
+        assert!(out["errors"].to_string().contains("schedule"));
+    }
+
     #[test]
     fn daemon_wake_creates_bead_receipt() {
         let out = daemon_wake_receipt(DAEMON, "memory", Some("c1"), json!({"kind":"test"}), true);
         assert_eq!(out["ok"], true);
-        assert!(
-            out["bead"]["bead_id"]
-                .as_str()
-                .unwrap()
-                .starts_with("daemon-wake-")
-        );
+        assert!(out["bead"]["bead_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("daemon-wake-"));
     }
 
     #[test]
@@ -1147,12 +1233,10 @@ Only act when source evidence is clear.
         assert_eq!(out["prompt_deltas"].as_array().unwrap().len(), 0);
         assert_eq!(out["skill_candidates"].as_array().unwrap().len(), 0);
         assert_eq!(out["eval_cases"].as_array().unwrap().len(), 0);
-        assert!(
-            out["report_id"]
-                .as_str()
-                .unwrap()
-                .starts_with("halo-report-")
-        );
+        assert!(out["report_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("halo-report-"));
     }
 
     #[test]
@@ -1178,16 +1262,12 @@ Only act when source evidence is clear.
             .find(|d| d["kind"] == "failure_signal")
             .expect("structured failure diagnosis");
         let evidence = failure["evidence"].as_array().unwrap();
-        assert!(
-            evidence
-                .iter()
-                .any(|e| e["kind"] == "nonzero_exit" && e["path"] == "steps[0].exit_code")
-        );
-        assert!(
-            evidence
-                .iter()
-                .any(|e| e["kind"] == "failed_status" && e["path"] == "steps[0].status")
-        );
+        assert!(evidence
+            .iter()
+            .any(|e| e["kind"] == "nonzero_exit" && e["path"] == "steps[0].exit_code"));
+        assert!(evidence
+            .iter()
+            .any(|e| e["kind"] == "failed_status" && e["path"] == "steps[0].status"));
     }
 
     #[test]

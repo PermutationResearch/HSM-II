@@ -6,13 +6,13 @@
 //! It never explores, updates weights, changes a score, or grants admission.
 
 use axum::{
-    Json, Router,
     extract::{Path, State},
     http::StatusCode,
     routing::get,
+    Json, Router,
 };
 use chrono::Utc;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
@@ -23,7 +23,7 @@ use super::{db_err, no_db, verify_company};
 mod exploration_persistence;
 mod outcome_attribution;
 pub(crate) use exploration_persistence::persist_selection_slate_tx;
-use outcome_attribution::{OutcomeRow, load_outcomes};
+use outcome_attribution::{load_outcomes, OutcomeRow};
 
 const REPORT_WINDOWS_DAYS: [i32; 2] = [7, 30];
 
@@ -272,7 +272,7 @@ fn window_json(days: i32, rows: (DynamicsWindowRow, OutcomeRow, FlowStockRow)) -
         "windowDays":days,
         "decisionSlates":dynamics.decision_slates,
         "candidateExposures":dynamics.candidate_exposures,
-        "eligibleReturnedDenominator":dynamics.eligible_candidate_denominator,
+        "eligibleCandidateDenominator":dynamics.eligible_candidate_denominator,
         "eligibleDenominatorScope":"bounded_returned_slate_max_50",
         "exposureCoverage":{
             "candidateExposures":dynamics.candidate_exposures,

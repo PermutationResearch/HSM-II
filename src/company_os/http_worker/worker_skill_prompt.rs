@@ -647,7 +647,17 @@ pub(super) async fn build_worker_skill_instruction_block(
             );
         }
         "repo-intel" => {
-            if std::env::var("HSM_CODEGRAPH_ENABLED").ok().as_deref() != Some("0") {
+            let codegraph_enabled = match std::env::var("HSM_CODEGRAPH_ENABLED") {
+                Ok(value) => {
+                    let normalized = value.trim().to_ascii_lowercase();
+                    !(normalized == "0"
+                        || normalized == "false"
+                        || normalized == "no"
+                        || normalized == "off")
+                }
+                Err(_) => true,
+            };
+            if codegraph_enabled {
                 out.push_str(
                     "\n## Codegraph (pre-indexed)\n\n\
                      If the operator prompt includes a **Pre-indexed codebase (codegraph)** block, \

@@ -74,16 +74,12 @@ fn sparse_or_counterexample_conflicted_candidates_refuse() {
     let decision =
         evaluate_calibration_candidate(&delta(&pattern), &sparse, &held_out(), 3).unwrap();
     assert!(!decision.eligible_for_human_promotion);
-    assert!(
-        decision
-            .refusal_reasons
-            .contains(&"minimum_explicit_support_not_met".into())
-    );
-    assert!(
-        decision
-            .refusal_reasons
-            .contains(&"counterexample_conflict_too_high".into())
-    );
+    assert!(decision
+        .refusal_reasons
+        .contains(&"minimum_explicit_support_not_met".into()));
+    assert!(decision
+        .refusal_reasons
+        .contains(&"counterexample_conflict_too_high".into()));
 }
 
 #[test]
@@ -102,19 +98,13 @@ fn held_out_omission_false_positive_and_yield_gates_all_run() {
     eval.candidate_accepted_yield = 19;
     let decision = evaluate_calibration_candidate(&delta(&pattern), &outcomes, &eval, 3).unwrap();
     assert_eq!(decision.refusal_reasons.len(), 4);
-    assert!(
-        decision
-            .refusal_reasons
-            .contains(&"held_out_forbidden_omission".into())
-    );
-    assert!(
-        decision
-            .refusal_reasons
-            .contains(&"held_out_false_positives_regressed".into())
-    );
-    assert!(
-        decision
-            .refusal_reasons
-            .contains(&"held_out_accepted_finding_yield_regressed".into())
-    );
+    assert!(decision
+        .refusal_reasons
+        .contains(&"held_out_forbidden_omission".into()));
+    assert!(decision
+        .refusal_reasons
+        .contains(&"held_out_false_positives_regressed".into()));
+    assert!(decision
+        .refusal_reasons
+        .contains(&"held_out_accepted_finding_yield_regressed".into()));
 }

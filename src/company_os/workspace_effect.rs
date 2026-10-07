@@ -23,8 +23,8 @@ use std::os::unix::fs::MetadataExt;
 use base64::Engine;
 pub use hsm_api_contract::{WorkspaceEffectKind, WorkspaceEffectOperation};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use sqlx::{PgPool, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, PgPool};
 use uuid::Uuid;
 
 use super::{
@@ -32,7 +32,7 @@ use super::{
     governed_effect::canonical_digest,
     pre_write_guardrails, workspace_hashline,
 };
-use crate::tools::file_revision::{PublicationGuard, require_revision};
+use crate::tools::file_revision::{require_revision, PublicationGuard};
 
 pub const WORKSPACE_EFFECT_SCHEMA_V1: &str = "hsm.company_os.workspace_effect.v1";
 pub const WORKSPACE_EFFECT_RECEIPT_SCHEMA_V1: &str = "hsm.company_os.workspace_effect_receipt.v1";
@@ -925,20 +925,23 @@ fn execute_read(
     path: &str,
 ) -> Result<WorkspacePublishedOutcome, anyhow::Error> {
     let file = resolve_effect_path(workspace_root, path).map_err(|error| anyhow::anyhow!(error))?;
-    let metadata = regular_file_metadata(&file).map_err(|error| anyhow::anyhow!(error))?;
+    // Validates the target is a regular file; the stat itself is not used for
+    // the reported size below, since that must reflect the bytes actually read.
+    let _metadata = regular_file_metadata(&file).map_err(|error| anyhow::anyhow!(error))?;
     let (bytes, digest) = digest_file(&file).map_err(|error| anyhow::anyhow!(error))?;
+    let bytes_read = bytes.len();
     let output = match String::from_utf8(bytes.clone()) {
         Ok(content) => json!({
             "path": path,
             "content": content,
             "file_digest": digest,
-            "bytes": bytes.len(),
+            "bytes": bytes_read,
         }),
         Err(_) => json!({
             "path": path,
             "content_base64": base64::engine::general_purpose::STANDARD.encode(bytes),
             "file_digest": digest,
-            "bytes": metadata.len(),
+            "bytes": bytes_read,
         }),
     };
     Ok(WorkspacePublishedOutcome {
@@ -1272,7 +1275,10 @@ async fn execute_rename(
         destination_guard.verify_path().map_err(|error| error.to_string())?;
         fs::rename(&source, &destination).map_err(|error| format!("rename publish failed: {error}"))?;
         let source_digest = hsm_hashline::file_digest(&source_bytes);
-        let post_digest = hsm_hashline::file_digest(&source_bytes);
+        // fs::rename does not touch file bytes, so the post-rename digest is
+        // identical to the pre-rename one; reuse it instead of re-hashing the
+        // same bytes under a name that implied an independent computation.
+        let post_digest = source_digest.clone();
         Ok(WorkspacePublishedOutcome {
             output: Some(json!({"from_path": from_path, "to_path": to_path})),
             pre_digest: Some(source_digest),

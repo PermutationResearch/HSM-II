@@ -1,5 +1,5 @@
 use super::*;
-use crate::company_os::bead_outbox::{ExecutionObservation, begin_execution, settle_execution};
+use crate::company_os::bead_outbox::{begin_execution, settle_execution, ExecutionObservation};
 
 #[sqlx::test(migrations = "./migrations")]
 async fn ambiguous_external_operation_requires_server_observed_reconciliation(pool: PgPool) {

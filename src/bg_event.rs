@@ -20,11 +20,6 @@ pub(crate) enum BgEvent {
         errors: Vec<String>,
     },
     RooDbConnected(Arc<RooDb>),
-    QueryResult {
-        sql: String,
-        rows: Vec<Vec<String>>,
-        headers: Vec<String>,
-    },
     WebChat {
         text: String,
         model: Option<String>,

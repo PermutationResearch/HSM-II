@@ -9,17 +9,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, RawQuery, State},
     http::{HeaderMap, StatusCode},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
+    Json, Router,
 };
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::Utc;
-use rand::{RngCore, rngs::OsRng};
+use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -121,7 +121,7 @@ mod session_core {
                 .get_mut(id)
                 .filter(|s| s.binding == *binding && s.deadline > now)
                 .ok_or(SessionError::Missing)?;
-            if session.state != state {
+            if !constant_time_eq(session.state.as_bytes(), state.as_bytes()) {
                 return Err(SessionError::StateMismatch);
             }
             session.value.as_mut().ok_or(SessionError::Missing)
@@ -138,7 +138,7 @@ mod session_core {
             let Some(session) = self
                 .entries
                 .values_mut()
-                .find(|s| s.state == state && s.deadline > now)
+                .find(|s| constant_time_eq(s.state.as_bytes(), state.as_bytes()) && s.deadline > now)
             else {
                 return false;
             };
@@ -485,7 +485,7 @@ mod session_core {
     }
 }
 
-use super::account_connectors::{AccountConnector as Service, connector as service};
+use super::account_connectors::{connector as service, AccountConnector as Service};
 
 // No Debug: this value is stored only in a pending grant or encrypted auth_state.
 #[derive(Clone, Deserialize, Serialize)]
@@ -645,11 +645,14 @@ pub(super) async fn registered_service(
     ).bind(key).bind(company_id).fetch_optional(&mut **tx).await;
     match row {
         Ok(Some((provider, auth, status)))
-            if provider != spec.account_provider || auth != "oauth2" || status != "available" =>
+            if provider == spec.account_provider && auth == "oauth2" && status == "available" =>
         {
-            Ok(None)
+            Ok(Some(spec))
         }
-        Ok(_) => Ok(Some(spec)),
+        // No registry row at all (e.g. a deleted platform row) is not an
+        // available connector; fail closed rather than defaulting to the
+        // static spec.
+        Ok(_) => Ok(None),
         // Registry failures are not answered with stale mappings.
         Err(error) => Err(db_err("connector OAuth registry", error)),
     }
@@ -1072,23 +1075,46 @@ async fn record_refusal(
             .get("code")
             .and_then(Value::as_str)
             .unwrap_or("connector_oauth_refused");
-        let Ok(mut tx) = pool.begin().await else {
-            return;
+        let mut tx = match pool.begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                tracing::warn!(
+                    company_id = %admission.company_id, key, stage, error = %error,
+                    "connector_oauth_refused governance event dropped: could not open transaction"
+                );
+                return;
+            }
         };
-        if sqlx::query("SELECT company_set_tenant_context($1)")
+        if let Err(error) = sqlx::query("SELECT company_set_tenant_context($1)")
             .bind(admission.company_id)
             .execute(&mut *tx)
             .await
-            .is_err()
         {
+            tracing::warn!(
+                company_id = %admission.company_id, key, stage, error = %error,
+                "connector_oauth_refused governance event dropped: could not set tenant context"
+            );
             return;
         }
         let recorded = sqlx::query("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin) VALUES($1,$2,'connector_oauth_refused','connector',$3,$4,'system')")
             .bind(admission.company_id).bind(&admission.actor).bind(key.chars().take(128).collect::<String>())
             .bind(sqlx::types::Json(json!({"reason_code": code, "stage": stage, "http_status": status.as_u16()})))
             .execute(&mut *tx).await;
-        if recorded.is_ok() {
-            let _ = tx.commit().await;
+        match recorded {
+            Ok(_) => {
+                if let Err(error) = tx.commit().await {
+                    tracing::warn!(
+                        company_id = %admission.company_id, key, stage, error = %error,
+                        "connector_oauth_refused governance event dropped: commit failed"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    company_id = %admission.company_id, key, stage, error = %error,
+                    "connector_oauth_refused governance event insert failed"
+                );
+            }
         }
     }
 }
@@ -1228,12 +1254,10 @@ async fn token_request(oauth: &OAuthClient, form: &[(String, String)]) -> Result
                 .as_str()
                 .filter(|s| valid_stripe_account(s))
                 .ok_or("Stripe did not confirm a connected account")?;
-            tokens["access_token"] = json!(
-                oauth
-                    .client_secret
-                    .as_deref()
-                    .ok_or("Stripe platform credential is missing")?
-            );
+            tokens["access_token"] = json!(oauth
+                .client_secret
+                .as_deref()
+                .ok_or("Stripe platform credential is missing")?);
             tokens["token_type"] = json!("bearer");
             tokens
                 .as_object_mut()
@@ -1443,13 +1467,11 @@ mod tests {
     #[test]
     fn unrelated_or_reduced_permissions_are_not_saved_as_requested_access() {
         let spec = service("gmail_business").unwrap();
-        assert!(
-            granted_scopes(
-                spec,
-                &json!({"scope": "openid email https://www.googleapis.com/auth/gmail.readonly"})
-            )
-            .is_ok()
-        );
+        assert!(granted_scopes(
+            spec,
+            &json!({"scope": "openid email https://www.googleapis.com/auth/gmail.readonly"})
+        )
+        .is_ok());
         assert!(granted_scopes(spec, &json!({"scope": "openid email"})).is_err());
         assert!(granted_scopes(spec, &json!({"scope": "openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/drive"})).is_err());
     }

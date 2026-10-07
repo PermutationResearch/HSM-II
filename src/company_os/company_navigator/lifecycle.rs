@@ -15,22 +15,22 @@
 //! proposals whose acceptance creates the deduplicated missing-capability task.
 
 use axum::{
-    Extension, Json,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
+    Extension, Json,
 };
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Row, Transaction, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::company_os::http_api::VerifiedMutationAdmission;
-use crate::company_os::work_package_governance::{SCOPE_TASKS, redact_text, redact_value};
+use crate::company_os::work_package_governance::{redact_text, redact_value, SCOPE_TASKS};
 use crate::console::ConsoleState;
 
-use super::ApiError;
 use super::context::{self, Binding};
+use super::ApiError;
 
 pub(crate) const ACTION_SCHEMA: &str = "hsm.company_os.navigator_action.v1";
 pub(crate) const GAP_SCHEMA: &str = "hsm.company_os.capability_gap.v1";
@@ -118,6 +118,58 @@ async fn record_tx(
         subject_type,
         subject_id,
         redact_value(&payload),
+        governance,
+    )
+    .await
+}
+
+/// Redact a plan payload the way its operand fields are actually consumed:
+/// wholesale for sensitive keys (defense in depth), `redact_text` for every
+/// other string. Unlike `record_tx`'s `redact_value`, this does not run the
+/// high-entropy secret heuristic, because `execute_action_tx` reads this
+/// receipt's `task_preview`/`evidence_refs` back out verbatim to build the
+/// task's title, specification, capability refs and evidence refs -- the same
+/// operand fields `create_task_tx` itself redacts with `redact_text`. Using
+/// the stricter heuristic here would permanently turn legitimate high-entropy
+/// identifiers (message ids, crypto addresses) into "[redacted]" in the
+/// created task, with no way to recover them later.
+fn redact_operand_value(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (key, v) in map {
+                if crate::company_os::work_package_governance::key_is_sensitive(key) {
+                    out.insert(key.clone(), Value::String("[redacted]".to_owned()));
+                } else {
+                    out.insert(key.clone(), redact_operand_value(v));
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(redact_operand_value).collect()),
+        Value::String(s) => Value::String(redact_text(s)),
+        other => other.clone(),
+    }
+}
+
+/// Record the `planned` receipt specifically -- see `redact_operand_value`
+/// for why it cannot share `record_tx`'s redaction.
+async fn record_plan_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    action_id: &str,
+    payload: Value,
+    governance: &Value,
+) -> Result<Uuid, ApiError> {
+    crate::company_os::tool_catalog::record_governed_receipt_returning_id_tx(
+        tx,
+        company_id,
+        actor,
+        RECEIPT_PLANNED,
+        SUBJECT_ACTION,
+        action_id,
+        redact_operand_value(&payload),
         governance,
     )
     .await
@@ -240,7 +292,11 @@ impl ActionState {
                 }
                 _ => "track the created task; Outcome Radar surfaces follow-ups".into(),
             },
-            _ => "repair: re-run execute after inspecting the verification checks".into(),
+            // execute_action_tx returns its idempotent early-execution outcome
+            // once `executed` is set, so re-running execute cannot repair a
+            // failed verification; the task or its receipts drifted and need
+            // direct inspection (or a fresh action if the task is gone).
+            _ => "investigate: verification failed and execute will not repair it (it is idempotent once executed); inspect the failed checks and fix the task or its receipts directly, or plan a new action if the task no longer exists".into(),
         }
     }
 
@@ -512,7 +568,7 @@ fn input_bindings(input: &Value) -> Result<Vec<(String, String)>, ApiError> {
             return Err(bad(&format!("input.{key} must be a string reference")));
         };
         let raw = raw.trim();
-        if raw.is_empty() || raw.len() > 256 {
+        if raw.is_empty() || raw.chars().count() > 256 {
             return Err(bad(&format!("input.{key} must be 1..256 characters")));
         }
         if context::domain(kind).is_none() {
@@ -532,8 +588,14 @@ fn input_bindings(input: &Value) -> Result<Vec<(String, String)>, ApiError> {
 }
 
 fn input_evidence(input: &Value) -> Result<Vec<String>, ApiError> {
-    let Some(items) = input["evidence_refs"].as_array() else {
-        return Ok(Vec::new());
+    // A present-but-wrong-shaped evidence_refs (e.g. a single string instead
+    // of an array) must be rejected, not silently treated as "no evidence
+    // supplied" -- the caller did supply evidence, and the plan would
+    // otherwise misreport it as absent.
+    let items = match &input["evidence_refs"] {
+        Value::Null => return Ok(Vec::new()),
+        Value::Array(items) => items,
+        _ => return Err(bad("input.evidence_refs must be an array of strings")),
     };
     if items.len() > MAX_EVIDENCE {
         return Err(bad(&format!("at most {MAX_EVIDENCE} evidence_refs")));
@@ -543,7 +605,7 @@ fn input_evidence(input: &Value) -> Result<Vec<String>, ApiError> {
         .map(|item| {
             item.as_str()
                 .map(|s| redact_text(s.trim()))
-                .filter(|s| !s.is_empty() && s.len() <= 512)
+                .filter(|s| !s.is_empty() && s.chars().count() <= 512)
                 .ok_or_else(|| bad("evidence_refs entries must be non-empty strings (max 512)"))
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -584,12 +646,19 @@ pub(crate) fn action_digest(
     intent: &str,
     bindings: &[Binding],
     evidence_refs: &[String],
+    owner_persona: Option<&str>,
+    priority: Option<i32>,
+    due_at: Option<DateTime<Utc>>,
 ) -> String {
     let mut refs = bindings
         .iter()
         .map(|b| b.canonical_ref.clone())
         .collect::<Vec<_>>();
     refs.sort();
+    // owner_persona/priority/due_at are part of the digest so that
+    // re-planning the same intent/bindings/evidence with a corrected owner,
+    // priority or due date gets a distinct action_id instead of silently
+    // returning (and executing) the stale original plan.
     crate::company_os::event_signatures::payload_digest(&json!({
         "schema": ACTION_SCHEMA,
         "company_id": company_id,
@@ -597,6 +666,9 @@ pub(crate) fn action_digest(
         "intent": intent,
         "entity_bindings": refs,
         "evidence_refs": evidence_refs,
+        "owner_persona": owner_persona,
+        "priority": priority,
+        "due_at": due_at.map(|d| d.to_rfc3339()),
     }))
 }
 
@@ -1078,6 +1150,9 @@ pub(crate) async fn plan_action(
         &intent,
         &bindings,
         &evidence_refs,
+        owner_persona.as_deref(),
+        body.priority,
+        body.due_at,
     );
     let plan = build_plan(
         company_id,
@@ -1130,12 +1205,10 @@ pub(crate) async fn plan_action(
     let state = match existing {
         Some(state) => state,
         None => {
-            record_tx(
+            record_plan_tx(
                 &mut tx,
                 company_id,
                 &admitted.actor,
-                RECEIPT_PLANNED,
-                SUBJECT_ACTION,
                 &action_id,
                 plan,
                 &admitted.governance,
@@ -1325,7 +1398,7 @@ pub(crate) async fn approve_action(
             SUBJECT_ACTION,
             action_id.clone(),
             refusal.0,
-            &refusal.1.0,
+            &refusal.1 .0,
         )
         .await;
         return Err(refusal);
@@ -1767,6 +1840,9 @@ mod tests {
                 binding("lease", "4B-2026"),
             ],
             &["mail:1".into()],
+            None,
+            None,
+            None,
         );
         let b = action_digest(
             company,
@@ -1777,6 +1853,9 @@ mod tests {
                 binding("property", "velora-12"),
             ],
             &["mail:1".into()],
+            None,
+            None,
+            None,
         );
         let other_tenant = action_digest(
             Uuid::from_u128(8),
@@ -1787,6 +1866,9 @@ mod tests {
                 binding("property", "velora-12"),
             ],
             &["mail:1".into()],
+            None,
+            None,
+            None,
         );
         assert_eq!(a, b);
         assert_ne!(a, other_tenant);
@@ -1843,6 +1925,9 @@ mod tests {
             "Leak under sink",
             &bindings,
             &evidence,
+            None,
+            None,
+            None,
         );
         let plan = build_plan(
             company,
@@ -1859,33 +1944,27 @@ mod tests {
         );
         assert_eq!(plan["approval_required"], true);
         let refs = plan["task_preview"]["capability_refs"].as_array().unwrap();
-        assert!(
-            refs.iter()
-                .any(|r| r["kind"] == "ticket" && r["ref"] == format!("navigator:{action_id}"))
-        );
-        assert!(
-            refs.iter()
-                .any(|r| r["kind"] == "label" && r["ref"] == "entity:property:velora-12")
-        );
-        assert!(
-            refs.iter()
-                .any(|r| r["kind"] == "label" && r["ref"] == "entity:unit:4B")
-        );
-        assert!(
-            refs.iter()
-                .all(|r| matches!(r["kind"].as_str(), Some("ticket") | Some("label")))
-        );
+        assert!(refs
+            .iter()
+            .any(|r| r["kind"] == "ticket" && r["ref"] == format!("navigator:{action_id}")));
+        assert!(refs
+            .iter()
+            .any(|r| r["kind"] == "label" && r["ref"] == "entity:property:velora-12"));
+        assert!(refs
+            .iter()
+            .any(|r| r["kind"] == "label" && r["ref"] == "entity:unit:4B"));
+        assert!(refs
+            .iter()
+            .all(|r| matches!(r["kind"].as_str(), Some("ticket") | Some("label"))));
         assert_eq!(
             plan["task_preview"]["dedupe_keys"][0],
             format!("navigator:{action_id}")
         );
-        assert!(
-            plan["task_preview"]["tags"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|t| t == "property-operations")
-        );
+        assert!(plan["task_preview"]["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t == "property-operations"));
         assert_eq!(plan["task_preview"]["requires_human"], true);
     }
 

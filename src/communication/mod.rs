@@ -206,7 +206,6 @@ impl CommunicationHub {
 #[derive(Clone, Debug)]
 pub struct CommunicationConfig {
     pub gossip: GossipConfig,
-    pub enable_swarm: bool,
     pub max_message_history: usize,
 }
 
@@ -214,7 +213,6 @@ impl Default for CommunicationConfig {
     fn default() -> Self {
         Self {
             gossip: GossipConfig::default(),
-            enable_swarm: true,
             max_message_history: 10000,
         }
     }

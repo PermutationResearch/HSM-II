@@ -27,15 +27,15 @@
 
 use chrono::{DateTime, TimeZone, Utc};
 use company_os_core::wait_condition::{
-    DEFERRED_RUN_STATUS, OperatorReleaseArgs, PredicateArgs, PredicateVerdict, WaitCondition,
-    WaitDecision, WaitPredicateKind, WaitSchedule, decide, evaluation_failed,
+    decide, evaluation_failed, OperatorReleaseArgs, PredicateArgs, PredicateVerdict, WaitCondition,
+    WaitDecision, WaitPredicateKind, WaitSchedule, DEFERRED_RUN_STATUS,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::run_execution_events::{
-    AppendRunEventBody, WorkflowEventIdentity, append_guarded_tx, append_workflow_tx,
+    append_guarded_tx, append_workflow_tx, AppendRunEventBody, WorkflowEventIdentity,
 };
 
 /// `event_type` for every sensor lifecycle row.
@@ -1061,15 +1061,17 @@ async fn post_park_run(
 pub fn router() -> axum::Router<crate::console::ConsoleState> {
     axum::Router::new()
         .route(
-            "/api/company/companies/{company_id}/agent-runs/{run_id}/park",
+            "/api/company/companies/:company_id/agent-runs/:run_id/park",
             axum::routing::post(post_park_run),
         )
         .route(
-            "/api/company/companies/{company_id}/agent-runs/{run_id}/pause",
+            "/api/company/companies/:company_id/agent-runs/:run_id/pause",
             axum::routing::post(post_pause_run),
         )
+        // Keep wait-predicate release distinct from the durable task-bound
+        // resume route in agent_runs::router().
         .route(
-            "/api/company/companies/{company_id}/agent-runs/{run_id}/resume",
+            "/api/company/companies/:company_id/agent-runs/:run_id/wait-resume",
             axum::routing::post(post_resume_run),
         )
 }

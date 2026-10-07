@@ -1,7 +1,7 @@
 use super::*;
 use crate::tools::{Tool, ToolCall, ToolOutput};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 mod personal_recovery_tests;
 mod prepared_knowledge_tests;
@@ -967,8 +967,8 @@ fn native_worker_required_receipt_start_sql_has_exact_task_and_generation_guard(
 
 #[tokio::test]
 async fn native_worker_required_receipt_monitor_returns_first_persistence_failure() {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     let (events_tx, events_rx) = tokio::sync::broadcast::channel(4);
     let (_stop_tx, stop_rx) = tokio::sync::oneshot::channel();
@@ -1045,8 +1045,8 @@ async fn native_receipt_monitor_persists_tool_complete_before_owner_stops() {
 
 #[tokio::test]
 async fn native_receipt_monitor_propagates_tool_error_persistence_failure_to_owner() {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     let (events_tx, events_rx) = tokio::sync::broadcast::channel(4);
     let (_stop_tx, stop_rx) = tokio::sync::oneshot::channel();
@@ -1465,11 +1465,9 @@ fn native_terminal_fingerprint_covers_every_terminal_mutation_field() {
         NativeWorkerTerminal::error("hsm_native_worker", Some("summary")),
     ];
 
-    assert!(
-        variants
-            .iter()
-            .all(|variant| native_terminal_fingerprint(variant) != baseline_fingerprint)
-    );
+    assert!(variants
+        .iter()
+        .all(|variant| native_terminal_fingerprint(variant) != baseline_fingerprint));
 }
 
 #[test]
@@ -1477,10 +1475,8 @@ fn native_admission_binds_snapshot_to_run_and_dispatch_generation() {
     assert!(NATIVE_WORKER_SNAPSHOT_START_SQL.contains("run_id"));
     assert!(NATIVE_WORKER_SNAPSHOT_START_SQL.contains("dispatch_generation"));
     assert!(NATIVE_WORKER_SNAPSHOT_START_SQL.contains("run_id=EXCLUDED.run_id"));
-    assert!(
-        NATIVE_WORKER_SNAPSHOT_START_SQL
-            .contains("dispatch_generation=EXCLUDED.dispatch_generation")
-    );
+    assert!(NATIVE_WORKER_SNAPSHOT_START_SQL
+        .contains("dispatch_generation=EXCLUDED.dispatch_generation"));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -2216,7 +2212,7 @@ async fn linked_native_success_is_idempotently_staged_close_pending(pool: PgPool
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn should_reject_stale_generation_after_redispatch(pool: PgPool) {
+async fn should_reject_terminal_replay_with_mismatched_content(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-terminal-mismatch-retry").await;
     let identity = NativeWorkerDispatchIdentity::new();
@@ -3251,7 +3247,7 @@ async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corru
     .await
     .expect("read persisted execution envelope");
     assert_eq!(
-        serde_json::from_value::<NativeWorkerExecutionEnvelope>(persisted.0.0)
+        serde_json::from_value::<NativeWorkerExecutionEnvelope>(persisted.0 .0)
             .expect("decode persisted envelope"),
         envelope
     );
@@ -3390,31 +3386,27 @@ async fn native_reclaim_rejects_prior_generation_heartbeat_receipts_and_terminal
         "starting".to_string(),
     );
     event.task_key = Some(old_identity.correlation_key());
-    assert!(
-        persist_native_live_receipt_for_run(
-            &pool,
-            task_id,
-            company_id,
-            old_identity,
-            "worker-test",
-            None,
-            event,
-        )
-        .await
-        .is_err()
-    );
-    assert!(
-        settle_native_worker_run(
-            &pool,
-            task_id,
-            company_id,
-            old_identity,
-            "worker-test",
-            NativeWorkerTerminal::success("hsm_native_worker", Some("zombie"), None, false),
-        )
-        .await
-        .is_err()
-    );
+    assert!(persist_native_live_receipt_for_run(
+        &pool,
+        task_id,
+        company_id,
+        old_identity,
+        "worker-test",
+        None,
+        event,
+    )
+    .await
+    .is_err());
+    assert!(settle_native_worker_run(
+        &pool,
+        task_id,
+        company_id,
+        old_identity,
+        "worker-test",
+        NativeWorkerTerminal::success("hsm_native_worker", Some("zombie"), None, false),
+    )
+    .await
+    .is_err());
     let stale_cycle = old_scope.call(99);
     let stale_checkpoint = stale_cycle
         .append(
@@ -3427,11 +3419,9 @@ async fn native_reclaim_rejects_prior_generation_heartbeat_receipts_and_terminal
         )
         .await
         .expect_err("prior generation cannot admit another tool boundary");
-    assert!(
-        stale_checkpoint
-            .to_string()
-            .contains("lease generation is stale")
-    );
+    assert!(stale_checkpoint
+        .to_string()
+        .contains("lease generation is stale"));
 
     renew_native_worker_lease(&pool, task_id, company_id, reclaimed.identity())
         .await
@@ -3628,11 +3618,11 @@ async fn native_reclaim_reopens_same_private_session_and_reuses_completed_tool_r
     pool: PgPool,
 ) {
     let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
-    std::env::set_var(
+    let _credentials = personal_recovery_tests::RestoredEnvVar::set(
         "HSM_COMPANY_CREDENTIALS_KEY",
         "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
     );
-    std::env::set_var(
+    let _credentials_id = personal_recovery_tests::RestoredEnvVar::set(
         "HSM_COMPANY_CREDENTIALS_KEY_ID",
         "native-reclaim-tool-cycle-test",
     );
@@ -3751,12 +3741,10 @@ async fn native_reclaim_reopens_same_private_session_and_reuses_completed_tool_r
     // reconcile-only: the only permitted continuation is an encrypted
     // accepted response, never a retrieval/retry call.
     let provider_response = "reclaimed private provider response";
-    assert!(
-        registry
-            .checkpoint_private_provider_dispatch_intent(8)
-            .await
-            .expect("persist reclaimed provider dispatch intent")
-    );
+    assert!(registry
+        .checkpoint_private_provider_dispatch_intent(8)
+        .await
+        .expect("persist reclaimed provider dispatch intent"));
     registry
         .checkpoint_private_provider_accepted_response(8, provider_response)
         .await
@@ -3783,9 +3771,6 @@ async fn native_reclaim_reopens_same_private_session_and_reuses_completed_tool_r
     assert!(public_provider_text.contains("provider_resume_receipt"));
     assert!(!public_provider_text.contains(provider_response));
     assert!(!public_provider_text.contains("native-provider-key"));
-
-    std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY_ID");
-    std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -4559,16 +4544,12 @@ version: 1
         receipt_payload.0["archivedBranchIds"],
         json!([branch_ids[1]])
     );
-    assert!(
-        receipt_payload.0["branchEvidenceDigest"]
-            .as_str()
-            .is_some_and(|digest| digest.len() == 64)
-    );
-    assert!(
-        receipt_payload.0["spendEvidenceDigest"]
-            .as_str()
-            .is_some_and(|digest| digest.len() == 64)
-    );
+    assert!(receipt_payload.0["branchEvidenceDigest"]
+        .as_str()
+        .is_some_and(|digest| digest.len() == 64));
+    assert!(receipt_payload.0["spendEvidenceDigest"]
+        .as_str()
+        .is_some_and(|digest| digest.len() == 64));
 
     let branch_task_id = branch_task_ids[0];
     let branch_run_id = branch_run_ids[0];

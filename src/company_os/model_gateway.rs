@@ -7,8 +7,8 @@
 use chrono::{Datelike, NaiveDate, Utc};
 use serde_json::Value;
 use sqlx::PgPool;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use uuid::Uuid;
 
 use super::host_model_binding::HostModelBinding;
@@ -1232,6 +1232,13 @@ pub fn note_completion_tokens_for_run(completion_tokens: usize) -> Result<(), St
     assert_tokens_per_run_before_llm_call()
 }
 
+/// Bounded retry attempts for a spend record before it is given up on. A
+/// `cost_usd` row is the only record of what a completed call spent; losing
+/// it to one transient insert failure silently under-counts spend against
+/// the daily/monthly caps, so a single failure must not be the end of the
+/// attempt.
+const SPEND_LOG_MAX_ATTEMPTS: u32 = 5;
+
 // 13 arguments plus the usage detail: this is the gateway event record, one
 // parameter per column the receipt carries. A params struct here would be the
 // same fields with an extra name, and both call sites already pass them
@@ -1254,31 +1261,50 @@ pub fn spawn_log_llm_gateway_event(
     key_mode: String,
     api_token_sha256: Option<String>,
     detail: GatewayUsageDetail,
-) {
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        if let Err(e) = record_llm_gateway_event(
-            &pool,
-            company_id,
-            thread_id,
-            task_id,
-            run_id,
-            &model,
-            prompt_tokens,
-            cached_input_tokens,
-            cache_creation_input_tokens,
-            completion_tokens,
-            total_tokens,
-            cost_usd,
-            latency_ms,
-            &key_mode,
-            api_token_sha256.as_deref(),
-            detail,
-        )
-        .await
-        {
-            tracing::warn!(target: "hsm_llm_gateway", error = %e, "llm_gateway_events insert failed");
+        let mut last_error = None;
+        for attempt in 0..SPEND_LOG_MAX_ATTEMPTS {
+            if attempt > 0 {
+                let backoff_ms = 200u64 * (1u64 << (attempt - 1));
+                tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+            }
+            match record_llm_gateway_event(
+                &pool,
+                company_id,
+                thread_id,
+                task_id,
+                run_id,
+                &model,
+                prompt_tokens,
+                cached_input_tokens,
+                cache_creation_input_tokens,
+                completion_tokens,
+                total_tokens,
+                cost_usd,
+                latency_ms,
+                &key_mode,
+                api_token_sha256.as_deref(),
+                detail,
+            )
+            .await
+            {
+                Ok(()) => return,
+                Err(e) => last_error = Some(e),
+            }
         }
-    });
+        if let Some(e) = last_error {
+            tracing::warn!(
+                target: "hsm_llm_gateway",
+                error = %e,
+                %company_id,
+                %run_id,
+                cost_usd = ?cost_usd,
+                attempts = SPEND_LOG_MAX_ATTEMPTS,
+                "llm_gateway_events insert failed after retries; spend for this call is not recorded"
+            );
+        }
+    })
 }
 
 // Same fields as `spawn_log_llm_gateway_event`, which is its only caller.
@@ -1416,7 +1442,9 @@ pub fn log_from_active_response(
     let billing = hsm_agent_transport::TokenUsage::from_openai_chat(usage);
     let call_seq = g.calls_this_run.fetch_add(1, Ordering::Relaxed) + 1;
     let pool = g.evidence_pool.clone();
-    spawn_log_llm_gateway_event(
+    // Fire-and-forget from this synchronous call site; the handle itself is
+    // what makes the write awaitable for a caller (or test) that has one.
+    let _spend_log_handle = spawn_log_llm_gateway_event(
         pool,
         g.company_id,
         g.thread_id,
@@ -1800,11 +1828,9 @@ mod tests {
         tx.commit().await.unwrap();
 
         assert_eq!(verdict, None, "spend under both caps must be admitted");
-        assert!(
-            company_spend_receipt_reasons(&pool, company_id, run_id)
-                .await
-                .is_empty()
-        );
+        assert!(company_spend_receipt_reasons(&pool, company_id, run_id)
+            .await
+            .is_empty());
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1861,5 +1887,65 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(cost, 0.125);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn spawn_log_llm_gateway_event_is_awaitable_and_persists(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('gateway-awaitable-spend','Gateway awaitable spend') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'Gateway task',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,status) VALUES($1,$2,'running') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        // Before the fix, spawn_log_llm_gateway_event returned `()`: nothing
+        // let a caller (or test) await the write it kicked off, so a failed
+        // insert was unrecoverable and unobservable. Owning and joining the
+        // handle is exactly the async-completion seam AGENTS.md requires, and
+        // it is what makes this assertion possible at all.
+        let handle = spawn_log_llm_gateway_event(
+            pool.clone(),
+            company_id,
+            None,
+            Some(task_id),
+            run_id,
+            "openrouter/test".to_string(),
+            1,
+            None,
+            None,
+            2,
+            3,
+            Some(0.5_f64),
+            10,
+            "platform".to_string(),
+            None,
+            GatewayUsageDetail::default(),
+        );
+        handle.await.expect("spend-log task must not panic");
+
+        let cost: f64 = sqlx::query_scalar(
+            "SELECT cost_usd::float8 FROM llm_gateway_events WHERE company_id=$1 AND run_id=$2",
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("the spend row must be persisted once the awaited task completes");
+        assert_eq!(cost, 0.5);
     }
 }

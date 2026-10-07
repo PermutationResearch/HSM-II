@@ -1,19 +1,20 @@
 use async_trait::async_trait;
-use serde_json::{Value, json};
-use sqlx::PgPool;
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
+use sqlx::PgPool;
 use std::time::Duration;
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
 use super::{
-    GovernedTtsrInvocation, IsolatedWorkspaceBinding, OwnedTrainerProcessAdapter, TtsrAdapter,
-    TtsrDatasetSplitReceipt, TtsrDurableLedger, TtsrError, TtsrRuntimeError, TtsrSessionOutcome,
-    TtsrSessionRequest, TtsrTrainerAllowlist, TtsrWorkspaceRevalidator, run_allowlisted_ttsr,
+    run_allowlisted_ttsr, GovernedTtsrInvocation, IsolatedWorkspaceBinding,
+    OwnedTrainerProcessAdapter, TtsrAdapter, TtsrDatasetSplitReceipt, TtsrDurableLedger, TtsrError,
+    TtsrRuntimeError, TtsrSessionOutcome, TtsrSessionRequest, TtsrTrainerAllowlist,
+    TtsrWorkspaceRevalidator,
 };
 use crate::company_os::ttsr::{
-    EphemeralDestructionReceipt, EphemeralDestructionRequest, destruction_receipt_valid,
+    destruction_receipt_valid, EphemeralDestructionReceipt, EphemeralDestructionRequest,
 };
 
 const CLAIM_LEASE_SECONDS: i32 = 60;
@@ -632,18 +633,32 @@ async fn run_execution(
                     }
                     Ok(Err(error)) => {
                         drop(execution);
-                        let _ = ledger.record_failure_text(
+                        if let Err(ledger_error) = ledger.record_failure_text(
                             &invocation,
                             "TTSR execution authority was lost before terminal settlement",
-                        ).await;
+                        ).await {
+                            tracing::warn!(
+                                target: "hsm_ttsr",
+                                session_id = %invocation.session_id,
+                                error = %ledger_error,
+                                "failed to record TTSR execution-authority-lost failure to ledger"
+                            );
+                        }
                         return Err(error);
                     }
                     Err(_) => {
                         drop(execution);
-                        let _ = ledger.record_failure_text(
+                        if let Err(ledger_error) = ledger.record_failure_text(
                             &invocation,
                             "TTSR execution heartbeat timed out before lease renewal",
-                        ).await;
+                        ).await {
+                            tracing::warn!(
+                                target: "hsm_ttsr",
+                                session_id = %invocation.session_id,
+                                error = %ledger_error,
+                                "failed to record TTSR heartbeat-timeout failure to ledger"
+                            );
+                        }
                         return Err("TTSR execution heartbeat timed out".to_owned());
                     }
                 }

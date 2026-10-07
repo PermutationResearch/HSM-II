@@ -1,11 +1,11 @@
 use super::*;
 use crate::company_os::workflow_economics::evidence::{
-    EvidenceSnapshotRequest, OutcomeLineage, SnapshotEvidence, SnapshotQuality,
-    WorkflowEvidenceSnapshot, snapshot_digests,
+    snapshot_digests, EvidenceSnapshotRequest, OutcomeLineage, SnapshotEvidence, SnapshotQuality,
+    WorkflowEvidenceSnapshot,
 };
 use crate::company_os::workflow_economics::{
-    CONTRACT_VERSION, CohortDefinition, EconomicInput, EvidenceSource, FORMULA_VERSION,
-    ObservationWindow, WorkflowIdentity,
+    CohortDefinition, EconomicInput, EvidenceSource, ObservationWindow, WorkflowIdentity,
+    CONTRACT_VERSION, FORMULA_VERSION,
 };
 use chrono::{Duration, TimeZone};
 use uuid::Uuid;
@@ -431,12 +431,10 @@ fn two_way_grid_retains_exact_assumptions_and_stable_digests() {
             && cell.assumptions_digest.starts_with("sha256:")
             && cell.calculator_output_digest.starts_with("sha256:")
     }));
-    assert!(
-        first
-            .thresholds
-            .iter()
-            .all(|item| item.status == ThresholdStatus::NotApplicableTwoWay)
-    );
+    assert!(first
+        .thresholds
+        .iter()
+        .all(|item| item.status == ThresholdStatus::NotApplicableTwoWay));
 }
 
 #[test]
@@ -520,12 +518,10 @@ fn resource_limits_and_cancellation_are_deterministic() {
             total_cells: 5
         }
     );
-    assert!(
-        first
-            .thresholds
-            .iter()
-            .all(|threshold| threshold.status == ThresholdStatus::Incomplete)
-    );
+    assert!(first
+        .thresholds
+        .iter()
+        .all(|threshold| threshold.status == ThresholdStatus::Incomplete));
 }
 
 #[test]

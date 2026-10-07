@@ -5,19 +5,27 @@
 
 use std::collections::BTreeSet;
 
-use axum::{Json, Router, extract::Path, http::StatusCode, routing::get};
+use axum::{extract::Path, http::StatusCode, routing::get, Json, Router};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use crate::console::ConsoleState;
 
 pub const ADAPTER_CONTRACT_VERSION: &str = "hsm.company_os.adapter.v1";
 pub const HSM_NATIVE_WORKER_ID: &str = "hsm_native_worker";
 pub const HSM_NATIVE_WORKER_PERSISTED_TOKEN: &str = "native_hermes";
-/// Normalize execution backend aliases to the stable HSM-owned adapter IDs.
+/// Normalize execution backend aliases to a stable, coarse-grained sentinel
+/// family (`hsm_native_worker`, `rlm_repl`, `coding_worker`, `vendor_cli`,
+/// `remote_daemon`) used to compare and persist legacy `execution_backend`
+/// values.
 ///
-/// Historical values are accepted on input, but callers that create new
-/// execution records must persist the returned canonical ID.
+/// These sentinels are NOT `adapter_id`s from [`adapter_catalog`]: the
+/// catalog namespaces vendor CLIs per vendor (`vendor_cli:codex`,
+/// `vendor_cli:openclaw`, ...), while this function deliberately collapses
+/// all of them to the bare `"vendor_cli"` family so backend comparisons stay
+/// coarse. Use [`adapter_manifest`] when the actual catalog `adapter_id` is
+/// needed. Historical values are accepted on input, but callers that create
+/// new execution records must persist the returned canonical ID.
 pub fn canonical_execution_backend(value: &str) -> Option<&'static str> {
     let value = value.trim().to_ascii_lowercase();
     if value.is_empty() {
@@ -486,12 +494,10 @@ mod tests {
             native.persisted_compatibility_token.as_deref(),
             Some("native_hermes")
         );
-        assert!(
-            native
-                .aliases
-                .iter()
-                .any(|alias| alias == "company_react_worker")
-        );
+        assert!(native
+            .aliases
+            .iter()
+            .any(|alias| alias == "company_react_worker"));
         assert_eq!(native.execution_mode, AdapterExecutionMode::InProcess);
         assert_eq!(
             adapter_manifest("openclaw").unwrap().adapter_id,

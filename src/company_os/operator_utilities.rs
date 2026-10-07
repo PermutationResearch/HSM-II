@@ -6,13 +6,13 @@
 //! MCP, and Console clients while each utility returns a typed payload.
 
 use axum::{
-    Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -53,6 +53,16 @@ fn redact(value: Value) -> Value {
     super::work_package_governance::redact_value(&value)
 }
 
+/// The single source of truth for which utility names `get_operator_utility`
+/// will dispatch. Shared with the unit test below so a change to this
+/// whitelist cannot silently drift from what the test asserts is covered.
+fn is_known_utility(utility: &str) -> bool {
+    matches!(
+        utility,
+        "doctor" | "status" | "usage" | "cost" | "mcp" | "context" | "stats"
+    )
+}
+
 async fn get_operator_utility(
     State(st): State<ConsoleState>,
     Path((company_id, utility)): Path<(Uuid, String)>,
@@ -70,10 +80,7 @@ async fn get_operator_utility(
             Json(json!({"error":"the canary utility mutates receipt state and requires POST"})),
         ));
     }
-    if !matches!(
-        utility.as_str(),
-        "doctor" | "status" | "usage" | "cost" | "mcp" | "context" | "stats"
-    ) {
+    if !is_known_utility(&utility) {
         return Err((
             StatusCode::NOT_FOUND,
             Json(
@@ -496,13 +503,15 @@ mod tests {
 
     #[test]
     fn utility_vocabulary_is_explicit() {
+        // Exercises the real router whitelist (`is_known_utility`) rather than
+        // a hand-copied literal, so a drift in that whitelist is caught here.
         for utility in [
             "doctor", "status", "usage", "cost", "mcp", "context", "stats",
         ] {
-            assert!(matches!(
-                utility,
-                "doctor" | "status" | "usage" | "cost" | "mcp" | "context" | "stats"
-            ));
+            assert!(is_known_utility(utility), "{utility} should be known");
+        }
+        for utility in ["canary", "sessions", "", "DOCTOR", "unknown"] {
+            assert!(!is_known_utility(utility), "{utility} should be unknown");
         }
     }
 

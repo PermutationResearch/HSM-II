@@ -26,7 +26,7 @@ Schema: `evm-token-dd/manifest/v1`.
   }],
   "runtime": {
     "status": "has-code|eoa|unknown", "code_hash": "0x…",
-    "is_proxy": false, "proxy_kind": "none|eip1967|beacon|unknown",
+    "is_proxy": "true|false|null", "proxy_kind": "none|eip1967|eip1822|zeppelinos|beacon|eip1167|unknown",
     "implementation": null, "admin": null, "beacon": null
   },
   "launch": { "tx": "0x…", "block": 0, "platform": "…", "factory": "0x…", "factory_version": "…" },
@@ -57,6 +57,7 @@ Use integer strings for supply and token amounts; never floats. Unresolved metad
 - Batch independent reads but preserve each item’s error.
 - Cache by `(chain_id, address, block, method, params)`; never reuse a `latest` result as pinned evidence.
 - Deduplicate by runtime code hash. Proxies with the same proxy runtime still require separate implementation and authority resolution.
+- `proxy_kind: "none"` means every detection read succeeded and the code never delegates. `is_proxy: null` with `"unknown"` means the target can run code elsewhere (or a read failed) and its implementation is unresolved; treat it as upgradeable until the proxy authority/bytecode escalation in [deep-investigations.md](deep-investigations.md) proves otherwise. An empty admin slot is not "no upgrader": UUPS proxies keep upgrade authority in the implementation.
 - Redact credentials from URLs before persisting artifacts.
 
 ## Optional lanes

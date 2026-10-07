@@ -13,45 +13,45 @@ mod settlement_offers;
 mod status;
 
 use axum::{
-    Json, Router,
     extract::State,
     http::{HeaderMap, StatusCode},
     routing::post,
+    Json, Router,
 };
 use chrono::{Duration, Utc};
 use company_os_api::{
     control_plane::{
-        ActionInputContract, ActionOffer, AuthorityVersionVector, CONTROL_PROTOCOL_SCHEMA,
-        CommandEnvelope, CommandResult, CommandStatus, ContentTrust, ContextProvenance,
-        ContextSummary, ControlCommand, ControlOperation, ControlQuery, ControlQueryResult,
-        DenialReasonClass, EffectState, FieldAuthority, FieldAuthorityRole, InstructionAuthority,
-        OfferBinding, OmissionReason, OperatingContext, OperationStatus, OutcomeReason,
-        ProvenanceSource, QueryEnvelope, QueryResultEnvelope, ResultOmission, RetryGuidance,
-        SettlementRequest,
+        ActionInputContract, ActionOffer, AuthorityVersionVector, CommandEnvelope, CommandResult,
+        CommandStatus, ContentTrust, ContextProvenance, ContextSummary, ControlCommand,
+        ControlOperation, ControlQuery, ControlQueryResult, DenialReasonClass, EffectState,
+        FieldAuthority, FieldAuthorityRole, InstructionAuthority, OfferBinding, OmissionReason,
+        OperatingContext, OperationStatus, OutcomeReason, ProvenanceSource, QueryEnvelope,
+        QueryResultEnvelope, ResultOmission, RetryGuidance, SettlementRequest,
+        CONTROL_PROTOCOL_SCHEMA,
     },
     http::{COMPANY_CONTROL_V2_COMMAND_PATH, COMPANY_CONTROL_V2_QUERY_PATH},
 };
 use rand::RngCore;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{FromRow, Postgres, Transaction};
 use status::post_operation_status_query;
 use uuid::Uuid;
 
-use self::command_storage::{StoredOffer, load_offer_tx, replay_tx, store_command_tx};
+use self::command_storage::{load_offer_tx, replay_tx, store_command_tx, StoredOffer};
 use self::projection::{
-    LockedWork, Projection, lock_work_tx, project_locked_work_tx, version_roles_equal,
+    lock_work_tx, project_locked_work_tx, version_roles_equal, LockedWork, Projection,
 };
 use super::{
     claim_preparation::{
-        ClaimEligibilityRequest, ClaimPreparationError, ClaimPreparationOutcome,
-        ClaimPreparationRequest, evaluate_claim_eligibility_tx,
+        evaluate_claim_eligibility_tx, ClaimEligibilityRequest, ClaimPreparationError,
+        ClaimPreparationOutcome, ClaimPreparationRequest,
     },
     no_db,
     work_package_governance::{
-        AuthenticatedCompanyAgent, precheck_company_agent_principal_tx,
-        require_company_agent_principal_tx,
+        precheck_company_agent_principal_tx, require_company_agent_principal_tx,
+        AuthenticatedCompanyAgent,
     },
 };
 use crate::console::ConsoleState;
@@ -259,15 +259,25 @@ async fn issue_claim_offer_tx(
     })
 }
 
-fn eligibility_internal(error: ClaimPreparationError) -> Result<Option<String>, ApiError> {
+fn eligibility_internal(
+    error: ClaimPreparationError,
+) -> Result<Option<(OmissionReason, String)>, ApiError> {
     match error {
         ClaimPreparationError::Internal(message) => Err(internal(message)),
-        ClaimPreparationError::BadRequest(message)
-        | ClaimPreparationError::NotFound(message)
-        | ClaimPreparationError::Forbidden(message) => Ok(Some(message.into())),
-        ClaimPreparationError::Conflict { message, reason } => {
-            Ok(Some(reason.unwrap_or_else(|| message.into())))
+        // Forbidden is a genuine authority denial; BadRequest/NotFound/Conflict mean the
+        // work simply isn't claimable right now (bad input, missing dependency, state
+        // mismatch), which is the same Unavailable reason used just above in this
+        // function for "work changed while claim legality was evaluated".
+        ClaimPreparationError::Forbidden(message) => {
+            Ok(Some((OmissionReason::NotAuthorized, message.into())))
         }
+        ClaimPreparationError::BadRequest(message) | ClaimPreparationError::NotFound(message) => {
+            Ok(Some((OmissionReason::Unavailable, message.into())))
+        }
+        ClaimPreparationError::Conflict { message, reason } => Ok(Some((
+            OmissionReason::Unavailable,
+            reason.unwrap_or_else(|| message.into()),
+        ))),
     }
 }
 
@@ -397,10 +407,10 @@ async fn post_query(
                 detail: Some("work changed while claim legality was evaluated".into()),
             }),
             Err(error) => {
-                if let Some(detail) = eligibility_internal(error)? {
+                if let Some((reason, detail)) = eligibility_internal(error)? {
                     omissions.push(ResultOmission {
                         section: "allowed_action_offers.claim_work".into(),
-                        reason: OmissionReason::NotAuthorized,
+                        reason,
                         detail: Some(detail),
                     });
                 }

@@ -1,6 +1,6 @@
 use super::*;
 use axum::{
-    body::{Body, to_bytes},
+    body::{to_bytes, Body},
     http::{Method, Request},
 };
 use sqlx::types::Json as SqlxJson;
@@ -501,15 +501,13 @@ async fn recorded_slates_include_unselected_candidates_replay_once_and_remain_in
     .unwrap();
     assert_eq!(counts, (1, 2), "exact replay must not duplicate a slate");
 
-    assert!(
-        sqlx::query(
-            "UPDATE company_flywheel_selection_slate_candidates SET score=0 WHERE company_id=$1",
-        )
-        .bind(company_id)
-        .execute(&pool)
-        .await
-        .is_err()
-    );
+    assert!(sqlx::query(
+        "UPDATE company_flywheel_selection_slate_candidates SET score=0 WHERE company_id=$1",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .is_err());
     assert!(
         sqlx::query(
             r#"INSERT INTO company_flywheel_selection_slate_candidates
@@ -571,13 +569,13 @@ async fn recorded_slates_include_unselected_candidates_replay_once_and_remain_in
         .unwrap();
     assert_eq!(unchanged_score, decision_score);
     assert_eq!(unchanged_state, "open");
-    assert!(
-        sqlx::query("UPDATE company_flywheel_selection_slates SET selected_rank=1 WHERE id=$1")
-            .bind(slate_id)
-            .execute(&pool)
-            .await
-            .is_err()
-    );
+    assert!(sqlx::query(
+        "UPDATE company_flywheel_selection_slates SET selected_rank=1 WHERE id=$1"
+    )
+    .bind(slate_id)
+    .execute(&pool)
+    .await
+    .is_err());
 }
 
 mod integrity;

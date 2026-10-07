@@ -1,6 +1,6 @@
 {
   "schema": "hsm.company_os.tenant_isolation_inventory.v1",
-  "generated_at": "2026-10-03T19:42:28.139Z",
+  "generated_at": "2026-10-04T01:02:17.667Z",
   "release_authority": "none",
   "evidence_class": "schema_inventory",
   "scope": "Every public-schema table with a company_id column or a row-level-security policy, as enforced by PostgreSQL at the recorded migration head. Handler, cache, log, prompt, artifact, and derived-store paths are outside this inventory.",
@@ -12,9 +12,9 @@
     "derived_scope": "No company_id column; the policy scopes rows through a join to a company-scoped parent."
   },
   "source": {
-    "database": "hsm_tenant_inventory_lane",
+    "database": "hsm_tenant_inventory_lane_bots",
     "server_version": "16.14 (Homebrew)",
-    "migration_head": "20261003010000",
+    "migration_head": "20261003210000",
     "tenant_context_function": "public.app_current_company_id",
     "tenant_context_function_sha256": "36347a8dd6ff75eeaf1e3130cbe73ce191c3909c8f39892cad562ef7facad779"
   },

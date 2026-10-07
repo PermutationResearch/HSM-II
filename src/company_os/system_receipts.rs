@@ -1,7 +1,7 @@
 //! Canonical writer for trusted, system-origin governance receipts.
 
 use serde_json::Value;
-use sqlx::{Postgres, Transaction, types::Json as SqlxJson};
+use sqlx::{types::Json as SqlxJson, Postgres, Transaction};
 use uuid::Uuid;
 
 /// Append a trusted receipt inside the caller's tenant transaction.

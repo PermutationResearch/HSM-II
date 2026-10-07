@@ -10,13 +10,13 @@
 //! outside the router wiring.
 
 use axum::{
-    Json, Router,
     extract::State,
     http::StatusCode,
     routing::{get, post},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
@@ -27,7 +27,7 @@ use super::http_api::{bootstrap_company_skills, derive_issue_key_prefix};
 use super::http_tasks::next_task_display_number_tx;
 use super::no_db;
 use super::onboarding_contracts::{
-    OnboardingGateResult, evaluate_gate_results, find_contract, load_contracts_hot,
+    evaluate_gate_results, find_contract, load_contracts_hot, OnboardingGateResult,
 };
 
 pub(super) fn router() -> Router<ConsoleState> {
@@ -744,7 +744,17 @@ async fn generate_onboarding_draft(
         &selected_vertical,
     );
 
-    if t.contains("refund") {
+    // The vertical template may already define its own guard for this
+    // action_type (e.g. ecommerce's refund rule at amount_min=100.0). Only
+    // add the transcript-derived default when the template left the action
+    // uncovered; otherwise this would insert a second, overlapping
+    // policy_rules row for the same company/action_type instead of the
+    // template's rule being the single source of truth for it.
+    if t.contains("refund")
+        && !rules
+            .iter()
+            .any(|r| r.action_type.eq_ignore_ascii_case("refund"))
+    {
         rules.push(OnboardPolicyDraft {
             action_type: "refund".into(),
             risk_level: "high".into(),
@@ -754,7 +764,11 @@ async fn generate_onboarding_draft(
             approver_role: "finance_admin".into(),
         });
     }
-    if t.contains("legal") || t.contains("contract") {
+    if (t.contains("legal") || t.contains("contract"))
+        && !rules
+            .iter()
+            .any(|r| r.action_type.eq_ignore_ascii_case("legal_reply"))
+    {
         rules.push(OnboardPolicyDraft {
             action_type: "legal_reply".into(),
             risk_level: "critical".into(),
@@ -953,8 +967,8 @@ async fn apply_onboarding_draft(
             Json(json!({ "error": "company name required in draft/display_name" })),
         ));
     }
-    let mut slug = req.slug.unwrap_or_else(|| {
-        display_name
+    fn normalize_slug_candidate(input: &str) -> String {
+        input
             .to_ascii_lowercase()
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
@@ -963,9 +977,26 @@ async fn apply_onboarding_draft(
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("-")
-    });
+    }
+    const MAX_COMPANY_SLUG_LENGTH: usize = 64;
+    // Client-supplied slugs must go through the same lowercase/alphanumeric/
+    // hyphen normalization as the auto-derived path: `companies.slug` has no
+    // format CHECK constraint (only UNIQUE), so an unnormalized value would
+    // be persisted verbatim as the tenant's durable identifier.
+    let mut slug = req
+        .slug
+        .as_deref()
+        .map(normalize_slug_candidate)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| normalize_slug_candidate(display_name));
     if slug.is_empty() {
         slug = "company".to_string();
+    }
+    if slug.len() > MAX_COMPANY_SLUG_LENGTH {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("company slug must be at most {MAX_COMPANY_SLUG_LENGTH} ASCII characters") })),
+        ));
     }
 
     let mut tx = pool.begin().await.map_err(|e| {
@@ -1367,13 +1398,35 @@ mod tests {
                 .decision_mode,
             "admin_required"
         );
-        assert!(
+        assert!(draft
+            .policy_rules
+            .iter()
+            .filter(|rule| matches!(rule.action_type.as_str(), "update_budget" | "cut_lock"))
+            .all(|rule| rule.decision_mode == "blocked"));
+    }
+
+    #[test]
+    fn unlisted_action_types_cannot_be_commissioned_as_auto() {
+        let (draft, changed) = normalize_onboarding_draft(draft_with_rules(vec![
+            rule("export_resident_ledger", "auto"),
+            rule("delete_records", "AUTO"),
+            rule("archive_notes", "blocked"),
+        ]));
+        assert!(changed >= 3);
+        let mode = |action: &str| {
             draft
                 .policy_rules
                 .iter()
-                .filter(|rule| matches!(rule.action_type.as_str(), "update_budget" | "cut_lock"))
-                .all(|rule| rule.decision_mode == "blocked")
+                .find(|rule| rule.action_type == action)
+                .map(|rule| rule.decision_mode.clone())
+        };
+        assert_eq!(
+            mode("export_resident_ledger").as_deref(),
+            Some("admin_required"),
+            "an action type the safety lists do not name must not install as auto"
         );
+        assert_eq!(mode("delete_records").as_deref(), Some("admin_required"));
+        assert_eq!(mode("archive_notes").as_deref(), Some("blocked"));
     }
 
     #[test]
@@ -1397,11 +1450,9 @@ mod tests {
         );
         assert_eq!(blockers.len(), 2);
         assert!(blockers.iter().any(|item| item.contains("Bank is stale")));
-        assert!(
-            blockers
-                .iter()
-                .any(|item| item.contains("Invoices freshness policy is invalid"))
-        );
+        assert!(blockers
+            .iter()
+            .any(|item| item.contains("Invoices freshness policy is invalid")));
     }
 
     #[test]

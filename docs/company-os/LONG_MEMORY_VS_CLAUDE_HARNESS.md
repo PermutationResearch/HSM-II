@@ -32,17 +32,18 @@ Good scores come from **inject_memory_context**, retrieval thresholds, and (when
 
 ## Where “good memory” lives in production (Company OS)
 
-Operator/worker chat does **not** automatically use `HsmRunner`; it uses **company routes** and task context:
+Operator/worker chat does **not** automatically use `HsmRunner`; it uses **Company OS routes** and bounded context:
 
-- **Stigmergic notes** + **`/api/company/tasks/.../llm-context`** (compacted operator thread + task addon).
+- **Companion transcript**: `chat_thread_messages` is the append-only source of AgentChat dialogue. `chat_thread_summary_nodes` stores source-linked pairwise summaries for older turns; recent turns remain verbatim and query matches can recall exact older messages.
+- **Task handoffs**: `tasks.context_notes` and **`/api/company/tasks/.../llm-context`** carry operational task notes and the task addon. They are not the companion chat backscroll.
 - **Company memory API**: **`/api/company/companies/{id}/memory`** (hybrid FTS + vector + recency when configured — see **`HSM_MEMORY_*`** env in `.env.example`).
 - **Worker prompts** are built in Rust: **`build_worker_context_prefix`**, skill blocks, checkouts — see `post_execute_task_worker` in **`src/company_os/mod.rs`**.
 
 To move **closer to LongMemEval quality** in the product:
 
-1. **Write durable facts** into company memory or stigmergic notes (not only ephemeral chat).
+1. **Write company-wide durable facts** into company memory and task-specific operational decisions into handoff notes; conversational continuity lives in the companion transcript.
 2. **Turn on and tune** hybrid retrieval (`HSM_MEMORY_*`, embedder if used).
-3. **Date-stamp** important operator notes so temporal questions have anchors (same idea as LongMemEval’s per-session date line).
+3. **Date-stamp** important operational notes so temporal questions have anchors (same idea as LongMemEval’s per-session date line).
 4. **Run `hsm-longmemeval --mode hsm`** as a regression track; tune **`HsmRunnerConfig`** / domain profiles in eval config, then align **injection budgets** with what the worker actually receives from `llm-context`.
 
 ## Summary
@@ -51,6 +52,6 @@ To move **closer to LongMemEval quality** in the product:
 |--------|-------------------|
 | **claude-harness (TS)** | Session + event log for harness runs; **telemetry parity** with Rust |
 | **HsmRunner + LongMemEval** | **Benchmark** for ranked belief/summary injection and temporal handling |
-| **Company OS memory + notes** | **Production** long-horizon recall when configured and fed with content |
+| **Company OS memory + companion transcript + handoffs** | **Production** long-horizon recall through durable dialogue, operational context, and retrieved company facts |
 
 The harness “memory” file is the wrong lever for LongMemEval-style recall; use **eval `HsmRunner` settings** for methodology and **company memory + task context** for runtime.

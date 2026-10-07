@@ -1,7 +1,12 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
-import { clearCompanyCredential, companyCredential } from "@/app/lib/company-access-broker";
+import {
+  clearCompanyCredential,
+  companyCredential,
+  CompanyCredentialExchangeError,
+  refreshCompanyCredentialAfterRejection,
+} from "@/app/lib/company-access-broker";
 import { clearActiveCompanySelection, persistActiveCompanyBinding, readActiveCompanyId } from "@/app/lib/active-company-binding";
 import { companyOsServerFetch, withCompanyOsPrincipal } from "@/app/lib/company-os-server-auth";
 import { HUMAN_COMPANY_COOKIE, requireHumanDeviceSession } from "@/app/lib/human-session";
@@ -14,7 +19,9 @@ const COMPANY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-
 const MAX_AGE_SECONDS = 12 * 60 * 60;
 const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/+$/, "");
 
-async function desktopPrincipalIsValid(companyId: string, principalToken: string): Promise<boolean> {
+type DesktopPrincipalStatus = "valid" | "rejected" | "unavailable";
+
+async function desktopPrincipalStatus(companyId: string, principalToken: string): Promise<DesktopPrincipalStatus> {
   try {
     const response = await withCompanyOsPrincipal(
       principalToken,
@@ -24,12 +31,46 @@ async function desktopPrincipalIsValid(companyId: string, principalToken: string
       }),
       companyId,
     );
-    if (!response.ok) return false;
+    if (response.status === 401) return "rejected";
+    if (!response.ok) return "unavailable";
     const raw: unknown = await response.json().catch(() => null);
-    return isRecordValue(raw) && raw.company_id === companyId && isStringValue(raw.principal);
+    return isRecordValue(raw) && raw.company_id === companyId && isStringValue(raw.principal)
+      ? "valid"
+      : "rejected";
   } catch {
-    return false;
+    return "unavailable";
   }
+}
+
+async function validateDesktopCredential(
+  identity: Awaited<ReturnType<typeof requireHumanDeviceSession>>,
+  companyId: string,
+  authorization: Awaited<ReturnType<typeof companyCredential>>,
+) {
+  let current = authorization;
+  let status = await desktopPrincipalStatus(companyId, current.credential);
+  if (status === "rejected") {
+    current = await refreshCompanyCredentialAfterRejection(identity, companyId, current.credential);
+    status = await desktopPrincipalStatus(companyId, current.credential);
+  }
+  return { authorization: current, status };
+}
+
+function companyAccessErrorResponse(status = 401) {
+  const accessWasDenied = status === 401 || status === 403;
+  return NextResponse.json({
+    ok: false,
+    active: false,
+    error: accessWasDenied
+      ? "We couldn’t verify this device’s company access. Reconnect your session, or ask a company admin to confirm your membership."
+      : "Company OS is temporarily unavailable while checking your company access.",
+    code: accessWasDenied
+      ? "company_session_reauthorization_required"
+      : "company_session_refresh_unavailable",
+    recovery: accessWasDenied
+      ? "Choose the company again to reconnect. If access still fails, ask a company admin to confirm this device and membership."
+      : "Your company selection is saved. Try again in a moment.",
+  }, { status: accessWasDenied ? 401 : 503 });
 }
 
 function secureCookie(req: NextRequest): boolean {
@@ -65,25 +106,38 @@ export async function GET(req: NextRequest) {
   if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
   const companyId = req.cookies.get(HUMAN_COMPANY_COOKIE)?.value?.trim().toLowerCase() ?? "";
   if (!COMPANY_ID.test(companyId)) return NextResponse.json({ ok: true, active: false, company_id: null });
+  let identity: Awaited<ReturnType<typeof requireHumanDeviceSession>>;
   let authorization: Awaited<ReturnType<typeof companyCredential>>;
   try {
-    const identity = await requireHumanDeviceSession(req);
+    identity = await requireHumanDeviceSession(req);
     authorization = await companyCredential(identity, companyId);
-  } catch {
-    const response = NextResponse.json({ ok: true, active: false, company_id: null }, { status: 401 });
-    response.cookies.set({ name: HUMAN_COMPANY_COOKIE, value: "", path: "/", maxAge: 0 });
+  } catch (error) {
+    const status = error instanceof CompanyCredentialExchangeError
+      ? error.status
+      : error instanceof TypeError ? 503 : 401;
+    const response = companyAccessErrorResponse(status);
+    if (status === 401 || status === 403) {
+      response.cookies.set({ name: HUMAN_COMPANY_COOKIE, value: "", path: "/", maxAge: 0 });
+    }
     return response;
   }
   try {
+    const checked = await validateDesktopCredential(identity, companyId, authorization);
+    authorization = checked.authorization;
+    if (checked.status === "rejected") {
+      await clearActiveCompanySelection(companyId);
+      return companyAccessErrorResponse(401);
+    }
     // A background browser refresh cannot switch the desktop to another
     // company, or replace a working desktop token with one it cannot use.
-    if (await readActiveCompanyId() === companyId
-      && await desktopPrincipalIsValid(companyId, authorization.credential)) {
+    if (checked.status === "valid" && await readActiveCompanyId() === companyId) {
       await persistActiveCompanyBinding({ companyId, principalToken: authorization.credential });
     }
     return NextResponse.json(safeSession(companyId, authorization));
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Could not refresh desktop company access" }, { status: 503 });
+    return companyAccessErrorResponse(
+      error instanceof CompanyCredentialExchangeError ? error.status : 503,
+    );
   }
 }
 
@@ -96,10 +150,16 @@ export async function POST(req: NextRequest) {
   if (!COMPANY_ID.test(companyId)) return NextResponse.json({ error: "Choose a valid company" }, { status: 400 });
   try {
     const identity = await requireHumanDeviceSession(req);
-    const authorization = await companyCredential(identity, companyId);
+    let authorization = await companyCredential(identity, companyId);
+    const checked = await validateDesktopCredential(identity, companyId, authorization);
+    authorization = checked.authorization;
+    if (checked.status === "rejected") {
+      await clearActiveCompanySelection(companyId);
+      return companyAccessErrorResponse(401);
+    }
     // An explicit browser switch changes the desktop only when its exact
     // principal binding also passes native desktop admission.
-    if (await desktopPrincipalIsValid(companyId, authorization.credential)) {
+    if (checked.status === "valid") {
       await persistActiveCompanyBinding({ companyId, principalToken: authorization.credential });
     }
     const response = NextResponse.json(safeSession(companyId, authorization));
@@ -114,9 +174,8 @@ export async function POST(req: NextRequest) {
     });
     return response;
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "This device is not authorized for that company" },
-      { status: 403 },
+    return companyAccessErrorResponse(
+      error instanceof CompanyCredentialExchangeError ? error.status : 403,
     );
   }
 }

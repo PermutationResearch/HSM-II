@@ -7,8 +7,8 @@ use uuid::Uuid;
 // a glance instead of by grep, and a glob would quietly re-admit all of it the
 // first time a broker helper is added here.
 use super::{
-    VCS_BROKER_MAX_FRAME_BYTES, VCS_BROKER_PROTOCOL_VERSION, VcsBackendKind,
-    VcsRewindPhaseBoundary, VcsWorkspaceMutationCapability,
+    VcsBackendKind, VcsRewindPhaseBoundary, VcsWorkspaceMutationCapability,
+    VCS_BROKER_MAX_FRAME_BYTES, VCS_BROKER_PROTOCOL_VERSION,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -527,7 +527,7 @@ where
     D: serde::Deserializer<'de>,
 {
     let value = String::deserialize(deserializer)?;
-    VcsWorkspaceMutationCapability::from_bearer_hash(&value).map_err(serde::de::Error::custom)
+    VcsWorkspaceMutationCapability::from_bearer_hash_owned(value).map_err(serde::de::Error::custom)
 }
 
 fn deserialize_agent_id<'de, D>(deserializer: D) -> Result<String, D::Error>

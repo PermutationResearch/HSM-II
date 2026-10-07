@@ -194,10 +194,23 @@ export function resolveConfig(env: Env = process.env): CompanyOsMcpConfig {
   };
 }
 
+/** Credentials a client presents; a reauthorizer returns their replacement. */
+export type ClientCredentials = { bearerToken?: string; principalToken?: string };
+
+/**
+ * Called once when the host rejects the presented credentials with 401. It
+ * returns the session's current credentials (for a CLI session: re-read the
+ * shared credential store, refreshing only if no other process already did),
+ * or undefined when there is nothing newer to try.
+ */
+export type ClientReauthorizer = (rejected: ClientCredentials) => Promise<ClientCredentials | undefined>;
+
 export class CompanyOsMcpClient {
   readonly apiBase: string;
   bearerToken?: string;
   principalToken?: string;
+  reauthorize?: ClientReauthorizer;
+  private reauthorizing?: Promise<boolean>;
   principalCompanyId?: string;
   defaultCompanyId?: string;
   actor: string;
@@ -384,6 +397,34 @@ export class CompanyOsMcpClient {
     if (this.approvalMode === "bound" && method !== "GET") {
       await this.verifyBoundApproval(`${method} ${path}`);
     }
+    return await this.send<T>(method, path, options, false);
+  }
+
+  /** Replace rejected credentials once, shared by every request that saw the same rejection. */
+  private async refreshRejectedCredentials(rejected: ClientCredentials): Promise<boolean> {
+    if (this.bearerToken !== rejected.bearerToken || this.principalToken !== rejected.principalToken) {
+      return true;
+    }
+    if (!this.reauthorize) return false;
+    if (!this.reauthorizing) {
+      const reauthorize = this.reauthorize;
+      this.reauthorizing = (async () => {
+        const next = await reauthorize(rejected);
+        if (!next || (next.bearerToken === rejected.bearerToken && next.principalToken === rejected.principalToken)) {
+          return false;
+        }
+        this.bearerToken = next.bearerToken;
+        this.principalToken = next.principalToken;
+        return true;
+      })().finally(() => {
+        this.reauthorizing = undefined;
+      });
+    }
+    return await this.reauthorizing;
+  }
+
+  private async send<T>(method: string, path: string, options: RequestOptions, retried: boolean): Promise<T> {
+    const presented: ClientCredentials = { bearerToken: this.bearerToken, principalToken: this.principalToken };
     const url = this.url(path, options.query);
     const headers = new Headers({ Accept: "application/json", ...(options.headers ?? {}) });
     headers.delete("x-hsm-principal-token");
@@ -426,6 +467,13 @@ export class CompanyOsMcpClient {
     }
 
     const res = await this.fetchImpl(url, init);
+    if (res.status === 401 && !retried && (presented.bearerToken || presented.principalToken)
+        && await this.refreshRejectedCredentials(presented)) {
+      // The host refuses a revoked credential before acting on the request,
+      // so presenting the session's current credential once more is safe.
+      await res.body?.cancel();
+      return await this.send<T>(method, path, options, true);
+    }
     const contentType = res.headers.get("content-type") ?? "";
     const text = await responseTextLimited(res);
     const parsed = contentType.includes("application/json") ? parseJsonResponse(text) : text;
@@ -706,6 +754,47 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     const companyId = client.requireCompanyId(params.company_id);
     return client.get(
       `/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}/story`,
+    );
+  };
+
+  const readRunSurfaces = (params: WithCompany & { run_id: string }) => {
+    const companyId = client.requireCompanyId(params.company_id);
+    return client.get(`/api/company/companies/${encode(companyId)}/surfaces`, {
+      query: { runId: params.run_id, limit: 50 },
+    });
+  };
+
+  const publishSurface = (params: WithConfirm & WithCompany & {
+    run_id?: string;
+    surface_id?: string;
+    expected_revision?: number;
+    content: JsonObject;
+    idempotency_key?: string;
+  }) => {
+    requireConfirmation(client, "publishing a Company OS Surface", params);
+    const companyId = client.requireCompanyId(params.company_id);
+    const idempotencyKey = params.idempotency_key?.trim() || randomUUID();
+    if (params.surface_id && (!Number.isSafeInteger(params.expected_revision) || Number(params.expected_revision) < 1)) {
+      throw new Error("updating a Surface requires its expected_revision");
+    }
+    if (!params.surface_id && params.expected_revision !== undefined) {
+      throw new Error("expected_revision is only valid when updating a Surface");
+    }
+    if (params.run_id && params.content.runId !== params.run_id) {
+      throw new Error("run_id must match content.runId");
+    }
+    return client.request(
+      params.surface_id
+        ? "PUT"
+        : "POST",
+      params.surface_id
+        ? `/api/company/companies/${encode(companyId)}/surfaces/${encode(params.surface_id)}`
+        : `/api/company/companies/${encode(companyId)}/surfaces`,
+      { principalCompanyId: companyId, body: {
+        idempotencyKey,
+        ...(params.expected_revision !== undefined ? { expectedRevision: params.expected_revision } : {}),
+        content: params.content,
+      } },
     );
   };
 
@@ -1295,6 +1384,8 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     },
 
     company_os_run_story: readRunStory,
+    company_os_list_run_surfaces: readRunSurfaces,
+    company_os_publish_surface: publishSurface,
     company_os_trace_query: queryTraces,
     company_os_inspect: readRunStory,
     company_os_what: readRunStory,

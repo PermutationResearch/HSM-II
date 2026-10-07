@@ -3,7 +3,7 @@
 //! Success path: optional via `HSM_TRACE2SKILL_AUTO_PROPOSE=1`.
 //! Failure path: default-on via `HSM_TRACE2SKILL_REFLEX=1` (set `0` to disable).
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -74,9 +74,7 @@ pub fn build_error_taxonomy(steps: &[TraceStep], outcome: &str) -> Value {
         let failed = exit_code.is_some_and(|c| c != 0)
             || tool_success == Some(false)
             || (is_shell && exit_code.is_none() && text.contains("failed"))
-            || text.contains("exit code")
-                && !text.contains("exit code 0")
-                && !text.contains("exit code: 0");
+            || mentions_nonzero_exit_code(&text);
 
         if !failed {
             continue;
@@ -130,7 +128,7 @@ pub fn failure_class_for_trace(steps: &[TraceStep], outcome: &str) -> Option<Str
 
 fn classify_failure_text(text: &str, tool: &str) -> String {
     if text.contains("missing script")
-        || text.contains("npm err!")
+        || (text.contains("npm err!") && text.contains("missing"))
         || text.contains("pnpm") && text.contains("missing")
         || text.contains("script not found")
     {
@@ -149,17 +147,47 @@ fn classify_failure_text(text: &str, tool: &str) -> String {
         || text.contains("connection refused")
         || text.contains("getaddrinfo")
         || text.contains("stale")
-        || text.contains("endpoint")
     {
         return "stale_endpoint".into();
     }
     if text.contains("timeout") || text.contains("timed out") {
         return "timeout".into();
     }
+    // Weaker, bare-word signal: checked after the timeout branch so a genuine
+    // timeout whose message happens to mention "endpoint" is not misclassified.
+    if text.contains("endpoint") {
+        return "stale_endpoint".into();
+    }
     if tool.contains("bash") || tool.contains("shell") {
         return "shell_nonzero_exit".into();
     }
     "tool_failure".into()
+}
+
+/// True if `text` mentions an "exit code"/"exit code:" occurrence whose digits
+/// are non-zero. Scans every occurrence rather than bailing out just because
+/// *some* substep in a multi-step blob reported "exit code 0"; falls back to
+/// the coarse whole-text heuristic when no numeric exit code is present at all.
+fn mentions_nonzero_exit_code(text: &str) -> bool {
+    let marker = "exit code";
+    let mut idx = 0usize;
+    let mut saw_digits = false;
+    while let Some(rel) = text[idx..].find(marker) {
+        let after = idx + rel + marker.len();
+        let tail = text[after..].trim_start_matches(|c: char| c == ':' || c == ' ');
+        let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+        if !digits.is_empty() {
+            saw_digits = true;
+            if digits.bytes().any(|b| b != b'0') {
+                return true;
+            }
+        }
+        idx = after;
+    }
+    !saw_digits
+        && text.contains(marker)
+        && !text.contains("exit code 0")
+        && !text.contains("exit code: 0")
 }
 
 fn truncate_summary(s: &str, max: usize) -> String {

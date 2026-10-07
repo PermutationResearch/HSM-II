@@ -7,10 +7,6 @@ use ollama_rs::generation::chat::request::ChatMessageRequest;
 use ollama_rs::generation::chat::ChatMessage as OllamaChatMsg;
 use ollama_rs::Ollama;
 
-#[cfg(feature = "legacy-roodb")]
-use crate::database::{DspyDemonstrationRow, DspyOptimizedConfigRow, DspyTraceRow};
-#[cfg(feature = "legacy-roodb")]
-use crate::RooDb;
 
 // ─── Stage 0: Compile-Time Signature Templates (backward compat) ───
 
@@ -71,32 +67,6 @@ impl ResolvedSignature {
         }
     }
 
-    #[cfg(feature = "legacy-roodb")]
-    /// Create from a static template + optimized config + demonstrations.
-    #[cfg(feature = "legacy-roodb")]
-    pub fn from_optimized(
-        sig: &DspySignature,
-        config: &DspyOptimizedConfigRow,
-        demos: Vec<DspyDemonstrationRow>,
-    ) -> Self {
-        ResolvedSignature {
-            name: sig.name.to_string(),
-            system: config.system_text.clone(),
-            prompt: config.prompt_template.clone(),
-            demonstrations: demos
-                .into_iter()
-                .map(|d| Demonstration {
-                    id: d.id,
-                    input: d.input_summary,
-                    output: d.output,
-                    score: d.score,
-                })
-                .collect(),
-            roodb_query: sig.roodb_query.map(|s| s.to_string()),
-            max_output_chars: sig.max_output_chars,
-            version: config.version as u32,
-        }
-    }
 }
 
 /// Project a resolved DSPy signature into the provider-neutral optimizer
@@ -198,59 +168,6 @@ impl SignatureStore {
     }
 
     /// Refresh cache from RooDB — load all active optimized configs + their demonstrations.
-    #[cfg(feature = "legacy-roodb")]
-    pub async fn refresh_from_db(&mut self, db: &RooDb) {
-        let sig_names = match db.list_dspy_signature_names().await {
-            Ok(names) => names,
-            Err(_) => return,
-        };
-
-        for (name, _count) in &sig_names {
-            if let Ok(Some(config)) = db.load_dspy_optimized_config(name).await {
-                let demos = db
-                    .fetch_dspy_demonstrations_by_ids(&config.demo_ids)
-                    .await
-                    .unwrap_or_default();
-
-                // We need the static template to get roodb_query and max_output_chars.
-                // Look up from the known signature list.
-                let template = get_template_by_name(name);
-                if let Some(tmpl) = template {
-                    let resolved = ResolvedSignature::from_optimized(&tmpl, &config, demos);
-                    self.cache.insert(name.clone(), resolved);
-                }
-            }
-        }
-
-        // Also load demonstrations for signatures that have demos but no optimized config
-        for (name, _count) in &sig_names {
-            if self.cache.contains_key(name) {
-                continue;
-            }
-            let demos = match db.fetch_dspy_demonstrations(name, 5).await {
-                Ok(d) if !d.is_empty() => d,
-                _ => continue,
-            };
-            if let Some(tmpl) = get_template_by_name(name) {
-                let mut resolved = ResolvedSignature::from_template(&tmpl);
-                resolved.demonstrations = demos
-                    .into_iter()
-                    .map(|d| Demonstration {
-                        id: d.id,
-                        input: d.input_summary,
-                        output: d.output,
-                        score: d.score,
-                    })
-                    .collect();
-                self.cache.insert(name.clone(), resolved);
-            }
-        }
-
-        self.last_refresh = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-    }
 
     /// Check if cache is stale (older than 5 minutes).
     pub fn needs_refresh(&self) -> bool {
@@ -400,7 +317,6 @@ pub async fn run_signature_traced(
     model: &str,
     sig: &DspySignature,
     ctx: &DspyContext<'_>,
-    #[cfg(feature = "legacy-roodb")] roodb: Option<Arc<RooDb>>,
     store: Option<&SignatureStore>,
 ) -> Result<TraceResult, String> {
     let start = Instant::now();
@@ -412,23 +328,7 @@ pub async fn run_signature_traced(
         ResolvedSignature::from_template(sig)
     };
 
-    // Fetch RooDB context (only when legacy-roodb feature is enabled)
-    let mut roodb_context = String::new();
-    #[cfg(feature = "legacy-roodb")]
-    if let (Some(ref db), Some(ref sql)) = (&roodb, &resolved.roodb_query) {
-        if !ctx.grounded.trim().is_empty() {
-            match db.execute_trusted_dspy_query(sql).await {
-                Ok((headers, rows)) => {
-                    roodb_context = format_rows(&headers, &rows, 8);
-                }
-                Err(e) => {
-                    roodb_context = format!("[RooDB query failed: {}]", e);
-                }
-            }
-        }
-    }
-
-    let prompt = render_prompt_resolved(&resolved, ctx, &roodb_context);
+    let prompt = render_prompt_resolved(&resolved, ctx, "");
     let messages = vec![
         OllamaChatMsg::system(resolved.system.clone()),
         OllamaChatMsg::user(prompt),
@@ -446,7 +346,7 @@ pub async fn run_signature_traced(
         Ok(msg) => {
             let mut content = strip_think_tags(&msg.message.content);
             if resolved.max_output_chars > 0 && content.len() > resolved.max_output_chars {
-                content.truncate(resolved.max_output_chars);
+                crate::text_boundary::truncate(&mut content, resolved.max_output_chars);
                 content.push_str("\n[truncated]");
             }
 
@@ -476,12 +376,8 @@ pub async fn run_signature(
     model: &str,
     sig: &DspySignature,
     ctx: &DspyContext<'_>,
-    #[cfg(feature = "legacy-roodb")] roodb: Option<Arc<RooDb>>,
 ) -> Result<String, String> {
     // Backward compat: call traced version, return just the output string
-    #[cfg(feature = "legacy-roodb")]
-    let trace = run_signature_traced(ollama, model, sig, ctx, roodb, None).await?;
-    #[cfg(not(feature = "legacy-roodb"))]
     let trace = run_signature_traced(ollama, model, sig, ctx, None).await?;
     Ok(trace.output)
 }
@@ -548,56 +444,6 @@ pub fn infer_failure_metadata(
     )
 }
 
-/// Persist a trace result to RooDB (fire-and-forget from caller).
-#[cfg(feature = "legacy-roodb")]
-pub async fn persist_trace(db: &RooDb, trace: &TraceResult) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-
-    let (mut fc, mut fd, mut sj) = infer_failure_metadata(
-        trace.score,
-        trace.semantic_ok,
-        trace.repair_count,
-        &trace.output,
-    );
-    if let Some(ref c) = trace.failure_code {
-        if !c.trim().is_empty() {
-            fc = c.clone();
-        }
-    }
-    if let Some(ref d) = trace.failure_detail {
-        if !d.trim().is_empty() {
-            fd = d.clone();
-        }
-    }
-    if let Some(ref s) = trace.signals_json {
-        if !s.trim().is_empty() {
-            sj = s.clone();
-        }
-    }
-
-    let row = DspyTraceRow {
-        id: 0,
-        signature_name: trace.signature_name.clone(),
-        input_question: trace.input_question.clone(),
-        input_context_hash: trace.input_context_hash.clone(),
-        output: trace.output.clone(),
-        score: trace.score,
-        semantic_ok: trace.semantic_ok,
-        repair_count: trace.repair_count,
-        model: trace.model.clone(),
-        latency_ms: trace.latency_ms,
-        created_at: now,
-        failure_code: fc,
-        failure_detail: fd,
-        signals_json: sj,
-    };
-
-    let _ = db.insert_dspy_trace(&row).await;
-}
-
 // ─── Stage 2: Bootstrap Demonstration Selection ───
 
 /// Word overlap ratio between two strings (for diversity filtering).
@@ -616,90 +462,6 @@ fn word_overlap(a: &str, b: &str) -> f64 {
     } else {
         intersection as f64 / union as f64
     }
-}
-
-/// Bootstrap demonstrations from high-scoring traces.
-/// Selects diverse, high-quality examples for each signature.
-#[cfg(feature = "legacy-roodb")]
-pub async fn bootstrap_demonstrations(
-    db: &RooDb,
-    signature_name: &str,
-    min_score: f64,
-    max_demos: usize,
-    max_overlap: f64,
-) -> anyhow::Result<Vec<DspyDemonstrationRow>> {
-    // Fetch best traces
-    let traces = db.fetch_dspy_traces(signature_name, min_score, 50).await?;
-    if traces.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    // Check existing active demonstrations to avoid duplicates
-    let existing = db.fetch_dspy_demonstrations(signature_name, 100).await?;
-    let existing_hashes: std::collections::HashSet<String> =
-        existing.iter().map(|d| d.input_summary.clone()).collect();
-
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-
-    let mut selected: Vec<DspyDemonstrationRow> = Vec::new();
-    let mut selected_inputs: Vec<String> = Vec::new();
-
-    for trace in &traces {
-        if selected.len() >= max_demos {
-            break;
-        }
-
-        // Truncate input for prompt injection (keep it compact)
-        let input_summary = if trace.input_question.len() > 500 {
-            format!("{}...", &trace.input_question[..497])
-        } else {
-            trace.input_question.clone()
-        };
-
-        // Skip if we already have this exact input
-        if existing_hashes.contains(&input_summary) {
-            continue;
-        }
-
-        // Check diversity — skip if too similar to already-selected demos
-        let too_similar = selected_inputs
-            .iter()
-            .any(|existing| word_overlap(&input_summary, existing) > max_overlap);
-        if too_similar {
-            continue;
-        }
-
-        let demo = DspyDemonstrationRow {
-            id: 0, // auto-increment
-            signature_name: signature_name.to_string(),
-            input_summary: input_summary.clone(),
-            output: trace.output.clone(),
-            score: trace.score,
-            source: "bootstrapped".to_string(),
-            source_trace_id: Some(trace.id),
-            active: true,
-            promoted_by: None,
-            created_at: now,
-        };
-
-        selected_inputs.push(input_summary);
-        selected.push(demo);
-    }
-
-    // Persist to DB
-    let mut persisted = Vec::new();
-    for demo in &selected {
-        if let Ok(id) = db.insert_dspy_demonstration(demo).await {
-            let mut d = demo.clone();
-            d.id = id;
-            persisted.push(d);
-        }
-    }
-
-    Ok(persisted)
 }
 
 // ─── Stage 3: Signature Optimizer ───
@@ -762,345 +524,11 @@ impl DspyMutationStyle {
 ///
 /// When `gepa_mutation_names` is set (from [`crate::gepa::collect_bundle`] / bundle JSON),
 /// mutation order follows failure clusters first instead of a flat `trial % 6` rotation.
-#[cfg(feature = "legacy-roodb")]
-pub async fn optimize_signature(
-    ollama: &Ollama,
-    model: &str,
-    db: &RooDb,
-    sig: &DspySignature,
-    max_trials: usize,
-    gepa_mutation_names: Option<Vec<String>>,
-) -> anyhow::Result<OptimizationResult> {
-    let sig_name = sig.name;
 
-    // Load all high-scoring traces
-    let all_traces = db.fetch_dspy_traces(sig_name, 0.5, 200).await?;
-    if all_traces.len() < 10 {
-        return Ok(OptimizationResult {
-            signature_name: sig_name.to_string(),
-            previous_score: 0.0,
-            new_score: 0.0,
-            trials_run: 0,
-            improved: false,
-            version: 0,
-            demo_count: 0,
-        });
-    }
-
-    // Split: 80% for demo pool, 20% for evaluation
-    let eval_size = std::cmp::max(all_traces.len() / 5, 3);
-    let eval_traces = &all_traces[..eval_size];
-    let _train_traces = &all_traces[eval_size..];
-
-    // Ensure we have bootstrapped demonstrations
-    let demos = db.fetch_dspy_demonstrations(sig_name, 20).await?;
-    let demos = if demos.len() < 3 {
-        // Need to bootstrap first
-        bootstrap_demonstrations(db, sig_name, 0.7, 10, 0.3).await?
-    } else {
-        demos
-    };
-
-    if demos.is_empty() {
-        return Ok(OptimizationResult {
-            signature_name: sig_name.to_string(),
-            previous_score: 0.0,
-            new_score: 0.0,
-            trials_run: 0,
-            improved: false,
-            version: 0,
-            demo_count: 0,
-        });
-    }
-
-    // Load current config (if any)
-    let current_config = db.load_dspy_optimized_config(sig_name).await?;
-    let current_version = current_config.as_ref().map(|c| c.version).unwrap_or(0);
-
-    // Evaluate current configuration
-    let current_system = current_config
-        .as_ref()
-        .map(|c| c.system_text.clone())
-        .unwrap_or_else(|| sig.system.to_string());
-    let current_prompt = current_config
-        .as_ref()
-        .map(|c| c.prompt_template.clone())
-        .unwrap_or_else(|| sig.prompt.to_string());
-    let current_demo_ids: Vec<i64> = current_config
-        .as_ref()
-        .map(|c| c.demo_ids.clone())
-        .unwrap_or_default();
-
-    // Score current config on eval set
-    let current_score = evaluate_config(EvaluateConfigParams {
-        ollama,
-        model,
-        system: &current_system,
-        prompt_template: &current_prompt,
-        all_demos: &demos,
-        demo_ids: &current_demo_ids,
-        eval_traces,
-        sig,
-    })
-    .await;
-
-    let mut best_score = current_score;
-    let mut best_system = current_system.clone();
-    let mut best_prompt = current_prompt.clone();
-    let mut best_demo_ids = current_demo_ids.clone();
-    let mut trials_run = 0;
-
-    let style_order: Vec<DspyMutationStyle> = if let Some(names) = gepa_mutation_names {
-        let mut v: Vec<DspyMutationStyle> = names
-            .iter()
-            .filter_map(|n| DspyMutationStyle::from_name(n))
-            .collect();
-        if v.is_empty() {
-            v = (0..6).map(DspyMutationStyle::from_trial).collect();
-        }
-        v
-    } else {
-        (0..6).map(DspyMutationStyle::from_trial).collect()
-    };
-
-    // ─── Mutation trials ───
-    for trial in 0..max_trials {
-        trials_run += 1;
-
-        let mutation_style = style_order[trial % style_order.len()];
-        let (trial_system, trial_prompt, trial_demo_ids) = match mutation_style {
-            // Mutation 0: Different demo subset (random K of N)
-            DspyMutationStyle::DemoSubset => {
-                let k = std::cmp::min(3 + (trial / 4) % 4, demos.len()); // vary K: 3,4,5,6
-                let mut subset_ids: Vec<i64> = demos.iter().map(|d| d.id).collect();
-                // Simple deterministic shuffle based on trial number
-                for i in (1..subset_ids.len()).rev() {
-                    let j = (trial * 7 + i * 13) % (i + 1);
-                    subset_ids.swap(i, j);
-                }
-                subset_ids.truncate(k);
-                (best_system.clone(), best_prompt.clone(), subset_ids)
-            }
-            // Mutation 1: Demo reorder
-            DspyMutationStyle::DemoReorder => {
-                let mut reordered = best_demo_ids.clone();
-                if reordered.len() > 1 {
-                    // Rotate by trial offset
-                    let rotate_by = trial % reordered.len();
-                    reordered.rotate_left(rotate_by);
-                }
-                (best_system.clone(), best_prompt.clone(), reordered)
-            }
-            // Mutation 2: Instruction rephrase via LLM
-            DspyMutationStyle::SystemRephrase => {
-                let rephrased = rephrase_instruction(ollama, model, &best_system).await;
-                (rephrased, best_prompt.clone(), best_demo_ids.clone())
-            }
-            // Mutation 3: Prefer bottom-up tinkering / notebook-first validation
-            DspyMutationStyle::NotebookFirst => {
-                let rewritten_system = rewrite_system_with_bias(
-                    ollama,
-                    model,
-                    &best_system,
-                    SystemRewriteBias::NotebookFirst,
-                )
-                .await;
-                let rewritten_prompt = rewrite_prompt_with_bias(
-                    ollama,
-                    model,
-                    &best_prompt,
-                    PromptRewriteBias::NotebookFirst,
-                )
-                .await;
-                (rewritten_system, rewritten_prompt, best_demo_ids.clone())
-            }
-            // Mutation 4: Structured XML / model-converged formatting
-            DspyMutationStyle::XmlConverged => {
-                let rewritten_system = rewrite_system_with_bias(
-                    ollama,
-                    model,
-                    &best_system,
-                    SystemRewriteBias::XmlStructured,
-                )
-                .await;
-                let rewritten_prompt = rewrite_prompt_with_bias(
-                    ollama,
-                    model,
-                    &best_prompt,
-                    PromptRewriteBias::XmlStructured,
-                )
-                .await;
-                (rewritten_system, rewritten_prompt, best_demo_ids.clone())
-            }
-            // Mutation 5: Late interaction / multi-step evidence gathering
-            DspyMutationStyle::LateInteraction => {
-                let rewritten_system = rewrite_system_with_bias(
-                    ollama,
-                    model,
-                    &best_system,
-                    SystemRewriteBias::LateInteraction,
-                )
-                .await;
-                let rewritten_prompt = rewrite_prompt_with_bias(
-                    ollama,
-                    model,
-                    &best_prompt,
-                    PromptRewriteBias::LateInteraction,
-                )
-                .await;
-                let mut subset_ids: Vec<i64> = demos.iter().map(|d| d.id).collect();
-                for i in (1..subset_ids.len()).rev() {
-                    let j = (trial * 11 + i * 17) % (i + 1);
-                    subset_ids.swap(i, j);
-                }
-                subset_ids.truncate(std::cmp::min(4, subset_ids.len()));
-                (rewritten_system, rewritten_prompt, subset_ids)
-            }
-        };
-
-        let trial_score = evaluate_config(EvaluateConfigParams {
-            ollama,
-            model,
-            system: &trial_system,
-            prompt_template: &trial_prompt,
-            all_demos: &demos,
-            demo_ids: &trial_demo_ids,
-            eval_traces,
-            sig,
-        })
-        .await;
-
-        if trial_score > best_score {
-            best_score = trial_score;
-            best_system = trial_system;
-            best_prompt = trial_prompt;
-            best_demo_ids = trial_demo_ids;
-        }
-    }
-
-    let improved = best_score > current_score + 0.01; // require meaningful improvement
-    let new_version = current_version + 1;
-
-    // Persist winning config
-    if improved || current_config.is_none() {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-
-        let config_row = DspyOptimizedConfigRow {
-            id: 0,
-            signature_name: sig_name.to_string(),
-            system_text: best_system,
-            prompt_template: best_prompt,
-            demo_ids: best_demo_ids.clone(),
-            demo_count: best_demo_ids.len() as i32,
-            eval_score: best_score,
-            eval_set_size: eval_traces.len() as i32,
-            trials_run,
-            version: new_version,
-            created_at: now,
-            active: true,
-        };
-        let _ = db.save_dspy_optimized_config(&config_row).await;
-    }
-
-    Ok(OptimizationResult {
-        signature_name: sig_name.to_string(),
-        previous_score: current_score,
-        new_score: best_score,
-        trials_run,
-        improved,
-        version: new_version,
-        demo_count: best_demo_ids.len() as i32,
-    })
-}
-
-#[cfg(feature = "legacy-roodb")]
-struct EvaluateConfigParams<'a> {
-    ollama: &'a Ollama,
-    model: &'a str,
-    system: &'a str,
-    prompt_template: &'a str,
-    all_demos: &'a [DspyDemonstrationRow],
-    demo_ids: &'a [i64],
-    eval_traces: &'a [DspyTraceRow],
-    sig: &'a DspySignature,
-}
 
 /// Evaluate a config variant on the eval set.
 /// Runs the signature with the given system/prompt/demos on each eval trace's question,
 /// then scores outputs by checking if they match the expected format.
-#[cfg(feature = "legacy-roodb")]
-async fn evaluate_config(p: EvaluateConfigParams<'_>) -> f64 {
-    let EvaluateConfigParams {
-        ollama,
-        model,
-        system,
-        prompt_template,
-        all_demos,
-        demo_ids,
-        eval_traces,
-        sig,
-    } = p;
-    if eval_traces.is_empty() {
-        return 0.0;
-    }
-
-    // Build demonstrations from selected IDs
-    let selected_demos: Vec<Demonstration> = all_demos
-        .iter()
-        .filter(|d| demo_ids.contains(&d.id))
-        .map(|d| Demonstration {
-            id: d.id,
-            input: d.input_summary.clone(),
-            output: d.output.clone(),
-            score: d.score,
-        })
-        .collect();
-
-    let resolved = ResolvedSignature {
-        name: sig.name.to_string(),
-        system: system.to_string(),
-        prompt: prompt_template.to_string(),
-        demonstrations: selected_demos,
-        roodb_query: None, // Skip RooDB in eval — too slow
-        max_output_chars: sig.max_output_chars,
-        version: 0,
-    };
-
-    // Evaluate on up to 5 eval traces (balance speed vs accuracy)
-    let eval_count = std::cmp::min(eval_traces.len(), 5);
-    let mut total_score = 0.0;
-
-    for trace in eval_traces.iter().take(eval_count) {
-        let ctx = DspyContext {
-            question: &trace.input_question,
-            grounded: "",
-            agents: "",
-            prior: "",
-        };
-
-        let prompt = render_prompt_resolved(&resolved, &ctx, "");
-        let messages = vec![
-            OllamaChatMsg::system(resolved.system.clone()),
-            OllamaChatMsg::user(prompt),
-        ];
-        let request = ChatMessageRequest::new(model.to_string(), messages);
-
-        match timeout(Duration::from_secs(60), ollama.send_chat_messages(request)).await {
-            Ok(Ok(msg)) => {
-                let content = strip_think_tags(&msg.message.content);
-                total_score += score_output(&content, &trace.output);
-            }
-            _ => {
-                // Timeout or error — score 0 for this eval
-            }
-        }
-    }
-
-    total_score / eval_count as f64
-}
 
 /// Score an output against a reference trace output.
 /// Checks format compliance and content similarity.
@@ -1290,34 +718,6 @@ async fn rewrite_prompt_with_bias(
 }
 
 /// Run optimization for ALL signatures that have enough traces.
-#[cfg(feature = "legacy-roodb")]
-pub async fn optimize_all_signatures(
-    ollama: &Ollama,
-    model: &str,
-    db: &RooDb,
-    min_traces: u64,
-    max_trials_per_sig: usize,
-) -> Vec<OptimizationResult> {
-    let sig_names = match db.list_dspy_signature_names().await {
-        Ok(n) => n,
-        Err(_) => return Vec::new(),
-    };
-
-    let mut results = Vec::new();
-    for (name, count) in &sig_names {
-        if *count < min_traces {
-            continue;
-        }
-        if let Some(tmpl) = get_template_by_name(name) {
-            if let Ok(result) =
-                optimize_signature(ollama, model, db, &tmpl, max_trials_per_sig, None).await
-            {
-                results.push(result);
-            }
-        }
-    }
-    results
-}
 
 // ─── Signature Template Registry ───
 

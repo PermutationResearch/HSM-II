@@ -8,7 +8,7 @@ Until that inventory and exact-candidate proof exist, TM-03 in the
 [Company OS system threat and abuse model](company-os-threat-model.md) is the
 release posture: shared multi-tenant serving remains closed.
 
-## Current inventory (2026-10-03, migration head `20261003010000`)
+## Current inventory (2026-10-03, migration head `20261003210000`)
 
 The statements below come from a generated inventory, not from this plan.
 `scripts/company-os-tenant-isolation-inventory.mjs` reads the live catalog
@@ -32,7 +32,9 @@ silently go stale the way the 2026-05 table below did.
 
 Total: 473 scoped tables of 497 public tables. Generated from an isolated
 five-role release lane migrated from an empty database, not from a shared
-working database.
+working database. The `20261003210000` head (a nullable `agent_channels.archived_at`
+column) was applied as `hsm_company_migration_owner` to a template copy of that
+`20261003010000` lane; the regenerated table entries are unchanged.
 
 What `enforced` means now, and how it differs from the plan below:
 

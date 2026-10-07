@@ -1,11 +1,11 @@
 use super::*;
 use crate::company_os::workflow_economics::evidence::{
-    EvidenceSnapshotRequest, SnapshotEvidence, SnapshotExclusion, SnapshotQuality, SpendLineage,
-    snapshot_digests,
+    snapshot_digests, EvidenceSnapshotRequest, SnapshotEvidence, SnapshotExclusion,
+    SnapshotQuality, SpendLineage,
 };
 use crate::company_os::workflow_economics::{
-    CONTRACT_VERSION, CohortDefinition, EvidenceSource, ObservationWindow, ProvenanceClass,
-    WorkflowIdentity,
+    CohortDefinition, EvidenceSource, ObservationWindow, ProvenanceClass, WorkflowIdentity,
+    CONTRACT_VERSION,
 };
 use chrono::{Duration, TimeZone};
 use uuid::Uuid;

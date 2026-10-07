@@ -5,7 +5,7 @@
 //! contract overrides and their lineage for every point.
 
 use super::calculator::fixed_decimal::FixedDecimal;
-use super::calculator::{CalculatorRefusal, CalculatorRequest, calculate};
+use super::calculator::{calculate, CalculatorRefusal, CalculatorRequest};
 use super::{
     CalculationReceipt, CompletenessGrade, Confidence, EvidenceValue, Metric, OutputMetric,
     ProvenanceClass, Unit, WorkflowEconomicsContract,
@@ -255,7 +255,10 @@ pub fn evaluate_sensitivity(
         .cancel_after_cells
         .unwrap_or(total_cells)
         .min(total_cells);
-    let base_assessment = request
+    // Eager base-contract check: fails a malformed contract even when
+    // `cancel_after_cells` caps evaluation at zero cells, before any
+    // per-cell overrides below are ever applied.
+    request
         .contract
         .validate()
         .map_err(CalculatorRefusal::from)?;
@@ -264,6 +267,15 @@ pub fn evaluate_sensitivity(
     for coordinates in combinations.into_iter().take(evaluation_limit) {
         let mut contract = request.contract.clone();
         apply_coordinates(&mut contract, &coordinates)?;
+        // Completeness must reflect this cell's own overrides: apply_coordinates
+        // can turn a previously-Unknown or previously-Observed input into an
+        // OperatorSupplied one, which changes what validate() derives. Reusing
+        // one assessment computed from the un-overridden base contract made
+        // every cell's completeness — and its EvidenceCompletenessBelowPolicy
+        // failure — identical regardless of what each axis point assumed.
+        let cell_assessment = contract
+            .validate()
+            .map_err(CalculatorRefusal::from)?;
         let receipt = calculate(&CalculatorRequest {
             contract: &contract,
             evidence_snapshot: request.evidence_snapshot,
@@ -275,7 +287,7 @@ pub fn evaluate_sensitivity(
             &contract,
             &receipt,
             &coordinates,
-            &base_assessment.completeness,
+            &cell_assessment.completeness,
             &request.failure_policy,
         )?;
         let assumptions_digest = digest(&(SENSITIVITY_VERSION, &coordinates));
@@ -284,7 +296,7 @@ pub fn evaluate_sensitivity(
             assumptions_digest,
             calculator_input_digest: receipt.input_digest.clone(),
             calculator_output_digest: receipt.output_digest.clone(),
-            completeness: base_assessment.completeness.clone(),
+            completeness: cell_assessment.completeness.clone(),
             failures,
             receipt,
         });
@@ -598,12 +610,22 @@ fn evaluate_failures(
         policy.maximum_active_review_seconds_per_window.as_deref(),
         "maximum_active_review_seconds_per_window",
     )? {
-        let volume = contract_decimal(contract, Metric::WorkflowVolume)?;
-        let seconds = contract_decimal(contract, Metric::ActiveHumanReviewSecondsPerWorkflow)?;
-        let active_total = volume
-            .checked_mul(seconds)
-            .map_err(SensitivityRefusal::from)?;
-        if compare(active_total, maximum)? == Ordering::Greater {
+        // Matches the is_none_or shape of the checks above: a metric this
+        // check cannot observe is treated as unresolved for this cell (a
+        // failure), never as a reason to abort every other cell in the grid.
+        let capacity_check = match (
+            contract_decimal(contract, Metric::WorkflowVolume),
+            contract_decimal(contract, Metric::ActiveHumanReviewSecondsPerWorkflow),
+        ) {
+            (Some(volume), Some(seconds)) => {
+                let active_total = volume
+                    .checked_mul(seconds)
+                    .map_err(SensitivityRefusal::from)?;
+                compare(active_total, maximum)? == Ordering::Greater
+            }
+            _ => true,
+        };
+        if capacity_check {
             failures.insert(FailureKind::ReviewCapacityExceeded);
         }
     }
@@ -624,28 +646,18 @@ fn evaluate_failures(
     Ok(failures.into_iter().collect())
 }
 
-fn contract_decimal(
-    contract: &WorkflowEconomicsContract,
-    metric: Metric,
-) -> Result<FixedDecimal, SensitivityRefusal> {
-    let value = contract
+/// `None` covers both an absent/unknown input and one that fails to parse —
+/// same convention as [`output_decimal`], so a caller that cannot observe
+/// this metric treats it as unresolved rather than aborting.
+fn contract_decimal(contract: &WorkflowEconomicsContract, metric: Metric) -> Option<FixedDecimal> {
+    contract
         .inputs
         .iter()
         .find(|input| input.metric == metric)
         .and_then(|input| match &input.value {
-            EvidenceValue::Known { decimal } => Some(decimal.as_str()),
+            EvidenceValue::Known { decimal } => FixedDecimal::parse(decimal),
             EvidenceValue::Unknown { .. } => None,
         })
-        .ok_or_else(|| SensitivityRefusal::InvalidOverride {
-            axis_key: String::new(),
-            point_key: String::new(),
-            detail: format!("missing calculator metric: {metric:?}"),
-        })?;
-    FixedDecimal::parse(value).ok_or_else(|| SensitivityRefusal::InvalidOverride {
-        axis_key: String::new(),
-        point_key: String::new(),
-        detail: format!("invalid calculator decimal for {metric:?}"),
-    })
 }
 
 fn output_decimal(receipt: &CalculationReceipt, metric: OutputMetric) -> Option<FixedDecimal> {

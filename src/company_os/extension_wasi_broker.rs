@@ -5,8 +5,8 @@
 //! stay in this immutable broker and never enter guest memory.
 
 use hsm_api_contract::extension::{
-    CapabilityToken, EXTENSION_HOST_OPERATION_RESPONSE_SCHEMA, ExtensionHostOperation,
-    ExtensionHostOperationResponse,
+    CapabilityToken, ExtensionHostOperation, ExtensionHostOperationResponse,
+    EXTENSION_HOST_OPERATION_RESPONSE_SCHEMA,
 };
 use hsm_extension_sdk::{ExtensionLifecycleRequest, ExtensionLifecycleResponse};
 use hsm_extension_wasi_runtime::{AsyncComponentRuntime, AsyncHostOperationHandler, SandboxLimits};
@@ -177,9 +177,9 @@ mod tests {
     use super::*;
     use chrono::Duration;
     use hsm_api_contract::extension::{
-        CapabilityGrant, EXTENSION_HOST_OPERATION_SCHEMA, EffectClass, ExtensionResourceScope,
+        CapabilityGrant, EffectClass, ExtensionResourceScope, EXTENSION_HOST_OPERATION_SCHEMA,
     };
-    use hsm_extension_sdk::{EXTENSION_LIFECYCLE_SCHEMA, ExtensionLifecycleMethod};
+    use hsm_extension_sdk::{ExtensionLifecycleMethod, EXTENSION_LIFECYCLE_SCHEMA};
     use serde_json::json;
 
     async fn company(pool: &PgPool) -> Uuid {
@@ -484,12 +484,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.result["value"]["status"], "cached");
-        assert!(
-            broker
-                .invoke(operation("cache", "customer_43"))
-                .await
-                .is_err()
-        );
+        assert!(broker
+            .invoke(operation("cache", "customer_43"))
+            .await
+            .is_err());
 
         let invocation_id = Uuid::new_v4();
         let lifecycle_request_id = Uuid::new_v4();
@@ -535,28 +533,24 @@ mod tests {
             company_id: foreign_company,
             ..context
         };
-        assert!(
-            CompanyOsWasiStateBroker::new(
-                pool.clone(),
-                foreign_context,
-                extension.id,
-                read_token.clone(),
-            )
-            .is_err()
-        );
+        assert!(CompanyOsWasiStateBroker::new(
+            pool.clone(),
+            foreign_context,
+            extension.id,
+            read_token.clone(),
+        )
+        .is_err());
 
         let token_id = Uuid::parse_str(&read_token.token_id).unwrap();
-        assert!(
-            super::super::extension_trust::revoke_capability_token(&pool, company_id, token_id,)
-                .await
-                .unwrap()
-        );
-        assert!(
-            broker
-                .invoke(operation("cache", "customer_42"))
-                .await
-                .is_err()
-        );
+        assert!(super::super::extension_trust::revoke_capability_token(
+            &pool, company_id, token_id,
+        )
+        .await
+        .unwrap());
+        assert!(broker
+            .invoke(operation("cache", "customer_42"))
+            .await
+            .is_err());
         assert!(runtime.invoke(2, &lifecycle_request).await.is_err());
     }
 }

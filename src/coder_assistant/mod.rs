@@ -4,13 +4,10 @@
 //! - Streaming responses with thinking/reasoning support
 //! - TypeBox schema-based tool definitions
 //! - Agent loop for tool execution and validation
-//! - Cross-provider context handoffs
 //! - Session management
-//! - Differential rendering support
 
 pub mod agent_loop;
 pub mod plugin_lifecycle;
-pub mod renderer;
 pub mod schemas;
 pub mod session;
 pub mod streaming;
@@ -18,7 +15,6 @@ pub mod tools;
 
 pub use agent_loop::AgentLoop;
 pub use plugin_lifecycle::{PluginManager, PluginManifest, PluginStateIndex};
-pub use renderer::{DifferentialRenderer, MarkdownRenderer, RenderUpdate};
 pub use schemas::{
     ToolParameter, ToolProviderKind, ToolProviderMetadata, ToolProviderRuntime, ToolRegistry,
     ToolSchema, WasmCapability,

@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -271,6 +271,8 @@ pub enum ValidationClaimError {
     StaleOrUnowned,
     /// The attempt is not in `running` state under this claim generation.
     AttemptNotRunning,
+    /// `terminal_state` was not one of the recognized terminal values.
+    InvalidTerminalState(String),
 }
 
 impl fmt::Display for ValidationClaimError {
@@ -283,6 +285,9 @@ impl fmt::Display for ValidationClaimError {
             }
             Self::AttemptNotRunning => {
                 formatter.write_str("validation attempt is not running under this claim generation")
+            }
+            Self::InvalidTerminalState(value) => {
+                write!(formatter, "invalid terminal_state: {value}")
             }
         }
     }
@@ -359,8 +364,21 @@ pub(crate) async fn acquire_validation_claim_in_tx(
     let request_fingerprint = validation_request_fingerprint(&request.identity)
         .map_err(ValidationClaimError::Fingerprint)?;
     let lease_seconds = request.lease_seconds.max(1);
-    let canonical_request = serde_json::to_value(&request.identity)
+    let mut canonical_request = serde_json::to_value(&request.identity)
         .map_err(|error| ValidationClaimError::Db(sqlx::Error::Decode(Box::new(error))))?;
+    // company_validation_attempts.canonical_request is an append-only audit
+    // record. Mirror validator_runner.rs's canonical_environment_keys: retain
+    // only environment variable names, never their values, so a secret
+    // carried in an env value is never durably stored in plaintext.
+    if let Some(env_keys) = canonical_request
+        .get("environment")
+        .and_then(Value::as_object)
+        .map(|env| env.keys().cloned().collect::<Vec<_>>())
+    {
+        if let Some(object) = canonical_request.as_object_mut() {
+            object.insert("environment".to_owned(), json!(env_keys));
+        }
+    }
 
     // 1. Exact, passed, unexpired proof → reuse without touching the key.
     if let Some(proof) = sqlx::query_as::<_, ValidationProof>(
@@ -680,7 +698,9 @@ pub(crate) async fn fail_validation_claim_in_tx(
     exit_code: Option<i32>,
 ) -> Result<(), ValidationClaimError> {
     if !matches!(terminal_state, "failed" | "cancelled" | "timed_out") {
-        return Err(ValidationClaimError::AttemptNotRunning);
+        return Err(ValidationClaimError::InvalidTerminalState(
+            terminal_state.to_owned(),
+        ));
     }
 
     let released = sqlx::query(
@@ -748,8 +768,8 @@ use axum::{Json, Router};
 
 use super::http_helpers::{db_err, no_db, verify_company};
 use super::work_package_governance::{
-    SCOPE_VALIDATION, delegation_enforced_tx, governance_context_tx, resolve_principal_tx,
-    with_governance,
+    delegation_enforced_tx, governance_context_tx, resolve_principal_tx, with_governance,
+    SCOPE_VALIDATION,
 };
 
 const RECEIPT_VALIDATION_DENIED: &str = "receipt.validation.delegation_denied";
@@ -769,6 +789,10 @@ fn claim_error_response(error: ValidationClaimError) -> (StatusCode, Json<Value>
             Json(
                 json!({ "error": "validation attempt is not running under this claim generation" }),
             ),
+        ),
+        ValidationClaimError::InvalidTerminalState(value) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid terminal_state", "terminal_state": value })),
         ),
         ValidationClaimError::Db(inner) => db_err("validation_broker.claim", inner),
     }
@@ -1135,7 +1159,7 @@ pub fn router() -> Router<ConsoleState> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ValidationFingerprintError, ValidationRequestIdentity, validation_request_fingerprint,
+        validation_request_fingerprint, ValidationFingerprintError, ValidationRequestIdentity,
     };
     use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
@@ -1472,11 +1496,9 @@ mod tests {
         let fingerprint = validation_request_fingerprint(&identity()).unwrap();
 
         assert_eq!(fingerprint.len(), 64);
-        assert!(
-            fingerprint
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        );
+        assert!(fingerprint
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
     }
 }
 
@@ -1486,8 +1508,8 @@ mod schema_tests {
     //! These run against a fresh migrated PostgreSQL database provisioned by
     //! `#[sqlx::test]` (needs `DATABASE_URL`).
     use serde_json::json;
-    use sqlx::PgPool;
     use sqlx::types::Json as SqlxJson;
+    use sqlx::PgPool;
     use uuid::Uuid;
 
     async fn seed_company(pool: &PgPool, slug: &str) -> Uuid {
@@ -1704,9 +1726,10 @@ mod schema_tests {
 
     // ── Task 3: atomic coordination operations ──────────────────────────
     use super::{
-        ClaimOutcome, ValidationClaimError, ValidationClaimRequest, ValidationProofInput,
-        ValidationRequestIdentity, acquire_validation_claim_tx, complete_validation_claim_tx,
-        fail_validation_claim_tx, heartbeat_validation_claim_tx, validation_request_fingerprint,
+        acquire_validation_claim_tx, complete_validation_claim_tx, fail_validation_claim_tx,
+        heartbeat_validation_claim_tx, validation_request_fingerprint, ClaimOutcome,
+        ValidationClaimError, ValidationClaimRequest, ValidationProofInput,
+        ValidationRequestIdentity,
     };
 
     fn identity(proof_key: &str) -> ValidationRequestIdentity {

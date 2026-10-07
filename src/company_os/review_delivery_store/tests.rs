@@ -1,24 +1,24 @@
 use super::*;
 use crate::company_os::{
-    reading_diff::{ReadingCompilerPolicy, ReadingPlanProposal, compile_reading_diff},
+    reading_diff::{compile_reading_diff, ReadingCompilerPolicy, ReadingPlanProposal},
     review_calibration::FindingOutcomeKind,
-    review_calibration_store::{RecordFindingOutcome, persist_explicit_finding_outcome},
+    review_calibration_store::{persist_explicit_finding_outcome, RecordFindingOutcome},
     review_intelligence::{
         load_projection_bound,
         tests::{seed_artifact, seed_owner},
     },
     review_manifest::{
-        DiffManifest, ReviewFocusProposal, ReviewMapContext, ReviewMapProposal, ReviewRisk,
-        ValidatedReviewMap, parse_diff_manifest, validate_review_map,
+        parse_diff_manifest, validate_review_map, DiffManifest, ReviewFocusProposal,
+        ReviewMapContext, ReviewMapProposal, ReviewRisk, ValidatedReviewMap,
     },
     review_maps::persist_validated_review_map,
     review_readiness::{
-        ReviewEvidenceKind, ReviewEvidenceState, ReviewFocusProgressInput, ReviewScopeBinding,
-        ReviewVerifierKind, TypedReviewEvidence, derive_decision_readiness,
+        derive_decision_readiness, ReviewEvidenceKind, ReviewEvidenceState,
+        ReviewFocusProgressInput, ReviewScopeBinding, ReviewVerifierKind, TypedReviewEvidence,
     },
 };
 use axum::{
-    body::{Body, to_bytes},
+    body::{to_bytes, Body},
     http::{Method, Request},
 };
 use tower::ServiceExt;
@@ -494,11 +494,9 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     );
     assert!(!String::from_utf8_lossy(&response_bytes).contains(&owner_token));
     let response: Value = serde_json::from_slice(&response_bytes).unwrap();
-    assert!(
-        response["preview"]["destination"]
-            .get("access_token")
-            .is_none()
-    );
+    assert!(response["preview"]["destination"]
+        .get("access_token")
+        .is_none());
     assert_eq!(response["preview"]["task_mutation_authority"], false);
     let batch = Uuid::parse_str(response["delivery_batch_id"].as_str().unwrap()).unwrap();
     assert_eq!(
@@ -601,34 +599,30 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
         identity: preview.connector.clone(),
         finding_ids: vec![finding_outcome_id],
     };
-    assert!(
-        deliver_approved_batch(
-            &pool,
-            artifact.company_id,
-            batch,
-            Uuid::new_v4(),
-            &mut connector,
-        )
-        .await
-        .unwrap_err()
-        .contains("explicit approval")
-    );
-    assert!(
-        approve_delivery(
-            &pool,
-            artifact.company_id,
-            batch,
-            Uuid::new_v4(),
-            &preview.payload_digest,
-            owner_token_id,
-            &owner_token,
-            "worker",
-            "worker self approval",
-        )
-        .await
-        .unwrap_err()
-        .contains("human owner/admin")
-    );
+    assert!(deliver_approved_batch(
+        &pool,
+        artifact.company_id,
+        batch,
+        Uuid::new_v4(),
+        &mut connector,
+    )
+    .await
+    .unwrap_err()
+    .contains("explicit approval"));
+    assert!(approve_delivery(
+        &pool,
+        artifact.company_id,
+        batch,
+        Uuid::new_v4(),
+        &preview.payload_digest,
+        owner_token_id,
+        &owner_token,
+        "worker",
+        "worker self approval",
+    )
+    .await
+    .unwrap_err()
+    .contains("human owner/admin"));
     let readable_token_hash: String = sqlx::query_scalar(
         "SELECT token_hash FROM company_principal_tokens WHERE company_id=$1 AND id=$2",
     )
@@ -637,22 +631,20 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert!(
-        approve_delivery(
-            &pool,
-            artifact.company_id,
-            batch,
-            Uuid::new_v4(),
-            &preview.payload_digest,
-            owner_token_id,
-            &readable_token_hash,
-            "review-owner",
-            "stored hashes are not bearer capabilities",
-        )
-        .await
-        .unwrap_err()
-        .contains("possession")
-    );
+    assert!(approve_delivery(
+        &pool,
+        artifact.company_id,
+        batch,
+        Uuid::new_v4(),
+        &preview.payload_digest,
+        owner_token_id,
+        &readable_token_hash,
+        "review-owner",
+        "stored hashes are not bearer capabilities",
+    )
+    .await
+    .unwrap_err()
+    .contains("possession"));
     let direct_approval_bypass = sqlx::query(
         r#"INSERT INTO company_review_delivery_approvals
            (company_id,delivery_batch_id,approval_key,payload_digest,
@@ -801,22 +793,28 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
         resolved: false,
     };
     let stale_settlement = sqlx::query(
-        r#"INSERT INTO company_review_delivery_receipts
-           (company_id,delivery_batch_id,delivery_attempt_id,delivery_attempt_generation,
-            connector_idempotency_key,connector_id,account_id,connector_config_digest,
-            provider,remote_id,acknowledged,resolved,receipt)
-           VALUES($1,$2,$3,1,$4,$5,$6,$7,$8,$9,false,false,$10)"#,
+        r#"INSERT INTO governance_events
+           (company_id,actor,action,subject_type,subject_id,payload,origin,family)
+           VALUES($1,'review_delivery_connector','review_delivery_connector_receipt',
+                  'review_delivery_batch',$2,$3,'system','review_delivery')"#,
     )
     .bind(artifact.company_id)
-    .bind(batch)
-    .bind(stale_attempt_id)
-    .bind(&idempotency_key)
-    .bind(preview.connector.connector_id)
-    .bind(preview.connector.account_id)
-    .bind(&preview.connector.config_digest)
-    .bind(&preview.connector.provider)
-    .bind(&stale_receipt.remote_id)
-    .bind(SqlxJson(&stale_receipt))
+    .bind(batch.to_string())
+    .bind(SqlxJson(json!({
+        "schema": "company-os.review-delivery-receipt/v1",
+        "delivery_batch_id": batch,
+        "delivery_attempt_id": stale_attempt_id,
+        "delivery_attempt_generation": 1,
+        "connector_idempotency_key": idempotency_key,
+        "connector_id": preview.connector.connector_id,
+        "account_id": preview.connector.account_id,
+        "connector_config_digest": preview.connector.config_digest,
+        "provider": stale_receipt.provider,
+        "remote_id": stale_receipt.remote_id,
+        "acknowledged": stale_receipt.acknowledged,
+        "resolved": stale_receipt.resolved,
+        "receipt": stale_receipt,
+    })))
     .execute(&pool)
     .await
     .unwrap_err();
@@ -832,6 +830,26 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     .await
     .unwrap();
     assert_eq!(receipt.remote_id, "remote-42");
+    let stored: (String, String, SqlxJson<Value>) = sqlx::query_as(
+        "SELECT family,subject_id,payload FROM governance_events WHERE company_id=$1 AND action='review_delivery_connector_receipt'",
+    )
+    .bind(artifact.company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored.0, "review_delivery");
+    assert_eq!(stored.1, batch.to_string());
+    assert_eq!(stored.2 .0["receipt"], json!(receipt));
+    let projected: (Uuid, SqlxJson<ConnectorDeliveryReceipt>) = sqlx::query_as(
+        "SELECT delivery_batch_id,receipt FROM company_review_delivery_receipts WHERE company_id=$1 AND delivery_batch_id=$2",
+    )
+    .bind(artifact.company_id)
+    .bind(batch)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(projected.0, batch);
+    assert_eq!(projected.1 .0, receipt);
     assert_eq!(
         deliver_approved_batch(
             &pool,
@@ -877,11 +895,9 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     .execute(&pool)
     .await
     .unwrap_err();
-    assert!(
-        direct_attempt_regression
-            .to_string()
-            .contains("cannot regress")
-    );
+    assert!(direct_attempt_regression
+        .to_string()
+        .contains("cannot regress"));
     let task_count_before: i64 =
         sqlx::query_scalar("SELECT count(*) FROM tasks WHERE company_id=$1")
             .bind(artifact.company_id)
@@ -958,11 +974,9 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     .execute(&pool)
     .await
     .unwrap_err();
-    assert!(
-        direct_sync_regression
-            .to_string()
-            .contains("cannot regress")
-    );
+    assert!(direct_sync_regression
+        .to_string()
+        .contains("cannot regress"));
     let mut newer_sync = pool.begin().await.unwrap();
     let (newer_sync_claim, _, _) =
         claim_sync_tx(&mut newer_sync, artifact.company_id, batch, "reviewer")
@@ -1009,27 +1023,23 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     .execute(&pool)
     .await
     .unwrap_err();
-    assert!(
-        direct_promotion_bypass
-            .to_string()
-            .contains("direct review")
-    );
-    assert!(
-        promote_unresolved_finding(
-            &pool,
-            artifact.company_id,
-            batch,
-            finding_outcome_id,
-            Uuid::new_v4(),
-            owner_token_id,
-            &owner_token,
-            "worker",
-            "self promote",
-        )
-        .await
-        .unwrap_err()
-        .contains("human owner/admin")
-    );
+    assert!(direct_promotion_bypass
+        .to_string()
+        .contains("direct review"));
+    assert!(promote_unresolved_finding(
+        &pool,
+        artifact.company_id,
+        batch,
+        finding_outcome_id,
+        Uuid::new_v4(),
+        owner_token_id,
+        &owner_token,
+        "worker",
+        "self promote",
+    )
+    .await
+    .unwrap_err()
+    .contains("human owner/admin"));
     let promotion_key = Uuid::new_v4();
     let task_id = promote_unresolved_finding(
         &pool,
@@ -1091,11 +1101,9 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     .execute(&pool)
     .await
     .unwrap_err();
-    assert!(
-        provider_rebind
-            .to_string()
-            .contains("review_delivery_connector_fk")
-    );
+    assert!(provider_rebind
+        .to_string()
+        .contains("review_delivery_connector_fk"));
     sqlx::query(
         r#"UPDATE company_connectors SET base_url='https://changed.invalid/review',
              policy='{"review_delivery_enabled":true}'::jsonb
@@ -1105,28 +1113,126 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     .execute(&pool)
     .await
     .unwrap();
-    assert!(
-        configured_connector(
-            &pool,
-            artifact.company_id,
-            &preview.destination,
-            &preview.connector,
-        )
+    assert!(configured_connector(
+        &pool,
+        artifact.company_id,
+        &preview.destination,
+        &preview.connector,
+    )
+    .await
+    .unwrap_err()
+    .contains("configuration changed"));
+    assert!(persist_delivery_preview(
+        &pool,
+        &ReviewArtifact {
+            company_id: Uuid::new_v4(),
+            ..artifact.clone()
+        },
+        &preview,
+        "reviewer",
+    )
+    .await
+    .is_err());
+}
+
+/// Two settlements can race on one batch: a holder passes the live-attempt
+/// guard just before its lease expires, a reclaim takes the next generation,
+/// and both connectors (idempotent on the batch key) report the same remote
+/// receipt. The second writer must return the durable receipt, not fail on
+/// uq_review_delivery_governance_batch and strand its attempt as `started`.
+#[sqlx::test(migrations = "./migrations")]
+async fn duplicate_receipt_settlement_returns_the_durable_receipt(pool: PgPool) {
+    let (artifact, _manifest, _map, preview, finding_outcome_id, owner_token) =
+        exact_fixture(&pool).await;
+    let owner_token_id = attest_human(&pool, artifact.company_id, "review-owner").await;
+    let batch = persist_delivery_preview(&pool, &artifact, &preview, "review-owner")
         .await
-        .unwrap_err()
-        .contains("configuration changed")
-    );
-    assert!(
-        persist_delivery_preview(
-            &pool,
-            &ReviewArtifact {
-                company_id: Uuid::new_v4(),
-                ..artifact.clone()
-            },
-            &preview,
-            "reviewer",
-        )
-        .await
-        .is_err()
-    );
+        .unwrap();
+    approve_delivery(
+        &pool,
+        artifact.company_id,
+        batch,
+        Uuid::new_v4(),
+        &preview.payload_digest,
+        owner_token_id,
+        &owner_token,
+        "review-owner",
+        "Exact outbound payload reviewed",
+    )
+    .await
+    .unwrap();
+    let mut claim = pool.begin().await.unwrap();
+    let (claimed_batch, attempt, durable) =
+        claim_delivery_tx(&mut claim, artifact.company_id, batch, Uuid::new_v4())
+            .await
+            .unwrap();
+    claim.commit().await.unwrap();
+    assert!(durable.is_none());
+    let attempt = attempt.unwrap();
+    let competing = ConnectorDeliveryReceipt {
+        provider: preview.connector.provider.clone(),
+        remote_id: "remote-42".into(),
+        acknowledged: false,
+        resolved: false,
+    };
+    sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id,actor,action,subject_type,subject_id,payload,origin,family)
+           VALUES($1,'review_delivery_connector','review_delivery_connector_receipt',
+                  'review_delivery_batch',$2,$3,'system','review_delivery')"#,
+    )
+    .bind(artifact.company_id)
+    .bind(batch.to_string())
+    .bind(SqlxJson(json!({
+        "schema": "company-os.review-delivery-receipt/v1",
+        "delivery_batch_id": batch,
+        "delivery_attempt_id": attempt.0,
+        "delivery_attempt_generation": attempt.1,
+        "connector_idempotency_key": format!("review-delivery:{}:{batch}", artifact.company_id),
+        "connector_id": preview.connector.connector_id,
+        "account_id": preview.connector.account_id,
+        "connector_config_digest": preview.connector.config_digest,
+        "provider": competing.provider,
+        "remote_id": competing.remote_id,
+        "acknowledged": competing.acknowledged,
+        "resolved": competing.resolved,
+        "receipt": competing,
+    })))
+    .execute(&pool)
+    .await
+    .expect("the competing settlement holds the live fenced attempt");
+
+    let mut connector = MockConnector {
+        deliveries: 0,
+        identity: preview.connector.clone(),
+        finding_ids: vec![finding_outcome_id],
+    };
+    let returned = deliver_claimed_batch(
+        &pool,
+        artifact.company_id,
+        batch,
+        claimed_batch,
+        attempt,
+        &mut connector,
+    )
+    .await
+    .expect("a duplicate settlement returns the durable receipt instead of failing");
+    assert_eq!(returned, competing);
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='review_delivery_connector_receipt'",
+    )
+    .bind(artifact.company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(receipts, 1, "exactly one durable receipt per batch");
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM company_review_delivery_attempts WHERE company_id=$1 AND id=$2",
+    )
+    .bind(artifact.company_id)
+    .bind(attempt.0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "delivered", "the settled attempt is not stranded as started");
 }

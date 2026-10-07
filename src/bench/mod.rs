@@ -473,7 +473,10 @@ pub fn bench_multi_perspective(suite: &mut BenchSuite) {
         reasoning: String,
     }
 
-    /// Tally benchmark votes using the same weighted algorithm as SimpleCouncil.
+    /// Tally benchmark votes using a simplified bare-majority (>0.5) rule.
+    /// This isolates the cost of weight aggregation only; it does not match
+    /// `SimpleCouncil::tally_votes`, which sanitizes weights and uses 0.66/0.33
+    /// thresholds with a `Defer` outcome for the middle band.
     fn tally_votes(votes: &[BenchVote]) -> (bool, f64) {
         let mut approve_weight = 0.0_f64;
         let mut _reject_weight = 0.0_f64;

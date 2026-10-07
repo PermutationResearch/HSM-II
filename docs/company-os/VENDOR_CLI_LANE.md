@@ -178,7 +178,12 @@ its health endpoint as well as the static command, auth, and MCP configuration.
 | `HSM_EXECUTOR_MCP_COMMAND` | Runner for the executor MCP server (pinned `tsx`/`node`). |
 | `HSM_EXECUTOR_MCP_SCRIPT` | Executor MCP entry point. Its nearest package root is made readable for module resolution. |
 | `HSM_EXECUTOR_URL` | Executor HTTP service. |
-| `HSM_EXECUTOR_CONTROL_TOKEN` | Injected by name; credential-shaped, so the generic allowlist refuses it. |
+| `HSM_EXECUTOR_CONTROL_TOKEN` | Host-only bearer used to register and revoke a short-lived run capability; it is not injected into the vendor lane. |
+
+The host registers a capability bound to the run, company, and canonical clone
+root before launch. The vendor MCP config receives only that run capability.
+The executor accepts it for code-only `/execute` calls with a fixed workspace
+root and timeout; lifecycle routes still require the host control bearer.
 
 The executor MCP paths are required and never guessed from `PATH` or a relative
 path — the lane also has to name them in its sandbox profile, so a wrong guess

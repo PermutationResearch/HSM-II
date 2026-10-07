@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const SCHEMA = "hsm.company_os.run_capability_event.v1";
@@ -14,14 +16,46 @@ function digest(value: unknown): string {
   return "sha256:" + createHash("sha256").update(JSON.stringify(value) ?? "null").digest("hex");
 }
 
+// Same contract as services/company-os-mcp-server/src/run-grant-file.ts: the
+// parent session renews the run grant into this private file while OMP runs.
+export function renewedRunGrant(
+  path: string | undefined,
+  companyId: string,
+  runId: string,
+): { payload: string; signature: string } | null {
+  const filePath = path?.trim();
+  if (!filePath) return null;
+  if (!isAbsolute(filePath)) throw new Error("run grant file path must be absolute");
+  const stat = lstatSync(filePath);
+  if (!stat.isFile() || stat.isSymbolicLink() || (stat.mode & 0o077) !== 0
+      || (typeof process.getuid === "function" && stat.uid !== process.getuid())
+      || stat.size > 16 * 1024) {
+    throw new Error("run grant file must be a private regular file owned by this user");
+  }
+  let grant: Record<string, unknown> | null;
+  try {
+    grant = JSON.parse(readFileSync(filePath, "utf8"));
+  } catch {
+    throw new Error("run grant file is not valid JSON");
+  }
+  if (!grant || grant.schema !== "hsm.company_os.run_grant_file.v1"
+      || grant.company_id !== companyId || grant.run_id !== runId
+      || typeof grant.payload !== "string" || !grant.payload
+      || typeof grant.signature !== "string" || !grant.signature) {
+    throw new Error("run grant file does not match this company and run");
+  }
+  return { payload: grant.payload, signature: grant.signature };
+}
+
 function binding() {
   const companyId = required("HSM_COMPANY_ID");
   const runId = required("HSM_COMPANY_OS_RUN_ID");
   if (!UUID.test(companyId) || !UUID.test(runId)) throw new Error("governed OMP evidence has invalid run identity");
+  const renewed = renewedRunGrant(process.env.HSM_COMPANY_OS_RUN_GRANT_FILE, companyId, runId);
   return {
     companyId, runId,
-    payload: required("HSM_COMPANY_OS_RUN_GRANT"),
-    signature: required("HSM_COMPANY_OS_RUN_GRANT_SIGNATURE"),
+    payload: renewed?.payload ?? required("HSM_COMPANY_OS_RUN_GRANT"),
+    signature: renewed?.signature ?? required("HSM_COMPANY_OS_RUN_GRANT_SIGNATURE"),
   };
 }
 

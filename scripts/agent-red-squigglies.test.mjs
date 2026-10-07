@@ -19,17 +19,46 @@ const REQUIRED_TEST_IDS = [
   "latest-proof-output",
 ];
 
+function withFakeTypecheck(body, run) {
+  const dir = mkdtempSync(resolve(tmpdir(), "agent-red-squigglies-tsc-"));
+  const fake = resolve(dir, "typecheck");
+  writeFileSync(fake, `#!/usr/bin/env bash\n${body}\n`);
+  chmodSync(fake, 0o700);
+  try {
+    return run(fake);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 function runRedSquigglies(evidencePath) {
-  return execFileSync("bash", [SCRIPT], {
-    cwd: REPO,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      AGENT_RED_SQUIGGLES_CHANGED_FILES:
-        "web/company-console/app/components/workspace/FirstRunOnboarding.tsx\nweb/company-console/scripts/product-surface-contract.test.mjs",
-      AGENT_BROWSER_HARNESS_EVIDENCE: evidencePath,
-    },
-  });
+  return withFakeTypecheck("exit 0", (typecheck) =>
+    execFileSync("bash", [SCRIPT], {
+      cwd: REPO,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        AGENT_RED_SQUIGGLES_CHANGED_FILES:
+          "web/company-console/app/components/workspace/FirstRunOnboarding.tsx\nweb/company-console/scripts/product-surface-contract.test.mjs",
+        AGENT_BROWSER_HARNESS_EVIDENCE: evidencePath,
+        HSM_RED_SQUIGGLES_CONSOLE_TYPECHECK: typecheck,
+      },
+    }),
+  );
+}
+
+function runConsoleTypecheck(changedFiles, typecheckBody) {
+  return withFakeTypecheck(typecheckBody, (typecheck) =>
+    execFileSync("bash", [SCRIPT], {
+      cwd: REPO,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        AGENT_RED_SQUIGGLES_CHANGED_FILES: changedFiles,
+        HSM_RED_SQUIGGLES_CONSOLE_TYPECHECK: typecheck,
+      },
+    }),
+  );
 }
 
 function runBeadsRedSquigglies(doctorChecks, verifierStatus = 0) {
@@ -190,6 +219,32 @@ test("clean text file does not squiggle for NUL", () => {
   }
 });
 
+test("Console type error squiggles with the tsc diagnostic", () => {
+  const output = runConsoleTypecheck(
+    "web/company-console/tsconfig.json",
+    "echo \"app/lib/hsm-queries.ts(42,7): error TS2531: Object is possibly 'null'.\"; exit 2",
+  );
+
+  assert.match(output, /Console typecheck failed/);
+  assert.match(output, /error TS2531/, "the tsc diagnostic must reach the agent");
+  assert.match(output, /1 warning/);
+});
+
+test("clean Console typecheck stays silent", () => {
+  const output = runConsoleTypecheck("web/company-console/tsconfig.json", "exit 0");
+
+  assert.match(output, /PASS/);
+});
+
+test("Console typecheck does not run for changes tsc never reads", () => {
+  const output = runConsoleTypecheck(
+    "web/company-console/scripts/product-surface-contract.test.mjs\ndocs/company-os/README.md",
+    "echo 'error TS9999: must not run'; exit 2",
+  );
+
+  assert.match(output, /PASS/);
+});
+
 test("stale eval-scheduler heartbeat squiggles (hsm-scheduled-workflow-health-alarm-1ss)", () => {
   const dir = mkdtempSync(resolve(tmpdir(), "agent-red-squigglies-hb-"));
   const heartbeat = resolve(dir, "heartbeat");
@@ -228,4 +283,38 @@ test("fresh eval-scheduler heartbeat stays silent", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+function runWithMigrations(files) {
+  const dir = mkdtempSync(resolve(tmpdir(), "agent-red-squigglies-migrations-"));
+  for (const name of files) writeFileSync(resolve(dir, name), "SELECT 1;\n");
+  try {
+    return execFileSync("bash", [SCRIPT], {
+      cwd: REPO,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        AGENT_RED_SQUIGGLES_CHANGED_FILES: "target/migration-fixture-probe.txt",
+        HSM_RED_SQUIGGLES_MIGRATIONS_DIR: dir,
+      },
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("duplicate migration version squiggles even when migrations/ is not in the diff", () => {
+  const output = runWithMigrations([
+    "20261001100000__human_only_decisions.sql",
+    "20261001100000__trigger_delivery_state.sql",
+  ]);
+  assert.match(output, /duplicate migration version 20261001100000/);
+});
+
+test("distinct migration versions stay silent", () => {
+  const output = runWithMigrations([
+    "20261001100000__human_only_decisions.sql",
+    "20261006010000__trigger_delivery_state.sql",
+  ]);
+  assert.doesNotMatch(output, /duplicate migration version/);
 });

@@ -7,15 +7,15 @@
 //! status change bumps a generation epoch that invokers must present, and kill
 //! switches at global/company/extension/version/run scope veto invocation.
 
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::{DateTime, Duration, Utc};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use hsm_api_contract::extension::{
-    CapabilityGrant, CapabilityToken, EXTENSION_TOKEN_SCHEMA, ExtensionContractError,
-    ExtensionManifest, MAX_EXTENSION_TOKEN_LIFETIME,
+    CapabilityGrant, CapabilityToken, ExtensionContractError, ExtensionManifest,
+    EXTENSION_TOKEN_SCHEMA, MAX_EXTENSION_TOKEN_LIFETIME,
 };
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -345,6 +345,13 @@ pub(crate) async fn register_extension_tx(
                 )));
             }
         }
+        for field in ["extension_id", "version", "publisher"] {
+            if !manifest[field].is_string() {
+                return Err(ExtensionTrustError::ManifestRejected(format!(
+                    "manifest field `{field}` must be a string (schema drift)"
+                )));
+            }
+        }
         None
     };
     let actual = canonical_manifest_hash(manifest);
@@ -427,6 +434,13 @@ pub async fn register_extension(
             if manifest.get(field).is_none() {
                 return Err(ExtensionTrustError::ManifestRejected(format!(
                     "manifest missing required field `{field}` (schema drift)"
+                )));
+            }
+        }
+        for field in ["extension_id", "version", "publisher"] {
+            if !manifest[field].is_string() {
+                return Err(ExtensionTrustError::ManifestRejected(format!(
+                    "manifest field `{field}` must be a string (schema drift)"
                 )));
             }
         }
@@ -1872,11 +1886,9 @@ mod tests {
         ));
 
         let token_id = Uuid::parse_str(&token.token_id).expect("token uuid");
-        assert!(
-            revoke_capability_token(&pool, company, token_id)
-                .await
-                .expect("revoke token")
-        );
+        assert!(revoke_capability_token(&pool, company, token_id)
+            .await
+            .expect("revoke token"));
         assert!(matches!(
             verify_capability_token(&pool, context, &token, now).await,
             Err(ExtensionTrustError::InvocationRefused(_))

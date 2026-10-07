@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -257,7 +257,13 @@ fn validate_candidates(candidates: &[SkillCandidate]) -> Result<(), SkillSelecto
                 candidate.id
             )));
         }
-        if !slugs.insert(candidate.slug.to_ascii_lowercase()) {
+        // Exact match only: `validate_slug` permits mixed-case slugs and the
+        // DB uniqueness constraint on (company_id, slug) is case-sensitive,
+        // so two promoted skills differing only by case are legal, distinct
+        // rows. Lowercasing before the dedup check would treat that legal
+        // state as a caller error and fail every recommend call for the
+        // company. Only a literal duplicate slug value is rejected here.
+        if !slugs.insert(candidate.slug.clone()) {
             return Err(SkillSelectorError::InvalidInput(format!(
                 "duplicate candidate slug {}",
                 candidate.slug
@@ -600,8 +606,8 @@ fn sha256_bytes(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use std::sync::{
-        Arc,
         atomic::{AtomicBool, Ordering},
+        Arc,
     };
 
     use super::*;
@@ -705,12 +711,10 @@ mod tests {
         .unwrap();
 
         assert_eq!(decision.candidates.len(), 7);
-        assert!(
-            decision
-                .candidates
-                .iter()
-                .any(|item| item.slug == "skill-12")
-        );
+        assert!(decision
+            .candidates
+            .iter()
+            .any(|item| item.slug == "skill-12"));
         assert_eq!(decision.candidate_distribution.unwrap().len(), 8);
     }
 

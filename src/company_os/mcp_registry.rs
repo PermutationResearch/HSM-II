@@ -37,15 +37,15 @@ use std::{
 };
 
 use axum::{
-    Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{delete, get, post},
+    Json, Router,
 };
 use hsm_agent_tools::mcp_config::McpServer;
 use hsm_agent_tools::tool_search::DeferredToolEntry;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
@@ -567,16 +567,56 @@ async fn connector_config(
                 resolve_credential_reference(pool, company_id, reference).await?,
             );
         }
-        "bearer" | "oauth2" => {
+        "bearer" => {
             let reference = connector.credential_ref.as_deref().ok_or_else(|| {
                 bad_request("authenticated connector has no credential reference")
             })?;
             config = config
                 .bearer_token(resolve_credential_reference(pool, company_id, reference).await?);
         }
+        // An operator may still name an environment variable holding the
+        // token; otherwise the OAuth grant is not held by this runtime.
+        "oauth2" => match connector.credential_ref.as_deref() {
+            Some(reference) => {
+                config = config
+                    .bearer_token(resolve_credential_reference(pool, company_id, reference).await?);
+            }
+            None => return Err(oauth_grant_outside_runtime_refusal(connector)),
+        },
         _ => return Err(bad_request("unsupported connector authentication mode")),
     }
     Ok(config)
+}
+
+/// Whether this connector's OAuth grant lives outside this runtime.
+///
+/// `add_registry_connector` requires `executor_namespace` for `oauth2`, and
+/// `authenticate_registry_connector` settles such a row as
+/// `auth_state = 'external'` without ever writing `credential_ref`: the browser
+/// handoff stores the token in the Executor, whose tools reach Company OS
+/// through the Executor bridge sync. The row is authenticated, just not by
+/// anything this runtime can present to the MCP endpoint.
+fn oauth_grant_outside_runtime(connector: &McpConnectorRow) -> bool {
+    connector.auth_mode == "oauth2" && connector.credential_ref.is_none()
+}
+
+/// The typed refusal for opening a direct session on such a connector. It
+/// reuses the reason code `authenticate_registry_connector` gives an OAuth
+/// connector this runtime cannot authenticate itself.
+fn oauth_grant_outside_runtime_refusal(connector: &McpConnectorRow) -> (StatusCode, Json<Value>) {
+    let error = if connector.executor_namespace.is_some() {
+        "OAuth connector is authenticated through the Executor; this runtime holds no token to open a direct MCP session"
+    } else {
+        "OAuth connector has no Executor namespace"
+    };
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(json!({
+            "error": error,
+            "reason_code": "mcp_oauth_adapter_unavailable",
+            "executor_namespace": connector.executor_namespace,
+        })),
+    )
 }
 
 async fn open_registry_session(
@@ -748,7 +788,7 @@ async fn de_trust_registry_connector_tx(
     .execute(&mut **tx)
     .await
     .map_err(|e| db_err("mcp connector failure", e))?;
-    if let Err(receipt_error) = super::tool_catalog::record_governed_receipt_tx(
+    super::tool_catalog::record_governed_receipt_tx(
         tx,
         company_id,
         actor,
@@ -764,15 +804,7 @@ async fn de_trust_registry_connector_tx(
         }),
         governance,
     )
-    .await
-    {
-        tracing::warn!(
-            company_id = %company_id,
-            connector_id = %connector_id,
-            error = ?receipt_error,
-            "MCP de-trust receipt could not be recorded"
-        );
-    }
+    .await?;
     Ok(())
 }
 
@@ -1069,6 +1101,10 @@ async fn list_registry(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    // Endpoints, credential reference names, and discovered tools are company
+    // data: the transport bearer alone does not bind this read to the company,
+    // so require one of its principals (as `mcp_lifecycle::list_connectors`).
+    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
     verify_company(pool, company_id).await?;
 
     let mut tx = pool.begin().await.map_err(|e| db_err("mcp registry", e))?;
@@ -1429,6 +1465,55 @@ async fn patch_registry_connector(
 
     // A built-in is platform state; a company edit must not reshape what every
     // other company sees, so the update is company-scoped by construction.
+    //
+    // The digest must stay the exact same formula `add_registry_connector`,
+    // `install_from_directory`, and `directory_entry_from` use
+    // (`source_descriptor_digest`), not a parallel ad hoc SQL hash: both
+    // values gate the same `trust_registry_connector` optimistic fence, and a
+    // second formula under the same column name would only stay in sync with
+    // the first by accident. Recompute in Rust from the row's own descriptor
+    // fields (locked `FOR UPDATE` so the read is consistent with the write
+    // below) so only a real formula change can ever affect it.
+    let Some((registry_name, source_version, transport, command, args, env_refs)) =
+        sqlx::query_as::<
+            _,
+            (
+                Option<String>,
+                Option<String>,
+                String,
+                Option<String>,
+                Vec<String>,
+                Vec<String>,
+            ),
+        >(
+            "SELECT registry_name, source_version, transport, command, args, env_refs
+               FROM company_mcp_connectors
+              WHERE company_id = $1 AND connector_key = $2
+              FOR UPDATE",
+        )
+        .bind(company_id)
+        .bind(&connector_key)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| db_err("mcp registry", e))?
+    else {
+        return Err(not_found(
+            "no company-registered connector with that key; built-ins are platform rows",
+        ));
+    };
+    let new_endpoint_url = body.endpoint_url.as_deref().map(str::trim);
+    let new_source_digest = new_endpoint_url.map(|endpoint| {
+        source_descriptor_digest(
+            registry_name.as_deref(),
+            source_version.as_deref(),
+            &transport,
+            Some(endpoint),
+            command.as_deref(),
+            &args,
+            &env_refs,
+        )
+    });
+
     let row = sqlx::query_as::<_, McpConnectorRow>(&format!(
         "UPDATE company_mcp_connectors
             SET label          = COALESCE($3, label),
@@ -1437,11 +1522,7 @@ async fn patch_registry_connector(
                 scopes         = COALESCE($6, scopes),
                 notes          = COALESCE($7, notes),
                 status         = COALESCE($8, status),
-                source_digest  = CASE WHEN $4 IS NULL THEN source_digest ELSE
-                    'sha256:' || encode(digest(
-                        concat_ws(E'\\n', connector_key, transport, $4,
-                                  COALESCE(command, ''), array_to_string(args, E'\\n')),
-                        'sha256'), 'hex') END,
+                source_digest  = COALESCE($9, source_digest),
                 trust_state    = CASE WHEN $4 IS NULL AND $5 IS NULL THEN trust_state ELSE 'untrusted' END,
                 trusted_by     = CASE WHEN $4 IS NULL AND $5 IS NULL THEN trusted_by ELSE NULL END,
                 trusted_at     = CASE WHEN $4 IS NULL AND $5 IS NULL THEN trusted_at ELSE NULL END,
@@ -1455,11 +1536,12 @@ async fn patch_registry_connector(
     .bind(company_id)
     .bind(&connector_key)
     .bind(body.label.as_deref().map(str::trim))
-    .bind(body.endpoint_url.as_deref().map(str::trim))
+    .bind(new_endpoint_url)
     .bind(body.credential_ref.as_deref().map(str::trim))
     .bind(body.scopes.as_ref())
     .bind(body.notes.as_deref())
     .bind(body.status.as_deref().map(str::trim))
+    .bind(new_source_digest.as_deref())
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| db_err("mcp registry", e))?;
@@ -1832,6 +1914,13 @@ async fn connect_registry_connector(
     .map_err(|e| db_err("mcp connect", e))?
     .ok_or_else(|| not_found("company MCP connector not found"))?;
     tx.commit().await.map_err(|e| db_err("mcp connect", e))?;
+
+    // An OAuth grant held outside this runtime is a property of the row, not a
+    // failed connection: refuse before dialing, without the de-trust a failed
+    // session earns. Untrusted rows keep the trust refusal below.
+    if connector.trust_state == "trusted" && oauth_grant_outside_runtime(&connector) {
+        return Err(oauth_grant_outside_runtime_refusal(&connector));
+    }
 
     let session = match open_registry_session(pool, company_id, &connector).await {
         Ok(session) => session,
@@ -3148,27 +3237,23 @@ mod tests {
             base + REGISTRY_SESSION_SWEEP_INTERVAL + Duration::from_secs(1),
         );
         assert_eq!(cache.entries.len(), REGISTRY_SESSION_MAX_ENTRIES);
-        assert!(
-            cache
-                .get(
-                    first_key,
-                    "sha256:first",
-                    base + REGISTRY_SESSION_SWEEP_INTERVAL + Duration::from_secs(1),
-                )
-                .is_none()
-        );
+        assert!(cache
+            .get(
+                first_key,
+                "sha256:first",
+                base + REGISTRY_SESSION_SWEEP_INTERVAL + Duration::from_secs(1),
+            )
+            .is_none());
 
         let stale_key = (Uuid::new_v4(), Uuid::new_v4());
         cache.insert(stale_key, cache_test_session("sha256:stale"), base);
-        assert!(
-            cache
-                .get(
-                    stale_key,
-                    "sha256:stale",
-                    base + REGISTRY_SESSION_TTL + Duration::from_secs(1),
-                )
-                .is_none()
-        );
+        assert!(cache
+            .get(
+                stale_key,
+                "sha256:stale",
+                base + REGISTRY_SESSION_TTL + Duration::from_secs(1),
+            )
+            .is_none());
     }
 
     #[test]
@@ -3284,7 +3369,67 @@ mod tests {
             Err(error) => error,
         };
         assert_eq!(error.0, StatusCode::FORBIDDEN);
-        assert_eq!(error.1.0["reason_code"], "mcp_connector_untrusted");
+        assert_eq!(error.1 .0["reason_code"], "mcp_connector_untrusted");
+    }
+
+    /// The state the OAuth flow actually produces — trusted, `oauth2` with an
+    /// Executor namespace, `auth_state = 'external'`, and no `credential_ref`
+    /// — is answered with the typed OAuth refusal, not a malformed-request
+    /// complaint about a credential reference the flow never writes.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn executor_authenticated_oauth_connector_gets_the_typed_oauth_refusal(
+        pool: sqlx::PgPool,
+    ) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('mcp-oauth-external', 'OAuth external') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let connector = McpConnectorRow {
+            id: Uuid::new_v4(),
+            company_id: Some(company_id),
+            connector_key: "acme_oauth".into(),
+            label: "Acme OAuth".into(),
+            category: "mcp".into(),
+            provider_key: "acme".into(),
+            auth_mode: "oauth2".into(),
+            native_runtime: "executor_mcp".into(),
+            trigger_kinds: vec![],
+            endpoint_url: Some("https://mcp.acme.test/mcp".into()),
+            credential_ref: None,
+            scopes: vec![],
+            notes: String::new(),
+            builtin: false,
+            status: "available".into(),
+            created_by: "operator".into(),
+            transport: "http".into(),
+            command: None,
+            args: vec![],
+            env_refs: vec![],
+            protocol_version: None,
+            executor_namespace: Some("acme_oauth".into()),
+            registry_name: None,
+            source_version: None,
+            source_digest: Some(format!("sha256:{}", "b".repeat(64))),
+            trust_state: "trusted".into(),
+            auth_state: "external".into(),
+            connection_state: "installed".into(),
+            auth_header: None,
+            trusted_by: Some("operator".into()),
+            trusted_at: Some("2026-09-25T00:00:00Z".into()),
+            connected_at: None,
+            last_connection_error: None,
+        };
+        assert!(oauth_grant_outside_runtime(&connector));
+
+        let error = match connector_config(&pool, company_id, &connector).await {
+            Ok(_) => panic!("an Executor-held OAuth grant has no token here to present"),
+            Err(error) => error,
+        };
+        assert_eq!(error.0, StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(error.1 .0["reason_code"], "mcp_oauth_adapter_unavailable");
+        assert_eq!(error.1 .0["executor_namespace"], "acme_oauth");
     }
 
     #[test]
@@ -3309,10 +3454,9 @@ mod tests {
         );
         // Whatever comes out must satisfy the catalog's key constraint.
         let key = connector_key_from_registry_name("ai.smithery/@smithery/notion!");
-        assert!(
-            key.chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
-        );
+        assert!(key
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-'));
         assert!(!key.is_empty() && key.len() <= 64);
     }
 
@@ -3520,12 +3664,10 @@ mod tests {
             .expect("Chrome DevTools is a platform capability");
         assert_eq!(chrome.transport, "stdio");
         assert_eq!(chrome.command.as_deref(), Some("npx"));
-        assert!(
-            chrome
-                .args
-                .iter()
-                .any(|arg| arg == "chrome-devtools-mcp@1.9.0")
-        );
+        assert!(chrome
+            .args
+            .iter()
+            .any(|arg| arg == "chrome-devtools-mcp@1.9.0"));
         assert!(chrome.args.iter().any(|arg| arg == "--headless"));
         assert!(chrome.args.iter().any(|arg| arg == "--isolated"));
         let expected_source_digest = source_descriptor_digest(
@@ -3617,12 +3759,10 @@ mod tests {
         );
 
         // A tool nobody registered is not this gate's business.
-        assert!(
-            refuse_unpromoted_tool(&pool, company_id, "native.echo")
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(refuse_unpromoted_tool(&pool, company_id, "native.echo")
+            .await
+            .unwrap()
+            .is_none());
 
         sqlx::query(
             "UPDATE company_mcp_connector_tools
@@ -3738,7 +3878,7 @@ mod tests {
         .expect_err("the registrant must not trust its own connector");
         assert_eq!(refused.0, StatusCode::FORBIDDEN);
         assert_eq!(
-            refused.1.0["reason_code"],
+            refused.1 .0["reason_code"],
             "mcp_connector_self_trust_refused"
         );
         let still_untrusted: String = sqlx::query_scalar(
@@ -3823,6 +3963,93 @@ mod tests {
             anonymous.is_err(),
             "promotion carries the name of the operator who granted it"
         );
+    }
+
+    /// Seeds an active company agent with a principal token and returns the
+    /// headers that authenticate as it.
+    async fn read_principal_headers(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        name: &str,
+    ) -> HeaderMap {
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .expect("seed principal");
+        let token = format!("hsmp_mcp_registry_{}", Uuid::new_v4().simple());
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test','company_agent',$4)",
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(super::super::work_package_governance::hash_principal_token(&token))
+        .bind(principal_id)
+        .execute(pool)
+        .await
+        .expect("seed principal token");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().expect("principal token header"),
+        );
+        headers
+    }
+
+    /// The registry listing carries endpoints, credential reference names, and
+    /// discovered tools, so the shared transport bearer alone must not read it:
+    /// only a principal of this company may.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn registry_listing_requires_a_principal_of_this_company(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('mcp-registry-read', 'MCP registry read') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let other_company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('mcp-registry-read-other', 'Other') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_mcp_connectors
+               (company_id, connector_key, label, provider_key, auth_mode, endpoint_url, credential_ref, created_by)
+             VALUES ($1,'acme_mcp','Acme MCP','acme','bearer','https://mcp.acme.test/mcp','ACME_TOKEN','operator')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let own = read_principal_headers(&pool, company_id, "registry-reader").await;
+        let foreign = read_principal_headers(&pool, other_company_id, "foreign-reader").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-mcp-registry-read"),
+            Some(pool.clone()),
+        );
+
+        let missing = list_registry(State(state.clone()), Path(company_id), HeaderMap::new())
+            .await
+            .expect_err("a caller without a principal token must not read the registry");
+        assert_eq!(missing.0, StatusCode::UNAUTHORIZED);
+
+        let cross_tenant = list_registry(State(state.clone()), Path(company_id), foreign)
+            .await
+            .expect_err("another company's principal must not read this registry");
+        assert_eq!(cross_tenant.0, StatusCode::UNAUTHORIZED);
+
+        let Json(listing) = list_registry(State(state), Path(company_id), own)
+            .await
+            .expect("a principal of this company reads its registry");
+        assert!(listing["connectors"]
+            .as_array()
+            .expect("connectors")
+            .iter()
+            .any(|connector| connector["key"] == "acme_mcp"));
     }
 
     #[test]

@@ -58,7 +58,7 @@ use hsm_agent_core::{
 use hsm_agent_runtime::{RuntimeSession, RuntimeSurface, RuntimeTerminal};
 use hsm_agent_tools::{CleanupStatus, ExecutionPhase, ExecutorExecutionEvidence, ToolOutcome};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use uuid::Uuid;
@@ -69,7 +69,7 @@ use company_os_api::worker_events::{
 };
 
 use super::coding_worker_adapter::{
-    AdapterSession, StreamBounds, ToolReentry, ToolReentryOutcome, admit_run,
+    admit_run, AdapterSession, StreamBounds, ToolReentry, ToolReentryOutcome,
 };
 use super::execution_log;
 use super::rlm_repl::RlmWorkerRun;
@@ -90,6 +90,39 @@ const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 /// Operator-visible stderr tail kept for diagnostics (redacted).
 const STDERR_TAIL_BYTES: usize = 8 * 1024;
 const MAX_VENDOR_MCP_EVIDENCE_BYTES: u64 = 1024 * 1024;
+
+/// Darwin's EPERM-retry budget in `terminate_worker_process_group`: the
+/// worst case before a persistent EPERM (as opposed to the transient
+/// unreaped-zombie EPERM) is treated as a real termination failure.
+const PROCESS_GROUP_TERMINATE_RETRY_SECS: u64 = 5;
+/// Bound on reaping the direct child once the process group has been asked
+/// to terminate.
+const DIRECT_CHILD_REAP_TIMEOUT_SECS: u64 = 5;
+/// Bound on the fallback reap after `start_kill` is issued because the first
+/// reap window elapsed. SIGKILL to an already-terminating process reaps
+/// almost immediately; this only guards against a wedged descendant so
+/// cancellation can never block on it indefinitely.
+const DIRECT_CHILD_FORCE_KILL_REAP_SECS: u64 = 2;
+/// Bound on draining the buffered stderr tail once the process group is
+/// confirmed terminated. A descendant that detached from the group (the
+/// sandbox permits `process-fork`, and nothing denies `setsid`/`setpgid`)
+/// could otherwise keep its end of the pipe open and block this forever.
+const STDERR_DRAIN_TIMEOUT_SECS: u64 = 2;
+/// Headroom left after every bounded process-cleanup stage above for local
+/// cancellation bookkeeping. It does not bound persistence latency: vendor
+/// MCP evidence may require up to 512 independent database appends, each with
+/// a longer pool/statement timeout. That persistence contract remains an
+/// owner decision rather than a guarantee of this process-drain budget.
+const CODING_WORKER_CANCELLATION_DRAIN_HEADROOM_SECS: u64 = 5;
+/// Total cancellation-drain budget: the sum of every bounded process-cleanup
+/// stage plus local bookkeeping headroom. Keep this in sync with the constants above —
+/// it must never be less than their sum, or cancellation can drop the
+/// executor's future mid-cleanup.
+const CODING_WORKER_CANCELLATION_DRAIN_SECS: u64 = PROCESS_GROUP_TERMINATE_RETRY_SECS
+    + DIRECT_CHILD_REAP_TIMEOUT_SECS
+    + DIRECT_CHILD_FORCE_KILL_REAP_SECS
+    + STDERR_DRAIN_TIMEOUT_SECS
+    + CODING_WORKER_CANCELLATION_DRAIN_HEADROOM_SECS;
 
 fn asupersync_runtime_requested() -> bool {
     std::env::var("HSM_ASUPERSYNC_RUNTIME")
@@ -693,9 +726,11 @@ impl Containment<'_> {
 /// ToolRegistry; direct filesystem writes and all network operations are denied
 /// by the OS.
 ///
-/// For [`Containment::VendorCli`] writes are confined to the copy-on-write
-/// clone and network is permitted. Seatbelt cannot filter egress by hostname,
-/// so `(allow network*)` is coarse — narrowing it requires pinning the CLI to a
+/// For [`Containment::VendorCli`] the copy-on-write clone is read-only; the
+/// vendor CLI's only writable tree is a sibling scratch root, so a mutation
+/// must travel the governed path through the out-of-process executor.
+/// Network is permitted. Seatbelt cannot filter egress by hostname, so
+/// `(allow network*)` is coarse — narrowing it requires pinning the CLI to a
 /// local proxy, which this tier does not yet do.
 pub(super) fn sandboxed_worker_command(
     executable: &Path,
@@ -746,9 +781,10 @@ pub(super) fn sandboxed_worker_command(
                 if !scratch_root.is_dir() {
                     return Err(format!("{tier} sandbox scratch root is not a directory"));
                 }
-                if scratch_root.starts_with(&clone_root) {
-                    // Otherwise the one writable tree would sit inside the code
-                    // the CLI must not be able to modify.
+                if scratch_root.starts_with(&clone_root) || clone_root.starts_with(&scratch_root) {
+                    // Nesting in either direction would let the scratch tree's
+                    // file-write* grant union with the clone's rules and make
+                    // the "read-only to the CLI" clone writable.
                     return Err(format!(
                         "{tier} sandbox scratch root must live outside the clone"
                     ));
@@ -824,7 +860,7 @@ pub(super) fn sandboxed_worker_command(
                 if !scratch_root.is_dir() {
                     return Err(format!("{tier} sandbox scratch root is not a directory"));
                 }
-                if scratch_root.starts_with(&clone_root) {
+                if scratch_root.starts_with(&clone_root) || clone_root.starts_with(&scratch_root) {
                     return Err(format!(
                         "{tier} sandbox scratch root must live outside the clone"
                     ));
@@ -833,9 +869,18 @@ pub(super) fn sandboxed_worker_command(
                 // entire claim is that an attended session cannot escape its
                 // clone, and the clone is writable — so a workspace that also
                 // landed in the write set would erase the boundary silently.
+                // Nesting in either direction is rejected: a workspace inside
+                // the clone (checked here) or a clone inside the workspace
+                // (checked below) would both put the governed workspace under
+                // the clone's write grant.
                 if clone_root == workspace_root || clone_root.starts_with(&workspace_root) {
                     return Err(format!(
                         "{tier} sandbox clone root must not sit inside the governed workspace"
+                    ));
+                }
+                if workspace_root.starts_with(&clone_root) {
+                    return Err(format!(
+                        "{tier} sandbox governed workspace must not sit inside the clone"
                     ));
                 }
                 // A pty slave outside /dev would mean the caller passed a
@@ -961,7 +1006,8 @@ async fn terminate_worker_process_group(
         // it can exit in the narrow window after the caller's initial
         // `try_wait`, leaving a zombie that will otherwise keep returning
         // EPERM for the entire retry window.
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now()
+            + std::time::Duration::from_secs(PROCESS_GROUP_TERMINATE_RETRY_SECS);
         let last_error = loop {
             match guard.terminate() {
                 Ok(()) => return Ok(()),
@@ -1645,8 +1691,10 @@ pub(crate) async fn resolve_branch_workspace(
 /// with the broker's usual exclusive-rename discipline
 /// ([`super::vcs_broker::VcsBrokerVault::clone_published_workspace`]).
 ///
-/// The clone slug is derived from the run id, so a retried attempt reuses its
-/// clone instead of provisioning a second one.
+/// The clone slug is derived from the run id. Existing clones are refused
+/// because this path has no durable lineage receipt with which to attest their
+/// identity after a process restart; cleanup/reconciliation must happen before
+/// the attempt is retried.
 ///
 /// The vault is opened with the publication root's own owner. If that directory
 /// is not broker-private, `open` refuses — a vendor run then fails closed
@@ -1662,11 +1710,6 @@ pub(super) fn clone_workspace_for_vendor_run(
 ) -> Result<PathBuf, String> {
     use std::os::unix::fs::MetadataExt as _;
 
-    let parent_slug = workspace_root
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| "workspace root has no slug component".to_string())?
-        .to_string();
     let published_parent = workspace_root
         .parent()
         .ok_or_else(|| "workspace root has no publication parent".to_string())?;
@@ -1674,19 +1717,38 @@ pub(super) fn clone_workspace_for_vendor_run(
         .parent()
         .ok_or_else(|| "publication root has no vault root".to_string())?;
 
-    // 32 lowercase hex — the governed workspace-slug shape the broker enforces.
-    let clone_slug = format!("workspace-{}", run_id.simple());
-    let clone_root = published_parent.join(&clone_slug);
-    if clone_root.is_dir() {
-        // Retry or reconnect of the same attempt: reuse the existing clone
-        // rather than provisioning a second one for the same run.
-        return Ok(clone_root);
-    }
-
     let owner = std::fs::metadata(vault_root)
         .map_err(|error| format!("vault root is unreadable: {error}"))?;
     let vault = super::vcs_broker::VcsBrokerVault::open(vault_root, owner.uid(), owner.gid())?;
-    vault.clone_published_workspace(&parent_slug, &clone_slug, false)?;
+    let canonical_workspace = workspace_root
+        .canonicalize()
+        .map_err(|error| format!("vendor CLI parent workspace is unavailable: {error}"))?;
+    if canonical_workspace.parent() != Some(vault.published_root()) {
+        return Err("vendor CLI parent workspace is outside the broker publication root".into());
+    }
+
+    // 32 lowercase hex — the governed workspace-slug shape the broker enforces.
+    let clone_slug = format!("workspace-{}", run_id.simple());
+    let clone_root = vault.published_root().join(&clone_slug);
+    match std::fs::symlink_metadata(&clone_root) {
+        Ok(_) => {
+            // A slug plus owner/mode checks cannot prove the clone's broker
+            // lineage or content digest. Fail closed instead of binding
+            // governed writes to an unattested pre-existing tree.
+            return Err(
+                "existing vendor CLI clone cannot be attested; operator cleanup is required"
+                    .into(),
+            );
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("vendor CLI clone target cannot be inspected: {error}")),
+    }
+
+    let canonical_parent_slug = canonical_workspace
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "workspace root has no valid slug component".to_string())?;
+    vault.clone_published_workspace(canonical_parent_slug, &clone_slug, false)?;
     Ok(clone_root)
 }
 
@@ -1778,8 +1840,10 @@ pub(crate) async fn run_execute_worker_coding_in_branch_workspace(
 /// Shares every governed step with [`run_execute_worker_coding`] — admission,
 /// one-time run authority, the typed frame protocol, ToolRegistry re-entry,
 /// redacted receipts, settlement. It differs only in what the plan calls the
-/// vendor tier: a weaker containment profile, a copy-on-write clone the CLI may
-/// write to, and one governed provider credential.
+/// vendor tier: a weaker containment profile with a read-only copy-on-write
+/// clone the CLI may only read (mutations go through the out-of-process
+/// executor into a separate writable scratch tree), and one governed provider
+/// credential.
 ///
 /// Refuses (never degrades) when the provider is unknown, the company has no
 /// connected credential for it, or the vendor binary is not configured.
@@ -2013,8 +2077,7 @@ async fn run_execute_worker_vendor_cli_with_workspace(
 
     // The CLI's only tool source is the Company OS executor's MCP server, which
     // it spawns itself — so the sandbox must permit that runner to exec and its
-    // source tree to be read, and the control token must be injected by name
-    // (it is credential-shaped, so the generic env allowlist refuses it).
+    // source tree to be read. The host control token stays outside this lane.
     let executor = match super::vendor_cli_lane::resolve_executor_mcp() {
         Ok(executor) => executor,
         Err(error) => {
@@ -2056,7 +2119,13 @@ async fn run_execute_worker_vendor_cli_with_workspace(
     // attempt to reuse an unverified HOME/config/auth tree.
     let scratch_root =
         std::env::temp_dir().join(format!("hsm-vendor-scratch-{}", Uuid::new_v4().simple()));
-    if let Err(error) = std::fs::create_dir(&scratch_root) {
+    let mut scratch_builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        scratch_builder.mode(0o700);
+    }
+    if let Err(error) = scratch_builder.create(&scratch_root) {
         return error_run(
             format!("{label}: scratch creation failed: {error}\n"),
             "Vendor CLI could not prepare a scratch directory.",
@@ -2064,6 +2133,15 @@ async fn run_execute_worker_vendor_cli_with_workspace(
     }
 
     let mut scratch_cleanup = VendorScratchCleanup::new(scratch_root.clone());
+    let executor_run_token = match executor.register_run(company_id, run_id, &clone_root).await {
+        Ok(token) => token,
+        Err(error) => {
+            return error_run(
+                format!("{label}: executor run scope refused: {error}\n"),
+                "Vendor CLI executor scope could not be registered.",
+            );
+        }
+    };
     let mut outcome = run_execute_worker_coding_in_workspace(
         pool,
         task_id,
@@ -2082,11 +2160,22 @@ async fn run_execute_worker_vendor_cli_with_workspace(
             scratch_root,
             [exec_paths, vec![executor.command.clone()]].concat(),
             vec![executor.script_root.clone()],
-            [injected_credentials, executor.injected_env()].concat(),
+            [
+                injected_credentials,
+                executor.injected_env(&executor_run_token),
+            ]
+            .concat(),
             codex_auth_file,
         ),
     )
     .await;
+    if let Err(error) = executor.revoke_run(&executor_run_token).await {
+        outcome.run_status = "error".to_string();
+        outcome.log_append.push_str(&format!(
+            "{label}: executor run capability revocation failed: {error}\n"
+        ));
+        outcome.agent_reply = Some("Vendor CLI executor capability revocation failed.".to_string());
+    }
     if let Err(error) = scratch_cleanup.cleanup() {
         outcome.run_status = "error".to_string();
         outcome.log_append.push_str(&format!(
@@ -2168,9 +2257,15 @@ struct CodingWorkerTurnExecutor {
 impl TurnExecutor for CodingWorkerTurnExecutor {
     fn cancellation_drain_timeout(&self) -> std::time::Duration {
         // The worker owns a native process group. Cancellation must allow the
-        // executor to terminate descendants, reap the direct child, and
-        // publish cleanup evidence before its future is dropped.
-        std::time::Duration::from_secs(10)
+        // executor to terminate descendants (up to
+        // PROCESS_GROUP_TERMINATE_RETRY_SECS for the Darwin EPERM retry),
+        // reap the direct child (DIRECT_CHILD_REAP_TIMEOUT_SECS, then
+        // DIRECT_CHILD_FORCE_KILL_REAP_SECS after a forced kill), drain the
+        // buffered stderr tail (STDERR_DRAIN_TIMEOUT_SECS), and still have
+        // bounded local bookkeeping before its future is dropped. Database
+        // persistence is not covered by this budget; see
+        // CODING_WORKER_CANCELLATION_DRAIN_HEADROOM_SECS.
+        std::time::Duration::from_secs(CODING_WORKER_CANCELLATION_DRAIN_SECS)
     }
 
     async fn execute(
@@ -2374,7 +2469,7 @@ where
     #[cfg(feature = "asupersync-runtime")]
     let (terminal, asupersync_report) = if use_asupersync_runtime {
         use super::region_runtime::{
-            AsupersyncRegionRuntime, RegionOutcome, RegionRuntime, persist_region_replay,
+            persist_region_replay, AsupersyncRegionRuntime, RegionOutcome, RegionRuntime,
         };
 
         let execution_deadline = std::time::Duration::from_millis(resolve_ttl_ms(
@@ -2768,9 +2863,10 @@ async fn execute_coding_worker_in_workspace(
     //   1. secrets injected by exact name — the governed provider credential
     //      (from the company vault, never ambient) and the executor control
     //      token the CLI's MCP tool source needs;
-    //   2. a disposable HOME inside the writable clone, because a vendor CLI
-    //      writes its own config/cache and the real home is denied by the
-    //      profile. Per-run and thrown away with the clone.
+    //   2. a disposable HOME inside the writable scratch tree, because a
+    //      vendor CLI writes its own config/cache and the real home is denied
+    //      by the profile. Per-run and thrown away with the scratch tree —
+    //      the clone itself is read-only, so HOME cannot live there.
     if let Some(vendor) = lane.vendor.as_ref() {
         for (name, value) in &vendor.injected_env {
             worker_command.env(name, value);
@@ -2873,7 +2969,7 @@ async fn execute_coding_worker_in_workspace(
     let mut stdin = child.stdin.take().expect("piped stdin");
     let stdout = child.stdout.take().expect("piped stdout");
     let mut stderr = child.stderr.take().expect("piped stderr");
-    let stderr_tail = tokio::spawn(async move {
+    let mut stderr_tail = tokio::spawn(async move {
         let mut buf = Vec::new();
         let mut chunk = [0_u8; 1024];
         while let Ok(n) = stderr.read(&mut chunk).await {
@@ -3064,10 +3160,6 @@ async fn execute_coding_worker_in_workspace(
                     None
                 }
                 Some(input) = steer_rx.recv() => {
-                    if input.text() == super::run_steer::INTERNAL_CANCEL_QUEUED_SENTINEL {
-                        while steer_rx.try_recv().is_ok() {}
-                        continue;
-                    }
                     let frame = session.emit_steer(input.text().to_owned());
                     match serde_json::to_string(&frame) {
                         Ok(encoded) => {
@@ -3317,7 +3409,12 @@ async fn execute_coding_worker_in_workspace(
             }
         };
     if !direct_reaped {
-        match tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(DIRECT_CHILD_REAP_TIMEOUT_SECS),
+            child.wait(),
+        )
+        .await
+        {
             Ok(Ok(_)) => direct_reaped = true,
             Ok(Err(error)) => {
                 stream_failure = Some(format!(
@@ -3328,14 +3425,50 @@ async fn execute_coding_worker_in_workspace(
                 stream_failure =
                     Some("coding_worker: direct child did not reap after termination".into());
                 let _ = child.start_kill();
-                if child.wait().await.is_ok() {
-                    direct_reaped = true;
+                // Bounded fallback reap: a live, wedged descendant must never
+                // let this block cancellation indefinitely.
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(DIRECT_CHILD_FORCE_KILL_REAP_SECS),
+                    child.wait(),
+                )
+                .await
+                {
+                    Ok(Ok(_)) => direct_reaped = true,
+                    Ok(Err(_)) | Err(_) => {}
                 }
             }
         }
     }
     process_cleanup_confirmed.store(process_group_terminated && direct_reaped, Ordering::SeqCst);
-    let stderr_text = stderr_tail.await.unwrap_or_default();
+    // Bounded drain: a descendant that detached from the process group could
+    // otherwise hold its end of the stderr pipe open and block this forever,
+    // past the cancellation-drain deadline. This tail is best-effort operator
+    // diagnostics, so a timed-out or failed join degrades to an empty tail
+    // rather than failing the run.
+    let stderr_text = match tokio::time::timeout(
+        std::time::Duration::from_secs(STDERR_DRAIN_TIMEOUT_SECS),
+        &mut stderr_tail,
+    )
+    .await
+    {
+        Ok(Ok(text)) => text,
+        Ok(Err(error)) => {
+            tracing::warn!(
+                target: "hsm_worker_receipts",
+                %error,
+                "coding_worker: stderr tail task failed"
+            );
+            String::new()
+        }
+        Err(_) => {
+            stderr_tail.abort();
+            tracing::warn!(
+                target: "hsm_worker_receipts",
+                "coding_worker: stderr tail did not drain before the bound; abandoning it"
+            );
+            String::new()
+        }
+    };
 
     let (vendor_mcp_executed, vendor_mcp_successful) =
         if let Some(evidence_path) = vendor_mcp_evidence_path.as_ref() {
@@ -3990,24 +4123,22 @@ int main(void) {
     #[test]
     fn only_the_attended_tier_disclaims_tool_call_governance() {
         assert!(Containment::CodingWorker.governs_tool_calls());
-        assert!(
-            !Containment::AttendedPty {
-                clone_root: std::path::Path::new("/tmp"),
-                scratch_root: std::path::Path::new("/tmp"),
-                exec_paths: &[],
-                read_paths: &[],
-                tty_slave: std::path::Path::new("/dev/null"),
-            }
-            .governs_tool_calls()
-        );
+        assert!(!Containment::AttendedPty {
+            clone_root: std::path::Path::new("/tmp"),
+            scratch_root: std::path::Path::new("/tmp"),
+            exec_paths: &[],
+            read_paths: &[],
+            tty_slave: std::path::Path::new("/dev/null"),
+        }
+        .governs_tool_calls());
     }
 
     /// The immutable host-model binding every hardened lane must carry.
     ///
-    /// `run_hardened_worker` reconstructs and validates this snapshot before it
-    /// resolves or spawns the child, so a lane built with the bare
-    /// `LaneConfig::hardened()` is refused with "host model binding is missing"
-    /// before any worker behaviour under test can run.
+    /// `execute_coding_worker_in_workspace` reconstructs and validates this
+    /// snapshot before it resolves or spawns the child, so a lane built with
+    /// the bare `LaneConfig::hardened()` is refused with "host model binding
+    /// is missing" before any worker behaviour under test can run.
     fn test_host_model_binding() -> Value {
         json!({
             "schema": super::super::host_model_binding::HOST_MODEL_BINDING_SCHEMA_V1,
@@ -4052,15 +4183,13 @@ int main(void) {
             "sha256:worker-observation",
         )
         .expect("valid host binding");
-        assert!(
-            validate_provider_model_observation(
-                &binding,
-                &WorkerFrame::ModelObserved {
-                    model: "claude-opus-5".into(),
-                }
-            )
-            .is_ok()
-        );
+        assert!(validate_provider_model_observation(
+            &binding,
+            &WorkerFrame::ModelObserved {
+                model: "claude-opus-5".into(),
+            }
+        )
+        .is_ok());
         let error = validate_provider_model_observation(
             &binding,
             &WorkerFrame::ModelObserved {
@@ -4563,12 +4692,10 @@ int main(void) {
                 .await
                 .is_err()
         );
-        assert!(
-            event_failed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_none()
-        );
+        assert!(event_failed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_none());
     }
 
     #[tokio::test]
@@ -4651,12 +4778,10 @@ int main(void) {
 
         let invalid = [0xff, b'\n'];
         let mut reader = BufReader::new(&invalid[..]);
-        assert!(
-            read_bounded_line(&mut reader, 4)
-                .await
-                .unwrap_err()
-                .contains("UTF-8")
-        );
+        assert!(read_bounded_line(&mut reader, 4)
+            .await
+            .unwrap_err()
+            .contains("UTF-8"));
     }
 
     #[cfg(target_os = "macos")]

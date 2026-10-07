@@ -6,8 +6,8 @@
 //! never treats a model-authored rationale as promotion evidence.
 
 use hsm_api_contract::{
-    PlanStepEvidenceV1, ReplayEvidenceMaterial, ReplayVerificationLimits, ReplayVerificationV1,
-    canonical_input_digest,
+    canonical_input_digest, PlanStepEvidenceV1, ReplayEvidenceMaterial, ReplayVerificationLimits,
+    ReplayVerificationV1,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

@@ -48,6 +48,13 @@ STACK_COMMAND="${HSM_AGENTCHAT_STACK_COMMAND:-$ROOT/scripts/company-os-up.sh}"
 STAY_RESIDENT="${HSM_AGENTCHAT_STAY_RESIDENT:-}"
 RESIDENT_POLL_SECS="${HSM_AGENTCHAT_RESIDENT_POLL_SECS:-2}"
 RESIDENT_FAILURE_THRESHOLD="${HSM_AGENTCHAT_RESIDENT_FAILURE_THRESHOLD:-3}"
+# The launcher owns the stack it starts: the supervisor runs in its own process
+# group (pid == pgid), recorded here so a later `company-os down` or a second
+# `company-os` finds it. The stack writes its startup phase to the phase file.
+LAUNCH_STATE_DIR="${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}"
+STACK_PID_FILE="${LAUNCH_STATE_DIR}/company-os-${HSM_CONSOLE_PORT}.stack.pid"
+LAUNCH_PHASE_FILE="${LAUNCH_STATE_DIR}/company-os-${HSM_CONSOLE_PORT}.launch-phase"
+LAUNCHER_LOCK_OWNER_FILE="${HSM_COMPANY_OS_LAUNCHER_LOCK_DIR_OVERRIDE:-${LAUNCH_STATE_DIR}/company-os-${HSM_CONSOLE_PORT}.launcher.lock}/owner.pid"
 
 # Finder-launched desktop builds must never compile the monolithic workspace or
 # advance shared migrations as part of opening the window.  New desktop builds
@@ -67,12 +74,14 @@ if [[ "${HSM_COMPANY_OS_DESKTOP_MANAGED_RUNTIME:-0}" == "1" \
   unset managed_runtime_target
 fi
 
-# Source startup builds hsm_console before either health endpoint can answer.
-# A cold Cargo build can take several minutes, while a managed binary normally
-# starts within the shorter listener deadline.
+# Budget for services to answer once the stack reports it has started them.
+# company-os-up.sh reports `preparing` through the cargo build and npm installs,
+# which are bounded by the stack itself (it exits on failure), not by this
+# clock. A managed binary normally starts within the shorter deadline; stacks
+# that report no phase are timed from launch.
 if [[ "$STACK_COMMAND" == "$ROOT/scripts/company-os-up.sh" \
   && "${HSM_COMPANY_OS_SKIP_BUILD:-0}" != "1" ]]; then
-  DEFAULT_WAIT_SECS=600
+  DEFAULT_WAIT_SECS=120
 else
   DEFAULT_WAIT_SECS=30
 fi
@@ -236,6 +245,70 @@ stop_repo_listeners() {
   done
 }
 
+# Print the pid recorded in $1 when that process is alive and still running a
+# command containing $2 (a reused pid must not be mistaken for the stack).
+live_recorded_pid() {
+  local file="$1"
+  local marker="$2"
+  local pid
+  [[ -f "$file" && ! -L "$file" ]] || return 1
+  IFS= read -r pid <"$file" || return 1
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  [[ "$(pid_command "$pid")" == *"$marker"* ]] || return 1
+  printf '%s\n' "$pid"
+}
+
+owned_stack_pid() {
+  live_recorded_pid "$STACK_PID_FILE" "$(basename "$STACK_COMMAND")"
+}
+
+# The supervisor tree to stop: the stack a launcher started, otherwise a
+# company-os-up.sh started directly (its singleton lock names the owner).
+supervisor_pid() {
+  owned_stack_pid || live_recorded_pid "$LAUNCHER_LOCK_OWNER_FILE" "company-os-up.sh"
+}
+
+launch_phase() {
+  local phase=""
+  if [[ -f "$LAUNCH_PHASE_FILE" ]]; then
+    IFS= read -r phase <"$LAUNCH_PHASE_FILE" || true
+  fi
+  printf '%s\n' "$phase"
+}
+
+# Stop the supervisor and its whole process group. Stopping only the port
+# listeners is not enough: the supervisor's restart loop brings them back.
+stop_supervisor() {
+  local pid pgid own_pgid
+  pid="$(supervisor_pid || true)"
+  [[ -n "$pid" ]] || return 0
+  pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
+  own_pgid="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]')"
+  if [[ ! "$pgid" =~ ^[1-9][0-9]*$ || "$pgid" == "$own_pgid" ]]; then
+    pgid=""
+  fi
+  echo "Stopping Company OS supervisor pid=${pid}${pgid:+ and its process group}"
+  if [[ -n "$pgid" ]]; then
+    kill -TERM -- "-$pgid" 2>/dev/null || true
+  else
+    kill -TERM "$pid" 2>/dev/null || true
+  fi
+  for _ in $(seq 1 60); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.25
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    echo "Force stopping Company OS supervisor pid=${pid}"
+    if [[ -n "$pgid" ]]; then
+      kill -KILL -- "-$pgid" 2>/dev/null || true
+    else
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$STACK_PID_FILE" "$LAUNCH_PHASE_FILE"
+}
+
 maybe_start_homebrew_postgres() {
   local db_url
   [[ "${HSM_AGENTCHAT_START_POSTGRES:-1}" == "1" ]] || return 0
@@ -289,13 +362,19 @@ if [[ "$MODE" == "status" ]]; then
 fi
 
 if [[ "$MODE" == "stop" ]]; then
-  stop_repo_listeners >>"$STACK_LOG" 2>&1 || fail 'local services could not be stopped safely'
+  { stop_supervisor && stop_repo_listeners; } >>"$STACK_LOG" 2>&1 \
+    || fail 'local services could not be stopped safely'
   printf 'company-os: stopped\n'
   exit 0
 fi
 
+if [[ ! "$WAIT_SECS" =~ ^[1-9][0-9]*$ ]]; then
+  fail 'HSM_AGENTCHAT_WAIT_SECS must be a positive integer'
+fi
+
 if [[ "$FORCE_RESTART" == "1" ]]; then
-  stop_repo_listeners >>"$STACK_LOG" 2>&1 || fail 'local services could not be restarted safely'
+  { stop_supervisor && stop_repo_listeners; } >>"$STACK_LOG" 2>&1 \
+    || fail 'local services could not be restarted safely'
 fi
 
 if stack_healthy; then
@@ -318,39 +397,90 @@ if stack_healthy; then
   echo "Reused Company OS stack became unhealthy; taking ownership with the managed runtime."
 fi
 
-if [[ -n "$(listener_pids "$HSM_COMPANY_CONSOLE_PORT")$(listener_pids "$HSM_CONSOLE_PORT")" ]]; then
-  stop_repo_listeners >>"$STACK_LOG" 2>&1 || fail 'a stale local service could not be recovered'
-fi
+OWN_STACK=0
+STACK_DETACHED=0
+STACK_PID="$(owned_stack_pid || true)"
 
-maybe_start_homebrew_postgres >>"$STACK_LOG" 2>&1 || fail 'the local database could not be started'
-
-bash "$STACK_COMMAND" >"$STACK_LOG" 2>&1 &
-STACK_PID=$!
-
+# Until the workspace is ready, a stack this launcher started is its to stop:
+# an interrupt, a hangup, a timeout, or a failure must not orphan it.
 cleanup() {
-  if [[ -n "${STACK_PID:-}" ]] && kill -0 "$STACK_PID" 2>/dev/null; then
-    kill "$STACK_PID" 2>/dev/null || true
+  if [[ "$OWN_STACK" == "1" && "$STACK_DETACHED" != "1" ]] && kill -0 "$STACK_PID" 2>/dev/null; then
+    # The shell reports the killed job on stderr; keep that in the log.
+    exec 2>>"$STACK_LOG"
+    kill -TERM -- "-$STACK_PID" 2>/dev/null || kill -TERM "$STACK_PID" 2>/dev/null || true
     wait "$STACK_PID" 2>/dev/null || true
+    rm -f "$STACK_PID_FILE" "$LAUNCH_PHASE_FILE"
   fi
 }
-trap cleanup INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-for _ in $(seq 1 "$WAIT_SECS"); do
+if [[ -n "$STACK_PID" ]]; then
+  # Another `company-os` is still starting this stack (for example a first-run
+  # build). Wait for it rather than racing its singleton lock or truncating
+  # the log it is writing.
+  echo "company-os: waiting for the local workspace that is already starting (log: ${STACK_LOG})" >&2
+else
+  if [[ -n "$(listener_pids "$HSM_COMPANY_CONSOLE_PORT")$(listener_pids "$HSM_CONSOLE_PORT")" ]]; then
+    stop_repo_listeners >>"$STACK_LOG" 2>&1 || fail 'a stale local service could not be recovered'
+  fi
+
+  maybe_start_homebrew_postgres >>"$STACK_LOG" 2>&1 || fail 'the local database could not be started'
+
+  (umask 077; mkdir -p "$LAUNCH_STATE_DIR") || fail "could not create ${LAUNCH_STATE_DIR}"
+  rm -f "$LAUNCH_PHASE_FILE"
+  # Job control gives the supervisor its own process group (pid == pgid), so
+  # stopping it reaches cargo, hsm_console, Next and every sidecar it started.
+  set -m
+  HSM_COMPANY_OS_LAUNCH_PHASE_FILE="$LAUNCH_PHASE_FILE" \
+    bash "$STACK_COMMAND" </dev/null >"$STACK_LOG" 2>&1 &
+  STACK_PID=$!
+  set +m
+  OWN_STACK=1
+  (umask 077; printf '%s\n' "$STACK_PID" >"$STACK_PID_FILE") \
+    || fail "could not record the local services in ${STACK_PID_FILE}"
+fi
+
+services_since=""
+building_notice=0
+while :; do
   if stack_healthy; then
     print_ready
     open_workspace
     run_smoke_if_requested
-    if [[ "$STAY_RESIDENT" == "1" ]]; then
+    if [[ "$STAY_RESIDENT" != "1" ]]; then
+      # Daemonized: the stack outlives this command; `company-os down` stops it.
+      STACK_DETACHED=1
+      exit 0
+    fi
+    if [[ "$OWN_STACK" == "1" ]]; then
       wait "$STACK_PID"
       exit $?
     fi
+    while kill -0 "$STACK_PID" 2>/dev/null; do
+      sleep "$RESIDENT_POLL_SECS"
+    done
     exit 0
   fi
   if ! kill -0 "$STACK_PID" 2>/dev/null; then
-    wait "$STACK_PID" 2>/dev/null || true
+    if [[ "$OWN_STACK" == "1" ]]; then
+      wait "$STACK_PID" 2>/dev/null || true
+    fi
     fail 'local services exited before the workspace became ready'
+  fi
+  if [[ "$(launch_phase)" == "preparing" ]]; then
+    if [[ "$building_notice" == "0" ]]; then
+      echo "company-os: preparing local services; the first run builds the runtime and can take several minutes (log: ${STACK_LOG})" >&2
+      building_notice=1
+    fi
+  else
+    # Stacks that report no phase are timed from launch.
+    [[ -n "$services_since" ]] || services_since=$SECONDS
+    if (( SECONDS - services_since >= WAIT_SECS )); then
+      fail "the workspace did not answer within ${WAIT_SECS}s of starting its services"
+    fi
   fi
   sleep 1
 done
-
-fail "the workspace did not become ready within ${WAIT_SECS}s"

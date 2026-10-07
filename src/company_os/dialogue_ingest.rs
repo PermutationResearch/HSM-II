@@ -1,8 +1,8 @@
 //! Recoverable ingestion of already-scrubbed AgentChat turns.
 use super::dialogue_store::DialogueStore;
-use hsm_core::CompanyId;
 use hsm_core::dialogue_event::{DialogueEvent, DialogueEventPayload, ProviderRef, ThreadId};
-use serde_json::{Value, json};
+use hsm_core::CompanyId;
+use serde_json::{json, Value};
 use uuid::Uuid;
 pub const AGENT_CHAT_TURN_KIND: &str = "agent_chat_turn";
 

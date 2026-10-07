@@ -35,11 +35,9 @@ fn native_trace_publication_uses_the_authoritative_post_settlement_status() {
     let trace_flush = &source[start..end];
     assert!(trace_flush.contains("projected_run_status == \"settlement_pending\""));
     assert!(trace_flush.contains("projected_run_status == \"success\""));
-    assert!(
-        !trace_flush
-            .lines()
-            .any(|line| line.trim_start().starts_with("let outcome = if run_status"))
-    );
+    assert!(!trace_flush
+        .lines()
+        .any(|line| line.trim_start().starts_with("let outcome = if run_status")));
     let migration = include_str!(
         "../../../../migrations/20260726020000__linked_task_terminal_settlement_guard.sql"
     );
@@ -109,7 +107,7 @@ async fn settlement_pending_snapshot_rejects_generic_telemetry_mutation(pool: Pg
     .unwrap_err();
     assert_eq!(missing_identity.0, StatusCode::CONFLICT);
     assert_eq!(
-        missing_identity.1.0["code"],
+        missing_identity.1 .0["code"],
         "task_run_telemetry_identity_required"
     );
 
@@ -130,7 +128,7 @@ async fn settlement_pending_snapshot_rejects_generic_telemetry_mutation(pool: Pg
     .unwrap_err();
     assert_eq!(exact_identity.0, StatusCode::CONFLICT);
     assert_eq!(
-        exact_identity.1.0["code"],
+        exact_identity.1 .0["code"],
         "task_run_telemetry_settlement_pending"
     );
 
@@ -220,7 +218,10 @@ async fn settlement_wins_over_concurrent_generic_telemetry(pool: PgPool) {
 
     let refused = telemetry.await.unwrap().unwrap_err();
     assert_eq!(refused.0, StatusCode::CONFLICT);
-    assert_eq!(refused.1.0["code"], "task_run_telemetry_settlement_pending");
+    assert_eq!(
+        refused.1 .0["code"],
+        "task_run_telemetry_settlement_pending"
+    );
     let snapshot: (String, i32, String) = sqlx::query_as(
         "SELECT run_status,tool_calls,log_tail FROM task_run_snapshots WHERE task_id=$1",
     )

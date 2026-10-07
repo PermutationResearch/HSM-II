@@ -9,13 +9,13 @@
 //! allowed to infer identity from a branch label or workspace name.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -820,13 +820,18 @@ fn require_actor(actor: &str) -> Result<&str, String> {
     }
 }
 
+// `branch_task_id` is deliberately not a parameter here: on the retry path
+// (the only caller, below) it is read from `intent` itself, since the task is
+// created once and then only ever loaded back from this same row. There is no
+// independently computed value to check it against, unlike every other field
+// here, which the caller recomputes fresh from the current fork/branch
+// context before comparing it to what was persisted.
 fn validate_intent(
     intent: &IntentRow,
     fork_id: Uuid,
     branch_id: Uuid,
     parent_run_id: Uuid,
     parent_task_id: Uuid,
-    branch_task_id: Uuid,
     fork_point_sequence: i64,
     parent_event_count: i64,
     parent_history_digest: &str,
@@ -835,7 +840,6 @@ fn validate_intent(
         || intent.branch_id != branch_id
         || intent.parent_run_id != parent_run_id
         || intent.parent_task_id != parent_task_id
-        || intent.branch_task_id != branch_task_id
         || intent.fork_point_sequence != fork_point_sequence
         || intent.parent_event_count != parent_event_count
         || intent.parent_history_digest != parent_history_digest
@@ -984,7 +988,6 @@ pub async fn prepare_branch_execution(
                 branch_id,
                 parent_run_id,
                 parent_task_id,
-                existing.branch_task_id,
                 fork_point_sequence,
                 parent_event_count,
                 &parent_history_digest,
@@ -1710,8 +1713,8 @@ pub(crate) async fn bind_branch_execution_intent_tx(
 mod tests {
     use super::*;
     use crate::company_os::run_fork::{
-        ForkBranchSpec, bind_branch_run, fork_run, fork_run_with_successor_preparation_key,
-        valid_successor_preparation_key,
+        bind_branch_run, fork_run, fork_run_with_successor_preparation_key,
+        valid_successor_preparation_key, ForkBranchSpec,
     };
 
     async fn company(pool: &PgPool, slug: &str) -> Uuid {
@@ -2427,30 +2430,26 @@ mod tests {
         .await
         .expect("dispatching state");
         assert_eq!(state, "dispatching");
-        assert!(
-            fail_branch_execution_dispatch(
-                &pool,
-                company_id,
-                branch.branch_id,
-                generation,
-                "worker_generation_mismatch",
-                "runtime",
-            )
-            .await
-            .expect("record failure")
-        );
-        assert!(
-            !fail_branch_execution_dispatch(
-                &pool,
-                company_id,
-                branch.branch_id,
-                generation,
-                "worker_generation_mismatch",
-                "runtime",
-            )
-            .await
-            .expect("failure retry")
-        );
+        assert!(fail_branch_execution_dispatch(
+            &pool,
+            company_id,
+            branch.branch_id,
+            generation,
+            "worker_generation_mismatch",
+            "runtime",
+        )
+        .await
+        .expect("record failure"));
+        assert!(!fail_branch_execution_dispatch(
+            &pool,
+            company_id,
+            branch.branch_id,
+            generation,
+            "worker_generation_mismatch",
+            "runtime",
+        )
+        .await
+        .expect("failure retry"));
     }
 
     #[sqlx::test(migrations = "./migrations")]

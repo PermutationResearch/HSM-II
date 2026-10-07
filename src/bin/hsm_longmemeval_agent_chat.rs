@@ -282,8 +282,22 @@ fn extract_temporal_facts(sessions: &[(String, Vec<HistoryTurn>)]) -> Vec<Tempor
     for (session_idx, (date, session)) in sessions.iter().enumerate() {
         for (turn_idx, turn) in session.iter().enumerate() {
             let lower = turn.content.to_lowercase();
-            let temporal_hit = temporal_markers().iter().any(|m| lower.contains(m))
-                || digit_re.is_match(&turn.content);
+            // Word-boundary check: plain substring matching false-positived on
+            // "summary" (contains "mar"), "maybe" (contains "may"), "today"
+            // (contains "day"), etc., making the filter close to a no-op.
+            // Match whole tokens instead; "mid-" stays a substring check
+            // since it is an intentional hyphenated-word prefix marker.
+            let words: std::collections::HashSet<&str> = lower
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .collect();
+            let temporal_hit = temporal_markers().iter().copied().any(|m| {
+                if m.ends_with('-') {
+                    lower.contains(m)
+                } else {
+                    words.contains(m)
+                }
+            }) || digit_re.is_match(&turn.content);
             if !temporal_hit {
                 continue;
             }
@@ -364,6 +378,18 @@ fn build_verifier_prompt(question: &str, hypothesis: &str, temporal_facts: &str)
         "You are a strict verifier.\nQuestion: {}\nCandidate answer: {}\nTemporal fact sheet:\n{}\n\nRespond with exactly one token:\n- SUPPORTED (candidate is directly supported by explicit temporal facts)\n- UNSUPPORTED (missing/conflicting support)\nNo other text.",
         question, hypothesis, temporal_facts
     )
+}
+
+/// True if the verifier's reply is the SUPPORTED verdict (`build_verifier_prompt` asks for
+/// exactly one token: SUPPORTED or UNSUPPORTED). Matches the token itself rather than
+/// checking `.contains("SUPPORTED")`, since "UNSUPPORTED" contains "SUPPORTED" as a substring
+/// and would otherwise be misread as a SUPPORTED verdict. Same pattern as the sibling verifier
+/// in `hsm_longmemeval.rs::verify_answer`.
+fn verifier_says_supported(reply: &str) -> bool {
+    reply
+        .to_ascii_uppercase()
+        .trim_start()
+        .starts_with("SUPPORTED")
 }
 
 /// Same shape as `hsm_longmemeval` `render_sessions_for_cot` — full haystack for CoT timeline extraction.
@@ -517,6 +543,25 @@ async fn agent_chat_call(
         .context("parse agent-chat response")
 }
 
+/// True if `e` (or any cause in its chain) looks like a transient failure worth retrying.
+///
+/// `agent_chat_call` wraps HTTP-status and body-read failures in
+/// `.context("parse agent-chat response")`, and reqwest's own `send()` errors keep their real
+/// cause (e.g. "operation timed out") in their `source()` rather than their top-level Display.
+/// `anyhow::Error::to_string()` only shows the outermost message, so checking it alone never
+/// sees any of these substrings. Walk the full cause chain instead.
+fn is_retryable_error(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| {
+        let msg = cause.to_string();
+        msg.contains("operation timed out")
+            || msg.contains("timed out")
+            || msg.contains("500 Internal Server Error")
+            || msg.contains("502 Bad Gateway")
+            || msg.contains("503 Service Unavailable")
+            || msg.contains("504 Gateway Timeout")
+    })
+}
+
 struct AgentChatRetryParams<'a> {
     api_base: &'a str,
     company_id: Uuid,
@@ -545,12 +590,7 @@ async fn agent_chat_call_with_retry(
         match agent_chat_call(client, api_base, company_id, actor, thread_id, message).await {
             Ok(resp) => return Ok(resp),
             Err(e) => {
-                let retryable = e.to_string().contains("operation timed out")
-                    || e.to_string().contains("timed out")
-                    || e.to_string().contains("500 Internal Server Error")
-                    || e.to_string().contains("502 Bad Gateway")
-                    || e.to_string().contains("503 Service Unavailable")
-                    || e.to_string().contains("504 Gateway Timeout");
+                let retryable = is_retryable_error(&e);
                 if retryable && attempt < attempts {
                     eprintln!(
                         "agent-chat retryable error (attempt {attempt}/{attempts}): {e}; sleeping {}s",
@@ -602,7 +642,7 @@ async fn run_eval_hsm(entry: &LongMemEvalEntry) -> anyhow::Result<String> {
         "Current Date: {}\nQuestion: {}\nAnswer briefly and directly. If unsupported by prior sessions, say information is insufficient.",
         entry.question_date, entry.question
     );
-    let (response, _ctx, _pt, _ct, _err) = runner
+    let (response, _ctx, _pt, _ct, err) = runner
         .answer_query(
             &entry.question_id,
             "longmemeval",
@@ -612,6 +652,15 @@ async fn run_eval_hsm(entry: &LongMemEvalEntry) -> anyhow::Result<String> {
             true,
         )
         .await;
+    // A runner-level failure surfaces as `response` already containing an
+    // in-band "[ERROR: ...]" string (see EvalRuntime's failed_with_events),
+    // which was previously returned as Ok(..) and scored as a wrong answer.
+    // Propagate it as an Err instead so the caller's
+    // `.unwrap_or_else(|e| format!("[ERROR: eval-runner failed: {e}]"))`
+    // labels it consistently with a real execution failure.
+    if let Some(err) = err {
+        return Err(anyhow!(err));
+    }
     Ok(response)
 }
 
@@ -755,11 +804,7 @@ async fn main() -> anyhow::Result<()> {
                         .await
                         {
                             Ok(verifier_resp) => {
-                                if !verifier_resp
-                                    .reply
-                                    .to_ascii_uppercase()
-                                    .contains("SUPPORTED")
-                                {
+                                if !verifier_says_supported(&verifier_resp.reply) {
                                     cot_reply = "information is insufficient".to_string();
                                 }
                             }
@@ -862,11 +907,7 @@ async fn main() -> anyhow::Result<()> {
                 )
                 .await
                 .with_context(|| format!("verifier check for {}", entry.question_id))?;
-                if !verifier_resp
-                    .reply
-                    .to_ascii_uppercase()
-                    .contains("SUPPORTED")
-                {
+                if !verifier_says_supported(&verifier_resp.reply) {
                     hypothesis = "information is insufficient".to_string();
                 }
             }
@@ -1001,4 +1042,54 @@ async fn read_json_response_limited<T: DeserializeOwned>(
         anyhow::bail!("HTTP {status}: {snippet}");
     }
     Ok(serde_json::from_slice(&body)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verifier_says_supported_accepts_supported_verdict() {
+        assert!(verifier_says_supported("SUPPORTED"));
+        assert!(verifier_says_supported("supported"));
+        assert!(verifier_says_supported("  SUPPORTED\n"));
+    }
+
+    #[test]
+    fn verifier_says_supported_rejects_unsupported_verdict() {
+        // Regression: "UNSUPPORTED" contains "SUPPORTED" as a substring, so a naive
+        // `.contains("SUPPORTED")` check would wrongly treat this as a SUPPORTED verdict and
+        // never downgrade the hypothesis.
+        assert!(!verifier_says_supported("UNSUPPORTED"));
+        assert!(!verifier_says_supported("unsupported"));
+        assert!(!verifier_says_supported("  UNSUPPORTED\n"));
+    }
+
+    #[test]
+    fn is_retryable_error_detects_http_5xx_hidden_behind_context() {
+        // Regression: `agent_chat_call` wraps the "HTTP 503 ..." bail! in
+        // `.context("parse agent-chat response")`, so `e.to_string()` alone only shows "parse
+        // agent-chat response" and never the status text. The chain walk must still find it.
+        let inner = anyhow!("HTTP 503 Service Unavailable: upstream overloaded");
+        let wrapped = inner.context("parse agent-chat response");
+        assert_eq!(wrapped.to_string(), "parse agent-chat response");
+        assert!(is_retryable_error(&wrapped));
+    }
+
+    #[test]
+    fn is_retryable_error_detects_502_and_504() {
+        let bad_gateway = anyhow!("HTTP 502 Bad Gateway: ").context("parse agent-chat response");
+        assert!(is_retryable_error(&bad_gateway));
+
+        let gateway_timeout =
+            anyhow!("HTTP 504 Gateway Timeout: ").context("parse agent-chat response");
+        assert!(is_retryable_error(&gateway_timeout));
+    }
+
+    #[test]
+    fn is_retryable_error_rejects_non_retryable_error() {
+        let inner = anyhow!("HTTP 400 Bad Request: invalid payload");
+        let wrapped = inner.context("parse agent-chat response");
+        assert!(!is_retryable_error(&wrapped));
+    }
 }

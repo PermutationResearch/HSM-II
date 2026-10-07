@@ -1,24 +1,24 @@
 //! Typed Workflow Economics method for the existing Scenario Lab runner.
 
-use super::{Json, StatusCode, db_err};
+use super::{db_err, Json, StatusCode};
 use crate::company_os::workflow_economics::calculator::fixed_decimal::{FixedDecimal, Rounding};
 use crate::company_os::workflow_economics::calculator::{
-    CalculatorRefusal, CalculatorRequest, calculate,
+    calculate, CalculatorRefusal, CalculatorRequest,
 };
 use crate::company_os::workflow_economics::evidence::{
-    WorkflowEvidenceSnapshot, load_evidence_snapshot_by_id_tx,
+    load_evidence_snapshot_by_id_tx, WorkflowEvidenceSnapshot,
 };
 use crate::company_os::workflow_economics::sensitivity::{
-    FailurePolicy, SensitivityAxis, SensitivityRefusal, SensitivityReport, SensitivityRequest,
-    evaluate_sensitivity,
+    evaluate_sensitivity, FailurePolicy, SensitivityAxis, SensitivityRefusal, SensitivityReport,
+    SensitivityRequest,
 };
 use crate::company_os::workflow_economics::{
     CalculationReceipt, CompletenessGrade, Confidence, ContractRefusal, EconomicInput,
-    EvidenceValue, FORMULA_VERSION, Metric, ProvenanceClass, WorkflowEconomicsContract,
+    EvidenceValue, Metric, ProvenanceClass, WorkflowEconomicsContract, FORMULA_VERSION,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{Postgres, Transaction};
@@ -721,20 +721,20 @@ fn digest<T: Serialize>(value: &T) -> String {
 mod tests {
     use super::*;
     use crate::company_os::scenario_lab::{
-        ScenarioRequest, run_existing_scenario, run_new_scenario,
+        run_existing_scenario, run_new_scenario, ScenarioRequest,
     };
     use crate::company_os::workflow_economics::evidence::{
-        EvidenceSnapshotRequest, materialize_evidence_snapshot,
+        materialize_evidence_snapshot, EvidenceSnapshotRequest,
     };
     use crate::company_os::workflow_economics::{
-        CONTRACT_VERSION, CohortDefinition, Confidence, EconomicInput, EvidenceSource, Metric,
-        ObservationWindow, ProvenanceClass, Unit, UnknownReason, WorkflowIdentity,
+        CohortDefinition, Confidence, EconomicInput, EvidenceSource, Metric, ObservationWindow,
+        ProvenanceClass, Unit, UnknownReason, WorkflowIdentity, CONTRACT_VERSION,
     };
     use crate::console::ConsoleState;
     use axum::extract::{Path, State};
     use axum::http::HeaderMap;
     use chrono::TimeZone;
-    use sqlx::{PgPool, postgres::PgPoolOptions};
+    use sqlx::{postgres::PgPoolOptions, PgPool};
     use std::path::PathBuf;
 
     fn ts(day: u32) -> DateTime<Utc> {
@@ -1040,7 +1040,7 @@ mod tests {
         .await
         .expect("completed economics scenario")
         .1
-        .0;
+         .0;
         assert_eq!(first["run"]["status"], "completed");
         assert_eq!(first["run"]["method"], METHOD);
         assert_eq!(first["proof"]["authority"]["analytics_only"], true);
@@ -1187,7 +1187,7 @@ mod tests {
         .await
         .expect("missing evidence is a persisted outcome")
         .1
-        .0;
+         .0;
         assert_eq!(needs_input["run"]["status"], "needs_input");
         assert!(needs_input["run"]["workflow_economics"]["calculator_output"].is_null());
         assert_eq!(
@@ -1206,7 +1206,7 @@ mod tests {
         .await
         .expect("digest mismatch is a persisted refusal")
         .1
-        .0;
+         .0;
         assert_eq!(refused_digest["run"]["status"], "refused");
         assert_eq!(
             refused_digest["run"]["workflow_economics"]["refusals"][0]["code"],
@@ -1223,7 +1223,7 @@ mod tests {
         .await
         .expect("company mismatch is a persisted refusal")
         .1
-        .0;
+         .0;
         assert_eq!(refused_company["run"]["status"], "refused");
         assert_eq!(
             refused_company["run"]["workflow_economics"]["refusals"][0]["code"],
@@ -1239,7 +1239,7 @@ mod tests {
         .await
         .expect("second tenant has its own result")
         .1
-        .0;
+         .0;
         assert_eq!(completed_b["run"]["status"], "completed");
 
         let run_id = Uuid::parse_str(
@@ -1346,7 +1346,7 @@ mod tests {
             .await
             .expect("runtime role persists through the production economics path")
             .1
-            .0;
+             .0;
         assert_eq!(response["run"]["status"], "completed");
 
         let mut tenant_tx =
@@ -1391,7 +1391,7 @@ mod tests {
         .await
         .expect("a stolen snapshot citation is a persisted refusal")
         .1
-        .0;
+         .0;
         assert_eq!(refused_citation["run"]["status"], "refused");
         assert_eq!(
             refused_citation["run"]["workflow_economics"]["refusals"][0]["code"],
@@ -1418,7 +1418,7 @@ mod tests {
         .await
         .expect("future-dated evidence is a persisted refusal")
         .1
-        .0;
+         .0;
         assert_eq!(refused_future["run"]["status"], "refused");
         let refusal = &refused_future["run"]["workflow_economics"]["refusals"][0];
         assert_eq!(refusal["code"], "contract");
@@ -1440,7 +1440,7 @@ mod tests {
         .await
         .expect("the honest specification still calculates")
         .1
-        .0;
+         .0;
         assert_eq!(completed["run"]["status"], "completed");
     }
 }

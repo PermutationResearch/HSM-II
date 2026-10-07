@@ -12,7 +12,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
 #[cfg(any(target_os = "macos", test))]
-use super::super::fs_safety::{BrokerContentBudget, copy_broker_content_tree_with};
+use super::super::fs_safety::{copy_broker_content_tree_with, BrokerContentBudget};
 #[cfg(any(target_os = "macos", test))]
 use super::super::{direct_child_c_string, open_broker_directory};
 #[cfg(any(target_os = "macos", test))]

@@ -4,16 +4,16 @@
 //! complete snapshot to source and evidence, then derives an inbox projection.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, Postgres, Transaction, types::Json as SqlxJson};
+use sqlx::{types::Json as SqlxJson, FromRow, Postgres, Transaction};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 

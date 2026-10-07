@@ -7,14 +7,14 @@
 use std::collections::BTreeMap;
 
 use axum::{
-    Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::get,
+    Json, Router,
 };
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
@@ -338,13 +338,12 @@ fn derive_route_complexity_event(
 }
 
 fn derive_observation(row: &CalibrationRow, as_of: DateTime<Utc>) -> Observation {
-    let Some(run_id) = row.run_id else {
+    if row.run_id.is_none() {
         return Observation {
             event: None,
             censor_reason: Some("missing_run_id"),
         };
-    };
-    let _ = run_id;
+    }
     let Some(status_text) = row.run_status.as_deref() else {
         return Observation {
             event: None,

@@ -343,6 +343,7 @@ impl IntegratedPersonalAgent {
         {
             self.garden_hypergraph().await?;
             self.last_gardening = Instant::now();
+            self.core.save().await?;
         }
 
         self.core
@@ -546,22 +547,37 @@ impl IntegratedPersonalAgent {
         let args = msg.content.trim_start_matches("/federation").trim();
 
         if let Some(_fed_client) = &self.components.federation {
-            let content = if args.is_empty() || args == "status" {
-                "🌐 **Federation Status**\n\nFederation client is active.\nUse `/federation sync` to synchronize with peers.".to_string()
+            let (content, confidence) = if args.is_empty() || args == "status" {
+                (
+                    "🌐 **Federation Status**\n\nFederation client is active.\nUse `/federation sync` to synchronize with peers.".to_string(),
+                    0.9,
+                )
             } else if args == "sync" {
-                // Trigger sync
-                "🌐 **Federation Sync**\n\nKnowledge synchronization initiated.".to_string()
+                // `/federation sync` does not call any FederationClient method yet;
+                // report honestly instead of claiming a sync happened.
+                (
+                    "🌐 **Federation Sync**\n\nSync is not implemented yet; no data was exchanged with peers.".to_string(),
+                    0.0,
+                )
             } else if args.starts_with("query") {
-                "🌐 **Federation Query**\n\nQuerying peer nodes...".to_string()
+                // `/federation query` does not call any FederationClient method yet;
+                // report honestly instead of claiming peers were queried.
+                (
+                    "🌐 **Federation Query**\n\nDistributed query is not implemented yet; no peers were queried.".to_string(),
+                    0.0,
+                )
             } else {
-                "🌐 **Federation Commands**\n- `/federation status` - Show federation status\n- `/federation sync` - Sync with peers\n- `/federation query <topic>` - Query distributed knowledge".to_string()
+                (
+                    "🌐 **Federation Commands**\n- `/federation status` - Show federation status\n- `/federation sync` - Sync with peers\n- `/federation query <topic>` - Query distributed knowledge".to_string(),
+                    0.9,
+                )
             };
 
             Ok(crate::personal::AgentResponse {
                 content,
                 primary_agent: 0,
                 council_used: false,
-                confidence: 0.9,
+                confidence,
                 skills_used: vec!["federation".to_string()],
                 joulework_contributions: HashMap::new(),
                 processing_time_ms: 0,
@@ -689,6 +705,9 @@ impl IntegratedPersonalAgent {
 
         let input = input.trim();
         if let Some(paren_pos) = input.find('(') {
+            if !input.ends_with(')') {
+                anyhow::bail!("malformed prolog term (missing closing paren): {input}");
+            }
             let predicate = &input[..paren_pos];
             let args_str = &input[paren_pos + 1..input.len() - 1];
 

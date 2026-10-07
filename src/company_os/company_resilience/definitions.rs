@@ -13,7 +13,8 @@ const MAX_CONDITIONS: usize = 100;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AttractorDefinitionV1 {
-    schema: String,
+    #[serde(rename = "schema")]
+    _schema: String,
     definition_id: Uuid,
     name: String,
     regime_id: String,
@@ -355,11 +356,10 @@ pub(crate) fn validate_attractor_definition(value: &Value) -> Result<(), String>
     }
     let definition: AttractorDefinitionV1 = serde_json::from_value(value.clone())
         .map_err(|error| format!("invalid attractor_definition: {error}"))?;
-    if definition.schema != ATTRACTOR_SCHEMA_V1 {
-        return Err(format!(
-            "attractor_definition.schema must be {ATTRACTOR_SCHEMA_V1}"
-        ));
-    }
+    // `schema` is a plain String field on AttractorDefinitionV1 deserialized
+    // from the same JSON `schema` value already checked to equal
+    // ATTRACTOR_SCHEMA_V1 above (line 351 returns early otherwise), so it
+    // cannot differ here; a redundant re-check on it was removed.
     validate_attractor_identity(
         definition.definition_id,
         &definition.name,
@@ -481,11 +481,9 @@ mod tests {
             ],
             "stabilityCriteria":[{"id":"stable","description":"stable","evidenceSource":"c"}]
         });
-        assert!(
-            validate_attractor_definition(&duplicate)
-                .unwrap_err()
-                .contains("duplicate")
-        );
+        assert!(validate_attractor_definition(&duplicate)
+            .unwrap_err()
+            .contains("duplicate"));
 
         let unknown = json!({
             "schema":"company_minimum_viable_operating_set.v1",
@@ -494,11 +492,9 @@ mod tests {
             "capabilities":[{"id":"truthful_state","requiredStatus":"available","evidenceSource":"projection_drift"}],
             "recoveryObjectives":[{"capabilityId":"billing","objective":"restore billing","evidenceSource":"billing"}]
         });
-        assert!(
-            validate_minimum_operating_set(&unknown)
-                .unwrap_err()
-                .contains("unknown capability")
-        );
+        assert!(validate_minimum_operating_set(&unknown)
+            .unwrap_err()
+            .contains("unknown capability"));
     }
 
     #[test]
@@ -528,18 +524,14 @@ mod tests {
 
         let mut unknown_metric = measurable.clone();
         unknown_metric["desiredConditions"][0]["metric"] = json!("invented.metric");
-        assert!(
-            validate_attractor_definition(&unknown_metric)
-                .unwrap_err()
-                .contains("metric catalog")
-        );
+        assert!(validate_attractor_definition(&unknown_metric)
+            .unwrap_err()
+            .contains("metric catalog"));
 
         let mut impossible_window = measurable;
         impossible_window["measurementPolicy"]["minimumStableObservations"] = json!(100);
-        assert!(
-            validate_attractor_definition(&impossible_window)
-                .unwrap_err()
-                .contains("sampling capacity")
-        );
+        assert!(validate_attractor_definition(&impossible_window)
+            .unwrap_err()
+            .contains("sampling capacity"));
     }
 }

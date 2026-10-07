@@ -4,13 +4,10 @@ pub mod action;
 pub mod agent;
 pub mod analysis;
 pub mod architecture_blueprint;
-pub mod clean;
 pub mod columnar_engine;
 pub mod conductor;
 pub mod consensus;
 pub mod cypher_parser;
-#[cfg(feature = "legacy-roodb")]
-pub mod database;
 pub mod delegation;
 pub mod disk_backed_vector_index;
 #[cfg(feature = "ollama-provider")]
@@ -21,8 +18,6 @@ pub mod embedding_index;
 pub mod experiment;
 pub mod external_connectors;
 pub mod federation;
-#[cfg(all(feature = "legacy-roodb", feature = "ollama-provider"))]
-pub mod gepa;
 pub mod hyper_stigmergy;
 pub mod hypergraph;
 pub mod kuramoto;
@@ -31,7 +26,6 @@ pub mod memory;
 pub mod meta_graph;
 pub mod model_config;
 pub mod object_storage;
-pub mod optimizer;
 pub mod prolog_embedding_bridge;
 pub mod prolog_engine;
 pub mod property_graph;
@@ -45,7 +39,6 @@ pub mod skill_markdown;
 pub mod trace2skill;
 pub mod transaction_layer;
 pub mod worker_intent;
-pub mod world_controller;
 pub mod world_guardrails;
 
 // New modules
@@ -81,6 +74,9 @@ pub mod flags;
 
 /// Atomic filesystem writes for config and other small persisted state
 pub mod fs_atomic;
+
+/// UTF-8-safe byte-budget truncation (no panics inside multi-byte characters)
+pub mod text_boundary;
 
 /// In-memory embedding cache (DashMap-backed, SHA-256 key, random eviction).
 pub mod embed_cache;
@@ -219,7 +215,6 @@ pub use memory::{
     ToolContext, ToolRegistry, ToolResult, ToolSideEffect,
 };
 pub use meta_graph::MetaGraph;
-pub use optimizer::{Assignment, AssignmentMetrics, TaskAssignmentOptimizer, TaskRequirements};
 pub use prolog_embedding_bridge::{
     EmbeddedFact, EmbeddingAwareProlog, FactCategory, FactEmbeddingIndex, NeuralQueryResult,
     NeuralSymbolicBraid, PrologEmbeddingBridge,
@@ -279,7 +274,6 @@ pub use stigmergic_policy::{
 };
 pub use telemetry::{TelemetryCategory, TelemetryClient, TelemetryConfig, TelemetryConsent};
 pub use transaction_layer::{Transaction, TransactionManager};
-pub use world_controller::WorldController;
 
 // Re-export new modules
 pub use council::{
@@ -313,7 +307,7 @@ pub use dks::{
 };
 
 pub use cass::{
-    context::{ContextManager, ContextSnapshot, RelevanceScorer},
+    context::{ContextManager, ContextSnapshot},
     embedding::{EmbeddingEngine, SimilarityMetric, SkillEmbedding},
     semantic_graph::{EdgeType, SemanticGraph, SkillNode},
     RelatedSkill, SemanticSkillMatch, SkillChain, CASS,
@@ -362,23 +356,11 @@ pub use email::{
     Attachment, Email, EmailAction, EmailAgent, EmailConfig, EmailStats, OutgoingEmail,
 };
 
-#[cfg(feature = "legacy-roodb")]
-pub use database::{
-    CodeAgentMessageRow, CodeAgentSessionRow, CodeAgentToolCallRow, CouncilClaimRow,
-    DspyDemonstrationRow, DspyOptimizedConfigRow, DspyTraceRow, MessageRow, OuroborosGateAuditRow,
-    OuroborosMemoryEventRow, RecordCodeAgentToolCallParams, RewardLogRow, RooDb, RooDbConfig,
-    SkillEvidenceRow, SkillRow, VaultEmbeddingRow,
-};
-
 #[allow(deprecated)]
 pub use persistence::LadybugDb;
 pub use persistence::{ContextSnapshotRow, CouncilDecisionRow, HsmSqliteStore, TrustEdgeRow};
 
 pub use disk_backed_vector_index::DiskBackedVectorIndex;
-#[cfg(all(feature = "legacy-roodb", feature = "ollama-provider"))]
-pub use dspy::{
-    bootstrap_demonstrations, optimize_all_signatures, optimize_signature, persist_trace,
-};
 #[cfg(feature = "ollama-provider")]
 pub use dspy::{
     infer_failure_metadata, run_signature, run_signature_traced, Demonstration, DspyContext,
@@ -409,14 +391,14 @@ pub use hnsw_index::HnswLikeIndex;
 // Pi Agent coding tools integration
 pub use pi_tools::{create_pi_tools, PiFindTool, PiGrepTool, PiLsTool, PiReadTool};
 
-// Coder Assistant integration (streaming, tool calling, differential rendering)
+// Coder Assistant integration (streaming and tool calling)
 pub use coder_assistant::{
-    now, AgentLoop, DifferentialRenderer, MarkdownRenderer, Message as CoderMessage, MessageRole,
-    ProviderConfig, RenderUpdate, SandboxMode, SecretBoundary, Session, SessionEvent,
-    SessionManager, StreamEvent, StreamingHandler, ThinkingBlock, ToolCall,
-    ToolContext as CoderToolContext, ToolExecutionAudit, ToolExecutionPolicy, ToolExecutionResult,
-    ToolExecutor, ToolParameter, ToolProviderKind, ToolProviderMetadata, ToolProviderRuntime,
-    ToolRegistry as CoderToolRegistry, ToolResult as CoderToolResult, ToolSchema, WasmCapability,
+    now, AgentLoop, Message as CoderMessage, MessageRole, ProviderConfig, SandboxMode,
+    SecretBoundary, Session, SessionEvent, SessionManager, StreamEvent, StreamingHandler,
+    ThinkingBlock, ToolCall, ToolContext as CoderToolContext, ToolExecutionAudit,
+    ToolExecutionPolicy, ToolExecutionResult, ToolExecutor, ToolParameter, ToolProviderKind,
+    ToolProviderMetadata, ToolProviderRuntime, ToolRegistry as CoderToolRegistry,
+    ToolResult as CoderToolResult, ToolSchema, WasmCapability,
 };
 
 // Gate 6 (hsm-th1.7): the isolate-bound pi-ai JS-style compatibility shim is

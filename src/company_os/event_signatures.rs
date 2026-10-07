@@ -35,7 +35,7 @@
 //! over the hash chain is for, and it composes above this module rather than
 //! inside it.
 
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use openssl::{

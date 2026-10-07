@@ -29,6 +29,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use rand::RngCore;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -436,7 +437,7 @@ pub async fn resolve_provider_credential(
 /// tool source, and the same governed registry `services/claude-harness` drives.
 ///
 /// The CLI spawns this itself, so the lane must permit `command` to exec and
-/// `script_root` to be read, and must inject the control token by name.
+/// `script_root` to be read. The host retains the control token and injects only a run token.
 #[derive(Clone, Debug)]
 pub struct ExecutorMcp {
     /// Runner for the MCP server (e.g. a pinned `tsx` or `node`).
@@ -469,10 +470,67 @@ fn executor_mcp_script_root(script: &Path) -> Result<PathBuf, String> {
 }
 
 impl ExecutorMcp {
-    /// Env the shim needs to describe this server to the CLI. The control token
-    /// is credential-shaped, so it can only arrive through this explicit path.
+    /// Register a short-lived executor capability for one host-selected clone.
+    /// The host control bearer never crosses into the vendor process.
+    pub async fn register_run(
+        &self,
+        company_id: Uuid,
+        run_id: Uuid,
+        workspace_root: &Path,
+    ) -> Result<String, String> {
+        let mut token_bytes = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut token_bytes);
+        let token: String = token_bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| "executor registration client could not be built".to_string())?;
+        let response = client
+            .post(format!("{}/runs/register", self.url.trim_end_matches('/')))
+            .bearer_auth(&self.control_token)
+            .json(&serde_json::json!({
+                "token": token,
+                "companyId": company_id,
+                "runId": run_id,
+                "workspaceRoot": workspace_root.to_string_lossy(),
+            }))
+            .send()
+            .await
+            .map_err(|_| "executor run registration failed".to_string())?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "executor run registration refused with HTTP {}",
+                response.status()
+            ));
+        }
+        Ok(token)
+    }
+
+    pub async fn revoke_run(&self, token: &str) -> Result<(), String> {
+        let response = reqwest::Client::new()
+            .post(format!("{}/runs/revoke", self.url.trim_end_matches('/')))
+            .timeout(std::time::Duration::from_secs(5))
+            .bearer_auth(&self.control_token)
+            .json(&serde_json::json!({ "token": token }))
+            .send()
+            .await
+            .map_err(|_| "executor run capability revocation failed".to_string())?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "executor run capability revocation refused with HTTP {}",
+                response.status()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Env the shim needs to describe this server to the CLI.
     #[must_use]
-    pub fn injected_env(&self) -> Vec<(String, String)> {
+    pub fn injected_env(&self, run_token: &str) -> Vec<(String, String)> {
         vec![
             (
                 "HSM_EXECUTOR_MCP_COMMAND".to_string(),
@@ -483,10 +541,7 @@ impl ExecutorMcp {
                 self.script.to_string_lossy().into_owned(),
             ),
             ("HSM_EXECUTOR_URL".to_string(), self.url.clone()),
-            (
-                "HSM_EXECUTOR_CONTROL_TOKEN".to_string(),
-                self.control_token.clone(),
-            ),
+            ("HSM_EXECUTOR_RUN_TOKEN".to_string(), run_token.to_string()),
         ]
     }
 }

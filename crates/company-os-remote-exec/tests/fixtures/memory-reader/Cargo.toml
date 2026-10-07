@@ -1,0 +1,10 @@
+# Test fixture: a typed command the remote lane builds on the host, uploads,
+# and runs inside the sandbox. Its own workspace so the repository workspace
+# never builds it.
+[package]
+name = "memory-reader"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
