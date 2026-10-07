@@ -1077,6 +1077,33 @@
     },
     {
       "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/principal-exchange",
+      "handler": "exchange_principal",
+      "classification": "specialized_auth",
+      "reason": "Principal exchange is the route that mints the human membership principal, so it cannot present that principal to central admission or to revalidate_mutation_admission_tx; specialized_or_bootstrap_mutation in http_ops.rs exempts /human-access/ from the pre-handler principal gate for exactly this reason. Authority is the registered device's Ed25519 signature over device id, timestamp, nonce, method, path and body digest, verified with single-use nonce insertion by verify_device_request_tx inside the handler's own transaction. In that same transaction the handler locks the active, unexpired device authorization and its active membership FOR UPDATE, so a concurrent revocation serializes against the exchange, and the SECURITY DEFINER routine company_human_principal_token_issue re-checks the full authorization/membership/device/identity chain under the same locks before issuing a token of at most 60 minutes bound to the membership authorization_version. The issue and its governance receipt commit atomically.",
+      "evidence": [
+        "verify_device_request_tx(&mut tx, &headers, \"POST\", &path, &body_digest(b\"\"))",
+        "AND device_authorization.status='active'",
+        "FOR UPDATE OF device_authorization,membership",
+        "company_human_principal_token_issue($1,$2,$3,$4)",
+        "'human_device_principal_exchanged'"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/proxy-refusals",
+      "handler": "record_proxy_refusal",
+      "classification": "specialized_auth",
+      "reason": "A Console-proxy refusal receipt reports that a forward was denied, very often because the reporting device holds no company authority at all, so requiring a company principal or membership would make the refusal unrecordable (hsm-refusal-receipts-g3ki). Authority is the registered device's Ed25519 request signature, verified with single-use nonce insertion by verify_device_request_tx inside the handler's own transaction over a canonical proof body binding the reason code, requested path and requested company. The code must come from the closed PROXY_REFUSAL_CODES set and the path is bounded and control-character free. The only write is one append-only governance_events row with origin 'external' and severity 'warning' attributed to the device's human identity; it grants, revokes or changes no authority.",
+      "evidence": [
+        "verify_device_request_tx(",
+        "PROXY_REFUSAL_CODES",
+        "\"hsm.company_os.console_proxy_refusal.v1\"",
+        "'console_proxy_refused','console_proxy',$3,$4,'warning','external'"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/investor-demo/trials",
       "handler": "create_trial",
       "classification": "specialized_auth",
