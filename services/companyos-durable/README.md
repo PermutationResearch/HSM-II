@@ -86,6 +86,21 @@ is the same idea as an OMP plugin.
   `companyos.memory.sqlite` beside the conversation, under the same ownership lock.
   Reasoning is not logged. The log is a projection of the Pi Durable transcript with a
   cursor committed in the same transaction, so a crash is caught up on the next turn.
+  A projection failure after an answer (for example a SQLite error) is reported on stderr
+  and the chat continues; the next run retries it before it starts.
+- **Binding.** The memory records the conversation entries its cursor stands for (the
+  newest projected entry and the first one, by id and content digest). On open, before
+  any compressor call, those entries must still be in the conversation. If not (the
+  conversation was imported or restored from a backup next to a leftover
+  `companyos.memory.sqlite`, or the file is not a memory database), the memory is never
+  mixed with the new history and never deleted: it is renamed to
+  `companyos.memory.sqlite.stale-<UTC timestamp>` (with its `-wal`/`-shm` sidecars), a
+  warning names it, and a fresh memory is rebuilt from the conversation. The
+  conversation file is only read. A memory written before bindings existed is adopted
+  if its newest logged message still comes from the same entry, and bound from then on.
+  Rebuilding was chosen over refusing to start: the stale file is kept, so nothing is
+  lost, and the chat stays usable. Delete `*.stale-*` files yourself once you no longer
+  need them.
 - **Tree.** A background compressor builds a binary tree of ≤512-byte summaries:
   each message, then each adjacent pair, and so on. Short messages and pairs that fit
   are kept verbatim, without a model call. Messages are compressed one at a time, in

@@ -11,6 +11,7 @@
 // database and covered by the same process-ownership lock. Rows are only ever
 // inserted; nothing is updated or deleted. Sizes are UTF-8 bytes, not tokens.
 
+import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { COMPACT, NODE_BYTES, compressStep, mergeStep, overLimit } from "./prompts.mjs";
 
@@ -108,6 +109,55 @@ export class Memory {
     return row ? Number(row.value) : 0;
   }
 
+  /** The conversation entries this memory was projected from: `{ anchor, origin }`, each `{ entry, digest }`, absent on legacy files. */
+  get binding() {
+    const read = (key) => {
+      const row = this.db.prepare("SELECT value FROM meta WHERE key = ?").get(key);
+      return row ? JSON.parse(row.value) : undefined;
+    };
+    return { anchor: read("anchor"), origin: read("origin") };
+  }
+
+  /** `anchor` follows the cursor; `origin` (the conversation's first entry) is written once. Caller owns the transaction. */
+  writeBinding({ anchor, origin } = {}) {
+    if (anchor) {
+      this.db.prepare("INSERT INTO meta (key, value) VALUES ('anchor', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
+        .run(JSON.stringify(anchor));
+    }
+    if (origin) this.db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('origin', ?)").run(JSON.stringify(origin));
+  }
+
+  /** Record which conversation entries this memory belongs to (adopting a file written before bindings existed). */
+  bind(binding) {
+    if (this.closed) throw new Error("Memory is closed.");
+    this.db.exec("BEGIN IMMEDIATE");
+    try { this.writeBinding(binding); this.db.exec("COMMIT"); }
+    catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
+  /**
+   * Read what an existing memory file says about itself without constructing a
+   * Memory (which would start compressor calls): `null` when the file is absent,
+   * `{ unreadable: true }` when it is not a memory database.
+   */
+  static peek(path) {
+    if (!existsSync(path)) return null;
+    let db;
+    try {
+      db = new DatabaseSync(path);
+      const meta = (key) => {
+        const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(key);
+        return row ? JSON.parse(row.value) : undefined;
+      };
+      const last = db.prepare("SELECT kind, text, entry FROM messages ORDER BY i DESC LIMIT 1").get();
+      return {
+        projected: Number(meta("projected") ?? 0), anchor: meta("anchor"), origin: meta("origin"),
+        count: db.prepare("SELECT COUNT(*) AS n FROM messages").get().n, last,
+      };
+    } catch { return { unreadable: true }; }
+    finally { db?.close(); }
+  }
+
   levelMap(l) {
     while (this.levels.length <= l) { this.levels.push(new Map()); this.low.push(0); }
     return this.levels[l];
@@ -116,8 +166,8 @@ export class Memory {
   built(l, i) { return this.levels[l]?.has(i) ?? false; }
   text(l, i) { return this.levels[l]?.get(i); }
 
-  /** Append messages and advance the projection cursor in one transaction. */
-  append(items, projected) {
+  /** Append messages and advance the projection cursor (and its binding) in one transaction. */
+  append(items, projected, binding) {
     if (this.closed) throw new Error("Memory is closed.");
     const insert = this.db.prepare("INSERT INTO messages (i, kind, text, size, date, entry) VALUES (?, ?, ?, ?, ?, ?)");
     const rows = items.map((item, k) => ({
@@ -132,6 +182,7 @@ export class Memory {
         this.db.prepare("INSERT INTO meta (key, value) VALUES ('projected', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
           .run(String(projected));
       }
+      this.writeBinding(binding);
       this.db.exec("COMMIT");
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
     for (const row of rows) { this.log.push(row); this.view.push({ l: 0, i: row.i }); this.fit(false); }

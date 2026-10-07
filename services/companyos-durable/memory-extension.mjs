@@ -11,6 +11,7 @@
 // resume of one run sends the same bytes. Pi Durable's own compaction must be
 // off: the view replaces it.
 
+import { createHash } from "node:crypto";
 import { Type } from "@earendil-works/pi-ai";
 import { defineExtension, defineTool, GenerationTask, hook, LiveDoc, section } from "@earendil-works/pi-durable";
 import { capText } from "./memory.mjs";
@@ -20,6 +21,12 @@ export const MEMORY_SETTINGS = Object.freeze({ compaction: { enabled: false } })
 
 const textOf = (content) => typeof content === "string" ? content
   : content.map(block => block.type === "text" ? block.text : `[${block.type}]`).join("");
+
+/** What a memory remembers of a conversation entry, to tell later whether it is still the same entry. */
+export const entryRef = (entry) => ({
+  entry: entry.id,
+  digest: createHash("sha256").update(JSON.stringify([entry.id, entry.kind, entry.data ?? null, entry.model ?? null])).digest("hex"),
+});
 
 /**
  * The log messages one transcript entry contributes. Reasoning is never logged.
@@ -76,10 +83,24 @@ export function createMemoryLink({ memory, harness, conversation, onError = (err
       if (!entries.length) return;
       entries.sort((a, b) => a.id - b.id);
       const items = entries.flatMap(entry => entryMessages(entry, memory.limits.cap));
-      memory.append(items, entries.at(-1).id);
+      // The cursor carries refs to the entries it stands for, so a memory file
+      // that outlives its conversation is detected on the next open.
+      memory.append(items, entries.at(-1).id, {
+        anchor: entryRef(entries.at(-1)), ...(memory.projected === 0 ? { origin: entryRef(entries[0]) } : {}),
+      });
     });
     line = run.catch(() => {});
     return run;
+  }
+
+  /**
+   * Best-effort catch-up for after an answer exists: a failure is reported and
+   * resolves `false`, because the next run's pre-run projection retries it and
+   * the answer must not be lost to a memory error.
+   */
+  async function project(context, upTo) {
+    try { await catchUp(context, upTo); return true; }
+    catch (error) { onError(error); return false; }
   }
 
   async function runStart(api, context) {
@@ -162,5 +183,5 @@ export function createMemoryLink({ memory, harness, conversation, onError = (err
     hooks: [hook(GenerationTask, { beforeRequest })],
   });
 
-  return { extension, catchUp };
+  return { extension, catchUp, project };
 }
