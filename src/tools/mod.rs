@@ -499,6 +499,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_memory_list_artifacts"
         | "company_operating_context"
         | "company_list_tasks"
+        | "company_run_log_read"
         | "company_agent_mail_inbox"
         | "company_agent_mail_read"
         | "company_agent_mail_overdue"
@@ -699,6 +700,7 @@ fn canonical_tool_permissions(tool_name: &str, effect: &str) -> Vec<&'static str
             | "company_memory_list_artifacts"
             | "company_operating_context"
             | "company_list_tasks"
+            | "company_run_log_read"
             | "company_agent_mail_inbox"
             | "company_agent_mail_read"
             | "company_agent_mail_overdue"
@@ -1512,6 +1514,7 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(
         company_os_tools::CompanyDelegateSubagentTool::new(),
     ));
+    registry.register(Arc::new(company_os_tools::CompanyRunLogReadTool::new()));
     registry.register(Arc::new(CompanySensorParkRunTool::new()));
     registry.register(Arc::new(CompanyUpdateTaskTool::new()));
     registry.register(Arc::new(CompanyOperatingContextTool::new()));

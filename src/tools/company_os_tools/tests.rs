@@ -847,3 +847,146 @@ async fn memory_consolidate_rejects_malformed_calls_before_any_request() {
     let schema = tool.parameters_schema();
     assert_eq!(schema["required"], json!(["candidate_id", "title", "body"]));
 }
+
+/// Serves the Company OS routes a delegation touches, with a finished child
+/// run whose event log head is `high_water_seq`. Records each events query.
+async fn delegation_fixture(
+    high_water_seq: i64,
+    events: Value,
+) -> (String, Arc<Mutex<Vec<String>>>) {
+    use axum::extract::{Path, RawQuery};
+    use axum::routing::{get, post};
+
+    let queries = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&queries);
+    let app = axum::Router::new()
+        .route(
+            "/api/company/companies/:company_id/runs/:parent_run_id/subagents",
+            post(|| async {
+                axum::Json(json!({
+                    "spawn_id": "11111111-1111-4111-8111-111111111111",
+                    "child_task_id": "22222222-2222-4222-8222-222222222222",
+                }))
+            }),
+        )
+        .route(
+            "/api/company/companies/:company_id/subagent-spawns/:spawn_id/execute",
+            post(|| async {
+                axum::Json(json!({ "run_id": "33333333-3333-4333-8333-333333333333" }))
+            }),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-runs/:run_id",
+            get(|| async {
+                axum::Json(json!({ "run": { "status": "success", "summary": "child report" } }))
+            }),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-runs/:run_id/execution-events",
+            get(
+                move |Path((_, run_id)): Path<(String, String)>, RawQuery(query): RawQuery| {
+                    let seen = Arc::clone(&seen);
+                    let events = events.clone();
+                    async move {
+                        seen.lock().await.push(query.unwrap_or_default());
+                        axum::Json(json!({
+                            "run_id": run_id,
+                            "events": events,
+                            "high_water_seq": high_water_seq,
+                        }))
+                    }
+                },
+            ),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    }));
+    (format!("http://{address}"), queries)
+}
+
+#[tokio::test]
+async fn delegated_child_receipt_points_at_the_child_log_it_summarizes() {
+    let _guard = env_lock().lock().await;
+    let (base, _queries) = delegation_fixture(7, json!([])).await;
+    let _base = EnvRestore::set("HSM_COMPANY_API_BASE", &base);
+    let company_id = "44444444-4444-4444-8444-444444444444";
+
+    let output = CompanyDelegateSubagentTool::new()
+        .execute(json!({
+            "company_id": company_id,
+            "role": "scout",
+            "directive": "Map the summary tree modules.",
+            "parent_run_id": "55555555-5555-4555-8555-555555555555",
+            "wait_for_completion": true,
+            "wait_timeout_s": 5,
+        }))
+        .await;
+
+    assert!(output.success, "{output:?}");
+    let receipt: Value = serde_json::from_str(&output.result).expect("receipt JSON");
+    assert_eq!(receipt["summary"], "child report");
+    assert_eq!(
+        receipt["log_reference"],
+        json!({
+            "schema": "hsm.company_os.run_log_reference.v1",
+            "source": "run_execution_events",
+            "company_id": company_id,
+            "run_id": "33333333-3333-4333-8333-333333333333",
+            "after_seq": 0,
+            "through_seq": 7,
+        }),
+        "receipt must carry the child's log bounds: {receipt}"
+    );
+}
+
+#[tokio::test]
+async fn run_log_read_pages_within_the_receipt_bounds() {
+    let _guard = env_lock().lock().await;
+    let long_text = "x".repeat(RUN_LOG_READ_PAYLOAD_CHARS * 2);
+    let (base, queries) = delegation_fixture(
+        9,
+        json!([
+            { "event_seq": 3, "event_type": "tool_complete", "tool_name": "grep", "payload": { "out": long_text } },
+            { "event_seq": 4, "event_type": "tool_complete", "tool_name": "read", "payload": null },
+        ]),
+    )
+    .await;
+    let _base = EnvRestore::set("HSM_COMPANY_API_BASE", &base);
+
+    let output = CompanyRunLogReadTool::new()
+        .execute(json!({
+            "log_reference": {
+                "schema": "hsm.company_os.run_log_reference.v1",
+                "source": "run_execution_events",
+                "company_id": "44444444-4444-4444-8444-444444444444",
+                "run_id": "33333333-3333-4333-8333-333333333333",
+                "after_seq": 2,
+                "through_seq": 6,
+            },
+            "limit": 2,
+        }))
+        .await;
+
+    assert!(output.success, "{output:?}");
+    assert_eq!(
+        queries.lock().await.as_slice(),
+        ["after_seq=2&limit=2&through_seq=6"],
+        "the reference's bounds must reach the server"
+    );
+    let page: Value = serde_json::from_str(&output.result).expect("page JSON");
+    assert_eq!(
+        page["next_after_seq"], 4,
+        "more events remain before through_seq: {page}"
+    );
+    let first_payload = page["events"][0]["payload"]
+        .as_str()
+        .expect("truncated payload");
+    assert!(
+        first_payload.ends_with("… [truncated]")
+            && first_payload.chars().count() < RUN_LOG_READ_PAYLOAD_CHARS + 20,
+        "large payloads are cut to a bounded excerpt"
+    );
+    assert_eq!(page["events"][1]["tool_name"], "read");
+}

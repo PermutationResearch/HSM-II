@@ -3195,6 +3195,8 @@ impl Tool for CompanyDelegateSubagentTool {
          prepare the child without executing it. Retrying the same role+directive is idempotent. \
          Set `wait_for_completion: true` to wait for the child run to finish and return its summary; \
          the bounded wait defaults to 300 seconds and may be set with `wait_timeout_s`. \
+         The success receipt's `log_reference` pins the child's full event log at that moment; \
+         read it with `company_run_log_read` when the summary leaves out a detail you need. \
          Dispatched children receive a deterministic, digest-verified copy-on-write workspace \
          and a signed grant narrowed to that one isolated root; missing managed parent workspace \
          evidence fails closed before provider or tool execution. \
@@ -3547,7 +3549,7 @@ impl Tool for CompanyDelegateSubagentTool {
                     // projects a nested tool's result string, so prose here
                     // would force the orchestrator to reconstruct IDs and the
                     // exact child summary from a formatted sentence.
-                    let receipt = json!({
+                    let mut receipt = json!({
                         "schema": "hsm.company_os.delegated_child_receipt.v1",
                         "status": "success",
                         "role": role.clone(),
@@ -3557,6 +3559,27 @@ impl Tool for CompanyDelegateSubagentTool {
                         "run_id": run_id,
                         "summary": summary,
                     });
+                    // The summary is the child's report; the reference keeps the
+                    // log it was written from reachable. A failed lookup costs
+                    // only the reference, never the completed delegation.
+                    match child_run_log_high_water(&self.client, &base, &company_id, &run_id)
+                        .await
+                    {
+                        Ok(through_seq) => {
+                            receipt["log_reference"] = json!({
+                                "schema": "hsm.company_os.run_log_reference.v1",
+                                "source": "run_execution_events",
+                                "company_id": company_id,
+                                "run_id": run_id,
+                                "after_seq": 0,
+                                "through_seq": through_seq,
+                            });
+                        }
+                        Err(error) => tracing::warn!(
+                            %error, %run_id,
+                            "company_delegate_subagent: child log reference omitted"
+                        ),
+                    }
                     return ToolOutput::success(
                         serde_json::to_string(&receipt).unwrap_or_else(|_| "{}".to_string()),
                     )
@@ -3600,6 +3623,257 @@ impl Tool for CompanyDelegateSubagentTool {
         ))
         .with_metadata(json!({ "spawn": spawn, "dispatch": dispatched }))
     }
+}
+
+/// The child run's event-log head, read once the run has finished.
+async fn child_run_log_high_water(
+    client: &Client,
+    base: &str,
+    company_id: &str,
+    run_id: &str,
+) -> Result<i64, String> {
+    let url = format!(
+        "{base}/api/company/companies/{company_id}/agent-runs/{run_id}/execution-events?limit=1"
+    );
+    let response = apply_company_bearer(client.get(&url))
+        .send()
+        .await
+        .map_err(|error| format!("request failed: {error}"))?;
+    let status = response.status();
+    let body = response_text_limited(response, MAX_COMPANY_PROVIDER_BODY_BYTES)
+        .await
+        .map_err(|error| format!("body failed: {error}"))?;
+    if !status.is_success() {
+        return Err(format!("HTTP {}", status.as_u16()));
+    }
+    serde_json::from_str::<Value>(&body)
+        .ok()
+        .and_then(|page| page.get("high_water_seq").and_then(Value::as_i64))
+        .filter(|seq| *seq >= 0)
+        .ok_or_else(|| "response carried no high_water_seq".to_string())
+}
+
+const TOOL_RUN_LOG_READ: &str = "company_run_log_read";
+const RUN_LOG_READ_DEFAULT_LIMIT: u64 = 50;
+const RUN_LOG_READ_MAX_LIMIT: u64 = 200;
+const RUN_LOG_READ_PAYLOAD_CHARS: usize = 1_500;
+
+/// Page through one run's append-only execution-event log — typically a
+/// delegated child's, from the `log_reference` on its receipt — so a parent
+/// can recover what the child's summary left out.
+pub struct CompanyRunLogReadTool {
+    client: Client,
+}
+
+impl CompanyRunLogReadTool {
+    pub fn new() -> Self {
+        Self {
+            client: company_client(),
+        }
+    }
+}
+
+impl Default for CompanyRunLogReadTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyRunLogReadTool {
+    fn name(&self) -> &str {
+        TOOL_RUN_LOG_READ
+    }
+
+    fn description(&self) -> &str {
+        "Read one page of a run's execution-event log (tool calls, phases, errors, payloads). \
+         Use it to zoom into a delegated subagent's work: pass the `log_reference` object from a \
+         `company_delegate_subagent` receipt, or a `run_id`. Pages are ordered by `event_seq`; \
+         pass the returned `next_after_seq` as `after_seq` to continue, and stop when it is null. \
+         Payloads are truncated to keep pages small. Read-only. \
+         Calls GET /api/company/companies/{company_id}/agent-runs/{run_id}/execution-events."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "company_id": {
+                    "type": "string",
+                    "description": "Company UUID (or set HSM_COMPANY_ID env var). Taken from log_reference when given."
+                },
+                "log_reference": {
+                    "type": "object",
+                    "description": "The `log_reference` object from a delegated child receipt, copied unchanged. Supplies company_id, run_id, and the through_seq bound."
+                },
+                "run_id": {
+                    "type": "string",
+                    "description": "Run UUID whose log to read. Required unless log_reference is given."
+                },
+                "after_seq": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Return events after this event_seq (default: the reference's after_seq, else 0)."
+                },
+                "through_seq": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Inclusive upper bound on event_seq (default: the reference's through_seq, else unbounded)."
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": RUN_LOG_READ_MAX_LIMIT,
+                    "description": "Events per page (default 50, max 200)."
+                }
+            }
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let mut params = params;
+        let reference = params
+            .get("log_reference")
+            .filter(|value| value.is_object())
+            .cloned();
+        if let Some(reference) = &reference {
+            if reference.get("schema").and_then(Value::as_str)
+                != Some("hsm.company_os.run_log_reference.v1")
+            {
+                return ToolOutput::error(
+                    "company_run_log_read: log_reference must use schema hsm.company_os.run_log_reference.v1",
+                );
+            }
+            if params.get("company_id").is_none() {
+                if let Some(company_id) = reference.get("company_id") {
+                    params["company_id"] = company_id.clone();
+                }
+            }
+        }
+        inject_company_tool_defaults(&mut params);
+        let company_id = match resolve_company_id_for_tool(&self.client, &params).await {
+            Ok(cid) => cid,
+            Err(e) => {
+                return ToolOutput::error(format!(
+                    "company_run_log_read: company_id required (param, log_reference, HSM_COMPANY_ID, or task scope): {e}"
+                ));
+            }
+        };
+        let field = |name: &str| {
+            params
+                .get(name)
+                .or_else(|| reference.as_ref().and_then(|r| r.get(name)))
+        };
+        let Some(run_id) = field("run_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .and_then(|value| uuid::Uuid::parse_str(value).ok())
+        else {
+            return ToolOutput::error(
+                "company_run_log_read: run_id (a UUID) or log_reference is required",
+            );
+        };
+        let after_seq = field("after_seq").and_then(Value::as_u64).unwrap_or(0);
+        let through_seq = field("through_seq").and_then(Value::as_u64);
+        if through_seq.is_some_and(|through| through < after_seq) {
+            return ToolOutput::error("company_run_log_read: through_seq is below after_seq");
+        }
+        let limit = params
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(RUN_LOG_READ_DEFAULT_LIMIT)
+            .clamp(1, RUN_LOG_READ_MAX_LIMIT);
+
+        let base = company_api_base();
+        let mut url = format!(
+            "{base}/api/company/companies/{company_id}/agent-runs/{run_id}/execution-events?after_seq={after_seq}&limit={limit}"
+        );
+        if let Some(through) = through_seq {
+            url.push_str(&format!("&through_seq={through}"));
+        }
+        let response = match apply_company_bearer(self.client.get(&url)).send().await {
+            Ok(response) => response,
+            Err(error) => {
+                return ToolOutput::error(format!("company_run_log_read: request failed: {error}"))
+            }
+        };
+        let status = response.status();
+        let body = response_text_limited(response, MAX_COMPANY_PROVIDER_BODY_BYTES)
+            .await
+            .unwrap_or_default();
+        if !status.is_success() {
+            return ToolOutput::error(format!(
+                "company_run_log_read: HTTP {}: {}",
+                status.as_u16(),
+                body.chars().take(400).collect::<String>()
+            ));
+        }
+        let page: Value = match serde_json::from_str(&body) {
+            Ok(page) => page,
+            Err(error) => {
+                return ToolOutput::error(format!(
+                    "company_run_log_read: invalid response JSON: {error}"
+                ))
+            }
+        };
+        ToolOutput::success(run_log_page(run_id, &page, through_seq).to_string())
+    }
+}
+
+/// Project an execution-events response into a compact, bounded page.
+fn run_log_page(run_id: uuid::Uuid, page: &Value, through_seq: Option<u64>) -> Value {
+    let events: Vec<Value> = page
+        .get("events")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|event| {
+            let payload = event
+                .get("payload")
+                .filter(|payload| !payload.is_null())
+                .map(|payload| {
+                    let text = payload.to_string();
+                    if text.chars().count() > RUN_LOG_READ_PAYLOAD_CHARS {
+                        let mut cut: String =
+                            text.chars().take(RUN_LOG_READ_PAYLOAD_CHARS).collect();
+                        cut.push_str("… [truncated]");
+                        Value::String(cut)
+                    } else {
+                        payload.clone()
+                    }
+                });
+            json!({
+                "event_seq": event.get("event_seq"),
+                "event_type": event.get("event_type"),
+                "phase": event.get("phase"),
+                "tool_name": event.get("tool_name"),
+                "duration_ms": event.get("duration_ms"),
+                "error_code": event.get("error_code"),
+                "payload": payload,
+            })
+        })
+        .collect();
+    let high_water_seq = page.get("high_water_seq").and_then(Value::as_u64);
+    let end = match (through_seq, high_water_seq) {
+        (Some(through), Some(head)) => Some(through.min(head)),
+        (bound, head) => bound.or(head),
+    };
+    let last_seq = events
+        .last()
+        .and_then(|event| event.get("event_seq"))
+        .and_then(Value::as_u64);
+    let next_after_seq = match (last_seq, end) {
+        (Some(last), Some(end)) if last < end => Some(last),
+        _ => None,
+    };
+    json!({
+        "schema": "hsm.company_os.run_log_page.v1",
+        "run_id": run_id,
+        "high_water_seq": high_water_seq,
+        "next_after_seq": next_after_seq,
+        "events": events,
+    })
 }
 
 const TOOL_CREATE_TASK: &str = "company_create_task";
@@ -7649,6 +7923,7 @@ impl CompanyToolsBatchTool {
         ins(Arc::new(CompanyAgentRunFeedbackTool::new()));
         ins(Arc::new(CompanyPromoteFeedbackToTaskTool::new()));
         ins(Arc::new(CompanyDelegateSubagentTool::new()));
+        ins(Arc::new(CompanyRunLogReadTool::new()));
         Self { tools }
     }
 }
