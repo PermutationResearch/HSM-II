@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+# git for agent shells (bash scripts/dev-shell.sh --agent). Refuses commands
+# that rewrite or delete remote history, skip the repository's hooks, or change
+# the config that controls either. Everything else runs the real git unchanged.
+#
+# This is a speed bump, not a security boundary: an agent that calls another
+# git binary by path or edits .git/config directly gets past it.
+# Runbook: docs/NIX_DEV_SHELL.md
+
+refuse() {
+  printf 'agent git guard: refused %s\n' "$1" >&2
+  printf '  Ask a person to run it outside the agent shell. Runbook: docs/NIX_DEV_SHELL.md\n' >&2
+  exit 1
+}
+
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# True when $1 is a prefix of option $2 that is at least $3 characters long,
+# because git accepts any unambiguous abbreviation of a long option.
+abbreviates() {
+  [ "${#1}" -ge "$3" ] && [ "${2#"$1"}" != "$2" ]
+}
+
+# Keys that decide whether hooks run, what a bare push sends, or what an
+# alias expands to.
+is_protected_key() {
+  case $(lower "$1") in
+    core.hookspath | alias.* | remote.*.push | remote.*.mirror) return 0 ;;
+  esac
+  return 1
+}
+
+find_real_git() {
+  if [ -n "${HSM_REAL_GIT:-}" ]; then
+    real_git=$HSM_REAL_GIT
+    return
+  fi
+  local dir dirs
+  IFS=: read -r -a dirs <<<"$PATH"
+  for dir in "${dirs[@]}"; do
+    [ -n "$dir" ] && [ -x "$dir/git" ] || continue
+    [ "$dir/git" -ef "${BASH_SOURCE[0]}" ] && continue
+    real_git=$dir/git
+    return
+  done
+  printf 'agent git guard: no other git on PATH\n' >&2
+  exit 127
+}
+
+check_environment() {
+  local params count i key
+  params=$(lower "${GIT_CONFIG_PARAMETERS:-}")
+  case $params in
+    *core.hookspath* | *alias.* | *remote.*.push* | *remote.*.mirror*)
+      refuse 'GIT_CONFIG_PARAMETERS that sets hooks, aliases or push config' ;;
+  esac
+  count=${GIT_CONFIG_COUNT:-0}
+  case $count in '' | *[!0-9]*) count=0 ;; esac
+  i=0
+  while [ "$i" -lt "$count" ]; do
+    key=GIT_CONFIG_KEY_$i
+    is_protected_key "${!key:-}" && refuse "GIT_CONFIG_KEY_$i=${!key}"
+    i=$((i + 1))
+  done
+}
+
+check_no_verify() {
+  local arg
+  for arg; do
+    [ "$arg" = -- ] && return
+    abbreviates "${arg%%=*}" --no-verify 9 && refuse "$arg (skips hooks)"
+  done
+}
+
+check_push() {
+  local arg name cluster
+  while [ $# -gt 0 ]; do
+    arg=$1
+    shift
+    name=${arg%%=*}
+    case $arg in
+      --)
+        for arg; do
+          case $arg in +* | :*) refuse "push refspec $arg" ;; esac
+        done
+        return ;;
+      --push-option | --repo | --receive-pack | --exec)
+        shift ;;
+      --*)
+        abbreviates "$name" --force 4 && refuse "push $arg"
+        abbreviates "$name" --force-with-lease 4 && refuse "push $arg"
+        abbreviates "$name" --mirror 3 && refuse "push $arg"
+        abbreviates "$name" --delete 4 && refuse "push $arg"
+        abbreviates "$name" --prune 5 && refuse "push $arg"
+        abbreviates "$name" --no-verify 9 && refuse "push $arg (skips hooks)" ;;
+      -?*)
+        cluster=${arg#-}
+        while [ -n "$cluster" ]; do
+          case $cluster in
+            f* | d*) refuse "push $arg" ;;
+            o) shift; break ;;
+            o*) break ;;
+          esac
+          cluster=${cluster#?}
+        done ;;
+      +* | :*)
+        refuse "push refspec $arg" ;;
+    esac
+  done
+}
+
+check_commit() {
+  local arg cluster
+  while [ $# -gt 0 ]; do
+    arg=$1
+    shift
+    case $arg in
+      --) return ;;
+      --message | --file | --reuse-message | --reedit-message | --fixup | --squash | \
+        --author | --date | --template | --trailer | --cleanup | --pathspec-from-file)
+        shift ;;
+      --*)
+        abbreviates "${arg%%=*}" --no-verify 9 && refuse "commit $arg (skips hooks)" ;;
+      -?*)
+        cluster=${arg#-}
+        while [ -n "$cluster" ]; do
+          case $cluster in
+            n*) refuse "commit $arg (-n skips hooks)" ;;
+            [mFCct]) shift; break ;;
+            [mFCctSu]*) break ;;
+          esac
+          cluster=${cluster#?}
+        done ;;
+    esac
+  done
+}
+
+check_config() {
+  local arg
+  for arg; do
+    case $arg in
+      --get | --get-all | --get-regexp | --get-urlmatch | -l | --list | get | list) return ;;
+    esac
+  done
+  for arg; do
+    case $arg in -e | --edit | edit) refuse "config $arg" ;; esac
+    is_protected_key "$arg" && refuse "config change to $arg"
+  done
+}
+
+# $1 is the alias depth; the rest is a full git argument list.
+check_invocation() {
+  local depth=$1
+  shift
+  [ "$depth" -le 10 ] || refuse 'an alias that expands more than 10 levels'
+
+  local -a globals=()
+  local value
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -c | --config-env)
+        [ $# -ge 2 ] || break
+        is_protected_key "${2%%=*}" && refuse "git $1 $2"
+        globals+=("$1" "$2")
+        shift 2 ;;
+      --config-env=*)
+        value=${1#--config-env=}
+        is_protected_key "${value%%=*}" && refuse "git $1"
+        globals+=("$1")
+        shift ;;
+      -C | --git-dir | --work-tree | --namespace | --super-prefix)
+        [ $# -ge 2 ] || break
+        globals+=("$1" "$2")
+        shift 2 ;;
+      -*)
+        globals+=("$1")
+        shift ;;
+      *) break ;;
+    esac
+  done
+  [ $# -gt 0 ] || return 0
+
+  local sub=$1
+  shift
+  case $sub in
+    push | send-pack) check_push "$@" ;;
+    commit) check_commit "$@" ;;
+    config) check_config "$@"; check_no_verify "$@" ;;
+    *)
+      check_no_verify "$@"
+      local expansion
+      local -a words
+      if expansion=$("$real_git" ${globals[@]+"${globals[@]}"} config --get "alias.$sub" 2>/dev/null); then
+        case $expansion in '!'*) refuse "shell alias $sub (run its commands directly)" ;; esac
+        read -r -a words <<<"$expansion"
+        check_invocation $((depth + 1)) ${globals[@]+"${globals[@]}"} "${words[@]}" "$@"
+      fi ;;
+  esac
+}
+
+find_real_git
+check_environment
+check_invocation 0 "$@"
+exec "$real_git" "$@"
