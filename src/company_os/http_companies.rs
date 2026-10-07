@@ -4434,6 +4434,40 @@ fn companion_history_error(
     (status, Json(json!({"error":error.to_string()})))
 }
 
+/// Receipt one newly appended companion message in the handler's locked,
+/// revalidated transaction. An idempotent replay (`duplicate`) returns the
+/// stored message and mints no second event; load/expand append nothing.
+async fn record_companion_message_receipt_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    governance: &Value,
+    companion_agent_id: Uuid,
+    thread_id: Uuid,
+    appended: &super::chat_history::AppendedMessage,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if appended.duplicate {
+        return Ok(());
+    }
+    super::tool_catalog::record_governed_receipt_tx(
+        tx,
+        company_id,
+        actor,
+        "companion_message_appended",
+        "companion_thread",
+        &thread_id.to_string(),
+        json!({
+            "companion_agent_id": companion_agent_id,
+            "message_id": appended.message_id,
+            "turn_id": appended.turn_id,
+            "turn_seq": appended.turn_seq,
+            "role": appended.role,
+        }),
+        governance,
+    )
+    .await
+}
+
 fn has_nonblank_text(value: Option<&str>) -> bool {
     value.is_some_and(|text| !text.trim().is_empty())
 }
@@ -4477,7 +4511,7 @@ async fn post_companion_history(
     {
         return (status, body).into_response();
     }
-    let (actor, _) = match super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = match super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -4543,7 +4577,7 @@ async fn post_companion_history(
                 Err(error) => return companion_history_error(error).into_response(),
             };
             let appended = if operation == "append_user" {
-                match super::chat_history::append_message_tx(
+                let appended = match super::chat_history::append_message_tx(
                     &mut tx,
                     company_id,
                     companion_user_id,
@@ -4558,9 +4592,23 @@ async fn post_companion_history(
                 )
                 .await
                 {
-                    Ok(appended) => Some(appended),
+                    Ok(appended) => appended,
                     Err(error) => return companion_history_error(error).into_response(),
+                };
+                if let Err(refusal) = record_companion_message_receipt_tx(
+                    &mut tx,
+                    company_id,
+                    &actor,
+                    &governance,
+                    body.companion_agent_id,
+                    thread_id,
+                    &appended,
+                )
+                .await
+                {
+                    return refusal.into_response();
                 }
+                Some(appended)
             } else {
                 None
             };
@@ -4610,6 +4658,19 @@ async fn post_companion_history(
                 Ok(appended) => appended,
                 Err(error) => return companion_history_error(error).into_response(),
             };
+            if let Err(refusal) = record_companion_message_receipt_tx(
+                &mut tx,
+                company_id,
+                &actor,
+                &governance,
+                body.companion_agent_id,
+                body.thread_id.expect("validated thread id"),
+                &appended,
+            )
+            .await
+            {
+                return refusal.into_response();
+            }
             json!({"appended":appended})
         }
         "expand" => {
