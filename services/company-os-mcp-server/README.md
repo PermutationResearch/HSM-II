@@ -364,6 +364,36 @@ listener. Non-loopback binds must also set
 is available through `HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_ORIGINS`. The bridge
 also enforces bounded JSON bodies and a per-source fixed-window request limit.
 
+### Per-person OAuth sign-in for outside agents
+
+Instead of one shared token, the bridge can let each person sign their own
+agent in (MCP authorization, revision 2026-07-28). Set:
+
+```bash
+HSM_COMPANY_OS_REMOTE_MCP_AGENT_APP_ISSUER=https://console.example.com
+HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL=https://mcp.example.com
+```
+
+The bridge then:
+
+- serves `/.well-known/oauth-protected-resource<path>` naming the Console as
+  its authorization server, and answers 401 with
+  `WWW-Authenticate: Bearer resource_metadata="…"`;
+- verifies each bearer through the host's agent-app introspection, and only
+  accepts tokens issued for exactly `PUBLIC_URL + PATH`;
+- runs each MCP session as that person's isolated `agent-app-*` session, with
+  only the scopes they approved, and refuses that session id to anyone else.
+
+The agent registers nothing in advance: its `client_id` is the URL of its
+Client ID Metadata Document. A company owner or admin approves it on the
+Console's `/agent-oauth/authorize` page. Sessions end when that person's
+access, device or membership lapses, when the agent revokes, or when an
+authorization code is replayed.
+
+With OAuth configured the shared `HSM_COMPANY_OS_REMOTE_MCP_TOKEN` is refused.
+Set `HSM_COMPANY_OS_REMOTE_MCP_ALLOW_SHARED_TOKEN=1` to keep it as an operator
+fallback. Startup logs which mode is active.
+
 ### Result presentation contract
 
 Every MCP tool call returns both forms of the same disposable projection:
@@ -402,7 +432,10 @@ are navigation only and grant no authority.
 
 Remote Grok MCP bridge settings:
 
-- `HSM_COMPANY_OS_REMOTE_MCP_TOKEN`: required inbound bearer token issued to the Grok connector.
+- `HSM_COMPANY_OS_REMOTE_MCP_TOKEN`: inbound bearer token issued to the Grok connector; required unless per-person OAuth is configured.
+- `HSM_COMPANY_OS_REMOTE_MCP_AGENT_APP_ISSUER`: optional Console issuer origin; enables per-person OAuth sign-in (requires `HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL`).
+- `HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL`: this bridge's public origin; the OAuth resource is this origin plus the MCP path.
+- `HSM_COMPANY_OS_REMOTE_MCP_ALLOW_SHARED_TOKEN`: set to `1` to keep accepting the shared token alongside OAuth.
 - `HSM_COMPANY_OS_REMOTE_MCP_TOOLS`: optional comma-separated remote allowlist; absent means the read-only default above.
 - `HSM_COMPANY_OS_REMOTE_MCP_ALLOW_MUTATIONS`: set to `1` only when intentionally adding non-read-only tools.
 - `HSM_COMPANY_OS_REMOTE_MCP_HOST`: listener host; defaults to `127.0.0.1`.
