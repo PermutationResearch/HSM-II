@@ -912,6 +912,29 @@ test("the refresh lock waits for a live holder in another process and recovers a
   }
 });
 
+test("a lock taken after waiting is aged from acquisition, not from when the wait began", async () => {
+  const root = mkdtempSync(join(tmpdir(), "companyos-cli-lock-age-"));
+  const lockPath = join(root, "refresh.lock");
+  try {
+    let releaseHolder!: () => void;
+    const holderReleased = new Promise<void>((resolve) => { releaseHolder = resolve; });
+    let holderEntered!: () => void;
+    const holderIn = new Promise<void>((resolve) => { holderEntered = resolve; });
+    const holder = withFileLock(lockPath, async () => { holderEntered(); await holderReleased; });
+    await holderIn;
+    const waiter = withFileLock(lockPath, async () => Date.now() - statSync(lockPath).mtimeMs);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    releaseHolder();
+    await holder;
+    const ageAtAcquisition = await waiter;
+    // A waiter's lock that already looks old is judged stale early by peers,
+    // which then run a second refresh concurrently with this one.
+    assert.ok(ageAtAcquisition < 300, `lock looked ${ageAtAcquisition}ms old the moment it was acquired`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("stale-lock recovery never removes a live lock a peer took after the stale verdict", async () => {
   const root = mkdtempSync(join(tmpdir(), "companyos-cli-lock-race-"));
   const lockPath = join(root, "refresh.lock");
