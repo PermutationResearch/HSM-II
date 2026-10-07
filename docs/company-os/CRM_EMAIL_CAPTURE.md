@@ -19,6 +19,27 @@ with suggestions, and people confirm them in the Console at `/workspace/crm`.
   `source_system = "crm"` records. The worker can never overwrite a human
   decision.
 
+## Authority
+
+People use the CRM from the Console signed in on an authorized device. Nobody
+issues or pastes a principal token for that: the Console exchanges the device
+session for a short-lived `human_membership` credential
+(`human-access/principal-exchange`) and sends it on every call.
+
+| Surface | Company agent | Owner or admin (device) | Member | Viewer |
+|---|---|---|---|---|
+| Read accounts (`GET /customers`) and requests (`GET /customer-requests`) | yes | yes | yes | yes |
+| Read deals (`GET /external-records?kind=deal`) | yes | yes | no | no |
+| Read orders, invoices, tickets (`GET /intelligence/business-data/entities/{orders,invoices,tickets}`) | yes | yes | no | no |
+| Create or edit accounts (`POST /customers`) | yes, with `company_os:customers` | yes | no | no |
+| Accept, edit, or dismiss deals (`PUT /external-records/deal/:ref`) | yes, with `company_os:tasks` | yes | no | no |
+
+Owners and admins hold root authority, so they need no delegation. Every
+other external-record kind, unfiltered external-record listings, and the other
+business-data entity lists stay agent-only reads. A member's or viewer's
+refused write returns 403 (`human_owner_or_admin_required` or
+`viewer_read_only`) and records a `company_mutation_refused` governance event.
+
 ## Records
 
 Both records for a prospect share one `external_ref`: `party:<prospect email>`.
@@ -63,31 +84,47 @@ node services/crm-email-capture/bin/crm-email-capture.mjs \
   --own-address info@example.com --since 2026-06-01
 ```
 
-That is a dry run. To write captures, add `--apply`, `--expect-company <part
-of the company name>`, and either `--tenant-env
-~/.hsmii/company-os-tenants/<company-id>.env` (company id and principal token
-from the local tenant file) or `--company-id <uuid>` with `--token-file` or
-`HSM_CRM_CAPTURE_TOKEN`. That principal token is sent as
-`x-hsm-principal-token` and needs `company_os:tasks`. The API bearer is sent as
-`Authorization: Bearer`, from `--api-bearer-file`,
-`HSM_COMPANY_API_BEARER_TOKEN`, or `~/.hsmii/company-os-api.bearer`. Before writing, the
-CLI looks the company up and refuses unless its slug or name contains
+That is a dry run. To write captures, add `--apply --expect-company <part of
+the company name>`. `--expect-company` must match exactly one company this Mac
+is signed in to; `--company-id <uuid>` pins it instead. Before writing, the CLI
+looks the company up again and refuses unless its slug or name contains
 `--expect-company`. The API URL must be loopback unless `--allow-remote` is
-passed. Re-running is safe: versions already in Company OS are skipped.
+passed. The API bearer is sent as `Authorization: Bearer`, from
+`--api-bearer-file`, `HSM_COMPANY_API_BEARER_TOKEN`, or
+`~/.hsmii/company-os-api.bearer`. Re-running is safe: versions already in
+Company OS are skipped.
 
 ### Capture identity
 
-Deal records accept only a **company-agent** principal; a person's
-(`human_membership`) token gets 403. Set capture up once per company, as an
-owner or admin in the Console:
+Capture is headless, so it writes as its own company agent, never with a
+person's Console session, and nobody issues or pastes a token for it. The one
+prerequisite is that an owner or admin has signed in to the Console on this
+Mac, which registers the Mac's device key (macOS Keychain item
+`com.hsmii.company-os.device-identity`) and authorizes the device for the
+company.
 
-1. **Agents:** add an active agent named `crm-email-capture` (no adapter).
-2. **Governance → Principal tokens:** issue a token for `crm-email-capture` and
-   save the one-time value to a private file (`chmod 600`).
-3. **Governance → Delegations:** grant `company_os:tasks` from the owner to
-   `crm-email-capture`.
+Each `--apply` run signs one request with that device key:
+`POST /api/company/companies/:id/human-access/crm-capture-agent-exchange`.
+Company OS re-checks the owner or admin membership and the device
+authorization, then:
 
-Then run capture with `--company-id <uuid> --token-file <that file>`.
+- finds or creates this device authorization's own `crm-email-capture-*`
+  worker (role `worker`, adapter `crm-email-capture`), separate from any
+  desktop worker;
+- keeps one non-redelegable `company_os:tasks` delegation from that person to
+  the worker (`grant_source = human_crm_capture_agent`, tasks only, enforced by
+  a database CHECK);
+- returns an access token of at most 60 minutes and records a
+  `human_crm_capture_agent_exchanged` governance event.
+
+Nothing is stored on disk; the next run exchanges again. A member or viewer is
+refused (`human_crm_capture_agent_exchange_refused`). Revoking the device, the
+device authorization, or the membership deactivates the worker and revokes its
+token and delegation.
+
+Break-glass only: `--token-file`, `--tenant-env`, or `HSM_CRM_CAPTURE_TOKEN`
+supply a principal token directly. That path exists for recovery and is not
+part of setup.
 
 The first source adapter reads a MailOps SQLite database read-only. Other
 mailboxes (Graph, Gmail, IMAP) need an adapter that produces the same message
