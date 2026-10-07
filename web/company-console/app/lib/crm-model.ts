@@ -324,6 +324,37 @@ export function nextCrmDealPage(payload: JsonValue): string | null {
   return isRecordValue(payload) ? text(payload.next_after_id) : null;
 }
 
+/** `GET /external-records` serves at most 200 rows per page, ordered by id (random UUIDs), keyset-paged by `after_id`. */
+export const CRM_DEAL_PAGE_SIZE = 200;
+/** Safety bound on paging (20,000 deals). Review records are not filterable server-side, so decisions need every page. */
+export const CRM_DEAL_MAX_PAGES = 100;
+
+export type CrmDealLoad = { deals: CrmDeal[]; truncated: boolean };
+
+/**
+ * Page every deal record. Review decisions (dismissed or accepted prospects) live
+ * among the deals in no useful order, so a partial read can miss them. `truncated`
+ * is true only when paging stopped before the server said it was exhausted
+ * (page bound reached, or a repeated cursor).
+ */
+export async function loadAllCrmDeals(
+  fetchPage: (afterId: string | null) => Promise<JsonValue>,
+  maxPages: number = CRM_DEAL_MAX_PAGES,
+): Promise<CrmDealLoad> {
+  const deals: CrmDeal[] = [];
+  const seen = new Set<string>();
+  let after: string | null = null;
+  for (let page = 0; page < maxPages; page += 1) {
+    const body = await fetchPage(after);
+    deals.push(...parseCrmDeals(body));
+    after = nextCrmDealPage(body);
+    if (!after) return { deals, truncated: false };
+    if (seen.has(after)) return { deals, truncated: true };
+    seen.add(after);
+  }
+  return { deals, truncated: true };
+}
+
 function entityActivityKind(entityKind: string | null): CrmActivityKind | null {
   if (entityKind === "orders") return "order";
   if (entityKind === "invoices") return "invoice";
@@ -704,12 +735,16 @@ export type CrmSuggestion = {
  * stage advances past it. Deals in any closed status (won, lost, paid,
  * cancelled, ...) are never re-opened by capture.
  */
-export function crmSuggestions(deals: CrmDeal[], now: number): CrmSuggestion[] {
+export function crmSuggestions(deals: CrmDeal[], now: number, options: { reviewComplete?: boolean } = {}): CrmSuggestion[] {
+  const reviewComplete = options.reviewComplete ?? true;
   const reviewed = new Map(deals.filter((deal) => deal.sourceSystem === CRM_REVIEW_SOURCE).map((deal) => [deal.externalRef, deal]));
   return deals
     .filter(isCaptureDeal)
     .flatMap((capture): CrmSuggestion[] => {
       const existing = reviewed.get(capture.externalRef) ?? null;
+      // Fail safe: when the review records may be incomplete, no review record found
+      // does not mean "never reviewed", so the prospect is withheld, not suggested.
+      if (!existing && !reviewComplete) return [];
       const lastAt = timestamp(capture.capture?.lastAt ?? null);
       const daysWaiting =
         capture.capture?.lastDirection === "outbound" && lastAt !== null ? Math.max(0, Math.floor((now - lastAt) / DAY)) : null;
@@ -721,6 +756,23 @@ export function crmSuggestions(deals: CrmDeal[], now: number): CrmSuggestion[] {
       return [{ capture, existing, kind: existing.status === "dismissed" ? "new" : "stage_change", daysWaiting }];
     })
     .sort((a, b) => (timestamp(b.capture.capture?.lastAt ?? null) ?? 0) - (timestamp(a.capture.capture?.lastAt ?? null) ?? 0));
+}
+
+/** Captures withheld by `crmSuggestions` because their review state could not be checked. */
+export function crmUnverifiedCaptureCount(deals: CrmDeal[], reviewComplete: boolean): number {
+  if (reviewComplete) return 0;
+  const reviewed = new Set(deals.filter((deal) => deal.sourceSystem === CRM_REVIEW_SOURCE).map((deal) => deal.externalRef));
+  return deals.filter((deal) => isCaptureDeal(deal) && !reviewed.has(deal.externalRef)).length;
+}
+
+/** Plain-language warning shown with the suggestions when the deal load was cut short; null when complete. */
+export function crmDealLoadNotice(load: CrmDealLoad, unverifiedCaptures: number): string | null {
+  if (!load.truncated) return null;
+  const withheld =
+    unverifiedCaptures > 0
+      ? `${unverifiedCaptures} captured prospect${unverifiedCaptures === 1 ? " is" : "s are"} not shown because earlier accept or dismiss decisions could not be checked.`
+      : "Prospects not shown here may already have been accepted or dismissed.";
+  return `Only the first ${load.deals.length} deal records loaded, so this review list is incomplete. ${withheld} Reload to retry.`;
 }
 
 export type CrmDealEdits = {
@@ -806,6 +858,52 @@ export function buildCrmDismissWrite(suggestion: CrmSuggestion): CrmRecordWrite 
     status: "dismissed",
     stage: suggestion.capture.stage ?? "lead",
   });
+}
+
+/** `GET /customers` returns at most this many rows per request (server clamp). */
+export const CRM_CUSTOMER_LOOKUP_LIMIT = 500;
+
+/**
+ * Server `q` searches for the customers a capture could belong to: its address,
+ * its name, and the longest word of its normalized name (so "Acme, Corp." still
+ * surfaces "Acme Corp"). Each search is a substring match; the exact matching
+ * stays in `findCrmAccountForCapture`.
+ */
+export function crmCaptureLookupQueries(capture: CrmDeal): string[] {
+  const address = capture.capture?.partyAddress ?? null;
+  const name = (capture.counterparty ?? capture.title ?? "").trim();
+  const longestWord = crmMatchKey(name)
+    .split(" ")
+    .reduce((best, word) => (word.length > best.length ? word : best), "");
+  const queries = [address, name, longestWord].map((query) => query?.trim() ?? "").filter(Boolean);
+  return [...new Set(queries.map((query) => query.toLowerCase()))];
+}
+
+export type CrmCaptureAccountLookup =
+  | { status: "found"; account: CrmCustomer }
+  | { status: "none" }
+  | { status: "unverified"; message: string };
+
+/**
+ * Decide the account for a capture from targeted customer searches (one result
+ * list per `crmCaptureLookupQueries` entry). "none" is only reported when every
+ * search returned fewer rows than the server limit; a full result may hide the
+ * match, and creating a prospect then could duplicate an existing account.
+ */
+export function resolveCrmCaptureAccount(
+  capture: CrmDeal,
+  results: CrmCustomer[][],
+  limit: number = CRM_CUSTOMER_LOOKUP_LIMIT,
+): CrmCaptureAccountLookup {
+  const account = findCrmAccountForCapture(results.flat(), capture);
+  if (account) return { status: "found", account };
+  if (results.some((rows) => rows.length >= limit)) {
+    return {
+      status: "unverified",
+      message: `Too many accounts match "${capture.counterparty ?? capture.title}" to rule out an existing one. Nothing was created. Add the account under New account, then accept again.`,
+    };
+  }
+  return { status: "none" };
 }
 
 /** The existing account a capture belongs to: same email, or same name. */

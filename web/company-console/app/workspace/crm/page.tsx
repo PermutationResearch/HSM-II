@@ -23,21 +23,27 @@ import {
   buildCrmAccounts,
   buildCrmCaptureAccountPayload,
   buildCrmDismissWrite,
+  CRM_CUSTOMER_LOOKUP_LIMIT,
+  CRM_DEAL_MAX_PAGES,
+  CRM_DEAL_PAGE_SIZE,
   countCrmStatuses,
   crmAccountsToCsv,
+  crmCaptureLookupQueries,
+  crmDealLoadNotice,
   crmSegments,
   crmSuggestions,
+  crmUnverifiedCaptureCount,
   filterCrmAccounts,
-  findCrmAccountForCapture,
   formatCrmMoney,
-  nextCrmDealPage,
+  loadAllCrmDeals,
+  resolveCrmCaptureAccount,
   parseCrmCustomers,
   parseCrmDeals,
   parseCrmEntityActivity,
   parseCrmRequestActivity,
   type CrmActivity,
-  type CrmDeal,
   type CrmDealEdits,
+  type CrmDealLoad,
   type CrmRecordWrite,
   type CrmSuggestion,
   type CrmFilters,
@@ -48,8 +54,6 @@ import { createWorkspaceRouteState } from "@/app/lib/workspace-page-contract";
 import { isJsonValue, isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
 
 const CUSTOMER_LIMIT = 500;
-const DEAL_PAGE_SIZE = 200;
-const DEAL_MAX_PAGES = 5;
 const ACTIVITY_ENTITY_KINDS = ["orders", "invoices", "tickets"] as const;
 const NEW_ACCOUNT_HASH = "#new-account";
 
@@ -73,7 +77,6 @@ async function getJson(url: string, init?: RequestInit): Promise<JsonValue> {
   return body;
 }
 
-type DealLoad = { deals: CrmDeal[]; truncated: boolean };
 type ActivityLoad = { activity: CrmActivity[]; loaded: string[]; failed: string[] };
 
 function isHealthLevel(value: string): value is CrmHealthLevel {
@@ -132,19 +135,15 @@ export default function WorkspaceCrmPage() {
   const dealsQuery = useQuery({
     queryKey: ["hsm", "crm-deals", apiBase, companyId],
     enabled: !!companyId,
-    queryFn: async (): Promise<DealLoad> => {
-      const deals: CrmDeal[] = [];
-      let after: string | null = null;
-      for (let page = 0; page < DEAL_MAX_PAGES; page += 1) {
-        const params = new URLSearchParams({ kind: "deal", limit: String(DEAL_PAGE_SIZE) });
-        if (after) params.set("after_id", after);
-        const body = await getJson(companyOsUrl(apiBase, `${base}/external-records?${params}`));
-        deals.push(...parseCrmDeals(body));
-        after = nextCrmDealPage(body);
-        if (!after) return { deals, truncated: false };
-      }
-      return { deals, truncated: true };
-    },
+    queryFn: async (): Promise<CrmDealLoad> =>
+      loadAllCrmDeals(
+        async (after) => {
+          const params = new URLSearchParams({ kind: "deal", limit: String(CRM_DEAL_PAGE_SIZE) });
+          if (after) params.set("after_id", after);
+          return getJson(companyOsUrl(apiBase, `${base}/external-records?${params}`));
+        },
+        CRM_DEAL_MAX_PAGES,
+      ),
     refetchInterval: 60_000,
   });
 
@@ -186,7 +185,16 @@ export default function WorkspaceCrmPage() {
   const statusCounts = useMemo(() => countCrmStatuses(accounts), [accounts]);
   const segments = useMemo(() => crmSegments(accounts), [accounts]);
   const selected = accounts.find((account) => account.customer.id === selectedId) ?? null;
-  const suggestions = useMemo(() => crmSuggestions(dealsQuery.data?.deals ?? [], Date.now()), [dealsQuery.data]);
+  // Review decisions live among the deals, so a truncated load must not present prospects as new.
+  const reviewComplete = !!dealsQuery.data && !dealsQuery.data.truncated;
+  const suggestions = useMemo(
+    () => (dealsQuery.data ? crmSuggestions(dealsQuery.data.deals, Date.now(), { reviewComplete }) : []),
+    [dealsQuery.data, reviewComplete],
+  );
+  const reviewNotice = useMemo(
+    () => (dealsQuery.data ? crmDealLoadNotice(dealsQuery.data, crmUnverifiedCaptureCount(dealsQuery.data.deals, reviewComplete)) : null),
+    [dealsQuery.data, reviewComplete],
+  );
 
   const customersMissing = customersQuery.error instanceof CrmRequestError && customersQuery.error.status === 404;
   const atLimit = (customersQuery.data?.length ?? 0) >= CUSTOMER_LIMIT;
@@ -230,8 +238,17 @@ export default function WorkspaceCrmPage() {
   // Accepting links the deal to an existing account (same email or name) or
   // creates a prospect account first, so the deal joins the account by name.
   const acceptSuggestion = async (suggestion: CrmSuggestion, edits: CrmDealEdits) => {
-    const everyone = parseCrmCustomers(await getJson(companyOsUrl(apiBase, `${base}/customers?limit=${CUSTOMER_LIMIT}`)));
-    let account = findCrmAccountForCapture(everyone, suggestion.capture);
+    // Targeted searches instead of a capped list: a saturated search could hide the
+    // existing account, so "none" is only trusted when every search came back short.
+    const found = await Promise.all(
+      crmCaptureLookupQueries(suggestion.capture).map(async (q) => {
+        const params = new URLSearchParams({ limit: String(CRM_CUSTOMER_LOOKUP_LIMIT), q });
+        return parseCrmCustomers(await getJson(companyOsUrl(apiBase, `${base}/customers?${params}`)));
+      }),
+    );
+    const lookup = resolveCrmCaptureAccount(suggestion.capture, found);
+    if (lookup.status === "unverified") throw new Error(lookup.message);
+    let account = lookup.status === "found" ? lookup.account : null;
     if (!account) {
       const validation = buildCrmCaptureAccountPayload(suggestion.capture, edits.title);
       if (!validation.ok) throw new Error(validation.message);
@@ -286,7 +303,7 @@ export default function WorkspaceCrmPage() {
         available: !!dealsQuery.data,
         detail: dealsQuery.error
           ? `Not loaded: ${dealsQuery.error.message}`
-          : `${dealsQuery.data?.deals.length ?? 0} deal records${dealsQuery.data?.truncated ? ` (first ${DEAL_PAGE_SIZE * DEAL_MAX_PAGES})` : ""}, matched by counterparty name.`,
+          : `${dealsQuery.data?.deals.length ?? 0} deal records${dealsQuery.data?.truncated ? " (incomplete: paging stopped early, so capture review is paused)" : ""}, matched by counterparty name.`,
       },
       {
         label: "Email capture",
@@ -315,7 +332,7 @@ export default function WorkspaceCrmPage() {
       routeState={routeState}
     >
       <div className="space-y-3" data-testid="crm-workspace">
-        <CrmSuggestionsPanel suggestions={suggestions} onAccept={acceptSuggestion} onDismiss={dismissSuggestion} />
+        <CrmSuggestionsPanel suggestions={suggestions} notice={reviewNotice} onAccept={acceptSuggestion} onDismiss={dismissSuggestion} />
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-[220px] flex-1">

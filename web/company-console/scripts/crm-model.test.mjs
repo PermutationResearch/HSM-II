@@ -8,9 +8,14 @@ import {
   buildCrmCaptureAccountPayload,
   buildCrmDismissWrite,
   buildCrmNewAccountPayload,
+  crmCaptureLookupQueries,
+  crmDealLoadNotice,
   crmSuggestionDefaults,
   crmSuggestions,
+  crmUnverifiedCaptureCount,
   findCrmAccountForCapture,
+  loadAllCrmDeals,
+  resolveCrmCaptureAccount,
   countCrmStatuses,
   crmAccountsToCsv,
   crmActivityTrend,
@@ -349,4 +354,76 @@ test("accepting links to an existing account by email or name, otherwise propose
       properties: { created_from: "email-capture", capture_ref: "party:a" },
     },
   });
+});
+
+// ── Complete review state, and no duplicate accounts under caps ─────────────
+
+function pagedServer(rows, pageSize) {
+  const calls = [];
+  const fetchPage = async (after) => {
+    calls.push(after);
+    const start = after ? rows.findIndex((row) => row.id === after) + 1 : 0;
+    const page = rows.slice(start, start + pageSize);
+    const more = start + pageSize < rows.length;
+    return { records: page, next_after_id: more ? page[page.length - 1].id : null };
+  };
+  return { fetchPage, calls };
+}
+
+test("deal loading pages until the server is exhausted, far past five pages, so every review record is seen", async () => {
+  const rows = Array.from({ length: 25 }, (_, index) => ({ id: `r${String(index).padStart(3, "0")}`, kind: "deal", external_ref: `ref-${index}`, source_system: "crm", status: "dismissed" }));
+  const server = pagedServer(rows, 2);
+  const load = await loadAllCrmDeals(server.fetchPage);
+  assert.equal(load.truncated, false);
+  assert.equal(load.deals.length, 25);
+  assert.equal(server.calls.length, 13, "13 pages of 2 exceed the old 5-page cap");
+});
+
+test("deal loading says so when the page bound or a repeated cursor stops it early", async () => {
+  const rows = Array.from({ length: 10 }, (_, index) => ({ id: `r${index}`, kind: "deal", external_ref: `ref-${index}`, source_system: "crm" }));
+  const bounded = await loadAllCrmDeals(pagedServer(rows, 2).fetchPage, 3);
+  assert.deepEqual({ truncated: bounded.truncated, count: bounded.deals.length }, { truncated: true, count: 6 });
+  const stuck = await loadAllCrmDeals(async () => ({ records: [rows[0]], next_after_id: "same" }), 50);
+  assert.equal(stuck.truncated, true, "a cursor that never advances must not loop or claim completeness");
+  assert.equal(stuck.deals.length, 2);
+});
+
+test("a truncated load withholds captures it could not check instead of calling them new", () => {
+  const deals = parse(captureRow("party:a", "proposal_sent", 10), captureRow("party:b", "lead", 5), reviewRow("party:b", "dismissed", "lead", 1, 5));
+  assert.equal(crmSuggestions(deals, NOW).length, 1, "a complete load suggests the unreviewed capture");
+  assert.equal(crmSuggestions(deals, NOW, { reviewComplete: false }).length, 0, "a truncated load cannot say party:a is new");
+  assert.equal(crmUnverifiedCaptureCount(deals, true), 0);
+  assert.equal(crmUnverifiedCaptureCount(deals, false), 1, "only party:a lacks a visible review record");
+  const advance = parse(captureRow("party:b", "contract_sent", 30), reviewRow("party:b", "open", "proposal_sent", 1, 10));
+  assert.equal(crmSuggestions(advance, NOW, { reviewComplete: false })[0]?.kind, "stage_change", "a seen review record is still trusted");
+});
+
+test("the notice appears only for a truncated load and names the withheld prospects", () => {
+  assert.equal(crmDealLoadNotice({ deals: [], truncated: false }, 0), null);
+  const notice = crmDealLoadNotice({ deals: new Array(3000).fill(null), truncated: true }, 2);
+  assert.match(notice, /first 3000 deal records/);
+  assert.match(notice, /2 captured prospects are not shown/);
+  assert.match(crmDealLoadNotice({ deals: [], truncated: true }, 0), /may already have been accepted or dismissed/);
+});
+
+test("capture lookup searches by address, name, and longest name word, deduplicated", () => {
+  const capture = parse(captureRow("party:a", "lead", 7))[0];
+  assert.deepEqual(crmCaptureLookupQueries(capture), ["board@rodier.test", "le rodier 9", "rodier"]);
+  const punctuated = parse({ ...captureRow("party:z", "lead", 1), counterparty: "Acme, Corp.", payload: { stage: "lead" } })[0];
+  assert.deepEqual(crmCaptureLookupQueries(punctuated), ["acme, corp.", "acme"]);
+});
+
+test("capture account lookup finds a match from any search and refuses to call a saturated search 'none'", () => {
+  const capture = parse(captureRow("party:a", "lead", 7))[0];
+  const other = (id) => ({ id, name: `Other ${id}`, status: "active" });
+  const match = { id: "byname", name: "Le Rodier 9", status: "active" };
+  const rows = (...list) => parseCrmCustomers({ customers: list });
+  const filler = rows(...Array.from({ length: 5 }, (_, i) => other(`f${i}`)));
+
+  assert.equal(resolveCrmCaptureAccount(capture, [rows(match)], 5).account?.id, "byname");
+  assert.deepEqual(resolveCrmCaptureAccount(capture, [rows(other("x"))], 5), { status: "none" });
+  const saturated = resolveCrmCaptureAccount(capture, [filler], 5);
+  assert.equal(saturated.status, "unverified", "5 rows at limit 5 may be hiding the match; creating would duplicate it");
+  assert.match(saturated.message, /Nothing was created/);
+  assert.equal(resolveCrmCaptureAccount(capture, [filler, rows(match)], 5).status, "found", "a match in any search still wins");
 });
