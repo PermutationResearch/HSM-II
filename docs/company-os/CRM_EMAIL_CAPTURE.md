@@ -77,8 +77,9 @@ passed. Re-running is safe: versions already in Company OS are skipped.
 
 ### Capture identity
 
-Deal records accept only a **company-agent** principal; a person's
-(`human_membership`) token gets 403. Set capture up once per company, as an
+Capture writes as a **company-agent** principal. A signed-in person can read
+the deal list (`kind=deal` only) and accept or dismiss suggestions in the
+Console, but the CLI needs the agent. Set capture up once per company, as an
 owner or admin in the Console:
 
 1. **Agents:** add an active agent named `crm-email-capture` (no adapter).

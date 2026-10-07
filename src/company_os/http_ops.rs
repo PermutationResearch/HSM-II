@@ -296,6 +296,17 @@ pub(crate) async fn require_company_desktop_read_principal_tx(
     require_company_read_principal_kind_tx(tx, company_id, headers, true).await
 }
 
+/// CRM deal records are the Console's own pipeline, read by the person using
+/// it. Only `kind=deal` external records take this boundary; every other
+/// external-record kind and the obligations projection stay agent-only.
+pub(crate) async fn require_company_crm_read_principal_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    require_company_read_principal_kind_tx(tx, company_id, headers, true).await
+}
+
 /// Surface documents are explicitly shared with device-authorized humans.
 /// The generic sensitive-read boundary remains agent-only.
 pub(crate) async fn require_company_surface_read_principal_tx(

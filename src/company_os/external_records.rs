@@ -859,20 +859,48 @@ pub(crate) async fn at_risk_obligations_tx(
     }))
 }
 
-/// Open a tenant transaction bound to an authenticated company-agent read
-/// principal. A refusal leaves a governance receipt.
+const CRM_DEAL_KIND: &str = "deal";
+
+/// Who may read: agents only, or (for `kind=deal`, the Console CRM) agents and
+/// device-authorized humans.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ReadAudience {
+    Agents,
+    CrmDeals,
+}
+
+impl ReadAudience {
+    fn for_kind(kind: Option<&str>) -> Self {
+        if kind == Some(CRM_DEAL_KIND) {
+            Self::CrmDeals
+        } else {
+            Self::Agents
+        }
+    }
+}
+
+/// Open a tenant transaction bound to an authenticated read principal for
+/// `audience`. A refusal leaves a governance receipt.
 async fn begin_read<'a>(
     state: &'a ConsoleState,
     company_id: Uuid,
     headers: &HeaderMap,
+    audience: ReadAudience,
 ) -> Result<Transaction<'a, Postgres>, ApiError> {
     let pool = state.company_db.as_ref().ok_or_else(super::no_db)?;
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(db_error("external_record_transaction_failed"))?;
-    if let Err(refusal) =
-        super::http_ops::require_company_read_principal_tx(&mut tx, company_id, headers).await
-    {
+    let admitted = match audience {
+        ReadAudience::Agents => {
+            super::http_ops::require_company_read_principal_tx(&mut tx, company_id, headers).await
+        }
+        ReadAudience::CrmDeals => {
+            super::http_ops::require_company_crm_read_principal_tx(&mut tx, company_id, headers)
+                .await
+        }
+    };
+    if let Err(refusal) = admitted {
         drop(tx);
         super::http_worker::record_governance_refusal(
             state,
@@ -897,7 +925,8 @@ async fn list_external_records(
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let filter = list_filter(&query)?;
-    let mut tx = begin_read(&state, company_id, &headers).await?;
+    let audience = ReadAudience::for_kind(filter.kind.as_deref());
+    let mut tx = begin_read(&state, company_id, &headers, audience).await?;
     let page = list_external_records_tx(&mut tx, company_id, &filter).await?;
     tx.commit()
         .await
@@ -937,7 +966,7 @@ async fn at_risk_obligations(
         AT_RISK_DEFAULT_LIMIT,
         AT_RISK_MAX_LIMIT,
     )?;
-    let mut tx = begin_read(&state, company_id, &headers).await?;
+    let mut tx = begin_read(&state, company_id, &headers, ReadAudience::Agents).await?;
     let body = at_risk_obligations_tx(&mut tx, company_id, within_days, limit).await?;
     tx.commit()
         .await
@@ -947,7 +976,8 @@ async fn at_risk_obligations(
 
 /// External-record routes. The upsert owns its admission (canonical lock and
 /// `company_os:tasks` revalidation in its own transaction); reads require a
-/// company-agent principal. The static `obligations/at-risk` path takes
+/// company-agent principal, except a `kind=deal` list, which a
+/// device-authorized human may also read (the Console CRM). The static `obligations/at-risk` path takes
 /// priority over the `:kind/:external_ref` template, and `obligations` is not
 /// a valid kind.
 pub fn router() -> Router<ConsoleState> {
@@ -1615,5 +1645,124 @@ mod tests {
         .await
         .expect("refusal receipts");
         assert_eq!(receipts, 2, "each refused read leaves a receipt");
+    }
+
+    /// A device-authorized human member token, approved by the seeded owner.
+    async fn seed_human_member(pool: &PgPool, company_id: Uuid) -> HeaderMap {
+        let owner_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_agents WHERE company_id=$1 AND role='owner' LIMIT 1",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("owner");
+        let human_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO human_identities(display_name) VALUES('crm reader') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("human");
+        let device_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO human_devices(human_identity_id,display_name,public_key_base64,key_thumbprint)
+               VALUES($1,'crm laptop','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',$2) RETURNING id"#,
+        )
+        .bind(human_id)
+        .bind(super::super::work_package_governance::hash_principal_token(&format!("crm-device-{company_id}")))
+        .fetch_one(pool)
+        .await
+        .expect("device");
+        let membership_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_human_memberships(
+                    company_id,human_identity_id,role,approved_by_principal_kind,approved_by_principal_id
+                ) VALUES($1,$2,'member','company_agent',$3) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(human_id)
+        .bind(owner_id)
+        .fetch_one(pool)
+        .await
+        .expect("membership");
+        let authorization_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_device_authorizations(
+                    company_id,membership_id,device_id,approved_by_principal_kind,approved_by_principal_id,approval_source
+                ) VALUES($1,$2,$3,'company_agent',$4,'owner_approval') RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(membership_id)
+        .bind(device_id)
+        .bind(owner_id)
+        .fetch_one(pool)
+        .await
+        .expect("device authorization");
+        let token = format!("hsmp_crm_human_{company_id}");
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens(
+                    company_id,principal,token_hash,status,expires_at,created_by,
+                    principal_kind,principal_id,device_authorization_id,authorization_version
+                ) VALUES($1,$2,$3,'active',clock_timestamp()+interval '15 minutes',
+                    'test','human_membership',$4,$5,1)"#,
+        )
+        .bind(company_id)
+        .bind(format!("human-membership:{membership_id}"))
+        .bind(super::super::work_package_governance::hash_principal_token(&token))
+        .bind(membership_id)
+        .bind(authorization_id)
+        .execute(pool)
+        .await
+        .expect("human token");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().expect("token header"),
+        );
+        headers
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_signed_in_member_reads_crm_deals_and_nothing_else(pool: PgPool) {
+        let h = Harness::new(pool, "extrec-crm-human").await;
+        h.put("deal", "acme-renewal", 1, json!({"title": "Acme renewal"}), false)
+            .await
+            .expect("seed deal");
+        h.put("invoice", "inv-1", 1, json!({"title": "Invoice 1"}), false)
+            .await
+            .expect("seed invoice");
+        let human = seed_human_member(&h.pool, h.company_id).await;
+        let list = |kind: Option<&str>| ListQuery {
+            kind: kind.map(str::to_string),
+            ..ListQuery::default()
+        };
+
+        let deals = list_external_records(
+            State(h.state()),
+            Path(h.company_id),
+            human.clone(),
+            Query(list(Some("deal"))),
+        )
+        .await
+        .expect("a member reads the CRM deal list")
+        .0;
+        assert_eq!(record_ids(&deals), vec!["acme-renewal"]);
+
+        for kind in [None, Some("invoice")] {
+            let (status, _) = list_external_records(
+                State(h.state()),
+                Path(h.company_id),
+                human.clone(),
+                Query(list(kind)),
+            )
+            .await
+            .expect_err("other external records stay agent-only");
+            assert_eq!(status, StatusCode::FORBIDDEN, "kind {kind:?}");
+        }
+        let (status, _) = at_risk_obligations(
+            State(h.state()),
+            Path(h.company_id),
+            human,
+            Query(AtRiskQuery::default()),
+        )
+        .await
+        .expect_err("obligations stay agent-only");
+        assert_eq!(status, StatusCode::FORBIDDEN);
     }
 }
