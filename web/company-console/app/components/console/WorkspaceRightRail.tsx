@@ -89,6 +89,7 @@ import { AgentChatTurnHarness, type HarnessTurnItem } from "@/app/lib/agent-chat
 import { AgentChatRuntimeBadge } from "@/app/components/console/AgentChatRuntimeBadge";
 import { CommandActivityRow } from "@/app/components/console/CommandActivityRow";
 import { CompanyOsResultCard } from "@/app/components/console/CompanyOsResultCard";
+import { DelegatedChildLogDisclosure } from "@/app/components/console/DelegatedChildLogDisclosure";
 import { formatLiveAgentTranscriptText } from "@/app/lib/llm-text-content";
 import {
   isWorkerDispatchRoutingStubText,
@@ -111,6 +112,7 @@ import {
 } from "@/app/components/console/WorkspaceAgentTranscript";
 import { parseRefinementTrigger } from "@/app/lib/agent-chat-refinement.mjs";
 import { parseCompanyOsResult } from "@/app/lib/company-os-result-model";
+import { parseDelegatedChildReceiptFromToolEvent } from "@/app/lib/delegated-child-log";
 
 type RecoveryEvidenceSummary = {
   kind: "recovery_evidence";
@@ -430,10 +432,17 @@ function runFailureHint(summary: string | null | undefined): string | null {
 }
 
 /** One tool row — shared by legacy transcript merge and Claude Code–style harness card. */
-function OperatorTranscriptToolRow({ event }: { event: RuntimeToolEvent }) {
+function OperatorTranscriptToolRow({ event, selectedCompanyId }: {
+  event: RuntimeToolEvent;
+  selectedCompanyId: string | null;
+}) {
   const toolName = (event.tool_name ?? "").trim().toLowerCase();
   const structuredResult = parseCompanyOsResult(
     event.structured_data ?? event.structuredContent ?? event.structured_content ?? null,
+  );
+  const delegatedChildReceipt = useMemo(
+    () => parseDelegatedChildReceiptFromToolEvent(event),
+    [event.data, event.message, event.output, event.result, event.structuredContent, event.structured_data, event.structured_content],
   );
   const surfaceLink = surfaceForToolEvent(event.tool_name, event.message);
   const memoryCitations = toolName === "company_memory_search"
@@ -441,7 +450,11 @@ function OperatorTranscriptToolRow({ event }: { event: RuntimeToolEvent }) {
     : [];
   return (
     <div>
-      {structuredResult ? (
+      {delegatedChildReceipt ? (
+        <p className="ml-7 font-sans text-[10px] uppercase tracking-wide text-[#858585]">
+          Delegated run complete · {delegatedChildReceipt.workflowRole ?? delegatedChildReceipt.role}
+        </p>
+      ) : structuredResult ? (
         <CompanyOsResultCard result={structuredResult} className="my-1 w-full max-w-[min(100%,560px)]" />
       ) : (
         <div className="flex items-start gap-1">
@@ -459,6 +472,9 @@ function OperatorTranscriptToolRow({ event }: { event: RuntimeToolEvent }) {
       {memoryCitations.length > 0 ? (
         <MemorySourceCitations citations={memoryCitations} className="ml-7 mt-1" />
       ) : null}
+      {delegatedChildReceipt ? (
+        <DelegatedChildLogDisclosure receipt={delegatedChildReceipt} selectedCompanyId={selectedCompanyId} />
+      ) : null}
     </div>
   );
 }
@@ -468,6 +484,7 @@ function OperatorHarnessTurnCard({
   thinking,
   thinkingLabel,
   chatPersona,
+  selectedCompanyId,
   notebookSources,
   onSourceClick,
 }: {
@@ -475,6 +492,7 @@ function OperatorHarnessTurnCard({
   thinking: boolean;
   thinkingLabel?: string | null;
   chatPersona: string;
+  selectedCompanyId: string | null;
   notebookSources?: NotebookSource[];
   onSourceClick?: (s: NotebookSource) => void;
 }) {
@@ -490,7 +508,7 @@ function OperatorHarnessTurnCard({
       {items.map((it, idx) => {
         if (it.kind === "tool") {
           if (shouldSuppressAgentChatToolEvent(it.event)) return null;
-          return <OperatorTranscriptToolRow key={`h-tool-${it.seq}`} event={it.event} />;
+          return <OperatorTranscriptToolRow key={`h-tool-${it.seq}`} event={it.event} selectedCompanyId={selectedCompanyId} />;
         }
         const isLast = idx === items.length - 1;
         const streamCaret = thinking && isLast;
@@ -592,6 +610,11 @@ function parseRuntimeToolEvent(value: JsonValue): RuntimeToolEvent | null {
     message: isStringValue(value.message) ? value.message : undefined,
     input: Object.prototype.hasOwnProperty.call(value, "input") ? value.input : undefined,
     structured_data: Object.prototype.hasOwnProperty.call(value, "structured_data") ? value.structured_data : undefined,
+    structuredContent: Object.prototype.hasOwnProperty.call(value, "structuredContent") ? value.structuredContent : undefined,
+    structured_content: Object.prototype.hasOwnProperty.call(value, "structured_content") ? value.structured_content : undefined,
+    data: Object.prototype.hasOwnProperty.call(value, "data") ? value.data : undefined,
+    result: Object.prototype.hasOwnProperty.call(value, "result") ? value.result : undefined,
+    output: Object.prototype.hasOwnProperty.call(value, "output") ? value.output : undefined,
     ts_ms: isNumberValue(value.ts_ms) ? value.ts_ms : undefined,
   };
 }
@@ -1552,7 +1575,8 @@ export function WorkspaceRightRail() {
   useEffect(() => {
     if (!companyId) return;
     const onHandoff = (event: Event) => {
-      if ((event as CustomEvent<{ companyId?: string }>).detail?.companyId === companyId) {
+      if (!(event instanceof CustomEvent)) return;
+      if (event.detail?.companyId === companyId) {
         setChannels(loadChannels(companyId));
       }
     };
@@ -1947,6 +1971,11 @@ export function WorkspaceRightRail() {
             message: isStringValue(obj.message) ? obj.message : undefined,
             input: Object.prototype.hasOwnProperty.call(obj, "input") ? obj.input : undefined,
             structured_data: Object.prototype.hasOwnProperty.call(obj, "structured_data") ? obj.structured_data : undefined,
+            structuredContent: Object.prototype.hasOwnProperty.call(obj, "structuredContent") ? obj.structuredContent : undefined,
+            structured_content: Object.prototype.hasOwnProperty.call(obj, "structured_content") ? obj.structured_content : undefined,
+            data: Object.prototype.hasOwnProperty.call(obj, "data") ? obj.data : undefined,
+            result: Object.prototype.hasOwnProperty.call(obj, "result") ? obj.result : undefined,
+            output: Object.prototype.hasOwnProperty.call(obj, "output") ? obj.output : undefined,
             ts_ms: isNumberValue(obj.ts_ms) ? obj.ts_ms : undefined,
           }
         : null;
@@ -2383,6 +2412,11 @@ export function WorkspaceRightRail() {
           message: isStringValue(obj.message) ? obj.message : undefined,
           input: Object.prototype.hasOwnProperty.call(obj, "input") ? obj.input : undefined,
           structured_data: Object.prototype.hasOwnProperty.call(obj, "structured_data") ? obj.structured_data : undefined,
+          structuredContent: Object.prototype.hasOwnProperty.call(obj, "structuredContent") ? obj.structuredContent : undefined,
+          structured_content: Object.prototype.hasOwnProperty.call(obj, "structured_content") ? obj.structured_content : undefined,
+          data: Object.prototype.hasOwnProperty.call(obj, "data") ? obj.data : undefined,
+          result: Object.prototype.hasOwnProperty.call(obj, "result") ? obj.result : undefined,
+          output: Object.prototype.hasOwnProperty.call(obj, "output") ? obj.output : undefined,
           ts_ms: isNumberValue(obj.ts_ms) ? obj.ts_ms : undefined,
         }
       : null;
@@ -3205,6 +3239,7 @@ export function WorkspaceRightRail() {
                 thinking={thinking}
                 thinkingLabel={thinkingLabel}
                 chatPersona={chatPersona}
+                selectedCompanyId={companyId}
                 notebookSources={turnNotebookSources}
                 onSourceClick={onNotebookSourceClick}
               />
@@ -3215,7 +3250,9 @@ export function WorkspaceRightRail() {
             lastAgentNoteKey={lastAgentNoteKey}
             notebookSources={turnNotebookSources}
             onSourceClick={onNotebookSourceClick}
-            renderToolRow={(key, event) => <OperatorTranscriptToolRow key={key} event={event} />}
+            renderToolRow={(key, event) => (
+              <OperatorTranscriptToolRow key={key} event={event} selectedCompanyId={companyId} />
+            )}
           />
 
           {(runNeedsApproval || runActionErr || liveRun?.status === "error" || liveRun?.status === "cancelled")
