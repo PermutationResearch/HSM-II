@@ -312,6 +312,46 @@ async fn an_approved_worker_works_on_the_outbox_lane_and_nowhere_else(pool: PgPo
     }
 }
 
+/// A pool whose every connection has assumed the runtime role, i.e. what the
+/// served `hsm_console` actually runs as. The `sqlx::test` pool is a
+/// superuser, which hides missing grants.
+async fn runtime_role_pool(pool: &PgPool) -> PgPool {
+    use sqlx::Executor as _;
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                conn.execute("SET ROLE hsm_company_runtime").await?;
+                Ok(())
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("runtime-role pool")
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_owner_lists_and_approves_enrollments_as_the_runtime_role(pool: PgPool) {
+    let human = seed(&pool, "outbox-worker-enrollment-runtime-role", "owner").await;
+    let enrollment_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_outbox_worker_enrollments(company_id,user_code,poll_secret_hash,host_label,expires_at)
+           VALUES($1,'ABCD-EFGH',$2,'ops-mac',now()+interval '10 minutes') RETURNING id"#,
+    )
+    .bind(human.company_id)
+    .bind(sha256_hex(b"runtime-role-poll"))
+    .fetch_one(&pool)
+    .await
+    .expect("enrollment");
+    let app = app(&runtime_role_pool(&pool).await);
+
+    let (status, listed) = send(&app, device_request(&human, "GET", "outbox-worker-enrollments", None, "")).await;
+    assert_eq!(status, StatusCode::OK, "the runtime role must be able to list enrollments: {listed}");
+    assert_eq!(listed["pending"][0]["user_code"], "ABCD-EFGH");
+    let (status, approved) = send(&app, approve(&human, &enrollment_id.to_string(), "ABCD-EFGH")).await;
+    assert_eq!(status, StatusCode::OK, "the runtime role must be able to approve an enrollment: {approved}");
+    assert_eq!(approved["approved_by"], format!("human-membership:{}", human.membership_id));
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_member_can_neither_list_nor_approve_enrollments(pool: PgPool) {
     let human = seed(&pool, "outbox-worker-enrollment-member", "member").await;

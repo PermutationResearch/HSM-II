@@ -1000,6 +1000,11 @@ async fn issue_cli_grant(
         &body_digest(proof_body.as_bytes()),
     )
     .await?;
+    // No row lock here: the runtime role holds only SELECT on these tables and
+    // PostgreSQL requires UPDATE privilege for FOR UPDATE/FOR SHARE. The
+    // SECURITY DEFINER issuer below re-validates the authorization, expiry,
+    // membership and owner/admin role under FOR UPDATE in this same
+    // transaction, and every use of the session re-checks the identity.
     let authorization = sqlx::query(
         r#"SELECT device_authorization.id, membership.role, membership.status AS membership_status,
                   identity.status AS identity_status
@@ -1011,8 +1016,7 @@ async fn issue_cli_grant(
             WHERE device_authorization.company_id=$1 AND device_authorization.device_id=$2
               AND membership.human_identity_id=$3
               AND device_authorization.status='active'
-              AND (device_authorization.expires_at IS NULL OR device_authorization.expires_at>clock_timestamp())
-            FOR UPDATE OF device_authorization,membership,identity"#,
+              AND (device_authorization.expires_at IS NULL OR device_authorization.expires_at>clock_timestamp())"#,
     )
     .bind(company_id)
     .bind(device.device_id)

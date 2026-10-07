@@ -173,9 +173,11 @@ struct CredentialEnvironment(Vec<(&'static str, Option<String>)>);
 impl CredentialEnvironment {
     fn set() -> Self {
         let values = [
+            // 32 bytes of 0x55. A 64-character hex string is valid base64
+            // for 48 bytes, which the key decoder rejects.
             (
                 "HSM_COMPANY_CREDENTIALS_KEY",
-                "5555555555555555555555555555555555555555555555555555555555555555",
+                "base64:VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU=",
             ),
             ("HSM_COMPANY_CREDENTIALS_KEY_ID", "agent-app-grant-test"),
         ];
@@ -332,6 +334,49 @@ async fn consented_agent_app_exchanges_code_introspects_for_its_resource_and_rot
         false,
         "a replayed code revokes the session it minted"
     );
+}
+
+/// A pool whose every connection has assumed the runtime role, i.e. what the
+/// served `hsm_console` actually runs as. The `sqlx::test` pool is a
+/// superuser, which hides missing grants.
+async fn runtime_role_pool(pool: &sqlx::PgPool) -> sqlx::PgPool {
+    use sqlx::Executor as _;
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                conn.execute("SET ROLE hsm_company_runtime").await?;
+                Ok(())
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("runtime-role pool")
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn consent_works_as_the_runtime_role(pool: sqlx::PgPool) {
+    let _lock = super::super::super::credential_env_lock().await;
+    let _env = CredentialEnvironment::set();
+    let approver = seed_approver(&pool, "agent-app-runtime-role", "owner", 24).await;
+    let app = app(&runtime_role_pool(&pool).await);
+    let (status, granted) = call(
+        &app,
+        grant_request(
+            &approver,
+            Uuid::new_v4(),
+            &["company_os:tasks"],
+            REDIRECT,
+            &challenge_for(&"c".repeat(43)),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "the runtime role must be able to grant an agent app: {granted}"
+    );
+    assert!(granted["authorization_code"].is_string(), "{granted}");
 }
 
 #[sqlx::test(migrations = "./migrations")]

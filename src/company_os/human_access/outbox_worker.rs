@@ -31,8 +31,11 @@ fn approve_proof_body(enrollment_id: Uuid, user_code: &str) -> String {
 }
 
 /// The signed-in device's live authorization for this company, required to be
-/// owner/admin. Locks the authorization and membership like the desktop and
-/// CLI exchanges so a concurrent lapse cannot interleave.
+/// owner/admin. No row lock: the runtime role holds only SELECT on these
+/// tables and PostgreSQL requires UPDATE privilege for FOR UPDATE/FOR SHARE.
+/// Listing issues nothing, and `company_outbox_worker_enrollment_approve`
+/// re-validates the authorization and role under FOR UPDATE in the approving
+/// transaction.
 async fn owner_admin_authorization_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -51,8 +54,7 @@ async fn owner_admin_authorization_tx(
             WHERE device_authorization.company_id=$1 AND device_authorization.device_id=$2
               AND membership.human_identity_id=$3
               AND device_authorization.status='active'
-              AND (device_authorization.expires_at IS NULL OR device_authorization.expires_at>clock_timestamp())
-            FOR UPDATE OF device_authorization,membership"#,
+              AND (device_authorization.expires_at IS NULL OR device_authorization.expires_at>clock_timestamp())"#,
     )
     .bind(company_id)
     .bind(device_id)
