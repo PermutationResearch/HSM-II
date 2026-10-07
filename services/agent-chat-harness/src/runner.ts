@@ -6,7 +6,7 @@
  * See `docs/company-os/AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md`.
  */
 import { createHash } from 'node:crypto';
-import { mkdir, readdir, unlink, writeFile } from 'node:fs/promises';
+import { readdir, unlink } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type {
   AgentChatRunRequest,
@@ -27,9 +27,7 @@ import {
 // helper directly.
 export { validateHostModelBinding } from './host-model-binding.js';
 
-const SESSION_DIR = resolve(
-  process.env['HSM_AGENT_CHAT_HARNESS_SESSION_DIR']?.trim() || '.hsmii/agent-chat-harness-sessions',
-);
+import { SESSION_DIR, assertNoLegacySession, saveSessionRecord } from './session_storage.js';
 
 const DEFAULT_WEB = (
   process.env['HSM_COMPANY_CONSOLE_URL'] ?? process.env['HSM_AGENT_CHAT_WEB_BASE'] ?? 'http://127.0.0.1:3050'
@@ -388,6 +386,7 @@ export async function streamAgentChatRun(
   onLine: (line: string) => void | Promise<void>,
 ): Promise<AgentChatSessionRecord> {
   validateHostModelBinding(req.host_model_binding);
+  await loadSession(req.run_id); // Refuse malformed or colliding history before provider work.
   const webBase = (req.web_base_url ?? DEFAULT_WEB).replace(/\/+$/, '');
   const url = `${webBase}/api/agent-chat-reply/stream`;
   const notes = buildNotes(req);
@@ -482,8 +481,7 @@ export async function streamAgentChatRun(
     ...(fetchError ? { fetch_error: fetchError } : {}),
   };
 
-  await mkdir(SESSION_DIR, { recursive: true });
-  await writeFile(sessionPath(req.run_id), JSON.stringify(record, null, 2), 'utf8');
+  await saveSessionRecord(`${sanitizeRunKey(req.run_id)}.json`, record);
 
   // Mirror the turn into the durable dialogue store after the stream and the
   // authoritative session file — best-effort, never affects the return value.
@@ -498,8 +496,12 @@ export async function loadSession(runId: string): Promise<AgentChatSessionRecord
   try {
     const { readFile } = await import('node:fs/promises');
     const raw = await readFile(sessionPath(runId), 'utf8');
-    return JSON.parse(raw) as AgentChatSessionRecord;
-  } catch {
+    const parsed = JSON.parse(raw) as AgentChatSessionRecord;
+    if (!parsed || parsed.run_id !== runId) throw new Error(`Session identity mismatch at ${sessionPath(runId)}; existing history was preserved.`);
+    return parsed;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    assertNoLegacySession(`${sanitizeRunKey(runId)}.json`);
     return null;
   }
 }

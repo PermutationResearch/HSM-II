@@ -33,7 +33,7 @@ Runs **Claude Code** (`claude -p --output-format stream-json`) and maps lines to
 ## Env
 
 - `HSM_EXECUTOR_URL` — optional; when set, MCP config wires **execute** (see `executor/src/mcp-server.ts`).
-- `HSM_CLAUDE_HARNESS_SESSION_DIR` — persisted session JSON for resume/debug (default `.hsmii/claude-harness-sessions`).
+- `HSM_CLAUDE_HARNESS_SESSION_DIR` — persisted session JSON for resume/debug (default `~/.hsmii/company-os/claude-harness/sessions`).
 
 The compatibility `POST /v1/chat/completions` endpoint is also fail-closed:
 its body must include the same `host_model_binding` used by the attended
@@ -71,3 +71,20 @@ provider credential environment (`HSM_AX_API_KEY`, `ANTHROPIC_API_KEY`, or
 Additive: `/run` (Claude Code subprocess path) is unchanged and remains the
 default. Both paths emit the same `CompletionEvent` contract — the Rust gate
 parses them identically.
+
+
+## History and worktree cleanup
+
+Default history lives in `~/.hsmii/company-os/claude-harness/sessions`, independently of
+the checkout. `/health` reports the absolute resolved location and any legacy
+JSON sessions in `.hsmii/claude-harness-sessions`. Access to a session found only in that legacy
+location fails with recovery guidance rather than silently starting over.
+
+Stop the harness and copy missing legacy files without overwriting existing
+history, then verify through the session endpoint before deleting the worktree.
+`HSM_CLAUDE_HARNESS_SESSION_DIR` explicitly overrides the directory; relative overrides still
+resolve from startup cwd and retain their deletion risk. Files are private and
+snapshot writes use atomic replacement. Malformed or mismatched snapshots fail
+visibly and are preserved. No history is automatically migrated or deleted.
+
+See [the storage contract](../../docs/company-os/DURABLE_SESSION_HISTORY.md).

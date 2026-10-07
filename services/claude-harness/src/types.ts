@@ -59,6 +59,8 @@ export interface RunRequest {
 
 export interface CompletionEvent {
   event_type: string;
+  /** Identifies durable Company OS events so the stream server does not mirror them again. */
+  source?: 'company_os';
   /** Durable run identity once the Company OS admission has completed. */
   run_id?: string;
   task_id?: string;
