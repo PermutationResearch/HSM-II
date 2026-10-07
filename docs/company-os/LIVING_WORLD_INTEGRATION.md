@@ -109,9 +109,14 @@ owner cannot accept their own bot's state-writing proposal alone.
    extension through `companyTool()` (authorize → call → settle), the language
    guide as a prompt section (`GET …/world/guide`), and an alarm that reads
    `call_failed` events and proposes repairs. It still cannot accept anything.
-7. **One OptChat schema.** Three implementations is two too many; pick the
-   Postgres-backed one as the authority and make the others projections of it
-   (or document why each must differ).
+7. **One OptChat schema.** Settled as [`optchat.v1.json`](optchat.v1.json):
+   `optchat-binary-v1`, its message kinds (including `world`), limits, line
+   format, placeholder and the `world:<event id>` projection key. Both agent
+   memories carry a conformance test that reads it, so they cannot drift. The
+   Rust `chat_thread_summary_nodes` tree stays what it is: the server
+   transcript index (extractive, per turn), documented as not OptChat; moving
+   it to `optchat-binary-v1` needs server-side model compaction and is not
+   done.
 
 ## Decisions you need to make
 
