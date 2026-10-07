@@ -70,6 +70,8 @@
 #   HSM_AGENT_CHAT_HARNESS=1        — start extracted agent-chat harness (Console NDJSON proxy)
 #   HSM_AGENT_CHAT_HARNESS_PORT   — default 3850 (3850 avoids clash with executor on 3849)
 #   HSM_EXTRACTED_HARNESSES=1       — start claude-harness + agent-chat-harness (Ax /run-ax on 3848)
+#                                   These three sidecar flags are honored only from the launching
+#                                   shell; values in .env / Console .env.local are ignored.
 #   HSM_EXECUTOR_CWD              — working directory for executor sandbox (default: repo root)
 #   HSM_ELICITATION_CALLBACK_URL  — set automatically to harness elicit-notify endpoint
 #
@@ -115,6 +117,41 @@ assert_private_env_file() {
 
 CC="${CC:-$ROOT/web/company-console}"
 _explicit_unpublished_migrations="${HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS:-}"
+
+# Eval sidecars (claude-harness :3848, agent-chat-harness :3850) start only when
+# the launching shell asks for them. The env files below are shared with the
+# Console and the Rust binary, so a flag left in web/company-console/.env.local
+# booted two services the Company path never calls. Ignored flags are exported
+# as 0 so the binary's own dotenv pass cannot re-enable them.
+CALLER_OWNED_SIDECAR_FLAGS="HSM_EXTRACTED_HARNESSES HSM_CLAUDE_HARNESS HSM_AGENT_CHAT_HARNESS"
+capture_caller_sidecar_flags() {
+  local name
+  for name in $CALLER_OWNED_SIDECAR_FLAGS; do
+    if [[ -n "${!name+x}" ]]; then
+      printf -v "_caller_has_$name" '%s' 1
+      printf -v "_caller_value_$name" '%s' "${!name}"
+    else
+      printf -v "_caller_has_$name" '%s' 0
+    fi
+  done
+}
+restore_caller_sidecar_flags() {
+  local name has_var value_var
+  for name in $CALLER_OWNED_SIDECAR_FLAGS; do
+    has_var="_caller_has_$name"
+    value_var="_caller_value_$name"
+    if [[ "${!has_var}" == "1" ]]; then
+      export "$name=${!value_var}"
+    else
+      if [[ -n "${!name:-}" && "${!name}" != "0" ]]; then
+        echo "note: ignoring $name=${!name} from env files; eval sidecars start only when the launching shell sets it" >&2
+      fi
+      export "$name=0"
+    fi
+    unset "$has_var" "$value_var"
+  done
+}
+capture_caller_sidecar_flags
 # Env files come from the shared contract (config/env-files.txt), read by this
 # script, the br/bv opener, and the Rust binary alike. This list used to be
 # hardcoded per script: company-os-up.sh read two files and open-br-bv-tldraw.sh
@@ -158,6 +195,7 @@ if [[ -n "$_explicit_unpublished_migrations" ]]; then
   export HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS="$_explicit_unpublished_migrations"
 fi
 unset _explicit_unpublished_migrations
+restore_caller_sidecar_flags
 
 # Finite model-gateway ceilings for companies without a gateway policy row. The
 # developer path supplies the same defaults as the installer, Compose, and the
@@ -1108,6 +1146,9 @@ if [[ "${HSM_EXECUTOR:-0}" == "1" && "${HSM_CLAUDE_HARNESS:-0}" != "1" ]]; then
 fi
 if [[ "${HSM_AGENT_CHAT_HARNESS:-0}" == "1" ]]; then
   start_agent_chat_harness
+else
+  # A URL inherited from an env file must not advertise a harness that never started.
+  export HSM_AGENT_CHAT_HARNESS_URL=""
 fi
 
 # A selected native Codex path is a startup contract, not a best-effort
