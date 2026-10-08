@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useRef } from "react";
+import { createAgentChatTurnLifecycle } from "@/app/lib/agent-chat-turn-lifecycle";
 
 import type {
   AgentChatClientStreamEffect,
@@ -149,6 +150,7 @@ async function adoptedHostModelBinding(apiBase: string, companyId: string, signa
 async function persistOperatorTurn(
   selection: AgentChatSessionSelection & { companyId: string },
   ports: AgentChatSessionControllerPorts,
+  signal: AbortSignal,
 ): Promise<{ taskId: string; notes: StigNote[] }> {
   let taskId = selection.taskId;
   const operatorNote: StigNote = {
@@ -158,7 +160,9 @@ async function persistOperatorTurn(
   };
   let notes = [...selection.notes, operatorNote];
   if (taskId) {
-    if (await companyTaskExists(selection.apiBase, selection.companyId, taskId)) {
+    const exists = await companyTaskExists(selection.apiBase, selection.companyId, taskId);
+    signal.throwIfAborted();
+    if (exists) {
       ports.persistNotes(selection.persona, taskId, notes, null);
     } else {
       taskId = null;
@@ -171,6 +175,7 @@ async function persistOperatorTurn(
       specification: selection.draft.trim(),
       owner_persona: selection.persona,
     });
+    signal.throwIfAborted();
     if (!response.taskId) throw new Error("Created task missing id");
     taskId = response.taskId;
     ports.persistNotes(selection.persona, taskId, notes, null);
@@ -281,6 +286,7 @@ async function persistCompanionStream(params: {
 }
 
 async function projectRun(params: {
+  acceptsRunUpdate: () => boolean;
   selection: AgentChatSessionSelection & { companyId: string };
   ports: AgentChatSessionControllerPorts;
   taskId: string;
@@ -305,7 +311,9 @@ async function projectRun(params: {
     executionMode: reply.execution_mode ? parseExecutionMode(reply.execution_mode) : undefined,
   });
   void getAgentRun(selection.apiBase, selection.companyId, runId)
-    .then((response) => ports.mergeFetchedRun(runId, response.run))
+    .then((response) => {
+      if (params.acceptsRunUpdate()) ports.mergeFetchedRun(runId, response.run);
+    })
     .catch(() => {});
   if (!shouldSkipAgentChatNotePoll(reply)) {
     const knownKeys = new Set(baselineNotes.map((note) => `${note.at}::${note.text.slice(0, 40)}`));
@@ -413,6 +421,7 @@ async function executeHandoff(
   }
   const turn = new AbortController();
   inFlight.current = turn;
+  const lifecycle = createAgentChatTurnLifecycle(inFlight, turn.signal);
   ports.beginTurn();
   let taskId: string | null = null;
   let notes: StigNote[] = [];
@@ -420,7 +429,8 @@ async function executeHandoff(
   try {
     const selected = { ...selection, companyId, draft: text };
     const hostModelBinding = await adoptedHostModelBinding(selection.apiBase, companyId, turn.signal);
-    const persisted = await persistOperatorTurn(selected, ports);
+    turn.signal.throwIfAborted();
+    const persisted = await persistOperatorTurn(selected, ports, turn.signal);
     taskId = persisted.taskId;
     notes = persisted.notes;
     ports.taskReady();
@@ -428,9 +438,11 @@ async function executeHandoff(
       settleStoppedTurn({ selection: selected, ports, taskId, notes, streamOpened });
       return "stopped";
     }
+    lifecycle.startStream();
     ports.beginStream();
     streamOpened = true;
     const response = await openTurnStream(selected, taskId, notes, hostModelBinding, turn.signal);
+    turn.signal.throwIfAborted();
     if (!response.ok || !response.body) {
       const message = await response.text().catch(() => response.statusText);
       ports.setThinking(false);
@@ -440,11 +452,14 @@ async function executeHandoff(
       await ports.refreshWorkspace();
       return "completed";
     }
-    const stream = await readStream(response.body, ports.consumeStreamEffect, turn.signal);
+    const stream = await readStream(response.body, (effect) => {
+      if (lifecycle.acceptsStreamEffect()) ports.consumeStreamEffect(effect);
+    }, turn.signal);
     if (turn.signal.aborted) {
       settleStoppedTurn({ selection: selected, ports, taskId, notes, streamOpened });
       return "stopped";
     }
+    lifecycle.startSettlement();
     ports.flushStreamText();
     const streamedText = ports.getStreamedText().trim();
     const companion = await persistCompanionStream({
@@ -456,6 +471,7 @@ async function executeHandoff(
       streamedText,
     });
     await projectRun({
+      acceptsRunUpdate: lifecycle.acceptsRunUpdate,
       selection: selected,
       ports,
       taskId,
@@ -494,6 +510,7 @@ async function executeHandoff(
     ports.setError(networkAwareError(error instanceof Error ? error.message : String(error)));
     return "completed";
   } finally {
+    lifecycle.complete();
     ports.setSending(false);
     if (inFlight.current === turn) inFlight.current = null;
   }
