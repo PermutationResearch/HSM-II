@@ -35,7 +35,8 @@ test("primary nav is exactly the four-step loop: Chat, Work, Proof, Operate", ()
   const shell = read(SHELL_PATH);
   const primary = shell.slice(
     shell.indexOf("const WORKSPACE_NAV_PRIMARY"),
-    shell.indexOf("const WORKSPACE_NAV_MORE"),
+    // WORKSPACE_NAV_MORE was deleted; the primary list is exactly its own array literal.
+    shell.indexOf("];", shell.indexOf("const WORKSPACE_NAV_PRIMARY")),
   );
   assert.deepEqual(
     extractLabels(primary),
