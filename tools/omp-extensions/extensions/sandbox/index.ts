@@ -132,11 +132,13 @@ function deepMerge(base: SandboxConfig, overrides: Partial<SandboxConfig>): Sand
 function createSandboxedBashOps(): BashOperations {
 	return {
 		async exec(command, cwd, { onData, signal, timeout }) {
+			if (signal?.aborted) throw new Error("aborted");
 			if (!existsSync(cwd)) {
 				throw new Error(`Working directory does not exist: ${cwd}`);
 			}
 
 			const wrappedCommand = await SandboxManager.wrapWithSandbox(command);
+			if (signal?.aborted) throw new Error("aborted");
 
 			return new Promise((resolve, reject) => {
 				const child = spawn("bash", ["-c", wrappedCommand], {
@@ -180,6 +182,7 @@ function createSandboxedBashOps(): BashOperations {
 				};
 
 				signal?.addEventListener("abort", onAbort, { once: true });
+				if (signal?.aborted) onAbort();
 
 				child.on("close", (code) => {
 					if (timeoutHandle) clearTimeout(timeoutHandle);
@@ -210,14 +213,20 @@ export default function (pi: ExtensionAPI) {
 
 	let sandboxEnabled = false;
 	let sandboxInitialized = false;
+	let sandboxBypassed = false;
+	const blockedOperations: BashOperations = {
+		async exec() { throw new Error("Sandbox unavailable; bash execution is blocked"); },
+	};
 
 	pi.registerTool({
 		...localBash,
 		label: "bash (sandboxed)",
 		async execute(id, params, signal, onUpdate, _ctx) {
-			if (!sandboxEnabled || !sandboxInitialized) {
+			if (sandboxBypassed) {
 				return localBash.execute(id, params, signal, onUpdate);
 			}
+
+			if (!sandboxInitialized) throw new Error("Sandbox unavailable; bash execution is blocked");
 
 			const sandboxedBash = createBashTool(localCwd, {
 				operations: createSandboxedBashOps(),
@@ -227,14 +236,17 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("user_bash", () => {
-		if (!sandboxEnabled || !sandboxInitialized) return;
-		return { operations: createSandboxedBashOps() };
+		if (sandboxBypassed) return;
+		return { operations: sandboxInitialized ? createSandboxedBashOps() : blockedOperations };
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
+		sandboxInitialized = false;
+		sandboxBypassed = false;
 		const noSandbox = pi.getFlag("no-sandbox") as boolean;
 
 		if (noSandbox) {
+			sandboxBypassed = true;
 			sandboxEnabled = false;
 			ctx.ui.notify("Sandbox disabled via --no-sandbox", "warning");
 			return;
@@ -242,7 +254,8 @@ export default function (pi: ExtensionAPI) {
 
 		const config = loadConfig(ctx.cwd);
 
-		if (!config.enabled) {
+		if (config.enabled === false) {
+			sandboxBypassed = true;
 			sandboxEnabled = false;
 			ctx.ui.notify("Sandbox disabled via config", "info");
 			return;
@@ -251,7 +264,7 @@ export default function (pi: ExtensionAPI) {
 		const platform = process.platform;
 		if (platform !== "darwin" && platform !== "linux") {
 			sandboxEnabled = false;
-			ctx.ui.notify(`Sandbox not supported on ${platform}`, "warning");
+			ctx.ui.notify(`Sandbox not supported on ${platform}; bash execution blocked`, "warning");
 			return;
 		}
 
@@ -285,7 +298,11 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", async () => {
-		if (sandboxInitialized) {
+		const wasInitialized = sandboxInitialized;
+		sandboxInitialized = false;
+		sandboxEnabled = false;
+		sandboxBypassed = false;
+		if (wasInitialized) {
 			try {
 				await SandboxManager.reset();
 			} catch {

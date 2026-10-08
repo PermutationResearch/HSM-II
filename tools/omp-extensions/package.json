@@ -5,7 +5,8 @@
   "type": "module",
   "description": "Audited additive extensions for the Company OS Oh My Pi harness",
   "scripts": {
-    "test:company-os-governance": "bun test tests/company-os-governance.test.ts"
+    "test:company-os-governance": "bun test tests/company-os-governance.test.ts",
+    "test:sandbox": "bun test tests/sandbox-fail-closed.test.ts && bun test tests/sandbox-cancellation.test.ts"
   },
   "pi": {
     "extensions": [

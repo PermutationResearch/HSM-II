@@ -253,6 +253,10 @@ impl Radar {
         self.record_dir.as_ref()
     }
 
+    pub fn paper_recovery_error(&self) -> Option<&str> {
+        self.paper.recovery_status()
+    }
+
     pub fn paper_trades(&self, limit: usize) -> Vec<crate::paper::PaperTrade> {
         self.paper.trades(limit)
     }

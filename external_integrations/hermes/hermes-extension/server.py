@@ -5,8 +5,9 @@ This FastAPI server extends [Hermes Agent](https://github.com/NousResearch/herme
 enabling the Rust-based HSM-II system to leverage Hermes's tool ecosystem.
 """
 
+from __future__ import annotations
+
 import asyncio
-import json
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -14,7 +15,10 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pathlib import Path
+from security import authorized, write_skill
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -29,7 +33,7 @@ try:
     from tools.registry import registry
     HERMES_AVAILABLE = True
 except ImportError:
-    logger.warning("Hermes modules not available. Running in mock mode.")
+    logger.warning("Hermes modules not available; execution is unavailable.")
     HERMES_AVAILABLE = False
 
 
@@ -134,7 +138,7 @@ async def lifespan(app: FastAPI):
         available = registry.get_available_toolsets()
         logger.info(f"Available toolsets: {available}")
     else:
-        logger.warning("Running in MOCK mode - Hermes tools unavailable")
+        logger.warning("Hermes tools unavailable; execution fails closed")
     
     yield
     
@@ -150,11 +154,21 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=[],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def authenticate(request: Request, call_next):
+    token = os.getenv("HSM_HERMES_AUTH_TOKEN", "")
+    if not token:
+        return JSONResponse({"detail": "Hermes authentication is not configured"}, status_code=503)
+    if not authorized(request.headers.get("authorization", ""), token):
+        return JSONResponse({"detail": "invalid Hermes authorization"}, status_code=401)
+    return await call_next(request)
 
 
 # ============================================================================
@@ -177,9 +191,6 @@ async def health():
     
     if HERMES_AVAILABLE:
         available_toolsets = list(registry.get_available_toolsets().keys())
-    else:
-        # Mock toolsets for testing
-        available_toolsets = ["web", "terminal", "skills", "memory", "todo"]
     
     return HealthResponse(
         status="healthy" if HERMES_AVAILABLE else "degraded",
@@ -194,28 +205,19 @@ async def get_toolsets():
     """Get available toolsets"""
     if HERMES_AVAILABLE:
         return list(registry.get_available_toolsets().keys())
-    return ["web", "terminal", "skills", "memory", "todo", "cron", "delegation"]
+    return []
 
 
 @app.post("/api/v1/execute", response_model=ExecuteResponse)
 async def execute(request: ExecuteRequest):
     """Execute a task via Hermes Agent"""
-    logger.info(f"Executing task {request.task_id}: {request.prompt[:50]}...")
+    logger.info(f"Executing task {request.task_id}")
     
     if not HERMES_AVAILABLE:
-        # Mock execution for testing
-        return ExecuteResponse(
-            task_id=request.task_id,
-            result=f"[MOCK] Executed: {request.prompt}",
-            tool_calls=[],
-            trajectory=[
-                Turn(turn_number=1, role="user", content=request.prompt),
-                Turn(turn_number=2, role="assistant", content=f"[MOCK] Result for: {request.prompt}")
-            ],
-            status="success",
-            metadata={"mock": True}
-        )
-    
+        raise HTTPException(status_code=503, detail="Hermes execution is unavailable")
+    if request.system_prompt is not None or request.context is not None:
+        raise HTTPException(status_code=422, detail="This adapter cannot yet honor custom system prompts or context")
+
     try:
         # Initialize agent
         agent = AIAgent(
@@ -224,22 +226,9 @@ async def execute(request: ExecuteRequest):
             max_turns=request.max_turns,
         )
         
-        # Set up system prompt if provided
-        if request.system_prompt:
-            # Note: This assumes AIAgent supports system prompt customization
-            pass
-        
-        # Load HSM-II context into memory
-        if request.context:
-            if request.context.memory:
-                # Update agent memory with HSM-II context
-                for key, value in request.context.memory.items():
-                    # Add to MEMORY.md equivalent
-                    pass
-        
-        # Execute task
-        result = agent.chat(request.prompt)
-        
+        # Run blocking optional Hermes code outside the event loop.
+        result = await asyncio.to_thread(agent.chat, request.prompt)
+
         # Extract trajectory/tool calls if available
         trajectory = []
         tool_calls = []
@@ -253,7 +242,7 @@ async def execute(request: ExecuteRequest):
                 ))
         
         # Determine status
-        status = "success"  # Simplified - could analyze result for actual status
+        status = "partial_success"  # A chat response alone does not verify requested external work.
         
         return ExecuteResponse(
             task_id=request.task_id,
@@ -263,7 +252,8 @@ async def execute(request: ExecuteRequest):
             status=status,
             metadata={
                 "model": agent.model if hasattr(agent, 'model') else "unknown",
-                "toolsets_used": request.toolsets
+                "toolsets_used": request.toolsets,
+                "completion_verified": False
             }
         )
         
@@ -283,11 +273,7 @@ async def sync_skills(skills: List[HermesSkill]):
     for skill in skills:
         try:
             # Save to Hermes skills directory
-            skill_path = os.path.expanduser(f"~/.hermes/skills/hsmii_{skill.name}.md")
-            os.makedirs(os.path.dirname(skill_path), exist_ok=True)
-            
-            with open(skill_path, 'w') as f:
-                f.write(skill.content)
+            write_skill(Path.home() / ".hermes" / "skills", skill.name, skill.content)
             
             result.imported.append(skill)
             logger.info(f"Imported skill: {skill.name}")
@@ -305,7 +291,7 @@ async def sync_skills(skills: List[HermesSkill]):
             hermes_skills_dir = os.path.expanduser("~/.hermes/skills")
             if os.path.exists(hermes_skills_dir):
                 for filename in os.listdir(hermes_skills_dir):
-                    if filename.endswith('.md') and not filename.startswith('hsmii_'):
+                    if filename.endswith('.md') and not filename.startswith('hsmii_') and not Path(hermes_skills_dir, filename).is_symlink():
                         filepath = os.path.join(hermes_skills_dir, filename)
                         with open(filepath, 'r') as f:
                             content = f.read()
@@ -335,7 +321,7 @@ async def federation_message(message: dict):
     # Route to appropriate gateway (Discord, Telegram, etc.)
     # This would integrate with Hermes's gateway system
     
-    return {"status": "received", "signal_type": signal_type}
+    raise HTTPException(status_code=501, detail=f"Federation routing is unavailable for {signal_type}")
 
 
 @app.get("/api/v1/agents/active")
@@ -358,7 +344,7 @@ if __name__ == "__main__":
     import uvicorn
     
     port = int(os.getenv("HERMES_EXTENSION_PORT", "8000"))
-    host = os.getenv("HERMES_EXTENSION_HOST", "0.0.0.0")
+    host = os.getenv("HERMES_EXTENSION_HOST", "127.0.0.1")
     
     logger.info(f"Starting server on {host}:{port}")
     uvicorn.run(app, host=host, port=port)

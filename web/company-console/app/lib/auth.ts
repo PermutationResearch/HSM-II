@@ -65,9 +65,11 @@ function logOperatorAuthModeOnce(mode: OperatorAuthMode): void {
 
 /** Constant-time string comparison to prevent timing side-channel attacks. */
 function secureCompare(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
   const enc = new TextEncoder();
-  return timingSafeEqual(enc.encode(a), enc.encode(b));
+  const left = enc.encode(a);
+  const right = enc.encode(b);
+  if (left.byteLength !== right.byteLength) return false;
+  return timingSafeEqual(left, right);
 }
 
 /** Verify a candidate without exposing the configured server secret. */

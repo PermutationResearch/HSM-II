@@ -296,9 +296,11 @@ Every signal carries `buy_venue`, `sell_venue`, `settlement`, `base_size`, `buy_
 
 Every non-atomic two-leg signal creates an **observed candidate**, not a fill. A simulator or operator reports each partial fill independently with `POST /v1/paper/fills` (or the MCP `record_paper_fill` tool). The ledger aggregates filled size and average price per leg, prevents either leg from exceeding its target, and exposes the signed unmatched base amount. Omitting `fee_quote` keeps entry cashflow unknown instead of assuming a free fill.
 
+Each fill and funding request requires a stable `event_id` (1–256 bytes). Repeating the same event after a lost response or restart returns the current trade without applying it again; reuse with conflicting data is rejected. Candidates without fills are bounded separately, so observation churn cannot evict a filled position. A corrupt or unreadable history disables paper writes and appears as `recovery_error` on ledger reads; preserve the file for operator recovery.
+
 Funding reports use signed cashflows (`positive = received`, `negative = paid`) through `POST /v1/paper/funding` or MCP `record_paper_funding`. Spot/spot routes such as Backpack↔Meteora show funding as not applicable; only legs identified as perpetual accept funding. The ledger does not calculate a close mark, so `entry_cashflow_quote` is not realized P&L and `mark_to_market_pnl_quote` remains unknown. Candidate snapshots and paper events persist in `paper-trades.jsonl` under `--record-dir`.
 
-The REST write routes require an API key with `paper` scope, for example `perps-arb-scanner api-key --id paper-sim --scopes read,paper`. MCP paper tools require the normal `mcp` scope and only write local ledger records. Neither interface builds, signs, or submits orders.
+The REST write routes require an API key with `paper` scope, for example `perps-arb-scanner api-key --id paper-sim --scopes read,paper`. MCP paper tools require both `mcp` and `paper` scopes and only write local ledger records. Neither interface builds, signs, or submits orders.
 
 ## Robinhood Chain stock lane: how it prices
 

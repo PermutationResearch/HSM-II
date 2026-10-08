@@ -356,7 +356,7 @@ function buildWorkerCompactContext(params: {
     sections: Array<{ name: string; bytes: number; tier: 0 | 1 | 2 }>;
   };
   extraSections: Array<{ name: string; text: string }>;
-}): { bytes: number; sections: Array<{ name: string; bytes: number; tier: 0 | 1 | 2 }>; text: string } {
+}) {
   const historyText = renderCompanionHistoryBlock(params.history);
   const inputs = [
     { name: "companion_history", text: historyText, tier: 0 as const },
@@ -3013,7 +3013,6 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
     currentUsage,
     currentCostUsd,
     lastOperatorText,
-    agentRegistryId,
     detectedSkill,
     pureAnswerRequest,
     signal,

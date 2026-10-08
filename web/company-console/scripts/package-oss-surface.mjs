@@ -59,12 +59,12 @@ function materializeTree(source, destination) {
         // without duplicating data blocks where the filesystem supports it.
         copyFileSync(from, to, constants.COPYFILE_FICLONE_FORCE);
       } catch (error) {
-        const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+        const code = error instanceof Error && "code" in error ? error.code : undefined;
         if (!["ENOTSUP", "EINVAL", "ENOSYS", "EXDEV", "ENOSPC"].includes(code)) throw error;
         try {
           copyFileSync(from, to);
         } catch (copyError) {
-          const copyCode = copyError && typeof copyError === "object" && "code" in copyError
+          const copyCode = copyError instanceof Error && "code" in copyError
             ? copyError.code
             : undefined;
           if (copyCode !== "ENOSPC") throw copyError;

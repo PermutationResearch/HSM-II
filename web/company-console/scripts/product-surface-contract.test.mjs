@@ -713,10 +713,8 @@ test("Starter and beginner routes keep Lab behind Power/System surfaces", () => 
   const startPage = read("web/company-console/app/workspace/start/page.tsx");
   const onboarding = read("web/company-console/app/components/workspace/FirstRunOnboarding.tsx");
   const shell = read("web/company-console/app/components/console/ConsoleAppShell.tsx");
-  const primaryNav = shell.slice(
-    shell.indexOf("const WORKSPACE_NAV_PRIMARY"),
-    shell.indexOf("const WORKSPACE_NAV_MORE"),
-  );
+  const primaryNav = /const WORKSPACE_NAV_PRIMARY[^=]*=\s*(\[[\s\S]*?\]);/.exec(shell)?.[1];
+  assert.ok(primaryNav, "the primary navigation declaration must be found");
 
   [startPage, onboarding, primaryNav].forEach((source, index) => {
     for (const term of ["Lab", "GEPA", "RLM", "runtime mesh", "trace router", "frontier"]) {
@@ -817,10 +815,6 @@ test("workspace files expose research-backed document provenance gates", () => {
   const fileSystem = read("web/company-console/app/components/ui/file-system.tsx");
   const workspaceFilesApi = read("src/company_os/workspace_files.rs");
   const shell = read("web/company-console/app/components/console/ConsoleAppShell.tsx");
-  const _primaryNav = shell.slice(
-    shell.indexOf("const WORKSPACE_NAV_PRIMARY"),
-    shell.indexOf("const WORKSPACE_NAV_MORE"),
-  );
 
   ["Classificator", "Splitter", "Parser", "Extraction", "Validator"].forEach((stage) => {
     assert.match(files, new RegExp(stage), `document pipeline stage missing ${stage}`);
@@ -871,6 +865,7 @@ test("persona assistant contract adapts beads memory and async sidecars", () => 
   const runtime = read("web/company-console/app/lib/agent-chat-runtime.ts");
   const agentChatServer = read("web/company-console/app/lib/agent-chat-server.ts");
   const worker = read("src/company_os/http_worker.rs");
+  const workerPrompt = read("src/company_os/http_worker/worker_skill_prompt.rs");
   const runtimeBadge = read("web/company-console/app/components/console/AgentChatRuntimeBadge.tsx");
   const trlPack = read("docs/pitch/TRL_EVIDENCE_PACK.md");
   const dependencyDoc = read("docs/company-os/PERSONA_SIDECAR_DEPENDENCY_INTEGRATION.md");
@@ -1001,9 +996,11 @@ test("persona assistant contract adapts beads memory and async sidecars", () => 
   assert.match(runtime, /return \{[\s\S]*sidecars, sidecarSummary[\s\S]*\}/);
   assert.doesNotMatch(agentChatServer, /node:child_process|execFile\s*\(|collectPersonaSidecarRunEvidence/);
   assert.match(agentChatServer, /company_persona_sidecar_status/);
-  assert.match(worker, /company_persona_sidecar_status/);
-  assert.match(worker, /call this before claiming those sidecars are ready, degraded, linked, or unavailable/);
-  assert.match(onboarding, /company_persona_["']\s*\+\s*["']side["']\s*\+\s*["']car_status/);
+  assert.match(worker, /mod worker_skill_prompt;/);
+  assert.match(worker, /build_worker_skill_instruction_block\(/, "worker must consume the extracted prompt instruction owner");
+  assert.match(workerPrompt, /company_persona_sidecar_status/);
+  assert.match(workerPrompt, /call this before claiming those sidecars are ready, degraded, linked, or unavailable/);
+  assert.match(onboarding, /forceWorkerDispatch:\s*true/, "beginner work must reach the worker-owned proof instructions");
   assert.match(read("src/personal/enhanced_agent.rs"), /company_persona_sidecar_status/);
   assert.match(read("src/tools/mod.rs"), /FinalizeResponseTool/);
   assert.match(read("src/tools/mod.rs"), /CompanyPersonaSidecarStatusTool/);

@@ -1,6 +1,6 @@
 {
   "source": "plans/UNIFIED-MASTER-REVIEW.md A8",
-  "binary_count": 56,
+  "binary_count": 51,
   "target_count": 9,
   "targets": [
     "canonical",
@@ -51,11 +51,6 @@
       "file": "economics_backfill.rs",
       "target": "ops",
       "notes": "Audited owner backfill for workflow-economics lighthouse baselines."
-    },
-    {
-      "file": "hsm_a2a_adapter.rs",
-      "target": "daemon",
-      "notes": "Adapter sidecar; candidate hsm_daemon subcommand."
     },
     {
       "file": "hsm_agent.rs",
@@ -155,11 +150,6 @@
       "notes": "Production Postgres retrieval gate over the pooled LongMemEval corpus."
     },
     {
-      "file": "hsm_gepa.rs",
-      "target": "research",
-      "notes": "GEPA research/eval runner; RooDB dependency removal needed for A7."
-    },
-    {
       "file": "hsm_golden.rs",
       "target": "eval",
       "notes": "Feature-gated golden eval; keep under eval family."
@@ -255,13 +245,6 @@
       "notes": "Workspace clone benchmark; retain in the evaluation family and never expose as a product entrypoint."
     },
     {
-      "file": "hypergraphd.rs",
-      "target": "legacy",
-      "notes": "Legacy hypergraph daemon with RooDB surface; A7 replacement needed.",
-      "retirement_gate": "hsm-th1.7",
-      "retire_by": "2027-09-30"
-    },
-    {
       "file": "integration_test.rs",
       "target": "consolidate",
       "notes": "Move to tests or smoke scripts.",
@@ -281,23 +264,9 @@
       "notes": "Knowledge-base builder utility."
     },
     {
-      "file": "main.rs",
-      "target": "legacy",
-      "notes": "Root monolith binary auto-discovered as hyper-stigmergy; retire after supported product and operator entrypoints cover its behavior.",
-      "retirement_gate": "hsm-th1.7",
-      "retire_by": "2027-09-30"
-    },
-    {
       "file": "ouroboros_gate.rs",
       "target": "ops",
       "notes": "Policy gate utility."
-    },
-    {
-      "file": "personal_agent.rs",
-      "target": "legacy",
-      "notes": "Legacy personal-agent product entrypoint.",
-      "retirement_gate": "hsm-th1.7",
-      "retire_by": "2027-09-30"
     },
     {
       "file": "runtime_baseline.rs",
@@ -318,6 +287,49 @@
       "file": "tui_codex_demo.rs",
       "target": "demo",
       "notes": "Demo binary; move to examples or demo subcommand."
+    }
+  ],
+  "retired_binaries": [
+    {
+      "file": "hsm_a2a_adapter.rs",
+      "target": "daemon",
+      "notes": "Adapter sidecar; candidate hsm_daemon subcommand.",
+      "status": "source_removed",
+      "verification": "Source path absent; extraction contract rejects reintroduction without active catalog classification."
+    },
+    {
+      "file": "hsm_gepa.rs",
+      "target": "research",
+      "notes": "GEPA research/eval runner; RooDB dependency removal needed for A7.",
+      "status": "source_removed",
+      "verification": "Source path absent; extraction contract rejects reintroduction without active catalog classification."
+    },
+    {
+      "file": "hypergraphd.rs",
+      "target": "legacy",
+      "notes": "Legacy hypergraph daemon with RooDB surface; A7 replacement needed.",
+      "retirement_gate": "hsm-th1.7",
+      "retire_by": "2027-09-30",
+      "status": "source_removed",
+      "verification": "Source path absent; extraction contract rejects reintroduction without active catalog classification."
+    },
+    {
+      "file": "main.rs",
+      "target": "legacy",
+      "notes": "Root monolith binary auto-discovered as hyper-stigmergy; retire after supported product and operator entrypoints cover its behavior.",
+      "retirement_gate": "hsm-th1.7",
+      "retire_by": "2027-09-30",
+      "status": "source_removed",
+      "verification": "Source path absent; extraction contract rejects reintroduction without active catalog classification."
+    },
+    {
+      "file": "personal_agent.rs",
+      "target": "legacy",
+      "notes": "Legacy personal-agent product entrypoint.",
+      "retirement_gate": "hsm-th1.7",
+      "retire_by": "2027-09-30",
+      "status": "source_removed",
+      "verification": "Source path absent; extraction contract rejects reintroduction without active catalog classification."
     }
   ]
 }

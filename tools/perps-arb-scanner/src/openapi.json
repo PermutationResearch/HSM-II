@@ -252,23 +252,23 @@
     "/v1/paper/fills": {
       "post": {
         "summary": "Append a reported simulated fill to one paper leg",
-        "description": "Requires the paper scope. `quantity_base` is additive and cannot exceed the remaining target. Unknown fees remain unknown. This records paper data only; it never submits an order.",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["trade_id", "leg_id", "quantity_base", "price_quote"], "properties": { "trade_id": { "type": "string" }, "leg_id": { "type": "string", "enum": ["buy", "sell"] }, "quantity_base": { "type": "string" }, "price_quote": { "type": "string" }, "fee_quote": { "type": ["string", "null"] }, "reported_at_unix_ms": { "type": ["integer", "null"] }, "source": { "type": ["string", "null"] } }, "additionalProperties": false } } } },
+        "description": "Requires the paper scope and a stable event_id for durable retry deduplication. `quantity_base` is additive and cannot exceed the remaining target. Unknown fees remain unknown. This records paper data only; it never submits an order.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["event_id", "trade_id", "leg_id", "quantity_base", "price_quote"], "properties": { "event_id": { "type": "string", "minLength": 1, "maxLength": 256 }, "trade_id": { "type": "string" }, "leg_id": { "type": "string", "enum": ["buy", "sell"] }, "quantity_base": { "type": "string" }, "price_quote": { "type": "string" }, "fee_quote": { "type": ["string", "null"] }, "reported_at_unix_ms": { "type": ["integer", "null"] }, "source": { "type": ["string", "null"] } }, "additionalProperties": false } } } },
         "responses": { "200": { "description": "Updated paper trade" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" }, "422": { "description": "Invalid fill or unknown trade" } }
       }
     },
     "/v1/paper/funding": {
       "post": {
         "summary": "Append a signed funding cashflow to a perpetual paper leg",
-        "description": "Requires the paper scope. Positive `cashflow_quote` is received and negative is paid. Spot legs reject funding. This records paper data only; it never submits an order.",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["trade_id", "leg_id", "cashflow_quote"], "properties": { "trade_id": { "type": "string" }, "leg_id": { "type": "string", "enum": ["buy", "sell"] }, "cashflow_quote": { "type": "string" }, "funding_rate": { "type": ["string", "null"] }, "reported_at_unix_ms": { "type": ["integer", "null"] }, "source": { "type": ["string", "null"] } }, "additionalProperties": false } } } },
+        "description": "Requires the paper scope and a stable event_id for durable retry deduplication. Positive `cashflow_quote` is received and negative is paid. Spot legs reject funding. This records paper data only; it never submits an order.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["event_id", "trade_id", "leg_id", "cashflow_quote"], "properties": { "event_id": { "type": "string", "minLength": 1, "maxLength": 256 }, "trade_id": { "type": "string" }, "leg_id": { "type": "string", "enum": ["buy", "sell"] }, "cashflow_quote": { "type": "string" }, "funding_rate": { "type": ["string", "null"] }, "reported_at_unix_ms": { "type": ["integer", "null"] }, "source": { "type": ["string", "null"] } }, "additionalProperties": false } } } },
         "responses": { "200": { "description": "Updated paper trade" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" }, "422": { "description": "Invalid event, spot leg, or unknown trade" } }
       }
     },
     "/mcp": {
       "post": {
         "summary": "Model Context Protocol endpoint (Streamable HTTP, stateless)",
-        "description": "JSON-RPC 2.0. Supports protocol 2026-07-28 (server/discover, MCP-Protocol-Version header) and 2025-11-25 / 2025-06-18 / 2025-03-26 (initialize). Includes market data and paper-ledger tools; paper calls only record simulated events. Requires the mcp scope.",
+        "description": "JSON-RPC 2.0. Supports protocol 2026-07-28 (server/discover, MCP-Protocol-Version header) and 2025-11-25 / 2025-06-18 / 2025-03-26 (initialize). Includes market data and paper-ledger tools; paper calls only record simulated events. Requires the mcp scope; paper mutation tools additionally require paper.",
         "responses": { "200": { "description": "JSON-RPC response" }, "202": { "description": "Notification accepted" }, "400": { "description": "Malformed or mismatched protocol version" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" } }
       }
     },

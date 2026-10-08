@@ -269,6 +269,43 @@ pub(crate) async fn require_company_read_principal(
     Ok(actor)
 }
 
+/// Authenticate a reader of a company's own record.
+///
+/// The transport bearer alone never binds a read to a company. Accepted
+/// callers are the configured platform principal and an active principal
+/// token issued for exactly this company, including a device-authorized
+/// human membership. Sensitive projections continue to use the narrower
+/// agent-only read boundary above.
+pub(crate) async fn require_company_member_read_principal(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    if let Some(platform) = verified_platform_principal(headers) {
+        return Ok(platform);
+    }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| db_err("company member read admission", error))?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| db_err("company member read tenant context", error))?;
+    let actor = require_company_read_principal_kind_tx(&mut tx, company_id, headers, true).await?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("company member read admission commit", error))?;
+    Ok(actor)
+}
+
+/// The configured host platform principal, when the request presents it.
+/// Listing every company is the only cross-company read this unlocks.
+pub(crate) fn platform_read_principal(headers: &HeaderMap) -> Option<String> {
+    verified_platform_principal(headers)
+}
+
 /// Verify the company-bound read principal inside an already established
 /// tenant transaction. Sensitive multi-query projections use this variant so
 /// authentication and evidence share one database snapshot.
@@ -842,6 +879,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/trigger-subscriptions", SCOPE_CONNECTORS),
     MutationScopeRule::contains("/setup-readiness", SCOPE_CONNECTORS),
     MutationScopeRule::contains("/agent-chat", SCOPE_TOOLS),
+    MutationScopeRule::contains("/companion-history", SCOPE_TOOLS),
     MutationScopeRule::contains("/agent-hooks", SCOPE_TOOLS),
     MutationScopeRule::contains("/tools", SCOPE_TOOLS),
     MutationScopeRule::contains("/models", SCOPE_TOOLS),
@@ -7116,6 +7154,92 @@ mod centralized_mutation_admission_tests {
             );
         }
         headers
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn sensitive_reads_require_company_identity_or_verified_platform(pool: PgPool) {
+        let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
+        let bearer = "market-review-transport-bearer";
+        let platform_token = "market-review-platform-principal-token-32";
+        std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", bearer);
+        std::env::remove_var("HSM_COMPANY_API_ALLOW_NO_AUTH");
+        std::env::set_var(PLATFORM_PRINCIPAL_TOKEN_ENV, platform_token);
+        std::env::set_var(PLATFORM_PRINCIPAL_ENV, "market-review-platform");
+        let (company_id, owner_token, _) = seed_company(&pool, "sensitive-read-owner").await;
+        let (_, foreign_token, _) = seed_company(&pool, "sensitive-read-foreign").await;
+        let state = ConsoleState::new(std::path::PathBuf::from("/tmp/sensitive-read"), Some(pool));
+        for suffix in ["goals", "memory", "memory/export.md", "gateway/outbox"] {
+            for (token, expected) in [
+                (None, StatusCode::UNAUTHORIZED),
+                (Some(owner_token.as_str()), StatusCode::OK),
+                (Some(foreign_token.as_str()), StatusCode::UNAUTHORIZED),
+                (Some(platform_token), StatusCode::OK),
+            ] {
+                let mut request = Request::builder()
+                    .uri(format!("/api/company/companies/{company_id}/{suffix}"))
+                    .header("authorization", format!("Bearer {bearer}"));
+                if let Some(token) = token {
+                    request = request.header(PRINCIPAL_TOKEN_HEADER, token);
+                }
+                let response = crate::console::console_router(state.clone())
+                    .oneshot(request.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    response.status(),
+                    expected,
+                    "{suffix}: company read authorization"
+                );
+            }
+        }
+        std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN");
+        std::env::remove_var(PLATFORM_PRINCIPAL_TOKEN_ENV);
+        std::env::remove_var(PLATFORM_PRINCIPAL_ENV);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn companion_history_admits_tools_only_delegation(pool: PgPool) {
+        let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
+        std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", "companion-test-transport");
+        std::env::remove_var("HSM_COMPANY_API_ALLOW_NO_AUTH");
+        let (company_id, _, owner_id) = seed_company(&pool, "companion-tools-only").await;
+        let worker_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'companion-worker','worker','active') RETURNING id",
+        ).bind(company_id).fetch_one(&pool).await.unwrap();
+        let token = "hsmp_companion_tools_only_worker_token";
+        sqlx::query("INSERT INTO company_principal_tokens (company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'companion-worker',$2,'owner','company_agent',$3)")
+            .bind(company_id).bind(hash_principal_token(token)).bind(worker_id).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO company_delegations (company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id) VALUES($1,'owner','companion-worker',$2,now()+interval '1 hour','company_agent',$3,'company_agent',$4)")
+            .bind(company_id).bind(super::super::work_package_governance::SCOPE_TOOLS)
+            .bind(owner_id).bind(worker_id).execute(&pool).await.unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/companion-tools-only"),
+            Some(pool),
+        );
+        let response = crate::console::console_router(state)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/company/companies/{company_id}/companion-history"
+                    ))
+                    .header("authorization", "Bearer companion-test-transport")
+                    .header(PRINCIPAL_TOKEN_HEADER, token)
+                    .header(PRINCIPAL_COMPANY_HEADER, company_id.to_string())
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"operation":"load", "companion_agent_id":worker_id}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "tools-only grant must open companion history without wildcard authority"
+        );
+        std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN");
     }
 
     #[sqlx::test(migrations = "./migrations")]

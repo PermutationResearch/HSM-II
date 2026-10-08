@@ -1,3 +1,4 @@
+import { isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 import { companyOsUrl } from "@/app/lib/company-api-url";
 
 export const COMPANY_SURFACE_SCHEMA = "hsm.company_os.surface.v0";
@@ -43,26 +44,24 @@ export type CompanySurfaceDocument = {
   };
 };
 
-function object(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
+function object(value: JsonValue | undefined): JsonObject | null {
+  return isRecordValue(value) ? value : null;
 }
 
-function string(value: unknown): value is string {
-  return typeof value === "string";
+function string(value: JsonValue | undefined): value is string {
+  return isStringValue(value);
 }
 
-function uuid(value: unknown): value is string {
+function uuid(value: JsonValue | undefined): value is string {
   return typeof value === "string"
     && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 }
 
-function stringArray(value: unknown): value is string[] {
+function stringArray(value: JsonValue | undefined): value is string[] {
   return Array.isArray(value) && value.every(string);
 }
 
-function node(value: unknown, keys: Set<string>, depth = 1): value is SurfaceNode {
+function node(value: JsonValue | undefined, keys: Set<string>, depth = 1): value is SurfaceNode {
   const item = object(value);
   if (!item || depth > 8 || keys.size >= 128 || !string(item.key) || !item.key
     || item.key.length > 64 || !string(item.type) || keys.has(item.key)) return false;
@@ -72,16 +71,19 @@ function node(value: unknown, keys: Set<string>, depth = 1): value is SurfaceNod
     return Array.isArray(item.children) && item.children.every((child) => node(child, keys, depth + 1));
   }
   if (item.type === "text" || item.type === "markdown" || item.type === "diff" || item.type === "code") {
-    return string(item.text);
+    return string(item.text) && (item.type !== "code"
+      || item.language == null || string(item.language));
   }
   if (item.type === "badge") return string(item.label);
   if (item.type === "kv") return Array.isArray(item.entries) && item.entries.every((entry) => {
     const pair = object(entry);
     return pair && string(pair.label) && string(pair.value);
   });
-  if (item.type === "table") return stringArray(item.columns)
-    && Array.isArray(item.rows)
-    && item.rows.every((row) => stringArray(row) && row.length === (item.columns as string[]).length);
+  if (item.type === "table") {
+    const columns = item.columns;
+    return stringArray(columns) && Array.isArray(item.rows)
+      && item.rows.every((row) => stringArray(row) && row.length === columns.length);
+  }
   if (item.type === "artifactRef") return string(item.artifactId) && string(item.label);
   if (item.type === "resourceRef") return string(item.resourceId) && string(item.label);
   if (item.type === "actionRef") return string(item.actionId) && string(item.label);
@@ -116,7 +118,7 @@ export async function submitSurfaceInput(
       eventType: "surface.submit", nodeKey, input,
     }),
   });
-  const data: unknown = await response.json().catch(() => null);
+  const data: JsonValue = await response.json().catch(() => null);
   if (!response.ok) {
     const error = object(data)?.error;
     throw new Error(string(error) ? error : `Surface submit failed (${response.status})`);
@@ -129,25 +131,38 @@ export async function submitSurfaceInput(
     body: JSON.stringify({ operation: "obtain", thread_id: threadId, message: "" }),
   });
   if (!resume.ok) {
-    const result: unknown = await resume.json().catch(() => null);
+    const result: JsonValue = await resume.json().catch(() => null);
     const error = object(result)?.error;
     throw new Error(string(error) ? error : `AgentChat resume failed (${resume.status})`);
   }
 }
 
-export function parseCompanySurface(value: unknown): CompanySurfaceDocument | null {
+export function parseCompanySurface<T>(value: T): CompanySurfaceDocument | null {
+  if (!isRecordValue(value)) return null;
   const surface = object(value);
   const provenance = object(surface?.provenance);
   const content = object(surface?.content);
   if (!surface || !content || !provenance || content.schema !== COMPANY_SURFACE_SCHEMA
     || !string(surface.id) || !string(surface.companyId) || !string(surface.owner)
     || !Number.isSafeInteger(surface.revision) || Number(surface.revision) < 1
-    || !["active", "waiting", "completed", "archived"].includes(String(surface.lifecycle))
-    || !["agent", "runtime", "extension"].includes(String(provenance.kind))
+    || (surface.lifecycle !== "active" && surface.lifecycle !== "waiting"
+      && surface.lifecycle !== "completed" && surface.lifecycle !== "archived")
+    || (provenance.kind !== "agent" && provenance.kind !== "runtime" && provenance.kind !== "extension")
     || !string(provenance.sourceId) || !string(surface.createdAt) || !string(surface.updatedAt)
-    || !string(content.kind) || !string(content.title) || !node(content.tree, new Set())) return null;
-  // The API is the source of authority; this runtime check only protects the renderer.
-  return value as CompanySurfaceDocument;
+    || !string(content.kind) || !string(content.title)
+    || (content.runId != null && !string(content.runId))
+    || (content.taskId != null && !string(content.taskId))
+    || !node(content.tree, new Set())) return null;
+  return {
+    id: surface.id, companyId: surface.companyId, owner: surface.owner,
+    revision: Number(surface.revision), lifecycle: surface.lifecycle,
+    provenance: { kind: provenance.kind, sourceId: provenance.sourceId },
+    createdAt: surface.createdAt, updatedAt: surface.updatedAt,
+    content: {
+      schema: COMPANY_SURFACE_SCHEMA, kind: content.kind, title: content.title,
+      runId: content.runId, taskId: content.taskId, tree: content.tree,
+    },
+  };
 }
 
 export async function fetchRunSurfaces(apiBase: string, companyId: string, runId: string): Promise<CompanySurfaceDocument[]> {
@@ -155,7 +170,7 @@ export async function fetchRunSurfaces(apiBase: string, companyId: string, runId
     apiBase,
     `/api/company/companies/${encodeURIComponent(companyId)}/surfaces?runId=${encodeURIComponent(runId)}&limit=50`,
   ), { credentials: "include" });
-  const data: unknown = await response.json().catch(() => null);
+  const data: JsonValue = await response.json().catch(() => null);
   if (!response.ok) {
     const error = object(data)?.error;
     throw new Error(string(error) ? error : `Surface read failed (${response.status})`);
@@ -165,5 +180,5 @@ export async function fetchRunSurfaces(apiBase: string, companyId: string, runId
   if (surfaces.some((surface) => !surface || surface.companyId !== companyId || surface.content.runId !== runId)) {
     throw new Error("Surface list contains an invalid company or run binding");
   }
-  return surfaces as CompanySurfaceDocument[];
+  return surfaces.filter((surface): surface is CompanySurfaceDocument => surface !== null);
 }

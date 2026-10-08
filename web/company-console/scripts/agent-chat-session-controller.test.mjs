@@ -48,7 +48,7 @@ function latch() {
 }
 
 /** Fake transport for a turn whose stream body is handed to the test as `chunks`. */
-function installTurnFetch(requests, body) {
+function installTurnFetch(requests, bodyFactory) {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const url = String(input);
@@ -56,14 +56,12 @@ function installTurnFetch(requests, body) {
     if (url.endsWith("/models/active")) {
       return Response.json({ active_model: "openai/gpt-test" });
     }
-    if (url.endsWith("/stigmergic-note")) {
-      return Response.json({
-        context_notes: [{ at: "2026-09-16T00:00:00Z", actor: "operator", text: "Inspect the task" }],
-      });
+    if (url.endsWith("/tasks/task-1")) {
+      return Response.json({ task: { id: "task-1", company_id: "company-1" } });
     }
     if (url.includes("/api/agent-chat-reply/stream")) {
       if (init?.signal?.aborted) throw new DOMException("The operation was aborted.", "AbortError");
-      return new Response(body, { status: 200 });
+      return new Response(bodyFactory(), { status: 200 });
     }
     throw new Error(`unexpected request: ${url}`);
   };
@@ -83,6 +81,7 @@ function selection(overrides = {}) {
     companyId: "company-1",
     persona: "Maya",
     draft: "Inspect the task",
+    notes: [],
     taskId: "task-1",
     title: "Builder",
     role: "Engineer",
@@ -119,10 +118,8 @@ test("session controller owns note persistence, stream settlement, and refresh",
     if (url.endsWith("/models/active")) {
       return Response.json({ active_model: "openai/gpt-test" });
     }
-    if (url.endsWith("/stigmergic-note")) {
-      return Response.json({
-        context_notes: [{ at: "2026-08-26T00:00:00Z", actor: "operator", text: "Inspect the task" }],
-      });
+    if (url.endsWith("/tasks/task-1")) {
+      return Response.json({ task: { id: "task-1", company_id: "company-1" } });
     }
     if (url.includes("/api/agent-chat-reply/stream")) {
       return new Response("stream\n", { status: 200 });
@@ -151,7 +148,7 @@ test("session controller owns note persistence, stream settlement, and refresh",
 
   assert.equal(requests.length, 3);
   assert.match(requests[0], /models\/active$/);
-  assert.match(requests[1], /tasks\/task-1\/stigmergic-note$/);
+  assert.match(requests[1], /companies\/company-1\/tasks\/task-1$/);
   assert.match(requests[2], /agent-chat-reply\/stream$/);
   assert.equal(persisted.length, 2);
   assert.equal(persisted[1].at(-1).text, "Inspection complete.");
@@ -202,9 +199,10 @@ test("session controller refuses a second send while a turn is in flight", async
   const persisted = [];
   const readerEntered = latch();
   const streamRelease = latch();
-  const restoreFetch = installTurnFetch(requests, "stream\n");
+  const restoreFetch = installTurnFetch(requests, () => "stream\n");
   const inFlight = { current: null };
   const ports = controllerPorts(events, persisted);
+  let firstOutcome;
   try {
     const first = createAgentChatSessionController(
       selection({ draft: "First message" }),
@@ -216,15 +214,15 @@ test("session controller refuses a second send while a turn is in flight", async
       },
       inFlight,
     );
-    const firstOutcome = first.sendHandoff();
-    await readerEntered.wait;
+    firstOutcome = first.sendHandoff();
+    await Promise.race([readerEntered.wait, firstOutcome.then(() => assert.fail("turn finished before opening its stream"))]);
     assert.equal(requests.length, 3, "first turn opened its stream");
 
     // Same session slot, a fresh draft: this is what a second Enter/Send mid-stream does.
     const second = createAgentChatSessionController(
       selection({ draft: "Second message" }),
       ports,
-      async () => assert.fail("a refused send must never open a stream"),
+      async () => ({ reply: { ok: true, reply: "Second reply." }, hadStreamedText: false, aborted: false }),
       inFlight,
     );
     assert.equal(await second.sendHandoff(), "refused");
@@ -241,6 +239,8 @@ test("session controller refuses a second send while a turn is in flight", async
     assert.equal(await second.sendHandoff(), "completed");
     assert.equal(requests.length, 6);
   } finally {
+    streamRelease.open();
+    await firstOutcome;
     restoreFetch();
   }
 });
@@ -255,7 +255,12 @@ test("stop aborts the in-flight stream and settles the partial transcript once",
   const body = new ReadableStream({
     start(controller) { bodyController = controller; },
   });
-  const restoreFetch = installTurnFetch(requests, body);
+  let bodySent = false;
+  const restoreFetch = installTurnFetch(requests, () => {
+    if (bodySent) return "stream\n";
+    bodySent = true;
+    return body;
+  });
   const inFlight = { current: null };
   const ports = {
     ...controllerPorts(events, persisted),
@@ -267,14 +272,15 @@ test("stop aborts the in-flight stream and settles the partial transcript once",
     },
     getStreamedText: () => streamed,
   };
+  const controller = createAgentChatSessionController(selection(), ports, readAgentChatStream, inFlight);
+  let outcome;
   try {
-    const controller = createAgentChatSessionController(selection(), ports, readAgentChatStream, inFlight);
     assert.equal(controller.stopHandoff(), false, "nothing to stop before a send");
 
-    const outcome = controller.sendHandoff();
+    outcome = controller.sendHandoff();
     bodyController.enqueue(new TextEncoder().encode(textDeltaLine("Partial ")));
     bodyController.enqueue(new TextEncoder().encode(textDeltaLine("answer")));
-    await firstDelta.wait;
+    await Promise.race([firstDelta.wait, outcome.then(() => assert.fail("turn finished before delivering its first delta"))]);
     // Let the second delta drain before stopping so the kept note holds both fragments.
     await new Promise((resolve) => setTimeout(resolve, 10));
 
@@ -308,6 +314,8 @@ test("stop aborts the in-flight stream and settles the partial transcript once",
     );
     assert.equal(await next.sendHandoff(), "completed");
   } finally {
+    controller.stopHandoff();
+    await outcome;
     restoreFetch();
   }
 });
@@ -320,13 +328,18 @@ test("stream reader returns the partial state instead of throwing when its signa
   const abort = new AbortController();
   const effects = [];
   const result = readAgentChatStream(body, (effect) => effects.push(effect), abort.signal);
-  bodyController.enqueue(new TextEncoder().encode(textDeltaLine("hello")));
-  await new Promise((resolve) => setTimeout(resolve, 5));
-  abort.abort();
-  const settled = await result;
-  assert.equal(settled.aborted, true);
-  assert.equal(settled.hadStreamedText, true);
-  assert.equal(settled.reply.ok, false, "no done event arrived before the abort");
-  assert.equal(effects.length, 1);
-  assert.equal(effects[0].textEffect.append, "hello");
+  try {
+    bodyController.enqueue(new TextEncoder().encode(textDeltaLine("hello")));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    abort.abort();
+    const settled = await result;
+    assert.equal(settled.aborted, true);
+    assert.equal(settled.hadStreamedText, true);
+    assert.equal(settled.reply.ok, false, "no done event arrived before the abort");
+    assert.equal(effects.length, 1);
+    assert.equal(effects[0].textEffect.append, "hello");
+  } finally {
+    abort.abort();
+    await result;
+  }
 });

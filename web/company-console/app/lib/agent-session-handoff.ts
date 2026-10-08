@@ -1,3 +1,5 @@
+import { isRecordValue, type JsonObject } from "@/app/lib/json-value";
+
 export const AGENT_SESSION_STORAGE_KEY = "pc-ws-agent-channels-v2";
 export const AGENT_SESSION_HANDOFF_EVENT = "company-os-agent-session-handoff";
 
@@ -12,12 +14,12 @@ export type AgentSessionHandoff = {
 export function handoffAgentSession(input: AgentSessionHandoff): void {
   const raw = window.sessionStorage.getItem(AGENT_SESSION_STORAGE_KEY);
   const parsed: unknown = raw ? JSON.parse(raw) : {};
-  const all = parsed && typeof parsed === "object" && !Array.isArray(parsed)
-    ? parsed as Record<string, unknown>
+  const all = isRecordValue(parsed)
+    ? parsed
     : {};
   const current = all[input.companyId];
-  const company = current && typeof current === "object" && !Array.isArray(current)
-    ? current as Record<string, unknown>
+  const company: JsonObject = isRecordValue(current)
+    ? current
     : {};
   all[input.companyId] = {
     ...company,

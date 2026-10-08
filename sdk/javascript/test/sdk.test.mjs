@@ -121,3 +121,18 @@ test("malformed renegotiation invalidates stale authority", () => {
   assert.throws(() => session.applyResponse(request, hostResponse(request, true, { schema: "wrong" })), /negotiation/);
   assert.throws(() => session.invoke(crypto.randomUUID(), {}), /negotiation/);
 });
+
+for (const transition of ["cancel", "finalize", "suspend"]) {
+  test(`late event acknowledgement preserves ${transition} state`, () => {
+    const session = new Session({ transport: "http", extensionId: "acme.crm", extensionVersion: "1.2.3" });
+    negotiate(session, { streaming: true, cancellation: true, resumability: true });
+    const invocation = session.invoke("late-event", {});
+    session.applyResponse(invocation, hostResponse(invocation));
+    const event = session.event("late-event", {});
+    const operation = session[transition]("late-event", {});
+    session.applyResponse(operation, hostResponse(operation));
+    session.applyResponse(event, hostResponse(event));
+    assert.throws(() => session.event("late-event", {}), /not active/);
+    if (transition === "suspend") assert.equal(session.resume("late-event").method, "resume");
+  });
+}

@@ -57,7 +57,8 @@
       "src/company_os/runtime_control_http.rs",
       "src/company_os/mod.rs",
       "src/api/**",
-      "src/company_os/*_http.rs"
+      "src/company_os/*_http.rs",
+      "src/company_os/surfaces.rs"
     ]
   },
   "api-layer": {
@@ -134,7 +135,8 @@
       "src/company_os/human_preferences.rs",
       "src/company_os/human_preferences/**",
       "src/company_os/principal_presentation.rs",
-      "src/company_os/principal_presentation/**"
+      "src/company_os/principal_presentation/**",
+      "src/company_os/credential_bindings.rs"
     ]
   },
   "admission": {
@@ -177,7 +179,10 @@
       "src/company_os/risk_posture.rs",
       "src/company_os/sql_read_policy.rs",
       "src/company_os/escalation_site_tests.rs",
-      "src/company_os/governance_revisions.rs"
+      "src/company_os/governance_revisions.rs",
+      "src/company_os/approval_decisions.rs",
+      "src/company_os/tool_call_approvals/authority.rs",
+      "src/company_os/tool_call_approvals/authority_tests.rs"
     ]
   },
   "review": {
@@ -274,7 +279,8 @@
       "src/company_os/control_liveness.rs",
       "src/company_os/agent_substrate_state.rs",
       "src/company_os/fleet_telemetry.rs",
-      "src/company_os/otel_projection.rs"
+      "src/company_os/otel_projection.rs",
+      "src/company_os/runtime_console/rust_space.rs"
     ]
   },
   "coding-worker": {
@@ -392,7 +398,10 @@
       "src/company_os/dialogue_continuation.rs",
       "src/company_os/compaction_evidence.rs",
       "src/company_os/context_manifest_ledger.rs",
-      "src/company_os/dialogue_ingest.rs"
+      "src/company_os/dialogue_ingest.rs",
+      "src/company_os/chat_history.rs",
+      "src/company_os/context.rs",
+      "src/company_os/summary_tree.rs"
     ]
   },
   "flywheel": {
@@ -472,7 +481,8 @@
       "src/company_os/acp_refusal_recorder.rs",
       "crates/company-os-db-cli/**",
       "src/company_os/company_journal.rs",
-      "src/company_os/system_receipts.rs"
+      "src/company_os/system_receipts.rs",
+      "src/company_os/workbench_store.rs"
     ]
   }
 }

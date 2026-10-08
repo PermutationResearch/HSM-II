@@ -7,58 +7,8 @@ import { Button } from "@/app/components/ui/button";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { companyOsUrl } from "@/app/lib/company-api-url";
 
-type RecoveryExecution = {
-  id: string;
-  proposalTaskId: string;
-  failedTaskId: string;
-  action: string;
-  status: string;
-  attemptCount: number;
-  nextAttemptAt: string | null;
-  leaseExpiresAt: string | null;
-  lastError: string | null;
-  createdAt: string | null;
-  updatedAt: string | null;
-  appliedAt: string | null;
-};
-
-type JsonObject = Record<string, unknown>;
-
-function objectValue(value: unknown): JsonObject {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? value as JsonObject
-    : {};
-}
-
-function stringValue(value: unknown): string | null {
-  return typeof value === "string" && value.trim() ? value : null;
-}
-
-function parseExecution(value: unknown): RecoveryExecution | null {
-  const row = objectValue(value);
-  if (
-    typeof row.id !== "string" ||
-    typeof row.proposal_task_id !== "string" ||
-    typeof row.failed_task_id !== "string" ||
-    typeof row.action !== "string" ||
-    typeof row.status !== "string"
-  ) return null;
-
-  return {
-    id: row.id,
-    proposalTaskId: row.proposal_task_id,
-    failedTaskId: row.failed_task_id,
-    action: row.action,
-    status: row.status,
-    attemptCount: typeof row.attempt_count === "number" ? row.attempt_count : 0,
-    nextAttemptAt: stringValue(row.next_attempt_at),
-    leaseExpiresAt: stringValue(row.lease_expires_at),
-    lastError: stringValue(row.last_error),
-    createdAt: stringValue(row.created_at),
-    updatedAt: stringValue(row.updated_at),
-    appliedAt: stringValue(row.applied_at),
-  };
-}
+import { parseRecoveryExecutions, readInventoryResponse } from "@/app/lib/operator-inventory-model";
+import type { RecoveryExecution } from "@/app/lib/operator-inventory-model";
 
 function formatAction(action: string): string {
   switch (action) {
@@ -121,12 +71,8 @@ export default function WorkspaceRecoveryPage() {
         apiBase,
         `/api/company/companies/${companyId}/recovery-executions?limit=100&offset=0`,
       ), { credentials: "include", cache: "no-store", signal: controller.signal });
-      const payload = objectValue(await response.json().catch(() => ({})));
-      if (!response.ok) {
-        throw new Error(typeof payload.error === "string" ? payload.error : `Recovery history ${response.status}`);
-      }
-      const rows = Array.isArray(payload.executions) ? payload.executions : [];
-      setExecutions(rows.map(parseExecution).filter((row): row is RecoveryExecution => row !== null));
+      const payload = await readInventoryResponse(response);
+      setExecutions(parseRecoveryExecutions(payload));
       setLoadedCompanyId(companyId);
     } catch (cause) {
       if (!controller.signal.aborted) {

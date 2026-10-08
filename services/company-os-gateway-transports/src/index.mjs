@@ -1,6 +1,8 @@
 import { readFile, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import { boundedResponse } from './http.mjs';
+import { settlementStore, saveSettlement, removeSettlement, effectKey } from './settlement.mjs';
 import { createDiscordGatewayWorker } from './discord-gateway.mjs';
 import {
   deliverForPlatform,
@@ -63,6 +65,8 @@ export async function loadConfig(env = process.env) {
     host: String(env.HSM_GATEWAY_BIND_HOST ?? '127.0.0.1'),
     port: Number(env.HSM_GATEWAY_PORT ?? 3851),
     pollMs: Math.max(250, Number(env.HSM_GATEWAY_POLL_MS ?? 2000)),
+    requestTimeoutMs: Math.max(1, Number(env.HSM_GATEWAY_REQUEST_TIMEOUT_MS ?? 30_000)),
+    settlementDirectory: resolve(env.HSM_GATEWAY_SETTLEMENT_DIRECTORY ?? `${dirname(resolve(env.HSM_GATEWAY_BINDINGS_FILE))}/gateway-settlements`),
     workerId: String(env.HSM_GATEWAY_WORKER_ID ?? `gateway-transport-${process.pid}`),
     bindings: await readBindings(env),
   };
@@ -77,11 +81,10 @@ function companyHeaders(config, includeJson = false) {
 }
 
 async function companyRequest(config, path, init = {}, fetchImpl = fetch) {
-  const response = await fetchImpl(`${config.consoleUrl}${path}`, {
+  const { response, text } = await boundedResponse(fetchImpl, `${config.consoleUrl}${path}`, {
     ...init,
     headers: { ...companyHeaders(config, init.body != null), ...(init.headers ?? {}) },
-  });
-  const text = await response.text();
+  }, config.requestTimeoutMs ?? 30_000);
   let body = {};
   try { body = text ? JSON.parse(text) : {}; } catch { body = { raw: text.slice(0, 512) }; }
   if (!response.ok) throw new Error(`Company OS ${init.method ?? 'GET'} ${path} failed (${response.status}): ${body.error ?? text.slice(0, 256)}`);
@@ -167,9 +170,9 @@ export async function handleWebhook(config, req, res, fetchImpl = fetch, now = D
   }
 }
 
-async function complete(config, item, claimToken, result, fetchImpl) {
+async function complete(config, item, claimToken, result, fetchImpl, signal) {
   return companyRequest(config, `/api/company/companies/${item.company_id}/gateway/outbox/${item.id}/complete`, {
-    method: 'POST',
+    method: 'POST', signal,
     body: JSON.stringify({
       claimToken,
       success: result.success,
@@ -183,44 +186,80 @@ async function complete(config, item, claimToken, result, fetchImpl) {
   }, fetchImpl);
 }
 
-export async function processOutboxOnce(config, fetchImpl = fetch) {
+export async function processOutboxOnce(config, fetchImpl = fetch, signal) {
+  const records = await settlementStore(config);
+  const handled = new Set();
   let processed = 0;
-  for (const binding of config.bindings) {
-    const listed = await companyRequest(config, `/api/company/companies/${binding.companyId}/gateway/outbox?status=queued&limit=50`, {}, fetchImpl);
-    for (const item of listed.outbox ?? []) {
-      if (item.platform !== binding.platform) continue;
-      const claim = await companyRequest(config, `/api/company/companies/${binding.companyId}/gateway/outbox/${item.id}/claim`, {
-        method: 'POST', body: JSON.stringify({ worker_id: config.workerId }),
-      }, fetchImpl);
+  // Reserve every journal identity before any polling starts. Recovery and
+  // polling may overlap, but a prepared effect can never be sent again.
+  const pending = [...records];
+  for (const [key] of pending) handled.add(key);
+  const receiptQueue = pending.values();
+  // Bound receipt recovery concurrency independently of binding polls. Each
+  // request retains the configured deadline and all lanes are joined below.
+  const recoverReceipt = async () => {
+    for (const [key, record] of receiptQueue) {
+      const result = record.result ?? {
+        success: false, retryable: false, error: 'delivery outcome unknown; manual reconciliation required',
+        transcript: { platform: record.item.platform, delivery_unknown: true },
+      };
       try {
-        const delivered = await deliverForPlatform(binding, item, fetchImpl);
-        await complete(config, item, claim.claim_token, { success: true, ...delivered }, fetchImpl);
-      } catch (error) {
-        await complete(config, item, claim.claim_token, {
-          success: false,
-          error: error.message,
-          retryable: error.retryable !== false,
-          retryAfterMs: error.retryAfterMs ?? Math.min(300_000, 5_000 * (2 ** Math.max(0, (claim.attempt ?? 1) - 1))),
-          transcript: { platform: item.platform, transport_error: true },
-        }, fetchImpl);
-      }
-      processed += 1;
+        await complete(config, record.item, record.claimToken, result, fetchImpl, signal);
+        await removeSettlement(config, records, key);
+      } catch (error) { console.error('gateway settlement pending:', error.message); }
     }
-  }
+  };
+  const recovery = Array.from({ length: Math.min(4, pending.length) }, recoverReceipt);
+  await Promise.all([...recovery, ...config.bindings.map(async (binding) => {
+    try {
+      const listed = await companyRequest(config, `/api/company/companies/${binding.companyId}/gateway/outbox?status=queued&limit=50`, { signal }, fetchImpl);
+      for (const item of listed.outbox ?? []) {
+        if (signal?.aborted) break;
+        const key = effectKey(item);
+        if (item.platform !== binding.platform || handled.has(key) || records.has(key)) continue;
+        const claim = await companyRequest(config, `/api/company/companies/${binding.companyId}/gateway/outbox/${item.id}/claim`, {
+          method: 'POST', body: JSON.stringify({ worker_id: config.workerId }), signal,
+        }, fetchImpl);
+        const record = { item: { id: item.id, company_id: item.company_id, platform: item.platform }, claimToken: claim.claim_token };
+        await saveSettlement(config, records, record);
+        let result;
+        try {
+          const delivered = await deliverForPlatform(binding, item, fetchImpl, { signal, timeoutMs: config.requestTimeoutMs });
+          result = { success: true, ...delivered };
+        } catch (error) {
+          result = { success: false, error: error.message, retryable: error.retryable === true,
+            retryAfterMs: error.retryAfterMs ?? Math.min(300_000, 5_000 * (2 ** Math.max(0, (claim.attempt ?? 1) - 1))),
+            transcript: { platform: item.platform, transport_error: true, delivery_unknown: error.deliveryUnknown ?? (error.retryable == null) },
+          };
+        }
+        await saveSettlement(config, records, { ...record, result });
+        // Publication failure leaves a durable result for receipt-only recovery.
+        await complete(config, item, claim.claim_token, result, fetchImpl, signal);
+        await removeSettlement(config, records, key);
+        processed += 1;
+      }
+    } catch (error) {
+      if (!signal?.aborted) console.error('gateway binding poll failed:', error.message);
+    }
+  })]);
   return processed;
 }
 
 export function startWorker(config, fetchImpl = fetch) {
-  let stopped = false;
-  const loop = async () => {
-    while (!stopped) {
-      try { await processOutboxOnce(config, fetchImpl); }
-      catch (error) { console.error('gateway outbox poll failed:', error.message); }
-      await new Promise((resolveWait) => setTimeout(resolveWait, config.pollMs));
+  const controller = new AbortController();
+  const completion = (async () => {
+    while (!controller.signal.aborted) {
+      try { await processOutboxOnce(config, fetchImpl, controller.signal); }
+      catch (error) { if (!controller.signal.aborted) console.error('gateway outbox poll failed:', error.message); }
+      if (controller.signal.aborted) break;
+      await new Promise((resolveWait) => {
+        const done = () => { clearTimeout(timer); controller.signal.removeEventListener('abort', done); resolveWait(); };
+        const timer = setTimeout(done, config.pollMs);
+        controller.signal.addEventListener('abort', done, { once: true });
+      });
     }
-  };
-  void loop();
-  return () => { stopped = true; };
+  })();
+  return async () => { controller.abort(new Error('gateway worker stopped')); await completion; };
 }
 
 export function startDiscordGatewayWorkers(config, dependencies = {}) {
@@ -247,7 +286,7 @@ async function main() {
   const stopWorker = startWorker(config);
   const stopDiscordGateways = startDiscordGatewayWorkers(config);
   server.listen(config.port, config.host, () => console.log(`Company OS gateway transports listening on http://${config.host}:${config.port}`));
-  const stop = () => { stopWorker(); stopDiscordGateways(); server.close(() => process.exit(0)); };
+  const stop = async () => { stopDiscordGateways(); await stopWorker(); server.close(() => process.exit(0)); };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
 }

@@ -104,7 +104,7 @@ test('failed platform delivery is completed as failed instead of losing the clai
   assert.match(completions[0].error, /missing access/);
 });
 
-test('transient platform failures schedule a bounded governed retry', async () => {
+test('explicit platform rate-limit refusals schedule a bounded governed retry', async () => {
   const completions = [];
   const companyId = '00000000-0000-0000-0000-000000000001';
   const config = {
@@ -116,7 +116,7 @@ test('transient platform failures schedule a bounded governed retry', async () =
       id: 'outbox-3', company_id: companyId, platform: 'telegram', external_thread_id: '10', body: 'output',
     }] });
     if (String(url).endsWith('/claim')) return json({ claim_token: 'claim-3', attempt: 2 });
-    if (String(url).includes('telegram.org')) return json({ description: 'temporarily unavailable' }, 503);
+    if (String(url).includes('telegram.org')) return json({ description: 'rate limited' }, 429);
     if (String(url).endsWith('/complete')) { completions.push(JSON.parse(init.body)); return json({ status: 'queued', retry_scheduled: true }); }
     throw new Error(`unexpected request ${url}`);
   };
@@ -201,4 +201,122 @@ test('Discord persists a verified interaction before returning its deferred ACK'
   });
   assert.deepEqual(response.json(), { type: 5 });
   assert.equal(persisted, true);
+});
+
+test('receipt failure retries settlement without converting a delivered message into a send failure', async () => {
+  const companyId = '00000000-0000-0000-0000-000000000001';
+  const config = { consoleUrl: 'http://company.test', bearerToken: 'transport', principalToken: 'principal', workerId: 'worker', bindings: [{ companyId, platform: 'slack', botToken: 'fixture' }] };
+  let sends = 0;
+  const completions = [];
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes('status=queued')) return json({ outbox: [{ id: 'receipt-outage', company_id: companyId, platform: 'slack', external_thread_id: 'C1', body: 'hello' }] });
+    if (String(url).endsWith('/claim')) return json({ claim_token: 'claim', attempt: 1 });
+    if (String(url).includes('slack.com')) { sends++; return json({ ok: true, ts: 'sent-123' }); }
+    if (String(url).endsWith('/complete')) {
+      completions.push(JSON.parse(init.body));
+      return completions.length === 1 ? json({ error: 'receipt unavailable' }, 503) : json({ status: 'delivered' });
+    }
+    throw new Error('unexpected fixture request');
+  };
+  await processOutboxOnce(config, fetchImpl).catch(() => {});
+  await processOutboxOnce(config, fetchImpl).catch(() => {});
+  assert.equal(sends, 1, 'receipt recovery must not repeat the external effect');
+  assert.ok(completions.length >= 2, 'successful effect must be settled after outage');
+  assert.ok(completions.every((value) => value.success && value.externalMessageId === 'sent-123'), 'all acknowledgements preserve the known effect');
+});
+
+test('one stalled binding cannot prevent another binding delivery', async () => {
+  const a = '00000000-0000-0000-0000-000000000001';
+  const b = '00000000-0000-0000-0000-000000000002';
+  const config = { consoleUrl: 'http://company.test', bearerToken: 'transport', principalToken: 'principal', workerId: 'worker', requestTimeoutMs: 20, bindings: [{ companyId: a, platform: 'slack', botToken: 'fixture' }, { companyId: b, platform: 'slack', botToken: 'fixture' }] };
+  let sent = false;
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes(a)) return new Promise((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true }));
+    if (String(url).includes('status=queued')) return json({ outbox: [{ id: 'healthy-binding', company_id: b, platform: 'slack', external_thread_id: 'C1', body: 'hello' }] });
+    if (String(url).endsWith('/claim')) return json({ claim_token: 'claim' });
+    if (String(url).includes('slack.com')) { sent = true; return json({ ok: true, ts: 'sent' }); }
+    return json({ status: 'delivered' });
+  };
+  await processOutboxOnce(config, fetchImpl);
+  assert.equal(sent, true, 'healthy binding must progress during another binding outage');
+});
+
+test('delivery result survives restart and is settled without another send', async () => {
+  const companyId = '00000000-0000-0000-0000-000000000001';
+  const directory = await mkdtemp(join(tmpdir(), 'gateway-settlement-'));
+  const config = { consoleUrl: 'http://company.test', bearerToken: 'transport', principalToken: 'principal', workerId: 'worker', settlementDirectory: directory, bindings: [{ companyId, platform: 'slack', botToken: 'fixture' }] };
+  let sends = 0;
+  let accepting = false;
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes('status=queued')) return json({ outbox: accepting ? [] : [{ id: 'restart', company_id: companyId, platform: 'slack', external_thread_id: 'C1', body: 'hello' }] });
+    if (String(url).endsWith('/claim')) return json({ claim_token: 'claim' });
+    if (String(url).includes('slack.com')) { sends++; return json({ ok: true, ts: 'sent' }); }
+    if (String(url).endsWith('/complete')) {
+      if (!accepting) return json({ error: 'offline' }, 503);
+      assert.equal(JSON.parse(init.body).externalMessageId, 'sent');
+      return json({ status: 'delivered' });
+    }
+    throw new Error('unexpected request');
+  };
+  await processOutboxOnce(config, fetchImpl);
+  accepting = true;
+  await processOutboxOnce({ ...config }, fetchImpl);
+  assert.equal(sends, 1, 'restart must preserve the effect and only replay settlement');
+});
+
+test('pending receipt settlement does not block a healthy binding or resend the known effect', async () => {
+  const a = '00000000-0000-0000-0000-000000000001';
+  const b = '00000000-0000-0000-0000-000000000002';
+  const directory = await mkdtemp(join(tmpdir(), 'gateway-pending-isolation-'));
+  const config = {
+    consoleUrl: 'http://company.test', bearerToken: 'transport', principalToken: 'principal',
+    workerId: 'worker', requestTimeoutMs: 1000, settlementDirectory: directory,
+    bindings: [a, b].map((companyId) => ({ companyId, platform: 'slack', botToken: 'fixture' })),
+  };
+  let recovering = false;
+  let sends = 0;
+  let releaseReceipt;
+  const heldReceipt = new Promise((resolve) => { releaseReceipt = resolve; });
+  let reportHealthy;
+  const healthy = new Promise((resolve) => { reportHealthy = resolve; });
+  const fetchImpl = async (url, init = {}) => {
+    const address = String(url);
+    if (address.includes('status=queued')) {
+      const companyId = address.includes(a) ? a : b;
+      return json({ outbox: companyId === b && !recovering ? [] : [{
+        id: companyId === a ? 'pending-known' : 'healthy-after-pending', company_id: companyId,
+        platform: 'slack', external_thread_id: 'C1', body: companyId,
+      }] });
+    }
+    if (address.endsWith('/claim')) return json({ claim_token: 'claim' });
+    if (address.includes('slack.com')) {
+      sends++;
+      if (JSON.parse(init.body).text === b) reportHealthy();
+      return json({ ok: true, ts: 'known-receipt' });
+    }
+    if (address.endsWith('/complete')) {
+      if (address.includes(a)) {
+        assert.equal(JSON.parse(init.body).externalMessageId, 'known-receipt');
+        if (!recovering) return json({ error: 'receipt offline' }, 503);
+        await heldReceipt;
+      }
+      return json({ status: 'delivered' });
+    }
+    throw new Error(`unexpected request: ${address}`);
+  };
+  await processOutboxOnce(config, fetchImpl);
+  recovering = true;
+  const run = processOutboxOnce(config, fetchImpl);
+  let timer;
+  try {
+    await Promise.race([
+      healthy,
+      new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error('healthy binding was blocked by pending settlement')), 100); }),
+    ]);
+    assert.equal(sends, 2, 'only the healthy binding sends; pending success is receipt-only recovery');
+  } finally {
+    clearTimeout(timer);
+    releaseReceipt();
+    await run;
+  }
 });

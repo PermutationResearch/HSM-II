@@ -1,6 +1,6 @@
 {
   "schema": "hsm.company_os.capability_graph.v1",
-  "source_revision": "sha256:3aa1f44ea79becd9d262e50e18eb4018fbfef7252cc881a426d258bed41831e0",
+  "source_revision": "sha256:c990000d4df4d1b0822a85d65e5a8fc4ed31eaeb85e8aadbd56132cc082fdd1f",
   "generated_by": "scripts/company-os-capability-graph.mjs",
   "authority_note": "diagnostic projection only; Company OS policy, receipts, and PostgreSQL remain authoritative",
   "seams": [
@@ -14,19 +14,24 @@
         "crates/hsm-agent-adapters/src/lib.rs",
         "crates/hsm-agent-bindings/src/blocking.rs",
         "crates/hsm-agent-bindings/src/lib.rs",
+        "crates/hsm-agent-cli/src/lib.rs",
         "crates/hsm-agent-core/src/agent.rs",
         "crates/hsm-agent-core/src/lib.rs",
+        "crates/hsm-agent-core/tests/cancellation.rs",
         "crates/hsm-agent-runtime/src/lib.rs",
         "crates/hsm-agent-runtime/tests/conformance.rs",
         "crates/hsm-agent-transport/src/executor.rs",
         "crates/hsm-agent-transport/src/lib.rs",
         "crates/hsm-agent-transport/tests/stack.rs",
+        "crates/hsm-agent-transport/tests/stack/cost_aware_compaction.rs",
         "scripts/company-os-capability-graph.mjs",
         "scripts/company-os-capability-graph.test.mjs",
         "scripts/runtime-inventory-contract.mjs",
         "src/api/openai_v1.rs",
         "src/company_os/coding_worker_runtime.rs",
         "src/company_os/native_runtime_adapter.rs",
+        "src/company_os/news_digest_generation.rs",
+        "src/company_os/news_digest_generation/tests.rs",
         "src/company_os/reading_generation.rs",
         "src/company_os/reading_generation/tests.rs",
         "src/company_os/review_manifest/runtime.rs",
@@ -44,6 +49,11 @@
           "symbol": "CallbackTurnExecutor",
           "path": "crates/hsm-agent-bindings/src/lib.rs",
           "evidence": "impl TurnExecutor for CallbackTurnExecutor"
+        },
+        {
+          "symbol": "StateCapturingExecutor",
+          "path": "crates/hsm-agent-cli/src/lib.rs",
+          "evidence": "impl TurnExecutor for StateCapturingExecutor"
         },
         {
           "symbol": "CleanupAware",
@@ -71,14 +81,29 @@
           "evidence": "impl TurnExecutor for Sequencer"
         },
         {
+          "symbol": "SimultaneouslyReady",
+          "path": "crates/hsm-agent-core/src/agent.rs",
+          "evidence": "impl TurnExecutor for SimultaneouslyReady"
+        },
+        {
           "symbol": "MyExecutor",
           "path": "crates/hsm-agent-core/src/lib.rs",
           "evidence": "impl TurnExecutor for MyExecutor"
         },
         {
+          "symbol": "GatedExecutor",
+          "path": "crates/hsm-agent-core/tests/cancellation.rs",
+          "evidence": "impl TurnExecutor for GatedExecutor"
+        },
+        {
           "symbol": "Blocking",
           "path": "crates/hsm-agent-runtime/tests/conformance.rs",
           "evidence": "impl TurnExecutor for Blocking"
+        },
+        {
+          "symbol": "CancelObserving",
+          "path": "crates/hsm-agent-runtime/tests/conformance.rs",
+          "evidence": "impl TurnExecutor for CancelObserving"
         },
         {
           "symbol": "Scripted",
@@ -111,9 +136,19 @@
           "evidence": "impl<F> TurnExecutor for ManagedModelTurnExecutor<F>"
         },
         {
-          "symbol": "NativeHermesTurnExecutor<H>",
+          "symbol": "NativeWorkerTurnExecutor<H>",
           "path": "src/company_os/native_runtime_adapter.rs",
-          "evidence": "impl<H: NativeTurnHandler> TurnExecutor for NativeHermesTurnExecutor<H>"
+          "evidence": "impl<H: NativeTurnHandler> TurnExecutor for NativeWorkerTurnExecutor<H>"
+        },
+        {
+          "symbol": "NewsDigestRuntimeExecutor",
+          "path": "src/company_os/news_digest_generation.rs",
+          "evidence": "impl TurnExecutor for NewsDigestRuntimeExecutor"
+        },
+        {
+          "symbol": "StaticExecutor",
+          "path": "src/company_os/news_digest_generation/tests.rs",
+          "evidence": "impl TurnExecutor for StaticExecutor"
         },
         {
           "symbol": "ReadingPlanRuntimeExecutor",
@@ -184,12 +219,22 @@
         },
         {
           "symbol": "TurnExecutor consumer",
+          "path": "crates/hsm-agent-cli/src/lib.rs",
+          "evidence": "TurnExecutor"
+        },
+        {
+          "symbol": "TurnExecutor consumer",
           "path": "crates/hsm-agent-core/src/agent.rs",
           "evidence": "TurnExecutor"
         },
         {
           "symbol": "TurnExecutor consumer",
           "path": "crates/hsm-agent-core/src/lib.rs",
+          "evidence": "TurnExecutor"
+        },
+        {
+          "symbol": "TurnExecutor consumer",
+          "path": "crates/hsm-agent-core/tests/cancellation.rs",
           "evidence": "TurnExecutor"
         },
         {
@@ -215,6 +260,11 @@
         {
           "symbol": "TurnExecutor consumer",
           "path": "crates/hsm-agent-transport/tests/stack.rs",
+          "evidence": "TurnExecutor"
+        },
+        {
+          "symbol": "TurnExecutor consumer",
+          "path": "crates/hsm-agent-transport/tests/stack/cost_aware_compaction.rs",
           "evidence": "TurnExecutor"
         },
         {
@@ -245,6 +295,16 @@
         {
           "symbol": "TurnExecutor consumer",
           "path": "src/company_os/native_runtime_adapter.rs",
+          "evidence": "TurnExecutor"
+        },
+        {
+          "symbol": "TurnExecutor consumer",
+          "path": "src/company_os/news_digest_generation.rs",
+          "evidence": "TurnExecutor"
+        },
+        {
+          "symbol": "TurnExecutor consumer",
+          "path": "src/company_os/news_digest_generation/tests.rs",
           "evidence": "TurnExecutor"
         },
         {
@@ -289,19 +349,30 @@
         "crates/hsm-agent-runtime/src/lib.rs",
         "crates/hsm-agent-runtime/tests/conformance.rs",
         "scripts/company-os-capability-graph.mjs",
+        "scripts/company-os-native-doctor.mjs",
         "services/executor/package.json",
+        "services/executor/src/mcp-http.test.ts",
+        "services/executor/src/mcp-http.ts",
         "services/executor/src/mcp-server.ts",
         "services/executor/src/server.ts",
         "src/coder_assistant/tools.rs",
+        "src/company_os/account_connectors/catalog.rs",
         "src/company_os/code_mode_session.rs",
+        "src/company_os/coding_worker_runtime.rs",
         "src/company_os/executor_bridge.rs",
+        "src/company_os/integration_executor.rs",
+        "src/company_os/mcp_registry.rs",
         "src/company_os/memory_arbitrator.rs",
+        "src/company_os/openapi_connector.rs",
         "src/company_os/runtime_console.rs",
         "src/company_os/spend.rs",
+        "src/company_os/sql_read_policy.rs",
+        "src/company_os/tool_catalog.rs",
         "src/company_os/workspace_catalog.rs",
         "src/harness/tool_program.rs",
         "src/rlm_v2/executor.rs",
-        "src/tools/integrated_executor.rs"
+        "src/tools/integrated_executor.rs",
+        "src/tools/security.rs"
       ],
       "providers": [
         {
@@ -333,7 +404,22 @@
         },
         {
           "symbol": "Executor consumer",
+          "path": "scripts/company-os-native-doctor.mjs",
+          "evidence": "Executor"
+        },
+        {
+          "symbol": "Executor consumer",
           "path": "services/executor/package.json",
+          "evidence": "Executor"
+        },
+        {
+          "symbol": "Executor consumer",
+          "path": "services/executor/src/mcp-http.test.ts",
+          "evidence": "Executor"
+        },
+        {
+          "symbol": "Executor consumer",
+          "path": "services/executor/src/mcp-http.ts",
           "evidence": "Executor"
         },
         {
@@ -353,7 +439,17 @@
         },
         {
           "symbol": "Executor consumer",
+          "path": "src/company_os/account_connectors/catalog.rs",
+          "evidence": "Executor"
+        },
+        {
+          "symbol": "Executor consumer",
           "path": "src/company_os/code_mode_session.rs",
+          "evidence": "Executor"
+        },
+        {
+          "symbol": "Executor consumer",
+          "path": "src/company_os/coding_worker_runtime.rs",
           "evidence": "Executor"
         },
         {
@@ -363,7 +459,22 @@
         },
         {
           "symbol": "Executor consumer",
+          "path": "src/company_os/integration_executor.rs",
+          "evidence": "Executor"
+        },
+        {
+          "symbol": "Executor consumer",
+          "path": "src/company_os/mcp_registry.rs",
+          "evidence": "Executor"
+        },
+        {
+          "symbol": "Executor consumer",
           "path": "src/company_os/memory_arbitrator.rs",
+          "evidence": "Executor"
+        },
+        {
+          "symbol": "Executor consumer",
+          "path": "src/company_os/openapi_connector.rs",
           "evidence": "Executor"
         },
         {
@@ -374,6 +485,16 @@
         {
           "symbol": "Executor consumer",
           "path": "src/company_os/spend.rs",
+          "evidence": "Executor"
+        },
+        {
+          "symbol": "Executor consumer",
+          "path": "src/company_os/sql_read_policy.rs",
+          "evidence": "Executor"
+        },
+        {
+          "symbol": "Executor consumer",
+          "path": "src/company_os/tool_catalog.rs",
           "evidence": "Executor"
         },
         {
@@ -395,6 +516,11 @@
           "symbol": "Executor consumer",
           "path": "src/tools/integrated_executor.rs",
           "evidence": "Executor"
+        },
+        {
+          "symbol": "Executor consumer",
+          "path": "src/tools/security.rs",
+          "evidence": "Executor"
         }
       ]
     },
@@ -405,19 +531,58 @@
       "transport": "Rust async trait",
       "declaration": "crates/hsm-agent-transport/src/executor.rs",
       "source_files": [
+        "crates/company-os-command-runner/src/lib.rs",
+        "crates/hsm-agent-cli/src/lib.rs",
+        "crates/hsm-agent-cli/src/mcp_bridge.rs",
         "crates/hsm-agent-transport/src/executor.rs",
         "crates/hsm-agent-transport/src/lib.rs",
         "crates/hsm-agent-transport/tests/stack.rs",
-        "scripts/company-os-capability-graph.mjs"
+        "crates/hsm-agent-transport/tests/stack/detach.rs",
+        "crates/hsm-agent-transport/tests/stack/execution_contract.rs",
+        "crates/hsm-agent-transport/tests/stack/microcompaction.rs",
+        "crates/hsm-agent-transport/tests/stack/observation_projection.rs",
+        "scripts/company-os-capability-graph.mjs",
+        "src/company_os/agent_transport_adapter.rs",
+        "src/company_os/http_companies.rs"
       ],
       "providers": [
+        {
+          "symbol": "McpToolJournal",
+          "path": "crates/hsm-agent-cli/src/mcp_bridge.rs",
+          "evidence": "impl ToolExecutionJournal for McpToolJournal"
+        },
         {
           "symbol": "RecordingToolJournal",
           "path": "crates/hsm-agent-transport/tests/stack.rs",
           "evidence": "impl ToolExecutionJournal for RecordingToolJournal"
+        },
+        {
+          "symbol": "LandingJournal",
+          "path": "crates/hsm-agent-transport/tests/stack/detach.rs",
+          "evidence": "impl ToolExecutionJournal for LandingJournal"
+        },
+        {
+          "symbol": "RunScopeToolExecutionJournal",
+          "path": "src/company_os/agent_transport_adapter.rs",
+          "evidence": "impl ToolExecutionJournal for RunScopeToolExecutionJournal"
         }
       ],
       "consumers": [
+        {
+          "symbol": "ToolExecutionJournal consumer",
+          "path": "crates/company-os-command-runner/src/lib.rs",
+          "evidence": "ToolExecutionJournal"
+        },
+        {
+          "symbol": "ToolExecutionJournal consumer",
+          "path": "crates/hsm-agent-cli/src/lib.rs",
+          "evidence": ".tool_journal("
+        },
+        {
+          "symbol": "ToolExecutionJournal consumer",
+          "path": "crates/hsm-agent-cli/src/mcp_bridge.rs",
+          "evidence": "ToolExecutionJournal"
+        },
         {
           "symbol": "ToolExecutionJournal consumer",
           "path": "crates/hsm-agent-transport/src/executor.rs",
@@ -435,8 +600,38 @@
         },
         {
           "symbol": "ToolExecutionJournal consumer",
+          "path": "crates/hsm-agent-transport/tests/stack/detach.rs",
+          "evidence": "ToolExecutionJournal"
+        },
+        {
+          "symbol": "ToolExecutionJournal consumer",
+          "path": "crates/hsm-agent-transport/tests/stack/execution_contract.rs",
+          "evidence": ".tool_journal("
+        },
+        {
+          "symbol": "ToolExecutionJournal consumer",
+          "path": "crates/hsm-agent-transport/tests/stack/microcompaction.rs",
+          "evidence": ".tool_journal("
+        },
+        {
+          "symbol": "ToolExecutionJournal consumer",
+          "path": "crates/hsm-agent-transport/tests/stack/observation_projection.rs",
+          "evidence": ".tool_journal("
+        },
+        {
+          "symbol": "ToolExecutionJournal consumer",
           "path": "scripts/company-os-capability-graph.mjs",
           "evidence": "ToolExecutionJournal"
+        },
+        {
+          "symbol": "ToolExecutionJournal consumer",
+          "path": "src/company_os/agent_transport_adapter.rs",
+          "evidence": "ToolExecutionJournal"
+        },
+        {
+          "symbol": "ToolExecutionJournal consumer",
+          "path": "src/company_os/http_companies.rs",
+          "evidence": ".tool_journal("
         }
       ]
     },
@@ -451,8 +646,12 @@
         "crates/hsm-agent-transport/src/lib.rs",
         "crates/hsm-agent-transport/src/spill.rs",
         "crates/hsm-agent-transport/tests/stack.rs",
+        "crates/hsm-agent-transport/tests/stack/execution_contract.rs",
+        "crates/hsm-agent-transport/tests/stack/observation_projection.rs",
         "scripts/company-os-capability-graph.mjs",
+        "scripts/runtime-composition-contract.test.mjs",
         "src/company_os/agent_transport_adapter.rs",
+        "src/company_os/http_companies.rs",
         "src/tools/registry.rs"
       ],
       "providers": [
@@ -490,12 +689,32 @@
         },
         {
           "symbol": "SpillStore consumer",
+          "path": "crates/hsm-agent-transport/tests/stack/execution_contract.rs",
+          "evidence": ".spill_store("
+        },
+        {
+          "symbol": "SpillStore consumer",
+          "path": "crates/hsm-agent-transport/tests/stack/observation_projection.rs",
+          "evidence": ".spill_store("
+        },
+        {
+          "symbol": "SpillStore consumer",
           "path": "scripts/company-os-capability-graph.mjs",
           "evidence": "SpillStore"
         },
         {
           "symbol": "SpillStore consumer",
+          "path": "scripts/runtime-composition-contract.test.mjs",
+          "evidence": ".spill_store("
+        },
+        {
+          "symbol": "SpillStore consumer",
           "path": "src/company_os/agent_transport_adapter.rs",
+          "evidence": "SpillStore"
+        },
+        {
+          "symbol": "SpillStore consumer",
+          "path": "src/company_os/http_companies.rs",
           "evidence": "SpillStore"
         },
         {
@@ -512,12 +731,17 @@
       "transport": "Rust pure reducer",
       "declaration": "crates/hsm-agent-runtime/src/diagnostics.rs",
       "source_files": [
+        "crates/hsm-agent-context/src/projection.rs",
         "crates/hsm-agent-runtime/src/diagnostics.rs",
         "crates/hsm-agent-runtime/src/lib.rs",
         "crates/hsm-agent-runtime/tests/diagnostics_contract.rs",
         "scripts/company-os-capability-graph.mjs",
         "scripts/company-os-capability-graph.test.mjs",
+        "scripts/company-os-capability-proof.mjs",
         "scripts/sync-br-bv-company-os.mjs",
+        "src/company_os/company_resilience/attractor.rs",
+        "src/company_os/company_resilience/thresholds.rs",
+        "src/company_os/context_projection.rs",
         "src/company_os/control_plane.rs",
         "src/company_os/control_plane/offers.rs",
         "src/company_os/control_plane/projection.rs",
@@ -527,6 +751,7 @@
         "src/company_os/control_plane/tests/claim_result.rs",
         "src/company_os/flywheel_selector/tests.rs",
         "src/company_os/run_story.rs",
+        "src/company_os/trace_router.rs",
         "src/mirofish.rs"
       ],
       "providers": [
@@ -537,6 +762,11 @@
         }
       ],
       "consumers": [
+        {
+          "symbol": "Projection consumer",
+          "path": "crates/hsm-agent-context/src/projection.rs",
+          "evidence": "Projection"
+        },
         {
           "symbol": "Projection consumer",
           "path": "crates/hsm-agent-runtime/src/diagnostics.rs",
@@ -564,7 +794,27 @@
         },
         {
           "symbol": "Projection consumer",
+          "path": "scripts/company-os-capability-proof.mjs",
+          "evidence": "Projection"
+        },
+        {
+          "symbol": "Projection consumer",
           "path": "scripts/sync-br-bv-company-os.mjs",
+          "evidence": "Projection"
+        },
+        {
+          "symbol": "Projection consumer",
+          "path": "src/company_os/company_resilience/attractor.rs",
+          "evidence": "Projection"
+        },
+        {
+          "symbol": "Projection consumer",
+          "path": "src/company_os/company_resilience/thresholds.rs",
+          "evidence": "Projection"
+        },
+        {
+          "symbol": "Projection consumer",
+          "path": "src/company_os/context_projection.rs",
           "evidence": "Projection"
         },
         {
@@ -614,6 +864,11 @@
         },
         {
           "symbol": "Projection consumer",
+          "path": "src/company_os/trace_router.rs",
+          "evidence": "Projection"
+        },
+        {
+          "symbol": "Projection consumer",
           "path": "src/mirofish.rs",
           "evidence": "Projection"
         }
@@ -629,17 +884,24 @@
         "crates/hsm-agent-adapters/src/lib.rs",
         "crates/hsm-agent-bindings/src/blocking.rs",
         "crates/hsm-agent-bindings/src/lib.rs",
+        "crates/hsm-agent-cli/src/lib.rs",
         "crates/hsm-agent-core/src/agent.rs",
         "crates/hsm-agent-core/src/events.rs",
         "crates/hsm-agent-core/src/lib.rs",
+        "crates/hsm-agent-core/tests/cancellation.rs",
+        "crates/hsm-agent-provider-http/src/responses.rs",
+        "crates/hsm-agent-provider-http/tests/adapters.rs",
+        "crates/hsm-agent-provider-http/tests/openai.rs",
+        "crates/hsm-agent-provider-http/tests/transport.rs",
         "crates/hsm-agent-runtime/src/lib.rs",
         "crates/hsm-agent-runtime/tests/conformance.rs",
         "crates/hsm-agent-transport/src/attempt.rs",
         "crates/hsm-agent-transport/src/executor.rs",
         "crates/hsm-agent-transport/src/replay.rs",
-        "crates/hsm-agent-transport/src/retry.rs",
         "crates/hsm-agent-transport/tests/stack.rs",
+        "crates/hsm-agent-transport/tests/stack/cost_aware_compaction.rs",
         "scripts/company-os-capability-graph.mjs",
+        "scripts/execution-contracts/streaming-baseline.mjs",
         "scripts/runtime-inventory-contract.mjs",
         "services/vendor-cli-shim/src/index.ts",
         "services/vendor-cli-shim/src/shim.test.ts",
@@ -650,6 +912,8 @@
         "src/company_os/coding_worker_adapter.rs",
         "src/company_os/coding_worker_runtime.rs",
         "src/company_os/native_runtime_adapter.rs",
+        "src/company_os/news_digest_generation.rs",
+        "src/company_os/news_digest_generation/tests.rs",
         "src/company_os/reading_generation.rs",
         "src/company_os/reading_generation/tests.rs",
         "src/company_os/review_manifest/runtime.rs",
@@ -672,12 +936,32 @@
         },
         {
           "symbol": "EventSink",
+          "path": "crates/hsm-agent-provider-http/tests/adapters.rs",
+          "evidence": "EventSink::channel("
+        },
+        {
+          "symbol": "EventSink",
+          "path": "crates/hsm-agent-provider-http/tests/openai.rs",
+          "evidence": "EventSink::channel("
+        },
+        {
+          "symbol": "EventSink",
+          "path": "crates/hsm-agent-provider-http/tests/transport.rs",
+          "evidence": "EventSink::channel("
+        },
+        {
+          "symbol": "EventSink",
           "path": "crates/hsm-agent-transport/src/replay.rs",
           "evidence": "EventSink::channel("
         },
         {
           "symbol": "EventSink",
           "path": "crates/hsm-agent-transport/tests/stack.rs",
+          "evidence": "EventSink::channel("
+        },
+        {
+          "symbol": "EventSink",
+          "path": "crates/hsm-agent-transport/tests/stack/cost_aware_compaction.rs",
           "evidence": "EventSink::channel("
         },
         {
@@ -714,6 +998,11 @@
         },
         {
           "symbol": "EventSink consumer",
+          "path": "crates/hsm-agent-cli/src/lib.rs",
+          "evidence": "EventSink"
+        },
+        {
+          "symbol": "EventSink consumer",
           "path": "crates/hsm-agent-core/src/agent.rs",
           "evidence": "EventSink"
         },
@@ -725,6 +1014,31 @@
         {
           "symbol": "EventSink consumer",
           "path": "crates/hsm-agent-core/src/lib.rs",
+          "evidence": "EventSink"
+        },
+        {
+          "symbol": "EventSink consumer",
+          "path": "crates/hsm-agent-core/tests/cancellation.rs",
+          "evidence": "EventSink"
+        },
+        {
+          "symbol": "EventSink consumer",
+          "path": "crates/hsm-agent-provider-http/src/responses.rs",
+          "evidence": "EventSink"
+        },
+        {
+          "symbol": "EventSink consumer",
+          "path": "crates/hsm-agent-provider-http/tests/adapters.rs",
+          "evidence": "EventSink"
+        },
+        {
+          "symbol": "EventSink consumer",
+          "path": "crates/hsm-agent-provider-http/tests/openai.rs",
+          "evidence": "EventSink"
+        },
+        {
+          "symbol": "EventSink consumer",
+          "path": "crates/hsm-agent-provider-http/tests/transport.rs",
           "evidence": "EventSink"
         },
         {
@@ -749,22 +1063,22 @@
         },
         {
           "symbol": "EventSink consumer",
-          "path": "crates/hsm-agent-transport/src/replay.rs",
-          "evidence": ".emit("
-        },
-        {
-          "symbol": "EventSink consumer",
-          "path": "crates/hsm-agent-transport/src/retry.rs",
-          "evidence": ".emit("
-        },
-        {
-          "symbol": "EventSink consumer",
           "path": "crates/hsm-agent-transport/tests/stack.rs",
           "evidence": "EventSink"
         },
         {
           "symbol": "EventSink consumer",
+          "path": "crates/hsm-agent-transport/tests/stack/cost_aware_compaction.rs",
+          "evidence": "EventSink"
+        },
+        {
+          "symbol": "EventSink consumer",
           "path": "scripts/company-os-capability-graph.mjs",
+          "evidence": "EventSink"
+        },
+        {
+          "symbol": "EventSink consumer",
+          "path": "scripts/execution-contracts/streaming-baseline.mjs",
           "evidence": "EventSink"
         },
         {
@@ -819,6 +1133,16 @@
         },
         {
           "symbol": "EventSink consumer",
+          "path": "src/company_os/news_digest_generation.rs",
+          "evidence": "EventSink"
+        },
+        {
+          "symbol": "EventSink consumer",
+          "path": "src/company_os/news_digest_generation/tests.rs",
+          "evidence": "EventSink"
+        },
+        {
+          "symbol": "EventSink consumer",
           "path": "src/company_os/reading_generation.rs",
           "evidence": "EventSink"
         },
@@ -864,11 +1188,15 @@
     "duplicate_provider_interfaces": [
       {
         "interface": "TurnExecutor",
-        "provider_count": 26
+        "provider_count": 32
       },
       {
         "interface": "Executor",
         "provider_count": 2
+      },
+      {
+        "interface": "ToolExecutionJournal",
+        "provider_count": 4
       },
       {
         "interface": "SpillStore",
@@ -876,15 +1204,57 @@
       },
       {
         "interface": "EventSink",
-        "provider_count": 7
+        "provider_count": 11
       }
     ],
     "orphan_providers": [],
     "undocumented_interfaces": [
       {
+        "interface": "CommandExecutor",
+        "path": "crates/company-os-command-runner/src/lib.rs",
+        "evidence": "pub trait CommandExecutor {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "CommandLedger",
+        "path": "crates/company-os-command-runner/src/lib.rs",
+        "evidence": "pub trait CommandLedger {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "CompanyOpExecutor",
+        "path": "crates/company-os-core/src/company_op.rs",
+        "evidence": "pub trait CompanyOpExecutor {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "ContractGenerator",
+        "path": "crates/company-os-core/src/contract_regeneration.rs",
+        "evidence": "pub trait ContractGenerator {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "DecisionEpisodeRepository",
+        "path": "crates/company-os-core/src/decision_episode_store.rs",
+        "evidence": "pub trait DecisionEpisodeRepository: Send + Sync {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
         "interface": "PredicateEvaluator",
         "path": "crates/company-os-core/src/wait_condition.rs",
         "evidence": "pub trait PredicateEvaluator: Send + Sync {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "HostControl",
+        "path": "crates/companyos-ida-broker/src/unix.rs",
+        "evidence": "pub trait HostControl: Send {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "Launcher",
+        "path": "crates/companyos-ida-broker/src/unix.rs",
+        "evidence": "pub trait Launcher: Send + Sync + 'static {",
         "reason": "public trait is not present in the canonical seam catalog"
       },
       {
@@ -912,9 +1282,69 @@
         "reason": "public trait is not present in the canonical seam catalog"
       },
       {
+        "interface": "AcpRefusalRecorder",
+        "path": "crates/hsm-agent-cli/src/lib.rs",
+        "evidence": "pub trait AcpRefusalRecorder: std::fmt::Debug + Send + Sync {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "SummaryProvider",
+        "path": "crates/hsm-agent-context/src/deferred.rs",
+        "evidence": "pub trait SummaryProvider {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
         "interface": "CompactionGate",
         "path": "crates/hsm-agent-context/src/manager.rs",
         "evidence": "pub trait CompactionGate {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "AgentRuntime",
+        "path": "crates/hsm-agent-core/src/agent.rs",
+        "evidence": "pub trait AgentRuntime: Clone + Send + 'static {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "HttpCodec",
+        "path": "crates/hsm-agent-provider-http/src/generic.rs",
+        "evidence": "pub trait HttpCodec: Send + Sync + 'static {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "ProviderDispatchJournal",
+        "path": "crates/hsm-agent-provider-http/src/generic.rs",
+        "evidence": "pub trait ProviderDispatchJournal: Send + Sync {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "StreamingHttpBody",
+        "path": "crates/hsm-agent-provider-http/src/transport.rs",
+        "evidence": "pub trait StreamingHttpBody: Send {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "StreamingHttpTransport",
+        "path": "crates/hsm-agent-provider-http/src/transport.rs",
+        "evidence": "pub trait StreamingHttpTransport: Send + Sync + 'static {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "ResumeClock",
+        "path": "crates/hsm-agent-runtime/src/resume.rs",
+        "evidence": "pub trait ResumeClock: Send + Sync + std::fmt::Debug {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "ResumeStore",
+        "path": "crates/hsm-agent-runtime/src/resume.rs",
+        "evidence": "pub trait ResumeStore: Send + Sync {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "Continuation",
+        "path": "crates/hsm-agent-runtime/src/session_kernel/director.rs",
+        "evidence": "pub trait Continuation: Send + Sync {",
         "reason": "public trait is not present in the canonical seam catalog"
       },
       {
@@ -927,6 +1357,36 @@
         "interface": "Tool",
         "path": "crates/hsm-agent-tools/src/lib.rs",
         "evidence": "pub trait Tool: Send + Sync {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "ToolPolicy",
+        "path": "crates/hsm-agent-tools/src/tool_policy.rs",
+        "evidence": "pub trait ToolPolicy: Send + Sync {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "DetachedWorkHost",
+        "path": "crates/hsm-agent-transport/src/detach.rs",
+        "evidence": "pub trait DetachedWorkHost: Send + Sync {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "Model",
+        "path": "crates/hsm-agent-transport/src/model.rs",
+        "evidence": "pub trait Model: Send {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "EvidenceReducer",
+        "path": "crates/hsm-agent-transport/src/spill.rs",
+        "evidence": "pub trait EvidenceReducer: Send + Sync {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "RecallStore",
+        "path": "crates/hsm-agent-transport/src/spill.rs",
+        "evidence": "pub trait RecallStore: SpillStore {",
         "reason": "public trait is not present in the canonical seam catalog"
       },
       {
@@ -984,6 +1444,12 @@
         "reason": "public trait is not present in the canonical seam catalog"
       },
       {
+        "interface": "CodeModeCheckpoints",
+        "path": "src/company_os/code_mode_driver.rs",
+        "evidence": "pub trait CodeModeCheckpoints: Send + Sync {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
         "interface": "CodeModeHostTransport",
         "path": "src/company_os/code_mode_driver.rs",
         "evidence": "pub trait CodeModeHostTransport: Send {",
@@ -1002,15 +1468,39 @@
         "reason": "public trait is not present in the canonical seam catalog"
       },
       {
+        "interface": "DesktopControlAdapter",
+        "path": "src/company_os/desktop_control.rs",
+        "evidence": "pub trait DesktopControlAdapter: Send + Sync + 'static {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "ExecutablePlanEffectExecutor",
+        "path": "src/company_os/executable_plan_runtime.rs",
+        "evidence": "pub trait ExecutablePlanEffectExecutor: Send + Sync {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
         "interface": "LifecycleHost",
         "path": "src/company_os/extension_transport.rs",
         "evidence": "pub trait LifecycleHost: Clone + Send + Sync + 'static {",
         "reason": "public trait is not present in the canonical seam catalog"
       },
       {
+        "interface": "McpDiscoveryStarter",
+        "path": "src/company_os/mcp_discovery.rs",
+        "evidence": "pub(crate) trait McpDiscoveryStarter: Send + Sync {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
         "interface": "McpToolCaller",
         "path": "src/company_os/mcp_discovery.rs",
         "evidence": "pub trait McpToolCaller: Send + Sync {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "McpLifecycleExecutor",
+        "path": "src/company_os/mcp_lifecycle.rs",
+        "evidence": "pub trait McpLifecycleExecutor: Send + Sync + 'static {",
         "reason": "public trait is not present in the canonical seam catalog"
       },
       {
@@ -1053,6 +1543,12 @@
         "interface": "AdvisorEvaluator",
         "path": "src/company_os/run_advisor.rs",
         "evidence": "pub trait AdvisorEvaluator: Send + Sync {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "TtsrAdapter",
+        "path": "src/company_os/ttsr.rs",
+        "evidence": "pub trait TtsrAdapter: Send + Sync {",
         "reason": "public trait is not present in the canonical seam catalog"
       },
       {
@@ -1185,6 +1681,12 @@
         "interface": "HeartbeatHandler",
         "path": "src/scheduler/worker.rs",
         "evidence": "pub trait HeartbeatHandler: Send + Sync {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "AgentSubstrateTransport",
+        "path": "src/tools/agent_substrate/mod.rs",
+        "evidence": "pub(crate) trait AgentSubstrateTransport: Send + Sync {",
         "reason": "public trait is not present in the canonical seam catalog"
       },
       {

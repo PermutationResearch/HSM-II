@@ -89,6 +89,12 @@ pub(crate) async fn require_presented_principal(
         // refuses the request; answering here first would leak whether the
         // principal token is valid.
         let transport_ok = super::http_ops::require_company_api_transport(headers, path).is_ok();
+        // A configured platform principal has explicit cross-company authority.
+        // Verify it independently from the transport bearer before bypassing
+        // company-token verification; tenant tokens still take the scoped path.
+        if transport_ok && super::http_ops::platform_read_principal(headers).is_some() {
+            return Ok(next.run(request).await);
+        }
         match token {
             Some(token) if transport_ok && !matches!(scope, ReadScope::Unchecked) => {
                 (scope, token.to_owned())

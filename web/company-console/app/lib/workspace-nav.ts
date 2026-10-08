@@ -3,7 +3,7 @@ export function workspaceNavActive(pathname: string | null, href: string): boole
   if (pathname === href) return true;
   if (href === "/workspace/dashboard") return false;
   if (href === "/workspace/issues") {
-    return ["/workspace/issues", "/workspace/my-work", "/workspace/approvals"]
+    return ["/workspace/issues", "/workspace/my-work", "/workspace/approvals", "/workspace/beads"]
       .some((route) => pathname === route || pathname.startsWith(`${route}/`));
   }
   if (href === "/workspace/quality") {

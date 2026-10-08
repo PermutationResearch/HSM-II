@@ -127,3 +127,24 @@ test('platform errors do not expose bot credentials', async () => {
     (error) => !error.message.includes('super-secret-token'),
   );
 });
+
+test('an upstream server failure cannot authorize repeating a possibly delivered message', async () => {
+  await assert.rejects(deliverTelegram({ botToken: 'fixture' }, { external_thread_id: '10', body: 'fixture' }, async () => new Response('{}', { status: 503 })), (error) => {
+    assert.equal(error.retryable, false, 'a server error is an ambiguous external effect');
+    assert.equal(error.deliveryUnknown, true);
+    return true;
+  });
+});
+
+test('malformed or incomplete success responses never fabricate delivery receipts', async () => {
+  const item = { external_thread_id: 'fixture', body: 'fixture' };
+  for (const deliver of [deliverTelegram, deliverSlack, deliverDiscord]) {
+    for (const payload of ['not-json', '{}', 'null', '{"ok":true}']) {
+      await assert.rejects(deliver({ botToken: 'fixture' }, item, async () => new Response(payload, { status: 200 })), (error) => {
+        assert.equal(error.retryable, false);
+        assert.equal(error.deliveryUnknown, true);
+        return true;
+      });
+    }
+  }
+});

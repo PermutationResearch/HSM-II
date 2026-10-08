@@ -466,8 +466,12 @@ async fn report_wal_health(sequencer: wal::Sequencer, radar: Arc<Radar>) -> Resu
         let dropped = sequencer.dropped();
         radar.set_health(
             "wal",
-            dropped == 0,
-            format!("{} events written, {dropped} dropped", sequencer.written()),
+            dropped == 0 && !sequencer.failed(),
+            format!(
+                "{} events written, {dropped} dropped, writer_failed={}",
+                sequencer.written(),
+                sequencer.failed()
+            ),
         );
         tokio::time::sleep(Duration::from_secs(2)).await;
     }

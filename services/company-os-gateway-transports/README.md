@@ -61,3 +61,11 @@ Discord bindings start both the signed interactions endpoint and the Gateway
 client by default. Set `discordGatewayEnabled` to `false` only when another
 governed bridge owns normal message ingress. The Discord application must
 enable the Message Content privileged intent to provide message text.
+
+## Delivery recovery
+
+The worker saves a private durable settlement record before attempting delivery and records the returned platform message ID before publishing the Company OS receipt. Receipt outages retry settlement only. Keep the settlement directory across restarts (`HSM_GATEWAY_SETTLEMENT_DIRECTORY`, default `gateway-settlements` beside the bindings file). It must be owned by the service user and mode 0700.
+
+Requests have a deadline through response body consumption (`HSM_GATEWAY_REQUEST_TIMEOUT_MS`, default 30000). Bindings progress independently, and stopping the worker aborts and joins its requests.
+
+An interrupted delivery or upstream 5xx without a confirmed platform result is ambiguous. Only an explicit HTTP 429 rate-limit refusal automatically schedules another delivery. The worker records a nonretryable failure requiring manual reconciliation; expired claims are not automatically resent. Check the platform before intentionally submitting replacement work. This favors avoiding duplicate external messages when a response is lost.

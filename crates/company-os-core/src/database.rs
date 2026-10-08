@@ -175,6 +175,16 @@ async fn connect_optional_pools_with_migrations(
         );
     }
 
+    // Validate every capability lane before connecting any pool: credentials
+    // differ, but all authority lanes must operate on the same ledger.
+    for (name, url) in [
+        (EXECUTOR_URL, executor_url.as_deref()),
+        (RECONCILIATION_URL, reconciliation_url.as_deref()),
+        (READ_ONLY_URL, read_only_url.as_deref()),
+    ] {
+        ensure_lane_target_matches_runtime(&runtime_url, name, url.expect("lane URL checked"))?;
+    }
+
     if let Some(url) = migration_url.as_deref() {
         ensure_migration_target_matches_runtime(Some(&runtime_url), url)?;
         let migration_pool = connect_role_url(
@@ -289,6 +299,20 @@ fn database_target(name: &str, url: &str) -> anyhow::Result<DatabaseTarget> {
         port: options.get_port(),
         database: database.to_string(),
     })
+}
+
+fn ensure_lane_target_matches_runtime(
+    runtime_url: &str,
+    name: &str,
+    url: &str,
+) -> anyhow::Result<()> {
+    let runtime_target = database_target(RUNTIME_URL, runtime_url)?;
+    let lane_target = database_target(name, url)?;
+    anyhow::ensure!(
+        lane_target == runtime_target,
+        "{name} resolves to a different database target than {RUNTIME_URL} (lane={lane_target:?}, runtime={runtime_target:?})"
+    );
+    Ok(())
 }
 
 fn ensure_migration_target_matches_runtime(
@@ -813,6 +837,76 @@ mod session_timeout_tests {
 #[cfg(test)]
 mod database_target_tests {
     use super::ensure_migration_target_matches_runtime;
+
+    #[tokio::test]
+    async fn all_capability_lanes_share_runtime_database_before_connecting() {
+        struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                for (name, value) in &self.0 {
+                    match value {
+                        Some(value) => std::env::set_var(name, value),
+                        None => std::env::remove_var(name),
+                    }
+                }
+            }
+        }
+        let names = [
+            super::RUNTIME_URL,
+            super::MIGRATION_URL,
+            super::EXECUTOR_URL,
+            super::RECONCILIATION_URL,
+            super::READ_ONLY_URL,
+        ];
+        let _restore = RestoreEnv(
+            names
+                .into_iter()
+                .map(|name| (name, std::env::var_os(name)))
+                .collect(),
+        );
+        std::env::remove_var(super::MIGRATION_URL);
+        std::env::set_var(
+            super::RUNTIME_URL,
+            "postgres://runtime:secret@127.0.0.1:9/ledger",
+        );
+        for mismatched in [
+            super::EXECUTOR_URL,
+            super::RECONCILIATION_URL,
+            super::READ_ONLY_URL,
+        ] {
+            for (name, login) in [
+                (super::EXECUTOR_URL, "executor"),
+                (super::RECONCILIATION_URL, "reconciler"),
+                (super::READ_ONLY_URL, "reader"),
+            ] {
+                let database = if name == mismatched {
+                    "wrong_ledger"
+                } else {
+                    "ledger"
+                };
+                std::env::set_var(
+                    name,
+                    format!("postgres://{login}:other_secret@127.0.0.1:9/{database}"),
+                );
+            }
+            let result = tokio::time::timeout(
+                std::time::Duration::from_millis(250),
+                super::connect_optional_with_migrations(false),
+            )
+            .await
+            .expect("mismatched lane must be refused before any network connection");
+            let error = match result {
+                Err(error) => error,
+                Ok(_) => panic!("mismatched lane accepted"),
+            };
+            assert!(error.to_string().contains(mismatched), "{error}");
+            assert!(
+                error.to_string().contains("different database target"),
+                "{error}"
+            );
+            assert!(!error.to_string().contains("other_secret"));
+        }
+    }
 
     #[test]
     fn distinct_credentials_can_address_the_same_target() {

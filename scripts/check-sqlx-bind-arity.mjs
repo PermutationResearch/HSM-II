@@ -120,13 +120,15 @@ function maxPlaceholder(sql) {
 }
 
 // The statement span: from the call keyword to the first `;` at bracket depth
-// zero relative to the scan start, or to the closing brace of the enclosing
+// zero relative to the scan start (including match-arm commas), or to the closing brace of the enclosing
 // block (depth going negative) for tail expressions that end a function
 // without a semicolon — without that stop, a tail-expression site would
 // swallow the next function's query and mis-count its binds.
-function statementSpan(source, from) {
-  let depth = 0
-  for (let i = from; i < source.length; i += 1) {
+function statementSpan(source, from, argStart) {
+  // Start inside the constructor arguments so commas in a turbofish type
+  // (query_as::<_, Row>) cannot be confused with match-arm boundaries.
+  let depth = 1
+  for (let i = argStart; i < source.length; i += 1) {
     const ch = source[i]
     if (ch === '"' || (ch === 'r' && /^r#*"/.test(source.slice(i, i + 8)))) {
       const lit = stringLiteralAt(source, i)
@@ -142,7 +144,7 @@ function statementSpan(source, from) {
     else if (ch === ')' || ch === ']' || ch === '}') {
       depth -= 1
       if (depth < 0) return source.slice(from, i)
-    } else if (ch === ';' && depth === 0) return source.slice(from, i + 1)
+    } else if ((ch === ';' || ch === ',') && depth === 0) return source.slice(from, i + 1)
   }
   return source.slice(from)
 }
@@ -160,7 +162,7 @@ for (const scanRoot of SCAN_ROOTS) {
       const line = source.slice(0, m.index).split('\n').length
       const site = `${rel}:${line}`
       if (ALLOWLIST.has(site)) { decided += 1; continue }
-      const span = statementSpan(source, m.index)
+      const span = statementSpan(source, m.index, m.index + m[0].length)
       const sql = resolveSql(source, m.index + m[0].length, consts)
       if (sql === null) {
         unknowns.push(`${site} (dynamic or unresolvable SQL argument)`)

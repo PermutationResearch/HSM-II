@@ -282,7 +282,7 @@ export function useOperatorDictation(options: UseOperatorDictationOptions) {
   const startListening = useCallback(async () => {
     if (disabled || listening || processing) return;
     try {
-      if (typeof MediaRecorder !== "undefined" && typeof navigator.mediaDevices !== "undefined") {
+      if ("MediaRecorder" in window && Boolean(navigator.mediaDevices?.getUserMedia)) {
         await startMediaRecording();
       } else if (!startBrowserRecognition()) {
         throw new Error("Microphone capture is not available in this browser.");

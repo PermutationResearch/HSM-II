@@ -49,13 +49,19 @@ if [[ "${1:-}" == "test" ]]; then
     export RUSTC_WRAPPER="${ROOT}/scripts/rustc-low-memory-test-link.sh"
     export CARGO_BUILD_RUSTC_WRAPPER="${ROOT}/scripts/rustc-low-memory-test-link.sh"
   fi
+fi
 
-  # Watch free space while the test build runs instead of demanding a fixed
-  # budget up front: stop cargo only when the volume actually nears full, so
-  # an ENOSPC can never wedge the host. HSM_CARGO_MIN_FREE_KIB sets the floor.
+# Compilation can fill the artifact volume during check/build/run as well as
+# tests. Keep test tuning above separate from the shared disk safety boundary;
+# read-only commands such as --version do not probe or create an artifact dir.
+disk_guard=false
+case "${1:-}" in
+  test|check|build|run|bench|rustc|rustdoc|clippy|doc|install) disk_guard=true ;;
+esac
+if [[ "$disk_guard" == true ]]; then
   min_free_kib="${HSM_CARGO_MIN_FREE_KIB:-1572864}"
   if [[ ! "${min_free_kib}" =~ ^[0-9]+$ ]]; then
-    echo "cargo-reliable: HSM_CARGO_MIN_FREE_KIB must be an integer; refusing test build" >&2
+    echo "cargo-reliable: HSM_CARGO_MIN_FREE_KIB must be an integer; refusing ${1}" >&2
     exit 78
   fi
   # Swap grows on the system container even when artifacts go elsewhere, so
@@ -64,10 +70,15 @@ if [[ "${1:-}" == "test" ]]; then
     mkdir -p "${CARGO_TARGET_DIR}"
     df -Pk "${CARGO_TARGET_DIR}" "${ROOT}" | awk 'NR > 1 && (min == "" || $4 < min) { min = $4 } END { print min }'
   }
-  [[ "$(free_kib)" =~ ^[0-9]+$ ]] || {
-    echo "cargo-reliable: cannot determine free disk space; refusing test build" >&2
+  available_kib="$(free_kib)"
+  [[ "${available_kib}" =~ ^[0-9]+$ ]] || {
+    echo "cargo-reliable: cannot determine free disk space; refusing ${1}" >&2
     exit 78
   }
+  if (( available_kib < min_free_kib )); then
+    echo "cargo-reliable: refusing cargo ${1}: ${available_kib} KiB free is below ${min_free_kib} KiB" >&2
+    exit 75
+  fi
 fi
 
 # The unattended dispatch future (execute_worker_inner_for_surface_timed) is one
@@ -86,12 +97,13 @@ else
   unset ZSTD_SYS_USE_PKG_CONFIG || true
 fi
 
-if [[ "${1:-}" != "test" ]]; then
+if [[ "$disk_guard" != true ]]; then
   exec cargo "$@"
 fi
 
-# Run cargo in its own process group so a stop reaches rustc behind the test
-# link wrapper too; signalling only cargo orphaned a multi-GiB rustc.
+# Run cargo in its own process group so a stop reaches every compiler child,
+# including rustc behind the test link wrapper; signalling only cargo orphaned
+# a multi-GiB rustc.
 set -m
 cargo "$@" &
 cargo_pid=$!
@@ -104,7 +116,7 @@ trap 'stop_cargo; exit 143' INT TERM
 while kill -0 "${cargo_pid}" 2>/dev/null; do
   available_kib="$(free_kib)"
   if [[ "${available_kib}" =~ ^[0-9]+$ ]] && (( available_kib < min_free_kib )); then
-    echo "cargo-reliable: stopping cargo test: ${available_kib} KiB free is below ${min_free_kib} KiB" >&2
+    echo "cargo-reliable: stopping cargo ${1}: ${available_kib} KiB free is below ${min_free_kib} KiB" >&2
     stop_cargo
     exit 75
   fi

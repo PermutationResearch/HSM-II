@@ -132,6 +132,7 @@ pub fn router_with_builder(
         .route("/api/stream", get(stream_signals))
         .route("/v1/stream", get(stream_signals))
         .route_layer(guarded(Scope::Stream));
+    let mcp_auth = auth.clone();
     let mcp = Router::new()
         .route(
             "/mcp",
@@ -139,7 +140,7 @@ pub fn router_with_builder(
                 move |State(radar): State<Arc<Radar>>,
                       headers: HeaderMap,
                       body: axum::body::Bytes| {
-                    api::mcp_gateway(radar, upstream.clone(), headers, body)
+                    api::mcp_gateway(radar, upstream.clone(), mcp_auth.clone(), headers, body)
                 },
             ),
         )
@@ -821,7 +822,7 @@ mod tests {
             client
                 .post(format!("http://{addr}/v1/paper/fills"))
                 .bearer_auth(token)
-                .json(&json!({"trade_id": "missing", "leg_id": "buy", "quantity_base": "0.1", "price_quote": "10"}))
+                .json(&json!({"event_id": "test-fill", "trade_id": "missing", "leg_id": "buy", "quantity_base": "0.1", "price_quote": "10"}))
                 .send()
         };
         assert_eq!(get("/v1/strategies", None).await.unwrap().status(), 401);

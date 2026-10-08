@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   lstatSync,
@@ -15,7 +15,6 @@ import test from "node:test";
 
 const root = resolve(import.meta.dirname, "..");
 const install = join(root, "install.sh");
-const backup = join(root, "scripts/company_os_backup.sh");
 const roleBootstrap = join(root, "infrastructure/docker/postgres-init/10-company-os-roles.sh");
 const databaseBootstrap = join(root, "crates/company-os-core/src/database.rs");
 const requiredCredentials = [
@@ -92,68 +91,21 @@ test("role bootstrap revokes and runtime validates public schema CREATE", () => 
   assert.match(database, /PUBLIC must not have CREATE on schema public/);
 });
 
-test("backup uses private atomic files and rejects existing or symlink targets", () => {
-  const dir = mkdtempSync(join(tmpdir(), "hsm-backup-hardening-"));
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  const psql = join(bin, "psql");
-  writeFileSync(
-    psql,
-    [
-      "#!/usr/bin/env bash",
-      'args="$*"',
-      'if [[ "$args" == *"pg_auth_members"* ]]; then',
-      '  printf "%s\\n" "hsm_review_ledger_owner|hsm_company_migration_owner|t|t|t" "hsm_vcs_broker|hsm_company_migration_owner|t|t|t" "hsm_vcs_broker|hsm_vcs_broker_login|f|f|t" "hsm_vcs_ledger_client|hsm_company_migration_owner|t|t|t" "hsm_vcs_ledger_owner|hsm_company_migration_owner|t|t|t"',
-      "elif [[ \"$args\" == *\"rolname='hsm_vcs_broker_login'\"* ]]; then printf \"t|f|f|f|f|f|f|4\\\\n\"",
-      "elif [[ \"$args\" == *\"rolname='hsm_vcs_ledger_owner'\"* || \"$args\" == *\"rolname='hsm_vcs_ledger_client'\"* || \"$args\" == *\"rolname='hsm_vcs_broker'\"* || \"$args\" == *\"rolname='hsm_review_ledger_owner'\"* ]]; then printf \"f|f|f|f|f|f|f|-1\\\\n\"",
-      "else printf \"f|t|f|f|f|f|%s|-1\\\\n\" \"$([[ \"$args\" == *\"rolname='hsm_admin'\"* ]] && echo t || echo f)\"",
-      "fi",
-      "",
-    ].join("\n"),
-    { mode: 0o700 },
-  );
-  const pgDump = join(bin, "pg_dump");
-  writeFileSync(
-    pgDump,
-    [
-      "#!/usr/bin/env bash",
-      'out=""',
-      'while [[ $# -gt 0 ]]; do if [[ "$1" == "--file" ]]; then out="$2"; shift 2; else shift; fi; done',
-      'printf "GRANT SELECT ON proof TO hsm_company_readonly;\\n" >"$out"',
-      "",
-    ].join("\n"),
-    { mode: 0o700 },
-  );
-
-  const output = join(dir, "company.sql");
-  const env = {
-    ...process.env,
-    PATH: bin + ":" + process.env.PATH,
-    HSM_COMPANY_OS_DATABASE_URL: "postgres://fixture",
-  };
-  execFileSync("bash", [backup, "--output", output], {
-    cwd: root,
-    env,
-    encoding: "utf8",
-  });
-  assert.equal(lstatSync(output).mode & 0o777, 0o600);
-  assert.equal(lstatSync(join(dir, "company.roles.sql")).mode & 0o777, 0o600);
-
-  const exists = spawnSync("bash", [backup, "--output", output], {
-    cwd: root,
-    env,
-    encoding: "utf8",
-  });
-  assert.notEqual(exists.status, 0);
-  assert.match(exists.stderr, /refusing to overwrite/);
-
-  const linked = join(dir, "linked.sql");
-  symlinkSync("/dev/null", linked);
-  const symlink = spawnSync("bash", [backup, "--output", linked], {
-    cwd: root,
-    env,
-    encoding: "utf8",
-  });
-  assert.notEqual(symlink.status, 0);
-  assert.match(symlink.stderr, /symlink backup target/);
+test("canonical backup utility protects private artifacts and refuses existing or symlink targets", () => {
+  // The shell surface now delegates to the typed runner. Mocking psql cannot
+  // intercept the utility's SQLx role verification, and testing that removed
+  // shell implementation gives no coverage of the actual filesystem owner.
+  // Execute its Rust artifact tests, which use real files and dangling links.
+  const result = spawnSync("bash", [
+    "scripts/cargo-reliable.sh", "test", "-p", "company-os-db-cli",
+    "--bin", "company-os-db", "tests::", "--", "--test-threads=1",
+  ], { cwd: root, env: process.env, encoding: "utf8", timeout: 180_000 });
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr + result.stdout);
+  for (const check of [
+    "existing_files_and_symlinks_are_refused",
+    "a_pre_created_dump_file_keeps_owner_only_mode_when_truncated",
+    "private_writes_refuse_to_clobber_and_are_owner_only",
+  ]) {
+    assert.ok(result.stdout.includes(`test tests::${check} ... ok`), result.stdout);
+  }
 });

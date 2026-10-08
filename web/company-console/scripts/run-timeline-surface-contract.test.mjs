@@ -107,12 +107,18 @@ test("the run story evidence rail renders the Gantt and discloses server truncat
 
 test("the runs index renders the cross-run grid with its own degraded state", () => {
   const source = read(RUNS_INDEX);
+  const explorer = read("app/components/workspace/VerifiedRunExplorer.tsx");
+  const states = /runsQuery\.isLoading \?([\s\S]*?)\) : runsQuery\.error \?([\s\S]*?)\) : !companySlug/.exec(source);
 
-  assert.match(source, /import \{ RunGridChart \}/);
-  assert.match(source, /<RunGridChart/);
-  assert.match(source, /Recent runs over time/);
-  assert.match(source, /runsQuery\.isLoading \? \(\s*<Skeleton/);
-  assert.match(source, /Run grid unavailable while the index is degraded/);
+  assert.match(source, /import \{ VerifiedRunExplorer \}/);
+  assert.match(source, /<VerifiedRunExplorer runs=\{runs\} companySlug=\{companySlug\}/);
+  assert.match(explorer, /import \{ RunGridChart \}/);
+  assert.match(explorer, /<RunGridChart runs=\{chartRuns\} companySlug=\{companySlug\}/);
+  assert.match(explorer, /Duration map/);
+  assert.ok(states, "loading and degraded states must gate the explorer");
+  assert.match(states[1], /<Skeleton/);
+  assert.match(states[2], /Run index unavailable/);
+  assert.doesNotMatch(states[2], /<VerifiedRunExplorer|<RunGridChart/);
 });
 
 test("the model is the single source of layout arithmetic", () => {

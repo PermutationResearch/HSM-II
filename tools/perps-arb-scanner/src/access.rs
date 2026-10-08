@@ -333,7 +333,8 @@ impl Access {
         );
         let hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
         {
-            let mut keys = lock(&self.keys);
+            let mut current = lock(&self.keys);
+            let mut keys = current.clone();
             keys.retain(|_, (wallet, _)| *wallet != address);
             keys.insert(
                 hash,
@@ -346,7 +347,10 @@ impl Access {
                     },
                 ),
             );
-            self.persist(&keys);
+            self.persist(&keys).map_err(|error| {
+                AccessError::StakeUnavailable(format!("persisting wallet key: {error:#}"))
+            })?;
+            *current = keys;
         }
         Ok(json!({
             "token": token,
@@ -400,32 +404,32 @@ impl Access {
         })
     }
 
-    fn persist(&self, keys: &HashMap<[u8; 32], (Address, WalletKey)>) {
+    fn persist(&self, keys: &HashMap<[u8; 32], (Address, WalletKey)>) -> Result<()> {
         let Some(path) = &self.config.keys_path else {
-            return;
+            return Ok(());
         };
         let list: Vec<&WalletKey> = keys.values().map(|(_, key)| key).collect();
-        let written = serde_json::to_vec_pretty(&list)
-            .map_err(anyhow::Error::from)
-            .and_then(|bytes| {
-                let tmp = path.with_extension("tmp");
-                fs::write(&tmp, bytes)?;
-                fs::rename(&tmp, path)?;
-                Ok(())
-            });
-        if let Err(error) = written {
-            eprintln!(
-                "access: wallet keys not persisted to {}: {error:#}",
-                path.display()
-            );
-        }
+        let bytes = serde_json::to_vec_pretty(&list)?;
+        let tmp = path.with_extension("tmp");
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&tmp)?;
+        std::io::Write::write_all(&mut file, &bytes)?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)?;
+        fs::File::open(path.parent().unwrap_or_else(|| std::path::Path::new(".")))?.sync_all()?;
+        Ok(())
     }
 }
 
 /// Issued wallet keys from `path`; a missing file means none issued yet.
 fn load_wallet_keys(path: &std::path::Path) -> Result<HashMap<[u8; 32], (Address, WalletKey)>> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Ok(HashMap::new());
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
     };
     let stored: Vec<WalletKey> =
         serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
@@ -749,5 +753,34 @@ mod tests {
         let hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
         assert!(restarted.entitlement(&hash).await.unwrap().is_ok());
         fs::remove_dir_all(&dir).unwrap();
+    }
+    #[tokio::test]
+    async fn failed_key_persistence_keeps_previous_key_valid() {
+        let dir = std::env::temp_dir().join(format!("access-fail-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("keys.json");
+        let stakes = Arc::new(Mutex::new(HashMap::new()));
+        let access = Access::new(
+            config(Some(path.clone())),
+            reader(stakes.clone(), Arc::new(Mutex::new(0))),
+        )
+        .unwrap();
+        let (address, _) = sign("probe");
+        lock(&stakes).insert(address, tokens(2_500));
+        let challenge = access.challenge(address).unwrap();
+        let (_, signature) = sign(challenge["message"].as_str().unwrap());
+        let issued = access.issue(address, &signature).await.unwrap();
+        let hash: [u8; 32] = Sha256::digest(issued["token"].as_str().unwrap().as_bytes()).into();
+        // Make atomic replacement fail without touching the durable key file.
+        fs::create_dir(path.with_extension("tmp")).unwrap();
+        let challenge = access.challenge(address).unwrap();
+        let (_, signature) = sign(challenge["message"].as_str().unwrap());
+        assert!(access.issue(address, &signature).await.is_err());
+        assert!(access.entitlement(&hash).await.unwrap().is_ok());
+        let restarted =
+            Access::new(config(Some(path)), reader(stakes, Arc::new(Mutex::new(0)))).unwrap();
+        assert!(restarted.entitlement(&hash).await.unwrap().is_ok());
+        fs::remove_dir_all(dir).unwrap();
     }
 }

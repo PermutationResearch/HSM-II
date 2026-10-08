@@ -39,9 +39,9 @@ claude mcp add --transport http arb-radar https://<DOMAIN>/mcp --header "Authori
 
 ## Notes
 
-- **Source of truth.** Build from a committed checkout. Today `tools/perps-arb-scanner` and `website-clones/robinhoodtrenches-clone` are not in git; commit them before deploying anywhere.
+- **Source of truth.** Build from a committed checkout. Verify that the scanner and gateway service changes are committed before deploying.
 - **Stake-for-access.** After the access token and `AccessStaking` are deployed, uncomment `[access]` in `config.toml`. Wallets can then sign in from the dashboard's Connect tab.
 - **Data.** The gateway's WAL (`/app/data/wal`) and the chain service's capture (`chain-runtime` volume) grow over time. Size the disk for the retention you want; this record is the track record institutions will ask for.
 - **Lanes.** `LANES` in `.env` selects what runs. `solana-atomic` needs the paid Solana RPC to be useful.
-- **Paper records.** Candidate snapshots and reported simulated fills/funding persist under `/app/data/paper-trades.jsonl`. Backpack↔Meteora is spot/spot, so funding is marked not applicable. No paper event submits an order.
+- **Paper records.** Candidate snapshots and reported simulated fills/funding persist under `/app/data/signals/paper-trades.jsonl`. Backpack↔Meteora is spot/spot, so funding is marked not applicable. No paper event submits an order.
 - **Never in the image or repo:** `.env` and `secrets/api-keys.toml` (both git-ignored).

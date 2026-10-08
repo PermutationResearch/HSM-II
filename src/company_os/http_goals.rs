@@ -173,10 +173,12 @@ struct GoalRow {
 async fn list_goals(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_member_read_principal(pool, company_id, &headers).await?;
     let rows = sqlx::query_as::<_, GoalRow>(
         r#"SELECT id, company_id, parent_goal_id, title, description, status, paperclip_goal_id, paperclip_snapshot, created_at::text
            FROM goals WHERE company_id = $1 ORDER BY sort_order, created_at"#,

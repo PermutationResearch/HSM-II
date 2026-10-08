@@ -99,7 +99,8 @@ export class Session {
       }
       return;
     }
-    if (pending.invocationId !== undefined) {
+    // Event acknowledgements do not transition invocation lifecycle state.
+    if (pending.invocationId !== undefined && pending.method !== "event") {
       const next = response.accepted ? pending.acceptedState : pending.rejectedState;
       if (next === undefined) this.#invocations.delete(pending.invocationId);
       else this.#invocations.set(pending.invocationId, next);

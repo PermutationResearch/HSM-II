@@ -9,7 +9,7 @@ use anyhow::{anyhow, Result};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 use uuid::Uuid;
 
 pub mod client;
@@ -31,7 +31,7 @@ pub struct BridgeConfig {
     pub default_toolsets: Vec<String>,
     /// Maximum turns per execution
     pub max_turns: u32,
-    /// Retry configuration
+    /// Retained for source compatibility; execution is never automatically replayed.
     pub max_retries: u32,
     pub retry_delay: Duration,
 }
@@ -62,7 +62,17 @@ pub struct HermesBridge {
 impl HermesBridge {
     /// Create a new bridge instance
     pub fn new(config: BridgeConfig) -> Result<Self> {
+        let mut headers = reqwest::header::HeaderMap::new();
+        if let Ok(token) = std::env::var("HSM_HERMES_AUTH_TOKEN") {
+            if !token.is_empty() {
+                let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+                    .map_err(|_| anyhow!("Invalid Hermes authorization configuration"))?;
+                value.set_sensitive(true);
+                headers.insert(reqwest::header::AUTHORIZATION, value);
+            }
+        }
         let client = Client::builder()
+            .default_headers(headers)
             .timeout(config.timeout)
             .build()
             .map_err(|e| anyhow!("Failed to create HTTP client: {}", e))?;
@@ -100,7 +110,7 @@ impl HermesBridge {
 
         let url = format!("{}/api/v1/execute", self.config.endpoint);
 
-        let response = self.execute_with_retry(&url, &hermes_request).await?;
+        let response = self.execute_once(&url, &hermes_request).await?;
 
         info!(
             "Task {} completed with status: {:?}",
@@ -117,30 +127,8 @@ impl HermesBridge {
         })
     }
 
-    /// Execute with retry logic
-    async fn execute_with_retry(
-        &self,
-        url: &str,
-        request: &HermesApiRequest,
-    ) -> Result<HermesApiResponse> {
-        let mut last_error = None;
-
-        for attempt in 0..self.config.max_retries {
-            match self.execute_once(url, request).await {
-                Ok(response) => return Ok(response),
-                Err(e) => {
-                    warn!("Attempt {} failed: {}", attempt + 1, e);
-                    last_error = Some(e);
-                }
-            }
-            if attempt + 1 < self.config.max_retries {
-                tokio::time::sleep(self.config.retry_delay).await;
-            }
-        }
-
-        Err(last_error.unwrap_or_else(|| anyhow!("All retry attempts failed")))
-    }
-
+    // Execution may invoke external tools. A lost response does not authorize replay;
+    // callers must reconcile the outcome before intentionally submitting more work.
     /// Single execution attempt
     async fn execute_once(
         &self,
@@ -269,6 +257,40 @@ struct HermesApiResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn ambiguous_failure_never_replays_execution() {
+        let mut server = mockito::Server::new_async().await;
+        let effect = server
+            .mock("POST", "/api/v1/execute")
+            .with_status(503)
+            .with_body("response unavailable")
+            .expect(1)
+            .create_async()
+            .await;
+        let bridge = HermesBridge::new(BridgeConfig {
+            endpoint: server.url(),
+            max_retries: 3,
+            retry_delay: Duration::from_millis(1),
+            ..BridgeConfig::default()
+        })
+        .unwrap();
+        let outcome = bridge
+            .execute(ExecutionRequest {
+                task_id: Some("fixture".into()),
+                prompt: "fixture".into(),
+                toolsets: None,
+                max_turns: None,
+                context: None,
+                system_prompt: None,
+            })
+            .await;
+        assert!(
+            outcome.is_err(),
+            "ambiguous failure must surface to the caller"
+        );
+        effect.assert_async().await;
+    }
 
     #[tokio::test]
     async fn test_bridge_creation() {

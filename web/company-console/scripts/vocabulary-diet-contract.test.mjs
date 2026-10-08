@@ -31,29 +31,38 @@ const SHELL_PATH = "app/components/console/ConsoleAppShell.tsx";
 // so the shell is now the whole user-facing label surface.
 const LABEL_SOURCES = [SHELL_PATH];
 
-test("primary nav is exactly the four-step loop: Chat, Work, Proof, Operate", () => {
+test("primary nav keeps the ordered operating loop and exactly three everyday shortcuts", () => {
   const shell = read(SHELL_PATH);
-  const primary = shell.slice(
-    shell.indexOf("const WORKSPACE_NAV_PRIMARY"),
-    shell.indexOf("const WORKSPACE_NAV_MORE"),
-  );
-  assert.deepEqual(
-    extractLabels(primary),
-    ["Chat", "Work", "Proof", "Operate"],
-    "primary nav must stay collapsed to the operating loop — new surfaces belong in WORKSPACE_SURFACE_DIRECTORY, not the primary nav",
-  );
+  const primary = /const WORKSPACE_NAV_PRIMARY[^=]*=\s*(\[[\s\S]*?\]);/.exec(shell)?.[1];
+  assert.ok(primary, "the primary navigation declaration must be found");
+  const items = [...primary.matchAll(/\{\s*href:\s*"([^"]+)",\s*label:\s*"([^"]+)"/g)]
+    .map((match) => ({ href: match[1], label: match[2] }));
+  const loop = ["Chat", "Work", "Proof", "Operate"];
+  assert.deepEqual(items, [
+    { href: "/workspace/start", label: "Chat" },
+    { href: "/workspace/issues", label: "Work" },
+    { href: "/workspace/beads", label: "Beads" },
+    { href: "/workspace/quality", label: "Proof" },
+    { href: "/workspace/agents", label: "Agents" },
+    { href: "/workspace/credentials", label: "Connectors" },
+    { href: "/workspace/operate", label: "Operate" },
+  ], "the primary nav permits seven entries; new surfaces belong in the directory");
+  assert.deepEqual(items.filter((item) => loop.includes(item.label)).map((item) => item.label), loop);
+  assert.match(primary, /One task ledger/, "Work must retain the single task-ledger identity");
+  assert.match(primary, /Task graph and ready work/, "Beads must describe a view of task work");
 });
 
-test("banned vocabulary synonyms never reappear as user-facing labels", () => {
+test("banned vocabulary synonyms stay banned except Beads on the exact task graph route", () => {
   for (const path of LABEL_SOURCES) {
-    const labels = extractLabels(read(path));
-    for (const [canon, banned] of Object.entries(BANNED_LABELS)) {
-      for (const term of banned) {
-        assert.equal(
-          labels.includes(term),
-          false,
-          `${path} labels a surface "${term}" — use the canonical ${canon} vocabulary (task / receipt / daemon) instead`,
-        );
+    const source = read(path);
+    const items = [...source.matchAll(/\{[^{}]*\blabel:\s*"([^"]+)"[^{}]*\}/g)]
+      .map((match) => ({ label: match[1], href: /href:\s*"([^"]+)"/.exec(match[0])?.[1] }));
+    assert.equal(items.length, extractLabels(source).length, "every quoted label must have an inspectable navigation owner");
+    for (const item of items) {
+      for (const [canon, banned] of Object.entries(BANNED_LABELS)) {
+        if (item.label === "Beads" && item.href === "/workspace/beads") continue;
+        assert.equal(banned.includes(item.label), false,
+          `${path} labels a surface "${item.label}" — use canonical ${canon} vocabulary; Beads is only the /workspace/beads task graph`);
       }
     }
   }
