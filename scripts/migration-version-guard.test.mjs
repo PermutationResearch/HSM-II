@@ -78,3 +78,11 @@ test('--index judges what is staged, not untracked files', () => {
     assert.equal(guard(repo, '--dir', join(repo, 'migrations')).status, 1)
   })
 })
+
+// The committed tree itself, not a fixture: a merge that brings back a second
+// file under an existing version fails here even when no hook ran.
+test('the committed migrations directory has no duplicate versions', () => {
+  const dir = resolve(import.meta.dirname, '..', 'migrations')
+  const result = guard(import.meta.dirname, '--dir', dir)
+  assert.equal(result.status, 0, result.stderr)
+})
