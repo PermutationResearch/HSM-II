@@ -31,7 +31,7 @@
       "success_claim": "The release-supported Company OS desktop is ready for nontechnical customers on every supported macOS and architecture target.",
       "freshness_hours": 168,
       "source_paths": [
-        ".hermes/plans/2026-08-28_044358-company-os-self-serve-release.md",
+        "docs/company-os/DESKTOP_APP.md",
         "docs/adr/0004-zeron-desktop-is-canonical.md",
         "external/company-os-desktop"
       ],

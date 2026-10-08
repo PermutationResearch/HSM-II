@@ -83,7 +83,7 @@ Console audit has no critical findings but retains 7 Tailwind toolchain findings
 
 ## Local publication
 
-Local root and desktop main refs are to be advanced only by compare-and-swap
+Local root and desktop main publication uses compare-and-swap
 fast-forward from their recorded ancestors. The integrated SDK commit is locally
 available in both SDK object databases. No remote push, merge or deployment was
 performed. The original shared checkouts keep their existing branches and dirty
@@ -139,3 +139,12 @@ Disk and missing release artifacts remain explicit blockers; local integration
 does not clear production release. Full logs are under
 `/private/tmp/hsm-market-audit-20261008` and the focused integration log paths
 recorded in this chat. Original shared dirty checkouts were not reset or stashed.
+
+The final clean root/desktop/SDK release manifest was generated successfully.
+Strict maturity initially could not load an ignored Hermes plan. Its source
+binding now uses the tracked desktop guide; release requirements and evidence
+criteria are unchanged. Final strict maturity must still reject absent evidence.
+
+Maturity verifier tests: 20 passed. Strict maturity reports 9 failed gates,
+0 passed, with required evidence missing; no launch clearance is claimed.
+Final pre-push checks passed after the SDK pin and authorization repairs.
