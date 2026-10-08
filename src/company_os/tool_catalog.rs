@@ -2563,9 +2563,7 @@ async fn seed_builtin_tools(
         super::work_package_governance::SCOPE_TOOLS,
     )
     .await?;
-    let seeded = do_seed_builtin_tx(&mut tx, company_id)
-    .await
-    .map_err(|e| {
+    let seeded = do_seed_builtin_tx(&mut tx, company_id).await.map_err(|e| {
         let status = if e.starts_with("a tool source named 'hsm_native' already exists") {
             StatusCode::CONFLICT
         } else {
@@ -2607,6 +2605,8 @@ mod tests {
             "company_accounts.outlook_list_messages",
             "Search Outlook messages",
             Some("Search the selected Microsoft mailbox"),
+            &json!({}),
+            &json!({}),
         );
         assert!(
             score > 0,
@@ -2618,6 +2618,8 @@ mod tests {
                 "stripe.create_refund",
                 "Create refund",
                 Some("Refund a payment"),
+                &json!({}),
+                &json!({}),
             ),
             0,
         );
