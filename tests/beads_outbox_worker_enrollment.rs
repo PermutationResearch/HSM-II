@@ -107,7 +107,13 @@ async fn seed(pool: &PgPool, slug: &str, role: &str) -> Human {
 }
 
 /// A device-signed request whose proof covers `proof_body` (empty for GET).
-fn device_request(human: &Human, method: &str, suffix: &str, body: Option<Value>, proof_body: &str) -> Request<Body> {
+fn device_request(
+    human: &Human,
+    method: &str,
+    suffix: &str,
+    body: Option<Value>,
+    proof_body: &str,
+) -> Request<Body> {
     let path = format!(
         "/api/company/companies/{}/human-access/{suffix}",
         human.company_id
@@ -127,7 +133,10 @@ fn device_request(human: &Human, method: &str, suffix: &str, body: Option<Value>
         .header("x-hsm-device-id", human.device_id.to_string())
         .header("x-hsm-device-timestamp", timestamp.to_string())
         .header("x-hsm-device-nonce", nonce.to_string())
-        .header("x-hsm-device-signature", BASE64.encode(signature.to_bytes()));
+        .header(
+            "x-hsm-device-signature",
+            BASE64.encode(signature.to_bytes()),
+        );
     match body {
         Some(body) => builder
             .header("content-type", "application/json")
@@ -159,10 +168,19 @@ fn approve(human: &Human, enrollment_id: &str, user_code: &str) -> Request<Body>
 
 /// An outbox executor-lane request. `executor` toggles the host credential and
 /// `principal` the worker's access token.
-fn executor(company_id: Uuid, method: &str, suffix: &str, body: Option<Value>, executor: bool, principal: Option<&str>) -> Request<Body> {
+fn executor(
+    company_id: Uuid,
+    method: &str,
+    suffix: &str,
+    body: Option<Value>,
+    executor: bool,
+    principal: Option<&str>,
+) -> Request<Body> {
     let mut builder = Request::builder()
         .method(method)
-        .uri(format!("/api/company/companies/{company_id}/beads/outbox{suffix}"))
+        .uri(format!(
+            "/api/company/companies/{company_id}/beads/outbox{suffix}"
+        ))
         .header("authorization", format!("Bearer {TRANSPORT_TOKEN}"));
     if executor {
         builder = builder.header("x-hsm-beads-outbox-executor", EXECUTOR_TOKEN);
@@ -206,7 +224,10 @@ async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
     let bytes = axum::body::to_bytes(response.into_body(), 256 * 1024)
         .await
         .unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 // The executor credential is process-wide configuration, so every assertion
@@ -215,25 +236,71 @@ async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
 async fn an_approved_worker_works_on_the_outbox_lane_and_nowhere_else(pool: PgPool) {
     let human = seed(&pool, "outbox-worker-enrollment", "owner").await;
     std::env::set_var("HSM_BEADS_OUTBOX_EXECUTOR_TOKEN", EXECUTOR_TOKEN);
-    std::env::set_var("HSM_BEADS_OUTBOX_EXECUTOR_COMPANY_ID", human.company_id.to_string());
+    std::env::set_var(
+        "HSM_BEADS_OUTBOX_EXECUTOR_COMPANY_ID",
+        human.company_id.to_string(),
+    );
     let app = app(&pool);
     let company = human.company_id;
 
     // Only the host executor credential opens a request.
-    let (status, refused) = send(&app, executor(company, "POST", "/enrollment/request", Some(json!({"host_label": "ops-mac"})), false, None)).await;
+    let (status, refused) = send(
+        &app,
+        executor(
+            company,
+            "POST",
+            "/enrollment/request",
+            Some(json!({"host_label": "ops-mac"})),
+            false,
+            None,
+        ),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{refused}");
-    let (status, opened) = send(&app, executor(company, "POST", "/enrollment/request", Some(json!({"host_label": "ops-mac"})), true, None)).await;
+    let (status, opened) = send(
+        &app,
+        executor(
+            company,
+            "POST",
+            "/enrollment/request",
+            Some(json!({"host_label": "ops-mac"})),
+            true,
+            None,
+        ),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED, "{opened}");
-    let device_code = opened["device_code"].as_str().expect("device_code").to_string();
+    let device_code = opened["device_code"]
+        .as_str()
+        .expect("device_code")
+        .to_string();
     let user_code = opened["user_code"].as_str().expect("user_code").to_string();
-    let enrollment_id = opened["enrollment_id"].as_str().expect("enrollment_id").to_string();
+    let enrollment_id = opened["enrollment_id"]
+        .as_str()
+        .expect("enrollment_id")
+        .to_string();
 
-    let (status, pending) = send(&app, executor(company, "POST", "/enrollment/redeem", Some(json!({"device_code": device_code})), true, None)).await;
+    let (status, pending) = send(
+        &app,
+        executor(
+            company,
+            "POST",
+            "/enrollment/redeem",
+            Some(json!({"device_code": device_code})),
+            true,
+            None,
+        ),
+    )
+    .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{pending}");
     assert_eq!(pending["status"], "pending");
 
     // The owner sees the request and approves the printed code.
-    let (status, listed) = send(&app, device_request(&human, "GET", "outbox-worker-enrollments", None, "")).await;
+    let (status, listed) = send(
+        &app,
+        device_request(&human, "GET", "outbox-worker-enrollments", None, ""),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{listed}");
     assert_eq!(listed["pending"][0]["user_code"], user_code.as_str());
     assert_eq!(listed["pending"][0]["host_label"], "ops-mac");
@@ -243,29 +310,97 @@ async fn an_approved_worker_works_on_the_outbox_lane_and_nowhere_else(pool: PgPo
     // Like CLI grants, the device proof covers the normalized code.
     let (status, approved) = send(&app, approve(&human, &enrollment_id, &user_code)).await;
     assert_eq!(status, StatusCode::OK, "{approved}");
-    assert_eq!(approved["approved_by"], format!("human-membership:{}", human.membership_id));
-    let principal = approved["principal"].as_str().expect("principal").to_string();
+    assert_eq!(
+        approved["approved_by"],
+        format!("human-membership:{}", human.membership_id)
+    );
+    let principal = approved["principal"]
+        .as_str()
+        .expect("principal")
+        .to_string();
     assert!(principal.starts_with("beads-outbox-worker-"), "{principal}");
 
     // Redeemed once.
-    let (status, issued) = send(&app, executor(company, "POST", "/enrollment/redeem", Some(json!({"device_code": device_code})), true, None)).await;
+    let (status, issued) = send(
+        &app,
+        executor(
+            company,
+            "POST",
+            "/enrollment/redeem",
+            Some(json!({"device_code": device_code})),
+            true,
+            None,
+        ),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{issued}");
     assert_eq!(issued["principal"], principal.as_str());
     let access = issued["access_token"].as_str().expect("access").to_string();
-    let refresh = issued["refresh_token"].as_str().expect("refresh").to_string();
-    let (status, again) = send(&app, executor(company, "POST", "/enrollment/redeem", Some(json!({"device_code": device_code})), true, None)).await;
+    let refresh = issued["refresh_token"]
+        .as_str()
+        .expect("refresh")
+        .to_string();
+    let (status, again) = send(
+        &app,
+        executor(
+            company,
+            "POST",
+            "/enrollment/redeem",
+            Some(json!({"device_code": device_code})),
+            true,
+            None,
+        ),
+    )
+    .await;
     assert_eq!(status, StatusCode::GONE, "{again}");
 
     // The executor lane accepts the worker.
-    let (status, beat) = send(&app, executor(company, "POST", "/heartbeat", Some(json!({"instance_id": "worker-1"})), true, Some(&access))).await;
+    let (status, beat) = send(
+        &app,
+        executor(
+            company,
+            "POST",
+            "/heartbeat",
+            Some(json!({"instance_id": "worker-1"})),
+            true,
+            Some(&access),
+        ),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "heartbeat: {beat}");
     assert_eq!(beat["executor"], principal.as_str());
-    let (status, queue) = send(&app, executor(company, "GET", "?status=prepared", None, true, Some(&access))).await;
+    let (status, queue) = send(
+        &app,
+        executor(
+            company,
+            "GET",
+            "?status=prepared",
+            None,
+            true,
+            Some(&access),
+        ),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "queue read: {queue}");
 
     // Without the executor credential, or outside the outbox, it is refused.
-    let (status, bare) = send(&app, executor(company, "GET", "?status=prepared", None, false, Some(&access))).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "token alone must not read the queue: {bare}");
+    let (status, bare) = send(
+        &app,
+        executor(
+            company,
+            "GET",
+            "?status=prepared",
+            None,
+            false,
+            Some(&access),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "token alone must not read the queue: {bare}"
+    );
     let (status, run) = send(&app, admit_run(company, &access)).await;
     assert!(
         status == StatusCode::FORBIDDEN || status == StatusCode::UNAUTHORIZED,
@@ -273,16 +408,71 @@ async fn an_approved_worker_works_on_the_outbox_lane_and_nowhere_else(pool: PgPo
     );
 
     // The refresh token is not a bearer, rotates once, and the old pair dies.
-    let (status, as_bearer) = send(&app, executor(company, "POST", "/heartbeat", Some(json!({"instance_id": "worker-1"})), true, Some(&refresh))).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "refresh used as bearer: {as_bearer}");
-    let (status, rotated) = send(&app, executor(company, "POST", "/enrollment/refresh", Some(json!({"refresh_token": refresh})), true, None)).await;
+    let (status, as_bearer) = send(
+        &app,
+        executor(
+            company,
+            "POST",
+            "/heartbeat",
+            Some(json!({"instance_id": "worker-1"})),
+            true,
+            Some(&refresh),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "refresh used as bearer: {as_bearer}"
+    );
+    let (status, rotated) = send(
+        &app,
+        executor(
+            company,
+            "POST",
+            "/enrollment/refresh",
+            Some(json!({"refresh_token": refresh})),
+            true,
+            None,
+        ),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{rotated}");
-    assert_eq!(rotated["refresh_expires_at"], issued["refresh_expires_at"], "refresh expiry is fixed");
-    let (status, reused) = send(&app, executor(company, "POST", "/enrollment/refresh", Some(json!({"refresh_token": refresh})), true, None)).await;
+    assert_eq!(
+        rotated["refresh_expires_at"], issued["refresh_expires_at"],
+        "refresh expiry is fixed"
+    );
+    let (status, reused) = send(
+        &app,
+        executor(
+            company,
+            "POST",
+            "/enrollment/refresh",
+            Some(json!({"refresh_token": refresh})),
+            true,
+            None,
+        ),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{reused}");
     assert_eq!(reused["code"], "enrollment_required");
-    let (status, old) = send(&app, executor(company, "POST", "/heartbeat", Some(json!({"instance_id": "worker-1"})), true, Some(&access))).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "replaced access token still works: {old}");
+    let (status, old) = send(
+        &app,
+        executor(
+            company,
+            "POST",
+            "/heartbeat",
+            Some(json!({"instance_id": "worker-1"})),
+            true,
+            Some(&access),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "replaced access token still works: {old}"
+    );
 
     // Deactivating the worker revokes the enrollment.
     sqlx::query("UPDATE company_agents SET status='inactive' WHERE company_id=$1 AND name=$2")
@@ -292,7 +482,18 @@ async fn an_approved_worker_works_on_the_outbox_lane_and_nowhere_else(pool: PgPo
         .await
         .unwrap();
     let next_refresh = rotated["refresh_token"].as_str().expect("rotated refresh");
-    let (status, revoked) = send(&app, executor(company, "POST", "/enrollment/refresh", Some(json!({"refresh_token": next_refresh})), true, None)).await;
+    let (status, revoked) = send(
+        &app,
+        executor(
+            company,
+            "POST",
+            "/enrollment/refresh",
+            Some(json!({"refresh_token": next_refresh})),
+            true,
+            None,
+        ),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{revoked}");
     assert_eq!(revoked["code"], "enrollment_required");
 
@@ -307,9 +508,71 @@ async fn an_approved_worker_works_on_the_outbox_lane_and_nowhere_else(pool: PgPo
     assert_eq!(receipts.len(), 3, "requested, approved, enrolled");
     for receipt in &receipts {
         for secret in [&device_code, &access, &refresh] {
-            assert!(!receipt.contains(secret.as_str()), "receipt leaked a credential");
+            assert!(
+                !receipt.contains(secret.as_str()),
+                "receipt leaked a credential"
+            );
         }
     }
+}
+
+/// A pool whose every connection has assumed the runtime role, i.e. what the
+/// served `hsm_console` actually runs as. The `sqlx::test` pool is a
+/// superuser, which hides missing grants.
+async fn runtime_role_pool(pool: &PgPool) -> PgPool {
+    use sqlx::Executor as _;
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                conn.execute("SET ROLE hsm_company_runtime").await?;
+                Ok(())
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("runtime-role pool")
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_owner_lists_and_approves_enrollments_as_the_runtime_role(pool: PgPool) {
+    let human = seed(&pool, "outbox-worker-enrollment-runtime-role", "owner").await;
+    let enrollment_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_outbox_worker_enrollments(company_id,user_code,poll_secret_hash,host_label,expires_at)
+           VALUES($1,'ABCD-EFGH',$2,'ops-mac',now()+interval '10 minutes') RETURNING id"#,
+    )
+    .bind(human.company_id)
+    .bind(sha256_hex(b"runtime-role-poll"))
+    .fetch_one(&pool)
+    .await
+    .expect("enrollment");
+    let app = app(&runtime_role_pool(&pool).await);
+
+    let (status, listed) = send(
+        &app,
+        device_request(&human, "GET", "outbox-worker-enrollments", None, ""),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the runtime role must be able to list enrollments: {listed}"
+    );
+    assert_eq!(listed["pending"][0]["user_code"], "ABCD-EFGH");
+    let (status, approved) = send(
+        &app,
+        approve(&human, &enrollment_id.to_string(), "ABCD-EFGH"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the runtime role must be able to approve an enrollment: {approved}"
+    );
+    assert_eq!(
+        approved["approved_by"],
+        format!("human-membership:{}", human.membership_id)
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -326,10 +589,18 @@ async fn a_member_can_neither_list_nor_approve_enrollments(pool: PgPool) {
     .await
     .expect("enrollment");
 
-    let (status, listed) = send(&app, device_request(&human, "GET", "outbox-worker-enrollments", None, "")).await;
+    let (status, listed) = send(
+        &app,
+        device_request(&human, "GET", "outbox-worker-enrollments", None, ""),
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{listed}");
     assert_eq!(listed["code"], "not_owner_admin");
-    let (status, approved) = send(&app, approve(&human, &enrollment_id.to_string(), "ABCD-EFGH")).await;
+    let (status, approved) = send(
+        &app,
+        approve(&human, &enrollment_id.to_string(), "ABCD-EFGH"),
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{approved}");
     let workers: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM company_agents WHERE company_id=$1 AND adapter_type='beads-outbox-worker'",

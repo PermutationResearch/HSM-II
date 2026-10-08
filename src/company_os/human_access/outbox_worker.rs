@@ -95,14 +95,21 @@ pub(super) async fn list_outbox_worker_enrollments(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let path = format!("/api/company/companies/{company_id}/human-access/outbox-worker-enrollments");
+    let path =
+        format!("/api/company/companies/{company_id}/human-access/outbox-worker-enrollments");
     let mut tx = pool
         .begin()
         .await
         .map_err(|db| db_err("outbox worker enrollment list begin", db))?;
-    let device = verify_device_request_tx(&mut tx, &headers, "GET", &path, &body_digest(b"")).await?;
-    owner_admin_authorization_tx(&mut tx, company_id, device.device_id, device.human_identity_id)
-        .await?;
+    let device =
+        verify_device_request_tx(&mut tx, &headers, "GET", &path, &body_digest(b"")).await?;
+    owner_admin_authorization_tx(
+        &mut tx,
+        company_id,
+        device.device_id,
+        device.human_identity_id,
+    )
+    .await?;
     let pending = sqlx::query(
         r#"SELECT id,user_code,host_label,requested_at::text AS requested_at,expires_at::text AS expires_at
              FROM company_outbox_worker_enrollments
@@ -202,8 +209,8 @@ pub(super) async fn approve_outbox_worker_enrollment(
             "A JSON body with enrollment_id and user_code is required",
         )
     })?;
-    let user_code = crate::company_os::cli_auth::normalize_user_code(&body.user_code)
-        .ok_or_else(|| {
+    let user_code =
+        crate::company_os::cli_auth::normalize_user_code(&body.user_code).ok_or_else(|| {
             error(
                 StatusCode::BAD_REQUEST,
                 "enrollment_code_mismatch",
@@ -227,9 +234,13 @@ pub(super) async fn approve_outbox_worker_enrollment(
         &body_digest(proof_body.as_bytes()),
     )
     .await?;
-    let authorization_id =
-        owner_admin_authorization_tx(&mut tx, company_id, device.device_id, device.human_identity_id)
-            .await?;
+    let authorization_id = owner_admin_authorization_tx(
+        &mut tx,
+        company_id,
+        device.device_id,
+        device.human_identity_id,
+    )
+    .await?;
     let approved = sqlx::query(
         "SELECT approver,agent_id,principal,replaced_workers FROM company_outbox_worker_enrollment_approve($1,$2,$3,$4)",
     )

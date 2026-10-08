@@ -352,6 +352,95 @@ async fn owner_device_issues_cli_session_after_legacy_owner_credential_lapsed(po
     assert!(!receipt.1.contains(access_token) && !receipt.1.contains(refresh_token));
 }
 
+/// A pool whose every connection has assumed the runtime role, i.e. what the
+/// served `hsm_console` actually runs as. The `sqlx::test` pool is a
+/// superuser, which hides missing grants.
+async fn runtime_role_pool(pool: &PgPool) -> PgPool {
+    use sqlx::Executor as _;
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                conn.execute("SET ROLE hsm_company_runtime").await?;
+                Ok(())
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("runtime-role pool")
+}
+
+/// A browser-exchange grant on the current wire contract
+/// (`hsm.company_os.cli_grant.v3`, the body Console's access broker signs).
+fn browser_grant_request(human: &Human, key: Uuid) -> Request<Body> {
+    let path = format!(
+        "/api/company/companies/{}/human-access/cli-grants",
+        human.company_id
+    );
+    let key_text = key.to_string();
+    let code_challenge = "c".repeat(43);
+    let state = "s".repeat(40);
+    let mut proof_body = String::from("hsm.company_os.cli_grant.v3");
+    for field in [key_text.as_str(), "browser", "", &code_challenge, &state] {
+        proof_body.push_str(&format!("\n{}:{field}", field.len()));
+    }
+    let timestamp = chrono::Utc::now().timestamp();
+    let nonce = Uuid::new_v4();
+    let canonical = format!(
+        "hsm.company_os.device_request.v1\n{}\n{timestamp}\n{nonce}\nPOST\n{path}\n{}",
+        human.device_id,
+        sha256_hex(proof_body.as_bytes())
+    );
+    let signature = human.signing_key.sign(canonical.as_bytes());
+    Request::builder()
+        .method("POST")
+        .uri(&path)
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {TRANSPORT_TOKEN}"))
+        .header("x-hsm-device-id", human.device_id.to_string())
+        .header("x-hsm-device-timestamp", timestamp.to_string())
+        .header("x-hsm-device-nonce", nonce.to_string())
+        .header(
+            "x-hsm-device-signature",
+            BASE64.encode(signature.to_bytes()),
+        )
+        .body(Body::from(
+            json!({
+                "idempotencyKey": key,
+                "exchange": {
+                    "kind": "browser",
+                    "code_challenge": code_challenge,
+                    "state": state,
+                },
+            })
+            .to_string(),
+        ))
+        .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn cli_grant_works_as_the_runtime_role(pool: PgPool) {
+    // The browser exchange seals its authorization code with the host key.
+    std::env::set_var(
+        "HSM_COMPANY_CREDENTIALS_KEY",
+        format!("base64:{}", BASE64.encode([0x44; 32])),
+    );
+    std::env::set_var(
+        "HSM_COMPANY_CREDENTIALS_KEY_ID",
+        "cli-grant-runtime-role-test",
+    );
+    let human = seed(&pool, "cli-grant-runtime-role", "owner", true).await;
+    let app = app(&runtime_role_pool(&pool).await);
+
+    let (status, body) = send(&app, browser_grant_request(&human, Uuid::new_v4())).await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "the runtime role must be able to issue a CLI grant: {body}"
+    );
+    assert!(body["authorization_code"].is_string(), "{body}");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn member_role_gets_not_owner_admin(pool: PgPool) {
     let human = seed(&pool, "cli-grant-member", "member", true).await;

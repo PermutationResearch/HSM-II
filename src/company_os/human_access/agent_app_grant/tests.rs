@@ -1,7 +1,7 @@
 use super::super::super::agent_app_auth::{self, ClientMetadata};
 use super::super::{
-    canonical_device_proof, BASE64, DEVICE_ID_HEADER, DEVICE_NONCE_HEADER,
-    DEVICE_SIGNATURE_HEADER, DEVICE_TIME_HEADER,
+    canonical_device_proof, BASE64, DEVICE_ID_HEADER, DEVICE_NONCE_HEADER, DEVICE_SIGNATURE_HEADER,
+    DEVICE_TIME_HEADER,
 };
 use super::*;
 use axum::{body::Body, http::Request, Router};
@@ -151,7 +151,10 @@ async fn call(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
     let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
         .await
         .unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 fn app(pool: &sqlx::PgPool) -> Router {
@@ -173,9 +176,11 @@ struct CredentialEnvironment(Vec<(&'static str, Option<String>)>);
 impl CredentialEnvironment {
     fn set() -> Self {
         let values = [
+            // 32 bytes of 0x55. A 64-character hex string is valid base64
+            // for 48 bytes, which the key decoder rejects.
             (
                 "HSM_COMPANY_CREDENTIALS_KEY",
-                "5555555555555555555555555555555555555555555555555555555555555555",
+                "base64:VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU=",
             ),
             ("HSM_COMPANY_CREDENTIALS_KEY_ID", "agent-app-grant-test"),
         ];
@@ -273,8 +278,11 @@ async fn consented_agent_app_exchanges_code_introspects_for_its_resource_and_rot
     let (status, wrong_verifier) = call(&app, exchange(&code, &"b".repeat(43), RESOURCE)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(wrong_verifier["error"], "invalid_grant");
-    let (status, wrong_resource) =
-        call(&app, exchange(&code, &verifier, "https://other.example/mcp")).await;
+    let (status, wrong_resource) = call(
+        &app,
+        exchange(&code, &verifier, "https://other.example/mcp"),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(wrong_resource["error"], "invalid_target");
 
@@ -300,7 +308,13 @@ async fn consented_agent_app_exchanges_code_introspects_for_its_resource_and_rot
         format!("human-membership:{}", approver.membership_id)
     );
     assert_eq!(
-        introspect(&app, approver.company_id, &access, "https://other.example/mcp").await["active"],
+        introspect(
+            &app,
+            approver.company_id,
+            &access,
+            "https://other.example/mcp"
+        )
+        .await["active"],
         false,
         "a token is only active for the resource it was issued to"
     );
@@ -315,7 +329,10 @@ async fn consented_agent_app_exchanges_code_introspects_for_its_resource_and_rot
     assert_eq!(status, StatusCode::OK, "refresh failed: {rotated}");
     let new_access = rotated["access_token"].as_str().unwrap().to_string();
     assert_ne!(new_access, access);
-    assert!(new_access.starts_with("hsmaa_"), "rotation keeps the prefix");
+    assert!(
+        new_access.starts_with("hsmaa_"),
+        "rotation keeps the prefix"
+    );
     assert_eq!(
         introspect(&app, approver.company_id, &access, RESOURCE).await["active"],
         false,
@@ -327,7 +344,10 @@ async fn consented_agent_app_exchanges_code_introspects_for_its_resource_and_rot
     );
     let (status, reused) = call(&app, refresh_request(&refresh)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(reused["error"], "invalid_grant", "a rotated refresh token is spent");
+    assert_eq!(
+        reused["error"], "invalid_grant",
+        "a rotated refresh token is spent"
+    );
 
     let (status, replay) = call(&app, exchange(&code, &verifier, RESOURCE)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -339,10 +359,51 @@ async fn consented_agent_app_exchanges_code_introspects_for_its_resource_and_rot
     );
 }
 
+/// A pool whose every connection has assumed the runtime role, i.e. what the
+/// served `hsm_console` actually runs as. The `sqlx::test` pool is a
+/// superuser, which hides missing grants.
+async fn runtime_role_pool(pool: &sqlx::PgPool) -> sqlx::PgPool {
+    use sqlx::Executor as _;
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                conn.execute("SET ROLE hsm_company_runtime").await?;
+                Ok(())
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("runtime-role pool")
+}
+
 #[sqlx::test(migrations = "./migrations")]
-async fn consent_refuses_members_unregistered_redirects_and_unavailable_scopes(
-    pool: sqlx::PgPool,
-) {
+async fn consent_works_as_the_runtime_role(pool: sqlx::PgPool) {
+    let _lock = super::super::super::credential_env_lock().await;
+    let _env = CredentialEnvironment::set();
+    let approver = seed_approver(&pool, "agent-app-runtime-role", "owner", 24).await;
+    let app = app(&runtime_role_pool(&pool).await);
+    let (status, granted) = call(
+        &app,
+        grant_request(
+            &approver,
+            Uuid::new_v4(),
+            &["company_os:tasks"],
+            REDIRECT,
+            &challenge_for(&"c".repeat(43)),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "the runtime role must be able to grant an agent app: {granted}"
+    );
+    assert!(granted["authorization_code"].is_string(), "{granted}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn consent_refuses_members_unregistered_redirects_and_unavailable_scopes(pool: sqlx::PgPool) {
     let _lock = super::super::super::credential_env_lock().await;
     let _env = CredentialEnvironment::set();
     let challenge = challenge_for(&"c".repeat(43));
@@ -350,7 +411,13 @@ async fn consent_refuses_members_unregistered_redirects_and_unavailable_scopes(
     let app = app(&pool);
     let (status, refused) = call(
         &app,
-        grant_request(&member, Uuid::new_v4(), &["company_os:tasks"], REDIRECT, &challenge),
+        grant_request(
+            &member,
+            Uuid::new_v4(),
+            &["company_os:tasks"],
+            REDIRECT,
+            &challenge,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -373,7 +440,13 @@ async fn consent_refuses_members_unregistered_redirects_and_unavailable_scopes(
 
     let (status, refused) = call(
         &app,
-        grant_request(&owner, Uuid::new_v4(), &["company_os:policy"], REDIRECT, &challenge),
+        grant_request(
+            &owner,
+            Uuid::new_v4(),
+            &["company_os:policy"],
+            REDIRECT,
+            &challenge,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
