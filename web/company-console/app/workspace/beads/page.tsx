@@ -35,6 +35,9 @@ import { Button } from "@/app/components/ui/button";
 import { readKnownValue } from "@/app/lib/known-value";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { BeadCorrelationPanel } from "@/app/components/workspace/BeadCorrelationEvidence";
+import { BeadBlockerExplanation } from "@/app/components/workspace/BeadBlockerExplanation";
+import { explainBeadDependencies } from "@/app/lib/beads-blocker-explanation";
+import { graphTruncationNotice, type GraphTruncation } from "@/app/lib/beads-graph-truncation";
 import { BeadsFlowGraph } from "@/app/components/workspace/BeadsFlowGraph";
 import { cn } from "@/app/lib/utils";
 import { isBooleanValue, isNumberValue, isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
@@ -92,6 +95,7 @@ type BeadsGraphStats = {
 };
 
 type BeadsGraphProjection = {
+  truncation?: GraphTruncation;
   source: "bv-robot-graph" | "fallback";
   nodes: Array<{
     id: string;
@@ -747,7 +751,6 @@ function GraphPreview({ projection, stats, loading }: { projection?: BeadsGraphP
   const [sizeMetric, setSizeMetric] = useState<(typeof BV_SIZE_METRICS)[number][0]>("pagerank");
   const [showRelationshipLabels, setShowRelationshipLabels] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const order = new Map((projection?.topological_order ?? []).map((id, index) => [id, index]));
   const statusOptions = uniqueStrings(graphNodes.map((node) => attrString(node, "status")));
   const labelOptions = uniqueStrings(graphNodes.flatMap(nodeLabels));
@@ -777,7 +780,9 @@ function GraphPreview({ projection, stats, loading }: { projection?: BeadsGraphP
     .filter((edge) => nodeIds.has(edge.from) && nodeIds.has(edge.to))
     .filter((edge) => relationFilter === "all" || edge.relation === relationFilter)
     .slice(0, 96);
-  const selectedNode = nodes.find((node) => node.id === (hoveredNodeId ?? selectedNodeId)) ?? nodes[0];
+  const selectedNode = graphNodes.find((node) => node.id === selectedNodeId) ?? nodes[0];
+  const dependencyExplanation = useMemo(() => selectedNode ? explainBeadDependencies(graphNodes, graphEdges, selectedNode.id, projection?.source ?? "fallback") : null, [graphNodes, graphEdges, selectedNode, projection?.source]);
+  const truncationNotice = projection?.truncation ? graphTruncationNotice(projection.truncation) : "Projection completeness was not reported.";
   const selectedEdges = selectedNode ? edges.filter((edge) => edge.from === selectedNode.id || edge.to === selectedNode.id) : [];
   const relationSummary = Object.entries(stats?.relation_counts ?? {})
     .sort((a, b) => b[1] - a[1])
@@ -800,8 +805,8 @@ function GraphPreview({ projection, stats, loading }: { projection?: BeadsGraphP
   ] as const;
 
   useEffect(() => {
-    if (selectedNodeId && !nodeIds.has(selectedNodeId)) setSelectedNodeId(null);
-  }, [selectedNodeId, nodeIds]);
+    if (selectedNodeId && !graphNodes.some((node) => node.id === selectedNodeId)) setSelectedNodeId(null);
+  }, [selectedNodeId, graphNodes]);
 
   return (
     <section className="rounded-lg border border-admin-border bg-card">
@@ -904,15 +909,19 @@ function GraphPreview({ projection, stats, loading }: { projection?: BeadsGraphP
             <BeadsFlowGraph
               nodes={nodes}
               edges={edges}
-              selectedNodeId={selectedNodeId}
+              selectedNodeId={selectedNode?.id}
+              prerequisiteIds={dependencyExplanation?.upstream}
+              dependentIds={dependencyExplanation?.downstream}
               showRelationshipLabels={showRelationshipLabels}
               sizeMetric={sizeMetric}
               onSelectNode={setSelectedNodeId}
-              onHoverNode={setHoveredNodeId}
             />
           </div>
           <aside className="min-w-0 overflow-hidden p-3">
             <h3 className="text-sm font-medium text-foreground">Bead detail</h3>
+            {truncationNotice && <p className="mt-2 text-xs text-amber-400">{truncationNotice}</p>}
+            <p className="mt-2 text-[11px] text-muted-foreground">Camera: {nodes.length} of {graphNodes.length} returned tasks. Orange: unresolved prerequisites. Blue: downstream work.</p>
+            {selectedNode && projection && <div className="mt-3"><BeadBlockerExplanation nodes={graphNodes} edges={graphEdges} selectedId={selectedNode.id} source={projection.source} onSelect={setSelectedNodeId} /></div>}
             {selectedNode ? (
               <div className="mt-3 space-y-3">
                 <div>
