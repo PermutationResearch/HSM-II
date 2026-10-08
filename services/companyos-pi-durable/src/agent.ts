@@ -56,7 +56,7 @@ export const GOVERNANCE_DOC = [
   "",
   "You may propose changes to your own instructions and extension tools with self_update_propose. A proposal does nothing until a human approves it in Company OS and an operator activates it; extension code runs in a sandbox with no network and no secrets.",
   "",
-  "The company has a living world: small checked function definitions and the data they keep. world_inspect shows what exists; world_history shows one definition's versions and events; world_propose proposes one definition with worked examples; world_call runs an accepted definition with no model involved. Before you propose anything, read the language guide: call world_inspect with include_guide set to true. A proposal that fails its checks comes back as a result listing the issues: fix them and propose again. You can never accept a definition: only a person can, in Company OS. A proposed definition does nothing until then, so say it is waiting for a person rather than claiming it works. To repair a failed call, use world_history to find the failure, then propose with repairs_version_id and repair_of_error {event_id, error, args}, with the failing arguments as an example whose expected result is the correct one.",
+  "The company has a living world: small checked function definitions and the data they keep. world_inspect shows what exists; world_history shows one definition's versions and events; world_propose proposes one definition with worked examples. You cannot run definitions: people and governed runs do that, and a definition that changes saved data needs a person's approval for each call. Before you propose anything, read the language guide: call world_inspect with include_guide set to true. A proposal that fails its checks comes back as a result listing the issues: fix them and propose again. You can never accept a definition: only a person can, in Company OS. A proposed definition does nothing until then, so say it is waiting for a person rather than claiming it works. To repair a failed call, use world_history to find the failure, then propose with repairs_version_id and repair_of_error {event_id, error, args}, with the failing arguments as an example whose expected result is the correct one.",
 ].join("\n");
 
 export type ChatResult =
@@ -436,33 +436,13 @@ export class PiAgent extends DurableObject<Env> {
           [422],
         ),
     });
-    const worldCall = defineTool({
-      name: "world_call",
-      description:
-        "Run an accepted definition by name with JSON args (an array), or evaluate a read-only expression over the accepted definitions. No model runs. A failing call is not an error here: it returns outcome.ok false with the error and is recorded in the ledger.",
-      parameters: Type.Object({
-        name: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
-        args: Type.Optional(Type.Array(Type.Unknown())),
-        expression: Type.Optional(Type.String({ minLength: 1, maxLength: 65_536 })),
-      }),
-      execute: async (args) => {
-        const hasName = typeof args.name === "string" && args.name.trim() !== "";
-        const hasExpression = typeof args.expression === "string" && args.expression.trim() !== "";
-        if (hasName === hasExpression) return textResult("Give either a definition name (with args) or an expression, not both. Nothing was done.", true);
-        return this.companyTool("company_os_world_call", args, 0.5, (companyId) => ({
-          method: "POST",
-          path: `${world(companyId)}/calls`,
-          body: hasName ? { name: args.name, args: args.args ?? [] } : { expression: args.expression },
-        }));
-      },
-    });
     return defineExtension({
       name: "core",
       sections: [
         section("optchat", () => viewDoc(this.displayName())),
         section("governance", () => GOVERNANCE_DOC),
       ],
-      tools: [zoom, date, discover, describe, call, propose, status, worldInspect, worldHistory, worldPropose, worldCall],
+      tools: [zoom, date, discover, describe, call, propose, status, worldInspect, worldHistory, worldPropose],
       hooks: [
         hook(GenerationTask, {
           beforeRequest: (request) => ({ messages: this.withView(request.messages) }),

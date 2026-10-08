@@ -133,28 +133,19 @@ describe("world tools", () => {
     expect(fake.settled).toMatchObject([{ outcome: "error" }]);
   });
 
-  it("world_call runs a definition by name or an expression at risk 0.5, and refuses an ambiguous call without asking Company OS", async () => {
+  it("cannot run world definitions: there is no world_call tool and nothing reaches /calls", async () => {
     const { name, stub } = await bound();
-    const named = await turnCalling(stub, name, "world_call", { name: "invoice-total", args: [10, 2] });
-    expect(named.isError).toBe(false);
-    expect(named.text).toContain('"value":42');
-    expect(authorization()).toMatchObject({ tool_name: "company_os_world_call", risk_score: 0.5 });
-    expect(fake.requests.find((request) => request.path === `${WORLD}/calls`)!.body).toEqual({ name: "invoice-total", args: [10, 2] });
-
-    fake.requests.length = 0;
-    await turnCalling(stub, name, "world_call", { expression: "(invoice-total 1 2)" });
-    expect(fake.requests.find((request) => request.path === `${WORLD}/calls`)!.body).toEqual({ expression: "(invoice-total 1 2)" });
-
-    fake.requests.length = 0;
-    const both = await turnCalling(stub, name, "world_call", { name: "invoice-total", expression: "(x)" });
-    expect(both.isError).toBe(true);
-    expect(fake.requests).toEqual([]);
+    const attempt = await turnCalling(stub, name, "world_call", { name: "invoice-total", args: [10, 2] });
+    expect(attempt.isError).toBe(true);
+    expect(fake.requests.some((request) => request.path === `${WORLD}/calls`)).toBe(false);
+    expect(fake.requests.some((request) => request.path.endsWith("/authorize"))).toBe(false);
+    expect(GOVERNANCE_DOC).not.toContain("world_call");
   });
 
   it("does nothing for a world tool that needs approval, is denied, or has no grant", async () => {
     const { name, stub } = await bound();
     fake.mcpDecision = "require_approval";
-    const waiting = await turnCalling(stub, name, "world_call", { name: "invoice-total" });
+    const waiting = await turnCalling(stub, name, "world_propose", { source: "(defn f [] 1)", examples: [{ args: [], expect: 1 }] });
     expect(waiting.text).toMatch(/requires a human approval .*Nothing was done/);
     fake.mcpDecision = "deny";
     const denied = await turnCalling(stub, name, "world_propose", { source: "(defn f)", examples: [] });

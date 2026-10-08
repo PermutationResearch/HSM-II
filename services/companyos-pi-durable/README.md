@@ -118,6 +118,11 @@ uses `dry_run: true` by default.
 
 ## Living world
 
+> **Merge hold.** This agent may inspect the world and propose definitions or
+> repairs; it cannot run a definition (there is no `world_call` tool) and it can
+> never accept one. The steward is off unless an operator enables it. This branch
+> stays unmerged until the desktop-agent and `/agent-chat` paths are proven.
+
 The agent can work in the company's [living world](../../docs/company-os/LIVING_WORLD.md):
 small checked function definitions and the data they keep. Every world call is
 a governed Company OS call, exactly like the tools above (authorize, bound route
@@ -128,7 +133,6 @@ call, settle), under the same run grant.
 | `world_inspect {include_guide?}` | `company_os_world_inspect` | 0 | `GET .../world`, plus `GET .../world/guide` when `include_guide` |
 | `world_history {name, limit?}` | `company_os_world_history` | 0 | `GET .../world/definitions?name=`, `GET .../world/events?name=` |
 | `world_propose {source, examples, intent?, repairs_version_id?, repair_of_error?}` | `company_os_world_propose` | 0.5 | `POST .../world/definitions` |
-| `world_call {name, args?}` or `{expression}` | `company_os_world_call` | 0.5 | `POST .../world/calls` |
 
 - The system prompt tells the agent to read `world_inspect` with `include_guide`
   before it proposes anything.
