@@ -99,6 +99,7 @@ CREATE TABLE IF NOT EXISTS cos_action_log (
   receipt_event_id TEXT,
   approval_request_id TEXT,
   settled_outcome TEXT,
+  binding_json TEXT,
   created_at TEXT NOT NULL
 );
 `;
@@ -124,6 +125,7 @@ export class CompanyOsPlane {
     private readonly config: CompanyOsConfig,
   ) {
     this.sql.exec(BINDING_SCHEMA);
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(cos_action_log)").toArray().some(column => column.name === "binding_json")) this.sql.exec("ALTER TABLE cos_action_log ADD COLUMN binding_json TEXT");
     const raw = config.apiBase.trim();
     if (raw) {
       const url = new URL(raw);
@@ -287,8 +289,8 @@ export class CompanyOsPlane {
       };
     }
     this.sql.exec(
-      `INSERT INTO cos_action_log (action_id, tool_name, kind, decision, receipt_event_id, approval_request_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO cos_action_log (action_id, tool_name, kind, decision, receipt_event_id, approval_request_id, created_at, binding_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       actionId,
       intent.tool_name,
       intent.kind,
@@ -296,12 +298,13 @@ export class CompanyOsPlane {
       result.receiptEventId ?? null,
       "approvalRequestId" in result ? (result.approvalRequestId ?? null) : null,
       new Date().toISOString(),
+      JSON.stringify(binding),
     );
     return result;
   }
 
   async settle(authorization: Extract<Authorization, { decision: "allow" }>, outcome: "success" | "error", result: unknown): Promise<void> {
-    const { binding } = this.requireReady();
+    const binding = this.actionBinding(authorization.actionId);
     const { status, value } = await this.post(`${this.actionsRoot(binding)}/${authorization.actionId}/settle`, binding, {
       schema: ACTION_SCHEMA,
       grant_payload: binding.payload,
@@ -348,7 +351,8 @@ export class CompanyOsPlane {
     path: string,
     body?: unknown,
   ): Promise<{ status: number; body: unknown }> {
-    const { base, binding } = this.requireReady();
+    const { base } = this.requireReady();
+    const binding = this.actionBinding(authorization.actionId);
     const url = new URL(path, base);
     if (url.origin !== base.origin) throw new GovernanceError("Company OS request left the configured origin");
     const headers: Record<string, string> = {
@@ -380,7 +384,13 @@ export class CompanyOsPlane {
     return { status: response.status, body: parsed };
   }
 
+  private actionBinding(actionId: string): RunBinding {
+    const row = this.sql.exec<{ binding_json: string | null }>("SELECT binding_json FROM cos_action_log WHERE action_id = ? AND decision = 'allow'", actionId).toArray()[0];
+    if (!row?.binding_json) throw new GovernanceError("authorized action has no captured grant binding");
+    return validateRunBinding(JSON.parse(row.binding_json));
+  }
+
   actions(): Record<string, unknown>[] {
-    return this.sql.exec("SELECT * FROM cos_action_log ORDER BY created_at, action_id").toArray();
+    return this.sql.exec("SELECT action_id, tool_name, kind, decision, receipt_event_id, approval_request_id, settled_outcome, created_at FROM cos_action_log ORDER BY created_at, action_id").toArray();
   }
 }

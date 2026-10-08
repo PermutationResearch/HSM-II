@@ -6,14 +6,42 @@
 # Feeding the file through stdin stops the recursion. `--check` always exits 0
 # on stdin, so compare the formatted output with the file instead.
 
+# Read only the requested TOML table, never an edition inside a dependency.
+manifest_edition() {
+  awk -v wanted="$2" '
+    /^[[:space:]]*\[/ { section=$0; gsub(/[[:space:]]/, "", section) }
+    section == "[" wanted "]" && /^[[:space:]]*edition[[:space:]]*=/ {
+      value=$0; sub(/^[^=]*=[[:space:]]*/, "", value)
+      if (value ~ /^"[0-9]+"/) { sub(/^"/, "", value); sub(/".*/, "", value); print value; exit }
+    }
+    wanted == "package" && section == "[package]" && /^[[:space:]]*edition\.workspace[[:space:]]*=[[:space:]]*true/ { print "workspace"; exit }
+  ' "$1"
+}
+
 crate_edition() {
-  dir=$(dirname "$1")
-  while [ "$dir" != "." ] && [ "$dir" != "/" ]; do
+  dir=$(cd "$(dirname "$1")" && pwd)
+  while :; do
     if [ -f "$dir/Cargo.toml" ]; then
-      edition=$(sed -n 's/^edition *= *"\([0-9]*\)".*/\1/p' "$dir/Cargo.toml" | head -n 1)
-      printf '%s\n' "${edition:-2021}"
+      edition=$(manifest_edition "$dir/Cargo.toml" package)
+      if [ "$edition" = workspace ]; then
+        workspace_dir=$dir
+        while :; do
+          if [ -f "$workspace_dir/Cargo.toml" ]; then
+            inherited=$(manifest_edition "$workspace_dir/Cargo.toml" workspace.package)
+            if [ -n "$inherited" ]; then printf '%s\n' "$inherited"; return; fi
+          fi
+          [ "$workspace_dir" = / ] && break
+          workspace_dir=$(dirname "$workspace_dir")
+        done
+      else
+        printf '%s\n' "${edition:-2021}"
+        return
+      fi
+      # Missing workspace metadata fails conservatively using the prior default.
+      printf '2021\n'
       return
     fi
+    [ "$dir" = / ] && break
     dir=$(dirname "$dir")
   done
   printf '2021\n'

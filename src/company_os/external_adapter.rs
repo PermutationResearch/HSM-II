@@ -23,6 +23,7 @@ use super::no_db;
 use super::run_execution_events::{self, AppendRunEventBody};
 use super::run_status::RunStatus;
 
+mod pi_durable;
 mod snapshot_lane;
 
 pub const DEFAULT_CLAIM_GRACE_MS: u64 = 12_000;
@@ -40,18 +41,22 @@ enum WakeSendError {
     Invalid(String),
     Internal(String),
     Ambiguous(String),
+    NotFound(String),
 }
 
 impl WakeSendError {
     fn message(&self) -> &str {
         match self {
-            Self::Invalid(message) | Self::Internal(message) | Self::Ambiguous(message) => message,
+            Self::Invalid(message)
+            | Self::Internal(message)
+            | Self::Ambiguous(message)
+            | Self::NotFound(message) => message,
         }
     }
 
     fn failure_kind(&self) -> WakeDeliveryFailureKind {
         match self {
-            Self::Ambiguous(_) => WakeDeliveryFailureKind::Ambiguous,
+            Self::Ambiguous(_) | Self::NotFound(_) => WakeDeliveryFailureKind::Ambiguous,
             Self::Invalid(_) | Self::Internal(_) => WakeDeliveryFailureKind::Definitive,
         }
     }
@@ -75,6 +80,12 @@ pub enum ExternalAdapterMode {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalAdapterConfig {
+    #[serde(default)]
+    pub runtime: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub workspace_roots: Vec<String>,
     #[serde(default)]
     pub mode: ExternalAdapterMode,
     #[serde(default)]
@@ -621,6 +632,7 @@ enum ExternalMutationError {
 pub enum ExternalDispatchError {
     InvalidRequest(String),
     Conflict(String),
+    AdmissionRefused(StatusCode, String),
     Internal(&'static str),
     Upstream(&'static str),
 }
@@ -628,7 +640,9 @@ pub enum ExternalDispatchError {
 impl std::fmt::Display for ExternalDispatchError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidRequest(message) | Self::Conflict(message) => formatter.write_str(message),
+            Self::InvalidRequest(message)
+            | Self::Conflict(message)
+            | Self::AdmissionRefused(_, message) => formatter.write_str(message),
             Self::Internal(message) | Self::Upstream(message) => formatter.write_str(message),
         }
     }
@@ -641,6 +655,7 @@ impl ExternalDispatchError {
         match self {
             Self::InvalidRequest(_) => StatusCode::BAD_REQUEST,
             Self::Conflict(_) => StatusCode::CONFLICT,
+            Self::AdmissionRefused(status, _) => *status,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Upstream(_) => StatusCode::BAD_GATEWAY,
         }
@@ -900,7 +915,11 @@ fn classify_bridged_timeout(
         DEFAULT_BRIDGED_MAX_MS,
     );
 
-    let lifetime_ms = elapsed_ms(now, row.started_at);
+    let paused_ms = row.meta.0["pi_paused_ms"]
+        .as_u64()
+        .unwrap_or(0)
+        .min(86_400_000);
+    let lifetime_ms = elapsed_ms(now, row.started_at).saturating_sub(paused_ms);
     if lifetime_ms >= max_lifetime_ms {
         return Some(ReconcileDecision {
             event_type: "external_adapter_max_lifetime_timeout",
@@ -1354,6 +1373,7 @@ async fn maybe_send_wake(
         "prompt": clean_opt_string(&body.prompt),
         "context": body.context.clone().unwrap_or_else(|| json!({})),
         "instructions_bundle": body.instructions_bundle.clone().unwrap_or(Value::Null),
+        "approval_continuation": pi_durable::enabled(cfg) && body.instructions_bundle.as_ref().and_then(|b|b.get("approval_continuation")).and_then(Value::as_bool).unwrap_or(false),
         "skills": body.skills.clone().unwrap_or(Value::Null),
         "wake_plan": wake_plan,
     });
@@ -1362,6 +1382,19 @@ async fn maybe_send_wake(
     let credential_bindings = effective_credential_bindings(cfg).map_err(WakeSendError::Invalid)?;
     let mut binding_headers = Vec::new();
     let mut resolved_secrets = Vec::new();
+    if pi_durable::enabled(cfg) {
+        if let Some(binding) = body
+            .instructions_bundle
+            .as_ref()
+            .and_then(|bundle| bundle.get("run_binding"))
+        {
+            for field in ["payload", "signature"] {
+                if let Some(value) = binding.get(field).and_then(Value::as_str) {
+                    resolved_secrets.push(value.to_owned());
+                }
+            }
+        }
+    }
     for binding in &credential_bindings {
         let authorized =
             super::openapi_connector::generic_connector_credential_authorized_for_agent(
@@ -1433,6 +1466,14 @@ async fn maybe_send_wake(
         &super::work_package_governance::redact_text(&text),
         &resolved_secrets,
     );
+    if status == reqwest::StatusCode::NOT_FOUND
+        && pi_durable::enabled(cfg)
+        && method == reqwest::Method::GET
+    {
+        return Err(WakeSendError::NotFound(
+            "Pi has no persisted submission for this run".into(),
+        ));
+    }
     if !status.is_success() {
         return Err(WakeSendError::Ambiguous(format!(
             "wake endpoint HTTP {}: {}",
@@ -1440,12 +1481,31 @@ async fn maybe_send_wake(
             redacted_text.chars().take(500).collect::<String>()
         )));
     }
-    Ok(Some(json!({
+    let mut delivery = json!({
         "url": url,
         "method": wake_plan.method,
         "status": status.as_u16(),
         "response_preview": redacted_text.chars().take(1000).collect::<String>(),
-    })))
+    });
+    if pi_durable::enabled(cfg) {
+        let result: Value = serde_json::from_str(&redacted_text)
+            .map_err(|_| WakeSendError::Ambiguous("Pi returned invalid JSON".into()))?;
+        delivery["pi_result"] = json!({
+            "status":result.get("status"), "requestId":result.get("requestId"),
+            "answer":result.get("answer"), "reason":result.get("reason"),
+            "approval_request_ids":result.get("approval_request_ids").and_then(Value::as_array)
+                .filter(|ids| !ids.is_empty() && ids.len() <= 16 && ids.iter().all(|id| id.as_str().is_some_and(|id| Uuid::parse_str(id).is_ok()))),
+        });
+        // Pi grants are private transport authority. Keep only result fields,
+        // even if a broken endpoint echoes its authenticated wake envelope.
+        delivery["response_preview"] = delivery["pi_result"]
+            .to_string()
+            .chars()
+            .take(1000)
+            .collect::<String>()
+            .into();
+    }
+    Ok(Some(delivery))
 }
 
 async fn settle_wake_failure(
@@ -1717,6 +1777,27 @@ pub async fn dispatch_external_wake(
 /// visible to the mutation inventory as the handler-owned transaction seam;
 /// worker/test callers use the public wrapper above without HTTP admission.
 async fn dispatch_external_wake_with_admission(
+    state: Option<&ConsoleState>,
+    pool: &PgPool,
+    company_id: Uuid,
+    body: ExternalWakeBody,
+    admission: Option<(&HeaderMap, &super::http_api::VerifiedMutationAdmission)>,
+) -> Result<Value, ExternalDispatchError> {
+    let pi_runtime = body_adapter_config(&body)["runtime"] == "pi_durable";
+    let task_id = body.task_id;
+    let result =
+        dispatch_external_wake_with_admission_inner(state, pool, company_id, body, admission).await;
+    if pi_runtime {
+        if let Err(error) = &result {
+            if error.status_code().is_client_error() {
+                pi_durable::record_dispatch_refusal(pool, company_id, task_id, error).await;
+            }
+        }
+    }
+    result
+}
+
+async fn dispatch_external_wake_with_admission_inner(
     _state: Option<&ConsoleState>,
     pool: &PgPool,
     company_id: Uuid,
@@ -1724,9 +1805,10 @@ async fn dispatch_external_wake_with_admission(
     admission: Option<(&HeaderMap, &super::http_api::VerifiedMutationAdmission)>,
 ) -> Result<Value, ExternalDispatchError> {
     let adapter_config = body_adapter_config(&body);
-    let cfg = parse_config(&adapter_config).map_err(|_| {
+    let mut cfg = parse_config(&adapter_config).map_err(|_| {
         ExternalDispatchError::InvalidRequest("invalid external adapter config shape".to_string())
     })?;
+    pi_durable::configure(&mut cfg);
     let wake_plan = build_wake_plan_from_config(&cfg);
     validate_wake_request_config(&cfg, &wake_plan)?;
     let diagnostics = diagnose_config(&adapter_config);
@@ -1829,7 +1911,23 @@ async fn dispatch_external_wake_with_admission(
             super::work_package_governance::SCOPE_CONNECTORS,
         )
         .await
-        .map_err(|_| ExternalDispatchError::Internal("external wake admission failed"))?;
+        .map_err(|(status, body)| {
+            if status.is_client_error() {
+                let reason = body
+                    .0
+                    .get("reason_code")
+                    .or_else(|| body.0.get("code"))
+                    .and_then(Value::as_str)
+                    .filter(|code| {
+                        code.len() <= 96
+                            && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    })
+                    .unwrap_or("external_wake_admission_refused");
+                ExternalDispatchError::AdmissionRefused(status, reason.to_owned())
+            } else {
+                ExternalDispatchError::Internal("external wake admission failed")
+            }
+        })?;
         if admission.company_id != company_id {
             return Err(ExternalDispatchError::Conflict(
                 "external wake company binding changed during admission".to_string(),
@@ -2024,6 +2122,8 @@ async fn dispatch_external_wake_with_admission(
     .await
     .map_err(|error| dispatch_database_error(error, "seal external adapter wake guardrails"))?;
 
+    pi_durable::bind_tx(&mut tx, company_id, &run, &cfg, &mut body).await?;
+
     if let Some(task_id) = run.task_id {
         let actor = clean_opt_string(&body.actor).ok_or_else(|| {
             ExternalDispatchError::Conflict(
@@ -2211,9 +2311,9 @@ async fn dispatch_external_wake_with_admission(
                 WakeSendError::Invalid(message) => {
                     Err(ExternalDispatchError::InvalidRequest(message))
                 }
-                WakeSendError::Ambiguous(_) => Err(ExternalDispatchError::Upstream(
-                    "external adapter wake failed",
-                )),
+                WakeSendError::Ambiguous(_) | WakeSendError::NotFound(_) => Err(
+                    ExternalDispatchError::Upstream("external adapter wake failed"),
+                ),
                 WakeSendError::Internal(_) => Err(ExternalDispatchError::Internal(
                     "external adapter wake client failed",
                 )),
@@ -2323,6 +2423,24 @@ async fn settle_reconcile_candidate_tx(
             "external adapter run task changed during timeout settlement".to_string(),
         ));
     }
+    let mut approval_wait_refused = false;
+    if let Some(pause) = locked.meta.0.get("pi_approval_pause") {
+        let actor = pause["actor"].as_str().unwrap_or("");
+        match pi_durable::approval_pause::decision_tx(
+            tx,
+            company_id,
+            locked.id,
+            locked.task_id,
+            actor,
+            pause,
+        )
+        .await?
+        {
+            pi_durable::approval_pause::Decision::Pending
+            | pi_durable::approval_pause::Decision::Approved => return Ok(None),
+            pi_durable::approval_pause::Decision::Refused => approval_wait_refused = true,
+        }
+    }
     let activity = fetch_reconcile_activity_tx(tx, locked.id).await?;
     let row = ReconcileRunRow {
         id: locked.id,
@@ -2332,7 +2450,19 @@ async fn settle_reconcile_candidate_tx(
         claimed: activity.claimed,
         meta: locked.meta,
     };
-    let Some(decision) = classify_bridged_timeout(&row, Utc::now()) else {
+    let decision = if approval_wait_refused {
+        Some(ReconcileDecision {
+            event_type: "pi_durable_approval_wait_refused",
+            phase: "reconcile",
+            summary: "Pi approval was rejected, expired or no longer bound to this run.",
+            reason: "approval_wait_refused",
+            elapsed_ms: elapsed_ms(Utc::now(), row.started_at),
+            limit_ms: 86_400_000,
+        })
+    } else {
+        classify_bridged_timeout(&row, Utc::now())
+    };
+    let Some(decision) = decision else {
         return Ok(None);
     };
     let payload = json!({
@@ -2455,6 +2585,19 @@ pub async fn reconcile_bridged_runs(
 
     let mut reconciled = Vec::new();
     for run_id in run_ids {
+        match pi_durable::reconcile(pool, company_id, run_id).await {
+            Ok(true) => {
+                reconciled.push(json!({"run_id":run_id,"event":"pi_durable_completed"}));
+                continue;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                // A unavailable Worker must never prevent canonical timeout
+                // settlement, or strand the other admitted runs in this tenant.
+                tracing::warn!(target: "hsm.external_adapter", %company_id, %run_id, ?error,
+                    "Pi result poll failed; retaining canonical timeout reconciliation");
+            }
+        }
         if let Some((updated, decision)) = settle_reconcile_candidate(pool, company_id, run_id)
             .await
             .map_err(|error| {

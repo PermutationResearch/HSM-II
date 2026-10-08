@@ -1079,7 +1079,7 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   ]],
   ['create_and_enqueue', ['src/company_os/memory_engine.rs']],
   ['decide_experiment', ['src/company_os/promotion_registry.rs']],
-  ['dispatch_external_wake_with_admission', ['src/company_os/external_adapter.rs']],
+  ['dispatch_external_wake_with_admission_inner', ['src/company_os/external_adapter.rs']],
   ['post_task_run_telemetry_inner', ['src/company_os/http_worker.rs']],
   // Compact & Continue prepares its durable intent in a pool-owned tenant
   // transaction, then reuses a transaction-taking transition helper for every
@@ -1143,6 +1143,16 @@ for (const [name, expectedSites] of REVIEWED_LOCKING_HELPER_SITES) {
 // provenance was never the invariant, the three calls are, and each is still verified
 // against the helper's body.
 const POOL_OWNED_REVALIDATION_HELPERS = new Map([
+  ['dispatch_external_wake_with_admission_inner', {
+    site: 'src/company_os/external_adapter.rs',
+    params: [/&\s*PgPool/],
+    body: [
+      /begin_tenant_transaction\s*\(/,
+      /lock_mutation_authority_tx\s*\(/,
+      /revalidate_mutation_admission_tx\s*\(/,
+      /tx\s*\.\s*commit\s*\(/,
+    ],
+  }],
   // Candidate publication owns one transaction and delegates authority to the
   // already body-verified memory guard on that exact transaction. Crediting
   // this helper also requires that guard to retain BOTH lock and revalidation.
@@ -1257,6 +1267,10 @@ for (const [name, expected] of POOL_OWNED_REVALIDATION_HELPERS) {
 // behind a reviewed name), and the delegate must have passed its own check
 // above in this same run.
 const REVIEWED_DELEGATING_ADMISSION_WRAPPERS = new Map([
+  ['dispatch_external_wake_with_admission', {
+    site: 'src/company_os/external_adapter.rs',
+    delegate: 'dispatch_external_wake_with_admission_inner',
+  }],
   ['review_candidate', {
     site: 'src/company_os/memory_review.rs',
     delegate: 'review_candidate_tx',

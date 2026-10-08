@@ -32,7 +32,7 @@ mod authority;
 pub(crate) use authority::{
     active_human_decider_authority_tx, approval_decider_authority_from_receipt_tx,
     declared_authority_refusal, human_membership_required,
-    native_action_decider_authority_from_receipt_tx,
+    native_action_decider_authority_from_receipt_tx, standing_grant_issuer_authority_tx,
 };
 
 #[cfg(test)]

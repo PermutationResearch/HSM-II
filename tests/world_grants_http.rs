@@ -693,6 +693,14 @@ async fn accepted_snapshot_change_lapses_grant_but_pending_proposal_does_not(poo
         (1, 1),
         "unaccepted proposal does not change grant snapshot"
     );
+    let (_, reviewed) = f
+        .request_method(
+            "GET",
+            &f.owner_token,
+            &format!("/api/company/companies/{}/world", f.company),
+            Value::Null,
+        )
+        .await;
     f.ok(
         &f.owner_token,
         &format!(
@@ -702,6 +710,9 @@ async fn accepted_snapshot_change_lapses_grant_but_pending_proposal_does_not(poo
         json!({"decision":"accept"}),
     )
     .await;
+    let (stale_status, stale) = f.request(&f.owner_token, "grants", json!({"agent_id":f.agent,"name":"put!","key_prefix":"safe/","ttl_seconds":3600,"call_budget":1,"write_budget":1,"expected_snapshot":reviewed["snapshot"]})).await;
+    assert_eq!(stale_status, StatusCode::CONFLICT, "{stale}");
+    assert_eq!(stale["code"], "world_grant_review_stale");
     let (status, refused) = f
         .request(
             &f.agent_token,
@@ -798,3 +809,66 @@ async fn undo_of_a_new_key_restores_absence(pool: PgPool) {
         1
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn human_world_inbox_exposes_exact_key_without_private_history(pool: PgPool) {
+    let _lock = ENV_LOCK.lock().await;
+    let _environment = TransportEnvironment::new();
+    let f = Fixture::new(pool).await;
+    let (status, pending) = f
+        .request(
+            &f.agent_token,
+            "calls",
+            json!({"name":"put!","args":["safe/inbox",1]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{pending}");
+    let path = format!("/api/company/companies/{}/world/approvals", f.company);
+    let (status, inbox) = f
+        .request_method("GET", &f.owner_token, &path, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{inbox}");
+    let entry = &inbox["requests"][0];
+    assert_eq!(entry["id"], pending["approval_request_id"]);
+    assert_eq!(entry["world_call"]["write_keys"], json!(["safe/inbox"]));
+    assert_eq!(entry["world_call"]["args"], json!(["safe/inbox", 1]));
+    assert!(!inbox.to_string().contains("write_history"));
+    let key = entry["approval_key"]
+        .as_str()
+        .expect("authoritative approval key");
+    let (status, decision) = f
+        .request_path(
+            &f.owner_token,
+            &format!(
+                "/api/company/companies/{}/tool-call-approvals/decision",
+                f.company
+            ),
+            json!({"approval_key":key,"decision":"approve"}),
+        )
+        .await;
+    assert!(status.is_success(), "{status}: {decision}");
+    f.ok(
+        &f.agent_token,
+        "calls",
+        json!({"name":"put!","args":["safe/inbox",1]}),
+    )
+    .await;
+    let (status, inbox) = f
+        .request_method("GET", &f.owner_token, &path, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{inbox}");
+    assert_eq!(inbox["requests"], json!([]));
+    let (status, refused) = f
+        .request_method("GET", &f.agent_token, &path, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+}
+
+#[path = "world_grants_http/pi_runtime.rs"]
+mod pi_runtime;
+
+#[path = "world_grants_http/grant_issuer.rs"]
+mod grant_issuer;
+
+#[path = "world_grants_http/pi_admission.rs"]
+mod pi_admission;

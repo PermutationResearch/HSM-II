@@ -5,6 +5,8 @@
 //! principal, run, revocation state, approval policy, and grant bounds. Only
 //! bounded metadata and digests are written to `governance_events`.
 
+mod identity;
+
 use axum::{
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
@@ -213,8 +215,8 @@ fn capability_path_identity(path: &str) -> Option<(Uuid, Uuid, bool)> {
     let company_id = Uuid::parse_str(segments[3]).ok()?;
     let run_id = Uuid::parse_str(segments[5]).ok()?;
     let terminal_read = segments.len() == 9 && matches!(segments[8], "settle" | "status");
-    let authorization =
-        segments.len() == 8 && matches!(segments[7], "authorize" | "events" | "finish");
+    let authorization = segments.len() == 8
+        && matches!(segments[7], "authorize" | "events" | "finish" | "identity");
     (authorization || terminal_read).then_some((company_id, run_id, terminal_read))
 }
 
@@ -276,6 +278,7 @@ pub(crate) fn run_capability_transport_authorized(headers: &HeaderMap, path: &st
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
+        .route("/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/identity", get(identity::identity))
         .route(
             "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/authorize",
             post(authorize_action),
