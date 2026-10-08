@@ -292,3 +292,7 @@ backups/
 /life/
 :memory:.ses
 *.ses
+
+# Reproducible OpenUI runtime bundles are release artifacts, built from the pinned library.
+/integrations/company-os-openui/dist/renderer.js
+/web/company-console/public/vendor/openui/renderer.js

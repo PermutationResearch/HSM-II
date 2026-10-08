@@ -524,6 +524,7 @@ function OperatorHarnessTurnCard({
                   text={renderText(it.text)}
                   sources={notebookSources}
                   onSourceClick={onSourceClick}
+                  isStreaming={streamCaret}
                 />
               </div>
               {streamCaret ? (

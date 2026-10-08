@@ -1,0 +1,20 @@
+{
+  "name": "company-os-openui",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "npm run lint && node build.mjs",
+    "test": "node --test test/*.test.mjs",
+    "lint": "node lint.mjs"
+  },
+  "dependencies": {
+    "@openuidev/react-lang": "0.3.1",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.10"
+  }
+}

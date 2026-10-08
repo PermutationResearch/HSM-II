@@ -25,4 +25,13 @@ if [[ ! -f "$NEXT_CLI" ]]; then
   exit 1
 fi
 
+# Build the shared, pinned runtime before Next collects public release assets.
+# Generated third-party bundles are artifacts; authored source remains linted.
+case "${1:-}" in
+  build|dev)
+    npm --prefix "$ROOT/../../integrations/company-os-openui" ci --no-audit --no-fund
+    npm --prefix "$ROOT/../../integrations/company-os-openui" run build
+    ;;
+esac
+
 exec node "$NEXT_CLI" "$@"

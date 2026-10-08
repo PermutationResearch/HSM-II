@@ -1,12 +1,12 @@
 "use client";
 
-import { memo } from "react";
+import { memo, useMemo } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { cn } from "@/app/lib/utils";
 
-import { VISUAL_MARKDOWN_COMPONENTS } from "./visual/visual-markdown-components";
+import { visualMarkdownComponents } from "./visual-markdown-components";
 
 const WORKSPACE_MARKDOWN_PROSE_CN = cn(
   "min-w-0 font-serif text-[14px] leading-relaxed text-[#c8c8c8]",
@@ -24,13 +24,18 @@ const WORKSPACE_MARKDOWN_PROSE_CN = cn(
 export const WorkspaceMarkdownBody = memo(function WorkspaceMarkdownBody({
   text,
   className,
+  isStreaming = false,
+  allowVisuals = true,
 }: {
   text: string;
   className?: string;
+  isStreaming?: boolean;
+  allowVisuals?: boolean;
 }) {
+  const components = useMemo(() => visualMarkdownComponents(isStreaming, allowVisuals), [isStreaming, allowVisuals]);
   return (
     <div className={cn(WORKSPACE_MARKDOWN_PROSE_CN, className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={VISUAL_MARKDOWN_COMPONENTS}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
         {text}
       </ReactMarkdown>
     </div>

@@ -6,7 +6,7 @@ import remarkGfm from "remark-gfm";
 import type { NotebookSource } from "@/app/lib/notebook-sources";
 import { cn } from "@/app/lib/utils";
 
-import { VISUAL_MARKDOWN_COMPONENTS } from "./visual/visual-markdown-components";
+import { visualMarkdownComponents } from "./visual-markdown-components";
 
 const PROSE =
   "prose prose-invert prose-sm max-w-none prose-p:my-2 prose-headings:my-2 prose-li:my-0.5 prose-a:text-[#8ab4ff]";
@@ -16,6 +16,7 @@ type Props = {
   sources?: NotebookSource[];
   className?: string;
   onSourceClick?: (source: NotebookSource) => void;
+  isStreaming?: boolean;
 };
 
 export const MarkdownWithSourceFootnotes = memo(function MarkdownWithSourceFootnotes({
@@ -23,7 +24,9 @@ export const MarkdownWithSourceFootnotes = memo(function MarkdownWithSourceFootn
   sources = [],
   className,
   onSourceClick,
+  isStreaming = false,
 }: Props) {
+  const visualComponents = useMemo(() => visualMarkdownComponents(isStreaming), [isStreaming]);
   const sourceMap = useMemo(() => {
     const m = new Map<number, NotebookSource>();
     for (const s of sources) m.set(s.index, s);
@@ -35,7 +38,7 @@ export const MarkdownWithSourceFootnotes = memo(function MarkdownWithSourceFootn
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
-          ...VISUAL_MARKDOWN_COMPONENTS,
+          ...visualComponents,
           sup: ({ children, ...props }) => {
             const ref = String(children ?? "").replace(/\D/g, "");
             const n = parseInt(ref, 10);

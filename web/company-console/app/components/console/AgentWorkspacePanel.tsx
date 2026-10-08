@@ -8,7 +8,7 @@ import { companyOsUrl } from "@/app/lib/company-api-url";
 import { AgentWorkspaceTaskHistory } from "@/app/components/console/AgentWorkspaceTaskHistory";
 import { WorkspaceDocumentUpload } from "@/app/components/console/WorkspaceDocumentUpload";
 import { WorkspaceNewIssueDialog } from "@/app/components/console/WorkspaceNewIssueDialog";
-import { VISUAL_MARKDOWN_COMPONENTS } from "@/app/components/console/visual/visual-markdown-components";
+import { VISUAL_MARKDOWN_COMPONENTS } from "@/app/components/console/visual-markdown-components";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { ScrollArea } from "@/app/components/ui/scroll-area";

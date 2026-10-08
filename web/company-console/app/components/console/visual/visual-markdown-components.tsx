@@ -83,7 +83,7 @@ export function VisualFenceBlock({ fence }: { fence: VisualFence }) {
 }
 
 /** The single detector: a fenced block whose language is `viz` or `viz-html`. */
-function VisualAwarePre({ node, ...rest }: ComponentProps<"pre"> & ExtraProps) {
+export function VisualAwarePre({ node, ...rest }: ComponentProps<"pre"> & ExtraProps) {
   const fence = detectVisualFenceInPre(node);
   if (!fence) return <pre {...rest} />;
   return <VisualFenceBlock fence={fence} />;
