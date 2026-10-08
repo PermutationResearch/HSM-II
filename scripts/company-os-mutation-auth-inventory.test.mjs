@@ -511,3 +511,49 @@ test('world grant child routes require their parent helper to revalidate live hu
     assertGateRejects(fixture, 'role_is_owner_or_admin')
   })
 })
+
+for (const [routine, migration] of [
+  ['company_human_cli_session_issue', 'migrations/20261002010000__cli_refresh_token_purpose.sql'],
+  ['company_human_agent_app_session_issue', 'migrations/20261007150000__agent_app_sessions.sql'],
+]) {
+  test(`gate rejects ${routine} when its SQL issuer loses authority locks`, () => {
+    withFixture(({ fixture, patch }) => {
+      patch(migration, (source) => {
+        const start = source.indexOf(`CREATE OR REPLACE FUNCTION public.${routine}(`)
+        assert.ok(start >= 0)
+        return source.slice(0, start) + source.slice(start).replace(
+          'FOR UPDATE OF device_auth, membership;', ';',
+        )
+      })
+      assertGateRejects(fixture, `specialized issuer lacks live locked human authority`)
+    })
+  })
+  test(`gate rejects ${routine} when its SQL issuer stops checking live membership`, () => {
+    withFixture(({ fixture, patch }) => {
+      patch(migration, (source) => {
+        const start = source.indexOf(`CREATE OR REPLACE FUNCTION public.${routine}(`)
+        assert.ok(start >= 0)
+        return source.slice(0, start) + source.slice(start).replace(
+          "membership.status='active' AND membership.role IN ('owner','admin')", 'TRUE',
+        )
+      })
+      assertGateRejects(fixture, `specialized issuer lacks live locked human authority`)
+    })
+  })
+}
+
+test('outbox enrollment cannot trust an executor bound to another company', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('src/company_os/bead_outbox.rs', (source) =>
+      source.replace('== Some(company_id)', '== Some(Uuid::nil())'))
+    assertGateRejects(fixture, 'specialized outbox issuer lacks verified enrollment authority')
+  })
+})
+
+test('outbox worker refresh cannot rotate credentials without authority locks', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('migrations/20261007140000__beads_outbox_worker_enrollment.sql', (source) =>
+      source.replace('FOR UPDATE OF token, agent;', ';'))
+    assertGateRejects(fixture, 'specialized outbox issuer lacks verified enrollment authority')
+  })
+})

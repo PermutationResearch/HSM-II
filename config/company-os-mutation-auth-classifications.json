@@ -61,10 +61,10 @@
       "classification": "specialized_auth",
       "reason": "The CLI session lane authenticates on a keychain-held rotating refresh credential, not a principal token header: resolve_cli_principal verifies it through the dedicated refresh-purpose verifier inside the handler's tenant transaction, then requires an active `companyos-cli-*` worker and live delegated scopes. Refresh credentials are recorded in an append-only purpose registry and excluded from ordinary principal-token authentication and actor binding. This route passes the presented refresh hash and resolved actor to dedicated SECURITY DEFINER lifecycle functions: the database permits only one-hour access issuance, same-session access-token revocation, and same-session refresh rotation, marking the rotated credential as refresh-purpose in the same transaction. Superseded access rows are locked and revoked before the old refresh credential is rotated, so no successful rotation leaves two live access tokens behind.",
       "evidence": [
-      "resolve_cli_principal(&mut tx, body.company_id, refresh_token)",
-      "company_cli_session_token_revoke_authenticated($1,$2,'cli_access_replaced',$3,$4)",
-      "company_cli_access_token_issue_authenticated($1,$2,$3,$4)",
-      "company_cli_refresh_token_rotate_authenticated($1,$2,$3,$4,$5)"
+        "resolve_cli_principal(&mut tx, body.company_id, refresh_token)",
+        "company_cli_session_token_revoke_authenticated($1,$2,'cli_access_replaced',$3,$4)",
+        "company_cli_access_token_issue_authenticated($1,$2,$3,$4)",
+        "company_cli_refresh_token_rotate_authenticated($1,$2,$3,$4,$5)"
       ]
     },
     {
@@ -74,8 +74,8 @@
       "classification": "specialized_auth",
       "reason": "The CLI logout lane accepts only a refresh-purpose credential verified in the handler's tenant transaction. Its dedicated SECURITY DEFINER revocation routine revalidates the refresh hash and actor, locks the active CLI worker, verifies each target token belongs to that same worker, and revokes its session tokens. The handler processes the refresh row last so the still-live refresh credential authorizes revocation of its access-token siblings, then retires the isolated agent row. Ordinary bearer credentials and arbitrary company principals cannot enter this lifecycle.",
       "evidence": [
-      "resolve_cli_principal(&mut tx, body.company_id, refresh_token)",
-      "company_cli_session_token_revoke_authenticated($1,$2,'cli_logout',$3,$4)",
+        "resolve_cli_principal(&mut tx, body.company_id, refresh_token)",
+        "company_cli_session_token_revoke_authenticated($1,$2,'cli_logout',$3,$4)",
         "token_ids.sort_by_key(|id| *id == refresh_id);",
         "UPDATE company_agents SET status='inactive',updated_at=now() WHERE company_id=$1 AND id=$2"
       ]
@@ -206,11 +206,11 @@
       "path": "/api/company/companies/:company_id/human-access/cli-grants",
       "handler": "issue_cli_grant",
       "classification": "specialized_auth",
-      "reason": "Issuing a CLI session grant is authorised by the human's enrolled device, not by a principal token: inside its transaction the handler verifies the device-signed request bound to the method, path and body digest (verify_device_request_tx), then locks the active device authorization, the active company membership and the human identity FOR UPDATE and refuses inactive memberships before issuing fixed CLI scopes. The device proof is the route's authority; there is no principal token for the generic resolver to find.",
+      "reason": "Issuing a CLI session grant is authorised by the human's enrolled device, not by a principal token: inside its transaction the handler verifies the device-signed request bound to the method, path and body digest (verify_device_request_tx), then invokes SECURITY DEFINER company_human_cli_session_issue, which revalidates the tenant-bound active device authorization, unexpired authorization, active membership with owner/admin role, active device and identity, under FOR UPDATE OF device_auth, membership and refuses inactive memberships before issuing fixed CLI scopes. The device proof is the route's authority; there is no principal token for the generic resolver to find.",
       "evidence": [
         "verify_device_request_tx(",
-        "FOR UPDATE OF device_authorization,membership,identity",
-        "membership_inactive"
+        "membership_inactive",
+        "company_human_cli_session_issue("
       ]
     },
     {
@@ -218,10 +218,9 @@
       "path": "/api/company/companies/:company_id/human-access/agent-app-grants",
       "handler": "issue_agent_app_grant",
       "classification": "specialized_auth",
-      "reason": "Approving an outside agent (agent app) is authorised by the human's enrolled device exactly like a CLI grant: the handler verifies the device-signed request whose proof binds the client_id, redirect URI, resource, normalized scopes and PKCE challenge (verify_device_request_tx), locks the active device authorization, membership and identity FOR UPDATE, refuses inactive memberships and non-owner/admin roles, and re-fetches the client's metadata document server-side before company_human_agent_app_session_issue creates the isolated agent-app worker for only the approved subset of the seven human-delegable scopes. There is no principal token for the generic resolver to find.",
+      "reason": "Approving an outside agent (agent app) is authorised by the human's enrolled device exactly like a CLI grant: the handler verifies the device-signed request whose proof binds the client_id, redirect URI, resource, normalized scopes and PKCE challenge (verify_device_request_tx), invokes SECURITY DEFINER company_human_agent_app_session_issue, which revalidates the tenant-bound active device authorization, unexpired authorization, active membership with owner/admin role, active device and identity, under FOR UPDATE OF device_auth, membership, refuses inactive memberships and non-owner/admin roles, and re-fetches the client's metadata document server-side before company_human_agent_app_session_issue creates the isolated agent-app worker for only the approved subset of the seven human-delegable scopes. There is no principal token for the generic resolver to find.",
       "evidence": [
         "verify_device_request_tx(",
-        "FOR UPDATE OF device_authorization,membership,identity",
         "membership_inactive",
         "company_human_agent_app_session_issue($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)"
       ]
@@ -1224,6 +1223,54 @@
         "client.client_id=$3",
         "revoke_consent_tx(",
         "client_disconnected"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/beads/outbox/enrollment/request",
+      "handler": "post_enrollment_request",
+      "classification": "specialized_auth",
+      "reason": "The host-only executor credential is pinned to the requested company. The handler uses a tenant transaction and dedicated SECURITY DEFINER enrollment routine. Requests create bounded pending enrollment only; redemption requires its hashed poll secret and one-time approved status; refresh requires a live purpose-tagged worker credential and rotates it under row locks. Credential issuance rechecks the active approving owner/admin membership and identity. No ordinary delegated principal exists before enrollment.",
+      "evidence": [
+        "require_executor(&headers, company_id)?;",
+        "begin_tenant_transaction(pool, company_id)",
+        "company_outbox_worker_enrollment_request("
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/beads/outbox/enrollment/redeem",
+      "handler": "post_enrollment_redeem",
+      "classification": "specialized_auth",
+      "reason": "The host-only executor credential is pinned to the requested company. The handler uses a tenant transaction and dedicated SECURITY DEFINER enrollment routine. Requests create bounded pending enrollment only; redemption requires its hashed poll secret and one-time approved status; refresh requires a live purpose-tagged worker credential and rotates it under row locks. Credential issuance rechecks the active approving owner/admin membership and identity. No ordinary delegated principal exists before enrollment.",
+      "evidence": [
+        "require_executor(&headers, company_id)?;",
+        "begin_tenant_transaction(pool, company_id)",
+        "company_outbox_worker_enrollment_redeem("
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/beads/outbox/enrollment/refresh",
+      "handler": "post_worker_refresh",
+      "classification": "specialized_auth",
+      "reason": "The host-only executor credential is pinned to the requested company. The handler uses a tenant transaction and dedicated SECURITY DEFINER enrollment routine. Requests create bounded pending enrollment only; redemption requires its hashed poll secret and one-time approved status; refresh requires a live purpose-tagged worker credential and rotates it under row locks. Credential issuance rechecks the active approving owner/admin membership and identity. No ordinary delegated principal exists before enrollment.",
+      "evidence": [
+        "require_executor(&headers, company_id)?;",
+        "begin_tenant_transaction(pool, company_id)",
+        "company_outbox_worker_refresh("
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/outbox-worker-enrollments/approve",
+      "handler": "approve_outbox_worker_enrollment",
+      "classification": "specialized_auth",
+      "reason": "The device-signed owner/admin approval is verified in the caller transaction; its SECURITY DEFINER routine revalidates active tenant-bound device, identity and membership authority under row locks before approving the pending enrollment and matching user code.",
+      "evidence": [
+        "verify_device_request_tx(",
+        "owner_admin_authorization_tx(",
+        "company_outbox_worker_enrollment_approve("
       ]
     }
   ]

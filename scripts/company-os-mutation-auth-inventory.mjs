@@ -124,12 +124,14 @@ function productionSource(source) {
   return output + source.slice(cursor)
 }
 
-function functions(source) {
+function functions(source, includeSync = false) {
   const out = new Map()
   // The optional `<...>` admits generic/lifetime parameters between the name and the
   // parameter list (`async fn f<'a>(...)`); `[^(]` keeps the match from running past
   // the `(` that `balancedSlice` below is anchored on.
-  const pattern = /(?:pub(?:\([^)]*\))?\s+)?async\s+fn\s+([A-Za-z0-9_]+)\s*(?:<[^(]*>)?\s*\(/g
+  const pattern = includeSync
+    ? /(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*(?:<[^(]*>)?\s*\(/g
+    : /(?:pub(?:\([^)]*\))?\s+)?async\s+fn\s+([A-Za-z0-9_]+)\s*(?:<[^(]*>)?\s*\(/g
   for (const match of source.matchAll(pattern)) {
     // The match ends on the parameter list's own `(`. Searching from `match.index` instead finds
     // the `(` in a `pub(crate)` qualifier, which silently parsed every `pub(crate) async fn` with
@@ -469,6 +471,93 @@ for (const file of sourceFiles) {
 }
 
 rows.sort((a, b) => `${a.file}:${a.path}:${a.method}`.localeCompare(`${b.file}:${b.path}:${b.method}`))
+// Issuers moved row locks out of runtime Rust into privileged SQL. Inspect the
+// last migration definition, so an earlier locked version cannot mask weakening.
+const issuerMigrationSql = readdirSync(join(root, 'migrations')).sort()
+  .filter((name) => name.endsWith('.sql'))
+  .map((name) => readFileSync(join(root, 'migrations', name), 'utf8')).join('\n')
+const humanGrantIssuers = new Map([
+  ['issue_cli_grant', 'company_human_cli_session_issue'],
+  ['issue_agent_app_grant', 'company_human_agent_app_session_issue'],
+  ['approve_outbox_worker_enrollment', 'company_outbox_worker_enrollment_approve'],
+])
+function latestIssuerDefinition(routine) {
+  const definitions = [...issuerMigrationSql.matchAll(new RegExp(
+    `CREATE (?:OR REPLACE )?FUNCTION public\\.${routine}\\b([\\s\\S]*?)\\$\\$([\\s\\S]*?)\\$\\$`, 'g',
+  ))]
+  return definitions.at(-1)
+}
+function humanGrantIssuerProven(routine) {
+  const definition = latestIssuerDefinition(routine)
+  if (!definition || !/LANGUAGE plpgsql SECURITY DEFINER/.test(definition[1])) return false
+  const body = definition[2]
+  return [
+    /company_authority_assert_tenant\(p_company_id\)/,
+    /device_auth\.id=p_device_authorization_id/,
+    /device_auth\.company_id=p_company_id/,
+    /membership\.company_id=device_auth\.company_id/,
+    /device_auth\.status='active'/,
+    /device_auth\.expires_at>clock_timestamp\(\)/,
+    /membership\.status='active' AND membership\.role IN \('owner','admin'\)/,
+    /device\.status='active' AND identity\.status='active'/,
+    /FOR UPDATE OF device_auth, membership;/,
+    /IF NOT FOUND THEN\s+RAISE EXCEPTION[\s\S]*?ERRCODE='42501'/,
+  ].every((pattern) => pattern.test(body))
+}
+
+const outboxEnrollmentIssuers = new Map([
+  ['post_enrollment_request', ['company_outbox_worker_enrollment_request', [
+    /WHERE company.id=p_company_id FOR UPDATE/,
+    /p_ttl_minutes > 60/,
+    /INSERT INTO public.company_outbox_worker_enrollments/,
+  ]]],
+  ['post_enrollment_redeem', ['company_outbox_worker_enrollment_redeem', [
+    /candidate.company_id=p_company_id AND candidate.poll_secret_hash=p_poll_secret_hash\s+FOR UPDATE/,
+    /enrollment.status<>'approved'/,
+    /agent.status='active' AND agent.role='worker'/,
+    /agent.adapter_type='beads-outbox-worker'/,
+    /company_outbox_worker_approver_is_live\(/,
+    /SET status='redeemed'/,
+  ]]],
+  ['post_worker_refresh', ['company_outbox_worker_refresh', [
+    /token.company_id=p_company_id/,
+    /token.token_hash=p_refresh_hash/,
+    /company_cli_refresh_credentials purpose/,
+    /token.status='active'/,
+    /token.expires_at>clock_timestamp\(\)/,
+    /agent.status='active'/,
+    /agent.role='worker'/,
+    /agent.adapter_type='beads-outbox-worker'/,
+    /FOR UPDATE OF token, agent/,
+    /company_outbox_worker_approver_is_live\(/,
+    /SET status='revoked'/,
+  ]]],
+])
+function outboxEnrollmentIssuerProven(handler) {
+  const [routine, proof] = outboxEnrollmentIssuers.get(handler)
+  const definition = latestIssuerDefinition(routine)
+  const executor = functions(sources.get(join(root, 'src/company_os/bead_outbox.rs')), true).get('trusted_executor_for_company')
+  const guard = functions(sources.get(join(root, 'src/company_os/bead_outbox/enrollment.rs')), true).get('require_executor')
+  if (!definition || !/LANGUAGE plpgsql SECURITY DEFINER/.test(definition[1])) return false
+  if (!executor || !/if !trusted_executor\(headers\)/.test(executor.body)
+      || !/HSM_BEADS_OUTBOX_EXECUTOR_COMPANY_ID/.test(executor.body)
+      || !/== Some\(company_id\)/.test(executor.body)
+      || !guard || !/trusted_executor_for_company\(headers, company_id\)/.test(guard.body)
+      || !/StatusCode::UNAUTHORIZED/.test(guard.body)) return false
+  if (!/company_authority_assert_tenant\(p_company_id\)/.test(definition[2])) return false
+  if (!proof.every((pattern) => pattern.test(definition[2]))) return false
+  if (handler === 'post_enrollment_request') return true
+  const approver = latestIssuerDefinition('company_outbox_worker_approver_is_live')
+  return Boolean(approver) && [
+    /SECURITY DEFINER/,
+    /membership.company_id=p_company_id/,
+    /membership.id=p_membership_id/,
+    /membership.status='active'/,
+    /membership.role IN \('owner','admin'\)/,
+    /identity.status='active'/,
+  ].every((pattern) => pattern.test(approver[1] + approver[2]))
+}
+
 const usedClassifications = new Set()
 for (const row of rows) {
   const key = `${row.method} ${row.path} ${row.handler}`
@@ -481,6 +570,13 @@ for (const row of rows) {
     if (typeof evidence !== 'string' || !fn?.body.includes(evidence)) {
       classificationErrors.push(`classification evidence not found for ${key}: ${JSON.stringify(evidence)}`)
     }
+  }
+  const issuer = humanGrantIssuers.get(row.handler)
+  if (issuer && (!fn?.body.includes(`${issuer}(`) || !humanGrantIssuerProven(issuer))) {
+    classificationErrors.push(`specialized issuer lacks live locked human authority: ${key}: ${issuer}`)
+  }
+  if (outboxEnrollmentIssuers.has(row.handler) && !outboxEnrollmentIssuerProven(row.handler)) {
+    classificationErrors.push(`specialized outbox issuer lacks verified enrollment authority: ${key}`)
   }
   row.classification = classification.classification
   row.classification_reason = classification.reason
