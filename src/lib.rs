@@ -384,8 +384,7 @@ pub use hnsw_index::HnswLikeIndex;
 
 // Gate 6 (hsm-th1.7): the retire-bound ouroboros compatibility shim is no
 // longer advertised at the crate root. Its remaining callers (the
-// ouroboros_gate ops binary, coder_assistant tools, and the main.rs monolith
-// binary — which also serves the /api/ouroboros/* routes) reach it by module
+// ouroboros_gate ops binary and coder_assistant tools) reach it by module
 // path until they migrate; deletion follows in Gate 7.
 
 // Pi Agent coding tools integration

@@ -9,7 +9,7 @@ use crate::council::CouncilMember;
 use crate::harness::{ApprovalOutcome, ApprovalService};
 use crate::investigation_tools::ToolCallRecord;
 use crate::ouroboros_compat::phase1_policy::{
-    ConstitutionConfig, PolicyContext, PolicyDecision, PolicyEngine, ReleaseState,
+    ConstitutionConfig, PolicyContext, PolicyEngine, ReleaseState,
 };
 use crate::ouroboros_compat::phase2_risk_gate::{RiskGate, RiskGateConfig};
 use crate::ouroboros_compat::phase3_council_bridge::{CouncilBridge, CouncilBridgeConfig};
@@ -609,7 +609,7 @@ impl ToolExecutor {
             &RuntimeThresholds::default(),
         );
 
-        let policy_allows_execution = policy_decision_allows_execution(&policy.decision);
+        let policy_allows_execution = policy.decision.allows_execution();
         let approved = if risk.council_required {
             bridge.should_approve(
                 council_confidence,
@@ -2527,10 +2527,6 @@ impl From<std::io::Error> for ToolError {
     }
 }
 
-fn policy_decision_allows_execution(decision: &PolicyDecision) -> bool {
-    matches!(decision, PolicyDecision::Allow)
-}
-
 /// Trait for custom tools
 #[async_trait::async_trait]
 pub trait CoderTool: Send + Sync {
@@ -2555,15 +2551,6 @@ mod tests {
 
     fn approval_env_lock() -> &'static Mutex<()> {
         APPROVAL_ENV_MUTEX.get_or_init(|| Mutex::new(()))
-    }
-
-    #[test]
-    fn policy_decision_allows_execution_only_for_allow() {
-        assert!(policy_decision_allows_execution(&PolicyDecision::Allow));
-        assert!(!policy_decision_allows_execution(
-            &PolicyDecision::ReviewRequired
-        ));
-        assert!(!policy_decision_allows_execution(&PolicyDecision::Deny));
     }
 
     /// Restores a previous env value (or unsets) on drop.
