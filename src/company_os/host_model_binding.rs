@@ -176,43 +176,33 @@ impl HostModelBinding {
         let model = model.trim();
         validate_token("model", model)?;
         let lower_model = model.to_ascii_lowercase();
-        let provider = model
+        // Hosted Company gateway calls execute through OpenRouter. The vendor
+        // prefix belongs to the model ID; sealing it as the provider would
+        // deny the actual transport at provider-capacity admission.
+        let prefix = model
             .split_once('/')
-            .map(|(provider, _)| provider)
-            .filter(|provider| !provider.is_empty())
-            // `:free` is an OpenRouter-only tier that the native client sends
-            // through its OpenRouter-compatible cloud adapter; preserve that
-            // transport identity in the fallback receipt. Ollama-hosted
-            // `:cloud`/`-cloud` tags (`qwen3-coder:480b-cloud`) are Ollama ids
-            // that the local daemon serves after `ollama signin`; OpenRouter
-            // has no such ids. They are matched before the vendor-prefix
-            // guesses below because Ollama also publishes vendor-named tags
-            // (`gpt-oss:120b-cloud`).
-            .or_else(|| {
-                if lower_model.ends_with(":free") {
-                    Some("openrouter")
-                } else if lower_model.contains(":cloud") || lower_model.contains("-cloud") {
-                    Some("ollama")
-                } else {
-                    None
-                }
-            })
-            .or_else(|| {
-                if lower_model.starts_with("gpt-")
-                    || lower_model.starts_with("o1")
-                    || lower_model.starts_with("o3")
-                {
-                    Some("openai")
-                } else if lower_model.starts_with("claude-") {
-                    Some("anthropic")
-                } else if lower_model.starts_with("gemini-") {
-                    Some("google")
-                } else {
-                    None
-                }
-            })
-            .unwrap_or("ollama")
-            .to_ascii_lowercase();
+            .map(|(prefix, _)| prefix.to_ascii_lowercase());
+        let provider = if lower_model.contains(":cloud") || lower_model.contains("-cloud") {
+            "ollama"
+        } else if lower_model.ends_with(":free") {
+            "openrouter"
+        } else if let Some(prefix) = prefix.as_deref() {
+            if matches!(prefix, "ollama" | "local") {
+                prefix
+            } else {
+                "openrouter"
+            }
+        } else if lower_model.starts_with("gpt-")
+            || lower_model.starts_with("o1")
+            || lower_model.starts_with("o3")
+            || lower_model.starts_with("claude-")
+            || lower_model.starts_with("gemini-")
+        {
+            "openrouter"
+        } else {
+            "ollama"
+        }
+        .to_owned();
         Ok(Self {
             schema: HOST_MODEL_BINDING_SCHEMA_V1.into(),
             provider,
@@ -570,6 +560,33 @@ mod tests {
         let mut unknown_provider = serde_json::to_value(&binding).unwrap();
         unknown_provider["provider"] = json!("unknown-adapter");
         assert!(HostModelBinding::parse(&unknown_provider, None).is_err());
+    }
+
+    #[test]
+    fn adopted_hosted_models_bind_the_transport_provider_and_preserve_model_id() {
+        for model in [
+            "qwen/qwen3.8-27b:free",
+            "anthropic/claude-sonnet-5",
+            "openai/gpt-5",
+            "gpt-5",
+        ] {
+            let binding = HostModelBinding::company_adopted_fallback(model).unwrap();
+            assert_eq!(
+                binding.provider, "openrouter",
+                "hosted model {model} must match the executing transport"
+            );
+            assert_eq!(binding.effective_model, model);
+            assert_eq!(binding.model, model);
+        }
+        for (model, provider) in [
+            ("ollama/qwen2.5:1.5b", "ollama"),
+            ("local/qwen2.5:1.5b", "local"),
+            ("qwen2.5:1.5b", "ollama"),
+        ] {
+            let binding = HostModelBinding::company_adopted_fallback(model).unwrap();
+            assert_eq!(binding.provider, provider, "local lane changed for {model}");
+            assert_eq!(binding.effective_model, model);
+        }
     }
 
     /// Regression: `-cloud`/`:cloud` tags were receipted as `openrouter`, so

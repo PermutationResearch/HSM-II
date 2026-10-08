@@ -10,6 +10,11 @@ contract.
 
 ## Boundary
 
+For prompt-defined application behavior and the inspect/change/execute/recover
+loop, apply [Embedded application kernel](./EMBEDDED_APPLICATION_KERNEL.md).
+Application-specific behavior belongs behind this contract; the kernel supplies
+the shared machinery and authority boundaries.
+
 An extension can provide capabilities, context, events, artifacts, or
 proposals. It cannot receive direct Postgres access or bypass Company OS
 identity, tenant policy, admission, receipts, or primary-ledger settlement.

@@ -451,6 +451,15 @@
       "owner": "extension-trust",
       "remediation": "Admit the exact package the publisher signed, or obtain a manifest signed for this package digest.",
       "retryable": false
+    },
+    {
+      "code": "extension_application_refused",
+      "match": "exact",
+      "meaning": "An embedded deterministic application action failed validation, outcome checks, scoped authority, or the expected state version; the candidate did not publish a new world.",
+      "emitter": "application_kernel",
+      "owner": "extension-host",
+      "remediation": "Inspect current code, state and version; correct the candidate or restore valid scoped authority before retrying. Independently read back state after a transport failure.",
+      "retryable": false
     }
   ],
   "metric_contract": {

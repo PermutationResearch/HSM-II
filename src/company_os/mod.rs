@@ -127,6 +127,8 @@ pub mod subagent_delegation;
 // `reciprocal_rank_fusion_weighted` rather than reimplementing it
 // (bead `hsm-memory-retrieval-benchmark-1lq`).
 mod account_connectors;
+pub mod application_kernel;
+pub mod application_workflows;
 pub mod company_memory_hybrid; // pub: used by src/bin/hsm_memory_embed_backfill.rs
 mod company_ralph;
 pub mod company_search;

@@ -130,6 +130,7 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
       { href: "/workspace/credentials", label: "Connectors", title: "API keys and integrations" },
       { href: "/financial-agents", label: "Financial agents", title: "Financial APIs, MCP gateways, SDKs, and market data" },
       { href: "/workspace/extensions", label: "Extensions", title: "Stage signed packages and manage capability grants" },
+      { href: "/workspace/applications", label: "Applications", title: "Use installed company forms and records" },
       { href: "/workspace/models", label: "Models", title: "Provider keys and connection tests" },
     ],
   },

@@ -5461,6 +5461,8 @@ const AGENT_CHAT_META_TOOLS: &[&str] = &[
 /// provider-requested effect must retain its own outer durable journal claim.
 fn agent_chat_tool_names(registry: &crate::tools::ToolRegistry, prompt: &str) -> Vec<String> {
     const PINNED: &[&str] = &[
+        "company_os_application_inspect",
+        "company_os_application",
         "company_list_tasks",
         "company_create_task",
         "company_update_task",
@@ -6592,6 +6594,13 @@ async fn run_admitted_agent_chat_inner(
         )
         .await
         .map_err(|error| format!("could not prepare the thread workspace: {error}"))?;
+        let application_authority =
+            crate::tools::application_authority::ApplicationAuthority::capture(
+                pool,
+                company_id,
+                &turn_context.principal,
+            )
+            .await?;
         let mut tools = hsm_agent_tools::Tools::builder().without_defaults();
         for name in selected {
             let facade = crate::tools::agent_tools_facade::RegistryBackedToolFacade::from_registry(
@@ -6599,6 +6608,7 @@ async fn run_admitted_agent_chat_inner(
                 &name,
             )
             .await?
+            .with_application_authority(application_authority.clone())
             .with_company_gateway(gateway.clone())
             .with_workspace_root(workspace_root.clone());
             tools = tools.tool(facade);
