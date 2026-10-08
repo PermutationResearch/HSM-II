@@ -2570,6 +2570,13 @@ const NON_MUTATING_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // holding the company lock across an extension invocation is the same
     // pool-starvation shape as the RLM bridge below.
     MutationRoutePattern::template("/api/company/companies/*/extensions/lifecycle"),
+    // The application transport uses the same database-bound capability host.
+    // Its state CAS and receipt commit together under token revalidation;
+    // retaining the central connection would starve that host on a bounded pool.
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/extensions/applications",
+    ),
     // The operator canary's only durable effects are append-only: one receipt per
     // canary and a monotonic heartbeat stamp, neither a read-modify-write the
     // company lock orders.

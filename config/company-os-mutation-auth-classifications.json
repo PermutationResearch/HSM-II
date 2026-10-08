@@ -400,6 +400,26 @@
     },
     {
       "method": "POST",
+      "path": "/api/company/companies/:company_id/extensions/applications",
+      "handler": "company_os_application",
+      "classification": "specialized_auth",
+      "reason": "Transport and coarse tools-principal admission still apply. Application execution authority is the server-minted capability token verified by CompanyOsLifecycleHost against its tenant, extension identity, trust generation, run binding, granted effect and exact resource. Each state mutation revalidates that token inside the state-store transaction and commits its compare-and-swap update with its governance receipt.",
+      "evidence": [
+        "let invocation = ExtensionInvocation {",
+        "CompanyOsLifecycleHost::new(pool.clone(), company_id, runtime.registry)",
+        ".invoke(payload, &extension_id, &extension_version)"
+      ],
+      "guard_release": {
+        "reason": "Release the central admission connection before dispatching to the governed capability host. The host owns database-bound token verification, and extension_state owns transactional token revalidation, row locking and version fencing together with each state receipt. The transport only appends refusal evidence outside a rejected operation. Holding the central company lock and its pooled connection across this independently authorized state-store operation adds no CAS protection and starves the host when the pool has one connection.",
+        "evidence": [
+          "CompanyOsLifecycleHost::new(pool.clone(), company_id, runtime.registry)",
+          ".invoke(payload, &extension_id, &extension_version)",
+          "INSERT INTO governance_events"
+        ]
+      }
+    },
+    {
+      "method": "POST",
       "path": "/api/company/companies/:company_id/gepa/optimize",
       "handler": "optimize_gepa",
       "classification": "external_effect_no_db_mutation",
