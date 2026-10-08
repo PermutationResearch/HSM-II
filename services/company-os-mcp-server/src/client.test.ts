@@ -1593,6 +1593,7 @@ test("a 401 is surfaced when reauthorization has nothing newer", async () => {
   );
   assert.equal(calls, 1);
   assert.deepEqual(presented, ["access-1"], "no retry with the same rejected credential");
+});
 
 test("chat history zoom is a principal-scoped read of the companion-history zoom route", async () => {
   const { fetchImpl, requests } = mockFetch({ zoom: { children: [] } });
