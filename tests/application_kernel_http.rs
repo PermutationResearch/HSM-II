@@ -635,3 +635,6 @@ async fn preview_refuses_removing_a_scheduled_function_without_publishing(pool: 
         .bind(fixture.company).fetch_one(&pool).await.unwrap();
     assert!(refusals > 0, "rejected preview must emit a refusal receipt");
 }
+
+#[path = "application_kernel_http/admission.rs"]
+mod admission;
