@@ -68,10 +68,7 @@ type PendingCompanyAccessRequest = {
 const WORKSPACE_NAV_PRIMARY: NavItem[] = [
   { href: "/workspace/start", label: "Chat", icon: MessagesSquare, title: "The front door — tell the company what needs to happen" },
   { href: "/workspace/issues", label: "Work", icon: FolderKanban, title: "One task ledger — every task, ready work, and approvals" },
-  { href: "/workspace/beads", label: "Beads", icon: GitBranch, title: "Task graph and ready work" },
   { href: "/workspace/quality", label: "Proof", icon: ClipboardCheck, title: "Receipts, quality, and run history for every task" },
-  { href: "/workspace/agents", label: "Agents", icon: Sparkles, title: "Team roster, roles, and agent workspaces" },
-  { href: "/workspace/credentials", label: "Connectors", icon: Zap, title: "API secrets, connected accounts, and integrations" },
   { href: "/workspace/operate", label: "Operate", icon: Settings, title: "Govern, connect, automate, and observe the company" },
 ];
 
@@ -96,7 +93,7 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
       { href: "/workspace/scenarios", label: "Scenario rehearsal", title: "Forecasts and decision rehearsal" },
       { href: "/workspace/voice", label: "Voice intake", title: "Reviewed dictation to verified task evidence" },
       { href: "/workspace/review", label: "Diff review", title: "Diff review and worktree recovery" },
-      { href: "/workspace/beads", label: "Beads", title: "Task graph, dependencies, and ready work" },
+      { href: "/workspace/beads", label: "Ledger", title: "Task graph, dependencies, and ready work" },
       { href: "/workspace/search", label: "Search", title: "Company-wide search" },
       { href: "/workspace/files", label: "Files", title: "Workspace files and document evidence" },
       { href: "/workspace/web-clone", label: "Website studio", title: "Build a company website with the source-first web-clone workflow" },
@@ -200,7 +197,7 @@ const WORK_FAMILY_TABS: FamilyTab[] = [
   { href: "/workspace/issues", label: "All tasks" },
   { href: "/workspace/my-work", label: "Your tasks" },
   { href: "/workspace/approvals", label: "Approvals" },
-  { href: "/workspace/beads", label: "Beads" },
+  { href: "/workspace/beads", label: "Ledger" },
 ];
 const PROOF_FAMILY_TABS: FamilyTab[] = [
   { href: "/workspace/quality", label: "Quality" },

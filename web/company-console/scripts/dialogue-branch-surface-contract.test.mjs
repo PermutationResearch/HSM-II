@@ -41,7 +41,8 @@ test("dialogue surface is registered in the directory, not the primary nav", () 
   const shell = read("app/components/console/ConsoleAppShell.tsx");
   const primary = shell.slice(
     shell.indexOf("const WORKSPACE_NAV_PRIMARY"),
-    shell.indexOf("const WORKSPACE_NAV_MORE"),
+    // WORKSPACE_NAV_MORE was deleted; the primary list is exactly its own array literal.
+    shell.indexOf("];", shell.indexOf("const WORKSPACE_NAV_PRIMARY")),
   );
   assert.doesNotMatch(primary, /dialogue/i, "new surface must not enter the four-step primary nav");
   assert.match(shell, /href:\s*"\/workspace\/dialogue"/, "surface directory must list the dialogue route");

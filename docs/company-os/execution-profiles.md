@@ -4,21 +4,21 @@ Company OS separates **who generates tokens** (model lane) from **how work runs*
 
 ## Default: Auto (like dynamic workflow)
 
-**Auto** is the default in the main console header. It behaves like **dynamic workflow plans**: when the company harness is healthy and canonical `/run` is enabled, substantive worker turns use the harness **without** opening Power Mode or picking a backend manually. When the harness is down, Auto falls back to RLM (if the executor is up) or native ReAct.
+**Auto** is the default in the main console header. It behaves like **dynamic workflow plans**: substantive worker turns go to the Company OS runtime **without** opening Power Mode or picking a backend manually. Auto uses Ralph when Power Mode sets Ralph iterations, RLM when the runtime is reachable and the skill prefers `rlm_repl`, and native ReAct otherwise. The extracted harness is never an Auto lane.
 
 | Signal | Meaning |
 |--------|---------|
-| Green dot on **Execution lane** | Harness registry reports `claude_harness` available |
-| Amber dot | Harness unavailable — Auto will use fallback lane |
+| Green dot on **Execution lane** | The runtime registry reports at least one online runner |
+| Amber dot | The registry is unreachable or reports no online runner |
 | **Auto → …** subtitle | Preview of the lane Auto would pick right now |
 
-Override only when you need a fixed backend (Standard, Deep code, Review loop, Harness lane, Frontier).
+Override only when you need a fixed backend (Standard, Deep code, Review loop, Frontier). The **Legacy company harness** profile is kept only so saved selections still parse; it is never available and resolves through Auto.
 
 ## Operator tiers
 
 | Tier | How you unlock | What you see |
 |------|----------------|--------------|
-| **A — Operator** | Default | Header **Execution lane** dropdown (Auto + Standard always; Deep code / Review / Harness when backends allow). |
+| **A — Operator** | Default | Header **Execution lane** dropdown (Auto + Standard always; Deep code / Review when backends allow). |
 | **B — Team lead** | Power Mode **on** | Same dropdown; Ralph iterations from Power Mode apply to Review loop. |
 | **C — Platform** | Power Mode **on** + **Trace router** | Adds **Frontier (trace router)** in the dropdown. |
 
@@ -28,16 +28,16 @@ Power Mode alone does not change your LLM provider; set `HSM_AGENT_CHAT_PROVIDER
 
 | Profile | Resolved lane (typical) | Mechanics |
 |---------|-------------------------|-----------|
-| **Auto** | `canonical_harness` / `rlm_repl` / `hsm_native_worker` | Infra-aware; see `resolveAutoExecutionLane` in console code. |
+| **Auto** | `rlm_repl` / `hsm_native_worker` | Infra-aware; see `resolveAutoExecutionLane` in console code. |
 | Standard | `hsm_native_worker` | `execute-worker` ReAct loop. |
 | Deep code | `rlm_repl` | RLM REPL — needs `HSM_EXECUTOR_URL`. |
 | Review loop | `hsm_native_worker` + Ralph | Native worker + reviewer cycles (`ralph_iterations`). |
-| Harness lane | `canonical_harness` | Prefer company harness `/run`. |
+| Legacy company harness | — | Retired; a saved selection resolves through Auto. |
 | Frontier | trace router | Power + trace router; defers to router heuristics. |
 
-Dispatch path: operator chat → `dispatchSkillToWorker` → `resolveProfileDispatchFromRequest` → canonical harness or `execute-worker`.
+Dispatch path: operator chat → `dispatchSkillToWorker` → `resolveProfileDispatchFromRequest` → `execute-worker`. The server reads the same `GET /api/company/execution/registry` the dropdown uses, so a profile that needs a backend (Deep code) runs when the runtime lists that backend.
 
-Receipt fields on the run (and stream `phase: execution_lane`): `execution_profile`, `execution_profile_label`, `execution_lane`, `prefer_harness_canonical`, `execution_profile_blocked` (when a required backend was missing).
+Receipt fields on the run (and stream `phase: execution_lane`): `execution_profile`, `execution_profile_label`, `execution_lane`, `execution_profile_blocked` (why the run did not use the chosen lane: the selected profile was unavailable, or Auto wanted RLM and fell back to native; `null` otherwise). Receipts written before the harness lane was retired may also carry `prefer_harness_canonical`, which nothing reads.
 
 ## Console surfaces
 

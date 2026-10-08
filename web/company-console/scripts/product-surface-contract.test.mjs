@@ -715,7 +715,8 @@ test("Starter and beginner routes keep Lab behind Power/System surfaces", () => 
   const shell = read("web/company-console/app/components/console/ConsoleAppShell.tsx");
   const primaryNav = shell.slice(
     shell.indexOf("const WORKSPACE_NAV_PRIMARY"),
-    shell.indexOf("const WORKSPACE_NAV_MORE"),
+    // WORKSPACE_NAV_MORE was deleted; the primary list is exactly its own array literal.
+    shell.indexOf("];", shell.indexOf("const WORKSPACE_NAV_PRIMARY")),
   );
 
   [startPage, onboarding, primaryNav].forEach((source, index) => {
@@ -819,7 +820,8 @@ test("workspace files expose research-backed document provenance gates", () => {
   const shell = read("web/company-console/app/components/console/ConsoleAppShell.tsx");
   const _primaryNav = shell.slice(
     shell.indexOf("const WORKSPACE_NAV_PRIMARY"),
-    shell.indexOf("const WORKSPACE_NAV_MORE"),
+    // WORKSPACE_NAV_MORE was deleted; the primary list is exactly its own array literal.
+    shell.indexOf("];", shell.indexOf("const WORKSPACE_NAV_PRIMARY")),
   );
 
   ["Classificator", "Splitter", "Parser", "Extraction", "Validator"].forEach((stage) => {
@@ -1006,7 +1008,11 @@ test("persona assistant contract adapts beads memory and async sidecars", () => 
   assert.match(worker, /company_worker_exec_identity_markdown_with_risk\(/, "worker must build its prompt from the exec-identity module");
   assert.match(workerSkillPrompt, /company_persona_sidecar_status/);
   assert.match(workerSkillPrompt, /call this before claiming those sidecars are ready, degraded, linked, or unavailable/);
-  assert.match(onboarding, /company_persona_["']\s*\+\s*["']side["']\s*\+\s*["']car_status/);
+  // 2b9b1323 stopped appending a hard-coded tool sequence (including company_persona_sidecar_status)
+  // to the first-run note. Sidecar readiness is now gated by the worker exec-identity prompt asserted
+  // above, so the onboarding must dispatch the operator's prompt verbatim instead of re-injecting tool names.
+  assert.match(onboarding, /actor: "operator", text: prompt \}/, "first-run dispatch must send the operator prompt verbatim");
+  assert.doesNotMatch(onboarding, /company_persona_/, "first-run onboarding must not hard-code sidecar tool names into the prompt");
   assert.match(read("src/personal/enhanced_agent.rs"), /company_persona_sidecar_status/);
   assert.match(read("src/tools/mod.rs"), /FinalizeResponseTool/);
   assert.match(read("src/tools/mod.rs"), /CompanyPersonaSidecarStatusTool/);

@@ -53,13 +53,16 @@ test("verified task run projection defines envelope statuses and evidence contra
 test("verified run route renders one server-authoritative run story", () => {
   const page = read("web/company-console/app/workspace/runs/[runId]/page.tsx");
   const index = read("web/company-console/app/workspace/runs/page.tsx");
+  const explorer = read("web/company-console/app/components/workspace/VerifiedRunExplorer.tsx");
   const component = read("web/company-console/app/components/console/VerifiedRunTimeline.tsx");
   const client = read("web/company-console/app/lib/run-story.ts");
   const shell = read("web/company-console/app/components/console/ConsoleAppShell.tsx");
 
   assert.match(page, /VerifiedRunTimeline/);
   assert.match(index, /Run envelopes/);
-  assert.match(index, /buildVerifiedTaskRun/);
+  // The index delegates row projection to VerifiedRunExplorer (2b9b1323); the envelope projection stays client-side there.
+  assert.match(index, /<VerifiedRunExplorer/);
+  assert.match(explorer, /buildVerifiedTaskRun/);
   assert.match(client, /hsm\.company_os\.run_story\.v1/);
   assert.match(component, /RunStoryNodeTree/);
   assert.match(component, /RunStoryEvidenceRail/);
