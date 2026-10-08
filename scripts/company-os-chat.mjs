@@ -85,6 +85,25 @@ async function run() {
   });
   const admission = { companyId, externalRunId, modelId: selectedModel, cwd };
   const grant = checkedTerminalGrant(admitted, admission);
+  let runClient = client;
+  const refreshRunClient = async () => {
+    // CLI refresh rotates the refresh credential and revokes the previous
+    // access token. The OMP MCP child uses the same credential store, so its
+    // tool calls may have invalidated the token captured at admission.
+    const refreshed = await resolveTerminalChatClient(auth, terminalEnv, {
+      requireCliSession: true,
+    });
+    const sameScopes = refreshed.session?.scopes.length === session.scopes.length
+      && session.scopes.every((scope) => refreshed.session.scopes.includes(scope));
+    if (refreshed.companyId !== companyId
+        || refreshed.session?.principal !== session.principal
+        || !sameScopes
+        || !refreshed.session?.scopes.includes("company_os:tasks")) {
+      throw new Error("CLI session authority changed during the governed run; refusing to renew or settle it");
+    }
+    runClient = refreshed.client;
+    return runClient;
+  };
   // Children started with the admission grant read each renewal from this
   // private file (hsm.company_os.run_grant_file.v1).
   const grantFile = join(authHome, "company-os", "run-grants", `${grant.runId}.json`);
@@ -92,11 +111,12 @@ async function run() {
     company_id: companyId, run_id: current.runId,
     payload: current.signed.payload, signature: current.signed.signature,
   });
-  const renew = async (current) => {
-    const next = await renewTerminalGrant(client, admission, current);
+  const renewWithClient = async (currentClient, current) => {
+    const next = await renewTerminalGrant(currentClient, admission, current);
     await publish(next);
     return next;
   };
+  const renew = async (current) => renewWithClient(await refreshRunClient(), current);
   await persistActiveCompanyBinding(companyId, client.principalToken, terminalEnv);
   // Admission and settlement use this managed host. Keep the nested broker's
   // provider-evidence write on that same origin and bind it to this run's
@@ -119,12 +139,24 @@ async function run() {
     if (renewalError) {
       console.error(`Company OS grant renewal failed during run ${grant.runId}: ${renewalError.message}`);
     }
-    const settlementGrant = await grantForSettlement(renew, freshness.latest()).catch((error) => {
+    // Refresh once after the child exits: its MCP server may have rotated the
+    // CLI access token after the last parent-side grant renewal. Use this
+    // current CLI identity only to transport the request; the exact signed
+    // run grant remains the authority for settlement.
+    try {
+      await refreshRunClient();
+    } catch (error) {
+      console.error(`Company OS could not refresh the CLI session before settling run ${grant.runId}: ${error.message}`);
+    }
+    const settlementGrant = await grantForSettlement(
+      (current) => renewWithClient(runClient, current),
+      freshness.latest(),
+    ).catch((error) => {
       console.error(`Company OS could not renew the grant before settling run ${grant.runId}: ${error.message}`);
       return freshness.latest();
     });
     try {
-      return await finishTerminalRun(client, settlementGrant, status);
+      return await finishTerminalRun(runClient, settlementGrant, status);
     } finally {
       await rm(grantFile, { force: true });
     }
