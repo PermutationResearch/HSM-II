@@ -148,24 +148,13 @@ digest, size, status, and locator. The live reducer is deterministic and
 zero-provider-cost. Reducer proposals are advisory, credential-shaped output
 never reaches the reducer, and verification fails back to the bounded preview.
 
-The live executor also installs deferred compaction with the LCM semantic gate
-and an extractive summary provider. Normal committed-turn planning must clear
-all economic thresholds before a candidate is retained. Forced hard-window
-compaction bypasses economic preference but still requires semantic admission.
-
-| Variable | Default | Meaning |
-|---|---:|---|
-| `HSM_COMPACTION_PROJECTED_FUTURE_MODEL_CALLS` | `4` | Expected calls reusing the compacted prefix |
-| `HSM_COMPACTION_UNCACHED_INPUT_USD_PER_MILLION` | `1.00` | Uncached input price |
-| `HSM_COMPACTION_CACHED_INPUT_USD_PER_MILLION` | `0.25` | Cached input price |
-| `HSM_COMPACTION_PROJECTED_CACHE_HIT_RATIO` | `0.0` | Expected removed-prefix cache hit ratio; set a nonzero value only from route-specific provider hit-token evidence |
-| `HSM_COMPACTION_COST_USD` | `0.00005` | Local synthesis and validation cost |
-| `HSM_COMPACTION_MIN_NET_SAVINGS_USD` | `0.0001` | Minimum net projected savings |
-| `HSM_COMPACTION_MIN_TOKEN_SAVINGS` | `512` | Minimum absolute token reduction |
-| `HSM_COMPACTION_MIN_TOKEN_SAVINGS_RATIO` | `0.05` | Minimum fractional token reduction |
-
-Invalid values fail closed. `context.compaction` events retain the reason-coded
-economic report next to semantic validation and the compaction receipt.
+AgentChat installs no compaction. Its history is the thread's summary-tree
+memory (OptChat), rendered into the turn's prompt as a view that covers every
+message; the model opens lines with `chat_zoom` / `chat_date`. The executor
+gets no restored transcript, no deferred-compaction lane and no
+microcompaction; only the receipted per-output truncation and the hard-window
+trim remain. See [CHAT_MEMORY.md](CHAT_MEMORY.md). The `HSM_COMPACTION_*`
+economic knobs that drove the removed AgentChat lane no longer exist.
 
 ### Measured prompt-cache route
 

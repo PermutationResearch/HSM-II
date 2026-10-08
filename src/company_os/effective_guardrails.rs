@@ -23,98 +23,6 @@ pub(crate) fn observation_projection_policy_from_contract(
     }
 }
 
-/// Build the live deferred-compaction lane with a deterministic extractive
-/// reducer and a plan-boundary economic gate. Invalid deployment values fail
-/// the admitted turn rather than silently disabling a safety or cost control.
-pub(crate) fn live_deferred_compaction_lane(
-    run_id: Uuid,
-) -> Result<hsm_agent_transport::DeferredCompactionLane, String> {
-    use hsm_agent_context::{
-        CompactionEconomics, CostAwareCompactionPolicy, DeferredConfig, ExtractiveSummaryProvider,
-        LcmCompactionGate,
-    };
-    use std::sync::Arc;
-
-    // A stable prefix is not evidence of provider reuse. The configured free
-    // route has reported zero hit tokens, so assume no discount until a
-    // deployment supplies an observed, route-specific value.
-    let projected_cache_hit_ratio =
-        env_f64("HSM_COMPACTION_PROJECTED_CACHE_HIT_RATIO", 0.0, 0.0, 1.0)?;
-    let min_token_savings_ratio =
-        env_f64("HSM_COMPACTION_MIN_TOKEN_SAVINGS_RATIO", 0.05, 0.0, 1.0)?;
-    let projected_future_model_calls =
-        env_u32("HSM_COMPACTION_PROJECTED_FUTURE_MODEL_CALLS", 4, 0, 10_000)?;
-    let min_projected_token_savings = u64::from(env_u32(
-        "HSM_COMPACTION_MIN_TOKEN_SAVINGS",
-        512,
-        1,
-        u32::MAX,
-    )?);
-    let policy = CostAwareCompactionPolicy {
-        min_projected_net_savings_usd: env_f64(
-            "HSM_COMPACTION_MIN_NET_SAVINGS_USD",
-            0.0001,
-            0.0,
-            1_000_000.0,
-        )?,
-        min_projected_token_savings,
-        min_token_savings_ratio,
-    };
-    let economics = CompactionEconomics {
-        projected_future_model_calls,
-        uncached_input_usd_per_million: env_f64(
-            "HSM_COMPACTION_UNCACHED_INPUT_USD_PER_MILLION",
-            1.00,
-            0.0,
-            1_000_000.0,
-        )?,
-        cached_input_usd_per_million: env_f64(
-            "HSM_COMPACTION_CACHED_INPUT_USD_PER_MILLION",
-            0.25,
-            0.0,
-            1_000_000.0,
-        )?,
-        projected_cache_hit_ratio,
-        compaction_cost_usd: env_f64("HSM_COMPACTION_COST_USD", 0.00005, 0.0, 1_000_000.0)?,
-    };
-    Ok(hsm_agent_transport::DeferredCompactionLane::new(
-        DeferredConfig::default(),
-        Arc::new(LcmCompactionGate),
-        Arc::new(ExtractiveSummaryProvider::new(format!(
-            "company-run:{run_id}:pre-compaction"
-        ))),
-    )
-    .cost_aware(policy, economics))
-}
-
-fn env_f64(name: &str, default: f64, min: f64, max: f64) -> Result<f64, String> {
-    let value = match std::env::var(name) {
-        Ok(raw) => raw
-            .parse::<f64>()
-            .map_err(|_| format!("{name} must be a finite number"))?,
-        Err(std::env::VarError::NotPresent) => default,
-        Err(error) => return Err(format!("read {name}: {error}")),
-    };
-    if !value.is_finite() || value < min || value > max {
-        return Err(format!("{name} must be in [{min}, {max}]"));
-    }
-    Ok(value)
-}
-
-fn env_u32(name: &str, default: u32, min: u32, max: u32) -> Result<u32, String> {
-    let value = match std::env::var(name) {
-        Ok(raw) => raw
-            .parse::<u32>()
-            .map_err(|_| format!("{name} must be an unsigned integer"))?,
-        Err(std::env::VarError::NotPresent) => default,
-        Err(error) => return Err(format!("read {name}: {error}")),
-    };
-    if value < min || value > max {
-        return Err(format!("{name} must be in [{min}, {max}]"));
-    }
-    Ok(value)
-}
-
 pub(crate) struct AdmissionGuardrailEvidence<'a> {
     pub runtime_composition_digest: &'a str,
     pub configured_providers: Vec<String>,
@@ -128,6 +36,10 @@ pub(crate) struct AdmissionGuardrailEvidence<'a> {
 /// execution capability. Writes, shell access, network access, and background
 /// execution must be named by a governed policy/capability binding.
 const BASELINE_READ_ONLY_TOOLS: &[&str] = &[
+    // The run's own thread memory (chat_memory_tool.rs): company and thread
+    // are host scope, so these read nothing the turn could not already see.
+    "chat_date",
+    "chat_zoom",
     "company_list_tasks",
     "company_memory_search",
     "company_tool_describe",

@@ -91,6 +91,8 @@ pub mod background_job_tool;
 pub mod browser_tools;
 pub mod browser_use_tool;
 pub mod calculation_tools;
+/// Conversation-scoped durable memory reads.
+pub mod chat_memory_tool;
 pub mod descriptive_statistics_tool;
 #[cfg(feature = "email-imap")]
 pub mod email_tools;
@@ -109,10 +111,6 @@ pub use company_validation_tools::{
     CompanyValidationFailTool, CompanyValidationHeartbeatTool,
 };
 pub use company_web_extract::CompanyWebExtractTool;
-pub use world_tools::{
-    CompanyWorldCallTool, CompanyWorldHistoryTool, CompanyWorldInspectTool, CompanyWorldProposeTool,
-    CompanyWorldRepairTool,
-};
 pub use company_work_package_tools::{
     CompanyContextCanvasBranchTool, CompanyDaemonInstallTool, CompanyDaemonValidateTool,
     CompanyDaemonWakeTool, CompanyHaloTraceReportTool, CompanyWorkflowCompileTool,
@@ -133,6 +131,10 @@ pub use scored_tool_router::{
 pub use shell_tools::{BashTool, FindTool, GrepTool};
 pub use tool_permissions::ToolPermissionContext;
 pub use web_search::WebSearchTool;
+pub use world_tools::{
+    CompanyWorldCallTool, CompanyWorldHistoryTool, CompanyWorldInspectTool,
+    CompanyWorldProposeTool, CompanyWorldRepairTool,
+};
 
 // Browser tools
 pub use browser_tools::{
@@ -215,16 +217,14 @@ pub use company_os_tools::{
     CompanyAgentMailOverdueTool, CompanyAgentMailReadTool, CompanyAgentMailSendTool,
     CompanyAgentRunFeedbackTool, CompanyBeadsInsightTool, CompanyBrowserSnapshotCaptureTool,
     CompanyChatHistoryZoomTool, CompanyCreateTaskTool, CompanyDynamicWorkflowRunTool,
-    CompanyIntegrationDiscoverTool,
-    CompanyIntegrationImportTool, CompanyListTasksTool, CompanyMemoryAppendTool,
-    CompanyMemoryConsolidateTool,
-    CompanyMemoryIngestFileTool, CompanyMemoryIngestWebTool, CompanyMemoryListArtifactsTool,
-    CompanyMemorySearchTool, CompanyOcrExtractTool, CompanyOperatingContextTool,
-    CompanyPersonaSidecarStatusTool, CompanyPromoteFeedbackToTaskTool,
-    CompanyRetrievalProgramRunTool, CompanyScenarioRunTool, CompanySensorParkRunTool,
-    CompanySnapshotSessionRunTool, CompanyTaskRequiresHumanTool, CompanyToolCallTool,
-    CompanyToolDescribeTool, CompanyToolDiscoverTool, CompanyToolsBatchTool, CompanyUpdateTaskTool,
-    CompanyWebRunTool, CompanyWebSearchTool, CompanyWidebandSearchTool,
+    CompanyIntegrationDiscoverTool, CompanyIntegrationImportTool, CompanyListTasksTool,
+    CompanyMemoryAppendTool, CompanyMemoryConsolidateTool, CompanyMemoryIngestFileTool,
+    CompanyMemoryIngestWebTool, CompanyMemoryListArtifactsTool, CompanyMemorySearchTool,
+    CompanyOcrExtractTool, CompanyOperatingContextTool, CompanyPersonaSidecarStatusTool,
+    CompanyPromoteFeedbackToTaskTool, CompanyRetrievalProgramRunTool, CompanyScenarioRunTool,
+    CompanySensorParkRunTool, CompanySnapshotSessionRunTool, CompanyTaskRequiresHumanTool,
+    CompanyToolCallTool, CompanyToolDescribeTool, CompanyToolDiscoverTool, CompanyToolsBatchTool,
+    CompanyUpdateTaskTool, CompanyWebRunTool, CompanyWebSearchTool, CompanyWidebandSearchTool,
     CompanyWorkspaceSessionRunTool, WorkspaceColgrepTool,
 };
 pub use company_papercut::CompanyPapercutTool;
@@ -519,6 +519,8 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_validation_claims_list"
         | "company_world_inspect"
         | "company_world_history"
+        | "chat_zoom"
+        | "chat_date"
         // Compute-only: returns a DecisionProof with proposed, unexecuted actions.
         | "company_decision_solve" => "read_only",
         "env" => {

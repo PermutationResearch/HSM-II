@@ -14,6 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
 pub mod desktop;
+pub mod host_proof;
 pub mod shell_effect;
 
 pub const SCHEMA: &str = "hsm.company_os.run_capability_grant.v1";

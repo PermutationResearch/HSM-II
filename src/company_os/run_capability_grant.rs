@@ -68,6 +68,23 @@ fn read_signing_key_file_no_follow(_path: &str) -> Result<String, String> {
     Err("run capability signing key file requires no-follow open support".to_owned())
 }
 
+pub(crate) enum HostProofError {
+    Nonce(String),
+    Unconfigured(String),
+}
+
+/// Sign a client's host-proof nonce with this host's run capability key.
+pub(crate) fn sign_host_proof(
+    encoded_nonce: &str,
+    now_unix: i64,
+) -> Result<company_os_run_capability::host_proof::HostProof, HostProofError> {
+    company_os_run_capability::host_proof::decode_nonce(encoded_nonce)
+        .map_err(HostProofError::Nonce)?;
+    let material = signing_key_from_environment().map_err(HostProofError::Unconfigured)?;
+    company_os_run_capability::host_proof::sign(&material, encoded_nonce, now_unix)
+        .map_err(HostProofError::Unconfigured)
+}
+
 const WORKER_LEASE_ASSERTION_SCHEMA: &str = "hsm.company_os.worker_lease_assertion.v1";
 const WORKER_LEASE_ASSERTION_MAX_AGE_SECONDS: i64 = 60;
 

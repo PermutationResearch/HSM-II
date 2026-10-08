@@ -4,8 +4,24 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { promisify } from "node:util";
 
 import { NextRequest } from "next/server.js";
+
+// Own the external macOS Keychain seam so route fixtures never touch a real device identity.
+let keychainContents = "";
+const originalExecFile = childProcess.execFile;
+const keychainExecFile = () => { throw new Error("Unexpected callback Keychain access"); };
+Object.defineProperty(keychainExecFile, promisify.custom, { configurable: true, value: async (command, args) => {
+  assert.equal(command, "/usr/bin/security", "the fixture only replaces the Keychain command");
+  if (args[0] === "add-generic-password") keychainContents = args.at(-1);
+  return { stdout: keychainContents, stderr: "" };
+} });
+childProcess.execFile = keychainExecFile;
+syncBuiltinESMExports();
+test.after(() => { childProcess.execFile = originalExecFile; syncBuiltinESMExports(); });
 
 const OPERATOR_SECRET = "company-access-recovery-test-secret";
 const AUTH_HOME = mkdtempSync(join(tmpdir(), "hsm-company-access-recovery-"));

@@ -78,7 +78,9 @@ explicitly reopen the old file, but keeping it there retains the deletion risk.
 The chat never ends, and the model never sees the raw transcript. This is a port of
 Victor Taelin's [OptChat specification](https://gist.github.com/VictorTaelin/91837951a5ce5b38f341ec1ba1df6449)
 (§2–§7) onto Pi Durable; [ericjuta/omp-optchat](https://github.com/ericjuta/omp-optchat)
-is the same idea as an OMP plugin.
+is the same idea as an OMP plugin. The Company OS host runs the same memory for
+AgentChat threads in Postgres, without compaction:
+[CHAT_MEMORY.md](../../docs/company-os/CHAT_MEMORY.md).
 
 - **Log.** Every user message, reply (`talk`), tool call (`tool`) and tool result
   (`echo`) is appended, each capped at 30,000 characters (head and tail, with a

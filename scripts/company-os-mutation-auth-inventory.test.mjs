@@ -499,3 +499,15 @@ test('human approval admission requires the live device-authorized share-locked 
     assertGateRejects(fixture, 'human-membership-approval')
   })
 })
+
+test('world grant child routes require their parent helper to revalidate live human authority', () => {
+  withFixture(({ fixture, patch }) => {
+    const restore = patch('src/company_os/world_http.rs', (source) =>
+      source.replace('async fn human_decision_tx', 'async fn removed_human_decision_tx'))
+    assertGateRejects(fixture, 'human_decision_tx')
+    restore()
+    patch('src/company_os/world_http.rs', (source) =>
+      source.replace('super::agent_oversight::role_is_owner_or_admin(&authority.role)', 'true'))
+    assertGateRejects(fixture, 'role_is_owner_or_admin')
+  })
+})

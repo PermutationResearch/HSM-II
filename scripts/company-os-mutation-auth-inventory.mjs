@@ -1206,6 +1206,22 @@ for (const [name, expectedSites] of REVIEWED_LOCKING_HELPER_SITES) {
 // provenance was never the invariant, the three calls are, and each is still verified
 // against the helper's body.
 const POOL_OWNED_REVALIDATION_HELPERS = new Map([
+  // World grant routes are in a child module and call this parent-owned
+  // transaction constructor. Verify the full human authority proof there.
+  ['human_decision_tx', {
+    site: 'src/company_os/world_http.rs',
+    params: [/&'a\s+PgPool/],
+    body: [
+      /begin_tenant_transaction\s*\(/,
+      /lock_mutation_authority_tx\s*\(/,
+      /revalidate_mutation_admission_tx\s*\(/,
+      /HUMAN_APPROVAL_SCOPE/,
+      humanAuthorityProperty,
+      /role_is_owner_or_admin\s*\(/,
+      /if let Some\(refusal\)/,
+      /return Err\(refusal\)/,
+    ],
+  }],
   ['admitted_tx', {
     site: 'src/company_os/surfaces.rs',
     params: [/&'a\s+PgPool/],

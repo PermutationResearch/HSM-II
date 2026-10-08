@@ -11,6 +11,7 @@ use std::sync::Arc;
 pub(super) fn router() -> Router<ConsoleState> {
     let router = Router::new()
         .route("/api/company/health", get(company_health))
+        .route("/api/company/host-proof", get(company_host_proof))
         .route("/api/company/import", post(import_company_bundle))
         .route(
             "/api/company/companies",
@@ -215,6 +216,41 @@ pub(crate) async fn company_health(State(st): State<ConsoleState>) -> (StatusCod
         StatusCode::SERVICE_UNAVAILABLE
     };
     (status, Json(body))
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct HostProofQuery {
+    nonce: String,
+}
+
+/// Prove this host holds the run capability signing key before a client sends
+/// it a credential (`company_os_run_capability::host_proof`). Unauthenticated
+/// by design: the client asks before it has decided to trust the base URL.
+pub(crate) async fn company_host_proof(
+    Query(query): Query<HostProofQuery>,
+) -> (
+    StatusCode,
+    [(axum::http::HeaderName, &'static str); 1],
+    Json<Value>,
+) {
+    let no_store = [(axum::http::header::CACHE_CONTROL, "no-store")];
+    match super::run_capability_grant::sign_host_proof(&query.nonce, chrono::Utc::now().timestamp())
+    {
+        Ok(proof) => (StatusCode::OK, no_store, Json(json!(proof))),
+        Err(super::run_capability_grant::HostProofError::Nonce(error)) => (
+            StatusCode::BAD_REQUEST,
+            no_store,
+            Json(json!({ "error": error, "code": "host_proof_nonce_invalid" })),
+        ),
+        Err(super::run_capability_grant::HostProofError::Unconfigured(_)) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            no_store,
+            Json(json!({
+                "error": "run capability signing authority is not configured",
+                "code": "host_proof_unavailable"
+            })),
+        ),
+    }
 }
 
 /// Health payload plus the verdict the probe status code is derived from.
@@ -2434,6 +2470,7 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/promote/rollback/{promotion_id}", "summary": "Rollback a promotion (deletes target row, marks rolled_back)" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/promotions", "summary": "List store promotion audit trail (RooDB/Ladybug → Postgres)" },
         { "scope": "global", "methods": ["GET"], "path": "/api/company/health", "summary": "Postgres connectivity" },
+        { "scope": "global", "methods": ["GET"], "path": "/api/company/host-proof", "summary": "Sign a client nonce with the run capability key so clients verify the host before sending credentials" },
         { "scope": "global", "methods": ["POST"], "path": "/api/company/import", "summary": "Import company bundle" },
         { "scope": "global", "methods": ["POST"], "path": "/api/company/task-handoffs/{handoff_id}/review", "summary": "Review handoff" },
         { "scope": "global", "methods": ["POST"], "path": "/api/company/task-handoffs/{handoff_id}/actions/token", "summary": "Issue signed approval action tokens for chat buttons" },
@@ -3972,6 +4009,76 @@ mod first_completed_task_hours_tests {
     }
 }
 
+#[cfg(test)]
+mod bot_persona_tests {
+    use super::*;
+
+    async fn company_with_bot(pool: &PgPool, status: &str) -> (Uuid, Uuid) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug, display_name) VALUES($1, 'Persona Co') RETURNING id",
+        )
+        .bind(format!("persona-{}", Uuid::new_v4()))
+        .fetch_one(pool)
+        .await
+        .expect("company");
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id, name, role, title, briefing, status)
+             VALUES($1, 'Ana', 'worker', 'Head of Ops', 'Owns the launch checklist.', $2) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(status)
+        .fetch_one(pool)
+        .await
+        .expect("agent");
+        (company_id, agent_id)
+    }
+
+    async fn thread(pool: &PgPool, company_id: Uuid, companion: Option<Uuid>) -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO chat_threads(company_id, actor, companion_user_id, companion_key)
+             VALUES($1, 'owner', $2, $3) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(companion.map(|_| Uuid::new_v4()))
+        .bind(companion.map(|agent| format!("agent:{agent}")))
+        .fetch_one(pool)
+        .await
+        .expect("thread")
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_bot_thread_speaks_as_its_roster_bot(pool: PgPool) {
+        let (company_id, agent_id) = company_with_bot(&pool, "active").await;
+        let bot_thread = thread(&pool, company_id, Some(agent_id)).await;
+        let persona = bot_persona_for_thread(&pool, company_id, bot_thread)
+            .await
+            .unwrap()
+            .expect("a bot thread has a persona");
+        assert!(persona.starts_with("## You are Ana"), "{persona}");
+        assert!(
+            persona.contains("Head of Ops") && persona.contains("Owns the launch checklist."),
+            "{persona}"
+        );
+
+        let plain = thread(&pool, company_id, None).await;
+        assert_eq!(
+            bot_persona_for_thread(&pool, company_id, plain)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_bot_thread_whose_bot_left_the_roster_is_refused(pool: PgPool) {
+        let (company_id, agent_id) = company_with_bot(&pool, "terminated").await;
+        let bot_thread = thread(&pool, company_id, Some(agent_id)).await;
+        assert!(bot_persona_for_thread(&pool, company_id, bot_thread)
+            .await
+            .is_err());
+    }
+}
+
 pub(crate) async fn company_ops_overview(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -4444,6 +4551,12 @@ struct AgentChatBody {
     /// to maintain conversation history as context.
     #[serde(default)]
     thread_id: Option<Uuid>,
+    /// Talk 1:1 with this roster bot. The turn runs on the caller's single
+    /// durable thread with that bot (the same thread `/companion-history`
+    /// opens), speaks as the bot, and uses that thread's memory. A
+    /// `thread_id`, when also given, must be that thread.
+    #[serde(default, alias = "bot_agent_id", alias = "companionAgentId")]
+    companion_agent_id: Option<Uuid>,
     /// Optional per-turn mode for governed Company Skill selection. The
     /// default is off; aliases keep Console callers on camelCase JSON.
     #[serde(default, alias = "skillSelectionMode")]
@@ -4792,6 +4905,41 @@ async fn post_companion_history(
             Json(json!({"error":format!("companion history commit failed: {error}")})),
         )
             .into_response();
+    }
+    // Earlier history comes from the thread's conversation memory, the same
+    // summary tree AgentChat and bot 1:1 turns use, never a separate tree.
+    let mut result = result;
+    let memory_thread = result
+        .get("context")
+        .and(result.get("thread_id"))
+        .and_then(Value::as_str)
+        .and_then(|thread| Uuid::parse_str(thread).ok());
+    if let Some(thread_id) = memory_thread {
+        match super::chat_memory_store::ConversationMemory::open(
+            pool,
+            company_id,
+            super::chat_memory_store::MemoryScope::Thread(thread_id),
+        )
+        .await
+        {
+            Ok(memory) => {
+                // This caller's model has no chat_zoom tool, so the note
+                // explains the lines without promising one.
+                result["context"]["summary_context"] = json!(format!(
+                    "The whole thread so far as one-line summaries, oldest first: `id+n|text` covers the n messages from id on; older lines cover more.\n{}",
+                    memory.render()
+                ));
+                result["context"]["summary_nodes_used"] = json!(memory.tree.view().len());
+                result["context"]["memory_algorithm"] = json!(super::chat_memory::ALGORITHM);
+            }
+            Err(error) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":format!("companion memory unavailable: {error}")})),
+                )
+                    .into_response();
+            }
+        }
     }
     (StatusCode::OK, Json(result)).into_response()
 }
@@ -5335,6 +5483,8 @@ fn agent_chat_tool_names(registry: &crate::tools::ToolRegistry, prompt: &str) ->
         "present",
         "read_image",
         "background_job",
+        "chat_zoom",
+        "chat_date",
     ];
     let mut selected = Vec::new();
     let mut admit = |name: &str| {
@@ -5536,17 +5686,79 @@ async fn post_agent_chat(
     .ok(); // non-fatal: fall back to string actor if identity table doesn't exist yet
 
     // ── Thread continuity ────────────────────────────────────────────────────
-    let thread_id = match body.thread_id {
+    // A bot 1:1 resolves the caller's companion thread with that bot, so the
+    // desktop Bots tab, the Console companion and AgentChat share one durable
+    // thread and one memory per (person, bot).
+    let companion_thread = match body.companion_agent_id {
+        Some(agent_id) => {
+            let opened = match super::chat_history::companion_owner(pool, company_id, &actor).await
+            {
+                Ok((identity_id, owner)) => {
+                    super::chat_history::open_companion_thread(
+                        pool,
+                        company_id,
+                        identity_id,
+                        owner,
+                        &actor,
+                        agent_id,
+                    )
+                    .await
+                }
+                Err(error) => Err(error),
+            };
+            match opened {
+                Ok(thread) => Some(thread),
+                Err(super::chat_history::ChatHistoryError::NotFound) => {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({"error":"bot not found in the company roster"})),
+                    )
+                        .into_response();
+                }
+                Err(error) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error":format!("bot thread could not be opened: {error}")})),
+                    )
+                        .into_response();
+                }
+            }
+        }
+        None => None,
+    };
+    if let (Some(companion), Some(requested)) = (companion_thread, body.thread_id) {
+        if companion != requested {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({"error":"thread_id is not this caller's thread with companion_agent_id"})),
+            )
+                .into_response();
+        }
+    }
+    let thread_id = match companion_thread.or(body.thread_id) {
         Some(tid) => {
-            let belongs_to_company: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM chat_threads WHERE id=$1 AND company_id=$2)",
+            // A companion thread belongs to one person: its whole history
+            // reaches the model through the memory view and chat_zoom, so a
+            // same-company caller who is not its owner must not open it.
+            let owner: Option<Option<Uuid>> = sqlx::query_scalar(
+                "SELECT companion_user_id FROM chat_threads WHERE id=$1 AND company_id=$2",
             )
             .bind(tid)
             .bind(company_id)
-            .fetch_one(pool)
+            .fetch_optional(pool)
             .await
-            .unwrap_or(false);
-            if !belongs_to_company {
+            .unwrap_or(None);
+            let visible = match owner {
+                None => false,
+                Some(None) => true,
+                Some(Some(owner)) => {
+                    match super::chat_history::companion_owner(pool, company_id, &actor).await {
+                        Ok((_, caller)) => caller == owner,
+                        Err(_) => false,
+                    }
+                }
+            };
+            if !visible {
                 return (
                     StatusCode::NOT_FOUND,
                     Json(json!({"error":"chat thread not found for company"})),
@@ -5668,6 +5880,8 @@ pub(crate) async fn obtain_completed_tool_input(
         idempotency_key: None,
         _actor: String::new(),
         thread_id: Some(thread_id),
+        // The thread is already resolved; a bot thread's persona comes from it.
+        companion_agent_id: None,
         skill_selection_mode: None,
         explicit_skills: Vec::new(),
     };
@@ -5852,6 +6066,70 @@ async fn run_and_settle_admitted_agent_chat(
     }
 }
 
+/// The persona block of a bot 1:1 thread, `None` for an ordinary AgentChat
+/// thread. A bot thread whose bot left the roster is refused, never answered
+/// under a generic identity.
+async fn bot_persona_for_thread(
+    pool: &PgPool,
+    company_id: Uuid,
+    thread_id: Uuid,
+) -> Result<Option<String>, String> {
+    let companion_key: Option<Option<String>> =
+        sqlx::query_scalar("SELECT companion_key FROM chat_threads WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(thread_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| format!("bot thread lookup failed: {error}"))?;
+    let Some(Some(companion_key)) = companion_key else {
+        return Ok(None);
+    };
+    type PersonaRow = (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let row: Option<PersonaRow> = sqlx::query_as(
+        r#"SELECT name, role, title, briefing, capabilities FROM company_agents
+            WHERE company_id=$1 AND ('agent:' || id::text)=$2 AND status <> 'terminated'"#,
+    )
+    .bind(company_id)
+    .bind(&companion_key)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| format!("bot lookup failed: {error}"))?;
+    let Some((name, role, title, briefing, capabilities)) = row else {
+        return Err("this bot is no longer in the company roster".to_owned());
+    };
+    let mut persona = format!("## You are {name}\n\nYou are {name}");
+    if let Some(title) = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+    {
+        persona.push_str(&format!(", {title}"));
+    }
+    persona.push_str(&format!(
+        ", a Company OS bot ({role}), in a 1:1 conversation with this person. Speak in your own voice and keep to your remit; company policy and tools govern you exactly as any other agent.\n"
+    ));
+    for (label, text) in [("Briefing", briefing), ("Capabilities", capabilities)] {
+        if let Some(text) = text
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            persona.push_str(&format!(
+                "\n{label}: {}\n",
+                super::summary_tree::truncate_utf8(text, 4 * 1024)
+            ));
+        }
+    }
+    persona.push_str("\n---\n\n");
+    Ok(Some(persona))
+}
+
 async fn run_admitted_agent_chat_inner(
     st: &ConsoleState,
     pool: &PgPool,
@@ -5929,42 +6207,53 @@ async fn run_admitted_agent_chat_inner(
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    // Load the most recent 20 prior turns as context, oldest first. Ordering
-    // ascending before the LIMIT would select the earliest 20 rows of a long
-    // thread and drop the turns the reply is actually answering.
-    #[derive(sqlx::FromRow)]
-    struct ThreadMsg {
-        role: String,
-        content: String,
-    }
-    let prior = sqlx::query_as::<_, ThreadMsg>(
-        r#"SELECT role, content FROM (
-               SELECT role, content, created_at, id FROM chat_thread_messages
-               WHERE thread_id=$1 ORDER BY created_at DESC, id DESC LIMIT 20
-           ) recent ORDER BY created_at ASC, id ASC"#,
+    // The thread's whole history reaches the model as its summary-tree view
+    // (chat_memory.rs), not as a window of recent turns: every user/assistant
+    // message is projected into the thread's memory log and the view tiles all
+    // of it. A turn that cannot build its view is refused rather than run
+    // without its history.
+    let thread_memory = match super::chat_memory_store::ConversationMemory::open(
+        pool,
+        company_id,
+        super::chat_memory_store::MemoryScope::Thread(thread_id),
     )
-    .bind(thread_id)
-    .fetch_all(pool)
     .await
-    .unwrap_or_else(|error| {
-        // Best-effort context enrichment: aborting the whole turn just
-        // because prior-turn history failed to load would be worse than
-        // degrading gracefully, so log the failure and continue with an
-        // empty history instead of silently discarding it.
-        tracing::warn!(
-            target: "hsm_agent_chat",
-            company_id = %company_id,
-            thread_id = %thread_id,
-            error = %error,
-            "failed to load prior thread messages for chat context"
-        );
-        Vec::new()
-    });
-    let agent_history: Vec<(String, String)> = prior
-        .iter()
-        .filter(|message| message.role == "user" || message.role == "assistant")
-        .map(|message| (message.role.clone(), message.content.clone()))
-        .collect();
+    {
+        Ok(memory) => memory,
+        Err(error) => {
+            tracing::warn!(
+                target: "hsm_chat_memory",
+                company_id = %company_id,
+                thread_id = %thread_id,
+                error = %error,
+                "chat memory could not be opened; refusing the turn"
+            );
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "chat_memory_unavailable",
+                    "message": error.to_string(),
+                    "thread_id": thread_id,
+                })),
+            )
+                .into_response();
+        }
+    };
+    // Advisory skill routing still reads the latest raw messages; model
+    // context is the view.
+    let agent_history: Vec<(String, String)> = thread_memory.recent_messages(6);
+    // A bot 1:1 thread speaks as its roster bot: the persona is part of the
+    // host turn's instructions (the system prompt stays the fixed prefix).
+    let bot_persona = match bot_persona_for_thread(pool, company_id, thread_id).await {
+        Ok(persona) => persona,
+        Err(error) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": error, "thread_id": thread_id})),
+            )
+                .into_response();
+        }
+    };
 
     // Queue-only writes deliberately return before this point. Responding and
     // obtaining turns first ask the bounded, advisory selector which trusted
@@ -6074,7 +6363,15 @@ async fn run_admitted_agent_chat_inner(
     }
 
     let prompt_raw = format!("{context}\n---\n\n## Message from {actor}\n\n{message}");
-    let (prompt, controller_stats) = apply_typed_combinator_controller(&prompt_raw);
+    let (reduced_prompt, controller_stats) = apply_typed_combinator_controller(&prompt_raw);
+    // The view goes in after the typed controller, which keeps only a few
+    // keyword-matched chunks of a long prompt and would shred it.
+    let prompt = format!(
+        "{}\n\n{}\n\n---\n\n{}{reduced_prompt}",
+        super::chat_memory::VIEW_DOC,
+        thread_memory.render(),
+        bot_persona.as_deref().unwrap_or("")
+    );
     tracing::info!(
         target: "hsm_typed_controller",
         company_id = %company_id,
@@ -6117,7 +6414,7 @@ async fn run_admitted_agent_chat_inner(
         thread_id,
         &actor,
         &prompt,
-        &agent_history,
+        &[],
         &host_model_binding,
         Some(&turn_context),
     )
@@ -6237,6 +6534,12 @@ async fn run_admitted_agent_chat_inner(
             &st.home,
         )));
         crate::tools::register_all_tools(&mut registry);
+        crate::tools::chat_memory_tool::register_for_conversation(
+            &mut registry,
+            (*pool).clone(),
+            company_id,
+            super::chat_memory_store::MemoryScope::Thread(thread_id),
+        );
         let mut harness_context = crate::harness::HarnessRunEnvelope::lead_thread(format!(
             "company-chat-{company_id}-{thread_id}"
         ));
@@ -6327,16 +6630,6 @@ async fn run_admitted_agent_chat_inner(
             )
             .map_err(|error| error.to_string())?,
         );
-        let transcript = agent_history
-            .iter()
-            .filter_map(|(role, content)| match role.as_str() {
-                "user" => Some(hsm_agent_context::TranscriptItem::user(content.clone())),
-                "assistant" => Some(hsm_agent_context::TranscriptItem::assistant(
-                    content.clone(),
-                )),
-                _ => None,
-            })
-            .collect();
         let guardrail_contract = gateway.guardrail_contract.clone();
         // The sealed contract owns the tool-disclosure mode. Reading it here keeps
         // `require_deferred_tool_discovery` authoritative instead of inert: the
@@ -6347,8 +6640,13 @@ async fn run_admitted_agent_chat_inner(
             super::effective_guardrails::observation_projection_policy_from_contract(
                 &guardrail_contract,
             );
-        let deferred_compaction =
-            super::effective_guardrails::live_deferred_compaction_lane(run_id)?;
+        let compressor = super::chat_memory_store::GatewayCompressor::new(
+            (*pool).clone(),
+            company_id,
+            run_id,
+            transport_config.clone(),
+            gateway.clone(),
+        )?;
         let service = super::agent_transport_adapter::HttpChatService::with_company_gateway(
             transport_config,
             dispatch_journal,
@@ -6369,8 +6667,10 @@ async fn run_admitted_agent_chat_inner(
             company_id.to_string(),
             run_id.to_string(),
         ))
+        // No restored transcript: the turn's history is the memory view in its
+        // prompt. No compaction lane and no microcompaction either; the
+        // context manager keeps only its receipted per-output truncation.
         .context_config(gateway.context_config.clone())
-        .restored_transcript(transcript)
         .tools(tools)
         .deferred_tool_discovery(require_deferred_tool_discovery)
         .tool_policy(move |name: &str, _arguments: &Value| {
@@ -6383,7 +6683,6 @@ async fn run_admitted_agent_chat_inner(
         )
         .observation_projection_policy(observation_projection)
         .evidence_reducer(Arc::new(hsm_agent_transport::DeterministicEvidenceReducer))
-        .deferred_compaction(deferred_compaction)
         // Detach/undetach controls and landed results are keyed by the same
         // session id this executor runs under; the host outlives the executor.
         .detach_host(Arc::new(super::detached_work::DurableDetachHost::new(
@@ -6391,10 +6690,7 @@ async fn run_admitted_agent_chat_inner(
             company_id,
             run_id,
             None,
-        )))
-        // Read-only tool outputs older than the newest turns are stubbed
-        // before each model call (their annotations declare them re-runnable).
-        .microcompaction(hsm_agent_context::MicrocompactionPolicy::default());
+        )));
 
         let timeout = std::time::Duration::from_secs(operator_worker_timeout_secs());
         // The turn ends at its timeout or when its run is cancelled, whichever
@@ -6403,6 +6699,9 @@ async fn run_admitted_agent_chat_inner(
         // company kill switch reaches a turn already in flight.
         let durable_cancel =
             super::run_cancellation::durable_cancel_requested(pool.clone(), company_id, run_id);
+        let memory_pool = (*pool).clone();
+        let mut thread_memory = thread_memory;
+        let compress_budget = super::chat_memory_store::turn_budget(timeout);
         self::model_gateway::with_company_llm_scope(
             gateway,
             super::model_gateway::with_host_model_binding(host_model_binding.clone(), async move {
@@ -6423,11 +6722,40 @@ async fn run_admitted_agent_chat_inner(
                         () = durable_cancel => {}
                     }
                 };
-                match runtime
-                    .run_turn_with_cancel(prompt, |_| Ok(()), cancel)
-                    .await
-                    .map_err(|error| error.to_string())?
-                {
+                // The compressor summarizes what the view still shows raw,
+                // alongside the turn and under the same run gateway, for the
+                // turns after this one. It starts no call once the turn ends.
+                let turn_done = std::sync::atomic::AtomicBool::new(false);
+                let turn = async {
+                    let outcome = runtime
+                        .run_turn_with_cancel(prompt, |_| Ok(()), cancel)
+                        .await;
+                    turn_done.store(true, std::sync::atomic::Ordering::SeqCst);
+                    outcome
+                };
+                let compression = super::chat_memory_store::compress(
+                    &mut thread_memory,
+                    &memory_pool,
+                    &compressor,
+                    compress_budget,
+                    &turn_done,
+                );
+                let (outcome, report) = tokio::join!(turn, compression);
+                tracing::info!(
+                    target: "hsm_chat_memory",
+                    company_id = %company_id,
+                    thread_id = %thread_id,
+                    run_id = %run_id,
+                    calls = report.calls,
+                    compressed = report.compressed,
+                    verbatim = report.verbatim,
+                    fallbacks = report.fallbacks,
+                    failures = report.failures,
+                    pending_after = report.pending_after,
+                    error = report.error.as_deref().unwrap_or(""),
+                    "chat memory compression pass"
+                );
+                match outcome.map_err(|error| error.to_string())? {
                     hsm_agent_runtime::RuntimeTerminal::Completed(turn) => Ok(turn.final_message),
                     hsm_agent_runtime::RuntimeTerminal::Failed(error) => Err(error.to_string()),
                 }

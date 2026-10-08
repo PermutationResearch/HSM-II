@@ -3245,6 +3245,50 @@ async fn post_group_turn(
     ))
 }
 
+/// The Zeron group room a task belongs to, when it is a group-turn task whose
+/// owner is still an active company-agent member of that room. A member's run
+/// reads and summarizes that room's memory; nothing else does. Like
+/// `record_group_task_reply`, provenance is the room message that created the
+/// task (its `group_task` ref names the task and the agent), because `tasks`
+/// has no source columns.
+pub(crate) async fn group_task_room(
+    pool: &PgPool,
+    company_id: Uuid,
+    task_id: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+    let room: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT message.channel_id
+             FROM tasks AS task
+             JOIN agent_channel_messages AS message
+               ON message.company_id = task.company_id
+              AND message.attachment_refs @> jsonb_build_array(jsonb_build_object(
+                    'kind', 'group_task',
+                    'task_id', task.id::text,
+                    'agent_id', task.owner_persona))
+             JOIN agent_channels AS channel
+               ON channel.company_id = message.company_id AND channel.id = message.channel_id
+              AND channel.kind = 'named' AND channel.name LIKE $3
+             JOIN agent_channel_members AS member
+               ON member.company_id = channel.company_id AND member.channel_id = channel.id
+              AND member.principal_kind = 'company_agent'
+              AND member.principal = task.owner_persona
+             JOIN company_agents AS agent
+               ON agent.company_id = task.company_id
+              AND agent.id::text = task.owner_persona AND agent.status = 'active'
+            WHERE task.company_id = $1 AND task.id = $2
+            ORDER BY message.sequence DESC
+            LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .bind(format!("{ZERON_GROUP_PREFIX}%"))
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(room)
+}
+
 /// Project a successfully settled Zeron group task reply into its append-only
 /// room log. The run must be successful, assigned to the immutable agent ID,
 /// and referenced by the exact group prompt before it may speak in the room.
@@ -7595,5 +7639,81 @@ mod tests {
             "a one-word query must recall: {context}"
         );
         assert!(context.contains("- Message 5: alice: Message 5 about supplier Supplier5"));
+    }
+    #[sqlx::test(migrations = "./migrations")]
+    async fn only_a_member_s_own_group_task_resolves_to_its_room(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let vera: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'vera','worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("agent");
+        let room = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named(format!("zeron-group:{}", Uuid::new_v4())),
+            "owner",
+        )
+        .await
+        .expect("group room");
+        sqlx::query(
+            "INSERT INTO agent_channel_members(company_id,channel_id,principal,principal_kind,added_by) VALUES($1,$2,$3,'company_agent','owner')",
+        )
+        .bind(company_id)
+        .bind(room.id)
+        .bind(vera.to_string())
+        .execute(&pool)
+        .await
+        .expect("member");
+        let task = |number: i32| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(
+                    "INSERT INTO tasks(company_id,title,state,display_number,owner_persona) VALUES($1,'Group turn · vera','open',$2,$3) RETURNING id",
+                )
+                .bind(company_id)
+                .bind(number)
+                .bind(vera.to_string())
+                .fetch_one(&pool)
+                .await
+                .expect("task")
+            }
+        };
+        let group_task = task(1).await;
+        let other_task = task(2).await;
+        send_message_with_reply(
+            &pool,
+            company_id,
+            room.id,
+            "owner",
+            "group-turn-room-lookup",
+            "hello room",
+            None,
+            json!([{
+                "ref": format!("company-os://tasks/{group_task}"),
+                "kind": "group_task",
+                "task_id": group_task,
+                "agent_id": vera,
+            }]),
+            &EnvelopeScope::default(),
+        )
+        .await
+        .expect("group prompt");
+
+        assert_eq!(
+            group_task_room(&pool, company_id, group_task)
+                .await
+                .unwrap(),
+            Some(room.id)
+        );
+        assert_eq!(
+            group_task_room(&pool, company_id, other_task)
+                .await
+                .unwrap(),
+            None,
+            "a task no room message created reads no room"
+        );
     }
 }
