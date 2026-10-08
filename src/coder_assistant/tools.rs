@@ -3240,6 +3240,10 @@ mod tests {
         let workspace = tempfile::tempdir().expect("workspace");
         let mut context = gate_ready_context(workspace.path());
         context.execution_policy.sandbox_mode = SandboxMode::WorkspaceWrite;
+        context
+            .execution_policy
+            .network_boundary
+            .block_network_for_bash = false;
         context.execution_policy.secret_boundary.deny_secret_echo = false;
         context
             .env_vars
