@@ -637,7 +637,11 @@ fn context_component_from_bytes(bytes: &[u8], item_count: u64) -> NativeContextC
         bytes: bounded_bytes,
         chars,
         item_count: item_count.min(MAX_CONTEXT_ACCOUNTING_TOKENS),
-        token_count: ((bounded_bytes.saturating_add(3)) / 4).min(MAX_CONTEXT_ACCOUNTING_TOKENS),
+        token_count: u64::try_from(hsm_agent_context::approx_tokens(
+            usize::try_from(bounded_bytes).unwrap_or(usize::MAX),
+        ))
+        .unwrap_or(u64::MAX)
+        .min(MAX_CONTEXT_ACCOUNTING_TOKENS),
     }
 }
 

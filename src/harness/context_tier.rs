@@ -1,5 +1,6 @@
 //! Phase 2 — tiered context (L0 summary → L1 detail → L2 raw) with env-driven budgets.
 
+use hsm_agent_context::TokenCounter;
 use serde::{Deserialize, Serialize};
 
 /// Which logical stream is being compressed (for budgets and future summarizers).
@@ -108,31 +109,32 @@ impl TierPolicy {
     /// Apply a sealed token budget after the deployment tier projection. The
     /// contract only narrows this path; it cannot make an env tier expose more
     /// history. When the recent-turn floor itself exceeds the budget, messages
-    /// are visibly middle-truncated instead of silently dropping that floor.
+    /// are visibly truncated instead of silently dropping that floor.
+    /// `counter` is the token counter for the model the history is sent to.
     pub fn clip_chat_pairs_to_token_budget(
         &self,
         history: &[(String, String)],
         max_tokens: usize,
         min_recent_pairs: usize,
+        counter: &dyn TokenCounter,
     ) -> Vec<(String, String)> {
         if history.is_empty() || max_tokens == 0 {
             return Vec::new();
         }
         let projected = self.clip_chat_pairs(history);
-        let max_chars = max_tokens.saturating_mul(4);
-        let clipped = clip_pairs_char_budget(&projected, max_chars);
+        let clipped = clip_pairs_token_budget(&projected, max_tokens, counter);
         let floor = min_recent_pairs.min(projected.len());
         if clipped.len() >= floor {
             return clipped;
         }
 
-        let per_message = max_chars.checked_div(floor.saturating_mul(2)).unwrap_or(0);
+        let per_message = max_tokens.checked_div(floor.saturating_mul(2)).unwrap_or(0);
         projected[projected.len() - floor..]
             .iter()
             .map(|(user, assistant)| {
                 (
-                    truncate_chars(user, per_message),
-                    truncate_chars(assistant, per_message),
+                    truncate_to_tokens(user, per_message, counter),
+                    truncate_to_tokens(assistant, per_message, counter),
                 )
             })
             .collect()
@@ -163,6 +165,32 @@ fn parse_usize_env(key: &str, default: usize) -> usize {
         .and_then(|s| s.parse().ok())
         .filter(|&n| n > 0)
         .unwrap_or(default)
+}
+
+/// Longest char prefix of `s` that, with a trailing `…`, fits `max_tokens`.
+fn truncate_to_tokens(s: &str, max_tokens: usize, counter: &dyn TokenCounter) -> String {
+    if counter.count_text(s) <= max_tokens {
+        return s.to_string();
+    }
+    let ends: Vec<usize> = s
+        .char_indices()
+        .map(|(start, c)| start + c.len_utf8())
+        .collect();
+    let with_ellipsis = |kept: usize| {
+        let end = kept.checked_sub(1).map_or(0, |index| ends[index]);
+        format!("{}…", &s[..end])
+    };
+    // Binary search on the number of chars kept; counts grow with the prefix.
+    let (mut low, mut high) = (0usize, ends.len());
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        if counter.count_text(&with_ellipsis(mid)) <= max_tokens {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    with_ellipsis(low)
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -197,6 +225,31 @@ fn clip_pairs_char_budget(pairs: &[(String, String)], max_chars: usize) -> Vec<(
     for (u, a) in pairs.iter().rev() {
         let pair_cost = u.chars().count() + a.chars().count() + 4;
         if used + pair_cost > max_chars && !out.is_empty() {
+            break;
+        }
+        out.push((u.clone(), a.clone()));
+        used += pair_cost;
+    }
+    out.reverse();
+    out
+}
+
+/// Tokens charged per message pair for role markers.
+const PAIR_OVERHEAD_TOKENS: usize = 1;
+
+fn clip_pairs_token_budget(
+    pairs: &[(String, String)],
+    max_tokens: usize,
+    counter: &dyn TokenCounter,
+) -> Vec<(String, String)> {
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut used = 0usize;
+    for (u, a) in pairs.iter().rev() {
+        let pair_cost = counter.count_text(u) + counter.count_text(a) + PAIR_OVERHEAD_TOKENS;
+        if used + pair_cost > max_tokens && !out.is_empty() {
             break;
         }
         out.push((u.clone(), a.clone()));
@@ -242,7 +295,12 @@ mod tests {
             })
             .collect();
 
-        let clipped = policy.clip_chat_pairs_to_token_budget(&history, 20, 2);
+        let clipped = policy.clip_chat_pairs_to_token_budget(
+            &history,
+            20,
+            2,
+            &hsm_agent_context::ApproxTokenCounter,
+        );
 
         assert_eq!(clipped.len(), 2);
         assert!(clipped[0].0.contains("user-3"));
@@ -250,5 +308,58 @@ mod tests {
         assert!(clipped
             .iter()
             .all(|(user, assistant)| user.ends_with('…') || assistant.ends_with('…')));
+    }
+
+    /// One token per whitespace-separated word, like a word-level tokenizer.
+    #[derive(Debug)]
+    struct WordCounter;
+
+    impl TokenCounter for WordCounter {
+        fn count_text(&self, text: &str) -> usize {
+            text.split_whitespace().count()
+        }
+        fn source(&self) -> hsm_agent_context::TokenCountSource {
+            hsm_agent_context::TokenCountSource::Tokenizer {
+                name: "words".into(),
+            }
+        }
+    }
+
+    #[test]
+    fn token_budget_clip_counts_with_the_route_counter() {
+        let mut policy = TierPolicy::from_env();
+        policy.max_inject_tier = ContextTier::L2Raw;
+        policy.collapse_chat_middle = false;
+        // Each message is one long word: 21 approximate tokens, 1 word token.
+        let history: Vec<_> = (0..5)
+            .map(|index| (format!("user{index}{}", "x".repeat(80)), "y".repeat(85)))
+            .collect();
+
+        let approx = policy.clip_chat_pairs_to_token_budget(
+            &history,
+            50,
+            1,
+            &hsm_agent_context::ApproxTokenCounter,
+        );
+        let words = policy.clip_chat_pairs_to_token_budget(&history, 50, 1, &WordCounter);
+
+        assert_eq!(
+            approx.len(),
+            1,
+            "43 approximate tokens per pair: one fits in 50"
+        );
+        assert_eq!(words, history, "3 word tokens per pair: all five fit in 50");
+    }
+
+    #[test]
+    fn token_truncation_keeps_the_longest_prefix_that_fits() {
+        let text = "one two three four five six";
+        assert_eq!(truncate_to_tokens(text, 3, &WordCounter), "one two three…");
+        assert_eq!(truncate_to_tokens(text, 6, &WordCounter), text);
+        // Cuts on char boundaries and counts the ellipsis inside the budget.
+        let cjk = "家家家家";
+        let out = truncate_to_tokens(cjk, 2, &hsm_agent_context::ApproxTokenCounter);
+        assert!(out.ends_with('…'));
+        assert!(hsm_agent_context::approx_text_tokens(&out) <= 2, "{out}");
     }
 }

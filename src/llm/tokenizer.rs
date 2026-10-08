@@ -51,9 +51,11 @@ impl TokenEncoder {
             .join(" ")
     }
 
-    /// Count tokens in text
+    /// Count tokens in text with the shared bytes ÷ 4 estimate. The hashed
+    /// word IDs from [`Self::encode`] are not a token count; route-aware
+    /// counts come from `crate::llm::token_counting`.
     pub fn count_tokens(&self, text: &str) -> usize {
-        self.encode(text, EncodingOptions::default()).len()
+        hsm_agent_context::approx_text_tokens(text)
     }
 
     /// Get vocabulary size

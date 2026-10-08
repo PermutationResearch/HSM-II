@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use futures_util::StreamExt;
 
@@ -16,10 +16,6 @@ const MAX_RLM_OLLAMA_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 fn tool_prompt_cap_from_env() -> usize {
     crate::tools::model_visible_tool_cap_from_env(DEFAULT_RLM_TOOL_PROMPT_CAP)
-}
-
-fn approx_tokens_from_chars(chars: usize) -> usize {
-    chars.div_ceil(4)
 }
 
 /// Configuration for the bidding system
@@ -486,7 +482,7 @@ impl RLM {
             "rlm tool prompt budget: exposed={} hidden={} approx_tokens={}",
             visible_tool_count,
             hidden_tools,
-            approx_tokens_from_chars(available_tools.iter().map(|s| s.len()).sum())
+            hsm_agent_context::approx_tokens(available_tools.iter().map(|s| s.len()).sum())
         );
 
         let prompt = format!(

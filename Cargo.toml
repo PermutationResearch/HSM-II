@@ -281,6 +281,9 @@ telegram-gateway = ["dep:teloxide"]
 email-imap = ["dep:imap", "dep:mailparse"]
 tui-surfaces = ["dep:crossterm", "dep:ratatui", "dep:reedline"]
 ollama-provider = ["dep:ollama-rs"]
+# Exact token counts for open-weight models from `$HSM_TOKENIZER_DIR/<model>.json`
+# (llm::token_counting). Without it, counts are provider-calibrated or bytes ÷ 4.
+hf-tokenizers = ["hsm-agent-context/hf-tokenizers"]
 # Native Ladybug graph (`lbug` crate): bundled build needs several GB free disk and CMake.
 # Alternatively set LBUG_LIBRARY_DIR + LBUG_INCLUDE_DIR (and LBUG_SHARED=1 for dynamic link); see docs on docs.rs/crate/lbug.
 lbug = ["dep:lbug"]

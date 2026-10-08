@@ -6349,6 +6349,7 @@ async fn run_admitted_agent_chat_inner(
             );
         let deferred_compaction =
             super::effective_guardrails::live_deferred_compaction_lane(run_id)?;
+        let token_counter = crate::llm::token_counting::counter_for_model(&transport_config.model);
         let service = super::agent_transport_adapter::HttpChatService::with_company_gateway(
             transport_config,
             dispatch_journal,
@@ -6370,6 +6371,7 @@ async fn run_admitted_agent_chat_inner(
             run_id.to_string(),
         ))
         .context_config(gateway.context_config.clone())
+        .token_counter(token_counter)
         .restored_transcript(transcript)
         .tools(tools)
         .deferred_tool_discovery(require_deferred_tool_discovery)

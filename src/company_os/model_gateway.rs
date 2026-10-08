@@ -180,15 +180,18 @@ pub fn peek_active() -> Option<ActiveLlmGateway> {
 /// system/current-user prompt is charged first; history may use only the
 /// smaller of the remaining compaction threshold and retained-message budget.
 /// Outside a Company run the caller keeps its existing explicit policy.
+/// `counter` counts tokens for the model the prompt is sent to.
 pub fn active_context_history_limits(
     system_prompt: &str,
     current_user_message: &str,
+    counter: &dyn hsm_agent_context::TokenCounter,
 ) -> Option<(usize, usize)> {
     let gateway = peek_active()?;
     Some(context_history_limits(
         &gateway.context_config,
         system_prompt,
         current_user_message,
+        counter,
     ))
 }
 
@@ -196,15 +199,19 @@ fn context_history_limits(
     config: &hsm_agent_context::ContextConfig,
     system_prompt: &str,
     current_user_message: &str,
+    counter: &dyn hsm_agent_context::TokenCounter,
 ) -> (usize, usize) {
-    let fixed = hsm_agent_context::estimate_items_tokens(&[
-        hsm_agent_context::TranscriptItem::Message {
-            role: hsm_agent_context::MessageRole::System,
-            content: system_prompt.to_owned(),
-            reasoning: Vec::new(),
-        },
-        hsm_agent_context::TranscriptItem::user(current_user_message),
-    ]);
+    let fixed = hsm_agent_context::estimate_items_tokens_with(
+        counter,
+        &[
+            hsm_agent_context::TranscriptItem::Message {
+                role: hsm_agent_context::MessageRole::System,
+                content: system_prompt.to_owned(),
+                reasoning: Vec::new(),
+            },
+            hsm_agent_context::TranscriptItem::user(current_user_message),
+        ],
+    );
     let remaining = config.auto_compact_token_limit().saturating_sub(fixed);
     let retained = u64::try_from(config.retained_message_token_budget).unwrap_or(u64::MAX);
     let token_budget = remaining.min(retained);
@@ -1531,6 +1538,47 @@ pub fn gateway_status_json() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_history_limits_charge_the_fixed_prompt_with_the_route_counter() {
+        #[derive(Debug)]
+        struct OneTokenPerKilobyte;
+        impl hsm_agent_context::TokenCounter for OneTokenPerKilobyte {
+            fn count_text(&self, text: &str) -> usize {
+                text.len().div_ceil(1_000)
+            }
+            fn source(&self) -> hsm_agent_context::TokenCountSource {
+                hsm_agent_context::TokenCountSource::Tokenizer {
+                    name: "kilobyte".into(),
+                }
+            }
+        }
+        let config = hsm_agent_context::ContextConfig {
+            context_window_tokens: 10_000,
+            compact_at_percent: 100,
+            retained_message_token_budget: usize::MAX,
+            min_preserved_recent_turns: 2,
+            ..hsm_agent_context::ContextConfig::default()
+        };
+        let system_prompt = "s".repeat(20_000);
+        let (approx_budget, floor) = context_history_limits(
+            &config,
+            &system_prompt,
+            "hi",
+            &hsm_agent_context::ApproxTokenCounter,
+        );
+        let (cheap_budget, _) =
+            context_history_limits(&config, &system_prompt, "hi", &OneTokenPerKilobyte);
+        assert_eq!(floor, 2);
+        assert!(
+            approx_budget < 5_000,
+            "bytes ÷ 4 charges the 20 kB prompt ~5k tokens: {approx_budget}"
+        );
+        assert!(
+            cheap_budget > 9_900,
+            "a cheaper tokenizer leaves the history almost the whole window: {cheap_budget}"
+        );
+    }
 
     #[test]
     fn cache_token_counts_preserve_missing_and_supported_provider_fields() {

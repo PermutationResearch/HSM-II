@@ -727,8 +727,8 @@ async fn semantic_chunk_text(
 }
 
 fn estimate_tokens(text: &str) -> i32 {
-    let words = text.split_whitespace().count();
-    i32::try_from(words.max(1)).unwrap_or(i32::MAX)
+    let tokens = hsm_agent_context::approx_text_tokens(text);
+    i32::try_from(tokens.max(1)).unwrap_or(i32::MAX)
 }
 
 pub(super) fn bytes_checksum(bytes: &[u8]) -> String {

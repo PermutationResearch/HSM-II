@@ -213,10 +213,6 @@ fn model_routing_enabled() -> bool {
         .unwrap_or(true)
 }
 
-fn approx_tokens_from_chars(chars: usize) -> usize {
-    chars.div_ceil(4)
-}
-
 fn llm_turn0_max_attempts() -> u32 {
     let from_env = std::env::var("HSM_LLM_TURN0_RETRIES")
         .ok()
@@ -2609,8 +2605,9 @@ impl EnhancedPersonalAgent {
             ));
         }
         let tools_description = tool_lines.join("\n");
-        context.tool_prompt_tokens = approx_tokens_from_chars(tools_description.len());
-        context.skill_prompt_tokens = approx_tokens_from_chars(
+        let prompt_counter = crate::llm::token_counting::counter_for_model(self.llm.model());
+        context.tool_prompt_tokens = prompt_counter.count_text(&tools_description);
+        context.skill_prompt_tokens = prompt_counter.count_bytes(
             context
                 .skills_accessed
                 .iter()
@@ -2709,7 +2706,11 @@ impl EnhancedPersonalAgent {
             if !result.output.success {
                 return Err(anyhow::anyhow!(
                     "finalize_response failed for operator meta-intent shortcut: {}",
-                    result.output.error.as_deref().unwrap_or("unspecified tool error")
+                    result
+                        .output
+                        .error
+                        .as_deref()
+                        .unwrap_or("unspecified tool error")
                 ));
             }
             tools_executed.push("finalize_response".to_string());
@@ -2741,7 +2742,11 @@ impl EnhancedPersonalAgent {
             if !result.output.success {
                 return Err(anyhow::anyhow!(
                     "finalize_response failed for collaborative-planning-intent shortcut: {}",
-                    result.output.error.as_deref().unwrap_or("unspecified tool error")
+                    result
+                        .output
+                        .error
+                        .as_deref()
+                        .unwrap_or("unspecified tool error")
                 ));
             }
             tools_executed.push("finalize_response".to_string());
@@ -4114,8 +4119,9 @@ impl EnhancedPersonalAgent {
             ));
         }
         let tools_description = tool_lines.join("\n");
-        context.tool_prompt_tokens = approx_tokens_from_chars(tools_description.len());
-        context.skill_prompt_tokens = approx_tokens_from_chars(
+        let prompt_counter = crate::llm::token_counting::counter_for_model(self.llm.model());
+        context.tool_prompt_tokens = prompt_counter.count_text(&tools_description);
+        context.skill_prompt_tokens = prompt_counter.count_bytes(
             context
                 .skills_accessed
                 .iter()
@@ -4289,9 +4295,11 @@ impl EnhancedPersonalAgent {
         // Generate response with tool-aware prompt
         let start = Instant::now();
         let tier_policy = crate::harness::TierPolicy::from_env();
+        let token_counter = crate::llm::token_counting::counter_for_model(self.llm.model());
         let tier_chat = crate::company_os::model_gateway::active_context_history_limits(
             &system_prompt,
             &msg.content,
+            token_counter.as_ref(),
         )
         .map_or_else(
             || tier_policy.clip_chat_pairs(&self.chat_history),
@@ -4300,6 +4308,7 @@ impl EnhancedPersonalAgent {
                     &self.chat_history,
                     token_budget,
                     min_recent_pairs,
+                    token_counter.as_ref(),
                 )
             },
         );

@@ -1359,6 +1359,15 @@ impl LlmClient {
                         release_result.map_err(anyhow::Error::msg)?;
                     }
                     self.metrics.record_request(true, tokens, latency_ms);
+                    // Ollama reports only the prompt tokens it did not serve
+                    // from its KV cache, which would skew the learned ratio.
+                    if slot.label != "ollama" {
+                        crate::llm::token_counting::observe_prompt_usage(
+                            &request.model,
+                            request.messages.iter().map(|m| m.content.len()).sum(),
+                            response.usage.prompt_tokens as u64,
+                        );
+                    }
                     if let Some(metrics) = crate::control_loop_metrics::global() {
                         metrics.observe_llm_request(
                             true,

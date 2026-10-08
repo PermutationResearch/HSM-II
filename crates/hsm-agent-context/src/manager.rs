@@ -29,14 +29,17 @@
 //! (64k default, newest-first), user-turn boundary detection with
 //! contextual-message markers, and missing/orphan call-pair prompt repair.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
     estimate::{
-        self, estimate_item_tokens, estimate_items_tokens, message_text_token_count,
+        self, estimate_item_tokens_with, estimate_items_tokens_with, message_text_token_count,
         truncate_middle_with_token_budget,
     },
     projection::{self, ProjectionFact, TranscriptProjection},
+    token_count::{ApproxTokenCounter, TokenCounter},
     transcript::{MessageRole, OutputPart, TranscriptItem},
     ContextError,
 };
@@ -354,6 +357,9 @@ pub struct ContextManager {
     projection_facts: Vec<ProjectionFact>,
     /// Outputs replaced by microcompaction stubs and not yet restored.
     cleared_outputs: Vec<ClearedOutput>,
+    /// Counts budget and receipt tokens for the model route this transcript
+    /// is sent to. Byte-capped receipted truncation stays bytes ÷ 4.
+    token_counter: Arc<dyn TokenCounter>,
 }
 
 /// Prefix of the stub left where a clearable tool output was removed.
@@ -437,7 +443,22 @@ impl ContextManager {
             reported_total_tokens: None,
             projection_facts: Vec::new(),
             cleared_outputs: Vec::new(),
+            token_counter: Arc::new(ApproxTokenCounter),
         }
+    }
+
+    /// Counts tokens with `counter` instead of bytes ÷ 4.
+    pub fn set_token_counter(&mut self, counter: Arc<dyn TokenCounter>) {
+        self.token_counter = counter;
+    }
+
+    pub fn token_counter(&self) -> &Arc<dyn TokenCounter> {
+        &self.token_counter
+    }
+
+    /// Estimated tokens for `items` under this manager's counter.
+    pub fn estimate_tokens(&self, items: &[TranscriptItem]) -> u64 {
+        estimate_items_tokens_with(self.token_counter.as_ref(), items)
     }
 
     pub fn items(&self) -> &[TranscriptItem] {
@@ -498,10 +519,10 @@ impl ContextManager {
             .iter()
             .rposition(estimate::is_model_generated)
             .map_or(0, |index| index + 1);
-        let local_tail = estimate_items_tokens(&self.items[tail_start..]);
+        let local_tail = self.estimate_tokens(&self.items[tail_start..]);
         if self.reported_total_tokens.is_none() {
             // Nothing reported yet: estimate everything.
-            estimate_items_tokens(&self.items)
+            self.estimate_tokens(&self.items)
         } else {
             reported.saturating_add(local_tail)
         }
@@ -588,7 +609,7 @@ impl ContextManager {
     /// policy. The receipt records what was cleared; raw items are the
     /// only thing rewritten, and projection facts stay bound to their calls.
     pub fn apply_microcompaction(&mut self, plan: &MicrocompactionPlan) -> MicrocompactionReceipt {
-        let before = estimate_items_tokens(&self.items);
+        let before = self.estimate_tokens(&self.items);
         let mut applied = Vec::with_capacity(plan.cleared.len());
         for cleared in &plan.cleared {
             let Some(item) = self.items.iter_mut().find(|item| {
@@ -607,7 +628,7 @@ impl ContextManager {
         MicrocompactionReceipt {
             cleared: applied,
             estimated_tokens_before: before,
-            estimated_tokens_after: estimate_items_tokens(&self.items),
+            estimated_tokens_after: self.estimate_tokens(&self.items),
         }
     }
 
@@ -661,6 +682,7 @@ impl ContextManager {
         let window = self.config.context_window_tokens;
         let mut estimated = self.active_context_tokens();
         let mut rewritten = 0usize;
+        let counter = Arc::clone(&self.token_counter);
         for item in self.items.iter_mut().rev() {
             if estimated <= window {
                 break;
@@ -671,13 +693,13 @@ impl ContextManager {
             if !matches!(item, TranscriptItem::ToolOutput { .. }) {
                 break;
             }
-            let before = estimate_item_tokens(item);
+            let before = estimate_item_tokens_with(counter.as_ref(), item);
             if let TranscriptItem::ToolOutput { parts, .. } = item {
                 *parts = vec![OutputPart::Text {
                     text: CONTEXT_WINDOW_TRUNCATED_OUTPUT_MESSAGE.to_owned(),
                 }];
             }
-            let after = estimate_item_tokens(item);
+            let after = estimate_item_tokens_with(counter.as_ref(), item);
             estimated = estimated.saturating_sub(before.saturating_sub(after));
             rewritten += 1;
         }
@@ -747,8 +769,11 @@ impl ContextManager {
             .filter(|item| self.is_user_turn_boundary(item))
             .cloned()
             .collect();
-        let retained =
-            truncate_retained_messages(retained_raw, self.config.retained_message_token_budget);
+        let retained = truncate_retained_messages(
+            self.token_counter.as_ref(),
+            retained_raw,
+            self.config.retained_message_token_budget,
+        );
         let pinned_evidence = canonical_context
             .iter()
             .filter_map(pinned_block_lines)
@@ -820,7 +845,7 @@ impl ContextManager {
         lines.extend(unresolved_effects);
         let mut budget = self.config.pinned_sink_token_budget;
         lines.retain(|line| {
-            let tokens = line.len().div_ceil(estimate::APPROX_BYTES_PER_TOKEN).max(1);
+            let tokens = self.token_counter.count_text(line).max(1);
             if tokens <= budget {
                 budget -= tokens;
                 true
@@ -860,7 +885,7 @@ impl ContextManager {
             });
         }
         let before_items = self.items.len();
-        let before_tokens = estimate_items_tokens(&self.items);
+        let before_tokens = self.estimate_tokens(&self.items);
         let mut installed = Vec::with_capacity(
             plan.retained.len() + plan.canonical_context.len() + plan.recent.len() + 1,
         );
@@ -888,7 +913,7 @@ impl ContextManager {
             items_before: before_items,
             items_after: self.items.len(),
             estimated_tokens_before: before_tokens,
-            estimated_tokens_after: estimate_items_tokens(&self.items),
+            estimated_tokens_after: self.estimate_tokens(&self.items),
             preserved_recent_turns: plan.preserved_recent_turns,
             gate: decision,
         })
@@ -907,6 +932,7 @@ fn matches_marked_text(start: &str, end: &str, text: &str) -> bool {
 /// Keeps the newest messages within `max_tokens`, truncating the straddling
 /// message and dropping older ones (ported newest-first semantics).
 fn truncate_retained_messages(
+    counter: &dyn TokenCounter,
     items: Vec<TranscriptItem>,
     max_tokens: usize,
 ) -> Vec<TranscriptItem> {
@@ -916,7 +942,7 @@ fn truncate_retained_messages(
         if remaining == 0 {
             continue;
         }
-        let tokens = message_text_token_count(&item).max(1);
+        let tokens = message_text_token_count(counter, &item).max(1);
         if tokens <= remaining {
             retained.push(item);
             remaining -= tokens;
