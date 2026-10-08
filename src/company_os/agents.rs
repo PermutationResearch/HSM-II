@@ -160,24 +160,49 @@ async fn authorize_agent_lifecycle_tx(
         super::work_package_governance::SCOPE_POLICY,
     )
     .await?;
-    let authority: Option<(String, String)> = sqlx::query_as(
-        // A model-backed agent (adapter_type set) never carries owner/admin
-        // authority, whatever its role says (review finding AG-3).
-        r#"SELECT role,status FROM company_agents
+    let human = super::tool_call_approvals::active_human_decider_authority_tx(
+        tx,
+        company_id,
+        &actor,
+        &governance,
+    )
+    .await
+    .map_err(|error| db_err("agent lifecycle human authority", error))?;
+    let authorized = if let Some(human) = human {
+        super::agent_oversight::role_is_owner_or_admin(&human.role)
+    } else if super::agent_oversight::legacy_agent_authority_token_tx(
+        tx,
+        company_id,
+        &actor,
+        &governance,
+    )
+    .await
+    .map_err(|error| db_err("agent lifecycle legacy token", error))?
+    {
+        let authority: Option<(String, String)> = sqlx::query_as(
+            // A model-backed agent (adapter_type set) never carries owner/admin
+            // authority, whatever its role says (review finding AG-3).
+            r#"SELECT role,status FROM company_agents
            WHERE company_id=$1 AND name=$2 AND adapter_type IS NULL
            FOR UPDATE"#,
-    )
-    .bind(company_id)
-    .bind(&actor)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| db_err("agent lifecycle authority", error))?;
-    if !authority.is_some_and(|(role, status)| {
-        status == "active" && matches!(role.to_ascii_lowercase().as_str(), "owner" | "admin")
-    }) {
+        )
+        .bind(company_id)
+        .bind(&actor)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|error| db_err("agent lifecycle authority", error))?;
+        authority.is_some_and(|(role, status)| {
+            status == "active" && matches!(role.to_ascii_lowercase().as_str(), "owner" | "admin")
+        })
+    } else {
+        false
+    };
+    if !authorized {
         return Err((
             StatusCode::FORBIDDEN,
-            Json(json!({"error":"active owner or admin authority required"})),
+            Json(json!({"error":"active owner or admin authority required",
+                "code":"approval_owner_or_admin_required",
+                "reason_code":"approval_owner_or_admin_required"})),
         ));
     }
     // Lock the complete workforce identity set in one stable order. This makes
@@ -250,7 +275,12 @@ async fn list_agents(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
+    // Runtime configuration makes this roster an operator read: preserve the
+    // existing company-agent lane and admit only live owner/admin human devices.
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db_err("agent roster read transaction", error))?;
+    super::http_ops::require_company_crm_read_principal_tx(&mut tx, company_id, &headers).await?;
     let limit = q.limit.clamp(1, 500);
     let offset = q.offset.max(0);
     let rows = sqlx::query_as::<_, CompanyAgentRow>(
@@ -264,7 +294,7 @@ async fn list_agents(
     .bind(company_id)
     .bind(limit)
     .bind(offset)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -272,6 +302,9 @@ async fn list_agents(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("agent roster read commit", error))?;
     let agents: Vec<AgentListItem> = rows
         .into_iter()
         .map(|agent| AgentListItem {
@@ -844,6 +877,7 @@ async fn create_agent(
         &mut tx,
         company_id,
         &actor,
+        &governance,
         super::agent_oversight::AgentStanding {
             role: "",
             status,
@@ -1255,8 +1289,21 @@ async fn patch_agent(
         .begin()
         .await
         .map_err(|error| db_err("patch company agent", error))?;
-    let (actor, governance) =
-        authorize_agent_lifecycle_tx(&mut tx, &headers, &admission, company_id).await?;
+    let (actor, governance) = match authorize_agent_lifecycle_tx(
+        &mut tx, &headers, &admission, company_id,
+    )
+    .await
+    {
+        Ok(authority) => authority,
+        Err(error) => {
+            if let Err(rollback) = tx.rollback().await {
+                tracing::warn!(%company_id, %agent_id, %rollback, "agent patch authority refusal rollback failed");
+            }
+            record_agent_authority_refusal(pool, company_id, agent_id, &admission.actor, &error)
+                .await;
+            return Err(error);
+        }
+    };
 
     let current: Option<CompanyAgentRow> = sqlx::query_as::<_, CompanyAgentRow>(
         r#"SELECT id, company_id, name, role, title, capabilities, reports_to, adapter_type,
@@ -1484,6 +1531,7 @@ async fn patch_agent(
         &mut tx,
         company_id,
         &actor,
+        &governance,
         super::agent_oversight::AgentStanding {
             role: &current.role,
             status: &current.status,
@@ -1687,8 +1735,21 @@ pub(super) async fn flag_agent_malfunction(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| db_err("flag agent malfunction", error))?;
-    let (actor, governance) =
-        authorize_agent_lifecycle_tx(&mut tx, &headers, &admission, company_id).await?;
+    let (actor, governance) = match authorize_agent_lifecycle_tx(
+        &mut tx, &headers, &admission, company_id,
+    )
+    .await
+    {
+        Ok(authority) => authority,
+        Err(error) => {
+            if let Err(rollback) = tx.rollback().await {
+                tracing::warn!(%company_id, %agent_id, %rollback, "malfunction authority refusal rollback failed");
+            }
+            record_agent_authority_refusal(pool, company_id, agent_id, &admission.actor, &error)
+                .await;
+            return Err(error);
+        }
+    };
     let mut response = super::agent_oversight::flag_malfunction_tx(
         &mut tx,
         company_id,
@@ -1733,11 +1794,29 @@ pub(super) async fn lift_agent_malfunction(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| db_err("lift agent malfunction", error))?;
-    let (actor, governance) =
-        authorize_agent_lifecycle_tx(&mut tx, &headers, &admission, company_id).await?;
-    let owner = super::agent_oversight::is_active_human_owner_tx(&mut tx, company_id, &actor)
-        .await
-        .map_err(|error| db_err("lift agent malfunction", error))?;
+    let (actor, governance) = match authorize_agent_lifecycle_tx(
+        &mut tx, &headers, &admission, company_id,
+    )
+    .await
+    {
+        Ok(authority) => authority,
+        Err(error) => {
+            if let Err(rollback) = tx.rollback().await {
+                tracing::warn!(%company_id, %agent_id, %rollback, "malfunction authority refusal rollback failed");
+            }
+            record_agent_authority_refusal(pool, company_id, agent_id, &admission.actor, &error)
+                .await;
+            return Err(error);
+        }
+    };
+    let owner = super::agent_oversight::active_human_owner_authority_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        &governance,
+    )
+    .await
+    .map_err(|error| db_err("lift agent malfunction human authority", error))?;
     if !owner {
         if let Err(error) = tx.rollback().await {
             tracing::warn!(%company_id, %agent_id, %error, "malfunction lift refusal rollback failed");
@@ -1768,6 +1847,30 @@ pub(super) async fn lift_agent_malfunction(
         .await
         .map_err(|error| db_err("lift agent malfunction", error))?;
     Ok(Json(response))
+}
+
+async fn record_agent_authority_refusal(
+    pool: &PgPool,
+    company_id: Uuid,
+    agent_id: Uuid,
+    actor: &str,
+    error: &(StatusCode, Json<Value>),
+) {
+    if error.0.is_client_error() {
+        let (_, Json(body)) = error;
+        let reason = body["reason_code"]
+            .as_str()
+            .unwrap_or("agent_lifecycle_authority_refused");
+        record_agent_update_refusal(
+            pool,
+            company_id,
+            agent_id,
+            actor,
+            &json!({"admission_actor":actor}),
+            reason,
+        )
+        .await;
+    }
 }
 
 async fn record_agent_update_refusal(

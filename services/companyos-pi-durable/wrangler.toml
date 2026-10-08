@@ -20,6 +20,8 @@ new_sqlite_classes = ["PiAgent"]
 binding = "LOADER"
 
 [vars]
+# Historical operator agents are opt-in; new company bots use /wake.
+ALLOW_LEGACY_OPERATOR_AGENTS = "false"
 AGENT_NAME = "Pi"
 MODEL_PROVIDER = "anthropic"
 MODEL_ID = "claude-opus-5-5"

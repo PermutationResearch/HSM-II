@@ -11,6 +11,7 @@
 //! operation happens inside a synchronous helper that takes the loaded rows
 //! and returns plain data; no kernel value is held across an `.await`.
 
+mod approvals;
 mod grants;
 
 use std::collections::BTreeMap;
@@ -73,6 +74,7 @@ pub(super) fn router() -> Router<ConsoleState> {
         .route(&format!("{base}/heads/:name/rollback"), post(rollback_head))
         .route(&format!("{base}/heads/:name/retire"), post(retire_head))
         .route(&format!("{base}/calls"), post(call_world))
+        .route(&format!("{base}/approvals"), get(approvals::list))
         .route(
             &format!("{base}/grants"),
             get(grants::list_grants).post(grants::issue_grant),
@@ -162,6 +164,7 @@ impl PrincipalKind {
 }
 
 struct WorldPrincipal {
+    token_id: Uuid,
     actor: String,
     kind: PrincipalKind,
     principal_id: Option<Uuid>,
@@ -228,6 +231,7 @@ async fn principal_tx(
         }
     };
     Ok(WorldPrincipal {
+        token_id,
         actor,
         kind,
         principal_id: row
@@ -568,6 +572,7 @@ async fn get_world(
     Ok(Json(json!({
         "company_id": company_id,
         "definitions": definitions,
+        "snapshot": grants::snapshot(&heads),
         "pending_review": counts.get::<i64, _>("pending"),
         "retired": counts.get::<i64, _>("retired"),
         "state": {
@@ -1568,6 +1573,7 @@ async fn call_world(
                 company_id,
                 &principal,
                 &name,
+                body.expression.as_deref(),
                 &heads,
                 &body.args,
                 &history,
@@ -1615,7 +1621,7 @@ async fn call_world(
                     };
                     sqlx::query("UPDATE company_approval_requests SET request_payload=request_payload || $3 WHERE company_id=$1 AND id=$2 AND status='pending'")
                         .bind(company_id).bind(approval_request_id)
-                        .bind(json!({"world_call":{"name":name,"version_id":version_id,"args":body.args,"write_history":history}}))
+                        .bind(json!({"world_call":{"name":name,"version_id":version_id,"expression":body.expression,"args":body.args,"write_history":history}}))
                         .execute(&mut *tx).await.map_err(db)?;
                     // Commit the inbox request but never the unapproved world writes.
                     tx.commit().await.map_err(db)?;

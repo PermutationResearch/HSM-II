@@ -1,3 +1,4 @@
+import { runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { fauxAssistantMessage, fauxToolCall, type JsonObject, type TranscriptContext } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -83,7 +84,7 @@ describe("Company OS tool governance", () => {
     const { result } = await turnCalling(name, stub, "company_os_call_tool", CALL_ARGS);
     expect(fake.requests.map((request) => request.path.endsWith("/authorize"))).toEqual([true]);
     expect(fake.settled).toEqual([]);
-    expect(result).toMatch(/requires a human approval .*approval_request_id [0-9a-f-]{36}.*Nothing was done/);
+    expect(result).toMatch(/requires a human approval .*approval_request_id [0-9a-f-]{36}.*That call did not execute; earlier completed calls retain their receipts/);
   });
 
   it("does not run a denied action", async () => {
@@ -92,7 +93,7 @@ describe("Company OS tool governance", () => {
     fake.mcpDecision = "deny";
     const { result } = await turnCalling(name, stub, "company_os_discover_tools", { query: "payroll" });
     expect(fake.requests).toHaveLength(1);
-    expect(result).toBe("Company OS refused company_os_discover_tools: outside the signed tool ceiling. Nothing was done.");
+    expect(result).toBe("Company OS refused company_os_discover_tools: outside the signed tool ceiling. That call did not execute; earlier completed calls retain their receipts.");
   });
 
   it("settles a failed route call as an error", async () => {
@@ -113,6 +114,22 @@ describe("Company OS tool governance", () => {
     expect(JSON.stringify((await call(stub, "status", name)))).not.toContain(GRANT.payload);
   });
 
+  it("retains each authorized action's grant across renewal without exposing it in action history", async () => {
+    const {name,stub}=agentStub(); await call(stub,"bindRun",name,GRANT);
+    await runInDurableObject(stub,async instance => {
+      const plane=instance.companyOs;
+      const allowed=await plane.authorize({kind:"mcp",tool_name:"company_os_discover_tools",targets:[`company:${COMPANY_ID}`],command:"discover",risk_score:0});
+      expect(allowed.decision).toBe("allow"); if(allowed.decision!=="allow") throw new Error("expected authorized action");
+      plane.bind({...GRANT,payload:"renewed-private-grant"});
+      expect((await plane.boundRequest(allowed,"company_os_discover_tools","GET",`/api/company/companies/${COMPANY_ID}/tools/discover`)).status).toBe(200);
+      await plane.settle(allowed,"success",{done:true});
+      expect(JSON.stringify(plane.actions())).not.toContain(GRANT.payload);
+      expect(JSON.stringify(plane.actions())).not.toContain("renewed-private-grant");
+    });
+    const bound=fake.requests.find(r=>r.path.endsWith("tools/discover"))!;
+    expect(bound.headers["x-hsm-run-capability-grant"]).toBe(GRANT.payload);
+    expect(fake.settled).toHaveLength(1);
+  });
   it("validates run bindings and refuses to move an agent to another company", async () => {
     const { name, stub } = agentStub();
     expect(release(await stub.bindRun(name, { ...GRANT, signature: "short" }))).toMatchObject({ ok: false, status: 400 });

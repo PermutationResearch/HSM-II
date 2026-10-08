@@ -3,10 +3,12 @@
 Pi Durable remains the runtime. OptChat supplies recoverable history and the
 context shown to the model; Company OS supplies authority. Zeron is the desktop
 surface. Closing a desktop window should not erase durable history, and granting
-world-write permission does not change the memory algorithm. The inspected
-Zeron desktop source does not establish a working Pi Durable/OptChat lane;
-these persistence guarantees describe the Pi Durable service, pending desktop
-integration verification.
+world-write permission does not change the memory algorithm. The integration routes a Zeron bot chat through a one-agent Company OS room;
+teams use the same task-run lane for each member. Agents configured for the
+Pi Durable external adapter reach the Worker through the backend. Native
+engine/UI compilation and all 24 scoped public PostgreSQL HTTP integration tests
+passed. Live desktop-to-Worker verification remains pending. No deployment or
+live provider cache measurements are claimed.
 
 Two different kinds of preservation matter. SQLite preserves the original
 messages, summary nodes, and chosen view across restarts. A model provider's
@@ -35,11 +37,15 @@ conversation before submitting new input. Its context hook reuses that saved
 view throughout the turn. These are durable memory and within-turn prefix
 stability mechanisms.
 
-The Worker maps `/agents/{name}` through `PI_AGENT.idFromName(name)`. A desktop
-reconnect must reuse that deployment, namespace and stable agent name to recover
-the same storage. Changing the name selects another object. Zeron therefore
-needs a durable company/agent-to-object mapping rather than a new identity for
-each window or run; that desktop wiring remains unverified.
+The company bot lane maps each bot through
+`PI_AGENT.idFromName("bot:<company UUID>:<agent UUID>")`. Reconnects and task
+runs reuse the same deployment, namespace and immutable bot IDs. Renaming a
+bot or adding it to a team leaves its durable memory in the same object.
+Different bots retain separate memories; a shared room provides task context,
+not a shared SQLite history. The old name-addressed operator lane is disabled
+by default and uses a separate address space. Existing name-addressed histories
+remain in their original objects; the new bot mapping does not automatically
+import them into bot objects.
 
 The terminal sketch stores messages and nodes in SQLite and freezes each run's
 node list in `turns.parts`. Resuming that run can render the same selected

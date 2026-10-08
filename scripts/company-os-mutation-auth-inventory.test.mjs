@@ -557,3 +557,35 @@ test('outbox worker refresh cannot rotate credentials without authority locks', 
     assertGateRejects(fixture, 'specialized outbox issuer lacks verified enrollment authority')
   })
 })
+
+test('human write authority cannot delegate to the standing-grant expiry policy', () => {
+  const fixture = mkdtempSync(join(tmpdir(), 'hsm-human-authority-gate-'))
+  try {
+    for (const path of FIXTURE_PATHS) {
+      const target = join(fixture, path)
+      mkdirSync(dirname(target), { recursive: true })
+      cpSync(join(root, path), target, { recursive: true })
+    }
+    const baseline = JSON.parse(runInventory(fixture).stdout).classification_errors
+    const authorityError = (error) => /human-membership-approval|live, share-locked human membership/.test(error)
+    assert.ok(!baseline.some(authorityError), 'live human authority must be proven before the mutation')
+    const path = join(fixture, 'src/company_os/tool_call_approvals/authority.rs')
+    const original = readFileSync(path, 'utf8')
+    const weakened = original.replace(
+      'human_decider_authority_tx(tx, company_id, actor, governance, true).await',
+      'human_decider_authority_tx(tx, company_id, actor, governance, false).await',
+    )
+    assert.notEqual(weakened, original, 'expiry-policy mutation must apply')
+    writeFileSync(path, weakened)
+    const result = runInventory(fixture)
+    assert.equal(result.status, 1, 'inventory must reject the expired-token write policy')
+    const errors = JSON.parse(result.stdout).classification_errors
+    assert.ok(errors.some(authorityError), 'the human write authority proof must reject false')
+    assert.deepEqual(errors.filter((error) => !authorityError(error) && baseline.includes(error)), baseline)
+    writeFileSync(path, original)
+    assert.deepEqual(JSON.parse(runInventory(fixture).stdout).classification_errors, baseline,
+      'restoring the true wrapper must restore the exact baseline')
+  } finally {
+    rmSync(fixture, { recursive: true, force: true })
+  }
+})

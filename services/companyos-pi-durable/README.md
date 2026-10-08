@@ -366,3 +366,87 @@ These are not advertised above:
 - [OptChat spec (gist)](https://gist.github.com/VictorTaelin/91837951a5ce5b38f341ec1ba1df6449)
 - [Pi Durable](https://github.com/earendil-works/pi/tree/main/packages/durable)
 - [rea](https://github.com/morluto/rea)
+
+### Company bot lane (Zeron and teams)
+
+Configure each Company OS agent's human-issued principal token in the Worker
+secret `COMPANY_OS_AGENT_TOKENS`: a JSON object whose keys are
+`<company UUID>:<company agent UUID>` and values are principal tokens. Set it
+with `wrangler secret put COMPANY_OS_AGENT_TOKENS`; never put tokens in adapter
+prompts, repository files, browser storage or logs. The backend vault stores
+the operator bearer used to call this Worker. The shared legacy principal token
+is not a fallback for this lane.
+
+The Company OS external adapter posts authenticated `POST /wake` with schema
+`hsm.company_os.external_adapter.wake.v1`, company_id, company_agent_id, run_id,
+task_id, prompt and `instructions_bundle.run_binding` containing the server's
+company_id, run_id, payload and signature. The Worker checks the principal
+online and asks Company OS to validate the live signed run's exact identities
+before admitting any model work. Revoked credentials and mismatched tasks,
+agents or grants refuse admission. These checks also apply to retries, status
+reads and alarm recovery. Result polling uses the server's result-only identity check: it retains token and signed run identity validation while allowing a previously produced result after execution is cancelled or suspended. It does not open or resume a model scheduler. New wakes and alarm recovery always use execution admission and match the Worker's current model.
+
+Each bot maps to `PI_AGENT.idFromName("bot:<company UUID>:<agent UUID>")`.
+Display names, team memberships and run IDs do not change that address. Its
+SQLite retains Pi Durable checkpoints, OptChat messages/summaries/view and
+idempotent run results across eviction. Bindings and inbox admission are atomic
+and serialized; a second run cannot replace an active run's grant. Retry the
+same run with the same task and prompt to retrieve its result without another
+model turn. A verified same-run renewal updates its private stored grant and,
+when that run still owns execution, the active tool grant. Completed older runs
+remain pollable while a newer run executes, provided Company OS still admits
+that older run's signed identity. Polling or retrying the older run never replaces
+the newer run's active grant. Each authorized action captures its original grant
+privately, so renewal cannot mix grant identities between authorization, the
+effect and receipt settlement. These private snapshots are excluded from action
+history and never enter OptChat or model input.
+
+Wake returns `{status, requestId}` with the run UUID as requestId, optionally
+`answer` when answered. It waits at most one second for a turn; subsequent
+progress is durable. The backend polls authenticated
+`GET /bots/<company UUID>/<agent UUID>/run-status/<run UUID>` and projects the
+answered or unanswered result into the Company OS external-adapter ledger.
+An active competing run returns HTTP 409 and must be retried after completion.
+The backend must retain the operator credential and perform reconciliation;
+the Worker does not send unauthenticated callbacks.
+
+The historical `/agents/<name>` operator surface is disabled by default.
+`ALLOW_LEGACY_OPERATOR_AGENTS="true"` explicitly enables it, with its existing
+operator-owned identity and shared principal configuration. Its namespace is
+separate from UUID-addressed bots. Native Zeron routes must use the Company OS
+backend, never expose the operator or principal credentials to the desktop.
+
+Durable memory is not the provider's transient prompt cache. Restarts recover
+the bot's stored view; prefix reuse still depends on stable model, tools,
+instructions, prompt prefix and provider retention. This lane does not claim
+the gist's full cache batching/marking algorithm or measured live cache hits.
+
+### Human approval pauses and continuation
+
+A bot run with a pending exact approval returns `waiting_for_approval`, its
+original run UUID as `requestId`, and at most 16 UUIDs in
+`approval_request_ids`. An assistant's “waiting for approval” reply does not
+complete the Company OS task. Pi retains the exact original tool request in
+bounded private SQLite context; these arguments and signed credentials never
+appear in the status response. Existing grants stay in their separate private
+binding/action stores.
+
+The backend verifies those approvals against the actual company, agent, run
+and task, and applies a bounded pause deadline. It does not poll models or renew
+execution grants while a human decision is pending. After verified approval it
+reissues authority and sends the same wake/run/task/prompt with
+`approval_continuation: true`. That marker is honored only for an existing
+waiting run. Pi revalidates live execution authority, joins the original waiting
+generation, and retries the privately stored exact calls through the normal
+Company OS broker. The marker itself grants no permission. Reads can continue;
+further writes in the waiting generation are held. Rejection or expiration
+settles as a refusal rather than a successful task.
+
+Successful effect results and receipts feed a deterministic continuation in
+the same Pi conversation and task run. The original call is not repeated by
+that model turn. Retries of completed continuations return their durable result.
+If the Worker loses an effect response or crashes during an approved call, its
+persisted execution marker prevents an automatic retry. The result says the
+effect outcome is unknown and requires review of Company OS receipts; it never
+claims that nothing happened. Durable successful results can recover the
+continuation after eviction without executing the effect again.

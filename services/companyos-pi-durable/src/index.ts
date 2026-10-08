@@ -1,7 +1,10 @@
 // HTTP surface for operators and clients. Every request needs the operator
 // bearer token; without OPERATOR_TOKEN configured the Worker refuses all
-// requests. Each agent name maps to exactly one Durable Object.
+// requests. Company bots use stable company/agent UUID addresses; the historical
+// name-based operator namespace requires explicit opt-in.
 import { AGENT_NAME, PiAgent } from "./agent.ts";
+import { botIdentity, botKey, parseWake } from "./bot-identity.ts";
+import { GovernanceError } from "./company-os.ts";
 import type { Result } from "./agent.ts";
 
 export { PiAgent };
@@ -47,6 +50,22 @@ const badInteger = (): Response => json({ error: "expected an integer" }, 400);
 
 async function route(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
+  if (request.method === "POST" && url.pathname === "/wake") {
+    try {
+      const wake = parseWake(await body(request));
+      const stub = env.PI_AGENT.get(env.PI_AGENT.idFromName(botKey(wake)));
+      return reply(await stub.wake(wake));
+    } catch (error) { return json({ error: error instanceof GovernanceError ? error.message : "invalid wake" }, error instanceof GovernanceError ? error.status : 400); }
+  }
+  const bot = /^\/bots\/([^/]+)\/([^/]+)\/run-status\/([^/]+)$/.exec(url.pathname);
+  if (bot && request.method === "GET") {
+    try {
+      const identity = botIdentity(bot[1], bot[2]);
+      const stub = env.PI_AGENT.get(env.PI_AGENT.idFromName(botKey(identity)));
+      return reply(await stub.runStatus(identity, bot[3]!));
+    } catch (error) { return json({ error: error instanceof GovernanceError ? error.message : "invalid bot identity" }, error instanceof GovernanceError ? error.status : 400); }
+  }
+  if (env.ALLOW_LEGACY_OPERATOR_AGENTS !== "true") return json({ error: "legacy operator agents are disabled" }, 403);
   const match = /^\/agents\/([^/]+)(\/.*)?$/.exec(url.pathname);
   if (!match) return json({ error: "not found" }, 404);
   const agent = decodeURIComponent(match[1]!);

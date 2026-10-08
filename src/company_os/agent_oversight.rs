@@ -337,6 +337,43 @@ pub(crate) async fn is_active_human_owner_tx(
     .await
 }
 
+/// A human credential must never fall back to a same-named legacy agent row.
+/// Callers already revalidated admission under the company authority lock.
+pub(crate) async fn legacy_agent_authority_token_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    governance: &Value,
+) -> Result<bool, sqlx::Error> {
+    let Some(value) = governance.get("principal_token_id") else {
+        return Ok(true);
+    };
+    let Some(token_id) = value.as_str().and_then(|value| Uuid::parse_str(value).ok()) else {
+        return Ok(false);
+    };
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM company_principal_tokens WHERE company_id=$1 AND id=$2 AND principal=$3 AND principal_kind='company_agent' AND status='active' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>clock_timestamp()))")
+        .bind(company_id).bind(token_id).bind(actor).fetch_one(&mut **tx).await
+}
+
+pub(crate) async fn active_human_owner_authority_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    governance: &Value,
+) -> Result<bool, sqlx::Error> {
+    if let Some(human) = super::tool_call_approvals::active_human_decider_authority_tx(
+        tx, company_id, actor, governance,
+    )
+    .await?
+    {
+        return Ok(is_owner(&human.role));
+    }
+    if !legacy_agent_authority_token_tx(tx, company_id, actor, governance).await? {
+        return Ok(false);
+    }
+    is_active_human_owner_tx(tx, company_id, actor).await
+}
+
 /// 403 for a member-reserved action taken without owner authority.
 /// Refusal for an owner/admin-reserved decision taken by another role.
 pub(crate) fn owner_or_admin_required(action: &str) -> (StatusCode, Json<Value>) {
@@ -505,6 +542,7 @@ pub(crate) async fn reserved_agent_change_refusal_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     actor: &str,
+    governance: &Value,
     current: AgentStanding<'_>,
     next: AgentStanding<'_>,
 ) -> Result<Option<ReservedAgentAction>, sqlx::Error> {
@@ -512,7 +550,7 @@ pub(crate) async fn reserved_agent_change_refusal_tx(
     let Some(first) = actions.first().copied() else {
         return Ok(None);
     };
-    if is_active_human_owner_tx(tx, company_id, actor).await? {
+    if active_human_owner_authority_tx(tx, company_id, actor, governance).await? {
         return Ok(None);
     }
     let company_has_owner = company_has_active_human_owner_tx(tx, company_id).await?;
