@@ -430,6 +430,8 @@ pub struct SqlAnalysis {
 }
 
 #[cfg(test)]
+// The module is deprecated for outside callers; its own tests exercise it on purpose.
+#[allow(deprecated)]
 mod tests {
     use super::*;
 

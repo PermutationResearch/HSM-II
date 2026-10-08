@@ -4325,7 +4325,7 @@ deny:
             refusals("principal_token_issue_refused").await,
             vec![super::super::agent_oversight::REASON_OWNER_REQUIRED]
         );
-        token_for("worker", auth(&ops), "ops")
+        let _ = token_for("worker", auth(&ops), "ops")
             .await
             .expect("an admin still issues ordinary principal tokens");
 
@@ -4354,7 +4354,7 @@ deny:
             refusals("delegation_grant_refused").await,
             vec![super::super::agent_oversight::REASON_OWNER_REQUIRED]
         );
-        grant(auth(&owner), "founder")
+        let _ = grant(auth(&owner), "founder")
             .await
             .expect("the owner grants root authority");
     }

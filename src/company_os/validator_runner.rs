@@ -140,6 +140,8 @@ impl ValidatorInvocation {
         Ok(())
     }
 
+    // No caller or test computes an invocation digest yet.
+    #[allow(dead_code)]
     pub fn digest(&self) -> Result<String, ValidatorRunnerError> {
         self.validate()?;
         let canonical = serde_json::json!({
@@ -173,6 +175,8 @@ pub fn canonical_environment_keys(environment: &BTreeMap<String, String>) -> Str
 /// transaction. The event is intentionally separate from reusable proof
 /// publication: proof reuse remains owned by `validation_broker`, while this
 /// receipt records the process-level evidence and its exact invocation.
+/// No ToolRegistry operation records receipts yet, so nothing calls this.
+#[allow(dead_code)]
 pub async fn record_validator_receipt_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
