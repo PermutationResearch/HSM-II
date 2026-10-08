@@ -81,15 +81,15 @@ test("first-run onboarding exposes stable golden-path browser anchors", () => {
     /forceWorkerDispatch:\s*effectiveForceWorkerDispatch/,
     "dispatchSkillToWorker must pass effective forced dispatch into the canonical turn plan",
   );
-  assert.match(
+  assert.doesNotMatch(
     agentServer,
-    /const evidenceMissing =[\s\S]*params\.turnPlan\.lane !== ["']chat["']/,
-    "canonical worker runs without tool evidence must fall back to direct execute-worker even if canonical /run reports ok",
+    /handleCanonicalHarness|canonicalHandling/,
+    "no inferred harness completion may settle a worker turn ahead of direct execute-worker",
   );
   assert.match(
     agentServer,
-    /turnPlan:\s*withFallback\(params\.turnPlan, ["']canonical_run_incomplete["']\)/,
-    "no-evidence canonical worker fallback must preserve an explicit fallback reason",
+    /errorCode === ["']executor_unavailable["'][\s\S]{0,400}const directStart = await startDirectWorkerExecution\(/,
+    "once the runtime is reachable, worker turns always start through direct execute-worker",
   );
   assert.match(
     read("web/company-console/app/lib/agent-chat-stream-server.ts"),

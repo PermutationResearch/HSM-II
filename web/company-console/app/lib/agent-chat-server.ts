@@ -37,7 +37,7 @@ import { patchRunTurnPlan, runCanonicalWorker } from "@/app/lib/canonical-worker
 import { buildOperatorTurnPlan } from "@/app/lib/build-turn-plan";
 import { resolveConsoleWorkerBackend } from "@/app/lib/agent-chat-integrations";
 import type { HostModelBinding } from "@/app/lib/host-model-binding";
-import { attachRunId, turnPlanToLegacyRoute, turnPlanWorkerLane, withFallback, type TurnPlanV1 } from "@/app/lib/turn-plan";
+import { attachRunId, turnPlanToLegacyRoute, turnPlanWorkerLane, type TurnPlanV1 } from "@/app/lib/turn-plan";
 import {
   gradeArtifactOutput,
   renderWorkModeWorkerContract,
@@ -2105,9 +2105,6 @@ export async function createAgentRun(
   }
 }
 
-/** Max chars stored on `agent_runs.summary` (TEXT column — avoid arbitrary 1k cuts). */
-export const AGENT_RUN_SUMMARY_MAX_CHARS = 12_000;
-
 /** PATCH agent-run with final status + summary. */
 export async function finalizeAgentRun(
   companyId: string,
@@ -3699,170 +3696,6 @@ async function prepareWorkerPrompt(params: {
   };
 }
 
-type CanonicalWorkerExecution = Awaited<ReturnType<typeof runCanonicalWorker>>;
-
-type CanonicalHarnessHandling = {
-  turnPlan: TurnPlanV1;
-  result: WorkerDispatchResult | null;
-};
-
-async function rejectCanonicalHarnessEvidence(params: {
-  companyId: string;
-  runId: string;
-  turnPlan: TurnPlanV1;
-  sawEvidence: boolean;
-}): Promise<WorkerDispatchResult> {
-  const summary = "Canonical harness finished without tool evidence.";
-  await fetch(
-    `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.runId)}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        status: "error",
-        expected_status: "running",
-        summary,
-        finished_at: true,
-        meta: {
-          turn_plan: params.turnPlan,
-          execution_mode: "worker",
-          execution_verified: false,
-          needs_human: true,
-        },
-      }),
-    },
-  ).catch((error) => logBestEffortFailure("canonical harness evidence rejection", error));
-  return {
-    ok: false,
-    error: summary,
-    httpStatus: 409,
-    runId: params.runId,
-    executionMode: "worker",
-    workerEvidence: params.sawEvidence,
-    executionVerified: false,
-  };
-}
-
-async function finalizeCanonicalHarnessSuccess(params: {
-  companyId: string;
-  activeTaskId: string;
-  runId: string;
-  persona: string;
-  skillSlug: string;
-  externalSystem: string;
-  persistAgentNote: boolean;
-  turnPlan: TurnPlanV1;
-  summary: string;
-  sawEvidence: boolean;
-  sawHighValue: boolean;
-  toolEventCount: number;
-}): Promise<WorkerDispatchResult> {
-  const grade = await buildArtifactGradeMeta({
-    companyId: params.companyId,
-    runId: params.runId,
-    turnPlan: params.turnPlan,
-    summary: params.summary,
-    status: "success",
-    sawHighValueToolEvidence: params.sawHighValue,
-    evidenceItemCount: params.toolEventCount,
-    runMeta: null,
-  });
-  await fetch(
-    `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.runId)}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        status: "success",
-        summary: params.summary.slice(0, AGENT_RUN_SUMMARY_MAX_CHARS),
-        finished_at: true,
-        meta: {
-          turn_plan: params.turnPlan,
-          skill: params.skillSlug,
-          execution_mode: "worker",
-          execution_verified: params.sawEvidence && params.sawHighValue,
-          canonical_run: true,
-          artifact_grade: grade.artifact_grade,
-          promotion_gate: grade.promotion_gate,
-        },
-      }),
-    },
-  ).catch((error) => logBestEffortFailure("canonical harness finalize", error));
-  const isDispatch = params.externalSystem === "worker-dispatch-chat"
-    || params.externalSystem === "worker-dispatch";
-  if (params.persistAgentNote && isDispatch) {
-    const mirrorText = sanitizeWorkerMirrorText(params.summary);
-    if (mirrorText) {
-      await postTaskActionNote(
-        params.activeTaskId,
-        mirrorText,
-        params.persona,
-        "canonical harness mirror note",
-      );
-    }
-  }
-  return {
-    ok: true,
-    runId: params.runId,
-    status: "success",
-    executionMode: "worker",
-    workerEvidence: params.sawEvidence,
-    executionVerified: params.sawEvidence && params.sawHighValue,
-    summary: params.summary,
-    finalized: true,
-  };
-}
-
-async function handleCanonicalHarness(params: {
-  canonical: CanonicalWorkerExecution;
-  companyId: string;
-  activeTaskId: string;
-  runId: string;
-  persona: string;
-  skillSlug: string;
-  externalSystem: string;
-  persistAgentNote: boolean;
-  requireWorkerEvidence: boolean;
-  turnPlan: TurnPlanV1;
-}): Promise<CanonicalHarnessHandling> {
-  const harness = params.canonical.harnessCompleted ? params.canonical.harness : null;
-  if (!harness) return { turnPlan: params.turnPlan, result: null };
-  const sawEvidence = harness.toolEventCount > 0;
-  const sawHighValue = harness.highValueToolSeen || sawEvidence;
-  const summary = harness.summary?.trim() || "Harness run completed.";
-  const evidenceMissing = params.requireWorkerEvidence && (!sawEvidence || !sawHighValue);
-  if (evidenceMissing && params.turnPlan.lane !== "chat") {
-    return { turnPlan: withFallback(params.turnPlan, "canonical_run_incomplete"), result: null };
-  }
-  if (evidenceMissing) {
-    return {
-      turnPlan: params.turnPlan,
-      result: await rejectCanonicalHarnessEvidence({
-        companyId: params.companyId,
-        runId: params.runId,
-        turnPlan: params.turnPlan,
-        sawEvidence,
-      }),
-    };
-  }
-  if (!harness.ok) return { turnPlan: params.turnPlan, result: null };
-  const result = await finalizeCanonicalHarnessSuccess({
-    companyId: params.companyId,
-    activeTaskId: params.activeTaskId,
-    runId: params.runId,
-    persona: params.persona,
-    skillSlug: params.skillSlug,
-    externalSystem: params.externalSystem,
-    persistAgentNote: params.persistAgentNote,
-    turnPlan: params.turnPlan,
-    summary,
-    sawEvidence,
-    sawHighValue,
-    toolEventCount: harness.toolEventCount,
-  });
-  return { turnPlan: params.turnPlan, result };
-}
-
 type ExecutionProfileDispatch = Awaited<ReturnType<typeof resolveProfileDispatchFromRequest>>;
 
 type DirectWorkerStart =
@@ -4680,21 +4513,6 @@ export async function dispatchSkillToWorker(params: WorkerDispatchParams): Promi
       executionMode: "pending",
     };
   }
-
-  const canonicalHandling = await handleCanonicalHarness({
-    canonical,
-    companyId,
-    activeTaskId,
-    runId,
-    persona,
-    skillSlug,
-    externalSystem,
-    persistAgentNote,
-    requireWorkerEvidence,
-    turnPlan,
-  });
-  turnPlan = canonicalHandling.turnPlan;
-  if (canonicalHandling.result) return canonicalHandling.result;
 
   const directStart = await startDirectWorkerExecution({
     companyId,

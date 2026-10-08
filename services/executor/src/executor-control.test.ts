@@ -123,7 +123,6 @@ test('localhost harnesses reject ambient sandbox authority and callers attach co
     assert.match(server, /harness control unauthorized/);
   }
   for (const relative of [
-    '../../../web/company-console/app/lib/agent-chat-company-harness.ts',
     '../../../web/company-console/app/lib/agent-chat-ax-gate.ts',
     '../../../web/company-console/app/lib/agent-chat-continual-stack.ts',
   ]) {

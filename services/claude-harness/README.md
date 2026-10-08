@@ -1,13 +1,21 @@
-# Company execution harness (`services/claude-harness`)
+# Claude Code + Ax harness (`services/claude-harness`)
 
-> Runtime-consolidation boundary: this service is standalone protocol/eval
-> tooling. It is not registered as a supported Company execution backend and
-> its `CompletionEvent` terminal must not settle a Company task. Canonical
-> Company work enters Rust `execute-worker` directly.
+> Runtime-consolidation boundary: this service is optional standalone
+> protocol/eval tooling, started only with `HSM_CLAUDE_HARNESS=1`. It is not a
+> Company execution backend and its `CompletionEvent` terminal must not settle a
+> Company task. Company work enters Rust `execute-worker` directly; a governed
+> Claude Code task runs through the `vendor_cli` lane
+> ([`services/vendor-cli-shim`](../vendor-cli-shim/README.md)).
 
-**Default:** model-agnostic **`HSM_HARNESS_DRIVER=company`** → `execute-worker` + Ollama/OpenRouter/any gateway model.
+| Endpoint | What it runs |
+|---|---|
+| `POST /run` | Claude Code CLI (`claude -p --output-format stream-json`). `driver` may be omitted, `claude`, or `claude_cli`. |
+| `POST /run-ax`, `POST /optimize-ax` | Ax typed turns and AxGEPA optimization (see below). Called by the Console Ax gate. |
+| `POST /v1/chat/completions` | OpenAI-compatible single turn, bound to the attended Claude host. |
 
-**Optional:** `HSM_HARNESS_DRIVER=claude` → Claude Code CLI (`claude -p`).
+The former `driver=company` proxy to `execute-worker` is retired. `/run`
+refuses it with HTTP 410, including when it comes from a stale
+`HSM_HARNESS_DRIVER=company`; any other unknown driver is a 400.
 
 Model routing is host-authoritative. A model-aware request carries an immutable
 `host_model_binding` (`hsm.company_os.host_model_binding.v1`) with the selected
@@ -68,8 +76,7 @@ unattended Company worker lane and is refused by the attended CLI adapter.
 provider credential environment (`HSM_AX_API_KEY`, `ANTHROPIC_API_KEY`, or
 `OPENAI_API_KEY`), and is never included in receipts.
 
-Additive: `/run` (Claude Code subprocess path) is unchanged and remains the
-default. Both paths emit the same `CompletionEvent` contract — the Rust gate
+Additive: `/run` (Claude Code subprocess path) is unchanged. Both paths emit the same `CompletionEvent` contract — the Rust gate
 parses them identically.
 
 

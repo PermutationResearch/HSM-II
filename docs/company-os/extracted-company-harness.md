@@ -1,59 +1,22 @@
-# Extracted Company harness (standalone protocol/eval compatibility)
+# Extracted Company harness (retired)
 
-> Gate 4 isolation: this wrapper is not a supported Company execution or
-> settlement path. Canonical operator work calls Rust `execute-worker`
-> directly, and supported worker backends enter `RuntimeSession`. The wrapper
-> remains useful for protocol-shape tests and eval clients that do not settle a
-> Company task from its inferred `CompletionEvent` stream.
+The `driver=company` path of `services/claude-harness` `POST /run` is retired.
+It proxied Rust `execute-worker` and re-derived a second completion lifecycle
+from the worker's event stream, alongside the Rust runtime that already owns
+admission, execution, settlement, and receipts.
 
-Codex / Claude Code **shape** without requiring their CLIs:
+| Need | Path |
+|------|------|
+| Company task execution | Rust `execute-worker` → `rlm_repl` or `hsm_native_worker` (`RuntimeSession`) |
+| Governed Claude Code task | `vendor_cli:claude_code` lane via [`services/vendor-cli-shim`](../../services/vendor-cli-shim/README.md) |
+| Claude Code protocol/eval runs | `services/claude-harness` `POST /run` (driver omitted, `claude`, or `claude_cli`) |
+| Ax typed turns and AxGEPA | `services/claude-harness` `POST /run-ax`, `POST /optimize-ax` |
 
-| Piece | Implementation |
-|--------|----------------|
-| Thin operator chat | Next `agent-chat` (routing, memory, skills) |
-| Extracted harness | `services/claude-harness` **`POST /run`** with **`driver=company`** |
-| Agent loop | `hsm_console` **`execute-worker`** → `rlm_repl` or `hsm_native_worker` |
-| Model | Whatever the gateway serves — **Ollama**, **OpenRouter**, etc. (`HSM_AGENT_CHAT_MODEL`) |
-| Telemetry | **`CompletionEvent`** NDJSON (same contract as Claude Code harness) |
+`/run` refuses `driver=company` with HTTP 410, including when it comes from a
+stale `HSM_HARNESS_DRIVER=company`. The Rust controlled-execute endpoint
+likewise rejects `backend=claude_harness` and `backend=ax_harness` with HTTP
+410. `HSM_HARNESS_DRIVER` and `HSM_OPERATOR_EXTRACTED_HARNESS` are no longer
+exported by `scripts/company-os-up.sh` or `config/qwen3-ollama.env`.
 
-## Env (local Ollama)
-
-```bash
-HSM_HARNESS_DRIVER=company
-HSM_CLAUDE_HARNESS=1
-HSM_CLAUDE_HARNESS_URL=http://127.0.0.1:3848
-HSM_OPERATOR_EXTRACTED_HARNESS=1
-HSM_EXECUTE_WORKER_BACKEND=rlm_repl
-HSM_EXECUTOR=1
-HSM_AGENT_CHAT_PROVIDER=ollama
-HSM_AGENT_CHAT_MODEL=openai/gpt-oss-120b:free
-```
-
-`bash scripts/company-os-up.sh` sources `config/qwen3-ollama.env` and starts the harness sidecar.
-
-## Optional Claude Code CLI
-
-```bash
-HSM_CLAUDE_HARNESS=1
-HSM_HARNESS_DRIVER=claude
-HSM_EXECUTION_BACKEND=claude
-```
-
-Uses `claude -p` in `runner.ts` — only when you explicitly want Anthropic's CLI.
-`HSM_EXECUTION_BACKEND=claude` alone no longer starts this sidecar: nothing on
-the Company path calls it, so `HSM_CLAUDE_HARNESS=1` is the explicit opt-in.
-
-## Meta-harness smol_code
-
-Eval-only: `HSM_META_HARNESS_EXECUTE=smol_code` — not operator dispatch.
-
-## Direct API
-
-```bash
-curl -sN http://127.0.0.1:3848/run -H 'Content-Type: application/json' \
-  -d '{"task_id":"<uuid>","company_id":"<uuid>","prompt":"/agent …","driver":"company","worker_backend":"rlm_repl"}'
-```
-
-The Rust controlled-execute endpoint rejects `backend=claude_harness` and
-`backend=ax_harness` with HTTP 410. Call this standalone endpoint only for
-protocol/eval compatibility; it is not task authority.
+The harness sidecar still starts only with `HSM_CLAUDE_HARNESS=1`; the default
+Company OS profile leaves it off.
