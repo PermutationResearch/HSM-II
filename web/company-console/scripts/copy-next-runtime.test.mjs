@@ -35,3 +35,41 @@ test("standalone resolves omitted Next runtime modules locally with symlinked bu
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("standalone retains Next's transitive runtime dependencies after build dependencies disappear", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "standalone-next-dependencies-"));
+  try {
+    const app = path.join(root, "app");
+    const installed = path.join(app, "node_modules");
+    const standalone = path.join(root, "deployment");
+    fs.mkdirSync(path.join(installed, "next"), { recursive: true });
+    fs.mkdirSync(path.join(installed, "helper"), { recursive: true });
+    fs.mkdirSync(path.join(installed, "leaf"), { recursive: true });
+    fs.writeFileSync(path.join(app, "package.json"), "{}");
+    fs.writeFileSync(path.join(installed, "next/package.json"), JSON.stringify({ name: "next", dependencies: { helper: "1" } }));
+    fs.writeFileSync(path.join(installed, "next/index.js"), "module.exports = require('helper');");
+    fs.writeFileSync(path.join(installed, "helper/package.json"), JSON.stringify({ name: "helper", exports: { ".": "./index.js" }, dependencies: { leaf: "1" } }));
+    fs.writeFileSync(path.join(installed, "helper/index.js"), "module.exports = require('leaf');");
+    fs.writeFileSync(path.join(installed, "leaf/package.json"), '{"name":"leaf"}');
+    fs.writeFileSync(path.join(installed, "leaf/index.js"), "module.exports = 'retained leaf';");
+    copyNextRuntime(app, standalone);
+    fs.rmSync(app, { recursive: true });
+    const deployedRequire = createRequire(path.join(standalone, "server.js"));
+    assert.equal(deployedRequire("next"), "retained leaf");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("missing required runtime dependencies fail packaging", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "standalone-next-missing-"));
+  try {
+    const app = path.join(root, "app");
+    fs.mkdirSync(path.join(app, "node_modules/next"), { recursive: true });
+    fs.writeFileSync(path.join(app, "package.json"), "{}");
+    fs.writeFileSync(path.join(app, "node_modules/next/package.json"), JSON.stringify({ name: "next", dependencies: { "missing-runtime-fixture": "1" } }));
+    assert.throws(() => copyNextRuntime(app, path.join(root, "deployment")), { code: "MODULE_NOT_FOUND" });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
