@@ -304,6 +304,40 @@ fn manifest_identity(manifest: &Value) -> Result<(String, String), (StatusCode, 
     Ok((universal.metadata.id, universal.metadata.version))
 }
 
+struct ValidatedAdmission {
+    digest: String,
+    extension_id: String,
+    version: String,
+}
+
+/// Request-only admission checks, run before any database work. Admission is
+/// signed-only, so the manifest must name the exact package being admitted;
+/// the blob index check later ties that digest to tenant-owned bytes.
+fn validate_admission_request(
+    request: &AdmissionRequest,
+) -> Result<ValidatedAdmission, (StatusCode, Json<Value>)> {
+    let digest = validate_sha256(&request.artifact_digest, "artifactDigest")?;
+    if request.artifact_size_bytes <= 0 || request.artifact_media_type.trim().is_empty() {
+        return Err(invalid(
+            "artifactSizeBytes must be positive and artifactMediaType is required",
+        ));
+    }
+    let (extension_id, version) = manifest_identity(&request.manifest)?;
+    super::extension_trust::verify_signed_package_binding(&request.manifest, &digest).map_err(
+        |refusal| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "error": refusal.detail, "reason_code": refusal.reason_code })),
+            )
+        },
+    )?;
+    Ok(ValidatedAdmission {
+        digest,
+        extension_id,
+        version,
+    })
+}
+
 fn redact_key(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
     matches!(
@@ -1614,6 +1648,106 @@ mod tests {
         assert!(validate_sha256("sha1:abc", "digest").is_err());
         assert!(safe_path("/tmp/extension.wasm").is_ok());
         assert!(safe_path("../extension.wasm").is_err());
+    }
+
+    fn signed_admission(package_digest: Option<&str>, artifact_digest: &str) -> AdmissionRequest {
+        use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+        use ed25519_dalek::{Signer, SigningKey, Verifier};
+
+        let key = SigningKey::from_bytes(&[7_u8; 32]);
+        let mut manifest = json!({
+            "apiVersion": "hsm.extension.manifest.v1",
+            "kind": "Extension",
+            "metadata": { "id": "acme.salesforce", "version": "2.1.0", "publisher": "acme" },
+            "spec": {
+                "type": "connector",
+                "protocol": "https",
+                "entrypoint": "https://connector.example.com/hsm",
+                "capabilities": [{
+                    "id": "crm.customer.read",
+                    "effect": "read_only",
+                    "idempotencyRequired": false,
+                    "verificationRequired": false
+                }],
+                "permissions": {
+                    "network": ["api.salesforce.com"],
+                    "secrets": ["salesforce.oauth"],
+                    "companyScopes": ["customer:read"]
+                },
+                "governance": {
+                    "dryRun": true,
+                    "humanApproval": "policy_controlled",
+                    "idempotency": "required",
+                    "verification": "required",
+                    "receipts": true
+                }
+            },
+            "signer": "acme-signing-key"
+        });
+        if let Some(digest) = package_digest {
+            manifest["metadata"]["digest"] = json!(digest);
+        }
+        let signed_bytes = super::super::extension_trust::canonical_manifest_bytes(&manifest);
+        let signature = key.sign(&signed_bytes);
+        key.verifying_key()
+            .verify(&signed_bytes, &signature)
+            .expect("fixture manifest carries a valid detached signature");
+        manifest["signature"] = json!(BASE64.encode(signature.to_bytes()));
+        AdmissionRequest {
+            manifest,
+            artifact_id: Uuid::nil(),
+            artifact_digest: artifact_digest.to_owned(),
+            artifact_size_bytes: 4096,
+            artifact_media_type: "application/wasm".into(),
+            mode: None,
+            expected_current_version: None,
+            public_listing: false,
+        }
+    }
+
+    fn refusal_reason_code(
+        result: Result<ValidatedAdmission, (StatusCode, Json<Value>)>,
+    ) -> String {
+        let (status, Json(body)) = result
+            .err()
+            .expect("admission must refuse an unbound signed manifest");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "body: {body}");
+        body["reason_code"].as_str().unwrap_or_default().to_owned()
+    }
+
+    #[test]
+    fn signed_manifest_with_mismatched_package_digest_is_refused() {
+        let signed_for = format!("sha256:{}", "a".repeat(64));
+        let substituted = format!("sha256:{}", "b".repeat(64));
+        let request = signed_admission(Some(&signed_for), &substituted);
+        assert_eq!(
+            refusal_reason_code(validate_admission_request(&request)),
+            "extension_package_digest_mismatch"
+        );
+    }
+
+    #[test]
+    fn signed_manifest_without_package_digest_is_refused() {
+        let request = signed_admission(None, &format!("sha256:{}", "b".repeat(64)));
+        assert_eq!(
+            refusal_reason_code(validate_admission_request(&request)),
+            "extension_package_digest_missing"
+        );
+    }
+
+    #[test]
+    fn signed_manifest_bound_to_package_digest_passes_request_checks() {
+        let request = signed_admission(
+            Some(&format!("sha256:{}", "c".repeat(64))),
+            &format!("sha256:{}", "C".repeat(64)),
+        );
+        let admitted = validate_admission_request(&request)
+            .unwrap_or_else(|(_, Json(body))| panic!("bound manifest refused: {body}"));
+        assert_eq!(admitted.digest, format!("sha256:{}", "c".repeat(64)));
+        assert_eq!(
+            (admitted.extension_id.as_str(), admitted.version.as_str()),
+            ("acme.salesforce", "2.1.0")
+        );
     }
 
     #[test]
